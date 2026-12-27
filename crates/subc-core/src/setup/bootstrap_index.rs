@@ -11,6 +11,7 @@ use ureq::{
 
 use super::{
     bootstrap_error::{BootstrapError, BootstrapErrorClass},
+    download_watch::{CONNECT, RETRIES, STILL},
     internet::{self, is_unknown_issuer, tls_config},
     release_index::{
         unix_now_ms, verify_fresh_index, SignedIndex, DEFAULT_RELEASE_INDEX_URL,
@@ -28,33 +29,65 @@ pub(super) fn fetch(allow_test_source: bool) -> Result<SignedIndex, BootstrapErr
 pub(super) struct Source {
     url: Uri,
     key: [u8; 32],
+    /// For the list, which is small: its whole answer has a limit.
     agent: ureq::Agent,
+    /// For programs: a slow connection may take its time, a silent one may not.
+    patient: ureq::Agent,
+    /// How often a program's download starts again after it broke off.
+    pub(super) retries: u32,
     isolated: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Waits {
+    list: Duration,
+    still: Duration,
+    retries: u32,
 }
 
 impl Source {
     pub(super) fn current(allow_test_source: bool) -> Result<Self, BootstrapError> {
-        Self::select(allow_test_source, INSTALL_INDEX_DEADLINE, |name| {
-            std::env::var_os(name)
-        })
+        let waits = Waits {
+            list: INSTALL_INDEX_DEADLINE,
+            still: STILL,
+            retries: RETRIES,
+        };
+        Self::with_waits(allow_test_source, waits, |name| std::env::var_os(name))
     }
 
+    /// `deadline` holds for the list and for the silence in a download.
     pub(super) fn select(
         allow_test_source: bool,
         deadline: Duration,
         env: impl Fn(&str) -> Option<OsString>,
     ) -> Result<Self, BootstrapError> {
+        let waits = Waits {
+            list: deadline,
+            still: deadline,
+            retries: 0,
+        };
+        Self::with_waits(allow_test_source, waits, env)
+    }
+
+    fn with_waits(
+        allow_test_source: bool,
+        waits: Waits,
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<Self, BootstrapError> {
         // `ureq` must not read the proxy variables itself: a test source stays on
         // this computer, and `internet::agent` finds the proxy for the real one.
-        let config = ureq::Agent::config_builder()
-            .proxy(None)
-            .timeout_global(Some(deadline))
-            .tls_config(tls_config(RootCerts::WebPki))
-            .build();
+        let config = || {
+            ureq::Agent::config_builder()
+                .proxy(None)
+                .tls_config(tls_config(RootCerts::WebPki))
+        };
+        let list = config().timeout_global(Some(waits.list)).build();
+        let patient = config().timeout_connect(Some(CONNECT)).build();
 
         #[cfg(feature = "test-support")]
         if allow_test_source {
             use base64::{engine::general_purpose::STANDARD, Engine as _};
+            use ureq::unversioned::transport::Connector as _;
             let url = env("CK_RELEASE_INDEX_URL");
             let key = env("CK_TEST_RELEASE_INDEX_PUBKEY");
             if url.is_some() || key.is_some() {
@@ -76,15 +109,20 @@ impl Source {
                             "the test release source needs a valid test release key",
                         )
                     })?;
-                let agent = ureq::Agent::with_parts(
-                    config,
-                    ureq::unversioned::transport::DefaultConnector::new(),
-                    LoopbackResolver,
-                );
+                let agent = |config| {
+                    ureq::Agent::with_parts(
+                        config,
+                        ureq::unversioned::transport::DefaultConnector::new()
+                            .chain(internet::NoticeSilence(waits.still)),
+                        LoopbackResolver,
+                    )
+                };
                 return Ok(Self {
                     url,
                     key,
-                    agent,
+                    agent: agent(list),
+                    patient: agent(patient),
+                    retries: waits.retries,
                     isolated: true,
                 });
             }
@@ -95,7 +133,9 @@ impl Source {
         Ok(Self {
             url: http_uri(DEFAULT_RELEASE_INDEX_URL).map_err(BootstrapError::unavailable)?,
             key: RELEASE_INDEX_PUBKEY,
-            agent: internet::agent(config),
+            agent: internet::agent(list),
+            patient: internet::agent_that_notices_silence(patient, waits.still),
+            retries: waits.retries,
             isolated: false,
         })
     }
@@ -106,7 +146,7 @@ impl Source {
 
     pub(super) fn fetch_index(&self) -> Result<SignedIndex, BootstrapError> {
         let now_ms = unix_now_ms();
-        let mut response = self.get(&self.url)?;
+        let mut response = self.ask(&self.agent, &self.url)?;
         let signature = response
             .headers()
             .get_all(SIGNATURE_HEADER)
@@ -141,7 +181,12 @@ impl Source {
         })
     }
 
+    /// Starts the download of a program, for as long as something arrives.
     pub(super) fn get(&self, url: &Uri) -> Result<Response<Body>, BootstrapError> {
+        self.ask(&self.patient, url)
+    }
+
+    fn ask(&self, agent: &ureq::Agent, url: &Uri) -> Result<Response<Body>, BootstrapError> {
         #[cfg(feature = "test-support")]
         if self.isolated && loopback_host(url).is_none() {
             return Err(BootstrapError::new(
@@ -149,7 +194,7 @@ impl Source {
                 "the test release URL must be loopback",
             ));
         }
-        let response = internet::get(&self.agent, url, (header::ACCEPT_ENCODING, "identity"))
+        let response = internet::get(agent, url, (header::ACCEPT_ENCODING, "identity"))
             .map_err(source_error)?;
         if !response.status().is_success() {
             let status = response.status();
@@ -278,6 +323,8 @@ mod tests {
         assert!(config.proxy().is_none());
         assert!(config.max_redirects() > 0);
         assert_eq!(config.timeouts().global, Some(INSTALL_INDEX_DEADLINE));
+        // A program's download has no limit in all, only one for silence.
+        assert_eq!(source.patient.config().timeouts().global, None);
         assert_eq!(config.tls_config().provider(), TlsProvider::Rustls);
         assert!(matches!(
             config.tls_config().root_certs(),

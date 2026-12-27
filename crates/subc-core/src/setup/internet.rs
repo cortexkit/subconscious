@@ -10,7 +10,11 @@
 //!
 //! Setup's other downloads run the system's `curl` or PowerShell instead.
 
-use std::{io, sync::Arc, time::Instant};
+use std::{
+    io,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use cortexkit_tls::proxy::{connect_over, ProxyError, ProxyKind};
 use rustls::{pki_types::CertificateDer, CertificateError};
@@ -21,8 +25,8 @@ use ureq::{
     unversioned::{
         resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
         transport::{
-            ConnectionDetails, Connector, NextTimeout, RustlsConnector, TcpConnector, Transport,
-            TransportAdapter,
+            time::Duration as WaitTime, Buffers, ConnectionDetails, Connector, NextTimeout,
+            RustlsConnector, TcpConnector, Transport, TransportAdapter,
         },
     },
     Agent, Body,
@@ -52,15 +56,86 @@ pub fn agent(config: Config) -> Agent {
 /// `names` finds the addresses of proxies and of servers that go direct.
 pub(super) fn agent_with_names(config: Config, names: impl Resolver) -> Agent {
     debug_assert!(config.proxy().is_none());
-    let connector = ProxyConnector {
-        names: Box::new(names),
-        tcp: TcpConnector::default(),
-    };
+    Agent::with_parts(config, connector(names), NamesLater)
+}
+
+/// Like [`agent`], and no connection stands still for longer than `still`.
+pub(super) fn agent_that_notices_silence(config: Config, still: Duration) -> Agent {
+    debug_assert!(config.proxy().is_none());
     Agent::with_parts(
         config,
-        connector.chain(RustlsConnector::default()),
+        connector(DefaultResolver::default()).chain(NoticeSilence(still)),
         NamesLater,
     )
+}
+
+fn connector(names: impl Resolver) -> impl Connector {
+    ProxyConnector {
+        names: Box::new(names),
+        tcp: TcpConnector::default(),
+    }
+    .chain(RustlsConnector::default())
+}
+
+/// Gives up on a connection that delivers or takes nothing for this long. The
+/// limits of `ureq` count the whole answer, and nobody knows how long a slow
+/// connection needs for that.
+#[derive(Debug)]
+pub(super) struct NoticeSilence(pub(super) Duration);
+
+impl<In: Transport> Connector<In> for NoticeSilence {
+    type Out = NoticingSilence<In>;
+
+    fn connect(
+        &self,
+        _: &ConnectionDetails,
+        connection: Option<In>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        Ok(connection.map(|connection| NoticingSilence {
+            connection,
+            still: self.0,
+        }))
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct NoticingSilence<In> {
+    connection: In,
+    still: Duration,
+}
+
+impl<In> NoticingSilence<In> {
+    fn limit(&self, mut timeout: NextTimeout) -> NextTimeout {
+        let still = WaitTime::from(self.still);
+        if timeout.after > still {
+            timeout.after = still;
+        }
+        timeout
+    }
+}
+
+impl<In: Transport> Transport for NoticingSilence<In> {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        self.connection.buffers()
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        let timeout = self.limit(timeout);
+        self.connection.transmit_output(amount, timeout)
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        let timeout = self.limit(timeout);
+        self.connection.await_input(timeout)
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.connection.is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        self.connection.is_tls()
+    }
 }
 
 /// `ureq` looks for the server's address before it connects. Behind a proxy that

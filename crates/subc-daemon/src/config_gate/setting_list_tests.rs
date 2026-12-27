@@ -112,7 +112,7 @@ fn settings_question_samples_keep_paths_for_unmarked_programs_and_details() {
     );
     view.plan.changeset.fields[0].module_id = "aft".into();
     view.field_texts = serde_json::from_value(json!([{
-        "module_id":"aft", "path":"/bash/foreground_wait_window_ms", "module_name":"Code Tools",
+        "module_id":"aft", "path":"/bash/foreground_wait_window_ms", "module_name":"Agent Foundational Toolkit",
         "title":"Foreground wait window", "from":"15 seconds", "to":"20 seconds"
     }]))
     .unwrap();

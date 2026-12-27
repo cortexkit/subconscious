@@ -234,10 +234,15 @@ pub enum CapabilityProvider {
     Away(Vec<(String, CatalogState)>),
     /// No installed module offers it, or the ones that do are switched off in the settings.
     NotOffered,
-    /// The service can't say: it is still adding or removing modules, it doesn't
-    /// know yet what a new one offers, or it is older and lists only what runs.
-    /// Don't take this for [`Self::NotOffered`].
+    /// The service can't say at the moment: it is still adding or removing
+    /// modules, or it doesn't know yet what a new one offers. Ask again, for
+    /// example after the next event of [`SubcConsumer::catalog_watch`]. Don't
+    /// take this for [`Self::NotOffered`].
     Unknown,
+    /// Nobody who runs offers it, and this older service lists only what runs. It
+    /// never says more, so waiting for its answer doesn't help. Until 0.52.37
+    /// this was [`Self::Unknown`], too.
+    OlderService,
 }
 
 /// The modules that offer `capability`, don't run and aren't switched off.
@@ -291,10 +296,10 @@ fn provider_when_none_is_listed(
             && module.configured_enabled != Some(false)
             && module.capabilities.is_none()
     });
-    Ok(if all.catalog_complete == Some(true) && !undeclared {
-        CapabilityProvider::NotOffered
-    } else {
-        CapabilityProvider::Unknown
+    Ok(match all.catalog_complete {
+        None => CapabilityProvider::OlderService,
+        Some(true) if !undeclared => CapabilityProvider::NotOffered,
+        Some(_) => CapabilityProvider::Unknown,
     })
 }
 

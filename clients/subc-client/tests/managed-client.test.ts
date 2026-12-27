@@ -865,7 +865,7 @@ describe("SubcClient capability resolution", () => {
       [[other, router("disabled", false)], true, { status: "not_offered" }],
       [[other], true, { status: "not_offered" }],
       [[other], false, { status: "unknown" }],
-      [[other], undefined, { status: "unknown" }],
+      [[other], undefined, { status: "older_service" }],
       [[other, undeclared], true, { status: "unknown" }],
     ] as const) {
       const { connFile } = tempConnectionFile();

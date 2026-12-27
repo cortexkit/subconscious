@@ -33,6 +33,20 @@ fn speech_models_require_notes_and_a_string_enum_setting() {
     assert!(Setting::from_schema(&old_schema).is_err());
 }
 
+/// The form that Voice and Media uses.
+#[test]
+fn speech_models_are_read_from_choices_with_titles() {
+    let schema = json!({"properties":{"local_speech_model":{
+        "type":"string", "default":"small", "oneOf":[
+            {"const":"large", "title":"Large"}, {"const":"small", "title":"Small"}
+        ]
+    }}});
+    let catalog = json!({"models": [row("large"), row("small"), row("third")]});
+    let offers = Offers::from_catalog(&catalog, Setting::from_schema(&schema).unwrap()).unwrap();
+    let ids: Vec<_> = offers.models.iter().map(|model| &model.id[..]).collect();
+    assert_eq!(ids, ["small", "large"]);
+}
+
 #[test]
 fn speech_models_require_a_matching_task_and_enum_and_put_the_schema_default_first() {
     let mut embed = row("small");

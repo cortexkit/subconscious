@@ -58,9 +58,14 @@ fn nobody_offers_it_only_when_the_service_can_say_so() {
             json!([other, switched_off, undeclared_off]),
             CapabilityProvider::NotOffered,
         ),
-        // The service is still going through its modules, or is an older one.
+        // The service is still going through its modules.
         (json!(false), json!([other]), CapabilityProvider::Unknown),
-        (Value::Null, json!([other]), CapabilityProvider::Unknown),
+        // An older one never lists what doesn't run.
+        (
+            Value::Null,
+            json!([other]),
+            CapabilityProvider::OlderService,
+        ),
         // Nobody knows yet what this one offers.
         (
             json!(true),

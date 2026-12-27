@@ -296,15 +296,18 @@ export interface CatalogEntry {
  *   or has failed. Waiting can help, for example with `catalogWatch`.
  * - `not_offered`: no installed module offers it, or the ones that do are switched off in
  *   the settings.
- * - `unknown`: the service can't say. It is still adding or removing modules, it doesn't know
- *   yet what a new one offers, or it is older and lists only what runs. Don't take this for
- *   `not_offered`.
+ * - `unknown`: the service can't say at the moment. It is still adding or removing modules, or
+ *   it doesn't know yet what a new one offers. Ask again, for example after the next event of
+ *   `catalogWatch`. Don't take this for `not_offered`.
+ * - `older_service`: nobody who runs offers it, and this older service lists only what runs. It
+ *   never says more, so waiting for its answer doesn't help. Until 0.31.1 this was `unknown`, too.
  */
 export type CapabilityProvider =
   | { status: "running"; moduleId: string }
   | { status: "away"; modules: { moduleId: string; state: string }[] }
   | { status: "not_offered" }
-  | { status: "unknown" };
+  | { status: "unknown" }
+  | { status: "older_service" };
 
 /** An unchecked `catalog.list` reply. */
 interface CatalogReply {
@@ -1166,6 +1169,7 @@ export class SubcClient {
       return { status: "away", modules: away.sort((a, b) => (a.moduleId < b.moduleId ? -1 : 1)) };
     }
     const undeclared = enabled.some((module) => !isCatalogEntryRunning(module) && !module.capabilities);
+    if (complete === undefined) return { status: "older_service" };
     return { status: complete === true && !undeclared ? "not_offered" : "unknown" };
   }
 

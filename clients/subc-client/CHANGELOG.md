@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.32.0
+
+- `findProvider` answers `{ status: "older_service" }` when an older service can't list modules that don't run. It
+  answered `unknown` there, as for a service that will know in a moment. A `switch` over the status needs the new case.
+
 ## 0.31.1
 
 - Provider health callbacks can return `causes` alongside `summary` so readers can translate what went wrong.

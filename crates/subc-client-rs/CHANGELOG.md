@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.52.38
+
+- `SubcConsumer::find_provider` answers `CapabilityProvider::OlderService` when an older service can't list modules that
+  don't run. It answered `Unknown` there, as for a service that will know in a moment, so a caller couldn't tell whether
+  waiting helps.
+
 ## 0.52.37
 
 - `SubcConsumer::restore_status`, `restore_watch`, `restore_todo`, `restore_resume` and `restore_dismiss` let an app on the same computer show a restore and act on it. A service that has them lists `restore-run/v1` in `server.describe`.

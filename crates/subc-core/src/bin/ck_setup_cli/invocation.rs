@@ -102,6 +102,9 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
         if let Some(old) = setup::macos_too_old() {
             return refusal(MacosTooOld::CODE, &old.for_setup(), Some(old.cause()));
         }
+        if let Some(held) = subc_core::machine::look(None).await {
+            return refusal(held.code(), held.line(), Some(held.cause()));
+        }
         return Some(request.run());
     }
     let Some(options) = (domain == 0).then(|| options(tail, removing)).flatten() else {
@@ -118,6 +121,11 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
     };
     if let Some(old) = super::unsupported_macos(&request) {
         return refusal(MacosTooOld::CODE, &old.for_setup(), Some(old.cause()));
+    }
+    if super::installs(&request) {
+        if let Some(held) = subc_core::machine::look(None).await {
+            return refusal(held.code(), held.line(), Some(held.cause()));
+        }
     }
     request.first_install = options.expected_archive.is_some() || options.continues;
     let log = if options.expected_archive.is_some() {

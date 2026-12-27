@@ -11,7 +11,7 @@ mod drive;
 mod host;
 mod journal;
 mod plan;
-mod program;
+pub(crate) mod program;
 mod run_cli;
 #[cfg(test)]
 mod tests;

@@ -29,6 +29,7 @@ const STARTUP_BEHAVIOR_ENV: &[&str] = &[
     "SUBC_TEST_OPERATOR_TIMEOUT_MS",
     "SUBC_TEST_OPERATOR_STUCK_MS",
     "SUBC_TEST_SHUTDOWN_INTENT_WINDOW_MS",
+    "SUBC_TEST_SYSTEM_ID",
 ];
 
 pub(super) fn present_overrides(mut present: impl FnMut(&str) -> bool) -> Vec<String> {

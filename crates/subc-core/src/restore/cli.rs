@@ -189,6 +189,13 @@ fn a_restore_plan_in_json_is_a_stream() {
 
 async fn run(args: Args, before_asking: fn()) -> Result<(), Refusal> {
     let host = Local::connect(args.connection.as_deref()).await?;
+    let ends_or_goes_on = matches!(
+        args.action,
+        Action::Run(run_cli::Action::Worker(_) | run_cli::Action::Stop(_))
+    );
+    if !ends_or_goes_on {
+        host.refuse_if_held().await?;
+    }
     if let Action::Run(action) = args.action {
         return run_cli::action(&host, before_asking, action).await;
     }

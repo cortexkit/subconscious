@@ -1,0 +1,4 @@
+{"can":["replaces_old","use_again"],"choice":"replaces_old","choices":["replaces_old","keep_both"],"schema":"ck.machine.event/v1","seq":1,"status":{"machine_id":"0123456789abcdef0123456789abcdef","op":"machine.status","state":"copied","system":"ed25d17f2ce1d27dcacfc7dbd6e13d4e1619910094572f315aea4c269ba52351"},"type":"start","version":"0.25.53"}
+{"phase":"verifying","schema":"ck.machine.event/v1","seq":2,"text":"CortexKit asks whether it's you.","type":"phase"}
+{"causes":[{"code":"verify_declined","group":"permission","module":"subc"}],"code":"operator_declined","schema":"ck.machine.event/v1","sentence":"You said no when CortexKit asked whether it's you. Nothing was changed.","seq":3,"type":"error"}
+{"exit_code":2,"outcome":"refused","schema":"ck.machine.event/v1","seq":4,"type":"ended"}

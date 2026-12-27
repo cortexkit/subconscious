@@ -398,7 +398,9 @@ The computer hold comes before a restore hold: `supervisor.list` reports
 reports `stopped` and not ready. `route.open` answers `target_unavailable`,
 the same hold code in `detail.reason`, a cause, and `expected_back: false`.
 The service itself remains available and does not drop the hold on restart
-or a service update. See [the recorded samples](../vectors/machine-copy-v1/README.md).
+or a service update. An app lets [`ck`](ck-json.md#ckmachineeventv1) make the choice
+instead of calling `machine.begin` and `machine.finish` itself, because the vault has
+to open here between the two. See [the recorded samples](../vectors/machine-copy-v1/README.md).
 
 ### Restore runs
 

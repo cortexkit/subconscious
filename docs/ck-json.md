@@ -17,7 +17,7 @@ Every other built-in prints piped `ck` plain text: `health <module>`, `module
 status`, `module logs`, `module stderr`, `module terminals`, `module rescan`,
 `module release`, `module restart` (including `--swap`), `module stop`, `module
 start`, `routes`, `catalog`, `provenance`, `daemon`, `daemon triage`, `daemon
-lint`, `doctor`, `machine show`, `machine adopt`, `quota`, `setup`, `upgrade`, `hub`,
+lint`, `doctor`, `machine`, `machine show`, `machine adopt`, `quota`, `setup`, `upgrade`, `hub`,
 `stack`, help and version. These are not covered by the
 three-table formatting guarantees.
 Under ckni, setup refuses where ck would ask, and
@@ -65,6 +65,9 @@ writes the doctor stream described below.
 | `daemon lint` | no JSON form |
 | `doctor --agent` | no JSON form |
 | `module check-script` | no JSON form |
+| `machine replaces-old` | no JSON form |
+| `machine use-again` | no JSON form |
+| `machine keep-both` | no JSON form |
 | `help` | no JSON form |
 | `version` | no JSON form |
 
@@ -720,7 +723,7 @@ time, or the begin time, in Unix milliseconds). They do not carry the display
 `title` as a cause value; the finding still has it in `evidence`.
 
 `account.deletion_pending` (when present) comes first in `findings`, then
-`vault.locked`. The other findings are grouped by `install`, `service`, `daemon`, `disk`, `window`, then
+`service.copied_computer` or `service.replaced_computer`, then `vault.locked`. The other findings are grouped by `install`, `service`, `daemon`, `disk`, `window`, then
 `module`, with worst severity first within a layer. The owner is `ck`, except
 for findings about an identified module, where it is that module's id. Evidence
 uses the following fields (`?` here denotes an optional key):
@@ -740,6 +743,7 @@ uses the following fields (`?` here denotes an optional key):
 | `service.no_safety_level` | `reason:"never_set"\|"refused"`, `command:string`; `severity` is `warning` (`layer` `service`). `never_set`: no level was ever set here, and the settings match none. `refused`: the service answers no question about settings from this account (`owner_required`), so none can be set. Absent when the service is too old or too slow to say |
 | `account.deletion_pending` | `execute_after_ms:number` (Unix milliseconds), `when:string` (local day, date and clock time), `command:string` (`ck account delete --cancel`); `severity` is `warning` (`layer` `service`, `owner` `ck`), and it comes first in `findings` and counts as needing attention. Present only while the installed `ck-account status --json` reports `deletion` with `state:"pending"` and an integer `execute_after_ms`; any other state, missing value, failure or 4-second timeout adds nothing. Never included in problem reports (`--issue` titles, bodies, saved files and stdout, or the `--report` file) |
 | `vault.locked` | `locked:string` (the vault's own health metric: `password_needed`, `key_missing`, `key_store_unavailable`, or a word `ck` does not know yet), `command?:string` (`ck auth unlock`, only for `password_needed`); `severity` is `error` (`layer` `service`, `owner` `ck`) and there is never a `fix`. For a reason other than `password_needed`, the finding uses the vault's own `summary`, if present. While the finding is present, the plain text leaves out the health of modules that wait for the vault; this document, the stream and `--verbose` keep it |
+| `service.copied_computer`, `service.replaced_computer` | `code:string` (`copied_computer` or `replaced_computer`), `command:string` (`ck machine`); `severity` is `error` (`layer` `service`, `owner` `ck`) and there is never a `fix`. CortexKit was copied from another computer, or another computer took this one's place, and nothing runs until the person has answered. It comes before `vault.locked` and has the service's own cause. The stopped modules have no findings of their own then, and `offer` is null |
 | `network.inspected` | `hint:string` (what the person should know or can do), `reason:string` (the technical reason): a program on this computer or in its network inspects encrypted connections. Present only when `ck`'s own request to `cortexkit.io` fails because nobody on the built-in list signed the certificate. `ck` then asks once more with this computer's own certificate list. If that request gets an answer, `severity` is `info`: CortexKit works there. If the issuer isn't on that list either, or the system didn't give the list within three seconds, `severity` is `warning`: CortexKit can't connect. `layer` is `service` and `owner` is `ck`. A missing or slow network, or any other failure, adds nothing. The stream puts the hint after the finding's `sentence` |
 | `network.proxy_failed` | `hint:string` (what the person can do), `reason:string` (the technical reason, with a code such as `proxy_no_answer`, `proxy_refused` or `proxy_sign_in_required`), `proxy:string` (its address, never with name or password), `set_in:string` (the variable's name, such as `HTTPS_PROXY`, `cortexkit_settings` for the setting `proxy`, or `computer_settings` for the network settings of macOS or Windows): a proxy is set, and `ck`'s own request to `cortexkit.io` couldn't get through it. `severity` is `error`, `layer` is `service` and `owner` is `ck`. A proxy that works adds nothing, and so does a failure behind it. The stream puts the hint after the finding's `sentence` |
 | `network.proxy_only_here` | `hint:string` (what the person can do), `proxy:string` (its address, never with name or password), `set_in:string` (the variable's name), `command?:string` (`ck setup`, only if setup can save this proxy): `ck` has a proxy from a variable of its terminal, and neither CortexKit's setting `proxy` nor the network settings of macOS or Windows name one, so the parts that the service starts go direct. `severity` is `warning`, `layer` is `service` and `owner` is `ck`. It doesn't come beside `network.proxy_failed`. Doctor can't see whether the service got the variable in another way. The stream puts the hint after the finding's `sentence` |
@@ -1653,20 +1657,118 @@ The [sample streams](../vectors/ck-doctor-stream-v1/README.md) are intended for
 reader development. Pin the `ck-doctor-stream-v1` tag (or a later `v1.N` tag)
 for stable sample bytes.
 
+### `ck.machine.status/v1`
+
+`machine` and `machine undecide` print the reply of
+[`machine.status`](control-plane.md#a-copied-computer) with two more members:
+
+```text
+{op:"machine.status", state:string, machine_id:string, system?:string,
+ counts_since_ms?:number, counts_again_ms?:number,
+ pending?:{decision:string, at_ms:number, step:string},
+ replaced?:{at_ms:number, same_key:boolean},
+ choices:[string], can:[string]}
+```
+
+`ckni --json` adds `schema:"ck.machine.status/v1"`; `ck --json` does not add a schema
+field. `choices` is what the person can decide in this state: `replaces_old` and
+`keep_both` for `copied`, `use_again` and `keep_both` for `replaced`, otherwise
+nothing. `can` is what this version of `ck` can carry out on this computer. Offer what
+is in both, and don't compare versions. `keep_both` isn't in `can` yet.
+
+A status that can't be read is an error on stderr, never a state. The state `unknown`
+is only what the service itself says. `machine undecide` takes back a choice whose
+`pending.step` is `vault` and prints the status after that. It changes nothing when
+there is no such choice.
+
+### `ck.machine.event/v1`
+
+```text
+ck machine replaces-old --json --stream [--from copied]
+ck machine use-again --json --stream [--from replaced --replaced-at <ms>]
+```
+
+The choice "This computer counts" for an app. `ck` keeps the order that matters: it
+finishes the choice only after the vault has said, in this very run, that the saved
+keys open here. An app must not call `machine.finish` itself. Both commands go through
+the same steps, and the service asks the question that fits the state. No other
+argument is allowed. Run the installed `ck` from
+[the fixed paths listed for the doctor stream](#ckdoctoreventv1).
+
+`--from` names the state that the person saw, and `--replaced-at` the `replaced.at_ms`
+that belonged to it. If the service says something else by now, nothing is changed and
+nobody is asked: the `error` has the code `machine_state_changed` and the current status
+in `detail.status`.
+
+Stdout is UTF-8 JSON Lines: one flushed object per event, with
+`schema:"ck.machine.event/v1"`, `seq` (from 1) and `type`. Ignore types, members and
+codes that you don't know. The first event is `start` and the last is `ended`. If
+`ended` is missing, read the status again. Exit 2 with empty stdout indicates an older
+`ck` without the stream. The texts are written for a person.
+
+| Type | Fields and meaning |
+| --- | --- |
+| `start` | `version` (of `ck`), `choice` (`replaces_old` or `use_again`; null for arguments that `ck` doesn't know), `status` (the service's reply as `ck` read it, or null when it couldn't be read), `choices` and `can` as in [the status](#ckmachinestatusv1). |
+| `phase` | `phase` and `text`, when a step begins: `verifying` (the service asks "Verify it's you" on this computer; left out when the choice was made before), `checking_vault` (on a Mac, the system may ask for the login keychain, and the check waits up to ten minutes for that), `opening_vault`, `finishing`, `starting_modules`. A phase can repeat. |
+| `question` | `id`, `kind:"open_vault"`, `reason` (the vault's word, such as `key_missing`, `password_needed` or `key_store_unavailable`), `ways` (which keys help, in the order to offer them: `recovery_key`, `password`), `again` and `text`. `again` is null for the first question, otherwise `wrong_recovery_key`, `wrong_password`, or `still_closed` when the key was taken and the saved keys don't open all the same. |
+| `progress` | `waiting_for`: the ids of the modules that aren't up yet, whenever that changes. |
+| `error` | `code`, `sentence`, `causes`, and where it applies `next` (a command that helps) and `detail`. A line that doesn't answer the open question gives the code `bad_command`, without `causes`, and the question stays open. |
+| `ended` | `outcome`, `exit_code`, and the members in the next table. |
+
+Answer a question with one JSON line on stdin, at most 64 KiB:
+
+```json
+{"type":"answer","id":1,"way":"recovery_key","secret":"<the 24 words, separated by spaces>"}
+{"type":"answer","id":1,"way":"password","secret":"<the vault's password>"}
+{"type":"answer","id":1,"way":null}
+```
+
+`way:null` means that the person has none of the keys or doesn't want to go on: the
+choice is taken back. The secret goes to the vault's program on a pipe. It's never in
+an argument, a log or an event. When stdin ends while a question is open, the choice
+stays as it is. A closed stdin or stdout ends nothing else: once the keys have opened,
+`ck` goes on to the end.
+
+| `outcome` | `exit_code` | Meaning |
+| --- | --- | --- |
+| `counts` | 0, or 1 when a module isn't healthy | This computer counts. `text`, `modules` (a [`ck.stack.result/v1`](#ckstackresultv1) of the wait for the modules, at most 120 seconds), and `sign_in` when Connected Devices needs a new sign-in: the command for it. |
+| `taken_back` | 1 | Nobody could open the saved keys. The choice was taken back, and nothing else was changed. `text` and `causes`. |
+| `waits` | 1 | The choice stays, and nothing runs until it's finished. The same command goes on from there, and `ck machine undecide` takes it back. An `error` stands before it, unless stdin ended. |
+| `refused` | 2 | Nothing was changed. An `error` stands before it. |
+
+After a lost answer of the service, `ck` reads the status and never sends a change
+twice. The code of an `error` is the service's own for its refusals, for example
+`operator_declined`, or one of these causes of `ck`: `machine_bad_args`,
+`machine_needs_person` (also for `ckni`), `machine_not_waiting`,
+`machine_service_unreadable`, `machine_state_changed`, `machine_vault_not_opened`,
+`machine_vault_too_old`, `machine_vault_unsure`.
+`machine_vault_not_opened` means that the vault didn't take the key from here, for
+example because it needs a new password from a terminal. Send the person to
+a terminal then, and don't ask for the key again.
+
+Recorded samples are in [`vectors/ck-machine-v1/`](../vectors/ck-machine-v1/README.md).
+
 ### `ck.machine.show/v1`
 
 `machine show`: `{schema, file:{path:string,machine_id:string|null,error?:string},
 daemon:{running:false}|{running:true,pid:number,machine_id:string|null},
-differ:boolean}`. `differ` is true only when both ids are known and unequal;
-otherwise false. This command works without a daemon.
+differ:boolean, status?:object, status_error?:object}`. `differ` is true only when both
+ids are known and unequal; otherwise false. This command works without a daemon.
+`status` is the reply of [`machine.status`](control-plane.md#a-copied-computer). When a
+running service didn't give one, `status_error` has `code`, `sentence` and `causes`.
+Both are absent without a service, and with one that is older than the question.
 
 ### `ck.machine.adopt/v1`
 
 `machine adopt <id> [--force]`: `{schema, path:string, machine_id:string,
 previous:string|null, takes_effect:"next_daemon_start", daemon_running:boolean,
-daemon_serves:string|null}`. `previous` is null if the old file could not be
+daemon_serves:string|null, note:string}`. `previous` is null if the old file could not be
 read. Without `--force`, a reachable daemon refuses adoption. With `--force`,
-the stored id changes, not the identity of the already-running daemon.
+the stored id changes, not the identity of the already-running daemon. Adoption also
+renews what the service remembers of this computer, because that belongs to the id.
+So it is refused, also with `--force`, while the running service says that this
+computer was copied or replaced, and while it doesn't answer that question. `note` is a
+sentence for the person that names `ck machine` for a copied computer.
 
 ### `ck.quota/v1`
 
@@ -1725,6 +1827,8 @@ the daemon, manager or roster was readable; exit 2 means no report could be
 rendered.
 
 `causes` is on the report for `manager_error`, inside `roster_error`, and on each `unfinished` row.
+While this computer waits for the answer which of two computers counts, the report's
+`causes` begin with the service's `copied_computer` or `replaced_computer`.
 
 `menu` is there only with `--quick`, and only when `source` is `"daemon"`. It is what the
 CortexKit menu shows of the modules, from the same reply of the service as `modules`.

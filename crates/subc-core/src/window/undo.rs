@@ -588,6 +588,10 @@ impl UndoReport {
         in_place: Option<Box<dyn setup::in_place::InPlaceService>>,
     ) -> Result<UndoRequest, UndoAnswer> {
         let mut report = Self::new(UndoAction::Undo);
+        if let Some(held) = crate::machine::look_blocking(connection) {
+            report.refuse("refused", held.line().into());
+            return Err(UndoAnswer::from(&report));
+        }
         let requested = report
             .execute(connection, in_place, Part::Ask)
             .and_then(|confirmed| {

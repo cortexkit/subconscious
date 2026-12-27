@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use crate::cli_output::println;
+use crate::{cli_output::println, machine::Held};
 use serde_json::Value;
 use subc_control::CatalogEntry;
 use subc_transport::connection_file;
@@ -2956,9 +2956,9 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             }
             return Ok(format!("inode={inode}; binary SHA-256=verified"));
         }
-        let still_down = self.module_still_down(target).is_some()
+        let left_stopped = self.module_left_stopped(target)
+            || self.module_still_down(target).is_some()
             || (self.is_module_supervised(target) && self.fell_back(target)?);
-        let left_stopped = self.module_left_stopped(target) || still_down;
         if left_stopped
             && inventory_string(&self.inventory, &destination, "sha256").as_deref()
                 != Some(sha256_file(&destination)?.as_str())
@@ -3165,6 +3165,11 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
 /// can be stopped after a crash or a clean exit with that switch still on.
 #[doc(hidden)]
 pub fn module_is_switched_off(row: &Value) -> bool {
+    // No start helps before the person has said which of two computers counts, and
+    // that is neither the new version's fault nor a reason to take it back.
+    if row["live"] == false && Held::in_list(std::slice::from_ref(row)).is_some() {
+        return true;
+    }
     row["enabled"].as_bool() == Some(false)
         && row["live"].as_bool() != Some(true)
         && matches!(row["state"].as_str(), Some("stopped" | "disabled"))

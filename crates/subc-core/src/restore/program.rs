@@ -81,37 +81,53 @@ fn keep_errors(mut stderr: ChildStderr) -> JoinHandle<Vec<u8>> {
     })
 }
 
-fn answer(
+/// The variables of `ck` that a module's program needs to find its folders.
+/// A command of a module is a separate invocation, not the supervised child:
+/// don't pass its caller's secrets, registration credentials, or loader overrides.
+const PASSED_ON: [&str; 12] = [
+    "HOME",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "SystemRoot",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
+    "LANG",
+];
+
+struct Started {
+    child: Contained,
+    lines: mpsc::Receiver<Result<Vec<u8>, String>>,
+    errors: Option<JoinHandle<Vec<u8>>>,
+    output: JoinHandle<()>,
+}
+
+fn text(error: &dyn std::fmt::Display) -> String {
+    error.to_string()
+}
+
+/// Start a module's program with nothing but [`PASSED_ON`] in its environment,
+/// and `settings`, which never replace one of those.
+fn start(
     program: &Path,
     args: &[OsString],
-    quiet: Duration,
-    said: &mut BadAnswer,
-    errors: &mut Option<JoinHandle<Vec<u8>>>,
-) -> Result<Answer, String> {
-    let text = |error: &dyn std::fmt::Display| error.to_string();
-    let too_quiet = || "no progress and no answer in time".to_owned();
-    let call = Call::parse(args).map_err(|error| format!("{error:?}"))?;
+    settings: &[(String, String)],
+) -> Result<Started, String> {
     if !program.is_absolute() {
         return Err("the program's path is not absolute".into());
     }
     let mut command = Command::new(program);
-    command.arg("restore").args(args).env_clear();
-    // A restore command is a separate invocation, not the supervised child:
-    // don't pass its caller's secrets, registration credentials, or loader overrides.
-    for key in [
-        "HOME",
-        "USERPROFILE",
-        "LOCALAPPDATA",
-        "APPDATA",
-        "SystemRoot",
-        "TMPDIR",
-        "TMP",
-        "TEMP",
-        "XDG_CONFIG_HOME",
-        "XDG_DATA_HOME",
-        "XDG_RUNTIME_DIR",
-        "LANG",
-    ] {
+    command.args(args).env_clear();
+    for (name, value) in settings {
+        if may_add(name) {
+            command.env(name, value);
+        }
+    }
+    for key in PASSED_ON {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }
@@ -125,8 +141,8 @@ fn answer(
         .stderr(Stdio::piped());
     let mut child = Contained::spawn(&mut command).map_err(|error| text(&error))?;
     let stdout = child.child.stdout.take().ok_or("no standard output")?;
-    *errors = child.child.stderr.take().map(keep_errors);
-    let (writer, reader) = mpsc::sync_channel(1);
+    let errors = child.child.stderr.take().map(keep_errors);
+    let (writer, lines) = mpsc::sync_channel(1);
     let output = std::thread::spawn(move || {
         let mut stdout = BufReader::new(stdout);
         loop {
@@ -153,6 +169,91 @@ fn answer(
             }
         }
     });
+    Ok(Started {
+        child,
+        lines,
+        errors,
+        output,
+    })
+}
+
+/// Whether a variable from a module's settings may join [`PASSED_ON`]. One that
+/// loads other code into the program may not: these settings needn't be approved.
+fn may_add(name: &str) -> bool {
+    let own = PASSED_ON.iter().any(|key| {
+        if cfg!(windows) {
+            key.eq_ignore_ascii_case(name)
+        } else {
+            *key == name
+        }
+    });
+    let loads_code =
+        name.starts_with("DYLD_") || matches!(name, "LD_PRELOAD" | "LD_LIBRARY_PATH" | "LD_AUDIT");
+    let usable = !name.is_empty() && !name.contains(['=', '\0']);
+    usable && !own && !loads_code
+}
+
+/// Everything that a module's program prints, and its exit code. `None` when it
+/// couldn't run or didn't end within `limit`. macOS may first ask the person to
+/// unlock the keychain for the program, so `limit` has to leave time for that.
+pub(crate) fn output(
+    program: &Path,
+    args: &[OsString],
+    settings: &[(String, String)],
+    limit: Duration,
+) -> Option<(Vec<u8>, i32)> {
+    let deadline = Instant::now() + limit;
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let mut started = start(program, args, settings).ok()?;
+    let mut said = Vec::new();
+    loop {
+        match started.lines.recv_timeout(left()) {
+            Ok(Ok(line)) if said.len() + line.len() <= MAX_LINE_BYTES => said.extend(line),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            _ => return None,
+        }
+    }
+    started.output.join().ok()?;
+    let status = ended(&mut started.child, left).ok()?;
+    Some((said, status.code()?))
+}
+
+/// Waits for the end of a program that has closed its output.
+fn ended(
+    child: &mut Contained,
+    left: impl Fn() -> Duration,
+) -> Result<std::process::ExitStatus, String> {
+    loop {
+        if let Some(status) = child.child.try_wait().map_err(|error| text(&error))? {
+            return Ok(status);
+        }
+        let left = left();
+        if left.is_zero() {
+            return Err("it answered and didn't end".into());
+        }
+        std::thread::sleep(left.min(Duration::from_millis(20)));
+    }
+}
+
+fn answer(
+    program: &Path,
+    args: &[OsString],
+    quiet: Duration,
+    said: &mut BadAnswer,
+    errors: &mut Option<JoinHandle<Vec<u8>>>,
+) -> Result<Answer, String> {
+    let too_quiet = || "no progress and no answer in time".to_owned();
+    let call = Call::parse(args).map_err(|error| format!("{error:?}"))?;
+    let args: Vec<_> = std::iter::once("restore".into())
+        .chain(args.iter().cloned())
+        .collect();
+    let Started {
+        mut child,
+        lines: reader,
+        errors: said_errors,
+        output,
+    } = start(program, &args, &[])?;
+    *errors = said_errors;
     let mut work = Quiet::new(quiet);
     let mut answer = None;
     loop {
@@ -188,16 +289,7 @@ fn answer(
         }
     }
     let _ = output.join();
-    let status = loop {
-        if let Some(status) = child.child.try_wait().map_err(|error| text(&error))? {
-            break status;
-        }
-        let left = work.left();
-        if left.is_zero() {
-            return Err("it answered and didn't end".into());
-        }
-        std::thread::sleep(left.min(Duration::from_millis(20)));
-    };
+    let status = ended(&mut child, || work.left())?;
     said.exit_code = status.code();
     let exit_code = status.code().ok_or_else(|| status.to_string())?;
     let answer = answer.ok_or("it ended without an answer")?;

@@ -56,6 +56,7 @@ mod health_cli;
 mod inline_actions;
 mod inline_views;
 mod log_tail;
+mod machine_cli;
 mod management_route;
 mod module_list_cli;
 mod module_status;
@@ -108,7 +109,7 @@ use subc_daemon::log_reader::{
     LogError, LogFilterCounts, LogSource, ModuleLogsOptions,
 };
 use subc_daemon::stderr_tail::{format_capture_stamp, split_capture_stamp, CAPTURE_STAMP_LEN};
-use subc_daemon::{fleet_lint, machine_id, read_frame, write_frame, Frame, DEFAULT_DRAIN_TIMEOUT};
+use subc_daemon::{fleet_lint, read_frame, write_frame, Frame, DEFAULT_DRAIN_TIMEOUT};
 use subc_protocol::{BindIdentity, Flags, FrameType, Priority, RouteTarget};
 use subc_transport::{
     authenticate_client, connection_file, ConnectionInfo, DiscoveryError, TriedCandidate,
@@ -177,8 +178,6 @@ const ROUTES_HELP: &str = "ck routes — inspect live route consumers and opener
 const PROVENANCE_HELP: &str = "ck provenance — inspect source-tagged module provenance\n\nusage: ck [--json] [--verbose] provenance <module-id>\n\n  ck provenance <id>  service-attested process facts beside module declarations";
 
 const HEALTH_HELP: &str = "ck health — module health\n\nusage: ck [--json] [--verbose] health [<module-id>]\n\n  ck health            one-line health for every supervised module (cached)\n  ck health <id>       fresh health.check probe with headline metrics\n  ck health <id> --verbose  fresh probe with the complete metrics tree";
-
-const MACHINE_HELP: &str = "ck machine — this machine's id, the name the CortexKit service gives every module\n\nusage:\n  ck [--json] machine show\n  ck [--json] machine adopt <id> [--force]\n\n  show prints the id stored in <data home>/cortexkit/machine-id and the id the\n  running service serves, and says when they differ.\n  adopt replaces the stored id with <id> (32 lowercase hex characters), for\n  restoring a machine's identity. It takes effect at the next service start, and\n  every module on this machine then reports the new id. It refuses while the\n  service is running unless --force is given; even then the running service keeps\n  serving its current id until it restarts.";
 
 const UPGRADE_HELP: &str = "ck upgrade — upgrade managed components\n\nusage:\n  ck upgrade [--check | --dry-run] [--verbose] [--backup | --no-backup]\n  ck upgrade --last\n  ck upgrade --follow <run>\n  ck upgrade --stream --plan <digest> (--backup | --no-backup)\n             [--parent-window <handle>]\n\n  --check reports available updates without changing anything. --dry-run prints\n  the complete plan without changing anything. --verbose includes plan outcomes\n  and execution evidence. --backup and --no-backup answer the backup question.\n  --check exits 0 for current binaries or available updates, and 1 when\n  ownership is missing or an unowned destination is found.\n\n  --last says how the newest update went, whoever started it. --stream and\n  --follow are for programs: they print one JSON line per event. An update\n  started with --stream goes on when the program that started it ends.\n\n  Applying an upgrade also sets up the message-bus hub and shared registry\n  on a lone computer, leaving paired computers alone.";
 
@@ -347,13 +346,8 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
     if let Command::Doctor(options) = args.command {
         return doctor_cli::run(options, args.subc, json_output).await;
     }
-    // Both machine verbs work without a daemon: the stored id is a file, and
-    // adopting one is refused while a daemon IS reachable.
-    if matches!(&args.command, Command::MachineShow) {
-        return machine_show(args.subc.as_deref(), json_output).await;
-    }
-    if let Command::MachineAdopt { id, force } = &args.command {
-        return machine_adopt(args.subc.as_deref(), id, *force, json_output).await;
+    if let Command::Machine(action) = args.command {
+        return machine_cli::run(action, args.subc.as_deref(), json_output, ckni).await;
     }
     if let Command::Stack(action) = args.command {
         ck_startup::require_installation(args.json, args.subc.as_deref())?;
@@ -533,8 +527,7 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
         }
         Command::DaemonTriage
         | Command::Doctor(_)
-        | Command::MachineShow
-        | Command::MachineAdopt { .. }
+        | Command::Machine(_)
         | Command::Stack(_) => unreachable!("handled before connecting"),
         Command::Quota {
             provider_id,
@@ -801,11 +794,12 @@ fn print_dashboard(
 ) {
     let clients = display_field(&snapshot.describe, "connected_clients");
     let (pid, uptime) = daemon_pid_and_uptime(&snapshot.describe, snapshot.connection_file_pid);
+    let held = machine_cli::say_first(modules_array(&snapshot.modules));
     println!(
         "ck {} · service running (pid {pid}, up {uptime}, {clients} clients)",
         env!("CARGO_PKG_VERSION")
     );
-    if let Some(why) = module_status::nothing_starts(&snapshot.modules) {
+    if let Some(why) = module_status::nothing_starts(&snapshot.modules).filter(|_| !held) {
         println!("{why}");
     }
     print_dashboard_module_summary(&snapshot.modules, &snapshot.health);
@@ -1105,13 +1099,7 @@ enum Command {
     Daemon,
     DaemonTriage,
     Doctor(doctor_cli::Options),
-    /// `ck machine show`: the stored machine id beside the running daemon's.
-    MachineShow,
-    /// `ck machine adopt <id> [--force]`: replace the stored machine id.
-    MachineAdopt {
-        id: String,
-        force: bool,
-    },
+    Machine(machine_cli::Action),
     Quota {
         provider_id: Option<String>,
         verbose: bool,
@@ -2686,7 +2674,10 @@ async fn health(
     let value = supervisor_health(client).await?;
     if json_output.enabled {
         json_output.print(&value)?;
-    } else if inline {
+        return Ok(());
+    }
+    machine_cli::say_above_health(client, modules_array(&value)).await;
+    if inline {
         inline_views::health(modules_array(&value), verbose);
     } else {
         health_cli::print_health_table(modules_array(&value), verbose, subc);
@@ -2903,164 +2894,6 @@ async fn daemon(
                 .collect::<Vec<_>>();
             rows.sort_by(|left, right| left[0].cmp(&right[0]));
             print_table(&["counter", "value"], rows);
-        }
-    }
-    Ok(())
-}
-
-/// What `ck machine` learned about the daemon.
-enum RunningDaemon {
-    /// No daemon answered: no connection file, or nothing authenticated at it.
-    NotRunning,
-    Running {
-        pid: u32,
-        /// `None` when the daemon predates the machine id or `server.describe`
-        /// did not answer.
-        machine_id: Option<String>,
-    },
-}
-
-async fn probe_running_daemon(subc: Option<&Path>) -> RunningDaemon {
-    let Ok(resolved) = discover_connection_file(subc) else {
-        return RunningDaemon::NotRunning;
-    };
-    let Ok(mut client) = CkClient::connect(resolved).await else {
-        return RunningDaemon::NotRunning;
-    };
-    let machine_id = client
-        .rpc_value(ClientControlRequest::ServerDescribe {})
-        .await
-        .ok()
-        .and_then(|describe| describe.get("machine_id")?.as_str().map(str::to_owned));
-    RunningDaemon::Running {
-        pid: client.info.pid,
-        machine_id,
-    }
-}
-
-fn machine_id_path_or_error() -> Result<PathBuf, CkError> {
-    machine_id::default_machine_id_path().map_err(|error| CkError::Message(error.to_string()))
-}
-
-async fn machine_show(subc: Option<&Path>, json_output: JsonOutput) -> Result<(), CkError> {
-    let path = machine_id_path_or_error()?;
-    let stored = machine_id::read(&path);
-    let daemon = probe_running_daemon(subc).await;
-    let stored_id = stored.as_ref().ok().and_then(|id| id.as_ref());
-    let served_id = match &daemon {
-        RunningDaemon::Running { machine_id, .. } => machine_id.as_deref(),
-        RunningDaemon::NotRunning => None,
-    };
-    let differ = match (stored_id, served_id) {
-        (Some(stored), Some(served)) => stored.as_str() != served,
-        _ => false,
-    };
-
-    if json_output.enabled {
-        let file = match &stored {
-            Ok(id) => json!({
-                "path": path.display().to_string(),
-                "machine_id": id.as_ref().map(|id| id.as_str()),
-            }),
-            Err(error) => json!({
-                "path": path.display().to_string(),
-                "machine_id": null,
-                "error": error.to_string(),
-            }),
-        };
-        let daemon = match &daemon {
-            RunningDaemon::NotRunning => json!({ "running": false }),
-            RunningDaemon::Running { pid, machine_id } => json!({
-                "running": true,
-                "pid": pid,
-                "machine_id": machine_id,
-            }),
-        };
-        return json_output.print(&json!({ "file": file, "daemon": daemon, "differ": differ }));
-    }
-
-    match &stored {
-        Ok(Some(id)) => println!("file:     {id} ({})", path.display()),
-        Ok(None) => println!(
-            "file:     absent ({}); the service mints one at its next start",
-            path.display()
-        ),
-        Err(error) => println!("file:     unusable: {error}"),
-    }
-    match &daemon {
-        RunningDaemon::NotRunning => println!("service:  not running"),
-        RunningDaemon::Running {
-            pid,
-            machine_id: Some(id),
-        } => println!("service:  {id} (pid {pid})"),
-        RunningDaemon::Running {
-            pid,
-            machine_id: None,
-        } => println!(
-            "service:  running (pid {pid}) but reports no machine id; it predates the machine id"
-        ),
-    }
-    if differ {
-        println!(
-            "they differ: modules see the service's id until the service restarts, then the file's"
-        );
-    }
-    Ok(())
-}
-
-async fn machine_adopt(
-    subc: Option<&Path>,
-    id: &str,
-    force: bool,
-    json_output: JsonOutput,
-) -> Result<(), CkError> {
-    let id = machine_id::MachineId::parse(id)
-        .map_err(|error| CkError::Usage(format!("'{id}' is not a machine id: {error}")))?;
-    let path = machine_id_path_or_error()?;
-    let daemon = probe_running_daemon(subc).await;
-    if let (RunningDaemon::Running { pid, .. }, false) = (&daemon, force) {
-        return Err(CkError::Message(format!(
-            "the service is running (pid {pid}); stop it, then run `ck machine adopt {id}` again. \
-             --force writes the file now, but the running service keeps serving its current id \
-             until it restarts"
-        )));
-    }
-    // The previous value is reported, never required: adopting over a corrupt
-    // file is exactly how an operator repairs one.
-    let previous = machine_id::read(&path);
-    machine_id::write(&path, &id).map_err(|error| CkError::Message(error.to_string()))?;
-
-    if json_output.enabled {
-        let (daemon_running, daemon_serves) = match &daemon {
-            RunningDaemon::NotRunning => (false, None),
-            RunningDaemon::Running { machine_id, .. } => (true, machine_id.clone()),
-        };
-        return json_output.print(&json!({
-            "path": path.display().to_string(),
-            "machine_id": id.as_str(),
-            "previous": previous.as_ref().ok().and_then(|id| id.as_ref()).map(|id| id.as_str()),
-            "takes_effect": "next_daemon_start",
-            "daemon_running": daemon_running,
-            "daemon_serves": daemon_serves,
-        }));
-    }
-
-    println!("wrote machine id {id} to {}", path.display());
-    match &previous {
-        Ok(Some(old)) if *old == id => println!("the file already held this id"),
-        Ok(Some(old)) => println!("it replaces {old}"),
-        Ok(None) => println!("there was no machine id file before"),
-        Err(error) => println!("it replaces an unusable file: {error}"),
-    }
-    println!(
-        "This takes effect at the next service start. From then on every module on this machine reports {id}."
-    );
-    if let RunningDaemon::Running { pid, machine_id } = &daemon {
-        match machine_id {
-            Some(current) => println!(
-                "The running service (pid {pid}) keeps serving {current} until it restarts."
-            ),
-            None => println!("The running service (pid {pid}) is unchanged until it restarts."),
         }
     }
     Ok(())
@@ -4920,51 +4753,9 @@ fn parse_command(domain: &str, tail: &[OsString]) -> Result<Command, CkError> {
             }
         },
         "daemon" => ck_upgrade_in_place::parse_daemon(tail),
-        "machine" => parse_machine_command(tail),
+        "machine" => machine_cli::parse(tail),
         "quota" => quota_cli::parse(tail),
         _ => unreachable!("every built-in domain has a parse_command arm"),
-    }
-}
-
-fn parse_machine_command(tail: &[OsString]) -> Result<Command, CkError> {
-    // A help request anywhere is a help request, so `ck machine adopt --help`
-    // explains itself instead of adopting.
-    if tail
-        .iter()
-        .any(|arg| arg == "-h" || arg == "--help" || arg == "help")
-    {
-        return Ok(Command::Help(MACHINE_HELP.into()));
-    }
-    let words = tail
-        .iter()
-        .filter(|arg| arg.as_os_str() != "--verbose")
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-    match words.split_first() {
-        None => Ok(Command::Help(MACHINE_HELP.into())),
-        Some((verb, [])) if verb == "show" => Ok(Command::MachineShow),
-        Some((verb, rest)) if verb == "adopt" => {
-            let force = rest.iter().any(|arg| arg == "--force");
-            let operands = rest
-                .iter()
-                .filter(|arg| arg.as_str() != "--force")
-                .collect::<Vec<_>>();
-            match operands.as_slice() {
-                [id] if !id.starts_with('-') => Ok(Command::MachineAdopt {
-                    id: (*id).clone(),
-                    force,
-                }),
-                [] => Err(CkError::Usage(format!(
-                    "ck machine adopt needs a machine id\n\n{MACHINE_HELP}"
-                ))),
-                _ => Err(CkError::Usage(format!(
-                    "ck machine adopt takes one machine id and optionally --force\n\n{MACHINE_HELP}"
-                ))),
-            }
-        }
-        Some((verb, _)) => Err(CkError::Usage(format!(
-            "unknown verb 'machine {verb}'\n\n{MACHINE_HELP}"
-        ))),
     }
 }
 

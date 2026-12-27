@@ -74,6 +74,7 @@ fn may_ask(command: &Command) -> bool {
             action,
             app_cli::Action::Open(_) | app_cli::Action::Trust(_) | app_cli::Action::Untrust(_)
         ),
+        Command::Machine(action) => action.may_ask(),
         Command::Stack(action) => !matches!(action, stack_cli::Action::Status { .. }),
         Command::Hub(action) => !matches!(action, ck_hub::Action::Status),
         Command::DaemonUpgradeInPlace => true,
@@ -99,8 +100,6 @@ fn may_ask(command: &Command) -> bool {
         | Command::Daemon
         | Command::DaemonTriage
         | Command::Doctor(_)
-        | Command::MachineShow
-        | Command::MachineAdopt { .. }
         | Command::Quota { .. }
         | Command::FleetLint { .. }
         | Command::Help(_) => false,

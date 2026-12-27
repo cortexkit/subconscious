@@ -3,6 +3,7 @@ use cortexkit_causes::{Cause, Causes, StaticCauseDefinition as Definition};
 #[doc(hidden)]
 pub mod doctor;
 pub mod hub;
+pub mod machine;
 pub mod restore;
 pub mod setup;
 
@@ -35,6 +36,7 @@ pub(crate) mod tests {
             doctor::DEFINITIONS,
             hub::DEFINITIONS,
             restore::DEFINITIONS,
+            machine::DEFINITIONS,
         ]
         .concat()
         .iter()

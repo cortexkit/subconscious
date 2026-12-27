@@ -1,0 +1,19 @@
+{
+  "can": [
+    "replaces_old",
+    "use_again"
+  ],
+  "choices": [
+    "use_again",
+    "keep_both"
+  ],
+  "counts_since_ms": 1000,
+  "machine_id": "0123456789abcdef0123456789abcdef",
+  "op": "machine.status",
+  "replaced": {
+    "at_ms": 2000,
+    "same_key": true
+  },
+  "state": "replaced",
+  "system": "243900b36d5d7f0e6576e6db78b6860d85ff4b4ff9b6276a50966895f9ad86cd"
+}

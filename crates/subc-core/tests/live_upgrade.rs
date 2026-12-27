@@ -5,6 +5,8 @@
 mod common;
 #[path = "fixtures/channel_module_rs/events.rs"]
 mod fixture_events;
+#[path = "live_upgrade/held_computer.rs"]
+mod held_computer;
 #[path = "live_upgrade/machine_copy.rs"]
 mod machine_copy;
 
@@ -70,6 +72,10 @@ enum UpgradeFixture {
         settings: bool,
     },
     MachineCopyWithManualStart,
+    /// One module that notes its start, and a stand-in for the vault's programs.
+    HeldComputer {
+        replaced: bool,
+    },
     /// One module that fails until the file `repaired` exists, and one that runs.
     /// Neither speaks the wire protocol.
     FailedModule,
@@ -169,6 +175,9 @@ impl Rig {
                 config["fixture-e"]["enabled"] = json!(false);
                 config
             }
+            UpgradeFixture::HeldComputer { replaced } => {
+                held_computer::configure(root.path(), *replaced)
+            }
             UpgradeFixture::ResumeBindGate => json!({}),
             UpgradeFixture::FailedModule => {
                 let shell = |script: String| {
@@ -237,7 +246,7 @@ impl Rig {
             UpgradeFixture::MachineCopy {
                 copied: true,
                 settings: false
-            }
+            } | UpgradeFixture::HeldComputer { .. }
         ) {
             format!("decline\n{}", "approve\n".repeat(12))
         } else {
@@ -274,7 +283,9 @@ impl Rig {
                     .env("SUBC_TEST_RESUME_PAUSE_LOCAL_LISTENER", "1");
             } else if matches!(
                 fixture,
-                UpgradeFixture::MachineCopy { .. } | UpgradeFixture::MachineCopyWithManualStart
+                UpgradeFixture::MachineCopy { .. }
+                    | UpgradeFixture::MachineCopyWithManualStart
+                    | UpgradeFixture::HeldComputer { .. }
             ) {
                 machine_copy::command(&mut command, root.path(), port);
             } else if let UpgradeFixture::ReleaseOrigin {

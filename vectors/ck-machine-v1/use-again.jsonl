@@ -1,0 +1,7 @@
+{"can":["replaces_old","use_again"],"choice":"use_again","choices":["use_again","keep_both"],"schema":"ck.machine.event/v1","seq":1,"status":{"counts_since_ms":1000,"machine_id":"0123456789abcdef0123456789abcdef","op":"machine.status","replaced":{"at_ms":2000,"same_key":true},"state":"replaced","system":"243900b36d5d7f0e6576e6db78b6860d85ff4b4ff9b6276a50966895f9ad86cd"},"type":"start","version":"0.25.53"}
+{"phase":"verifying","schema":"ck.machine.event/v1","seq":2,"text":"CortexKit asks whether it's you.","type":"phase"}
+{"phase":"checking_vault","schema":"ck.machine.event/v1","seq":3,"text":"CortexKit checks whether your saved keys open on this computer.","type":"phase"}
+{"phase":"finishing","schema":"ck.machine.event/v1","seq":4,"text":"This computer takes its place.","type":"phase"}
+{"phase":"starting_modules","schema":"ck.machine.event/v1","seq":5,"text":"CortexKit's parts start.","type":"phase"}
+{"schema":"ck.machine.event/v1","seq":6,"type":"progress","waiting_for":[]}
+{"exit_code":0,"modules":{"daemon_past_bound":false,"daemon_unreachable":false,"degraded":[],"exit":0,"login_start":"unknown","manager_error":null,"marker_removed":false,"message":null,"not_health_checked":[],"refusal":null,"relaunched_pid":null,"restored":[],"roster_error":null,"schema":"ck.stack.result/v1","survivors":[],"unhealthy":[]},"outcome":"counts","schema":"ck.machine.event/v1","seq":7,"sign_in":"ck account login --pair","text":"This computer counts now.","type":"ended"}

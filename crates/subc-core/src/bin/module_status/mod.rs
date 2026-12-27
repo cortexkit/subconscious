@@ -5,6 +5,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
+use subc_core::machine::Held;
 
 use super::{
     format_exit, inline_views, modules_array, stop_for_update::local_clock_time,
@@ -38,7 +39,11 @@ pub(super) fn stopped_reason(module: &Value) -> Option<subc_control::StoppedReas
 
 /// Why the service starts no module at all, when that is so.
 pub(super) fn nothing_starts(modules: &Value) -> Option<String> {
-    modules_array(modules).iter().find_map(|module| {
+    let modules = modules_array(modules);
+    if let Some(held) = Held::in_list(modules) {
+        return Some(held.line().into());
+    }
+    modules.iter().find_map(|module| {
         let reason = stopped_reason(module)?;
         (reason.code == subc_control::stopped_codes::STORE_UNREADABLE)
             .then(|| terminal_safe_string(&reason.message))

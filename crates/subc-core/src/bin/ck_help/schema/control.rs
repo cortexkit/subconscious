@@ -6,6 +6,20 @@ const WAIT: OptionSpec = flag(
     "follow the action until it settles, even when piped",
 );
 const NO_WAIT: OptionSpec = flag("--no-wait", "return at the acknowledgement");
+const FROM: OptionSpec = value(
+    "--from",
+    "state",
+    "do nothing unless the state is still this one: copied or replaced",
+);
+const REPLACED_AT: OptionSpec = value(
+    "--replaced-at",
+    "ms",
+    "with --from replaced, the time of that replacement",
+);
+const MACHINE_STREAM: OptionSpec = flag(
+    "--stream",
+    "with --json, print one JSON object a line for a program, and read its answers from stdin",
+);
 const LINES: OptionSpec = value("-n", "count", "limit the number of retained lines");
 
 pub(super) const COMMANDS: &[CommandSpec] = &[
@@ -68,7 +82,16 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     command!("hub help", "[windows-roaming]", "show hub help or Windows recovery steps", false, []),
     command!("hub help windows-roaming", "", "recover a message hub store from the Windows Roaming folder", false, []),
 
-    command!("machine", "<command>", "show or restore this machine's ID", false, [VERBOSE]),
+    command!("machine", "[<command>]", "say which computer counts after CortexKit was copied, and show this computer's ID", true, [VERBOSE],
+        detail = "With no command, say whether this CortexKit was copied from another computer and what you can do."),
+    command!("machine replaces-old", "", "let this computer replace the old one that CortexKit was copied from", true, [
+        FROM, REPLACED_AT, MACHINE_STREAM, VERBOSE,
+    ], detail = "Checks first that your saved keys open here. Run it again if it was cut off."),
+    command!("machine use-again", "", "use this computer again after another one took its place", true, [
+        FROM, REPLACED_AT, MACHINE_STREAM, VERBOSE,
+    ], detail = "Checks first that your saved keys open here. Run it again if it was cut off."),
+    command!("machine keep-both", "", "keep both computers after CortexKit was copied (not possible yet)", false, [VERBOSE]),
+    command!("machine undecide", "", "take back a choice that isn't finished", true, [VERBOSE]),
     command!("machine show", "", "compare the stored machine ID with the ID of the running CortexKit service", true, [VERBOSE]),
     command!("machine adopt", "<id>", "restore a machine ID (32 lowercase hexadecimal digits)", true, [
         flag("--force", "write the ID even if the service is running"), VERBOSE,

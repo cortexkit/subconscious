@@ -17,7 +17,10 @@ use subc_control::SupervisorHealthStatus;
 use subc_daemon::daemon_config::{self, StorageConfig};
 use subc_protocol::{manifest::ProviderRole, BindIdentity, RouteTarget};
 
-use crate::setup::{self, Component};
+use crate::{
+    machine::Held,
+    setup::{self, Component},
+};
 
 use super::{
     account,
@@ -41,6 +44,22 @@ impl Local {
         }.map_err(|_| Refusal::new("service_unavailable", "CortexKit could not reach its service on this computer. Open CortexKit and try again."))?;
         let root = setup::data_directory().map_err(|_| destination_unreadable())?;
         Ok(Self { client, root })
+    }
+
+    /// Nothing can come back while no module may run. An older service doesn't
+    /// know the question, and holds nothing.
+    pub async fn refuse_if_held(&self) -> Result<(), Refusal> {
+        let held = self
+            .client
+            .machine_status()
+            .await
+            .ok()
+            .and_then(|status| Held::from_state(&status.state));
+        match held {
+            Some(held) => Err(Refusal::new(held.code(), held.line())
+                .with_causes_from(Some(&json!({"causes": [held.cause()]})))),
+            None => Ok(()),
+        }
     }
 
     pub async fn installed(&self) -> Result<(String, BTreeMap<String, Installed>), Refusal> {

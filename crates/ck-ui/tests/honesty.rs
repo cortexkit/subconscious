@@ -1581,3 +1581,21 @@ fn a_log_that_cant_be_read_shows_its_error_not_an_empty_log() {
     let buf = render(&app, &s, 120, 36);
     assert!(row(&buf, 5).contains("No lines yet"), "{}", row(&buf, 5));
 }
+
+#[test]
+fn a_computer_that_waits_for_an_answer_says_so_instead_of_counting_problems() {
+    use subc_control::machine::{COPIED_COMPUTER_SENTENCE, REPLACED_COMPUTER_SENTENCE};
+    for sentence in [COPIED_COMPUTER_SENTENCE, REPLACED_COMPUTER_SENTENCE] {
+        let mut snap = Snapshot::fixture();
+        for module in &mut snap.modules.data {
+            module.status = Status::Stopped;
+            module.health_line = sentence.into();
+        }
+        for (w, h) in [(100, 30), (120, 36), (160, 50)] {
+            let line = row(&render(&App::new(Theme::test()), &snap, w, h), 3);
+            assert!(line.contains(sentence), "{w}: {line}");
+        }
+        let line = row(&render(&App::new(Theme::test()), &snap, 80, 24), 3);
+        assert!(line.contains(": ck machine"), "{line}");
+    }
+}

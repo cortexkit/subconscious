@@ -17,8 +17,8 @@ async fn control(
     .unwrap_or_else(|_| panic!("no channel-0 reply to {request}"))
 }
 
-const MACHINE: &str = "0123456789abcdef0123456789abcdef";
-const HERE: &str = "fedcba9876543210fedcba9876543210";
+pub(super) const MACHINE: &str = "0123456789abcdef0123456789abcdef";
+pub(super) const HERE: &str = "fedcba9876543210fedcba9876543210";
 const OLD: &str = "abcdef0123456789abcdef0123456789";
 const PARTS: &[&str] = &[
     CARRY,
@@ -33,18 +33,18 @@ const PARTS: &[&str] = &[
     "fixture-e",
 ];
 
-fn fingerprint(id: &str) -> String {
+pub(super) fn fingerprint(id: &str) -> String {
     format!(
         "{:x}",
         Sha256::digest(format!("cortexkit-system/v1\n{MACHINE}\n{id}"))
     )
 }
 
-fn record(root: &Path) -> PathBuf {
+pub(super) fn record(root: &Path) -> PathBuf {
     root.join("data/cortexkit/machine-id.system")
 }
 
-fn mark_copy(root: &Path) {
+pub(super) fn mark_copy(root: &Path) {
     fs::write(
         record(root),
         json!({"v": 1, "system": fingerprint(OLD), "extra": true}).to_string(),
@@ -103,7 +103,7 @@ pub(super) fn command(command: &mut Command, root: &Path, port: u16) {
 }
 
 impl Rig {
-    async fn machine_local(&self) -> SubcConsumer {
+    pub(super) async fn machine_local(&self) -> SubcConsumer {
         SubcConsumer::connect_local(&self.connection, Default::default())
             .await
             .unwrap()
@@ -122,7 +122,7 @@ impl Rig {
         wire
     }
 
-    async fn restart_machine(&mut self, system: &str) {
+    pub(super) async fn restart_machine(&mut self, system: &str) {
         let port =
             subc_transport::connection_file::read_for_client_with_local_endpoint(&self.connection)
                 .map(|connection| connection.info.endpoints[0].port)
@@ -156,7 +156,7 @@ impl Rig {
         .unwrap_or_else(|_| panic!("the machine daemon did not restart: {}", self.logs()));
     }
 
-    fn starts(&self, id: &str) -> Vec<String> {
+    pub(super) fn starts(&self, id: &str) -> Vec<String> {
         fs::read_to_string(self.root.join(format!("{id}.started")))
             .unwrap_or_default()
             .lines()

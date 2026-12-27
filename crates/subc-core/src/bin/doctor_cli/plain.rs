@@ -4,6 +4,8 @@ use std::{
     io::{self, Write},
 };
 
+use subc_core::machine::Held;
+
 use super::doctor::{DoctorReport, Finding, Layer, ModuleCheckMode, ModuleOutcome, Severity};
 
 #[derive(Default, Clone, Copy)]
@@ -18,6 +20,13 @@ pub(super) fn write_summary(
     options: Options,
     local_time: &impl Display,
 ) -> io::Result<()> {
+    if let Some(held) = report
+        .findings
+        .iter()
+        .find_map(|finding| Held::from_code(finding.id.strip_prefix("service.")?))
+    {
+        writeln!(out, "{}\n", held.line())?;
+    }
     writeln!(out, "ck doctor · this computer · {local_time}\n")?;
 
     let waiting = if options.verbose {
@@ -519,6 +528,11 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
                 .command("Enter its password", command),
             None => P::say(&finding.summary),
         },
+        (Layer::Service, "service.copied_computer" | "service.replaced_computer") => {
+            // The command stands below, where every finding has its own.
+            let message = finding.summary.trim_end_matches(": ck machine");
+            P::say(message).run(text("command").unwrap_or("ck machine"))
+        }
         (Layer::Service, "service.no_safety_level") => {
             P::say(&finding.summary).run(text("command").unwrap_or("ck safety"))
         }

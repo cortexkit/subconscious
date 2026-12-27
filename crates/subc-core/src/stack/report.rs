@@ -8,6 +8,7 @@ use subc_control::{
 use subc_daemon::{ExecutableIdentity, RecordReadError};
 
 use crate::causes::{self, hub};
+use crate::machine::Held;
 use crate::setup::left_over::{terminal_block, LeftOver, RecoveryKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -226,6 +227,10 @@ pub struct StackStatus {
     /// `ck` fills it in, because it asks more than the service manager and the
     /// service.
     pub unfinished: Option<Vec<LeftOver>>,
+    /// Why the service starts no module here, if the person has to say first which
+    /// of two computers counts.
+    #[serde(skip)]
+    pub(super) held: Option<Held>,
     #[serde(skip)]
     vault_causes: Vec<Value>,
 }
@@ -234,8 +239,13 @@ impl Serialize for StackStatus {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut report = Self::serialize(self, serde_json::value::Serializer)
             .map_err(serde::ser::Error::custom)?;
+        let mut entries = Vec::new();
+        entries.extend(self.held.map(Held::cause));
         if self.manager_error.is_some() {
-            report["causes"] = json!([causes::new(hub::STACK_MANAGER_ERROR)]);
+            entries.push(causes::new(hub::STACK_MANAGER_ERROR));
+        }
+        if !entries.is_empty() {
+            report["causes"] = json!(entries);
         }
         if let (Some(items), Some(rows)) = (&self.unfinished, report["unfinished"].as_array_mut()) {
             for (item, row) in items.iter().zip(rows) {
@@ -311,6 +321,7 @@ impl StackStatus {
             modules: Vec::new(),
             menu: None,
             unfinished: None,
+            held: None,
             vault_causes: Vec::new(),
         }
     }
@@ -320,13 +331,18 @@ impl StackStatus {
     }
 
     pub fn human(&self) -> String {
-        let mut lines = vec![format!(
+        let mut lines: Vec<_> = self
+            .held
+            .map(|held| held.line().into())
+            .into_iter()
+            .collect();
+        lines.push(format!(
             "Stack status ({})\nManager: {}; stopped marker: {}; login start: {}\nService: pid {}, start time {}, version {}",
             label(self.source), label(self.manager), label(self.stopped_marker), self.login_start,
             self.daemon_pid.map_or_else(|| "unknown".into(), |pid| pid.to_string()),
             self.daemon_start_time.map_or_else(|| "unknown".into(), |time| time.to_string()),
             self.daemon_version,
-        )];
+        ));
         if let Some(error) = &self.manager_error {
             lines.push(format!("Manager query failed: {error}"));
         }
@@ -785,6 +801,20 @@ mod tests {
             );
             let wire = serde_json::to_value(&report).unwrap();
             assert_eq!(wire["stopped_by_person"], stopped_by_person);
+        }
+    }
+
+    #[test]
+    fn stack_status_of_a_held_computer_says_so_first() {
+        for held in [Held::Copied, Held::Replaced] {
+            let mut report = StackStatus::new(Running, Absent, On);
+            report.held = Some(held);
+            assert_eq!(report.human().lines().next(), Some(held.line()));
+            let wire = serde_json::to_value(&report).unwrap();
+            assert_eq!(
+                wire["causes"],
+                json!([{"code": held.code(), "group": "other", "module": "subc"}])
+            );
         }
     }
 

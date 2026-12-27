@@ -1,4 +1,5 @@
 use super::CkError;
+use subc_core::machine::Held;
 use subc_protocol::{error_codes::APPROVAL_DECLINED, ErrorBody};
 
 impl CkError {
@@ -13,6 +14,11 @@ impl CkError {
             {
                 Self::ApprovalTimedOut
             }
+            Ok(error) if Held::in_refusal(&error).is_some() => Self::Rejected {
+                message: Held::in_refusal(&error)
+                    .map_or_else(String::new, |held| held.line().into()),
+                code: Some(error.code),
+            },
             Ok(error) => Self::Rejected {
                 message: format!("{} — {}", error.code, subc_core::refusal_text(&error)),
                 code: Some(error.code),

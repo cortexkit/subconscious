@@ -1,7 +1,7 @@
 use super::ck_external::{external_domain_candidates, probe_external_domains, ExternalDomain};
 use super::{
-    activity, app_cli, ck_hub, config_cli, doctor_cli, safety_cli, stack_cli, CATALOG_HELP,
-    DAEMON_HELP, HEALTH_HELP, MACHINE_HELP, MODULE_HELP, PROVENANCE_HELP, QUOTA_HELP, ROUTES_HELP,
+    activity, app_cli, ck_hub, config_cli, doctor_cli, machine_cli, safety_cli, stack_cli,
+    CATALOG_HELP, DAEMON_HELP, HEALTH_HELP, MODULE_HELP, PROVENANCE_HELP, QUOTA_HELP, ROUTES_HELP,
     SETUP_HELP, UPGRADE_HELP,
 };
 
@@ -46,7 +46,7 @@ pub(super) const BUILTIN_DOMAINS: &[&str] = &[
 const TOP_HELP_BASE: &str = "ck — CortexKit operator CLI\n\nusage:\n  ck [--subc <connection-file>] [--json] <domain> [<verb>] [<args>]\n\ndomains:\n  setup     plan and apply the managed CortexKit installation\n  upgrade   plan managed component upgrades\n  config    status, show, plan, apply, stamp, unstamp, history, rollback, place-program\n  module    supervised modules: list, status, resources, profile, stderr, terminals, restart, stop, start, rescan, release\n  catalog   what is registered on the wire (not the supervised roster)
   routes    live consumers for one module or the whole service\n  provenance service-attested and module-declared build/process facts\n  health    one-line health for every supervised module\n  quota     AI-provider quota and usage windows\n  daemon    inspect, triage, lint, or upgrade the CortexKit service in place
   doctor    diagnose the stack and modules; --issue saves or files sanitized reports
-  machine   this machine's id: show it, or adopt a restored one
+  machine   after CortexKit was copied: say which computer counts
   hub       move or inspect the message-bus hub
   activity  consequential Fonso and module events
   app       open desktop apps or manage trusted development builds
@@ -74,7 +74,7 @@ pub(super) fn topic_help(topic: Option<&str>) -> String {
         Some("health") => HEALTH_HELP,
         Some("daemon") => DAEMON_HELP,
         Some("doctor") => doctor_cli::HELP,
-        Some("machine") => MACHINE_HELP,
+        Some("machine") => machine_cli::HELP,
         Some("activity") => activity::HELP,
         Some("app") => app_cli::HELP,
         Some("stack") => stack_cli::HELP,

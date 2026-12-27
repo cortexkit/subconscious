@@ -103,7 +103,7 @@ pub(crate) mod systemd_unit;
 #[cfg(all(test, unix))]
 mod test_downloads;
 #[cfg(all(test, unix))]
-mod test_exec;
+pub(crate) mod test_exec;
 pub mod text;
 mod uninstall;
 #[doc(hidden)]

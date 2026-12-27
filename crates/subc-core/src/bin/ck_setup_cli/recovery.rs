@@ -1195,7 +1195,7 @@ fn bounded<T>(timeout: Duration, run: impl std::future::Future<Output = T>) -> O
     .ok()
 }
 
-fn read_import_path(
+pub(in super::super) fn read_import_path(
     input: &mut impl io::BufRead,
     output: &mut impl Write,
 ) -> io::Result<Option<PathBuf>> {
@@ -1466,7 +1466,7 @@ impl Runner for TerminalRunner<'_, '_> {
     }
 }
 
-fn child_interrupted(status: std::process::ExitStatus) -> bool {
+pub(in super::super) fn child_interrupted(status: std::process::ExitStatus) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;

@@ -828,6 +828,61 @@
       "about": "The set of data that would be deleted no longer matches the plan."
     },
     {
+      "code": "machine_bad_args",
+      "group": "input",
+      "about": "This version does not understand the request about which computer counts. Check for updates."
+    },
+    {
+      "code": "machine_keep_both_not_yet",
+      "group": "update",
+      "about": "This version cannot keep both computers yet. Nothing runs on the copied one until then."
+    },
+    {
+      "code": "machine_needs_person",
+      "group": "input",
+      "about": "The saved keys need a recovery key or a password, and nobody could be asked for it here."
+    },
+    {
+      "code": "machine_not_waiting",
+      "group": "other",
+      "about": "This computer is not waiting for a decision about which computer counts."
+    },
+    {
+      "code": "machine_service_too_old",
+      "group": "update",
+      "about": "The running service is too old to ask which computer counts. Install the update."
+    },
+    {
+      "code": "machine_service_unreadable",
+      "group": "connection",
+      "about": "The service did not say whether this computer was copied. Check that it runs, then try again."
+    },
+    {
+      "code": "machine_state_changed",
+      "group": "other",
+      "about": "This computer's state has changed since the person was asked. Show the question again."
+    },
+    {
+      "code": "machine_vault_closed",
+      "group": "vault_locked",
+      "about": "The saved keys do not open on this computer. Use the recovery key or the password."
+    },
+    {
+      "code": "machine_vault_not_opened",
+      "group": "vault_locked",
+      "about": "The saved keys could not be opened from here. Use the terminal on this computer."
+    },
+    {
+      "code": "machine_vault_too_old",
+      "group": "update",
+      "about": "The Credential Vault is too old to say whether the saved keys open here. Install the update."
+    },
+    {
+      "code": "machine_vault_unsure",
+      "group": "other",
+      "about": "The Credential Vault could not say whether the saved keys open here. Try again."
+    },
+    {
       "code": "message_hub_missing",
       "group": "connection",
       "about": "Shared rooms, locations, and memory sharing are waiting for a message hub. Set up a hub."

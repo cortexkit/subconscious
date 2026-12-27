@@ -315,6 +315,12 @@ impl Finding {
         self
     }
 
+    /// For a finding whose reason is the service's own, not one of `ck`.
+    pub(super) fn because(mut self, cause: cortexkit_causes::Cause) -> Self {
+        self.causes = Some(crate::causes::one(cause));
+        self
+    }
+
     pub(super) fn with_origin(
         mut self,
         origin: Option<&cortexkit_causes::Causes>,
@@ -399,12 +405,15 @@ impl Finding {
     fn sort_key(&self) -> (u8, Layer, Severity, &str, &str, &str, &str, Option<&str>) {
         (
             // A pending account deletion leads the report so a reader sees it
-            // before ordinary stack problems. A locked vault comes next, because
-            // other problems follow from it.
+            // before ordinary stack problems. A held computer and then a locked
+            // vault come next, because other problems follow from them.
             match self.id.as_str() {
                 super::account_checks::FINDING_ID => 0,
-                super::module_checks::VAULT_LOCKED => 1,
-                _ => 2,
+                super::module_checks::COMPUTER_COPIED | super::module_checks::COMPUTER_REPLACED => {
+                    1
+                }
+                super::module_checks::VAULT_LOCKED => 2,
+                _ => 3,
             },
             self.layer,
             self.severity,

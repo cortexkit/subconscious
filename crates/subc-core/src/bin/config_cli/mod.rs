@@ -420,7 +420,9 @@ mod tests {
             assert_eq!(got.to_string(), digest);
         }
         assert!(parse(&["revert".into()]).is_err());
-        let error = parse(&["revert".into(), "bad".into()]).unwrap_err();
+        let Err(error) = parse(&["revert".into(), "bad".into()]) else {
+            panic!("\"bad\" isn't a digest");
+        };
         assert!(
             error.to_string().contains("ck config plan shows"),
             "{error}"

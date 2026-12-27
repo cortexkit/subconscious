@@ -2,13 +2,13 @@
 
 The wire fields, message identity rules, codec boundary and producer obligations below are fixed for the owned-harness integration: the `llm-runner` module drives the model loop and calls the transform, unlike a plugin attached to a third-party host. §7 defines the version.
 
-Scope: the OWN-HARNESS leg (llm-runner as producer). MITM and plugin legs later;
-leg-dependent decisions pin the own-harness resolution and mark the MITM slot.
+Scope: the OWN-HARNESS leg (llm-runner as producer). No plugin in OpenCode or Pi
+takes part: the module works through the runners, and the plugin line ended with
+0.49. Leg-dependent decisions pin the own-harness resolution and mark the MITM slot.
 
 Consolidates the five codec-boundary ledger items + the wave-2 wire rulings.
 References: magic-context/docs/specs/ck-message.md (CK#1),
-magic-context/docs/specs/codec.md (#2), docs/magic-context-plugin-connection.md
-(#4), docs/magic-context-cache-policy.md (#6).
+magic-context/docs/specs/codec.md (#2), docs/magic-context-cache-policy.md (#6).
 
 ---
 
@@ -157,8 +157,7 @@ the live-append site and the replay-reconstruct sites.
 ### 3.2.1 The mid stability contract is TWO-WAY (all codecs, not just llm-runner)
 
 3.2 pins llm-runner's basis; this is the general obligation every codec that
-produces `mid`s must satisfy — the plugin/codec leg (OpenCode/Pi), the CC MITM
-leg, and any future producer. A `mid` is a STABLE PER-MESSAGE IDENTITY across
+produces `mid`s must satisfy — the CC MITM leg and any future producer. A `mid` is a STABLE PER-MESSAGE IDENTITY across
 passes, which is TWO directions, both load-bearing:
 
 1. **No reuse** — a `mid` never maps to different content across passes. A

@@ -121,7 +121,7 @@ pub struct RuntimeOwner {
     #[cfg(test)]
     pub(crate) project_carry_test: Mutex<ProjectCarryTest>,
     user_file_refusals: Mutex<BTreeMap<String, subc_config::Digest>>,
-    /// Who changed which settings file, as Code Tools told it.
+    /// Who changed which settings file, as the Agent Foundational Toolkit told it.
     edit_notes: Mutex<super::edit_notes::EditNotes>,
     /// Which changes of projects' files a person has still to be asked about, or
     /// was. Read from its file at the first use.

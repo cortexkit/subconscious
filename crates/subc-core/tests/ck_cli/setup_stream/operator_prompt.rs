@@ -1285,7 +1285,7 @@ printf '{{\"schema\":\"ck.doctor-check/v1\",\"findings\":[%s]}}\\n' \"$finding\"
         String::from_utf8_lossy(&output.stdout).into_owned()
     }
 
-    /// The setting is a fault of the computer, and Code Tools reports it, too.
+    /// The setting is a fault of the computer, and the Agent Foundational Toolkit reports it, too.
     #[test]
     fn ck_doctor_says_once_that_programs_may_look_into_each_other() {
         const MODULES: &str = "Commands get no saved keys here";

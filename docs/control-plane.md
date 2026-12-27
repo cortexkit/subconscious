@@ -1701,7 +1701,7 @@ every Fonso, so it tells the service with `config.edit_note`:
 - `description` is optional: the command's own description, in the Fonso's words. The
   service keeps one line of at most 300 characters and drops control characters.
 
-Only Agent Foundational Toolkit may send it (`reserved:aft`), others get `caller_forbidden`. The op
+Only the Agent Foundational Toolkit may send it (`reserved:aft`), others get `caller_forbidden`. The op
 stands in the `HELLO_ACK`'s list of operations. A service that doesn't list it, such as the
 one in core 0.25.43, doesn't know it yet, and its plans name nobody. The reply is
 `{"op": "config.edit_note", "recorded": true}`, or `false` for a file that the service
@@ -3957,7 +3957,7 @@ They do not count other replies or timeouts as failures.
 | `catalog.update_role_declarations` | Request | Replace the module's complete `role_declarations` map, or clear it with `{}`, without changing provider roles, capabilities or readiness. Served since daemon 0.44.9. |
  | `supervisor.live_roots` | Request | Count live and pending routes per canonical project root, also including the workdir of each bound scoped route. A route contributes once when both paths match. |
  | `config.fleet_deliver` | Request | Deliver fleet setting records with the fleet's device keys; reserved key registry module only (section 5.2). |
- | `config.edit_note` | Request | Say who changed a settings file; Code Tools only ([Who changed a settings file](#who-changed-a-settings-file)). |
+ | `config.edit_note` | Request | Say who changed a settings file; the Agent Foundational Toolkit only ([Who changed a settings file](#who-changed-a-settings-file)). |
 | `trust.keys_get` | Request | Return the stored signed list of CortexKit signing keys, or refresh it first with `"refresh":true`. [Signing key list](#signing-key-list) has the request, the reply and when a daemon serves the operation. A daemon that is built with the `key-list` feature but has no source for the list refuses a module with `not_available`. |
 | `scope.sync`, `scope.apply`, `scope.describe` | Request | Register, change and read scopes. See [`scopes.md`](scopes.md). |
 | `scope.watch` | Subscription | Snapshot and follow the lifetime of selected scope epochs (below). |

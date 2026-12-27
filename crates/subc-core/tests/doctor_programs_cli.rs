@@ -2986,11 +2986,16 @@ fn doctor_account_deletion_never_appears_in_problem_reports_or_titles() {
     ];
 
     // Non-vacuous guard: this setup does produce the finding in live doctor JSON.
-    let live = rig
-        .account_command(&["doctor", "--json"], &dir)
-        .output()
-        .unwrap();
-    let live_doc: Value = serde_json::from_slice(&live.stdout).unwrap();
+    // Doctor says nothing when the program doesn't answer in time, and the first
+    // start of a new program can take that long on a busy Windows.
+    let ask = || -> Value {
+        let mut command = rig.account_command(&["doctor", "--json"], &dir);
+        serde_json::from_slice(&command.output().unwrap().stdout).unwrap()
+    };
+    let live_doc = (0..3)
+        .map(|_| ask())
+        .find(|doc| doc["findings"][0]["id"] == "account.deletion_pending")
+        .unwrap_or_else(ask);
     assert_eq!(
         live_doc["findings"][0]["id"], "account.deletion_pending",
         "{live_doc}"

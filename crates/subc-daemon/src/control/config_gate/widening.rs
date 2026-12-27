@@ -147,14 +147,25 @@ impl ControlHandler {
         Ok(())
     }
 
-    async fn development_approval_facts(&self, connection: ConnectionId) -> ApprovalFacts {
+    /// Asks on a paired device what a program that somebody built itself may
+    /// offer. That isn't a change of settings, and no public version sends it:
+    /// it goes with the other shortcut for paired devices, which is off.
+    pub(super) async fn development_approval_facts(
+        &self,
+        connection: ConnectionId,
+    ) -> ApprovalFacts {
+        let phone = if self.operator_app_policy.phone_enabled {
+            self.config_phone_surface().await
+        } else {
+            None
+        };
         ApprovalFacts {
             connection: connection.get(),
             owner_uid: true,
             desktop_app: false,
             attested_operator_app: false,
             os_prompt_available: false,
-            phone: self.config_phone_surface().await,
+            phone,
             caller: Default::default(),
         }
     }

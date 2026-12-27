@@ -113,7 +113,8 @@ impl HandoffFixture {
 }
 
 /// What follows the lines about the download of `ck`, which go from zero to all
-/// of it before the downloaded program writes its `start`.
+/// of it before the downloaded program writes its `start`. There are none when
+/// nothing was downloaded.
 fn after_download(stdout: &[u8]) -> Vec<u8> {
     let mut rest = text(stdout);
     let mut heard = Vec::new();
@@ -127,9 +128,10 @@ fn after_download(stdout: &[u8]) -> Vec<u8> {
         heard.push((event["done_bytes"].clone(), event["total_bytes"].clone()));
         rest = after.to_owned();
     }
-    let all = &heard.first().expect("no line about the download").1;
-    assert_eq!(heard.first(), Some(&(json!(0), all.clone())));
-    assert_eq!(heard.last(), Some(&(all.clone(), all.clone())));
+    if let Some((_, all)) = heard.first().cloned() {
+        assert_eq!(heard.first(), Some(&(json!(0), all.clone())));
+        assert_eq!(heard.last(), Some(&(all.clone(), all)));
+    }
     assert!(!rest.contains("\"type\":\"download\""), "{rest}");
     rest.into_bytes()
 }

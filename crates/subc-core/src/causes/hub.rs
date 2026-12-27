@@ -8,6 +8,9 @@ use super::{new, Definition};
 pub use super::setup::{CANNOT_VERIFY, NOT_INSTALLED, SERVICE_NOT_RUNNING};
 
 const COMPUTER: StaticValueSpec = StaticValueSpec::thing("computer", ThingOf::COMPUTER).optional();
+/// In causes that also speak of this computer.
+const MAIN_COMPUTER: StaticValueSpec =
+    StaticValueSpec::thing("main_computer", ThingOf::COMPUTER).optional();
 const COUNT: StaticValueSpec = StaticValueSpec::new("count", ValueType::Count).optional();
 const WAIT: StaticValueSpec = StaticValueSpec::new("wait", ValueType::Duration).optional();
 const VERSION: StaticValueSpec = StaticValueSpec::new("version", ValueType::Count).optional();
@@ -50,8 +53,8 @@ definitions! {
     HUB_CHANGE_REFUSED, "hub_change_refused", OTHER, "Connected Devices refused to select the other main computer. Check for updates on all computers.";
     HUB_CHANGE_UNCONFIRMED, "hub_change_unconfirmed", CONNECTION, "The change of main computer could not be confirmed. Check hub status before trying again.";
     HUB_NOT_NAMED, "hub_not_named", CONNECTION, "The other computer has not yet said which main computer it uses. Check that it is on and connected.", [COMPUTER];
-    HUB_PEER_AWAY, "hub_peer_away", CONNECTION, "This computer cannot reach the main computer. Shared projects do not change here until it reconnects.", [COMPUTER];
-    HUB_SIGNED_OUT, "hub_signed_out", SIGN_IN, "This computer is signed out and can only reach computers on the same network. Sign in on this computer.", [COMPUTER];
+    HUB_PEER_AWAY, "hub_peer_away", CONNECTION, "This computer cannot reach the main computer. Shared projects do not change here until it reconnects.", [MAIN_COMPUTER];
+    HUB_SIGNED_OUT, "hub_signed_out", SIGN_IN, "This computer is signed out and can only reach computers on the same network. Sign in on this computer.", [MAIN_COMPUTER];
     HUB_UNAVAILABLE, "hub_unavailable", CONNECTION, "The fleet's main computer did not answer. Check that it is on and connected.", [COMPUTER];
     HUB_UNKNOWN, "hub_unknown", UPDATE, "The other computer did not say clearly which main computer it uses. Check for updates on all computers.", [COMPUTER];
     JOIN_AGENT_ARCHIVED_IN_FLEET, "join_agent_archived_in_fleet", SETTINGS, "A Fonso is archived in the other fleet. Restore it there before joining.";
@@ -74,15 +77,15 @@ definitions! {
     NO_JOIN_PENDING, "no_join_pending", NOT_FOUND, "No join is waiting for confirmation any more. Start a new join if needed.";
     NOT_PAIRED, "not_paired", CONNECTION, "The chosen computer is not paired with this one. Pair the computers before joining.";
     OLD_HUB_UNKNOWN, "old_hub_unknown", CONNECTION, "This computer could not say which main computer it uses. Wait a moment and try again.";
-    PAIR_WITH_HUB, "pair_with_hub", CONNECTION, "This computer is not paired with the fleet's main computer. Pair with it before joining.", [COMPUTER];
+    PAIR_WITH_HUB, "pair_with_hub", CONNECTION, "This computer is not paired with the fleet's main computer. Pair with it before joining.", [MAIN_COMPUTER];
     PENDING_WRITES, "pending_writes", WAIT, "The earlier main computer has not confirmed some changes. Select it again and let the changes reach it before joining.", [COMPUTER, COUNT];
     REPORT_CHANGED, "report_changed", WAIT, "What comes along changed after the report was shown. Review the new list before trying again.";
     REPORT_OF_ANOTHER_HUB, "report_of_another_hub", SETTINGS, "The report of what comes along is for another main computer. Check hub status before retrying.";
-    REPORT_TIMEOUT, "report_timeout", CONNECTION, "This computer uses the new main computer, but the other computers have not let it in. Check that the main computer is awake and connected.", [COMPUTER];
+    REPORT_TIMEOUT, "report_timeout", CONNECTION, "This computer uses the new main computer, but the other computers have not let it in. Check that the main computer is awake and connected.", [MAIN_COMPUTER];
     REPORT_UNREADABLE, "report_unreadable", CONNECTION, "The report of what comes along could not be read. Wait a moment and try again.";
     SEVERAL_COMPUTERS, "several_computers", INPUT, "Several paired computers have that name. Rename one and try again.";
     STATUS_UNREAD, "status_unread", CONNECTION, "CortexKit could not check for a waiting join. Wait a moment and try again.";
-    STILL_CONNECTING, "still_connecting", WAIT, "This computer is still connecting to the main computer. Check that it is on and connected.", [COMPUTER];
+    STILL_CONNECTING, "still_connecting", WAIT, "This computer is still connecting to the main computer. Check that it is on and connected.", [MAIN_COMPUTER];
     STACK_CONTAINER_UNPROVEN, "stack_container_unproven", OTHER, "A program was not stopped because CortexKit could not verify that it still runs inside this installation.", [PROGRAM];
     STACK_EXECUTABLE_CHANGED, "stack_executable_changed", OTHER, "A program was not stopped because it no longer matches the one CortexKit started.", [PROGRAM];
     STACK_IDENTITY_UNREADABLE, "stack_identity_unreadable", OTHER, "A program was not stopped because CortexKit could not read its identity.", [PROGRAM];
@@ -130,7 +133,17 @@ pub fn thing(mut cause: Cause, key: &str, id: &str, name: Option<&str>) -> Cause
 }
 
 pub fn computer(definition: Definition, id: &str, name: Option<&str>) -> Cause {
-    thing(new(definition), "computer", id, name)
+    with_computer(new(definition), id, name)
+}
+
+/// Name the computer that `cause` is about, in the value that its definition has.
+pub fn with_computer(cause: Cause, id: &str, name: Option<&str>) -> Cause {
+    let main = DEFINITIONS.iter().any(|definition| {
+        definition.code == cause.code
+            && (definition.values.iter()).any(|value| value.name == MAIN_COMPUTER.name)
+    });
+    let key = if main { MAIN_COMPUTER } else { COMPUTER }.name;
+    thing(cause, key, id, name)
 }
 
 pub fn with_number(cause: Cause, key: &str, number: Option<u64>) -> Cause {

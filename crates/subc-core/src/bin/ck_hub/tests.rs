@@ -882,8 +882,8 @@ async fn status_says_why_this_computer_is_not_connected_to_its_hub() {
                         "hub_peer_away"
                     }
                 );
-                assert_eq!(cause["values"]["computer"]["id"], PEER);
-                assert_eq!(cause["values"]["computer"]["name"], name);
+                assert_eq!(cause["values"]["main_computer"]["id"], PEER);
+                assert_eq!(cause["values"]["main_computer"]["name"], name);
                 assert!(cause.get("started").is_none());
             } else {
                 let hub = name.as_str().unwrap_or("unnamed");

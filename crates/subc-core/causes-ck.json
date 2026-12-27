@@ -517,7 +517,7 @@
       "about": "This computer cannot reach the main computer. Shared projects do not change here until it reconnects.",
       "values": [
         {
-          "name": "computer",
+          "name": "main_computer",
           "type": "thing",
           "of": "computer",
           "optional": true
@@ -530,7 +530,7 @@
       "about": "This computer is signed out and can only reach computers on the same network. Sign in on this computer.",
       "values": [
         {
-          "name": "computer",
+          "name": "main_computer",
           "type": "thing",
           "of": "computer",
           "optional": true
@@ -1273,7 +1273,7 @@
       "about": "This computer is not paired with the fleet's main computer. Pair with it before joining.",
       "values": [
         {
-          "name": "computer",
+          "name": "main_computer",
           "type": "thing",
           "of": "computer",
           "optional": true
@@ -1606,7 +1606,7 @@
       "about": "This computer uses the new main computer, but the other computers have not let it in. Check that the main computer is awake and connected.",
       "values": [
         {
-          "name": "computer",
+          "name": "main_computer",
           "type": "thing",
           "of": "computer",
           "optional": true
@@ -1812,7 +1812,7 @@
       "about": "This computer is still connecting to the main computer. Check that it is on and connected.",
       "values": [
         {
-          "name": "computer",
+          "name": "main_computer",
           "type": "thing",
           "of": "computer",
           "optional": true

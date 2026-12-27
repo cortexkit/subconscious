@@ -4184,7 +4184,7 @@ dependencies = [
 
 [[package]]
 name = "subc-config"
-version = "0.2.18"
+version = "0.2.19"
 dependencies = [
  "regex",
  "ryu",

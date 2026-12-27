@@ -405,7 +405,7 @@ fn safety_display_uses_matched_levels_and_escapes_all_untrusted_text() {
     text::status(&status, &|line| shown.borrow_mut().push(line.to_owned()));
     let shown = shown.into_inner().join("\n");
     assert!(shown.contains("Settings protection: on"));
-    assert!(shown.contains("still runs the previous value"));
+    assert!(shown.contains(r"Name\u202E doesn't use the newest approved settings yet."));
     assert!(shown.contains(r"CortexKit can't read the settings file of other: bad\u202E\u000Akey."));
     assert!(!shown.contains('\u{202e}'));
 }

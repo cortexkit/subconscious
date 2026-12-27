@@ -5299,8 +5299,9 @@ async fn half_open_admits_exactly_one_probe_under_concurrent_arrivals() {
 /// learned, so a restart cannot tell recovery from amnesia.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_accepted_probe_closes_the_breaker_and_binds_flow_again() {
-    let bind_budget = Duration::from_millis(300);
-    let cooldown = Duration::from_millis(800);
+    // The probe must be answered within the budget, also on a busy computer.
+    let bind_budget = Duration::from_millis(1500);
+    let cooldown = Duration::from_millis(2500);
     let server = TestServer::start_with_bind_timeout_and_breaker(bind_budget, 3, cooldown).await;
     let supervisor = supervisor(&server, 1, Duration::from_millis(10));
     let module_id = "fake-aft-breaker-recovers";

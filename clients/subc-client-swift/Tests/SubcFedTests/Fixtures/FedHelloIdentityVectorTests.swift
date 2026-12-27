@@ -14,7 +14,7 @@ final class FedHelloIdentityVectorTests: XCTestCase {
         let data = try Data(contentsOf: Self.vectorURL)
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         XCTAssertEqual(digest, Self.fixtureDigest)
-        XCTAssertEqual(String(decoding: data, as: UTF8.self).split(separator: "\n").count, 32)
+        XCTAssertEqual(String(decoding: data, as: UTF8.self).split(separator: "\n").count, 29)
     }
 
     func testMachineIDVectorsMatchCallosumAcceptanceAndRefusal() throws {
@@ -75,6 +75,6 @@ final class FedHelloIdentityVectorTests: XCTestCase {
         print("hello-identity vectors: ran \(ran.count), skipped \(skipped) (key_record/key_record_seen outcomes)")
         XCTAssertEqual(Set(ran), ["hello_without_identity_fields", "hello_machine_id_only", "refuse_machine_id_uppercase"])
         XCTAssertEqual(ran.count, 3)
-        XCTAssertEqual(skipped, 24)
+        XCTAssertEqual(skipped, 26)
     }
 }

@@ -53,6 +53,8 @@ static void start_child(int signal) {
     (void)signal;
     if (fork()) return;
     prctl(PR_SET_PDEATHSIG, SIGKILL);
+    /* As after the start of another program: that one can be looked into. */
+    prctl(PR_SET_DUMPABLE, 1);
     _exit(connect_and_stay());
 }
 

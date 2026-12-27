@@ -4198,7 +4198,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.52.28"
+version = "0.52.29"
 dependencies = [
  "serde",
  "serde_json",
@@ -4423,7 +4423,7 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.40.19"
+version = "0.40.20"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-causes",

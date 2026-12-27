@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.29
+
+- `WITHOUT_A_QUESTION_HERE` names the part's page in Alfonso, which can ask for a change of its settings, and no longer a page that doesn't list waiting files.
+
 ## 0.52.28
 
 - Expose a module's optional causes in cached and fresh supervisor health replies without changing the existing response variants.

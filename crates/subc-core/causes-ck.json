@@ -452,17 +452,6 @@
       "about": "A Fonso stays behind because it runs on another computer. Review what will come along before joining.",
       "values": [
         {
-          "name": "fonso",
-          "type": "thing",
-          "of": "fonso",
-          "optional": true
-        },
-        {
-          "name": "name",
-          "type": "name",
-          "optional": true
-        },
-        {
           "name": "computer",
           "type": "thing",
           "of": "computer",
@@ -470,6 +459,17 @@
         },
         {
           "name": "computer_name",
+          "type": "name",
+          "optional": true
+        },
+        {
+          "name": "fonso",
+          "type": "thing",
+          "of": "fonso",
+          "optional": true
+        },
+        {
+          "name": "name",
           "type": "name",
           "optional": true
         }
@@ -517,7 +517,7 @@
       "about": "This computer cannot reach the main computer. Shared projects do not change here until it reconnects.",
       "values": [
         {
-          "name": "computer",
+          "name": "main_computer",
           "type": "thing",
           "of": "computer",
           "optional": true
@@ -530,7 +530,7 @@
       "about": "This computer is signed out and can only reach computers on the same network. Sign in on this computer.",
       "values": [
         {
-          "name": "computer",
+          "name": "main_computer",
           "type": "thing",
           "of": "computer",
           "optional": true
@@ -968,14 +968,14 @@
       "about": "Not all settings problems fit in the report. Fix the listed problems and check again.",
       "values": [
         {
-          "name": "module",
-          "type": "thing",
-          "of": "module",
+          "name": "count",
+          "type": "count",
           "optional": true
         },
         {
-          "name": "count",
-          "type": "count",
+          "name": "module",
+          "type": "thing",
+          "of": "module",
           "optional": true
         }
       ]
@@ -1273,7 +1273,7 @@
       "about": "This computer is not paired with the fleet's main computer. Pair with it before joining.",
       "values": [
         {
-          "name": "computer",
+          "name": "main_computer",
           "type": "thing",
           "of": "computer",
           "optional": true
@@ -1461,14 +1461,14 @@
       "about": "More project settings are unused than fit in the report. Review the project settings.",
       "values": [
         {
-          "name": "module",
-          "type": "thing",
-          "of": "module",
+          "name": "count",
+          "type": "count",
           "optional": true
         },
         {
-          "name": "count",
-          "type": "count",
+          "name": "module",
+          "type": "thing",
+          "of": "module",
           "optional": true
         }
       ]
@@ -1606,7 +1606,7 @@
       "about": "This computer uses the new main computer, but the other computers have not let it in. Check that the main computer is awake and connected.",
       "values": [
         {
-          "name": "computer",
+          "name": "main_computer",
           "type": "thing",
           "of": "computer",
           "optional": true
@@ -1812,7 +1812,7 @@
       "about": "This computer is still connecting to the main computer. Check that it is on and connected.",
       "values": [
         {
-          "name": "computer",
+          "name": "main_computer",
           "type": "thing",
           "of": "computer",
           "optional": true
@@ -1989,13 +1989,13 @@
       "about": "An update stopped before it finished. Review the update and undo it if offered.",
       "values": [
         {
-          "name": "title",
-          "type": "name",
+          "name": "step",
+          "type": "count",
           "optional": true
         },
         {
-          "name": "step",
-          "type": "count",
+          "name": "title",
+          "type": "name",
           "optional": true
         },
         {

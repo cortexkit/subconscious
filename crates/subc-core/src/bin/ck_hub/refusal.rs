@@ -29,7 +29,7 @@ pub(super) struct Refusal {
 impl Refusal {
     pub(super) fn with_computer(mut self, name: &Name) -> Self {
         if let Some(id) = &name.id {
-            self.cause = hub::thing(self.cause, "computer", id, name.given.as_deref());
+            self.cause = hub::with_computer(self.cause, id, name.given.as_deref());
         }
         self
     }

@@ -9,7 +9,7 @@ use crate::setup::{
     install_journal::{Action, End, Journal, JournalKind, Outcome, State, Step},
     install_lock,
     inventory::Inventory,
-    messages, PlatformObservation,
+    messages, release_notices, PlatformObservation,
 };
 use freshness::{FreshInstall, FreshInstallError, Inspection};
 use sha2::{Digest, Sha256};
@@ -125,7 +125,9 @@ pub(super) fn place_locked(
         tests::alter_published_file(&target).map_err(BootstrapError::local)?;
 
         recover_open(manifest, journal, &mut FileRecovery, false).map_err(BootstrapError::local)?;
-        verify_adopted(manifest, &target, metadata).map_err(BootstrapError::local)
+        verify_adopted(manifest, &target, metadata).map_err(BootstrapError::local)?;
+        release_notices::keep_for_placed_ck(root_of(manifest), source);
+        Ok(())
     });
     // The durable state, not the failed operation or its retry advice, determines
     // which command is safe to suggest. Keep the lock through this inspection.

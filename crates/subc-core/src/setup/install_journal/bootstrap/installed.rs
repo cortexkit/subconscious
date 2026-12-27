@@ -19,6 +19,7 @@ use crate::setup::{
     inventory::Inventory,
     messages,
     presentation::SetupLog,
+    release_notices,
 };
 use semver::Version;
 use serde_json::Value;
@@ -256,7 +257,9 @@ pub(in crate::setup) fn replace(
         )?;
         recover_open(&manifest, journal, &mut FileRecovery, false)
             .map_err(BootstrapError::local)?;
-        verify_adopted(&manifest, &target, metadata).map_err(BootstrapError::local)
+        verify_adopted(&manifest, &target, metadata).map_err(BootstrapError::local)?;
+        release_notices::keep_for_placed_ck(root, &prepared.path());
+        Ok(())
     });
     result
         .map(|()| metadata.executable_sha256.clone())

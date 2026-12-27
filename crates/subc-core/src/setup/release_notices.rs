@@ -170,6 +170,17 @@ pub(super) fn remove_for_program(
     Ok(())
 }
 
+/// Keep the license texts that were unpacked beside `source`, the `ck` that was
+/// just placed in an installation of ours. A first installation may hold nothing
+/// but `ck` before it is recorded, so this comes after that. `ck` works without
+/// them, and the next update writes them again, so a failure doesn't count.
+pub(in crate::setup) fn keep_for_placed_ck(root: &Path, source: &Path) {
+    let _ = read_file(&source.with_file_name(NAME)).and_then(|notices| {
+        let target = path(root, Component::Core, "ck")?;
+        write_unjournaled(&target, notices.as_deref())
+    });
+}
+
 pub(super) fn write_unjournaled(target: &Path, notices: Option<&str>) -> Result<(), String> {
     if !ensure_parents(target, notices.is_some())? {
         return Ok(());

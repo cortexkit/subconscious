@@ -1,5 +1,5 @@
 use super::*;
-use crate::setup::install_lock::InstallHold;
+use crate::setup::{install_lock::InstallHold, Component};
 use cortexkit_test_support::ScratchDir;
 use std::{cell::Cell, io::Write as _};
 
@@ -118,8 +118,12 @@ fn assert_no_retry_advice(message: &str) {
 #[test]
 fn returns_a_path_only_after_committed_adoption() {
     let fixture = Fixture::new();
+    let texts = fixture.source.with_file_name(release_notices::NAME);
+    fs::write(texts, "license texts").unwrap();
     let target = fixture.place().unwrap();
     assert_eq!(target, fixture.target());
+    let kept = release_notices::path(&fixture.root, Component::Core, "ck").unwrap();
+    assert_eq!(fs::read_to_string(kept).unwrap(), "license texts");
     assert!(!fixture.journal().exists());
     assert!(!fixture.root.join(install_lock::HOLDER_NAME).exists());
     assert_eq!(

@@ -3819,6 +3819,63 @@ fn published_route(frame: &Frame) -> (u16, u32) {
     }
 }
 
+/// A client that has the route of a successful probe in its hands may open the
+/// next one at once. The test looks at the breaker when the reply is queued and
+/// the `route.open` handler hasn't run again yet, which on a busy computer can
+/// take longer than the client's next request.
+#[tokio::test]
+async fn the_breaker_is_closed_before_the_client_hears_of_the_route() {
+    let registry = Arc::new(Registry::default());
+    let forwarding = Arc::new(ForwardingTable::default());
+    let handler = ControlHandler::with_forwarding(Arc::clone(&registry), Arc::clone(&forwarding));
+    let (module_ctx, mut module_rx) = route_ctx(ConnectionId::new(30));
+    hello_via_sink(
+        &handler,
+        &module_ctx,
+        &mut module_rx,
+        hello_frame("aft", PROTOCOL_VERSION, 7),
+    )
+    .await;
+    assert!(handler
+        .route_bind_breakers
+        .record_timeout("aft", None, 1, Duration::ZERO)
+        .is_some());
+
+    let client = ConnectionId::new(31);
+    let (client_ctx, mut client_rx) = route_ctx(client);
+    let (task, bind) = relay_route_open(
+        &handler,
+        client,
+        &client_ctx.egress,
+        &mut module_rx,
+        100,
+        "aft",
+        "breaker-probe",
+    )
+    .await;
+    assert!(
+        matches!(
+            handler.route_bind_breakers.admit("aft"),
+            RouteBindAdmission::Refused {
+                probe_in_flight: true,
+                ..
+            }
+        ),
+        "the open must be the probe"
+    );
+    handler
+        .handle_control_frame(&module_ctx, route_bind_ack(bind.header.corr))
+        .await
+        .unwrap();
+    published_route(&client_rx.try_recv().expect("the client has its route"));
+    assert!(!task.is_finished());
+    assert!(matches!(
+        handler.route_bind_breakers.admit("aft"),
+        RouteBindAdmission::Admitted { probe: false, .. }
+    ));
+    assert!(task.await.unwrap().is_empty());
+}
+
 /// Reproduction of a production outage. A client had `route.open`s in
 /// flight to a module and was already marked closing -- its egress had refused a
 /// module frame, so the daemon asked its connection to end -- while its sink

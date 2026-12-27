@@ -3,7 +3,7 @@
 ## Unreleased
 
 - `SubcError.detail` is new. It holds the service's complete JSON error detail, including causes that an app can translate for the person.
-
+- `FedHostRefusalHint.HostReason.restoring` says that a call was refused because the computer is being brought back from a backup, beside `HostRefusal.targetUnavailable`. Before, the reason was dropped, and it looked as if the module had gone. `HostReason` has a new case, so a `switch` without `default` needs it.
 - When a connection ended while a request was being written, the client could take the write's own cancelling for the reason. Its state was then `disconnected(reason: .cancelled)`, and it didn't connect again by itself. It now counts as a lost connection.
 - An app hears at once that a computer has taken its access away while they were connected: the client's state is `disconnected(reason: .protocolViolation(byeCode: "fed_tombstoned"))`, and it doesn't try again by itself. Before, the state said only `disconnected`, as after any lost connection, although the computer says it just this once.
 - `FedCatalogModule.provides` and `FedAppliedCatalog.provides(moduleID:)` tell what a computer's module says it can do, for example `secret-delete-elsewhere/v1`, so an app can hide a button that an older module can't serve. Empty when the computer doesn't send it.

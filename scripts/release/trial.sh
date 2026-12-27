@@ -49,6 +49,8 @@ keep_logs() {
         cp "$file" "$logs/$(echo "${file#"$data"/}" | tr / _)" || true
       done
   fi
+  # An unset variable ends bash with 0 inside a trap; that is no success.
+  if [ "$status" -eq 0 ] && [ "${finished:-}" != 1 ]; then status=1; fi
   exit "$status"
 }
 trap keep_logs EXIT
@@ -113,3 +115,4 @@ if [ "$kind" = update ] && [ "$before" != "ck $version" ]; then
 fi
 [ -z "$wrong" ] || { echo "TRIAL FAILED: $kind to $version:$wrong"; exit 1; }
 echo "TRIAL OK: $kind to $version"
+finished=1

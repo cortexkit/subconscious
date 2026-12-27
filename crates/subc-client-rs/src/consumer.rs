@@ -116,9 +116,8 @@ pub use reservation::{
 use reverse_requests::{dispatch_reverse_request, withdraw_reverse_request, RouteQuestions};
 mod app_ops;
 mod operator_review;
-pub use operator_review::*;
 mod permission_setup;
-pub use permission_setup::PermissionSetupSubscription;
+pub use {operator_review::*, permission_setup::PermissionSetupSubscription};
 mod catalog;
 pub use app_ops::{
     AppConfirmOutcome, AppConfirmScreenReaderOutcome, AppOpenError, AppTrustConnection,

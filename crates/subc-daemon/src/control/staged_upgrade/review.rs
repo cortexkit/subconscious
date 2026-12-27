@@ -76,6 +76,9 @@ impl ControlHandler {
         let Some(runtime) = &self.upgrade else {
             return refuse(unsupported());
         };
+        if runtime.is_ending(self) {
+            return refuse(busy("shutdown"));
+        }
         let Some(boot) = runtime.prepare_boot().await else {
             return refuse(ErrorBody::new(
                 subc_control::upgrade_in_place::UPGRADE_IN_PLACE_UNSUPPORTED,

@@ -177,26 +177,13 @@ impl Rig {
     /// Ask for an upgrade that must be refused before anyone is prompted.
     async fn refused(&self, reason: &str) {
         let prompts = self.events("prompt_shown");
-        let terminal = timeout(UPGRADE_WAIT, async {
-            loop {
-                let mut command = self.ck();
-                command
-                    .arg("--subc")
-                    .arg(&self.daemon.connection)
-                    .args(["daemon", "upgrade", "--in-place", "--staged-sha256"])
-                    .arg("d".repeat(64));
-                let terminal = self.finished(Ck::start(command).unwrap()).await;
-                // The service holds the lock on its connection file only a
-                // moment after clients can find that file, and says until then
-                // that it can't hand over.
-                if terminal.reason.as_deref() != Some("upgrade_in_place_unsupported") {
-                    break terminal;
-                }
-                sleep(Duration::from_millis(100)).await;
-            }
-        })
-        .await
-        .expect("the service holds its locks soon after its start");
+        let mut command = self.ck();
+        command
+            .arg("--subc")
+            .arg(&self.daemon.connection)
+            .args(["daemon", "upgrade", "--in-place", "--staged-sha256"])
+            .arg("d".repeat(64));
+        let terminal = self.finished(Ck::start(command).unwrap()).await;
         assert_eq!(
             summary(&terminal),
             ("prepare", "refused", Some("upgrade_busy"), Some("original")),

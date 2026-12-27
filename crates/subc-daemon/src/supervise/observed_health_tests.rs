@@ -58,7 +58,7 @@ fn sample(traffic: &Traffic) -> TrafficSample {
 }
 
 #[test]
-fn not_ready_reports_refusals_and_clears_after_two_minutes() {
+fn not_ready_reports_refusals_and_ends_when_the_module_is_ready() {
     let start = Instant::now();
     let mut state = ModuleHealth {
         refusals: vec![start; 140],
@@ -87,13 +87,11 @@ fn not_ready_reports_refusals_and_clears_after_two_minutes() {
         state.report.as_ref().unwrap().detail.as_deref(),
         Some("not ready for 2 minutes; 140 calls refused")
     );
-    assert!(tick(&mut state, start, 140, ready(), TrafficSample::default()).is_empty());
-    assert!(tick(&mut state, start, 259, ready(), TrafficSample::default()).is_empty());
-    let transitions = tick(&mut state, start, 260, ready(), TrafficSample::default());
+    let transitions = tick(&mut state, start, 140, ready(), TrafficSample::default());
     assert_eq!(transitions.len(), 1);
     assert!(!transitions[0].entering);
     assert_eq!(active(&state), None);
-    assert!(tick(&mut state, start, 270, ready(), TrafficSample::default()).is_empty());
+    assert!(tick(&mut state, start, 150, ready(), TrafficSample::default()).is_empty());
 }
 
 #[test]

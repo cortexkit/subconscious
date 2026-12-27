@@ -2154,6 +2154,52 @@ async fn config_pending_settings_worker_withdraws_and_refiles_after_an_edit() {
     fixture.stop().await;
 }
 
+/// A client can find the service a moment before the upgrade part has the lock on
+/// the connection file. That passes, so it isn't an answer for good. And a planned
+/// restart is named first, whatever else is missing.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn an_upgrade_in_the_first_moments_of_the_service_is_asked_for_again() {
+    let mut fixture = Fixture::new().await;
+    let supervisor = &fixture.handler.rescan.as_ref().unwrap().supervisor;
+    let executable = cortexkit_test_support::cargo_profile_bin("ck-subc-under-test");
+    let (runtime, publication) = crate::bootstrap::starting_upgrade_runtime_for_test(
+        &fixture.scratch.0,
+        supervisor,
+        executable,
+    )
+    .await;
+    Arc::get_mut(&mut fixture.handler).unwrap().upgrade = Some(runtime.clone());
+    let reason = || {
+        runtime.blocker(&fixture.handler).map(|refusal| {
+            assert_eq!(refusal.code, "upgrade_busy");
+            refusal.detail.unwrap()["reason"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+    };
+    assert_eq!(reason().as_deref(), Some("module_lifecycle"));
+    runtime.retain_publication(publication);
+    assert_eq!(reason(), None);
+
+    let other = Fixture::new().await;
+    let supervisor = &other.handler.rescan.as_ref().unwrap().supervisor;
+    let executable = cortexkit_test_support::cargo_profile_bin("ck-subc-under-test");
+    let (runtime, _publication) = crate::bootstrap::starting_upgrade_runtime_for_test(
+        &other.scratch.0,
+        supervisor,
+        executable,
+    )
+    .await;
+    other.handler.supervisor.announce_daemon_restart();
+    let refusal = runtime.blocker(&other.handler).unwrap();
+    assert_eq!(refusal.code, "upgrade_busy");
+    assert_eq!(refusal.detail.unwrap()["reason"], "shutdown");
+    other.stop().await;
+    fixture.stop().await;
+}
+
 /// An open settings approval refuses the commit of a staged upgrade, so it must
 /// refuse the prepare too, before anyone is asked to approve a replacement. The
 /// service's own card is no such approval: it can wait for days, and the next

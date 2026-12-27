@@ -950,6 +950,15 @@ mod unix {
             self.boot.wait_for_digest().await.is_some()
         }
 
+        /// Whether the service ends or somebody has announced a restart. That is
+        /// the first reason to refuse an upgrade: what the others look at, such
+        /// as the service's own program, may be out of reach by then.
+        pub(in crate::control) fn is_ending(&self, handler: &ControlHandler) -> bool {
+            *self.shutdown.borrow()
+                || handler.daemon_shutdown.is_set()
+                || handler.supervisor.restart_announcements().hold_upgrade
+        }
+
         /// The refusal an upgrade started now would get, without starting one
         /// or keeping anything locked.
         pub(in crate::control) fn blocker(&self, handler: &ControlHandler) -> Option<ErrorBody> {
@@ -967,11 +976,19 @@ mod unix {
             purpose: Admit,
         ) -> Result<Option<Admitted<'_>>, ErrorBody> {
             let _serial = self.admitting.lock().unwrap_or_else(|p| p.into_inner());
+            if self.is_ending(handler) {
+                return Err(busy("shutdown"));
+            }
             if self.boot.digest().is_none() {
                 return Err(ErrorBody::new(
                     UPGRADE_IN_PLACE_UNSUPPORTED,
                     "running executable identity is unavailable",
                 ));
+            }
+            // The connection file is there a moment before this part gets its
+            // lock, and a client can be that quick.
+            if self.required.contains(&LockRole::Publication) && self.publication.get().is_none() {
+                return Err(busy("module_lifecycle"));
             }
             let locks = self.lock_witnesses().map_err(|_| {
                 ErrorBody::new(

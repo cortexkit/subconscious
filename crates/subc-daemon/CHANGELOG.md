@@ -3,6 +3,9 @@
 ## 0.77.3
 
 - When the check that a person starts from a review in Alfonso hangs in the system after the review has ended, paired devices can answer the next question. It waited in the queue until it ran out. And when Alfonso closes while it asks for another computer's review, the system's window closes, too.
+- `ck module list` and `ck module status` stop saying "failing: not ready for 50 minutes" as soon as the module is ready. They went on for two minutes.
+- An in-place update that is asked for in the first moment after the service started, or during a planned restart, is refused as busy, so that `ck` tries again. It could be refused as not supported, and the update became a full restart.
+- Windows: the question about an Alfonso test build shows its path with single backslashes.
 
 ## 0.77.2
 

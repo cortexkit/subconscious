@@ -63,7 +63,7 @@ impl Rig {
 
     fn listed(&self, view: &ConfigPlanView) -> Option<String> {
         self.gate.plans[&view.digest]
-            .list_question(&CallerIdentity::default(), false, None)
+            .list_question(&CallerIdentity::default(), false, None, None)
             .map(|question| question.shown)
     }
 }
@@ -131,6 +131,7 @@ fn settings_question_samples_keep_paths_for_unmarked_programs_and_details() {
             &CallerIdentity::default(),
             details,
             module,
+            None,
         )
         .unwrap();
         assert_eq!(question.shown, sample[key].as_str().unwrap(), "{key}");
@@ -143,6 +144,7 @@ fn settings_question_samples_keep_paths_for_unmarked_programs_and_details() {
         &CallerIdentity::default(),
         false,
         Some("aft"),
+        None,
     )
     .unwrap();
     assert_eq!(question.shown, sample["not_checked"].as_str().unwrap());
@@ -200,6 +202,74 @@ fn settings_question_takes_titles_only_from_the_checked_module() {
     assert_eq!(labels(Some("a")), Some(("Part A", "Limit")));
     assert_eq!(labels(Some("b")), None);
     assert_eq!(labels(None), None);
+}
+
+#[test]
+fn settings_question_for_a_project_file_keeps_the_title_and_audit_path() {
+    let mut rig = stamped();
+    let mut view = rig.change_settings(&settings(1), |_| {});
+    view.plan.changeset.fields[0].project_id = Some("A".into());
+    view.field_texts = serde_json::from_value(json!([{
+        "module_id":"a", "project_id":"A", "path":"/limit0", "module_name":"Part A",
+        "title":"Limit", "from":"0", "to":"100"
+    }]))
+    .unwrap();
+    let question = super::super::setting_list::field_question(
+        &view,
+        &view.plan.changeset.fields[0],
+        &CallerIdentity::default(),
+        false,
+        Some("a"),
+        Some("/work/a/.cortexkit/a.jsonc"),
+    )
+    .unwrap();
+    assert_eq!(
+        question.shown,
+        "Change \"Limit\" of Part A for /work/a/.cortexkit/a.jsonc from 0 to 100. It counts at once. — requested by a program that CortexKit can't identify"
+    );
+    assert_eq!(
+        question.record,
+        "Change \"Limit\" of Part A (a /limit0) for /work/a/.cortexkit/a.jsonc from 0 to 100. It counts at once. — requested by an unidentified local process"
+    );
+}
+
+#[test]
+fn settings_question_refuses_a_different_inherited_project_value() {
+    let mut rig = stamped();
+    let view = rig.change_settings(&settings(1), |changes| {
+        let mut project = changes.fields[0].clone();
+        project.project_id = Some("A".into());
+        project.new = RecordedValue::new(json!(101));
+        changes.fields.push(project);
+        changes.affected_projects.push("A".into());
+    });
+    let facts = ApprovalFacts {
+        phone: None,
+        ..facts(false)
+    };
+    let error = rig.approve(&view, &facts).unwrap_err();
+    assert_eq!(error.code, "approval_surface_unavailable");
+    assert!(error
+        .detail
+        .contains(subc_control::config::WITHOUT_A_QUESTION_HERE));
+}
+
+#[test]
+fn settings_question_lists_a_personal_change_only_once_when_a_project_inherits_it() {
+    let mut rig = stamped();
+    let view = rig.change_settings(&settings(2), |changes| {
+        let mut project = changes.fields[0].clone();
+        project.project_id = Some("A".into());
+        changes.fields.push(project);
+        changes.affected_projects.push("A".into());
+    });
+    assert_eq!(
+        rig.listed(&view).unwrap(),
+        "Change these 2 settings of a:\n\
+         /limit0 from 0 to 100. It counts at once.\n\
+         /limit1 from 1 to 101. It counts at once.\n\
+         Requested by: a program that CortexKit can't identify"
+    );
 }
 
 #[test]
@@ -398,7 +468,7 @@ fn setting_list_is_asked_here_on_linux_and_the_refusal_says_what_helps() {
     assert_eq!(refused.code, "approval_surface_unavailable");
     assert_eq!(
         refused.detail,
-        "This computer can't ask you about this change. You can approve it in Alfonso or on a paired phone, change fewer settings at a time, or take it back with ck config revert."
+        "This computer can't ask you about this change. You can make the change on the part's page in Alfonso, approve it on a paired phone, change fewer settings at a time, or take it back with ck config revert."
     );
     // `ck config revert` never touches this file.
     let view = rig.change_service_file(json!({"modules": {"a": {"program": "/opt/a"}}}));

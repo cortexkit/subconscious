@@ -20,7 +20,7 @@ pub use setting_notes::*;
 
 /// What helps a person if this computer can't ask them about a whole change of
 /// CortexKit's settings. The middle of a sentence.
-pub const WITHOUT_A_QUESTION_HERE: &str = "approve it in Alfonso or on a paired phone, change fewer settings at a time, or take it back with ck config revert";
+pub const WITHOUT_A_QUESTION_HERE: &str = "make the change on the part's page in Alfonso, approve it on a paired phone, change fewer settings at a time, or take it back with ck config revert";
 pub const CONFIG_GATE_CAPABILITY: &str = "config.gate";
 pub const CONFIG_SETTINGS_CAPABILITY: &str = "config.settings/v1";
 pub const CONFIG_SETTINGS_PROJECTS_CAPABILITY: &str = "config.settings.projects/v1";

@@ -3086,7 +3086,7 @@ async fn config_gate_and_legacy_prompts_share_decline_cooldown() {
                     .approve_config_gate(
                         &client,
                         &restart(corr),
-                        "Approve config plan".into(),
+                        ("config.apply", "Approve config plan".into()),
                         "direct".into(),
                         key.clone(),
                         None,
@@ -3126,7 +3126,7 @@ async fn config_gate_and_legacy_prompts_share_decline_cooldown() {
                 .approve_config_gate(
                     &client,
                     &restart(4),
-                    "Approve config plan".into(),
+                    ("config.apply", "Approve config plan".into()),
                     "direct".into(),
                     key,
                     None,

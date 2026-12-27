@@ -7,6 +7,10 @@
 - When the check that a review in Alfonso asks for hangs on this computer, your phone and other computers can still answer the next question.
 - `ck module list` and `ck module status` no longer call a part failing for two minutes after it has become ready, for example after you unlock the vault.
 - `ck upgrade` asks you to run `ck setup` for the Chrome extension only after an update that brought a new Browser and Computer Use.
+- If you build your own modules, `ck config approve-program <module>` shows what changed, asks for approval at this computer, and tells you whether the module starts.
+- `ck config status`, `ck doctor`, and updates now point to ways you can act on waiting settings instead of sending you to a page that doesn't show them.
+- `ck config apply` can ask about your own settings file even when projects inherit the same change. A project that overrides that setting keeps its own value.
+- `ck config apply` can ask at this computer when a change to one project's settings file fits in a single question. Until now you needed the Alfonso desktop app or a paired phone, even to approve one setting.
 
 ## 0.25.51
 

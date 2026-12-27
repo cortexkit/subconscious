@@ -1492,7 +1492,9 @@ impl ControlHandler {
                     ApplyChallenge::WithoutPresence { .. }
                     | ApplyChallenge::SettingsPresence { .. }
                     | ApplyChallenge::Interactive(
-                        ApprovalChallenge::Desktop { .. } | ApprovalChallenge::OsPrompt { .. },
+                        ApprovalChallenge::Desktop { .. }
+                        | ApprovalChallenge::OsPrompt { .. }
+                        | ApprovalChallenge::ProgramPrompt { .. },
                     ) => {
                         let attempt = challenge.attempt();
                         tokio::select! {
@@ -2591,7 +2593,15 @@ impl ControlHandler {
         challenge: &ApprovalChallenge,
     ) -> Option<crate::operator_confirm::Outcome> {
         let question = challenge.question()?;
-        Some(self.ask_config_question(ctx, frame, question, None).await)
+        let operation = if matches!(challenge, ApprovalChallenge::ProgramPrompt { .. }) {
+            "config.approve_program"
+        } else {
+            "config.apply"
+        };
+        Some(
+            self.ask_config_question(ctx, frame, (operation, question), None)
+                .await,
+        )
     }
 
     async fn ask_apply_presence(
@@ -2621,8 +2631,13 @@ impl ControlHandler {
                     self.activity.as_ref(),
                 );
                 Some(
-                    self.ask_config_question(ctx, frame, question.clone(), Some(any_device))
-                        .await,
+                    self.ask_config_question(
+                        ctx,
+                        frame,
+                        ("config.apply", question.clone()),
+                        Some(any_device),
+                    )
+                    .await,
                 )
             }
             ApplyChallenge::WithoutPresence { .. } => None,
@@ -2633,7 +2648,7 @@ impl ControlHandler {
         &self,
         ctx: &RouteCtx,
         frame: &Frame,
-        question: crate::privileged_prompt::Question,
+        question: (&'static str, crate::privileged_prompt::Question),
         any_device: Option<AnyDeviceContext>,
     ) -> crate::operator_confirm::Outcome {
         let caller = self.resolve_caller(ctx.connection_id).await;

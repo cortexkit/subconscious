@@ -1119,7 +1119,7 @@ impl RuntimeOwner {
                 let module = &spec.module_id;
                 let base = &authority.program_base;
                 let refused = match capture {
-                    Capture::Probe => Some(release_rule::needs_approval()),
+                    Capture::Probe => Some(release_rule::needs_approval(module)),
                     Capture::Check => self.check_release(module, &approved, &launch.inputs)?,
                     // The files checked here are open in `launch`, which is
                     // compared once more with what starts.

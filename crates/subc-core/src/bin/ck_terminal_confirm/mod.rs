@@ -10,7 +10,7 @@ use subc_control::config::ConfigControlRequest;
 use subc_control::operator_prompt::{self, OperatorPrompt, OperatorPromptState};
 
 use super::{app_cli, ck_hub, ck_setup_cli, config_cli, safety_cli, stack_cli};
-use super::{Command, ModuleCommand};
+use super::{CkError, Command, ModuleCommand};
 
 /// Module commands (`ck <name>`) that `ck` hands its process over to with the
 /// terminal ready for a question.
@@ -57,7 +57,9 @@ fn may_ask(command: &Command) -> bool {
                 | ModuleCommand::Rescan { preview: false }
                 | ModuleCommand::ReleaseReserved { .. }
         ),
-        Command::Config(config_cli::Action::Protect { .. }) => true,
+        Command::Config(
+            config_cli::Action::Protect { .. } | config_cli::Action::ApproveProgram { .. },
+        ) => true,
         Command::Config(config_cli::Action::Ask(request)) => matches!(
             request,
             ConfigControlRequest::Apply { .. }
@@ -107,10 +109,21 @@ fn may_ask(command: &Command) -> bool {
 
 /// Get the terminal ready if `command` may ask. Call it on the main thread,
 /// before anything connects to the service.
-pub(super) fn prepare(command: &Command) {
+pub(super) fn prepare(command: &Command, ckni: bool) -> Result<(), CkError> {
+    if ckni
+        && matches!(
+            command,
+            Command::Config(config_cli::Action::ApproveProgram { .. })
+        )
+    {
+        return Err(CkError::Usage(
+            "ckni can't ask whether it's you. Run ck config approve-program in a terminal.".into(),
+        ));
+    }
     if may_ask(command) {
         prepare_for_request();
     }
+    Ok(())
 }
 
 /// [`prepare`] for a request that is known to ask.

@@ -113,10 +113,11 @@ pub(super) fn new_file(
     file: &Path,
     path: &str,
 ) -> std::result::Result<CapturedInput, StoppedReason> {
+    let refuse = || needs_approval(key.module().unwrap_or_default());
     if cfg!(target_os = "macos") && macos_guards(file) || on_a_share(file) {
-        return Err(needs_approval());
+        return Err(refuse());
     }
-    let (_, captured) = capture_program(file).map_err(|_| needs_approval())?;
+    let (_, captured) = capture_program(file).map_err(|_| refuse())?;
     let place = installed(lists, key).map_or_else(
         || path.to_owned(),
         |installed| installed.place_of(file, path),
@@ -210,7 +211,8 @@ pub fn refused_by_list(
 ) -> Vec<(String, StoppedReason)> {
     let lists = KeptLists::read(lists).with(list.clone());
     refused_with(body, &lists, |key, installed, path| {
-        let sha256 = by_either_path(key, path, &listed)?.ok_or_else(needs_approval);
+        let sha256 = by_either_path(key, path, &listed)?
+            .ok_or_else(|| needs_approval(key.module().unwrap_or_default()));
         Some(sha256.map(|sha256| installed.clone().with_listed_content(&sha256)))
     })
 }

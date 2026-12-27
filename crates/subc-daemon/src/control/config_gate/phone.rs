@@ -237,7 +237,7 @@ impl ControlHandler {
                             error_codes::APPROVAL_PLAN_TOO_LARGE => {
                                 return Err(GateError::new(
                                     error_codes::APPROVAL_PLAN_TOO_LARGE,
-                                    "this change is too large for an approval card; approve it in Alfonso on this computer",
+                                    "this change is too large for an approval card; change fewer settings at a time",
                                 ));
                             }
                             _ => None,

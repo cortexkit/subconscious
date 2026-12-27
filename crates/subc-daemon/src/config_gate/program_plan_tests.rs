@@ -1,7 +1,7 @@
 //! `config.plan_program`, and the program rows of a plan's view.
 
 use super::*;
-use crate::config_gate::InputKey;
+use crate::config_gate::{ApplyChallenge, ApplyPresence, InputKey, PresenceDecision};
 use subc_control::config::{
     ConfigProgram, ConfigProgramOrigin, ConfigSignerState, ConfigStatus as Status,
 };
@@ -64,6 +64,253 @@ fn plan(owner: &RuntimeOwner, module: &str) -> Result<ConfigPlanView> {
     let mut prepared = owner.prepare_program_plan(module)?;
     prepared.describe_programs(&BTreeMap::new());
     owner.finish_plan(prepared, daemon_review)
+}
+
+struct LocalProgram {
+    computer: Computer,
+    owner: RuntimeOwner,
+    path: PathBuf,
+    _files: cortexkit_test_support::ScratchDir,
+}
+
+impl LocalProgram {
+    fn new(computer: Computer, module: &str, filename: &str) -> Self {
+        let files = cortexkit_test_support::ScratchDir::new("p");
+        let path = files.path().join(filename);
+        let rig = &computer.rig;
+        std::fs::copy(rig.path.join(BINARY), &path).unwrap();
+        std::fs::write(
+            rig.path.join("subc.jsonc"),
+            json!({"version":1, "modules":{(module):{"program":path,"args":["600"],"protocol":"none"}}}).to_string(),
+        ).unwrap();
+        std::fs::write(
+            rig.path.join("cortexkit/daemon.jsonc"),
+            br#"{"settings_changes":"no_prompt"}"#,
+        )
+        .unwrap();
+        let owner = rig.owner("local-program");
+        rig.stamp(&owner);
+        let this = Self {
+            computer,
+            owner,
+            path,
+            _files: files,
+        };
+        this.replace("self-built");
+        this
+    }
+
+    fn replace(&self, version: &str) {
+        let staged = self.path.with_file_name("next");
+        std::fs::copy(&self.path, &staged).unwrap();
+        std::fs::write(&staged, self.computer.program(version)).unwrap();
+        std::fs::rename(staged, &self.path).unwrap();
+    }
+
+    fn facts() -> ApprovalFacts {
+        ApprovalFacts {
+            desktop_app: false,
+            attested_operator_app: false,
+            ..Rig::facts()
+        }
+    }
+
+    fn ask(&self, view: &ConfigPlanView) -> Result<ApplyChallenge> {
+        self.owner.begin_settings_apply_for_request(
+            &view.digest,
+            &Self::facts(),
+            &ApprovalRequest::for_attempt(0),
+            self.owner.next_settings_request_order(),
+            ApplyPresence::AnyDevice,
+        )
+    }
+
+    fn answer(&self, attempt: u64, decision: PresenceDecision) -> Result<u64> {
+        self.owner.finish_approval(
+            attempt,
+            &Self::facts(),
+            ApprovalReply::Presence(decision),
+            2,
+        )
+    }
+}
+
+#[tokio::test]
+async fn config_program_question_names_the_id_and_lets_the_approved_program_start() {
+    let computer =
+        computer!(config_program_question_names_the_id_and_lets_the_approved_program_start);
+    let at = LocalProgram::new(computer, "a", "program");
+    assert!(at.computer.start(&at.owner).is_err());
+    let mut prepared = at.owner.prepare_program_plan("a").unwrap();
+    prepared.describe_programs(&BTreeMap::from([("a".into(), "Credential Vault".into())]));
+    let view = at.owner.finish_plan(prepared, daemon_review).unwrap();
+    assert_eq!(
+        view.program_changes[0].new.as_ref().unwrap().name,
+        "Credential Vault"
+    );
+    let ApplyChallenge::Interactive(ApprovalChallenge::ProgramPrompt {
+        attempt,
+        prompt,
+        record,
+    }) = at.ask(&view).unwrap()
+    else {
+        panic!("the approval must ask here, not on other devices or without presence");
+    };
+    let path = crate::privileged_prompt::path_from_home(
+        &at.path,
+        crate::privileged_prompt::home_folders(),
+    );
+    let expected = format!(
+        "Let a start its changed program {}? It isn't a CortexKit release.",
+        path.display()
+    );
+    let (shown, asker) = prompt.split_once(" — requested by ").unwrap();
+    assert_eq!(shown, expected);
+    assert!(matches!(
+        asker,
+        "a program that CortexKit can't identify" | "an unidentified local process"
+    ));
+    let digest = &view.digest.as_str()["sha256:".len()..][..12];
+    assert!(record.starts_with(&format!("{expected} Plan {digest}. — requested by ")));
+
+    let generation = at
+        .answer(attempt, PresenceDecision::InteractiveApproval)
+        .unwrap();
+    assert_eq!(
+        body(&at.owner).generations[&generation]
+            .generation
+            .approval_channel,
+        subc_config::ApprovalChannel::OsPrompt
+    );
+    at.computer.start(&at.owner).unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        use crate::supervise::{RestartPolicy, Supervisor};
+        use std::sync::Arc;
+
+        let supervisor = Supervisor::new(
+            Arc::new(crate::Registry::default()),
+            RestartPolicy::default(),
+        )
+        .with_config_runtime(Arc::new(at.owner));
+        let module = supervisor
+            .spawn_async(spec(&at.computer.rig))
+            .await
+            .unwrap();
+        let status = module.status().unwrap();
+        assert!(status.pid.is_some(), "{status:?}");
+        module.stop().await.unwrap();
+    }
+}
+
+#[test]
+fn config_program_question_decline_and_stale_answers_leave_the_program_stopped() {
+    let computer =
+        computer!(config_program_question_decline_and_stale_answers_leave_the_program_stopped);
+    let at = LocalProgram::new(computer, "a", "program");
+    let before = body(&at.owner).last_generation;
+    let view = plan(&at.owner, "a").unwrap();
+    let challenge = at.ask(&view).unwrap();
+    assert_eq!(
+        at.answer(challenge.attempt(), PresenceDecision::Declined)
+            .unwrap_err()
+            .code,
+        "approval_declined"
+    );
+    assert_eq!(body(&at.owner).last_generation, before);
+    assert!(at.computer.start(&at.owner).is_err());
+
+    let challenge = at.ask(&view).unwrap();
+    at.replace("changed again");
+    assert_eq!(
+        at.answer(challenge.attempt(), PresenceDecision::InteractiveApproval)
+            .unwrap_err()
+            .code,
+        "plan_stale"
+    );
+    assert_eq!(body(&at.owner).last_generation, before);
+    assert!(at.computer.start(&at.owner).is_err());
+}
+
+#[test]
+fn config_program_question_refuses_a_cortexkit_module() {
+    let computer = computer!(config_program_question_refuses_a_cortexkit_module);
+    let at = LocalProgram::new(computer, "aft", "program");
+    let view = plan(&at.owner, "aft").unwrap();
+    let error = at
+        .ask(&view)
+        .err()
+        .expect("CortexKit modules must not get a program question");
+    assert_eq!(error.code, "approval_surface_unavailable");
+    assert!(error.detail.contains(
+        "Run ck upgrade to put CortexKit's version back, or approve it on a paired phone."
+    ));
+}
+
+#[test]
+fn config_program_question_leaves_a_recognized_app_on_the_review_path() {
+    let computer = computer!(config_program_question_leaves_a_recognized_app_on_the_review_path);
+    let at = LocalProgram::new(computer, "a", "program");
+    let view = plan(&at.owner, "a").unwrap();
+    let facts = Rig::facts();
+    let ask = || {
+        at.owner.begin_settings_apply_for_request(
+            &view.digest,
+            &facts,
+            &ApprovalRequest::for_attempt(0),
+            at.owner.next_settings_request_order(),
+            ApplyPresence::AnyDevice,
+        )
+    };
+    assert_eq!(ask().err().unwrap().code, "approval_surface_unavailable");
+    at.owner
+        .desktop_view_delivered(ConnectionId::new(facts.connection), &view)
+        .unwrap();
+    assert!(matches!(
+        ask().unwrap(),
+        ApplyChallenge::Interactive(ApprovalChallenge::Desktop { .. })
+    ));
+}
+
+#[test]
+fn config_program_question_refuses_a_plan_with_a_settings_change() {
+    let computer = computer!(config_program_question_refuses_a_plan_with_a_settings_change);
+    let at = LocalProgram::new(computer, "a", "program");
+    let view = plan(&at.owner, "a").unwrap();
+    let mut state = at.owner.lock().unwrap();
+    let plan = state.gate.plans.get_mut(&view.digest).unwrap();
+    plan.view
+        .plan
+        .changeset
+        .fields
+        .push(subc_config::FieldChange::new(
+            "a",
+            "/limit",
+            subc_config::RecordedValue::new(json!(1)),
+            subc_config::RecordedValue::new(json!(2)),
+            subc_config::ApplyKind::Live,
+        ));
+    drop(state);
+    let error = at
+        .ask(&view)
+        .err()
+        .expect("a program question can't cover a setting");
+    assert_eq!(error.code, "approval_surface_unavailable");
+}
+
+#[test]
+fn config_program_question_refuses_a_path_that_does_not_fit() {
+    let computer = computer!(config_program_question_refuses_a_path_that_does_not_fit);
+    let at = LocalProgram::new(computer, "a", &"p".repeat(150));
+    let view = plan(&at.owner, "a").unwrap();
+    let error = at
+        .ask(&view)
+        .err()
+        .expect("a program path must not be shortened");
+    assert_eq!(error.code, "approval_surface_unavailable");
+    assert!(error
+        .detail
+        .contains("This computer can't ask you about this changed program."));
 }
 
 fn begin(owner: &RuntimeOwner, view: &ConfigPlanView) -> Result<u64> {

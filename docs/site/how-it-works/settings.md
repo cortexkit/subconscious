@@ -74,7 +74,7 @@ Setup turns settings protection on at its end, and its last page says so. On a c
 | A Fonso or another program, in a settings file | The old value stays. You get one card with everything that waits, about half a minute after the last change. |
 | You, in a settings file | The same. CortexKit can't tell who saved a file. |
 | A Fonso, in a project's settings file | The old value stays. You get a card for that project, about half a minute after the last change. |
-| Anybody else, in a project's settings file, for example with a commit | The old value stays. There's no card. `ck config status` names the file, and `ck config plan` shows the change. `ck config apply <digest>` sends it to your paired phone, where you approve it. You can also approve it in Alfonso. |
+| Anybody else, in a project's settings file, for example with a commit | The old value stays. There's no card. `ck config status` names the file, and `ck config plan` shows the change. Run `ck config apply <digest>` to approve it. If the whole change fits in one question, this computer can ask you; otherwise, use a paired phone. |
 | `ck setup` adds or removes modules | One question, whatever the number of modules. If you say no, everything stays as it was. |
 | `ck upgrade` | Nothing extra. Genuine CortexKit releases need no approval of their own. |
 
@@ -82,7 +82,9 @@ The card shows the old and the new values. Approve it, and the change counts. De
 
 The card for a project's settings file has other answers, because the file belongs to the project. **Use the new settings**, and they count. **Keep the approved ones**, and the file stays as it is, but its new values have no effect. CortexKit doesn't ask about the same change again. `ck config status` still names the file, and `ck config plan` and `ck config apply <digest>` still work.
 
-You can also approve in a terminal. `ck config plan` shows the change, and `ck config apply <digest>` asks whether it's you. On Linux, one question can list up to ten changed settings of one module, or of `subc.jsonc`; on macOS and Windows, it holds one. `ck safety set` asks about a whole safety level at once, on every system. The small question leaves changes that could look the same, such as a second space in a value, for fuller review. If this computer can't ask you about the whole change, approve it in Alfonso or on a paired phone, change fewer settings at a time, or take it back with `ck config revert <digest>`. `ck config revert` doesn't change `subc.jsonc`; edit that file yourself.
+You can also approve in a terminal. `ck config plan` shows the change, and `ck config apply <digest>` asks whether it's you when the whole change fits in one question. It can ask about one project's own settings file, and about your own file even when projects inherit the same change. On Linux, one question can list up to ten changed settings of one module, or of `subc.jsonc`; on macOS and Windows, it holds one. `ck safety set` asks about a whole safety level at once, on every system. The small question leaves changes that could look the same, such as a second space in a value, for fuller review. If this computer can't ask you about the whole change, make the change on the part's page in Alfonso, approve it on a paired phone, change fewer settings at a time, or take it back with `ck config revert <digest>`. `ck config revert` doesn't change `subc.jsonc`; edit that file yourself.
+
+If the program of a module of your own changes, it won't start until you approve the changed files. Run `ck config approve-program <module>` to see which files changed and approve them at this computer. The command then tells you whether the module runs. For a CortexKit module, run `ck upgrade` to put CortexKit's version back, or approve it on a paired phone.
 
 To see whether settings protection is on and what waits:
 

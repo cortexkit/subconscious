@@ -13,7 +13,8 @@ public enum JSONKeyNormalizer {
             var out: [String: Any] = [:]
             out.reserveCapacity(dict.count)
             for (k, v) in dict {
-                out[camelKey(k)] = camelize(v)
+                // The names in a cause's values belong to the words that are made of it, which look them up as they were sent.
+                out[camelKey(k)] = k == "causes" ? v : camelize(v)
             }
             return out
         }

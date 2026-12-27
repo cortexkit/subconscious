@@ -1,4 +1,5 @@
-//! What a module asks about the restore of a lost computer (`ck restore`).
+//! The restore of a lost computer (`ck restore`): what a module's program asks
+//! about it, and what an app on this computer shows and does.
 
 use super::*;
 use serde::de::DeserializeOwned;
@@ -49,6 +50,70 @@ impl SubcConsumer {
         Ok(reply.run)
     }
 
+    /// What an app on this computer shows of a restore (`restore.status`), as JSON:
+    /// the one that runs or waits for a decision, the last ones, and the to-do
+    /// list. Its `run.can` names what may be done now: `stop` and `undo` are
+    /// `ck restore --stop` and `--undo`, `try_again` is [`Self::restore_resume`],
+    /// `dismiss` is [`Self::restore_dismiss`]. A finished restore has no `run` any
+    /// more; while its `todo` is there, `todo.run` can be dismissed. The service answers only a local
+    /// connection that isn't a module's; a module uses `ModuleHandle::restore_status`.
+    pub async fn restore_status(&self) -> Result<Value, CallError> {
+        let mut status: Value = self
+            .control_read(
+                "restore.status",
+                &json!({"op": "restore.status"}),
+                Instant::now() + self.shared.opts.call_timeout,
+            )
+            .await?;
+        crate::module_restore::without_op(&mut status);
+        Ok(status)
+    }
+
+    /// Follow [`Self::restore_status`]: its first event is the state now. A lost
+    /// connection ends it; then open a new one.
+    pub async fn restore_watch(&self) -> Result<RestoreWatch, CallError> {
+        let inner = self
+            .control_subscribe(&json!({"op": "restore.watch"}))
+            .await?;
+        Ok(RestoreWatch {
+            inner,
+            finished: false,
+        })
+    }
+
+    /// Mark a row of the to-do list, or take the mark away.
+    pub async fn restore_todo(&self, id: &str, done: bool) -> Result<(), CallError> {
+        self.restore_change(&json!({"op": "restore.todo", "id": id, "done": done}))
+            .await
+    }
+
+    /// Let a restore that stopped go on (`try_again`). The person's yes to its
+    /// plan still counts.
+    pub async fn restore_resume(&self, run: &str) -> Result<(), CallError> {
+        self.restore_change(&json!({"op": "restore.resume", "run": run}))
+            .await
+    }
+
+    /// Put an ended restore and its to-do list away.
+    pub async fn restore_dismiss(&self, run: &str) -> Result<(), CallError> {
+        self.restore_change(&json!({"op": "restore.dismiss", "run": run}))
+            .await
+    }
+
+    /// Sent once: after a lost connection, the status says whether it counted.
+    async fn restore_change(&self, request: &Value) -> Result<(), CallError> {
+        let body =
+            serde_json::to_vec(request).map_err(|err| CallError::not_sent(err.to_string()))?;
+        let deadline = Instant::now() + self.shared.opts.call_timeout;
+        match self.shared.control_call(body, deadline).await? {
+            TerminalFrame::Response { .. } => Ok(()),
+            TerminalFrame::Error { body, .. } => Err(CallError::Module(body)),
+            TerminalFrame::StreamEnd => Err(CallError::invalid_response(
+                "a restore change returned StreamEnd".to_owned(),
+            )),
+        }
+    }
+
     /// Ask the service something on channel 0 that changes nothing, again after a
     /// lost connection until `deadline`.
     pub(super) async fn control_read<T: DeserializeOwned>(
@@ -90,5 +155,38 @@ impl SubcConsumer {
                 Err(err) => return Err(err),
             }
         }
+    }
+}
+
+/// A feed of restore states. Dropping it cancels it.
+pub struct RestoreWatch {
+    inner: Subscription,
+    finished: bool,
+}
+
+impl RestoreWatch {
+    /// The next `status`, as in [`SubcConsumer::restore_status`]. `None` when the
+    /// service ended the feed.
+    pub async fn next(&mut self) -> Result<Option<Value>, CallError> {
+        while !self.finished {
+            let Some(body) = self.inner.events().recv().await else {
+                self.finished = true;
+                return self.inner.closed().await.map(|()| None);
+            };
+            let mut event: Value = serde_json::from_slice(&body).map_err(|err| {
+                self.finished = true;
+                let _ = self.inner.unsubscribe();
+                CallError::invalid_response(format!("invalid restore.watch event: {err}"))
+            })?;
+            // A later service may send events of other kinds.
+            if event["kind"] == "status" && event["status"].is_object() {
+                return Ok(Some(event["status"].take()));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn unsubscribe(&self) -> Result<(), CallError> {
+        self.inner.unsubscribe()
     }
 }

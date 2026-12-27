@@ -4,11 +4,13 @@ use super::*;
 use subc_control::ScopeWatchRequest;
 
 pub(crate) struct ControlStreamSender {
+    /// A plain request on the same queue: its first answer ends it.
+    once: bool,
     events: mpsc::Sender<Frame>,
     terminal: oneshot::Sender<Result<(), ScopeCallError>>,
 }
 
-struct ModuleControlSubscription {
+pub(crate) struct ModuleControlSubscription {
     shared: Arc<ModuleHandleShared>,
     corr: u64,
     events: mpsc::Receiver<Frame>,
@@ -36,7 +38,7 @@ impl ModuleHandle {
             .map_err(|err| ScopeCallError::Protocol(err.to_string()))?;
         // One snapshot and at most 256 terminal events can arrive before the
         // caller next polls; the reader must never block module RPC dispatch.
-        let mut inner = Self::control_subscribe(shared, body, 257).await?;
+        let mut inner = Self::control_request(shared, body, Some(257)).await?;
         let first = timeout(CATALOG_UPDATE_TIMEOUT, inner.next())
             .await
             .map_err(|_| ScopeCallError::Timeout)??
@@ -54,12 +56,19 @@ impl ModuleHandle {
         Ok(ScopeSubscription { initial, inner })
     }
 
-    async fn control_subscribe(
+    /// Send a request on channel 0: a subscription that holds up to `events` unread
+    /// events, or with `None` a plain request with one answer.
+    pub(crate) async fn control_request(
         shared: Arc<ModuleHandleShared>,
         body: Vec<u8>,
-        capacity: usize,
+        events: Option<usize>,
     ) -> Result<ModuleControlSubscription, ScopeCallError> {
-        let (events, rx) = mpsc::channel(capacity);
+        let once = events.is_none();
+        let flags = match events {
+            Some(_) => Flags(control_flags().0 | subc_protocol::FLAG_SUBSCRIPTION),
+            None => control_flags(),
+        };
+        let (events, rx) = mpsc::channel(events.unwrap_or(1));
         let (terminal, closed) = oneshot::channel();
         let (corr, writer) = {
             let mut state = shared.lock_inner();
@@ -72,9 +81,14 @@ impl ModuleHandle {
                 .ok_or(ScopeCallError::ConnectionClosed)?;
             let corr =
                 next_module_control_corr(&mut state).ok_or(ScopeCallError::ConnectionClosed)?;
-            state
-                .pending_control_streams
-                .insert(corr, ControlStreamSender { events, terminal });
+            state.pending_control_streams.insert(
+                corr,
+                ControlStreamSender {
+                    once,
+                    events,
+                    terminal,
+                },
+            );
             (corr, writer)
         };
         let stream = ModuleControlSubscription {
@@ -87,7 +101,7 @@ impl ModuleHandle {
         let frame = Frame::build_with_version(
             shared.negotiated_ver,
             FrameType::Request,
-            Flags(control_flags().0 | subc_protocol::FLAG_SUBSCRIPTION),
+            flags,
             0,
             0,
             corr,
@@ -120,7 +134,7 @@ impl ModuleHandle {
             }),
             FrameType::StreamEnd => Ok(()),
             FrameType::Response | FrameType::StreamData => {
-                let last = frame.header.flags.is_last();
+                let last = stream.once || frame.header.flags.is_last();
                 if stream.events.try_send(frame).is_err() {
                     cancel = true;
                     Err(ScopeCallError::Protocol(
@@ -149,7 +163,7 @@ impl ModuleHandle {
 }
 
 impl ModuleControlSubscription {
-    async fn next(&mut self) -> Result<Option<Frame>, ScopeCallError> {
+    pub(crate) async fn next(&mut self) -> Result<Option<Frame>, ScopeCallError> {
         if self.finished {
             return Ok(None);
         }
@@ -166,7 +180,7 @@ impl ModuleControlSubscription {
         }
     }
 
-    fn cancel(&mut self) {
+    pub(crate) fn cancel(&mut self) {
         self.finished = true;
         let writer = {
             let mut state = self.shared.lock_inner();

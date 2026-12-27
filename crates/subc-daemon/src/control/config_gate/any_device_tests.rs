@@ -684,7 +684,7 @@ async fn config_apply_any_device_does_not_offer_a_module_program_change() {
     let path = fixture.scratch.0.join("subc.jsonc");
     let mut config: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    config["modules"]["a"]["program"] = json!(std::env::current_exe().unwrap());
+    config["modules"]["a"]["program"] = json!("/usr/bin/false");
     std::fs::write(path, serde_json::to_vec(&config).unwrap()).unwrap();
     review(&mut fixture, PlanKind::Change, vec![]);
     let mut prompts = provider(&fixture, true);

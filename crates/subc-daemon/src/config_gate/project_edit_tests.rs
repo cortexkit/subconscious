@@ -142,7 +142,23 @@ async fn a_change_of_the_users_settings_can_be_asked_about_on_a_computer_with_pr
     let plan = prepare(&rig, vec![edit("user", None, None, 9)])
         .await
         .unwrap();
-    let view = finish(&rig.owner, plan);
+    assert_eq!(plan.project_reviews().count(), 0);
+    let view = rig
+        .owner
+        .finish_plan(plan, |old, new| {
+            let mut field = subc_config::FieldChange::new(
+                "a",
+                "/limit",
+                RecordedValue::new(json!(4)),
+                RecordedValue::new(json!(9)),
+                subc_config::ApplyKind::Live,
+            );
+            field.new_source = subc_config::Layer::User;
+            let mut changeset = daemon_review(old, new)?;
+            changeset.fields = vec![field];
+            Ok(changeset)
+        })
+        .unwrap();
     let changes = &view.plan.changeset;
     assert!(changes.affected_projects.is_empty());
     assert!(changes.apply_plan["review"]["edit_registry"].is_object());

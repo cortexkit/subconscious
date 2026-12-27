@@ -3,16 +3,11 @@
 ## 0.25.51
 
 - A settings change that `ck config apply` asks about can be allowed from your phone and your other computers, too. The first answer counts, and the other questions go away. Changing programs, turning Settings protection on or off, and the settings of Connected Devices still ask only on this computer.
-- Hub and stack JSON reports include structured causes for the app to explain what went wrong in the person's language, without changing the existing messages or exit codes.
-- `ck --causes` prints the cause list without opening an installation or connecting to the service. The same list is published beside the release archives.
-- Doctor reports and streams carry structured causes so apps can explain what happened in the person's language. Reports prepared for sharing leave out cause values.
-- Setup, updates and opening or placing the desktop app report structured causes for translation alongside their existing English text.
 - Linux: starting from the beginning after a forgotten vault password, and removing a waiting app, no longer stop with "These programs still run" because of a program that had just ended.
-- `ck upgrade --undo` also warns that a message or job that was waiting at the update can be sent or run a second time, when a part's data goes back.
-- `ck upgrade --undo` says what gets lost before it begins, and asks at a terminal, also at the standard safety level. Until now that text only stood in the question that a stricter level asks. It also says that removed permissions *may* count again: one that your other computers know stays removed.
-- `ck-subc --causes` prints the service's cause list without starting the service. The same list is published alongside the release archives.
+- `ck upgrade --undo` says what gets lost before it begins, and asks at a terminal, also at the standard safety level. Until now that text only stood in the question that a stricter level asks. It also says that removed permissions *may* count again: one that your other computers know stays removed. And it warns that a message or job that was waiting at the update can go out a second time when a part's data goes back.
 - `ck config plan` says when a value stays as it is and is only written down now. It said "15000 becomes 15000". The part that runs local MCP servers has a plain name there, too: Local MCP Servers.
 - `ck config apply` and `ck config revert` take a plan's digest also without its `sha256:` in front. Until now they answered with the whole help text.
+- For apps and scripts: the reports of `ck setup`, `ck upgrade`, `ck doctor`, `ck hub`, `ck stack` and `ck app` also say what went wrong as facts (`causes`), so that an app can say it in the person's language. Texts, codes and exit codes stay as they were. `ck-subc --causes` and `ck --causes` print the lists; both are also files of the release. A report that you prepare for sharing leaves the values out.
 
 ## 0.25.50
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.51
+
+- `ck config apply` and `ck config revert` take a plan's digest also without its `sha256:` in front. Until now they answered with the whole help text.
+
 ## 0.25.50
 
 - **On Linux, added local MCP servers start again.** On a computer with systemd and bubblewrap, each one with limited Access, the usual choice, ended at once and Alfonso said only that something is wrong with it.

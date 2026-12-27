@@ -766,8 +766,8 @@ fn upgrade_undo_stdout_and_store_confirmation_match_the_contract() {
     let offset = time.format("%:z");
     let store_line = |path: &Path, second: u8| {
         format!(
-            "  {} (snapshot: 2024-01-02 12:34:{second} {offset})\n",
-            path.display().to_string().escape_debug()
+            "  {} (2024-01-02 12:34:{second} {offset})\n",
+            ordinary(path)
         )
     };
     let new_store_lines = format!(
@@ -814,7 +814,7 @@ fn upgrade_undo_stdout_and_store_confirmation_match_the_contract() {
     assert_exit(&undone, 0);
     let kept = format!(
         "What the newer version of worker saved is still in this folder. Delete it when you don't need it any more: {}\n",
-        root.join("windows").join(&newer).join("aside").display()
+        ordinary(&root.join("windows").join(&newer).join("aside"))
     );
     let intent = if cfg!(windows) {
         "Modules will be told to stop and give up long-running work."
@@ -825,7 +825,7 @@ fn upgrade_undo_stdout_and_store_confirmation_match_the_contract() {
     assert_eq!(
         text(&undone.stdout),
         format!(
-            "Undone: Updated Worker.\nStores rolled back:\n{new_store_lines}{CHANGES_UNDONE}\n{kept}"
+            "Undone: Updated Worker.\nData that is back as it was then:\n{new_store_lines}{CHANGES_UNDONE}\n{kept}"
         )
     );
     assert!(new_paths.iter().all(|path| !path.exists()));

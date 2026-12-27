@@ -11358,6 +11358,12 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// The path as `ck` shows it to people: without Windows' `\\\\?\\` in front.
+fn ordinary(path: &Path) -> String {
+    let path = path.display().to_string();
+    path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned()
+}
+
 fn home_connection_file(home: &Path) -> PathBuf {
     home.join(".local")
         .join("share")

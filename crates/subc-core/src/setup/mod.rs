@@ -58,7 +58,7 @@ mod kept_app;
 #[cfg(all(feature = "key-list", feature = "test-support"))]
 mod key_list;
 pub(crate) mod known_digests;
-pub(crate) use inventory::{undo_rows, UndoRow};
+pub(crate) use inventory::{path_for_people, undo_rows, UndoRow};
 #[cfg(all(feature = "key-list", feature = "test-support"))]
 #[doc(hidden)]
 pub use key_list::{

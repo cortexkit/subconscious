@@ -18,6 +18,7 @@ use crate::{
     setup::{
         self,
         install_journal::Journal,
+        path_for_people,
         runtime::RuntimePlatform,
         waiting_app::{self, Removal},
     },
@@ -886,13 +887,22 @@ impl UndoReport {
             UndoAction::Undo => {
                 let item = &self.updates[0];
                 text.push_str(&format!("Undone: {}.", item.title.escape_debug()));
-                for path in &self.restored {
-                    if !item.stores.iter().any(|store| store.path == *path) {
-                        text.push_str(&format!("\nRestored {}", path.display()));
+                let files = self
+                    .restored
+                    .iter()
+                    .filter(|path| !item.stores.iter().any(|store| store.path == **path))
+                    .count();
+                match files {
+                    0 => {}
+                    1 => text.push_str("\n1 file is back in its earlier version."),
+                    files => {
+                        text.push_str(&format!(
+                            "\n{files} files are back in their earlier versions."
+                        ));
                     }
                 }
                 if !item.stores.is_empty() {
-                    text.push_str("\nStores rolled back:");
+                    text.push_str("\nData that is back as it was then:");
                 }
                 append_stores(&mut text, &item.stores);
                 if let Some(changes) = &item.changes_undone {
@@ -973,8 +983,8 @@ pub(super) fn local_time(ms: u64) -> String {
 fn append_stores(text: &mut String, stores: &[SavedStore]) {
     for store in stores {
         text.push_str(&format!(
-            "\n  {} (snapshot: {})",
-            store.path.display().to_string().escape_debug(),
+            "\n  {} ({})",
+            path_for_people(&store.path),
             local_time(store.snapshot_time)
         ));
     }

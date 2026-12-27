@@ -3,7 +3,7 @@
 use std::{collections::BTreeSet, path::Path};
 
 use crate::{
-    setup::Component,
+    setup::{path_for_people, Component},
     window::{
         journal::{self, durable, Action, Snapshot},
         update::{ChangeAction, UpdateMetadata},
@@ -45,7 +45,7 @@ pub(in crate::window) fn tidy(
     };
     Some(format!(
         "{what} still in this folder. Delete it when you don't need it any more: {}",
-        aside.display()
+        path_for_people(&aside)
     ))
 }
 

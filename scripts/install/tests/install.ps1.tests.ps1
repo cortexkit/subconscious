@@ -177,6 +177,15 @@ Describe 'native ck installer' {
         Should -Invoke Invoke-WebRequest -Times 1 -ParameterFilter { $Uri -like '*ck-windows-arm64.zip' }
     }
 
+    It 'selects the native arm64 archive in an emulated x64 shell' {
+        Mock Get-ItemProperty { [pscustomobject]@{ PROCESSOR_ARCHITECTURE = 'ARM64' } } -ParameterFilter {
+            "$LiteralPath" -like 'HKLM:*Session Manager*'
+        }
+        & $installerPath | Out-Null
+        Should -Invoke Invoke-WebRequest -Times 1 -ParameterFilter { $Uri -like '*ck-windows-arm64.zip' }
+        Should -Invoke Invoke-WebRequest -Times 0 -ParameterFilter { $Uri -like '*ck-windows-x64.zip' }
+    }
+
     It 'refuses a non-string PATH before invoking the helper' {
         $registryKey.PathKind = [Microsoft.Win32.RegistryValueKind]::DWord
         $originalError = [Console]::Error

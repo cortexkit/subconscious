@@ -14,7 +14,9 @@ use super::{
         },
         files, Journal,
     },
-    kept_app, place_desktop_bootstrap,
+    kept_app,
+    model::install_for_the_computers_processor,
+    place_desktop_bootstrap,
     presentation::{SetupLog, SetupStream},
     DesktopBootstrapError as Failure, PlatformObservation, SetupBackend, SetupRequest,
 };
@@ -37,6 +39,7 @@ pub fn run(
             allow_test_source,
         );
     }
+    install_for_the_computers_processor();
     let prepared = bootstrap_archive::prepare(allow_test_source).map_err(Failure::NoChange)?;
     if prepared.metadata().lists_app {
         refuse_other_app(desktop::first_install_refusal()).map_err(Failure::NoChange)?;

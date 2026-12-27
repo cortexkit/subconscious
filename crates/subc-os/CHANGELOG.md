@@ -2,6 +2,7 @@
 
 ## 0.1.96
 
+- Add `windows_on_arm()`: whether Windows runs on an Arm processor, also for a program built for x64 that only runs emulated there.
 - `running_programs()` on Linux: a program that ends at that moment is left out. Before, a look in the middle of its end listed it without a path, as if it hid it.
 
 ## 0.1.95

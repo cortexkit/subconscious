@@ -99,6 +99,10 @@ async fn project_card_samples_match_the_daemons_bytes() {
             .map(|words| (words.approve, words.decline)),
         Some(("Use the new settings", "Keep the approved ones"))
     );
+    assert_eq!(
+        card.note_code.as_deref(),
+        Some(subc_protocol::consent::NOTE_LEAVES_THE_FILE)
+    );
     let answer = |decision| serde_json::to_value(ConsentResponse::new(&card, decision)).unwrap();
     assert_samples([
         ("project-settings-card.request.json", request),

@@ -102,6 +102,10 @@ pub const ANSWER_APPROVE: &str = "approve";
 /// The [`ConsentAnswer::id`] of the answer that declines it.
 pub const ANSWER_DECLINE: &str = "decline";
 
+/// A [`ConsentRequest::note_code`]: a "no" leaves the file as it is, and its new
+/// values have no effect.
+pub const NOTE_LEAVES_THE_FILE: &str = "leaves_the_file";
+
 /// One of a card's two answers in words. A surface goes by the id, never by the
 /// position. The words change nothing about what the answer means.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +180,11 @@ pub struct ConsentRequest {
     /// One sentence to show with [`Self::answers`], of 1 to 240 characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// What [`Self::note`] says, for a surface that has words of its own in the
+    /// person's language, such as [`NOTE_LEAVES_THE_FILE`]. A surface that
+    /// doesn't know the code shows the words it was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_code: Option<String>,
 }
 impl ConsentRequest {
     /// Builds the request from the plan alone, so its digest, revision and
@@ -195,6 +204,7 @@ impl ConsentRequest {
             replaces: None,
             answers: Vec::new(),
             note: None,
+            note_code: None,
         })
     }
 

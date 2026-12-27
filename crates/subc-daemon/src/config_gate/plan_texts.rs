@@ -165,12 +165,15 @@ const KEEPING_WRITES_NOTHING: &str =
 /// Put the words for the two answers on the card of a project's own files. The
 /// usual words of a surface say that a "no" puts the files back.
 pub(super) fn say_what_the_answers_do(request: &mut ConsentRequest) {
-    use subc_protocol::consent::{ConsentAnswer, ANSWER_APPROVE, ANSWER_DECLINE};
+    use subc_protocol::consent::{
+        ConsentAnswer, ANSWER_APPROVE, ANSWER_DECLINE, NOTE_LEAVES_THE_FILE,
+    };
     request.answers = vec![
         ConsentAnswer::new(ANSWER_APPROVE, USE_NEW),
         ConsentAnswer::new(ANSWER_DECLINE, KEEP_APPROVED),
     ];
     request.note = Some(KEEPING_WRITES_NOTHING.into());
+    request.note_code = Some(NOTE_LEAVES_THE_FILE.into());
 }
 
 /// All rows or none: a reader matches them with the plan's changes by position,

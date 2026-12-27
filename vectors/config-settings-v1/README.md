@@ -223,7 +223,8 @@ and immutable baseline. No module process is started.
   author and the reason recorded by `config.edit_note`.
 - `project-settings-card.request.json`: the whole `consent/v1` request for the card of a
   project whose own settings file an agent changed, as a surface gets it that keeps cards.
-  `answers` and `note` say in words what the two answers do. The answers are
+  `answers` and `note` say in words what the two answers do, and `note_code` says the
+  same as `note` for an app with words of its own. The answers are
   `project-settings-card.approved.reply.json` and
   `project-settings-card.declined.reply.json`. After `declined` the service writes nothing
   into the project. `project-settings-card.withdrawal.json` is the `CANCEL` frame that

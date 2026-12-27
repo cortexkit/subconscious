@@ -1,11 +1,9 @@
-use cortexkit_causes::{Cause, StaticCauseDefinition as Definition};
+use cortexkit_causes::{Cause, Causes, StaticCauseDefinition as Definition};
 
 #[doc(hidden)]
 pub mod doctor;
 pub mod hub;
-
-#[cfg(test)]
-mod setup;
+pub mod setup;
 
 const OWNER: &str = "ck";
 
@@ -16,32 +14,65 @@ pub fn new(definition: Definition) -> Cause {
     Cause::new(definition.code, definition.group).with_module(OWNER)
 }
 
+pub fn one(cause: Cause) -> Causes {
+    Causes::new(vec![cause]).expect("a single cause is a valid list")
+}
+
+pub fn wire(causes: &Causes) -> serde_json::Value {
+    serde_json::Value::Array(causes.as_slice().iter().map(Cause::to_json_value).collect())
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use cortexkit_causes::{CauseDefinition, CauseList};
 
+    /// All of `ck`'s causes in the order of their codes.
+    fn compiled() -> CauseList {
+        let mut definitions: Vec<_> = [setup::DEFINITIONS, doctor::DEFINITIONS, hub::DEFINITIONS]
+            .concat()
+            .iter()
+            .map(CauseDefinition::from)
+            .collect();
+        definitions.sort_by(|a, b| a.code.cmp(&b.code));
+        let list = CauseList::new(OWNER).with_causes(definitions);
+        list.check().unwrap();
+        list
+    }
+
     #[test]
     fn ck_causes_catalog_matches_definitions() {
-        let mut definitions: Vec<_> = setup::DEFINITIONS
+        let compiled = compiled();
+        CauseList::parse(CAUSES_JSON).unwrap();
+        assert!(
+            CAUSES_JSON == compiled.to_json(),
+            "run write_ck_causes_catalog to refresh the published list"
+        );
+        assert!(compiled
+            .causes
             .iter()
-            .chain(doctor::DEFINITIONS)
-            .chain(hub::DEFINITIONS)
-            .copied()
-            .collect();
-        definitions.sort_by_key(|definition| definition.code);
-        let compiled =
-            CauseList::new(OWNER).with_causes(definitions.iter().map(CauseDefinition::from));
-        compiled.check().unwrap();
-        let published = CauseList::parse(CAUSES_JSON).unwrap();
-        assert_eq!(published, compiled);
-        for definition in definitions {
-            let cause = new(definition);
-            assert!(cause.group.known());
-            assert_eq!(cause.module.as_deref(), Some(OWNER));
-            if definition.values.iter().all(|value| value.optional) {
-                published.allows(&cause).unwrap();
-            }
-        }
+            .all(|definition| definition.group.known()));
+    }
+
+    pub(crate) fn pin(object: &serde_json::Value, code: &str) -> Cause {
+        let causes = Causes::from_object(object).expect("object has valid causes");
+        let cause = causes.first();
+        assert_eq!(cause.code, code);
+        assert_eq!(cause.module.as_deref(), Some(OWNER));
+        CauseList::parse(CAUSES_JSON)
+            .unwrap()
+            .allows(cause)
+            .unwrap();
+        cause.clone()
+    }
+
+    #[test]
+    #[ignore = "rewrites the release catalog from the definitions"]
+    fn write_ck_causes_catalog() {
+        std::fs::write(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("causes-ck.json"),
+            compiled().to_json(),
+        )
+        .unwrap();
     }
 }

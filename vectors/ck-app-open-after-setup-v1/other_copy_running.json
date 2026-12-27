@@ -1,1 +1,1 @@
-{"opened":false,"reason":"other_copy_running","schema":"ck.app.open_after_setup/v1","sentence":"Another copy of Alfonso is open. Quit it, then try again. Nothing was changed."}
+{"causes":[{"code":"other_copy_is_open","group":"other","module":"ck","started":"no"}],"opened":false,"reason":"other_copy_running","schema":"ck.app.open_after_setup/v1","sentence":"Another copy of Alfonso is open. Quit it, then try again. Nothing was changed."}

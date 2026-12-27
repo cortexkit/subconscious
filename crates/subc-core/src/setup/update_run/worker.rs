@@ -81,6 +81,11 @@ pub(super) fn running_line(
         false,
         None,
     );
+    fields["causes"] = serde_json::Value::Array(vec![crate::causes::new(
+        crate::causes::setup::OTHER_INSTALLER_RUNNING,
+    )
+    .with_started("no")
+    .to_json_value()]);
     fields["run_id"] = json!(run_id);
     fields["phase"] = json!(phase);
     fields["component"] = json!(component);

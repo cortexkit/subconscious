@@ -926,18 +926,21 @@ fn locked_vault_error(
     session: &setup::presentation::SetupSession,
     refusal: vault_lock::Refusal,
 ) -> CkError {
-    let sentence = match refusal {
-        vault_lock::Refusal::Say(sentence) => sentence,
+    let (sentence, origin) = match refusal {
+        vault_lock::Refusal::Say(sentence) => (sentence, None),
+        vault_lock::Refusal::Reported(sentence, origin) => (sentence, Some(origin)),
         vault_lock::Refusal::Unanswered if session.choice_stopping() => {
             return CkError::RenderedExit { exit_code: 130 };
         }
-        vault_lock::Refusal::Unanswered => vault_lock::locked(),
+        vault_lock::Refusal::Unanswered => (vault_lock::locked(), None),
     };
     let Some(stream) = session.stream() else {
         return CkError::Message(sentence);
     };
     stream.start(None);
-    stream.error("vault_locked", &sentence, true);
+    let causes =
+        origin.unwrap_or_else(|| not_started(subc_core::causes::setup::VAULT_WAITS_FOR_PASSWORD));
+    stream.error_with_causes("vault_locked", &sentence, true, &causes);
     CkError::RenderedExit { exit_code: 1 }
 }
 
@@ -1217,28 +1220,32 @@ fn choice_preflight_error(
     error: String,
 ) -> CkError {
     use setup::SetupBackend;
-    if let Some((code, retry, sentence)) = match error.as_str() {
+    use subc_core::causes::setup as words;
+    if let Some((code, retry, sentence, definition)) = match error.as_str() {
         SetupBackend::CHOICE_NOT_INSTALLED => Some((
             "not_installed",
             false,
             "CortexKit isn't set up yet. Finish setup, then choose modules again.",
+            words::NOT_INSTALLED,
         )),
         SetupBackend::CHOICE_DAEMON_DOWN => Some((
             "daemon_not_running",
             true,
             "The CortexKit service isn't running. Start it, then try again.",
+            words::SERVICE_NOT_RUNNING,
         )),
         SetupBackend::CHOICE_NEEDS_REPAIR => Some((
             "needs_repair",
             false,
             "CortexKit needs repair. Use Repair with setup, then try again.",
+            words::INSTALLATION_NEEDS_REPAIR,
         )),
         _ => None,
     } {
         if let Some(stream) = stream {
             stream.start(None);
             setup::presentation::log(error);
-            stream.error(code, sentence, retry);
+            stream.error_with_causes(code, sentence, retry, &not_started(definition));
         } else {
             return CkError::Message(error);
         }
@@ -1251,32 +1258,42 @@ fn setup_preflight_error(
     stream: Option<&setup::presentation::SetupStream>,
     error: String,
 ) -> CkError {
+    use subc_core::causes::setup as words;
     if let Some(stream) = stream {
         if error.starts_with(setup::SetupBackend::BOOTSTRAP_EXPECTATION_REFUSAL) {
             setup::presentation::log(error);
-            stream.error(
+            stream.error_with_causes(
                 "bootstrap_release_mismatch",
                 "Setup could not verify that this installation matches the expected CortexKit release.",
                 false,
+                &not_started(words::BOOTSTRAP_RELEASE_MISMATCH),
             );
             return CkError::RenderedExit { exit_code: 2 };
         }
         let refusal = if error.starts_with(setup::INSTALLER_BUSY) {
-            Some(("setup_running", setup::SETUP_RUNNING))
+            Some((
+                "setup_running",
+                setup::SETUP_RUNNING,
+                words::OTHER_INSTALLER_RUNNING,
+            ))
         } else if error.starts_with("refusal:")
             && error.contains("changed while waiting for confirmation;")
         {
-            Some(("plan_changed", PLAN_CHANGED))
+            Some(("plan_changed", PLAN_CHANGED, words::PLAN_CHANGED))
         } else {
             None
         };
-        if let Some((code, sentence)) = refusal {
+        if let Some((code, sentence, definition)) = refusal {
             setup::presentation::log(error);
-            stream.error(code, sentence, true);
+            stream.error_with_causes(code, sentence, true, &not_started(definition));
             return CkError::RenderedExit { exit_code: 2 };
         }
     }
     CkError::Message(error)
+}
+
+fn not_started(definition: cortexkit_causes::StaticCauseDefinition) -> cortexkit_causes::Causes {
+    subc_core::causes::one(subc_core::causes::new(definition).with_started("no"))
 }
 
 fn ask_computer(

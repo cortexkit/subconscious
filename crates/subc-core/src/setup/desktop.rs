@@ -549,7 +549,7 @@ pub(super) enum Installed {
     Left(Option<FetchedCandidate>, StillWaiting),
     /// The listed app can't run on this computer, so nothing was changed. The
     /// text is for the person.
-    NeedsNewerSystem(String),
+    NeedsNewerSystem(String, cortexkit_causes::Cause),
 }
 
 /// Install the app or repair it.
@@ -594,6 +594,7 @@ pub(super) fn install(
         }
         let fetched = source.fetch_candidate(component, APP_ID)?;
         if let Some(unmet) = super::app_glibc::unmet_by(&fetched.candidate) {
+            let cause = unmet.cause();
             let sentence = if intact {
                 waiting_app::refuse(
                     inventory
@@ -613,7 +614,7 @@ pub(super) fn install(
                 );
                 unmet.left_out()
             };
-            return Ok(Installed::NeedsNewerSystem(sentence));
+            return Ok(Installed::NeedsNewerSystem(sentence, cause));
         }
         let lock = if intact {
             // Another version for an app that works is an update and not a

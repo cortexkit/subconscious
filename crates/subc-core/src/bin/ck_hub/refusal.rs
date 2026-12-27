@@ -65,6 +65,7 @@ const GOES_ON: &str = "Wait a moment, then try again. It goes on where it stoppe
 fn later(code: &'static str, sentence: impl Into<String>, next: impl Into<String>) -> Refusal {
     let definition = hub::DEFINITIONS
         .iter()
+        .chain(causes::setup::DEFINITIONS)
         .find(|definition| definition.code == code)
         .expect("each join refusal has a cause definition");
     Refusal {

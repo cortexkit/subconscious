@@ -257,7 +257,7 @@ pub enum PromptEvent {
     CouldNotAsk,
 }
 
-pub type PromptWatcher = Arc<dyn Fn(PromptEvent) + Send + Sync>;
+pub type PromptWatcher = Arc<dyn Fn(PromptEvent, Option<cortexkit_causes::Causes>) + Send + Sync>;
 
 struct Session {
     path: Option<PathBuf>,
@@ -423,11 +423,11 @@ impl ModuleControl {
         let watcher = watcher.filter(|_| asks);
         let _asking = asks.then(super::presentation::terminal_for_question);
         if let Some(watcher) = &watcher {
-            watcher(PromptEvent::Asking { again: false });
+            watcher(PromptEvent::Asking { again: false }, None);
         }
         let answer = ask();
         if let Some(watcher) = &watcher {
-            watcher(ended(&answer));
+            watcher(ended(&answer), None);
         }
         answer
     }
@@ -609,9 +609,12 @@ impl Session {
         let watcher = self.watcher.clone();
         let asks = watcher.is_some() && client.confirms_module_control().await == Some(true);
         if let Some(watcher) = watcher.as_ref().filter(|_| asks) {
-            watcher(PromptEvent::Asking {
-                again: self.approved_before,
-            });
+            watcher(
+                PromptEvent::Asking {
+                    again: self.approved_before,
+                },
+                None,
+            );
         }
         let reply = client
             .request(
@@ -626,7 +629,14 @@ impl Session {
         let outcome = prompt_outcome(&reply);
         let told = asks || matches!(outcome, PromptEvent::NotApproved);
         if let Some(watcher) = watcher.filter(|_| told) {
-            watcher(outcome);
+            let causes = match &reply {
+                Err(RpcError::Refusal(Some(error), _)) => error
+                    .detail
+                    .as_ref()
+                    .and_then(cortexkit_causes::Causes::from_detail),
+                _ => None,
+            };
+            watcher(outcome, causes);
         }
         let result = match reply {
             Ok(value) => serde_json::from_value::<SupervisorAuthorizeModuleControlReply>(value)

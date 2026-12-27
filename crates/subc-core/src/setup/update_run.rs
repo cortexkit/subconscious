@@ -14,9 +14,12 @@ use std::{
 };
 
 use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
+use cortexkit_causes::{Cause, Causes, Value as CauseValue};
 use serde_json::{json, Value};
 use subc_control::{UpdateRunResult, UpdateRunState};
 use subc_daemon::update_runs::{self as records, Seen};
+
+use crate::causes::{self, setup as words};
 
 use super::{
     file_modes,
@@ -25,7 +28,7 @@ use super::{
     owner_control::{PromptEvent, PromptWatcher},
     presentation::{sorted, technical_detail, SetupLog},
     upgrade_backup::now_ms,
-    upgrade_preview::{name_waiting, plan_error_sentence, UpgradePreview},
+    upgrade_preview::{name_waiting, plan_error_cause, plan_error_sentence, UpgradePreview},
     waiting_app::APP_NEEDS_NEWER_SYSTEM,
     Recovered,
 };
@@ -122,6 +125,7 @@ struct State {
     ended: bool,
     phase: Option<Phase>,
     last_prompt: Option<PromptEvent>,
+    prompt_causes: Option<Causes>,
     /// It first has to finish or undo what an earlier command left.
     recovering: bool,
     /// This run turned settings protection on.
@@ -189,6 +193,7 @@ impl UpdateRun {
                 ended: false,
                 phase: None,
                 last_prompt: None,
+                prompt_causes: None,
                 recovering: false,
                 protected: false,
                 failure: None,
@@ -278,11 +283,19 @@ impl UpdateRun {
         );
     }
 
-    /// `state` is `done`, `failed` or `skipped`.
-    pub fn part(&self, component: &str, state: &str, text: &str) {
+    fn done(&self, component: &str, text: &str) {
         self.write(
             "part",
-            json!({"component": component, "state": state, "text": person_text(text)}),
+            json!({"component": component, "state": "done", "text": person_text(text)}),
+        );
+    }
+
+    fn part_with_cause(&self, component: &str, state: &str, text: &str, cause: Cause) {
+        self.write(
+            "part",
+            causes::one(cause).add_to_object(Some(
+                json!({"component": component, "state": state, "text": person_text(text)}),
+            )),
         );
     }
 
@@ -292,17 +305,18 @@ impl UpdateRun {
         self.write(
             "part",
             json!({"component": component, "state": "skipped", "text": person_text(text),
-                "reason": APP_NEEDS_NEWER_SYSTEM}),
+                "reason": APP_NEEDS_NEWER_SYSTEM,
+                "causes": causes::wire(&causes::one(words::system_too_old("linux", None, None)))}),
         );
     }
 
     /// The part keeps its old version, because the service wouldn't start the
     /// new one.
-    fn needs_approval(&self, component: &str, text: &str) {
+    fn needs_approval(&self, component: &str, left: &super::needs_approval::NeedsApproval) {
         self.write(
             "part",
-            json!({"component": component, "state": "skipped", "text": person_text(text),
-                "reason": NEEDS_APPROVAL}),
+            json!({"component": component, "state": "skipped", "text": person_text(&left.sentence),
+                "reason": NEEDS_APPROVAL, "causes": causes::wire(&causes::one(left.cause()))}),
         );
     }
 
@@ -310,10 +324,32 @@ impl UpdateRun {
         self.write("notice", json!({"text": person_text(text)}));
     }
 
+    fn notice_with_causes(&self, text: &str, causes: &Causes) {
+        self.write(
+            "notice",
+            causes.add_to_object(Some(json!({"text": person_text(text)}))),
+        );
+    }
+
+    pub fn notice_app_system(&self, sentence: &str) {
+        let cause = words::system_too_old("linux", None, None);
+        self.notice_with_causes(sentence, &causes::one(cause));
+    }
+
     /// `detail` is the technical cause. It is meant for a report, not for the
     /// person.
-    pub fn error(&self, code: &str, sentence: &str, retry: bool, detail: Option<&str>) {
-        self.write("error", error(code, sentence, retry, detail));
+    pub fn error(
+        &self,
+        code: &str,
+        sentence: &str,
+        retry: bool,
+        detail: Option<&str>,
+        causes: &Causes,
+    ) {
+        self.write(
+            "error",
+            causes.add_to_object(Some(error(code, sentence, retry, detail))),
+        );
         self.state().failure = Some(sentence.to_owned());
     }
 
@@ -366,7 +402,7 @@ impl UpdateRun {
     /// when there is a version of the app that can't run on this computer.
     pub fn up_to_date(&self, app_refused: Option<&str>) {
         if let Some(sentence) = app_refused {
-            self.notice(sentence);
+            self.notice_app_system(sentence);
         }
         self.nothing_changed(unchanged_reason(app_refused.is_some()));
         self.end(&Outcome::new(0, UpdateRunResult::NothingChanged));
@@ -394,21 +430,39 @@ impl UpdateRun {
                 if let Some(detail) = detail {
                     self.log(detail);
                 }
-                self.nothing_changed("not_approved");
+                let cause = causes::new(words::NOT_APPROVED);
+                let prompt = self.state().prompt_causes.clone();
+                let causes = Causes::pass_on(cause, prompt.as_ref(), "subc");
+                self.write(
+                    "nothing_changed",
+                    causes.add_to_object(Some(json!({"reason": "not_approved"}))),
+                );
                 self.end(&Outcome::new(0, UpdateRunResult::NothingChanged));
             }
-            Some(PromptEvent::CouldNotAsk) => self.stop(
-                "cannot_verify",
-                "This computer couldn't ask you to verify it's you, so nothing was changed.",
-                true,
-                detail,
-            ),
+            Some(PromptEvent::CouldNotAsk) => {
+                let mut cause = causes::new(words::CANNOT_VERIFY);
+                let state = self.state();
+                if state.phase.is_none() && !state.recovering {
+                    cause = cause.with_started("no");
+                }
+                let causes = Causes::pass_on(cause, state.prompt_causes.as_ref(), "subc");
+                drop(state);
+                self.error(
+                    "cannot_verify",
+                    "This computer couldn't ask you to verify it's you, so nothing was changed.",
+                    true,
+                    detail,
+                    &causes,
+                );
+                self.end(&Outcome::new(2, UpdateRunResult::Failed));
+            }
             _ if detail.is_some_and(|cause| cause.starts_with("refusal: another installer")) => {
                 self.stop(
                     "busy",
                     "CortexKit is being installed or changed right now. Try again when that is done.",
                     true,
                     detail,
+                    causes::new(words::OTHER_INSTALLER_RUNNING).with_started("no"),
                 );
             }
             _ if self.state().recovering => {
@@ -417,6 +471,7 @@ impl UpdateRun {
                     "The update that was cut off couldn't be finished. Try again. If that doesn't help, send us the log.",
                     true,
                     detail,
+                    &causes::one(causes::new(words::UPDATE_RECOVERY_FAILED)),
                 );
                 self.end(&Outcome::new(1, UpdateRunResult::Failed));
             }
@@ -425,6 +480,7 @@ impl UpdateRun {
                 "The backup couldn't be saved, so nothing was changed.",
                 true,
                 detail,
+                causes::new(words::BACKUP_NOT_POSSIBLE).with_started("no"),
             ),
             _ if self
                 .current_phase()
@@ -435,6 +491,7 @@ impl UpdateRun {
                     "The update stopped in the middle. Start it again to finish it.",
                     true,
                     detail,
+                    &causes::one(causes::new(words::UPDATE_NOT_FINISHED)),
                 );
                 self.end(&Outcome::new(1, UpdateRunResult::Failed));
             }
@@ -443,13 +500,21 @@ impl UpdateRun {
                 "The update couldn't start, so nothing was changed. Try again later.",
                 true,
                 detail,
+                causes::new(words::UPDATE_DID_NOT_START).with_started("no"),
             ),
         }
     }
 
     /// End a run that refuses to change anything.
-    pub fn stop(&self, code: &str, sentence: &str, retry: bool, detail: Option<&str>) {
-        self.error(code, sentence, retry, detail);
+    pub fn stop(
+        &self,
+        code: &str,
+        sentence: &str,
+        retry: bool,
+        detail: Option<&str>,
+        cause: Cause,
+    ) {
+        self.error(code, sentence, retry, detail, &causes::one(cause));
         self.end(&Outcome::new(2, UpdateRunResult::Failed));
     }
 
@@ -471,9 +536,16 @@ impl UpdateRun {
             ),
         };
         let mut fields = error("plan_stale", sentence, true, None);
+        let mut cause = causes::new(words::PLAN_CHANGED);
         if let Some(recovered) = recovered {
             fields[records::RECOVERED] = json!(recovered);
+            cause = cause
+                .with_value("earlier_update", CauseValue::choice(recovered))
+                .with_started("yes");
+        } else {
+            cause = cause.with_started("no");
         }
+        fields["causes"] = causes::wire(&causes::one(cause));
         self.write("error", fields);
         self.end(&Outcome::new(2, UpdateRunResult::Failed));
     }
@@ -487,6 +559,7 @@ impl UpdateRun {
             &plan_error_sentence(code, detail),
             retry,
             Some(detail),
+            plan_error_cause(code).with_started("no"),
         );
     }
 
@@ -514,8 +587,11 @@ impl UpdateRun {
     /// Writes down every "Verify it's you" of this run.
     pub fn prompt_watcher(&self) -> PromptWatcher {
         let run = self.clone();
-        Arc::new(move |event| {
-            run.state().last_prompt = Some(event);
+        Arc::new(move |event, origin| {
+            let mut state = run.state();
+            state.last_prompt = Some(event);
+            state.prompt_causes = origin;
+            drop(state);
             match event {
                 PromptEvent::Asking { again } => {
                     let sentence = if again {

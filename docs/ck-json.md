@@ -139,6 +139,13 @@ outcome, the arrays reflect only the dispositions observed so far. `build` is
 `attempt_id` is omitted if no attempt could be identified. Usage, discovery,
 and initial connection errors still use stderr rather than this report.
 
+## Causes
+
+`ck --causes` prints the `ck` cause catalog offline. The same bytes ship beside
+the release archives as `causes-ck.json`. A `causes` member adds facts for
+translation beside the existing state, reason, or text; it does not replace
+those fields. Entries from the service or a module keep that producer's owner.
+
 ## Moving the hub
 
 Use `ck hub move <computer> [--wait <minutes>] [--json]` to move the message-bus
@@ -1015,6 +1022,9 @@ preview retain their full values.
 
 ### `ck.setup.event/v1`
 
+Failures and limitations in Setup and update events can carry `causes`; when
+settings protection is off they stand inside `summary.settings_protection`.
+
 ```text
 ck setup --stream [<component> | --with <component>,<component>] [--dry-run]
          [--first-computer | --add-computer] [--safety-level open|balanced|careful|locked]
@@ -1467,6 +1477,8 @@ interrupted; 2 refused before any change. Recorded samples are in
 
 ### `ck.app.open_after_setup/v1`
 
+On refusal, `causes` stands beside `reason` and `sentence`.
+
 ```text
 ck app open alfonso-desktop --after-setup <index_pair_sha256> --json [--bootstrap-desktop]
 ```
@@ -1499,6 +1511,8 @@ command can be repeated. Show an unknown reason by its sentence.
 The command ends within 90 seconds. Samples are in `vectors/ck-app-open-after-setup-v1`.
 
 ### `ck.app.place/v1`
+
+An outcome with a reason carries `causes` beside it.
 
 ```text
 ck app place-waiting [--wait] [--reopen] --json
@@ -1731,6 +1745,9 @@ that were not health-checked at the deadline without failing on their account.
 `causes` is on the report for `refusal` and `manager_error`, inside `roster_error`, and on each survivor row with a `reason`.
 
 ### `ck.upgrade/v1`
+
+Review errors, approval and app holds, and an unavailable backup can carry
+`causes` beside their existing reason or text.
 
 `ck --json upgrade` (including `--check` without `--report` and `--dry-run`)
 prints one object to stdout once the command has been accepted:

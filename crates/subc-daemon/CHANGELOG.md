@@ -2,6 +2,7 @@
 
 ## 0.77.2
 
+- Update status and watch keep the updater's causes and report a service-owned cause when the updater stopped without an outcome.
 - Verification and module-availability refusals include a cause for translation alongside the existing error code, message and details.
 - A short Verify it's you question for `config.apply` can be answered on paired devices as well as on this computer. The first answer withdraws the other prompts, and approval history stays readable by older services.
 

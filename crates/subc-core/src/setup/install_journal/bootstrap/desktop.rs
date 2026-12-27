@@ -50,6 +50,14 @@ impl DesktopBootstrapError {
         self.error().detail()
     }
 
+    pub fn causes(&self) -> cortexkit_causes::Causes {
+        let started = match self {
+            Self::NoChange(_) => "no",
+            Self::Partial(_) => "yes",
+        };
+        crate::causes::one(self.error().cause().with_started(started))
+    }
+
     fn error(&self) -> &BootstrapError {
         match self {
             Self::NoChange(error) | Self::Partial(error) => error,

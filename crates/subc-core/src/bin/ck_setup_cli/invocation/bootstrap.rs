@@ -57,6 +57,7 @@ impl DesktopBootstrap {
                     &error.sentence(),
                     error.retry(),
                     error.detail(),
+                    &error.causes(),
                 );
                 stream.finish(i32::from(error.exit_code()))
             }

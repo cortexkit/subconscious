@@ -186,19 +186,44 @@ impl SetupChecklist {
     }
 
     pub fn validate(&self, chosen: &BTreeSet<Component>) -> Result<(), SetupChoiceError> {
+        self.choice_refusal(chosen).map_or(Ok(()), |(sentence, _)| {
+            Err(SetupChoiceError::Refused(sentence))
+        })
+    }
+
+    pub(super) fn choice_refusal(
+        &self,
+        chosen: &BTreeSet<Component>,
+    ) -> Option<(String, cortexkit_causes::Cause)> {
+        use crate::causes::{self, setup as words};
+        let refusal = |prefix: &str, parts: BTreeSet<Component>, definition| {
+            let names = cortexkit_causes::Value::names(
+                parts
+                    .iter()
+                    .take(cortexkit_causes::MAX_NAMES)
+                    .map(|&part| super::presentation::part_name(part)),
+                parts.len() as u64,
+            );
+            Some((
+                format!("{prefix}: {}", checklist_part_names(&parts)),
+                causes::new(definition).with_value("parts", names),
+            ))
+        };
         if !self.locked.is_subset(chosen) {
             let unlocked = self.locked.difference(chosen).copied().collect();
-            return Err(SetupChoiceError::Refused(format!(
-                "These parts are always installed: {}",
-                checklist_part_names(&unlocked)
-            )));
+            return refusal(
+                "These parts are always installed",
+                unlocked,
+                words::PARTS_ARE_NEEDED,
+            );
         }
         if !chosen.is_subset(&self.offered) {
             let unavailable = chosen.difference(&self.offered).copied().collect();
-            return Err(SetupChoiceError::Refused(format!(
-                "These parts can't be chosen now: {}",
-                checklist_part_names(&unavailable)
-            )));
+            return refusal(
+                "These parts can't be chosen now",
+                unavailable,
+                words::PARTS_CANNOT_BE_CHOSEN,
+            );
         }
         let missing: BTreeSet<_> = chosen
             .iter()
@@ -207,12 +232,13 @@ impl SetupChecklist {
             .filter(|need| !chosen.contains(need))
             .collect();
         if !missing.is_empty() {
-            return Err(SetupChoiceError::Refused(format!(
-                "Your selection is missing required parts: {}",
-                checklist_part_names(&missing)
-            )));
+            return refusal(
+                "Your selection is missing required parts",
+                missing,
+                words::PARTS_ARE_NEEDED,
+            );
         }
-        Ok(())
+        None
     }
 
     /// After validation, observe again for just the added parts. An empty request

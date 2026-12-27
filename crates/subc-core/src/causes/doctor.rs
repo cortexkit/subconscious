@@ -1,6 +1,8 @@
 use cortexkit_causes::{Group, StaticValueSpec, ThingOf, ValueType};
 
 use super::Definition;
+// Setup and these commands run into the same thing.
+pub use super::setup::{SERVICE_NOT_RUNNING, SYSTEM_TOO_OLD};
 
 const MODULE: &[StaticValueSpec] = &[StaticValueSpec::thing("module", ThingOf::MODULE).optional()];
 const PROGRAM: &[StaticValueSpec] =
@@ -27,11 +29,6 @@ const PROJECT: &[StaticValueSpec] = &[
 const MODULE_COUNT: &[StaticValueSpec] = &[
     StaticValueSpec::thing("module", ThingOf::MODULE).optional(),
     StaticValueSpec::new("count", ValueType::Count).optional(),
-];
-const SYSTEM: &[StaticValueSpec] = &[
-    StaticValueSpec::choice("system", &["macos", "linux"]),
-    StaticValueSpec::new("has", ValueType::Name).optional(),
-    StaticValueSpec::new("needs", ValueType::Name).optional(),
 ];
 
 macro_rules! definitions {
@@ -61,13 +58,11 @@ definitions! {
     PROGRAM_CHANGED, "program_changed", UPDATE, "An installed program differs from the original installation. Reinstall it.", PROGRAM;
     PROGRAM_MISSING, "program_missing", NOT_FOUND, "An installed program can no longer be found. Reinstall it.", PROGRAM;
     PROGRAM_NOT_SIGNED, "program_signature_invalid", UPDATE, "The signature of an installed program could not be verified. Reinstall it from a trusted source.", PROGRAM;
-    SYSTEM_TOO_OLD, "system_too_old", UPDATE, "The operating system is older than the installed release supports. Update the operating system.", SYSTEM;
     SERVICE_STATE_UNKNOWN, "service_state_unknown", DEFECT, "The check could not determine the service state. Check the service manager.";
     SERVICE_STOPPED, "service_stopped", OTHER, "Someone stopped the service deliberately. Start it when it is needed again.";
     SERVICE_START_BLOCKED, "service_start_blocked", UPDATE, "The service is deliberately stopped and an unfinished undo blocks starting it. Resolve the undo first.";
     SERVICE_STOP_MARKER_STALE, "service_stop_marker_stale", DEFECT, "The service runs even though its stopped record remains. The diagnostic details can help support.";
     SERVICE_NOT_LOADED, "service_not_loaded", SETTINGS, "The service is not loaded by the system. Run setup to restore it.";
-    SERVICE_NOT_RUNNING, "service_not_running", CONNECTION, "The CortexKit service is not running. Start the service.";
     SERVICE_PORT_IN_USE, "service_port_in_use", SETTINGS, "Another program is using the configured service port. Free the port or change it in settings.";
     SERVICE_PROGRAMS_UNPROTECTED, "programs_unprotected", PERMISSION, "Other programs can inspect running programs on this computer, so the vault withholds its keys. Turn on program protection.";
     VERIFY_SETUP_NEEDED, "verify_setup_needed", SETTINGS, "This computer is not set up to ask for verification. Set up verification first.";

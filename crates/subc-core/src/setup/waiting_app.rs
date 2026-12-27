@@ -12,6 +12,8 @@ use subc_control::{
 };
 use subc_daemon::waiting_app::{self as records, Waiting};
 
+use crate::causes::{self, setup as words};
+
 use super::{
     app_glibc::{self, Unmet},
     file_modes,
@@ -261,6 +263,15 @@ pub enum StillWaiting {
 }
 
 impl StillWaiting {
+    fn cause(&self) -> cortexkit_causes::Cause {
+        causes::new(match self {
+            Self::AppRunning => words::APP_IS_OPEN,
+            Self::AppStateUnknown(_) => words::APP_STATE_UNKNOWN,
+            Self::Busy => words::OTHER_INSTALLER_RUNNING,
+            Self::Placing => words::APP_BEING_PLACED,
+        })
+    }
+
     fn reason(&self) -> AppPlaceReason {
         match self {
             Self::AppRunning => AppPlaceReason::AppRunning,
@@ -283,6 +294,16 @@ pub enum Failure {
 }
 
 impl Failure {
+    fn cause(&self) -> cortexkit_causes::Cause {
+        causes::new(match self {
+            Self::DownloadChanged => words::DOWNLOAD_DAMAGED,
+            Self::Withdrawn => words::RELEASE_WITHDRAWN,
+            Self::NotManaged => words::OTHER_APP_IN_THE_WAY,
+            Self::PlaceFailed => words::APP_NOT_PLACED,
+            Self::NeedsNewerSystem(unmet) => return unmet.cause(),
+        })
+    }
+
     pub(super) fn reason(&self) -> AppPlaceReason {
         match self {
             Self::DownloadChanged => AppPlaceReason::DownloadChanged,
@@ -341,18 +362,31 @@ impl Outcome {
 
     /// The one line of `ck app place-waiting --json`.
     pub fn report(&self, reopened: bool) -> AppPlaceReport {
-        let (state, version, reason) = match self {
-            Self::Nothing => (AppPlaceState::Nothing, None, None),
-            Self::Started(version) => (AppPlaceState::Started, Some(version), None),
-            Self::Placed(version) => (AppPlaceState::Placed, Some(version), None),
-            Self::Waiting(version, why) => {
-                (AppPlaceState::Waiting, Some(version), Some(why.reason()))
-            }
-            Self::Failed(version, why, _) => {
-                (AppPlaceState::Failed, Some(version), Some(why.reason()))
-            }
+        let (state, version, reason, cause) = match self {
+            Self::Nothing => (AppPlaceState::Nothing, None, None, None),
+            Self::Started(version) => (AppPlaceState::Started, Some(version), None, None),
+            Self::Placed(version) => (AppPlaceState::Placed, Some(version), None, None),
+            Self::Waiting(version, why) => (
+                AppPlaceState::Waiting,
+                Some(version),
+                Some(why.reason()),
+                Some(why.cause()),
+            ),
+            Self::Failed(version, why, _) => (
+                AppPlaceState::Failed,
+                Some(version),
+                Some(why.reason()),
+                Some(why.cause()),
+            ),
         };
-        AppPlaceReport::new(state, version.cloned(), reopened, reason, self.sentence())
+        let mut report =
+            AppPlaceReport::new(state, version.cloned(), reopened, reason, self.sentence());
+        if let Some(cause) = cause {
+            report
+                .extra
+                .insert("causes".into(), causes::wire(&causes::one(cause)));
+        }
+        report
     }
 
     /// Whether the command failed, for its exit code.

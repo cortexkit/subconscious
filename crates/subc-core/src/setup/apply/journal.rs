@@ -668,12 +668,12 @@ impl SetupBackend {
         component: Component,
         operations: &[SetupOperation],
     ) -> bool {
-        if let Some(sentence) = self.app_needs_newer_system.take() {
+        if let Some((sentence, cause)) = self.app_needs_newer_system.take() {
             // Continue checks the app that the list names, and that one
             // isn't here.
             super::super::first_app::discard(&self.paths.data_dir);
             self.active_part = None;
-            super::super::presentation::app_needs_newer_system(sentence);
+            super::super::presentation::app_needs_newer_system(sentence, cause);
             return false;
         }
         self.keep_first_app();

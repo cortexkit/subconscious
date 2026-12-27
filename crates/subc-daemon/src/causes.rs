@@ -10,6 +10,12 @@ const OWNER: &str = "subc";
 const MODULE: &[StaticValueSpec] = &[StaticValueSpec::thing("module", ThingOf::MODULE)];
 const UNTIL: &[StaticValueSpec] = &[StaticValueSpec::new("until", ValueType::Time)];
 
+pub(crate) const UPDATE_CUT_OFF: Definition = Definition::new(
+    "update_cut_off",
+    Group::OTHER,
+    "The updater stopped without reporting an outcome. Start the update again to finish or undo what was left.",
+);
+
 pub(crate) const PART_BUSY: Definition = Definition::new(
     "part_busy", Group::WAIT,
     "The part cannot take this request while other work or recovery is in progress. Try again shortly.",
@@ -188,6 +194,7 @@ pub(crate) mod tests {
                 PART_STOPPED,
                 PART_SWITCHED_OFF,
                 PART_WAITS_FOR_SETTINGS,
+                UPDATE_CUT_OFF,
                 VERIFY_ANOTHER_OPEN,
                 VERIFY_DECLINED,
                 VERIFY_FAILED,

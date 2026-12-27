@@ -1067,10 +1067,14 @@ impl<'a> Offer<'a> {
             if let Some(error) = attempt.restart_error {
                 if self.interrupted {
                     presentation::log(&error);
-                    stream.error(
+                    stream.error_with_causes(
                         "vault_restart_failed",
                         "Could not start the Credential Vault again. See the log, then try again.",
                         true,
+                        &subc_core::causes::one(
+                            subc_core::causes::new(subc_core::causes::setup::VAULT_DID_NOT_RESTART)
+                                .with_started("yes"),
+                        ),
                     );
                 }
                 return Err(error);

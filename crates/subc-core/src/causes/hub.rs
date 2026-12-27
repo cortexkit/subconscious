@@ -4,6 +4,8 @@ use cortexkit_causes::{Cause, Group, StaticValueSpec, ThingOf, Value, ValueType,
 use serde_json::Value as Json;
 
 use super::{new, Definition};
+// Setup and these commands run into the same thing.
+pub use super::setup::{CANNOT_VERIFY, NOT_INSTALLED, SERVICE_NOT_RUNNING};
 
 const COMPUTER: StaticValueSpec = StaticValueSpec::thing("computer", ThingOf::COMPUTER).optional();
 const COUNT: StaticValueSpec = StaticValueSpec::new("count", ValueType::Count).optional();
@@ -27,7 +29,6 @@ definitions! {
     APP_ONLY, "app_only", PERMISSION, "This safety level does not allow the join from here. Use the app or review the safety level.";
     ASKED_TOO_OFTEN, "asked_too_often", WAIT, "A recent decline paused the question. Wait for the pause to end.", [WAIT];
     BAD_ARGS, "bad_args", UPDATE, "This version does not understand the join request. Check for updates.";
-    CANNOT_VERIFY, "cannot_verify", PERMISSION, "Verification did not complete and the join was not approved. Try when you are at this computer.";
     VERIFY_BUSY, "hub_verify_busy", WAIT, "A verification question is already open. Answer it before trying again.";
     VERIFY_NEEDS_PASSWORD, "hub_verify_needs_password", SIGN_IN, "The account on this computer has no password. Set a password to allow verification.";
     VERIFY_NEEDS_SERVICE, "hub_verify_needs_service", SETTINGS, "Linux is missing the part that asks for a password. Ask the administrator to install it.";
@@ -71,7 +72,6 @@ definitions! {
     NEEDS_PAIRING_AGAIN, "needs_pairing_again", CONNECTION, "This computer was removed from the account and came back. Pair it again to reconnect.", [COMPUTER];
     NOTHING_TO_CANCEL, "nothing_to_cancel", NOT_FOUND, "No confirmed hub join is waiting to be cancelled.";
     NO_JOIN_PENDING, "no_join_pending", NOT_FOUND, "No join is waiting for confirmation any more. Start a new join if needed.";
-    NOT_INSTALLED, "not_installed", NOT_FOUND, "CortexKit is not set up on this computer. Finish setup before joining.";
     NOT_PAIRED, "not_paired", CONNECTION, "The chosen computer is not paired with this one. Pair the computers before joining.";
     OLD_HUB_UNKNOWN, "old_hub_unknown", CONNECTION, "This computer could not say which main computer it uses. Wait a moment and try again.";
     PAIR_WITH_HUB, "pair_with_hub", CONNECTION, "This computer is not paired with the fleet's main computer. Pair with it before joining.", [COMPUTER];
@@ -80,7 +80,6 @@ definitions! {
     REPORT_OF_ANOTHER_HUB, "report_of_another_hub", SETTINGS, "The report of what comes along is for another main computer. Check hub status before retrying.";
     REPORT_TIMEOUT, "report_timeout", CONNECTION, "This computer uses the new main computer, but the other computers have not let it in. Check that the main computer is awake and connected.", [COMPUTER];
     REPORT_UNREADABLE, "report_unreadable", CONNECTION, "The report of what comes along could not be read. Wait a moment and try again.";
-    SERVICE_NOT_RUNNING, "service_not_running", CONNECTION, "The CortexKit service is not running on this computer. Start it before trying again.";
     SEVERAL_COMPUTERS, "several_computers", INPUT, "Several paired computers have that name. Rename one and try again.";
     STATUS_UNREAD, "status_unread", CONNECTION, "CortexKit could not check for a waiting join. Wait a moment and try again.";
     STILL_CONNECTING, "still_connecting", WAIT, "This computer is still connecting to the main computer. Check that it is on and connected.", [COMPUTER];

@@ -24,9 +24,9 @@
 {"component":"mc","done_bytes":null,"schema":"ck.setup.event/v1","seq":24,"state":"working","text":"installing","total_bytes":null,"type":"part"}
 {"schema":"ck.setup.event/v1","sentence":"CortexKit restarted during the update. Verify it's you once more to finish it.","seq":25,"type":"prompt"}
 {"schema":"ck.setup.event/v1","seq":26,"type":"prompt_end"}
-{"component":"mc","schema":"ck.setup.event/v1","seq":27,"state":"failed","text":"not approved; the old version runs","type":"part"}
-{"component":"claustrum","schema":"ck.setup.event/v1","seq":28,"state":"skipped","text":"not updated","type":"part"}
-{"component":"alfonso-desktop","schema":"ck.setup.event/v1","seq":29,"state":"skipped","text":"not updated","type":"part"}
-{"code":"partly_updated","detail":"operator_declined","retry":true,"schema":"ck.setup.event/v1","sentence":"CortexKit is updated. Context and Memory Manager, Credential Vault and Alfonso still have the old version. Start the update again to finish it.","seq":30,"type":"error"}
+{"causes":[{"code":"not_approved","group":"permission","module":"ck"}],"component":"mc","schema":"ck.setup.event/v1","seq":27,"state":"failed","text":"not approved; the old version runs","type":"part"}
+{"causes":[{"code":"old_version_kept","group":"update","module":"ck"}],"component":"claustrum","schema":"ck.setup.event/v1","seq":28,"state":"skipped","text":"not updated","type":"part"}
+{"causes":[{"code":"old_version_kept","group":"update","module":"ck"}],"component":"alfonso-desktop","schema":"ck.setup.event/v1","seq":29,"state":"skipped","text":"not updated","type":"part"}
+{"causes":[{"code":"update_not_finished","group":"update","module":"ck","started":"yes","values":{"not_updated":{"names":["Context and Memory Manager","Credential Vault","Alfonso"],"total":3},"updated":{"names":["CortexKit"],"total":1}}},{"code":"not_approved","group":"permission","module":"ck"}],"code":"partly_updated","detail":"operator_declined","retry":true,"schema":"ck.setup.event/v1","sentence":"CortexKit is updated. Context and Memory Manager, Credential Vault and Alfonso still have the old version. Start the update again to finish it.","seq":30,"type":"error"}
 {"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":31,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
 {"at_ms":1797955200000,"exit_code":1,"schema":"ck.setup.event/v1","seq":32,"type":"end","upgrade":{"app":null,"result":"partly","undo":{"available_until_ms":1798041600000,"update_id":"20261222-160000-1a2b"}}}

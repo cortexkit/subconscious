@@ -99,6 +99,11 @@
       ]
     },
     {
+      "code": "update_cut_off",
+      "group": "other",
+      "about": "The updater stopped without reporting an outcome. Start the update again to finish or undo what was left."
+    },
+    {
       "code": "verify_another_open",
       "group": "wait",
       "about": "The service has no room to ask another question or is waiting for an earlier question to close. Let it finish and try again."

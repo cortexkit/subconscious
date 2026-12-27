@@ -1,1 +1,1 @@
-{"opened":false,"reason":"download_changed","schema":"ck.app.open_after_setup/v1","sentence":"The download that setup kept to check Alfonso was changed. Run `ck setup alfonso-desktop` to install Alfonso again. Nothing was changed."}
+{"causes":[{"code":"download_damaged","group":"connection","module":"ck","started":"no"}],"opened":false,"reason":"download_changed","schema":"ck.app.open_after_setup/v1","sentence":"The download that setup kept to check Alfonso was changed. Run `ck setup alfonso-desktop` to install Alfonso again. Nothing was changed."}

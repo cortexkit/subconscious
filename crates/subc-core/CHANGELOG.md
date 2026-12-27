@@ -6,6 +6,7 @@
 - Hub and stack JSON reports include structured causes for the app to explain what went wrong in the person's language, without changing the existing messages or exit codes.
 - `ck --causes` prints the cause list without opening an installation or connecting to the service. The same list is published beside the release archives.
 - Doctor reports and streams carry structured causes so apps can explain what happened in the person's language. Reports prepared for sharing leave out cause values.
+- Setup, updates and opening or placing the desktop app report structured causes for translation alongside their existing English text.
 - Linux: starting from the beginning after a forgotten vault password, and removing a waiting app, no longer stop with "These programs still run" because of a program that had just ended.
 - `ck upgrade --undo` also warns that a message or job that was waiting at the update can be sent or run a second time, when a part's data goes back.
 - `ck upgrade --undo` says what gets lost before it begins, and asks at a terminal, also at the standard safety level. Until now that text only stood in the question that a stricter level asks. It also says that removed permissions *may* count again: one that your other computers know stays removed.

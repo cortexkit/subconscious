@@ -17,6 +17,8 @@ use std::{
 
 use serde::Serialize;
 
+use crate::causes::{self, setup as words};
+
 use super::{
     components::FetchedCandidate,
     desktop::{self, Place},
@@ -129,6 +131,22 @@ pub enum Refusal {
 }
 
 impl Refusal {
+    fn cause(&self) -> cortexkit_causes::Cause {
+        let definition = match self {
+            Self::Busy => words::OTHER_INSTALLER_RUNNING,
+            Self::TimedOut => words::TOOK_TOO_LONG,
+            Self::NotThisInstall => words::OTHER_INSTALLATION,
+            Self::AlreadyOpened => words::ALREADY_OPENED,
+            Self::DownloadMissing => words::DOWNLOAD_MISSING,
+            Self::DownloadChanged => words::DOWNLOAD_DAMAGED,
+            Self::FilesDiffer(_) => words::APP_FILES_DIFFER,
+            Self::SignatureRejected => words::SIGNATURE_NOT_ACCEPTED,
+            Self::OtherCopyRunning => words::OTHER_COPY_IS_OPEN,
+            Self::OpenFailed => words::APP_DID_NOT_OPEN,
+        };
+        causes::new(definition).with_started("no")
+    }
+
     pub fn reason(&self) -> &'static str {
         match self {
             Self::Busy => "busy",
@@ -199,6 +217,7 @@ fn answer_on(result: &Result<(), Refusal>, system: &str) -> serde_json::Value {
         ("opened", serde_json::Value::from(result.is_ok())),
     ]);
     if let Err(refusal) = result {
+        answer.insert("causes", causes::wire(&causes::one(refusal.cause())));
         answer.insert("reason", refusal.reason().into());
         answer.insert("sentence", refusal.sentence_on(system).into());
         if let Refusal::FilesDiffer(paths) = refusal {

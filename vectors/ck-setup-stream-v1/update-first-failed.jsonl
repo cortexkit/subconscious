@@ -3,7 +3,7 @@
 {"body":["The Credential Vault on this computer has version 0.4.0. Setup updates it to 0.8.0 first, then goes on."],"choices":[{"detail":[],"label":"Install","tone":null},{"detail":[],"label":"Cancel","tone":null}],"id":1,"kind":"confirm_plan","leave":"Cancel setup","schema":"ck.setup.event/v1","selected":0,"seq":3,"title":"Install CortexKit?","type":"question"}
 {"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":4,"state":"working","text":"downloading 1 part","total_bytes":null,"type":"part"}
 {"component":"claustrum","done_bytes":0,"schema":"ck.setup.event/v1","seq":5,"state":"working","text":"downloading","total_bytes":237,"type":"part"}
-{"component":"claustrum","schema":"ck.setup.event/v1","seq":6,"state":"failed","text":"The download failed.","type":"part"}
-{"code":"download_failed","retry":true,"schema":"ck.setup.event/v1","sentence":"The download failed, so nothing was changed. Check the network connection, then try again.","seq":7,"type":"error"}
+{"causes":[{"code":"download_failed","group":"connection","module":"ck"}],"component":"claustrum","schema":"ck.setup.event/v1","seq":6,"state":"failed","text":"The download failed.","type":"part"}
+{"causes":[{"code":"download_failed","group":"connection","module":"ck","started":"no"}],"code":"download_failed","retry":true,"schema":"ck.setup.event/v1","sentence":"The download failed, so nothing was changed. Check the network connection, then try again.","seq":7,"type":"error"}
 {"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":8,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
 {"exit_code":1,"schema":"ck.setup.event/v1","seq":9,"type":"end"}

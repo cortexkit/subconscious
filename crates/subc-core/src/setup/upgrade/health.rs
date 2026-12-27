@@ -547,7 +547,11 @@ impl SystemUpgradeBackend {
             Verdict::Healthy => "is live and healthy",
             Verdict::Degraded => "is live and degraded; it didn't run before the update,",
             Verdict::Down { process_runs } => {
-                let down = StillDown::new(module, process_runs);
+                let origin = settling
+                    .comeback
+                    .as_ref()
+                    .and_then(|seen| seen.health_causes.as_ref());
+                let down = StillDown::with_health(module, process_runs, origin);
                 let words = down.as_before();
                 self.health_before.stays_down(down);
                 words
@@ -573,8 +577,11 @@ impl SystemUpgradeBackend {
             return Ok(false);
         };
         let module = target.module_id().unwrap_or_default();
-        self.health_before
-            .stays_down(StillDown::new(module, process_runs));
+        self.health_before.stays_down(StillDown::with_health(
+            module,
+            process_runs,
+            comeback.health_causes.as_ref(),
+        ));
         Ok(true)
     }
 
@@ -624,8 +631,11 @@ impl SystemUpgradeBackend {
                 verdict = verdict.or(comeback.at_deadline());
             }
             if let Some(Verdict::Down { process_runs }) = verdict {
-                self.health_before
-                    .stays_down(StillDown::new(VAULT, process_runs));
+                self.health_before.stays_down(StillDown::with_health(
+                    VAULT,
+                    process_runs,
+                    comeback.health_causes.as_ref(),
+                ));
                 return true;
             }
             if Instant::now() >= deadline {
@@ -689,7 +699,10 @@ impl BusControl for BusAsBefore<'_> {
         }
         match verdict {
             Some(Verdict::Down { process_runs }) => {
-                self.still_down.insert(id, StillDown::new(id, process_runs));
+                self.still_down.insert(
+                    id,
+                    StillDown::with_health(id, process_runs, comeback.health_causes.as_ref()),
+                );
                 true
             }
             Some(Verdict::Degraded) => {

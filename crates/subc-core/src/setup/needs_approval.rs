@@ -38,6 +38,19 @@ pub struct NeedsApproval {
     pub(super) targets: BTreeSet<UpgradeTarget>,
 }
 
+impl NeedsApproval {
+    pub(super) fn cause(&self) -> cortexkit_causes::Cause {
+        use crate::causes::setup as words;
+        let definition = match self.code.as_str() {
+            codes::WITHDRAWN_VERSION => words::MODULE_RELEASE_WITHDRAWN,
+            "needs_service_update" => words::MODULE_NEEDS_SERVICE_UPDATE,
+            codes::RELEASE_LIST_MISSING => return crate::causes::new(words::LIST_NOT_USABLE),
+            _ => words::MODULE_WAITS_FOR_APPROVAL,
+        };
+        words::for_module(definition, &self.module_id, &self.name)
+    }
+}
+
 /// Before the update or after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum When {

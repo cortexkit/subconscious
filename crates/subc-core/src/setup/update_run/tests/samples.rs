@@ -77,8 +77,8 @@ impl Rig {
 
     fn ask(&self, again: bool, answer: PromptEvent) {
         let watcher = self.run.prompt_watcher();
-        watcher(PromptEvent::Asking { again });
-        watcher(answer);
+        watcher(PromptEvent::Asking { again }, None);
+        watcher(answer, None);
     }
 
     /// Everything until the first change.
@@ -486,8 +486,13 @@ fn streams() -> BTreeMap<&'static str, String> {
     let rig = Rig::planned();
     let review = no_space();
     let (sentence, detail) = review.refusal.as_ref().unwrap();
-    rig.run
-        .stop("backup_not_possible", sentence, false, Some(detail));
+    rig.run.stop(
+        "backup_not_possible",
+        sentence,
+        false,
+        Some(detail),
+        no_space().refusal_cause().with_started("no"),
+    );
     samples.insert("backup-not-possible", rig.stream());
 
     let rig = Rig::planned();
@@ -553,6 +558,7 @@ fn no_space() -> BackupReview {
             crate::setup::upgrade_preview::no_space_sentence(2 << 30),
             "the backup does not fit".into(),
         )),
+        no_space: Some(2 << 30),
         finishes_last: false,
     }
 }
@@ -563,6 +569,7 @@ fn reviews() -> BTreeMap<&'static str, String> {
         bytes: 2 << 30,
         free_bytes: Some(450 << 30),
         refusal: None,
+        no_space: None,
         finishes_last: false,
     };
     let finishes_last = BackupReview {

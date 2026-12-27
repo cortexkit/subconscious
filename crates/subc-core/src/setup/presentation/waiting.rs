@@ -86,7 +86,7 @@ mod tests {
         let lines = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&lines);
         with_test_sink(
-            Arc::new(move |event, _| {
+            Arc::new(move |event, _, _| {
                 if let SetupEvent::Log { line } = event {
                     seen.lock().unwrap().push(line);
                 }

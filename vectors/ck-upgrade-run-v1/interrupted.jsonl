@@ -22,5 +22,5 @@
 {"component":"core","schema":"ck.setup.event/v1","seq":22,"state":"done","text":"updated","type":"part"}
 {"phase":"install","schema":"ck.setup.event/v1","seq":23,"text":"Installing.","type":"phase"}
 {"component":"mc","done_bytes":null,"schema":"ck.setup.event/v1","seq":24,"state":"working","text":"installing","total_bytes":null,"type":"part"}
-{"code":"interrupted","retry":true,"schema":"ck.setup.event/v1","sentence":"The update stopped before it was finished. Start it again to finish it.","seq":25,"type":"error"}
+{"causes":[{"code":"update_cut_off","group":"other","module":"subc"}],"code":"interrupted","retry":true,"schema":"ck.setup.event/v1","sentence":"The update stopped before it was finished. Start it again to finish it.","seq":25,"type":"error"}
 {"at_ms":1797955200000,"exit_code":1,"schema":"ck.setup.event/v1","seq":26,"type":"end","upgrade":null}

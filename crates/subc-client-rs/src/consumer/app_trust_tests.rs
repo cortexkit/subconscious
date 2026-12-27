@@ -449,11 +449,15 @@ async fn app_trust_decodes_every_recorded_reply() {
         let Err(AppTrustError::Refused {
             code,
             message,
-            detail,
+            mut detail,
         }) = result
         else {
             panic!("{name}: expected a refusal, got {result:?}");
         };
+        // The service's causes stand beside the reason.
+        if let Some(detail) = detail.as_mut().and_then(|detail| detail.as_object_mut()) {
+            detail.remove("causes");
+        }
         assert_eq!(code, expected_code, "{name}");
         assert_eq!(reply["message"], message, "{name}");
         assert_eq!(detail, expected_detail, "{name}");

@@ -1,11 +1,15 @@
 use std::collections::BTreeMap;
 
+use cortexkit_causes::{Value, MAX_NAMES};
 use serde_json::json;
 
-use crate::window::{
-    journal::{Action, Liveness, Snapshot, State},
-    sweep::{legacy_title, SweepReport, DAY_MS},
-    update::UpdateMetadata,
+use crate::{
+    setup::{presentation::part_name, Component},
+    window::{
+        journal::{Action, Liveness, Snapshot, State},
+        sweep::{legacy_title, SweepReport, DAY_MS},
+        update::UpdateMetadata,
+    },
 };
 
 use super::{
@@ -66,6 +70,10 @@ pub(super) fn classify(
         };
         let state = snapshot.state(|_| liveness.unwrap_or(Liveness::Unreadable));
         let meta = metadata.get(&snapshot.id);
+        let at_ms = meta
+            .and_then(UpdateMetadata::recorded_finish)
+            .unwrap_or(snapshot.began_ms);
+        let parts = meta.map_or(&[][..], |meta| meta.parts.as_slice());
         let newest = newer.is_empty();
         let mut offer = false;
         if let Some(meta) = meta {
@@ -77,11 +85,14 @@ pub(super) fn classify(
                     // installed since may not work with, and costs what was saved.
                     let worse = sample.failing && meta.was_better(module) == Some(true);
                     if let Some(sampled_ms) = sample.first_unhealthy_ms.filter(|_| worse) {
-                        result.findings.push(Finding::new(
+                        let finding = Finding::new(
                             "window.unhealthy_update", Layer::Window, Severity::Warning,
                             format!("{module} was unhealthy after an update ({})", meta.title),
                             json!({"window_id": snapshot.id, "title": meta.title, "module": module, "first_unhealthy_ms": sampled_ms}),
-                        ).for_subject(format!("{}:{module}", snapshot.id)));
+                        ).for_subject(format!("{}:{module}", snapshot.id));
+                        result
+                            .findings
+                            .push(with_update_facts(finding, at_ms, parts));
                         offer = true;
                     }
                     if module == "daemon"
@@ -97,11 +108,14 @@ pub(super) fn classify(
                     .closed_ms
                     .filter(|closed| now_ms.checked_sub(*closed).is_some_and(|age| age < DAY_MS))
                 {
-                    result.findings.push(Finding::new(
+                    let finding = Finding::new(
                         "window.closed_low_space", Layer::Window, Severity::Info,
                         format!("{} closed early to free disk space", meta.title),
                         json!({"window_id": snapshot.id, "title": meta.title, "closed_ms": closed_ms}),
-                    ).for_subject(snapshot.id.clone()));
+                    ).for_subject(snapshot.id.clone());
+                    result
+                        .findings
+                        .push(with_update_facts(finding, at_ms, parts));
                 }
             }
         }
@@ -188,23 +202,52 @@ pub(super) fn classify(
             Liveness::Unreadable => "unreadable",
         });
         let state = state.to_string().replace('-', "_");
-        result.findings.push(
-            Finding::new(
-                id,
-                Layer::Window,
-                severity,
-                summary,
-                json!({
-                    "window_id": snapshot.id, "state": state, "began_ms": snapshot.began_ms,
-                    "step_count": count, "unfinished_index": unfinished, "steps": steps,
-                    "owner_liveness": liveness,
-                }),
-            )
-            .for_subject(snapshot.id)
-            .with_fact("title", cortexkit_causes::Value::name(title)),
-        );
+        let finding = Finding::new(
+            id,
+            Layer::Window,
+            severity,
+            summary,
+            json!({
+                "window_id": snapshot.id,
+                "title": title,
+                "state": state,
+                "began_ms": snapshot.began_ms,
+                "step_count": count,
+                "unfinished_index": unfinished,
+                "steps": steps,
+                "owner_liveness": liveness,
+            }),
+        )
+        .for_subject(snapshot.id);
+        result
+            .findings
+            .push(with_update_facts(finding, at_ms, parts));
     }
     result
+}
+
+fn with_update_facts(finding: Finding, at_ms: u64, parts: &[String]) -> Finding {
+    let finding = finding.with_fact("at", Value::time(at_ms));
+    let names: Vec<_> = parts
+        .iter()
+        .filter_map(|part| {
+            Component::ALL
+                .into_iter()
+                .find(|component| component.label() == part.as_str())
+                .map(part_name)
+        })
+        .collect();
+    if names.is_empty() {
+        finding
+    } else {
+        finding.with_fact(
+            "parts",
+            Value::names(
+                names.iter().take(MAX_NAMES).map(String::as_str),
+                names.len() as u64,
+            ),
+        )
+    }
 }
 
 fn sweep_finding(
@@ -214,11 +257,12 @@ fn sweep_finding(
     let error = match sweep {
         Check::Finished(Ok(report)) => {
             let blocked = report.low_space_blocked?;
-            return Some(Finding::new(
+            let finding = Finding::new(
                 "window.low_space_blocked", Layer::Window, Severity::Info,
                 format!("Disk space is low, but the oldest open update ({}) can't close yet", blocked.title),
                 json!({"window_id": blocked.id, "title": blocked.title, "free_bytes": blocked.free_bytes}),
-            ).for_subject(blocked.id));
+            ).for_subject(blocked.id);
+            return Some(with_update_facts(finding, blocked.at_ms, &blocked.parts));
         }
         Check::Finished(Err(error)) if rows_readable => error,
         Check::Finished(Err(_)) => return None,

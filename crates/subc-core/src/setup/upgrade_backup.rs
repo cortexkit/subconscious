@@ -55,6 +55,7 @@ pub struct UpgradeBackupPlan {
     data_changes: BTreeMap<String, DataChange>,
     capture_error: Option<String>,
     names: BTreeSet<String>,
+    parts: BTreeSet<&'static str>,
     pub bytes: u64,
     /// The size of a new version of the desktop app that is kept until the app
     /// is closed. It isn't part of the backup but needs space too.
@@ -187,6 +188,7 @@ impl UpgradeBackupPlan {
         let now = now_ms();
         let title = title(&self.names, &local_time(now, "%H:%M"));
         let mut stage = set.stage(title, now)?;
+        stage.parts(self.parts.iter().map(|&part| part.to_owned()).collect());
         if !backup {
             stage.without_backup();
         } else {
@@ -360,6 +362,7 @@ pub(super) fn plan_backup_at(
         kept_app_bytes: 0,
         nvidia_part_bytes: 0,
         names: BTreeSet::new(),
+        parts: BTreeSet::new(),
         capture_error: None,
     };
     let mut sized_stores = BTreeSet::new();
@@ -389,7 +392,7 @@ pub(super) fn plan_backup_at(
         if !replaced && !available {
             continue;
         }
-        backup.names.insert(target.component.person_name().into());
+        backup.name_part(target.component);
         backup.plan_binary(found, platform)?;
         backup.file(
             super::release_notices::path(&backup.root, target.component, target.label())?,
@@ -438,7 +441,7 @@ pub(super) fn plan_backup_at(
                 }
             }
             UpgradeOperation::AddRegistrationChannel { target } => {
-                backup.names.insert(target.component.person_name().into());
+                backup.name_part(target.component);
                 backup.file(config.clone(), false, false);
             }
             UpgradeOperation::ConfigureMessageBus { .. } => {
@@ -448,9 +451,7 @@ pub(super) fn plan_backup_at(
                 }
             }
             UpgradeOperation::RefreshPlexusCatalog { .. } => {
-                backup
-                    .names
-                    .insert(super::model::Component::Plexus.person_name().into());
+                backup.name_part(Component::Plexus);
                 backup.file(super::plexus_catalog::path(&backup.root), true, false);
                 backup.file(
                     super::release_notices::path(
@@ -495,6 +496,11 @@ pub(super) fn plan_backup_at(
 }
 
 impl UpgradeBackupPlan {
+    fn name_part(&mut self, component: Component) {
+        self.names.insert(component.person_name().into());
+        self.parts.insert(component.label());
+    }
+
     fn plan_binary(
         &mut self,
         found: &ManagedUpgradeTarget,

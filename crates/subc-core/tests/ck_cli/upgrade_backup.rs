@@ -397,6 +397,11 @@ fn upgrade_backup_records_replaced_binary_and_its_inventory_row_with_config() {
         before_config.len() + before_auth.len()
     );
     let dir = updates(&root).pop().unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(dir.join("update.json")).unwrap()).unwrap();
+    assert!(saved["parts"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("claustrum")));
     let update = UpdateMetadata::read(&dir).unwrap().unwrap();
     let auth = auth.canonicalize().unwrap();
     let config = config.canonicalize().unwrap();

@@ -1,0 +1,527 @@
+use std::{
+    collections::BTreeSet,
+    ffi::OsString,
+    fmt::Write as _,
+    io::{self, IsTerminal, Write},
+    path::PathBuf,
+};
+
+use chrono::{DateTime, Local as LocalTime, Utc};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use super::{account, backup, host::Local, one_line, plan, run_cli, Refusal};
+
+enum Action {
+    List {
+        json: bool,
+    },
+    Plan {
+        backup: String,
+        entry: Option<String>,
+        stream: bool,
+    },
+    Start {
+        backup: Option<String>,
+    },
+    Run(run_cli::Action),
+}
+
+struct Args {
+    connection: Option<PathBuf>,
+    action: Action,
+}
+
+/// Dispatch from ck's built-in help and command front door, before external
+/// executable lookup. Other ck commands are left alone.
+/// `before_asking` readies the terminal for "Verify it's you".
+pub async fn dispatch(words: &[OsString], before_asking: fn()) -> Option<i32> {
+    if matches!(words, [flag] if flag == "--causes") {
+        return Some(match write_stdout(super::CAUSE_LIST.as_bytes()) {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("{error}");
+                1
+            }
+        });
+    }
+    let mut args = words.iter().peekable();
+    let mut json = false;
+    let mut connection = None;
+    while let Some(word) = args.next() {
+        match word.to_str()? {
+            "--json" => json = true,
+            "--subc" => connection = Some(PathBuf::from(args.next()?)),
+            "restore" => break,
+            _ => return None,
+        }
+        args.peek()?;
+    }
+    words.iter().find(|word| *word == "restore")?;
+    let tail: Vec<_> = args.cloned().collect();
+    if tail
+        .iter()
+        .any(|arg| matches!(arg.to_str(), Some("--help" | "-h")))
+    {
+        // ck prints the help of every command itself.
+        return None;
+    }
+    let args = match parse(&tail, connection, json) {
+        Ok(args) => args,
+        Err(word) => {
+            match word {
+                Some(word) => {
+                    eprintln!("ck restore can't use {word} like this. Run ck restore --help.")
+                }
+                None => {
+                    eprintln!("Choose one restore command and its options. Run ck restore --help.")
+                }
+            }
+            return Some(2);
+        }
+    };
+    let planning_stream = matches!(&args.action, Action::Plan { stream: true, .. });
+    match run(args, before_asking).await {
+        Ok(()) => Some(0),
+        Err(error) => {
+            if planning_stream {
+                emit(&json!({"schema":"ck.restore.event/v1", "seq":1, "type":"ended", "outcome":"stopped", "changed":false,
+                    "causes":error.into_causes()})).ok()?;
+            } else {
+                eprintln!("{error}");
+            }
+            Some(1)
+        }
+    }
+}
+
+/// An error names the word that ck restore can't use, if it is only one.
+fn parse(
+    tail: &[OsString],
+    mut connection: Option<PathBuf>,
+    mut json: bool,
+) -> Result<Args, Option<String>> {
+    let mut args = tail.iter();
+    let (mut list, mut plan, mut stream) = (false, false, false);
+    let (mut backup, mut entry, mut run) = (None, None, None);
+    while let Some(arg) = args.next() {
+        let unusable = || Some(one_line(&arg.to_string_lossy()));
+        let value = |word: Option<&OsString>| {
+            word.and_then(|word| word.to_str())
+                .filter(|word| !word.is_empty() && !word.starts_with('-'))
+                .map(str::to_owned)
+                .ok_or_else(unusable)
+        };
+        match arg.to_str().ok_or_else(unusable)? {
+            "--list" if !list => list = true,
+            "--plan" if !plan => plan = true,
+            "--stream" if !stream => stream = true,
+            "--json" if !json => json = true,
+            "--backup" if backup.is_none() => backup = Some(value(args.next())?),
+            "--entry" if entry.is_none() => entry = Some(value(args.next())?),
+            word @ ("--continue" | "--stop" | "--undo" | "--dismiss" | "--worker")
+                if run.is_none() =>
+            {
+                let id = value(args.next())?;
+                run = Some(match word {
+                    "--continue" => run_cli::Action::Continue(id),
+                    "--stop" => run_cli::Action::Stop(id),
+                    "--undo" => run_cli::Action::Undo(id),
+                    "--dismiss" => run_cli::Action::Dismiss(id),
+                    "--worker" => run_cli::Action::Worker(id),
+                    _ => return Err(unusable()),
+                });
+            }
+            "--subc" if connection.is_none() => {
+                connection = Some(PathBuf::from(
+                    args.next()
+                        .filter(|path| !path.as_encoded_bytes().starts_with(b"-"))
+                        .ok_or_else(unusable)?,
+                ))
+            }
+            _ => return Err(unusable()),
+        }
+    }
+    let action = match (list, plan, backup, entry, run) {
+        (true, false, None, None, None) if !stream => Action::List { json },
+        // A plan in JSON is always a stream: reading a backup takes its time.
+        (false, true, Some(backup), entry, None) => Action::Plan {
+            backup,
+            entry,
+            stream: stream || json,
+        },
+        (false, false, None, None, Some(run)) if !json && !stream => Action::Run(run),
+        (false, false, backup, None, None) if !json && !stream => Action::Start { backup },
+        _ => return Err(None),
+    };
+    Ok(Args { connection, action })
+}
+
+#[cfg(test)]
+#[test]
+fn restore_undo_has_no_cli_approval_flag() {
+    let parse = |words: &[&str]| {
+        parse(
+            &words.iter().map(OsString::from).collect::<Vec<_>>(),
+            None,
+            false,
+        )
+    };
+    let args = parse(&["--undo", "rr_example"]).unwrap();
+    assert!(matches!(args.action, Action::Run(run_cli::Action::Undo(run)) if run == "rr_example"));
+    assert!(parse(&["--undo", "rr_example", "--yes"]).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn a_restore_plan_in_json_is_a_stream() {
+    for (words, streams) in [
+        (&["--plan", "--backup", "b"][..], false),
+        (&["--plan", "--backup", "b", "--json"], true),
+        (&["--plan", "--backup", "b", "--stream"], true),
+        (&["--plan", "--backup", "b", "--json", "--stream"], true),
+    ] {
+        let words: Vec<_> = words.iter().map(OsString::from).collect();
+        let args = parse(&words, None, false).unwrap();
+        assert!(matches!(args.action, Action::Plan { stream, .. } if stream == streams));
+    }
+}
+
+async fn run(args: Args, before_asking: fn()) -> Result<(), Refusal> {
+    let host = Local::connect(args.connection.as_deref()).await?;
+    if let Action::Run(action) = args.action {
+        return run_cli::action(&host, before_asking, action).await;
+    }
+    let sources = backup::sources(&host).await?;
+    match args.action {
+        Action::List { json: true } => emit(&json!({"computers": sources})),
+        Action::List { json: false } => write_stdout(list_text(&sources).as_bytes()),
+        Action::Plan {
+            backup: id,
+            entry,
+            stream,
+        } => {
+            let source = selection(&sources, &id)?;
+            let account = account::read(&host).await?;
+            let inventory = backup::inventory(&host, source).await?;
+            let (machine_id, installed) = host.installed().await?;
+            let plan = plan::build(
+                &host,
+                &machine_id,
+                &account,
+                source,
+                entry.as_deref(),
+                &inventory,
+                &installed,
+            )
+            .await?;
+            if stream {
+                // RawValue keeps the crate's canonical bytes inside the stream envelope.
+                let bytes = plan.canonical_bytes()?;
+                let digest = format!("{:x}", Sha256::digest(&bytes));
+                let raw = serde_json::value::RawValue::from_string(
+                    String::from_utf8(bytes).map_err(|_| output_error())?,
+                )
+                .map_err(|_| output_error())?;
+                let mut out = io::stdout().lock();
+                let event = json!({"schema":"ck.restore.event/v1", "seq":1, "type":"plan", "plan_sha256":digest});
+                let mut prefix = serde_json::to_string(&event).map_err(|_| output_error())?;
+                prefix.pop();
+                crate::cli_output::stdout_result(writeln!(out, "{prefix},\"plan\":{raw}}}\n{{\"schema\":\"ck.restore.event/v1\",\"seq\":2,\"type\":\"ended\",\"outcome\":\"planned\",\"changed\":false}}")).map_err(|_| output_error())
+            } else {
+                write_stdout(plan_text(&plan, source, &account).as_bytes())
+            }
+        }
+        Action::Start { backup } => {
+            let source = if let Some(id) = backup {
+                selection(&sources, &id)?
+            } else {
+                pick(&sources)?
+            };
+            let account = account::read(&host).await?;
+            let inventory = backup::inventory(&host, source).await?;
+            let (machine_id, installed) = host.installed().await?;
+            let preview = plan::build(
+                &host,
+                &machine_id,
+                &account,
+                source,
+                None,
+                &inventory,
+                &installed,
+            )
+            .await?;
+            write_stdout(plan_text(&preview, source, &account).as_bytes())?;
+            if preview.plan.removes_lost_computer() {
+                return Err(super::drive::removal_unavailable());
+            }
+            if preview.plan.modules.is_empty() {
+                write_stdout(b"There is nothing in this backup to bring back here.\n")?;
+                return Ok(());
+            }
+            run_cli::begin(&host, before_asking, preview.plan).await
+        }
+        Action::Run(_) => unreachable!("run actions are handled without reading the backup list"),
+    }
+}
+
+fn pick(sources: &[backup::Source]) -> Result<&backup::Source, Refusal> {
+    let selection_needed = || {
+        Refusal::new(
+            "backup_needed",
+            "No backup was chosen. Run ck restore --list, then use --backup with the backup ID.",
+        )
+    };
+    if sources.is_empty() || !io::stdin().is_terminal() {
+        return Err(selection_needed());
+    }
+    for (index, source) in sources.iter().enumerate() {
+        crate::cli_output::println!(
+            "  {}. {} — {}",
+            index + 1,
+            one_line(&source.name),
+            date(source.newest.made_at_ms)
+        );
+    }
+    crate::cli_output::println!(
+        "Which backup should come back? Enter its number, or press Enter to stop."
+    );
+    let mut answer = String::new();
+    io::stdin()
+        .read_line(&mut answer)
+        .map_err(|_| selection_needed())?;
+    answer
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .and_then(|index| index.checked_sub(1))
+        .and_then(|index| sources.get(index))
+        .ok_or_else(selection_needed)
+}
+
+fn selection<'a>(sources: &'a [backup::Source], id: &str) -> Result<&'a backup::Source, Refusal> {
+    let mut matches = sources
+        .iter()
+        .filter(|source| source.newest.manifest_id == id);
+    match (matches.next(), matches.next()) {
+        (Some(source), None) => Ok(source),
+        _ => Err(backup::stale()),
+    }
+}
+
+fn output_error() -> Refusal {
+    Refusal::new(
+        "output_unavailable",
+        "CortexKit could not print the restore details.",
+    )
+}
+
+fn emit(json: &serde_json::Value) -> Result<(), Refusal> {
+    write_stdout(format!("{json}\n").as_bytes())
+}
+
+fn write_stdout(bytes: &[u8]) -> Result<(), Refusal> {
+    crate::cli_output::stdout_result(io::stdout().lock().write_all(bytes))
+        .map_err(|_| output_error())
+}
+
+pub(super) fn date(ms: u64) -> String {
+    i64::try_from(ms)
+        .ok()
+        .and_then(DateTime::<Utc>::from_timestamp_millis)
+        .map_or_else(
+            || "unknown time".into(),
+            |date| {
+                date.with_timezone(&LocalTime)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string()
+            },
+        )
+}
+
+pub(super) fn list_text(sources: &[backup::Source]) -> String {
+    if sources.is_empty() {
+        return "There are no backups in this account.\n".into();
+    }
+    let mut text = String::from("Computers with a backup\n\n");
+    for source in sources {
+        let size = source.newest.download_bytes.map_or_else(
+            || "size unknown".into(),
+            crate::setup::presentation::rough_size,
+        );
+        let this = if source.this_computer {
+            " (this computer)"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            text,
+            "{}{} — {}, {size}\n  Backup: {}",
+            one_line(&source.name),
+            this,
+            date(source.newest.made_at_ms),
+            one_line(&source.newest.manifest_id)
+        );
+        if let Some(entry) = &source.account_device {
+            let _ = writeln!(text, "  Account entry: {}", one_line(entry));
+        }
+    }
+    text
+}
+
+fn part(module: &str) -> &str {
+    crate::setup::Component::module_display_name(module).unwrap_or("Another part of CortexKit")
+}
+
+fn noun(what: &str, count: u64) -> &str {
+    let plural = match what {
+        "fonsos" => "Fonsos",
+        "chats" => "chats",
+        "quick_sessions" => "quick sessions",
+        "automations" => "automations",
+        "profiles" | "projects" | "workspaces" | "packages" | "connections" | "permissions"
+        | "answers" | "removals" | "devices" | "credentials" | "memories" | "notes" | "records"
+        | "settings" | "files" => what,
+        "sign_ins" => "sign-ins",
+        _ => "other data",
+    };
+    if count != 1 {
+        return plural;
+    }
+    match plural {
+        "memories" => "memory",
+        _ => plural.strip_suffix('s').unwrap_or(plural),
+    }
+}
+
+pub(super) fn plan_text(
+    preview: &plan::Preview,
+    source: &backup::Source,
+    account: &account::Account,
+) -> String {
+    let plan = &preview.plan;
+    let name = plan
+        .lost
+        .as_ref()
+        .map_or(source.name.as_str(), |lost| lost.name.as_str());
+    let mut text = format!(
+        "Bring back {} onto this computer\nBackup from {}. Nothing has changed.\n",
+        one_line(name),
+        date(plan.backup.made_at_ms)
+    );
+    if !account.live {
+        match account.as_of_ms {
+            Some(ms) => {
+                let _ = writeln!(
+                    text,
+                    "The account's list of computers is from {}.",
+                    date(ms)
+                );
+            }
+            None => text.push_str("The account's list of computers may be old.\n"),
+        }
+    }
+    if let Some(entry) = plan
+        .lost
+        .as_ref()
+        .and_then(|lost| lost.account_device.as_deref())
+    {
+        let _ = writeln!(
+            text,
+            "{} is still in your account, as entry {}. Remove it under Computers first, then start again.",
+            one_line(name),
+            one_line(entry)
+        );
+    } else {
+        text.push_str("No computer will leave your account.\n");
+    }
+    if !plan.modules.is_empty() {
+        text.push_str("\nWhat comes back\n");
+    }
+    for row in &plan.modules {
+        let _ = writeln!(text, "  {}", part(&row.module));
+        for count in &row.comes_back {
+            let _ = writeln!(
+                text,
+                "    {} {}",
+                count.count,
+                noun(count.what.as_str(), count.count)
+            );
+        }
+        if row.replaces == cortexkit_restore::manifest::Replaces::Entries {
+            for entry in &row.entries {
+                let _ = writeln!(text, "    {}", one_line(entry));
+            }
+        }
+    }
+    for module in &preview.unknown {
+        let _ = writeln!(text, "\nCortexKit doesn't know how much room {} needs. If there isn't enough, that part stays as it is, and the others go on.", part(module));
+    }
+    if plan.space.iter().any(|row| row.at_least == Some(true)) && preview.unknown.is_empty() {
+        text.push_str("\nCortexKit doesn't know how much room the total download needs.\n");
+    }
+    if plan.modules.iter().any(|row| !row.lost_here.is_empty()) {
+        text.push_str("\nWhat changes on this computer\n");
+        // Two parts keep data of the same Fonso, and each of them reports it.
+        let mut told = BTreeSet::new();
+        for (row, lost) in plan
+            .modules
+            .iter()
+            .flat_map(|row| row.lost_here.iter().map(move |lost| (row, lost)))
+        {
+            if !lost.ids.is_empty()
+                && !told.insert((lost.what.as_str(), &lost.ids, &lost.ids_sha256))
+            {
+                continue;
+            }
+            if lost.what.as_str() == "unreadable" {
+                let _ = writeln!(text, "  What's in {} here can't be read. It's kept for 30 days, and the backup takes its place.", part(&row.module));
+            } else if let Some(names) = &lost.names {
+                let count = lost.count.unwrap_or(names.len() as u64);
+                let demonstrative = if count == 1 { "This" } else { "These" };
+                let _ = writeln!(
+                    text,
+                    "  {demonstrative} {} will be deleted:",
+                    noun(lost.what.as_str(), count)
+                );
+                for name in names {
+                    let _ = writeln!(text, "    {}", one_line(name));
+                }
+                if let Some(count) = lost.count.filter(|count| *count > names.len() as u64) {
+                    let _ = writeln!(
+                        text,
+                        "    and {} more",
+                        count.saturating_sub(names.len() as u64)
+                    );
+                }
+            } else {
+                let count = lost.count.unwrap_or(lost.ids.len() as u64);
+                let _ = writeln!(
+                    text,
+                    "  {count} {} will be deleted.",
+                    noun(lost.what.as_str(), count)
+                );
+            }
+        }
+    }
+    if plan.settings.is_none() {
+        text.push_str("\nYour settings stay as they are.\n");
+    }
+    if !plan.left_out.is_empty() {
+        text.push_str("\nWhat doesn't come back\n");
+        for row in &plan.left_out {
+            let why = match row.code.as_str() {
+                "not_installed" => "isn't installed here",
+                "this_computer_only" => "has data that can only go back onto its original computer",
+                "restore_dependency_cycle" => {
+                    "can't be brought back in the order its release asks for"
+                }
+                "data_on_other_disk" => "keeps its data as it is because it uses another disk",
+                _ => "isn't included in this restore",
+            };
+            let _ = writeln!(text, "  {} {why}.", part(&row.module));
+        }
+    }
+    text.push_str("\nWhile the backup comes back, you can't chat on this computer.\n");
+    text
+}

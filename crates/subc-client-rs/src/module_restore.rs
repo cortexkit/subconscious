@@ -1,5 +1,6 @@
-//! What the registered Connected Devices module asks about the restore of a lost
-//! computer (`ck restore`), to show it on paired devices.
+//! What a module asks the service about the restore of a lost computer
+//! (`ck restore`), on its registered connection. The service decides by the
+//! module's identity which of them it answers.
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -8,6 +9,9 @@ use tokio::time::timeout;
 use crate::{
     module_subscription::ModuleControlSubscription, ModuleHandle, ScopeCallError,
     CATALOG_UPDATE_TIMEOUT,
+};
+use subc_control::restore::{
+    RestoreBackupReadyRequest, RestoreFormatsReply, RestoreOwnTodoRequest, RestorePreparedRequest,
 };
 use subc_protocol::FrameType;
 
@@ -25,7 +29,26 @@ impl ModuleHandle {
         Ok(status)
     }
 
-    /// Mark a row of the to-do list, or take the mark away (`restore.todo`).
+    /// Mark this module's own rows of the run's to-do list with this cause `code`,
+    /// for example when the person has done in the module what the row asks for.
+    /// `false` means that there is no such row any more: the person has put the
+    /// list away, or a later restore has. An older service refuses with
+    /// `restore_sender_not_allowed`.
+    pub async fn restore_own_todo(
+        &self,
+        run: &str,
+        code: &str,
+        done: bool,
+    ) -> Result<bool, ScopeCallError> {
+        let request = RestoreOwnTodoRequest::new(run.to_owned(), code.to_owned(), done);
+        match self.restore_call(&request).await {
+            Err(error) if error.code() == Some("run_unknown") => Ok(false),
+            answer => answer.map(|_| true),
+        }
+    }
+
+    /// Mark a row of the to-do list, or take the mark away (`restore.todo`). Only
+    /// Connected Devices may mark any row, for the paired phones.
     pub async fn restore_todo(&self, id: &str, done: bool) -> Result<Value, ScopeCallError> {
         self.restore_call(&json!({"op": "restore.todo", "id": id, "done": done}))
             .await
@@ -37,6 +60,44 @@ impl ModuleHandle {
         self.restore_request(&json!({"op": "restore.watch"}), Some(UNREAD_EVENTS))
             .await
             .map(RestoreSubscription)
+    }
+
+    /// The confirmed run with its plan and its open step (`restore.run`), as JSON.
+    /// `cortexkit_restore::run` has the types for it.
+    pub async fn restore_run(&self, run: &str) -> Result<Value, ScopeCallError> {
+        self.restore_call(&json!({"op": "restore.run", "run": run}))
+            .await
+    }
+
+    /// The id of the restore run that is under way on this computer
+    /// (`restore.active`), or `None`.
+    pub async fn restore_active(&self) -> Result<Option<String>, ScopeCallError> {
+        let reply = self.restore_call(&json!({"op": "restore.active"})).await?;
+        Ok(reply["run"].as_str().map(str::to_owned))
+    }
+
+    /// Which data formats the installed modules read (`restore.formats`), for
+    /// Backup and Restore.
+    pub async fn restore_formats(&self) -> Result<RestoreFormatsReply, ScopeCallError> {
+        let reply = self.restore_call(&json!({"op": "restore.formats"})).await?;
+        serde_json::from_value(reply)
+            .map_err(|err| ScopeCallError::Protocol(format!("invalid restore.formats: {err}")))
+    }
+
+    /// Backup and Restore has the confirmed backup ready (`restore.backup_ready`).
+    pub async fn restore_backup_ready(
+        &self,
+        request: &RestoreBackupReadyRequest,
+    ) -> Result<(), ScopeCallError> {
+        self.restore_call(request).await.map(drop)
+    }
+
+    /// Backup and Restore has made the folder of one module (`restore.prepared`).
+    pub async fn restore_prepared(
+        &self,
+        request: &RestorePreparedRequest,
+    ) -> Result<(), ScopeCallError> {
+        self.restore_call(request).await.map(drop)
     }
 
     async fn restore_call(&self, request: &impl Serialize) -> Result<Value, ScopeCallError> {

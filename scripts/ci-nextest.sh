@@ -83,8 +83,9 @@ build_workspace_fixtures() {
   cp "$target_dir/debug/ck-subc$suffix" "$fixtures/desktop-approval/"
 
   cargo build --locked -p subc-client-rs --example activity-module --example echo-module \
-    --example operator-confirm-module --example prefix-owner --example scope-owner
-  for example in activity-module echo-module operator-confirm-module prefix-owner scope-owner; do
+    --example operator-confirm-module --example prefix-owner --example scope-owner \
+    --example restore-module-fixture
+  for example in activity-module echo-module operator-confirm-module prefix-owner scope-owner restore-module-fixture; do
     cp "$target_dir/debug/examples/$example$suffix" "$fixtures/default/"
   done
   cargo build --locked -p ck-bus --example activity-reader

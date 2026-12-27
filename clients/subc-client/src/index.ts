@@ -198,6 +198,7 @@ export {
 } from "./live-upgrade.js";
 export type { CallerAttestation, CallerClaim, CallerOrigin, ObservedPeer, OperatorApp, ProviderDeclarations, RouteOpenTarget } from "./attestation.js";
 export { ACCEPTS_CLOSE_REASONS, CAPABILITY_PROBE_TIMEOUT } from "./client.js";
+export * from "./restore.js";
 export { prepareHelperClaim } from "./registration-channel.js";
 export type { HelperClaimHandoff, RegistrationErrorCode } from "./registration-channel.js";
 export { isRetryableClaimCode, ClaimError, readClaimMintRequest, readClaimMintReply, readClaimPresentRequest, readClaimPresentReply, readClaimRefusal } from "./claim.js";

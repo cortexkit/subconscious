@@ -1,0 +1,43 @@
+{
+  "op": "restore.status",
+  "recent": [],
+  "run": {
+    "alive": false,
+    "can": [
+      "try_again",
+      "dismiss"
+    ],
+    "causes": [
+      {
+        "code": "backup_not_ready",
+        "group": "connection",
+        "module": "subc"
+      }
+    ],
+    "changed": true,
+    "confirmed_at_ms": 1798290000000,
+    "ended_at_ms": 1798290120000,
+    "expires_at_ms": 1798894800000,
+    "lost": {
+      "name": "Fern Study",
+      "this_computer": false
+    },
+    "lost_removed": true,
+    "modules": [
+      {
+        "done_bytes": 262144,
+        "module": "example",
+        "state": "preparing",
+        "total_bytes": 1048576
+      },
+      {
+        "module": "astrocyte",
+        "state": "waiting"
+      }
+    ],
+    "run": "rr_9da95001c17845e88500869270afb3aa",
+    "started_at_ms": 1798289999000,
+    "state": "stopped",
+    "summary": "The restore stopped after removing the old computer."
+  }
+}

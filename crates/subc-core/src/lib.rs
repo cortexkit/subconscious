@@ -12,6 +12,7 @@ pub mod doctor;
 #[doc(hidden)]
 pub mod prompt_words;
 mod refusal_text;
+pub mod restore;
 pub mod setup;
 #[doc(hidden)]
 pub use refusal_text::refusal_text;

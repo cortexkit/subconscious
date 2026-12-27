@@ -482,15 +482,27 @@ impl ControlHandler {
                 .as_mut()
                 .map_or(reported, |entry| entry.effective_status(reported));
             let update_hold_until_ms = module.update_hold_until_ms();
-            let stopped = stopped_reason::stopped_reason(
-                &status,
-                publication.as_deref(),
-                update_hold_until_ms.is_some(),
-                |module| self.config_runtime.as_ref()?.long_put_off(module),
-            );
+            let hold = self.supervisor.module_hold(&status.module_id);
+            let stopped = if let Some(hold) = hold {
+                Some(subc_control::StoppedReason::new(
+                    hold.code(),
+                    hold.supervisor_message(),
+                ))
+            } else {
+                stopped_reason::stopped_reason(
+                    &status,
+                    publication.as_deref(),
+                    update_hold_until_ms.is_some(),
+                    |module| self.config_runtime.as_ref()?.long_put_off(module),
+                )
+            };
             let mut entry = SupervisorEntry::new(
                 status.module_id.clone(),
-                stopped_reason::reported_state(&status, stopped.as_ref()),
+                if let Some(hold) = hold {
+                    hold.supervisor_state().into()
+                } else {
+                    stopped_reason::reported_state(&status, stopped.as_ref())
+                },
                 status.enabled,
                 status.live,
                 health,
@@ -1166,6 +1178,11 @@ impl ControlHandler {
             use crate::supervise::SuperviseError;
             let message = err.to_string();
             let error = match err {
+                SuperviseError::ConfigHeld { code, .. }
+                    if code == subc_protocol::restore::RESTORING =>
+                {
+                    ErrorBody::new(subc_protocol::restore::RESTORING, message)
+                }
                 SuperviseError::ConfigHeld { .. } => ErrorBody::new("config_gated", message),
                 SuperviseError::Disabled { .. } => ErrorBody::new("module_disabled", message),
                 SuperviseError::SwapRefused { reason, .. } => ErrorBody {
@@ -1371,6 +1388,13 @@ impl ControlHandler {
             Ok(guard) => guard,
             Err(refusal) => return Ok(vec![control_error_body_frame(&frame, refusal.body())?]),
         };
+        if let Some(hold) = self.supervisor.module_hold(&module_id).filter(|_| enabled) {
+            return Ok(vec![control_error_frame(
+                &frame,
+                hold.code(),
+                hold.message(),
+            )?]);
+        }
         let Some(module) = self.supervisor.get(&module_id) else {
             return Ok(vec![control_error_frame(
                 &frame,
@@ -1403,6 +1427,18 @@ impl ControlHandler {
             // so the mark must not outlive this request.
             self.route_outages
                 .operator_action_ended_unrefused(&module_id);
+        }
+        if !enabled {
+            if let Some(copy) = &self.supervisor.machine_copy {
+                if let Some(resume) = copy
+                    .enabled_before_replacement
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .as_mut()
+                {
+                    resume.remove(&module_id);
+                }
+            }
         }
 
         self.capability_evaluator.wake_deadline_loop();

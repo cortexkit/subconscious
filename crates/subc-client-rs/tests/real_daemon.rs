@@ -7103,6 +7103,9 @@ mod managed_scopes;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "real_daemon/project_config.rs"]
 mod project_config;
+
+#[path = "real_daemon/restore.rs"]
+mod restore;
 #[cfg(feature = "key-list")]
 #[path = "real_daemon/trust_keys.rs"]
 mod trust_keys;

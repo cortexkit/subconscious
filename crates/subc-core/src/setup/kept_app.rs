@@ -32,7 +32,7 @@ fn lists(root: &Path) -> PathBuf {
 }
 
 /// The current release list of the install at `root`.
-pub(super) fn current_list(root: &Path) -> Result<ReleaseIndex, String> {
+pub(crate) fn current_list(root: &Path) -> Result<ReleaseIndex, String> {
     kept::read_kept_pair(&lists(root))
         .map(|kept| kept.index)
         .map_err(|error| error.to_string())

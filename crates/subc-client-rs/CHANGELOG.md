@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.52.40
+
+- `SubcConsumer::find_provider` answers `NotOffered` although a module that never said what it offers has failed or was stopped. It answered `Unknown` as long as that module stood still. Only one that starts or restarts can still turn out to offer it.
+- Add typed calls to read and act on the computer hold. `ModuleHandle::system()` and `counts_since_ms()` read the optional computer facts beside `machine_id`.
+- `ModuleHandle::restore_own_todo` lets a module tick off what it asked the person to do, by the code that it gave.
+- `ModuleHandle::restore_run`, `restore_active`, `restore_formats`, `restore_prepared` and `restore_backup_ready` are what the modules themselves need during a restore, the last three for Backup and Restore.
+- `SubcConsumer::restore_begin`, `restore_undo`, `restore_stop`, `restore_drive`, `restore_next`, `restore_progress`, `restore_done`, `restore_formats` and `restore_todo_add` are the typed calls of `ck restore`.
+
 ## 0.52.39
 
 - A paired-device relay can read optional confirmation words beside the English summary. Invalid words are ignored.
@@ -13,12 +21,12 @@
 ## 0.52.37
 
 - `SubcConsumer::restore_status`, `restore_watch`, `restore_todo`, `restore_resume` and `restore_dismiss` let an app on the same computer show a restore and act on it. A service that has them lists `restore-run/v1` in `server.describe`.
-- `ModuleHandle::restore_status`, `restore_watch` and `restore_todo` let the registered Connected Devices module show the restore of a lost computer on paired devices and tick off what is left to do. A service before core 0.25.52 answers `unknown_control_op`.
+- `ModuleHandle::restore_status`, `restore_watch` and `restore_todo` let the registered Connected Devices module show the restore of a lost computer on paired devices and tick off what is left to do. A service before core 0.25.53 answers `unknown_control_op`.
 - `SubcConsumer::app_open` waits up to 295 seconds, whatever `call_timeout` says. The service answers after it has put a waiting version in place, or after a person has answered about a test build, and an app showed an error meanwhile.
 
 ## 0.52.36
 
-- `SubcConsumer::restore_run` and `SubcConsumer::restore_active` ask the service about the restore of a lost computer, for a module or for its program while the module is stopped. A service before core 0.25.52 answers `unknown_control_op`.
+- `SubcConsumer::restore_run` and `SubcConsumer::restore_active` ask the service about the restore of a lost computer, for a module or for its program while the module is stopped. A service before core 0.25.53 answers `unknown_control_op`.
 
 ## 0.52.35
 

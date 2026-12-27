@@ -84,6 +84,10 @@ pub use policy_cache::{
     PolicyResolveError, PolicyResolver, PolicyResolverConfig, PolicyResolverFootprint,
     PolicyVerdict, ProjectRef, Subject, DEFAULT_POLICY_RESOLVER_MODULE_ID,
 };
+pub use subc_control::machine::{
+    MachineBeginReply, MachineDecision, MachineFacts, MachinePending, MachineReplacement,
+    MachineState, MachineStatusReply, MachineStep,
+};
 pub use subc_control::{
     AppBuildEntry, AppConfirmAction, AppConfirmTargets, AppLaunchCheck, AppOpenReply,
     AppOpenStatus, CatalogOrigin, CatalogWatchResponse, ChecksumAppBuild, ConnectionDevBuild,
@@ -100,6 +104,7 @@ pub use subc_control::{
 };
 pub use subc_control::{UpdatesRefresh, UpdatesStatus, UpdatesStatusReply, UPDATES_WATCH_LAGGED};
 
+mod module_machine;
 mod module_restore;
 mod module_subscription;
 pub use module_restore::RestoreSubscription;
@@ -811,8 +816,27 @@ impl Drop for CatalogUpdateGuard {
 }
 
 impl ModuleHandle {
+    #[cfg(any(test, feature = "test-support"))]
     fn new(
         ack: &ModuleHelloAckBody,
+        writer: mpsc::Sender<Frame>,
+        connection_token: u64,
+        close_token: CancellationToken,
+        connection_runtime: tokio::runtime::Handle,
+    ) -> Self {
+        Self::new_with_machine(
+            ack,
+            Default::default(),
+            writer,
+            connection_token,
+            close_token,
+            connection_runtime,
+        )
+    }
+
+    fn new_with_machine(
+        ack: &ModuleHelloAckBody,
+        machine: subc_control::machine::MachineFacts,
         writer: mpsc::Sender<Frame>,
         connection_token: u64,
         close_token: CancellationToken,
@@ -821,6 +845,7 @@ impl ModuleHandle {
         Self {
             generations: Arc::new(live_upgrade::Generations::new(
                 ack,
+                machine,
                 Arc::new(ModuleHandleShared::new(
                     ack,
                     writer,
@@ -4210,7 +4235,9 @@ where
     Ok(())
 }
 
-async fn expect_hello_ack<R>(reader: &mut R) -> Result<ModuleHelloAckBody, SubcModuleError>
+async fn expect_hello_ack<R>(
+    reader: &mut R,
+) -> Result<subc_control::machine::MachineHelloAck, SubcModuleError>
 where
     R: AsyncRead + Unpin,
 {

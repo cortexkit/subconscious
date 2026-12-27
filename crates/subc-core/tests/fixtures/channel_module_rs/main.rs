@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod events;
+mod machine_copy;
 
 use std::{
     fs,
@@ -215,6 +216,10 @@ impl ModuleHandler for Module {
         }
     }
 
+    async fn health(&self) -> subc_client_rs::HealthReport {
+        machine_copy::health(&self.root, &self.id)
+    }
+
     async fn on_bind(&self, request: &RouteBindRequest) -> BindDecision {
         self.event(json!({
             "event":"bind", "principal":request.principal, "identity":request.identity,
@@ -281,6 +286,10 @@ fn main() {
 async fn run() {
     let root = PathBuf::from(std::env::var_os("CHANNEL_MODULE_ROOT").unwrap());
     let id = std::env::var("SUBC_MODULE_ID").unwrap();
+    let machine_record = std::env::var_os("CHANNEL_MODULE_MACHINE_RECORD").map(PathBuf::from);
+    if let Some(record) = &machine_record {
+        machine_copy::startup(&root, &id, record);
+    }
     if id == "caller" {
         if let Some(nonce) = subc_client_rs::launch_nonce().unwrap() {
             fs::write(root.join("caller.nonce"), nonce.value()).unwrap();
@@ -293,7 +302,9 @@ async fn run() {
         let nonce = subc_client_rs::launch_nonce().unwrap().unwrap();
         fs::write(root.join(format!("{id}.nonce")), nonce.value()).unwrap();
     }
-    let manifest = ModuleManifest::builder(&id, "1.0.0");
+    let manifest = ModuleManifest::builder(&id, "1.0.0").self_signals(
+        (id == "callosum" && machine_record.is_some()).then(machine_copy::report_signals),
+    );
     let manifest = if matches!(
         upgrade_fixture.as_deref(),
         Some("release-carry" | "own-code")
@@ -371,6 +382,12 @@ async fn run() {
         .unwrap();
     }
     let task = tokio::spawn(serving);
+    if machine_record.is_some() {
+        module.event(json!({"event": "machine-ack", "system": handle.system(), "counts_since_ms": handle.counts_since_ms(), "counts_again_ms": handle.counts_again_ms()}));
+        if id == "callosum" {
+            tokio::spawn(machine_copy::serve_reports(root.clone(), handle.clone()));
+        }
+    }
     if module.e2e_carried() {
         module.attest_principal(&handle, "connected").await;
     }

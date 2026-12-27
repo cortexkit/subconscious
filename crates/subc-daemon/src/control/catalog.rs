@@ -690,7 +690,8 @@ impl ControlHandler {
             CatalogModule::Installed(id, ..) => id,
         };
         let configured_enabled = self.capability_evaluator.configured_enabled(module_id);
-        Ok(Some(match module {
+        let hold = self.supervisor.module_hold(module_id);
+        let mut entry = match module {
             CatalogModule::Live {
                 registration,
                 nonce_verified,
@@ -730,7 +731,12 @@ impl ControlHandler {
                 }
                 entry
             }
-        }))
+        };
+        if let Some(hold) = hold {
+            entry.state = Some(hold.catalog_state());
+            entry = entry.with_ready(false);
+        }
+        Ok(Some(entry))
     }
 }
 

@@ -140,7 +140,7 @@ pub(super) fn directory_needs_tightening(path: &Path, mode_ceiling: u32) -> Resu
 
 /// Creates a private staging directory, or restricts access to an existing
 /// ordinary directory at the staging path. Existing parents are left unchanged.
-pub(super) fn create_private_directory(path: &Path) -> Result<(), String> {
+pub(crate) fn create_private_directory(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         create_missing_parent_directories(path)?;

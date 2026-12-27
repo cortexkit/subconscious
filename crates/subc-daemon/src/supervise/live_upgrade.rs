@@ -3028,6 +3028,13 @@ mod unix {
             registered: Option<RegisteredConfiguredModule>,
             allow_start: bool,
         ) -> Result<(), SuperviseError> {
+            // A held module keeps its enable intent for when it can run, but
+            // this upgrade must finish without waiting for its registration.
+            let starts_now = allow_start
+                && self
+                    .supervisor_handle
+                    .as_ref()
+                    .is_none_or(|handle| handle.module_hold(module).is_none());
             if let Some(mut registered) = registered {
                 update_snapshot(&registered.module.inner.snapshot, Some(module), |state| {
                     state.enabled = allow_start;
@@ -3040,7 +3047,7 @@ mod unix {
                 let mut replacing = self
                     .supervisor_handle
                     .as_ref()
-                    .filter(|_| allow_start)
+                    .filter(|_| starts_now)
                     .map(|handle| handle.upgrade_state.begin_replacement(module));
                 registered.runtime.replacement_ticket =
                     replacing.as_ref().map(|replacing| replacing.ticket.clone());
@@ -3053,7 +3060,7 @@ mod unix {
             if let Some(handle) = &self.supervisor_handle {
                 handle.upgrade_state.update(
                     module,
-                    if allow_start {
+                    if starts_now {
                         Disposition::Restarted
                     } else {
                         Disposition::Stopped

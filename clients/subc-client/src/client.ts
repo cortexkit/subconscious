@@ -34,6 +34,7 @@ import type { CatalogHook } from "./hooks.js";
 import { launchNonceOrUndefinedAsync } from "./launch-nonce.js";
 import { bindConsumer, boundIdentityOverride, hasClaimBinding } from "./registration-channel.js";
 import { RequestGate, type RequestSlot } from "./request-gate.js";
+import { readRestoreStatusEvent, type RestoreReply, type RestoreRequest, type RestoreStatus } from "./restore.js";
 import type { ManifestProvenance, OperationGroup, Principal } from "./provider.js";
 import {
   belongsToConnection,
@@ -297,8 +298,9 @@ export interface CatalogEntry {
  * - `not_offered`: no installed module offers it, or the ones that do are switched off in
  *   the settings.
  * - `unknown`: the service can't say at the moment. It is still adding or removing modules, or
- *   it doesn't know yet what a new one offers. Ask again, for example after the next event of
- *   `catalogWatch`. Don't take this for `not_offered`.
+ *   one that starts now hasn't said yet what it offers. Ask again, for example after the next
+ *   event of `catalogWatch`. Don't take this for `not_offered`. A module that never said it and
+ *   has failed or was stopped doesn't count.
  * - `older_service`: nobody who runs offers it, and this older service lists only what runs. It
  *   never says more, so waiting for its answer doesn't help. Until 0.31.1 this was `unknown`, too.
  */
@@ -1077,6 +1079,20 @@ export class SubcClient {
     return this.parseJson(await this.controlRpc(body)) as CatalogReply;
   }
 
+  /** Send a typed restore request on channel zero. Mutations aren't replayed after a lost reply. */
+  async restore<const Request extends RestoreRequest>(request: Request): Promise<RestoreReply<Request["op"]>> {
+    const timeout = request.op === "restore.begin" || request.op === "restore.undo" ? DEFAULT_REQUEST_TIMEOUT_MS + 290_000 : undefined;
+    return this.parseJson(await this.controlRpc(this.encode(request), undefined, undefined, timeout)) as RestoreReply<Request["op"]>;
+  }
+
+  /** Watch whole restore snapshots. Reopen after a reconnect. */
+  restoreWatch(onStatus: (status: RestoreStatus) => void): Subscription {
+    return this.subscribeOnRoute(null, { op: "restore.watch" }, (bytes) => {
+      const event = readRestoreStatusEvent(bytes);
+      if (event) onStatus(event.status);
+    });
+  }
+
   /**
    * Watch coalesced catalog generations on channel zero; unsubscribe sends CANCEL.
    * Uses activity.subscribe framing: STREAM_DATA events, STREAM_END or ERROR at
@@ -1168,7 +1184,11 @@ export class SubcClient {
       const away = offering.map((module) => ({ moduleId: module.module_id, state: module.state as string }));
       return { status: "away", modules: away.sort((a, b) => (a.moduleId < b.moduleId ? -1 : 1)) };
     }
-    const undeclared = enabled.some((module) => !isCatalogEntryRunning(module) && !module.capabilities);
+    // Only a module that is on its way up can still turn out to offer it. One that
+    // failed or stands still would keep the question open for good.
+    const undeclared = enabled.some(
+      (module) => (module.state === "starting" || module.state === "restarting") && !module.capabilities,
+    );
     if (complete === undefined) return { status: "older_service" };
     return { status: complete === true && !undeclared ? "not_offered" : "unknown" };
   }

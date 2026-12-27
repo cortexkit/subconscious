@@ -5,6 +5,8 @@
 mod common;
 #[path = "fixtures/channel_module_rs/events.rs"]
 mod fixture_events;
+#[path = "live_upgrade/machine_copy.rs"]
+mod machine_copy;
 
 use std::{
     fs,
@@ -63,6 +65,11 @@ struct Rig {
 
 enum UpgradeFixture {
     Standard,
+    MachineCopy {
+        copied: bool,
+        settings: bool,
+    },
+    MachineCopyWithManualStart,
     /// One module that fails until the file `repaired` exists, and one that runs.
     /// Neither speaks the wire protocol.
     FailedModule,
@@ -150,6 +157,18 @@ impl Rig {
                 AUTO:module("slow-stop", true, true),
                 MANUAL:module("plain", false, true),
             }),
+            UpgradeFixture::MachineCopy { settings: true, .. } => {
+                machine_copy::prepare_settings(root.path());
+                json!({})
+            }
+            UpgradeFixture::MachineCopy { copied, .. } => {
+                machine_copy::configure(root.path(), *copied, module)
+            }
+            UpgradeFixture::MachineCopyWithManualStart => {
+                let mut config = machine_copy::configure(root.path(), false, module);
+                config["fixture-e"]["enabled"] = json!(false);
+                config
+            }
             UpgradeFixture::ResumeBindGate => json!({}),
             UpgradeFixture::FailedModule => {
                 let shell = |script: String| {
@@ -213,7 +232,18 @@ impl Rig {
         )
         .unwrap();
         let approval = root.join("approvals");
-        fs::write(&approval, "approve\n".repeat(12)).unwrap();
+        let approvals = if matches!(
+            fixture,
+            UpgradeFixture::MachineCopy {
+                copied: true,
+                settings: false
+            }
+        ) {
+            format!("decline\n{}", "approve\n".repeat(12))
+        } else {
+            "approve\n".repeat(12)
+        };
+        fs::write(&approval, approvals).unwrap();
         let binary = common::ckdev_subc_under_test();
         assert!(isolated("cp", root.path())
             .args([&binary, &executable])
@@ -242,6 +272,11 @@ impl Rig {
                 command
                     .env("SUBC_TEST_RESUME_PAUSE_MODULE", CARRY)
                     .env("SUBC_TEST_RESUME_PAUSE_LOCAL_LISTENER", "1");
+            } else if matches!(
+                fixture,
+                UpgradeFixture::MachineCopy { .. } | UpgradeFixture::MachineCopyWithManualStart
+            ) {
+                machine_copy::command(&mut command, root.path(), port);
             } else if let UpgradeFixture::ReleaseOrigin {
                 format_3_recipient, ..
             } = fixture
@@ -1092,15 +1127,23 @@ async fn call(
 }
 
 async fn control(
-    stream: &mut TcpStream,
-    request: &ClientControlRequest,
+    stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
+    request: &impl serde::Serialize,
+) -> io::Result<(FrameType, Value)> {
+    control_with_corr(stream, request, 1).await
+}
+
+async fn control_with_corr(
+    stream: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin),
+    request: &impl serde::Serialize,
+    corr: u64,
 ) -> io::Result<(FrameType, Value)> {
     let frame = subc_daemon::Frame::build(
         FrameType::Request,
         Flags::new(false, Priority::Interactive, false),
         0,
         0,
-        1,
+        corr,
         serde_json::to_vec(request)?,
     )
     .unwrap();
@@ -1111,7 +1154,7 @@ async fn control(
         .await
         .map_err(io::Error::other)?
         .ok_or(io::ErrorKind::UnexpectedEof)?;
-    assert_eq!(frame.header.corr, 1);
+    assert_eq!(frame.header.corr, corr);
     Ok((frame.header.ty, serde_json::from_slice(&frame.body)?))
 }
 

@@ -318,6 +318,30 @@ describe("reader skew", () => {
     expect(h.internals.pending.size).toBe(0);
   });
 
+  test("restore status and watch use channel zero and preserve whole snapshots", async () => {
+    const h = harness();
+    const fixture = (name: string) => JSON.parse(readFileSync(new URL(`../../../vectors/restore-run-v1/${name}.json`, import.meta.url), "utf8"));
+    const running = fixture("status-running");
+    h.setHandler((frame) => h.reply(frame, running));
+    expect(await h.client.restore({ op: "restore.status" })).toEqual(running);
+    expect(h.requests[0]!.header.channel).toBe(0);
+    expect(JSON.parse(new TextDecoder().decode(h.requests[0]!.body))).toEqual({ op: "restore.status" });
+
+    h.setHandler(() => {});
+    const snapshots: sdk.RestoreStatus[] = [];
+    const watch = h.client.restoreWatch((status) => snapshots.push(status));
+    const request = h.requests[1]!;
+    expect(request.header.channel).toBe(0);
+    expect(request.header.flags & SUBSCRIPTION_FLAG).toBe(SUBSCRIPTION_FLAG);
+    const recorded = fixture("watch");
+    expect(JSON.parse(new TextDecoder().decode(request.body))).toEqual(recorded.request);
+    for (const event of recorded.events) h.reply(request, event, FrameType.StreamData);
+    expect(snapshots).toEqual(recorded.events.map((event: sdk.RestoreStatusEvent) => event.status));
+    watch.unsubscribe();
+    await watch.closed;
+    expect(h.requests[2]!.header.ty).toBe(FrameType.Cancel);
+  });
+
   test("catalog watch settles on stream end response and error without losing sibling calls", async () => {
     for (const terminal of [FrameType.StreamEnd, FrameType.Response, FrameType.Error]) {
       const h = harness();

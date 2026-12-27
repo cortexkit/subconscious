@@ -221,6 +221,15 @@ impl KeptLists {
             .map(|index| index.generated_at_ms)
     }
 
+    /// Restore declarations belong to just one release. Don't use older lists
+    /// to attach a newer release's declarations to a different executable.
+    pub(crate) fn restore_index(&self, seen_ms: u64) -> Option<&ReleaseIndex> {
+        self.lists
+            .first()
+            .map(Arc::as_ref)
+            .filter(|index| index.generated_at_ms >= seen_ms)
+    }
+
     /// The latest date ahead of the clock, if there is one.
     pub(crate) fn ahead_ms(&self) -> Option<u64> {
         (self.ahead > 0).then(|| self.lists[0].generated_at_ms)

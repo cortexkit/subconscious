@@ -222,6 +222,8 @@ pub struct BootstrapConfig {
     /// derive the operator's real data home and mint into it. The shipped binary
     /// supplies `<data home>/cortexkit/machine-id` explicitly.
     machine_id_path: Option<PathBuf>,
+    #[cfg(feature = "test-support")]
+    test_system_id: Option<String>,
 
     /// Where this daemon's same-user local listener lives (a Unix-domain socket
     /// on macOS and Linux; nothing on Windows, where the pipe name is minted per
@@ -374,6 +376,8 @@ impl BootstrapConfig {
             capture_logs_dir: None,
             terminal_journal_path: None,
             machine_id_path: None,
+            #[cfg(feature = "test-support")]
+            test_system_id: None,
             local_listener: LocalListenerConfig { socket_dir: None },
             live_children_path: None,
             privacy_trampoline: None,
@@ -431,6 +435,13 @@ impl BootstrapConfig {
     /// own fixture tree.
     pub fn with_machine_id_path(mut self, path: impl Into<PathBuf>) -> Self {
         self.machine_id_path = Some(path.into());
+        self
+    }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn with_test_system_id(mut self, system_id: impl Into<String>) -> Self {
+        self.test_system_id = Some(system_id.into());
         self
     }
 
@@ -531,6 +542,7 @@ impl BootstrapConfig {
                 .ok()
                 .filter(|harness| !harness.is_empty())
                 .map(Arc::from);
+            self.test_system_id = std::env::var("SUBC_TEST_SYSTEM_ID").ok();
         }
         self
     }
@@ -837,6 +849,7 @@ pub struct BoundDaemon {
     /// The machine id this daemon serves, established before any connection is
     /// accepted. `None` when the config named no machine id path.
     pub machine_id: Option<crate::machine_id::MachineId>,
+    machine_copy: Option<Arc<crate::machine_copy::MachineCopy>>,
     /// Ownership of the run directory, held until the daemon exits so no other
     /// daemon sweeps or writes this one's run state. `None` when the config
     /// keeps no live-children record, and so has no run directory to own.
@@ -1263,6 +1276,8 @@ fn load_bootstrap_authority(
         capture_logs_dir: config.capture_logs_dir,
         terminal_journal_path: config.terminal_journal_path,
         machine_id_path: config.machine_id_path,
+        #[cfg(feature = "test-support")]
+        test_system_id: config.test_system_id,
         local_listener: config.local_listener,
         live_children_path: config.live_children_path,
         privacy_trampoline: config.privacy_trampoline,
@@ -1553,6 +1568,15 @@ async fn serve_bound_daemon(
         updates.read_app_records_in(install);
     }
     let mut publication_lock = bound.publication_lock.take();
+    let machine_copy = bound.machine_copy.take();
+    let machine_startup = match machine_copy.as_ref() {
+        Some(copy) => Some(copy.operation.lock().await),
+        None => None,
+    };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let machine_held = machine_copy
+        .as_ref()
+        .is_some_and(|copy| copy.hold().is_some());
     // Before anything in this image writes the record.
     if let Some(owner) = &run_dir_lock {
         crate::live_children::remove_leftover_temporaries(owner);
@@ -1565,11 +1589,15 @@ async fn serve_bound_daemon(
                     "resume requires a local listener",
                 )));
             }
-            resume.reconcile(
+            let mut plan = resume.reconcile(
                 run_dir_lock.as_ref().expect("resume holds the run lock"),
                 #[cfg(target_os = "linux")]
                 cgroup_placement.as_ref(),
-            )
+            )?;
+            if machine_held {
+                plan.leave_carried_children_for_the_sweep();
+            }
+            Ok(plan)
         })
         .transpose()?;
     let no_protected = crate::live_children::AdoptedPids::none();
@@ -1578,7 +1606,7 @@ async fn serve_bound_daemon(
     // held, not ended, while they notice the refused resume and exit.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let cold_hold = match (&adoption, &run_dir_lock) {
-        (None, Some(owner)) => crate::resume_tombstone::ColdHold::load(owner),
+        (None, Some(owner)) if !machine_held => crate::resume_tombstone::ColdHold::load(owner),
         _ => None,
     };
     // A resumed image removes the attempt's record once it has published.
@@ -1630,7 +1658,8 @@ async fn serve_bound_daemon(
         );
     }
     let process_liveness = Arc::new(SupervisorProcessLiveness::new());
-    let supervisor_handle = SupervisorHandle::new();
+    let mut supervisor_handle = SupervisorHandle::new();
+    supervisor_handle.machine_copy = machine_copy.clone();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(adoption) = &adoption {
         adoption.begin_report(&supervisor_handle);
@@ -2145,7 +2174,7 @@ async fn serve_bound_daemon(
     }
     #[cfg(test)]
     startup_publication_hook::run(&bound.connection_file_path).await;
-    let running_checks = updates.start_after_publication(bound.connection_file_path.clone());
+    let (running_checks, _restore_task) = control.start_checks(bound.connection_file_path.clone());
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     drop(publication_lock);
     let _clock_step_task = AbortOnDrop::new(crate::watchdog::spawn_clock_step_monitor());
@@ -2187,6 +2216,7 @@ async fn serve_bound_daemon(
             }
         }
     }
+    drop(machine_startup);
 
     control.refresh_capability_requirements();
     Arc::clone(&control).spawn_capability_deadline_loop();
@@ -2469,16 +2499,38 @@ async fn bind_under_locks(
     // Minting a new machine id fsyncs its file, so loading or minting runs on
     // tokio's blocking pool. Both locks travel with that work, so neither is
     // released while a mint is in flight.
-    let (machine_id, lock, run_dir_lock) = match config.machine_id_path {
-        None => (None, lock, run_dir_lock),
+    let (machine_id, machine_copy, lock, run_dir_lock) = match config.machine_id_path {
+        None => (None, None, lock, run_dir_lock),
         Some(machine_id_path) => {
             let task_path = machine_id_path.clone();
+            #[cfg(feature = "test-support")]
+            let test_system_id = config.test_system_id;
             match run_blocking_holding((lock, run_dir_lock), move || {
-                crate::machine_id::load_or_mint(&task_path)
+                let id = crate::machine_id::load_or_mint(&task_path)?;
+                let path = task_path.with_file_name(crate::machine_copy::FILE_NAME);
+                #[cfg(feature = "test-support")]
+                if let Some(value) = test_system_id {
+                    let current = (!value.is_empty()).then_some(value.as_str());
+                    return Ok((
+                        id.clone(),
+                        crate::machine_copy::MachineCopy::load(path, id, Ok(current)),
+                    ));
+                }
+                let detected = subc_os::system_id::current();
+                let current = detected
+                    .as_ref()
+                    .map(|id| id.as_ref().map(subc_os::system_id::SystemId::as_str))
+                    .map_err(|error| io::Error::from(error.kind()));
+                Ok((
+                    id.clone(),
+                    crate::machine_copy::MachineCopy::load(path, id, current),
+                ))
             })
             .await
             {
-                Ok((Ok(id), (lock, run_dir_lock))) => (Some(id), lock, run_dir_lock),
+                Ok((Ok((id, copy)), (lock, run_dir_lock))) => {
+                    (Some(id), Some(Arc::new(copy)), lock, run_dir_lock)
+                }
                 Ok((Err(error), _locks)) => return Err(BootstrapError::MachineId(error)),
                 Err(join_error) => {
                     return Err(BootstrapError::MachineId(
@@ -2586,6 +2638,7 @@ async fn bind_under_locks(
         #[cfg(windows)]
         connection_file_copy: copy_path,
         machine_id,
+        machine_copy,
         run_dir_lock,
         publication_lock,
     }))

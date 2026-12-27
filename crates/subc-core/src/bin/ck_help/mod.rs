@@ -33,6 +33,7 @@ pub(super) const BUILTIN_DOMAINS: &[&str] = &[
     "policy-root",
     "provenance",
     "quota",
+    "restore",
     "routes",
     "safety",
     "setup",

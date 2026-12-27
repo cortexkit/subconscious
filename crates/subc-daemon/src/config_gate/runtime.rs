@@ -55,6 +55,7 @@ type UserFileTestIdle =
 pub(crate) type SettingsProjectionHook = Box<dyn FnMut() -> Result<()> + Send>;
 
 pub struct RuntimeOwner {
+    pub(crate) restore: crate::restore::Service,
     #[cfg(test)]
     pub(crate) user_file_test_idle: Mutex<Option<UserFileTestIdle>>,
     #[cfg(test)]
@@ -1462,6 +1463,12 @@ impl RuntimeOwner {
         }));
         let delivery_changed = std::sync::Arc::new(tokio::sync::Notify::new());
         let owner = Self {
+            restore: crate::restore::Service::new(
+                store
+                    .body()
+                    .map(|body| body.restores.clone())
+                    .unwrap_or_default(),
+            ),
             user_file_refusals: Mutex::new(BTreeMap::new()),
             logged_proxy: Mutex::new(None),
             #[cfg(test)]
@@ -1744,6 +1751,63 @@ impl RuntimeOwner {
         Self::requires_fresher_spawn_loaded(&state, module, spawn)
     }
 
+    pub(crate) fn read_restore<T>(
+        &self,
+        read: impl FnOnce(&crate::restore::Records) -> crate::restore::Result<T>,
+    ) -> crate::restore::Result<T> {
+        let mut state = self.lock().map_err(|_| crate::restore::UNAVAILABLE)?;
+        let store = &mut state.store;
+        store
+            .delivery_ready()
+            .map_err(|_| crate::restore::UNAVAILABLE)?;
+        let body = store.body().map_err(|_| crate::restore::UNAVAILABLE)?;
+        self.restore.publish_if_waiting(&body.restores);
+        read(&body.restores)
+    }
+
+    pub(crate) fn restore_release_floor(&self) -> crate::restore::Result<u64> {
+        let mut state = self.lock().map_err(|_| crate::restore::UNAVAILABLE)?;
+        state
+            .store
+            .body()
+            .map(|body| body.releases.newest_list_ms)
+            .map_err(|_| crate::restore::UNAVAILABLE)
+    }
+
+    pub(crate) fn edit_restore<T>(
+        &self,
+        edit: impl FnOnce(&mut crate::restore::Records) -> crate::restore::Result<T>,
+    ) -> crate::restore::Result<T> {
+        let mut state = self.lock().map_err(|_| crate::restore::UNAVAILABLE)?;
+        let store = &mut state.store;
+        store
+            .delivery_ready()
+            .map_err(|_| crate::restore::UNAVAILABLE)?;
+        let previous = &store
+            .body()
+            .map_err(|_| crate::restore::UNAVAILABLE)?
+            .restores;
+        self.restore.publish_if_waiting(previous);
+        let mut records = previous.clone();
+        let result = edit(&mut records)?;
+        if records == *previous {
+            return Ok(result);
+        }
+        let before = store.publication_sequence();
+        #[cfg(feature = "test-support")]
+        crate::restore_cut::pass("service");
+        if store.publish_restores(records.clone()).is_err() {
+            if store.publication_sequence() != before {
+                self.restore.awaiting_seal(records);
+            }
+            return Err(crate::restore::UNAVAILABLE);
+        }
+        #[cfg(feature = "test-support")]
+        crate::restore_cut::pass("service");
+        self.restore.publish(records);
+        Ok(result)
+    }
+
     pub(crate) fn sweep_expired(&self) -> Result<()> {
         drop(self.lock()?);
         Ok(())
@@ -1763,6 +1827,12 @@ impl RuntimeOwner {
         }
         let next = state.state.retry_anchor(false);
         state.changed |= store_witness(&state.store) != before;
+        if state.store.loaded_anchor_pending() {
+            return Ok(next);
+        }
+        if let Ok(body) = state.store.body() {
+            self.restore.publish_if_waiting(&body.restores);
+        }
         Ok(next)
     }
 

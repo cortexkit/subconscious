@@ -405,6 +405,17 @@ pub(in super::super) async fn dispatch_early(argv: &[OsString], ckni: bool) {
     if let Some(code) = ck_hub::stream::invocation(argv, ckni).await {
         process::exit(code);
     }
+    if !ckni {
+        if let Some(code) = subc_core::restore::dispatch(
+            argv.get(1..).unwrap_or_default(),
+            ck_terminal_confirm::prepare_for_request,
+        )
+        .await
+        {
+            ck_terminal_confirm::finish();
+            process::exit(code);
+        }
+    }
     let early = if ckni {
         Early::Run
     } else {

@@ -55,7 +55,7 @@ mod interrupted;
 #[doc(hidden)]
 pub use interrupted::{unfinished, CutOff, Unfinished};
 mod inventory;
-mod kept_app;
+pub(crate) mod kept_app;
 #[cfg(all(feature = "key-list", feature = "test-support"))]
 mod key_list;
 pub(crate) mod known_digests;

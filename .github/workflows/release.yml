@@ -327,8 +327,7 @@ jobs:
         run: |
           bash scripts/release/package-module-pages.sh dist
           cp crates/subc-daemon/causes-subc.json crates/subc-core/causes-ck.json dist/
-          (cd dist && sha256sum causes-subc.json > causes-subc.json.sha256 &&
-            sha256sum causes-ck.json > causes-ck.json.sha256)
+          (cd dist && for list in causes-subc.json causes-ck.json; do sha256sum "$list" > "$list.sha256"; done)
 
       - name: Upload candidate archives and digests
         if: inputs.candidate

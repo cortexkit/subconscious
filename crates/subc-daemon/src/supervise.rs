@@ -1054,7 +1054,11 @@ pub struct SupervisorHandle {
     /// this daemon-wide ordering, a rescan could retire or update a module while a
     /// concurrent reload still held its old handle and launch specification.
     operation_lock: Arc<AsyncMutex<()>>,
+    pub(crate) machine_copy: Option<Arc<crate::machine_copy::MachineCopy>>,
 }
+
+mod hold;
+pub(crate) use hold::HoldReason;
 
 impl SupervisorHandle {
     pub(crate) fn module_is_gated(&self, module: &str) -> bool {

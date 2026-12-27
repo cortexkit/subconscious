@@ -456,6 +456,12 @@ impl ControlHandler {
     /// `settings-protection/v1` is for apps, so modules never see them.
     pub(super) fn describe_capabilities(&self) -> Vec<String> {
         let mut capabilities = self.capabilities_with_settings();
+        if self.config_runtime.is_some() {
+            capabilities.push(subc_protocol::restore::RESTORE_RUN_CAPABILITY.into());
+        }
+        if self.supervisor.machine_copy.is_some() {
+            capabilities.push(subc_control::machine::CAPABILITY.into());
+        }
         if self.rescan.is_some() {
             capabilities.push(RESCAN_CANDIDATE_PREVIEW_CAPABILITY.to_string());
         }

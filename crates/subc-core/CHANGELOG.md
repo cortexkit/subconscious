@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.55
+
+- **`ck restore` brings a lost computer's CortexKit back from your cloud backup.** `--list` shows the computers that have one. `--plan` shows what comes back, what stays, and what would be deleted here, and changes nothing. The restore asks you once, and what it replaces is kept for 30 days: `--undo` takes everything back, with a question of its own. After a power cut or a stop, `--continue` goes on where it was. The modules come with their own versions, one after the other; a module whose version can't do it yet is named and left out.
+
 ## 0.25.54
 
 - **When a Fonso or another program changes a settings file, you get a card:** in Alfonso on this computer, on your phone, and on your other computers. One card holds everything that waits, about half a minute after the last change. The change never had an effect without your yes, but until now nobody told you that it waits.

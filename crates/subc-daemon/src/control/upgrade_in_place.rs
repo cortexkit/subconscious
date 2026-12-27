@@ -484,6 +484,13 @@ impl ControlHandler {
         frame: Frame,
         intent: serde_json::Value,
     ) -> Result<Vec<Frame>, RouterError> {
+        let _restore_guard = match &self.config_runtime {
+            Some(owner) => Some(owner.restore.lifecycle.lock().await),
+            None => None,
+        };
+        if let Some(error) = self.restore_restart_refusal() {
+            return Ok(vec![control_error_body_frame(&frame, error)?]);
+        }
         #[cfg(windows)]
         if intent.as_str() == Some("end") {
             info!("a client asked the service to finish its work and end");
@@ -554,6 +561,9 @@ impl ControlHandler {
         frame: Frame,
         executable_sha256: String,
     ) -> Result<Vec<Frame>, RouterError> {
+        if let Some(error) = self.restore_restart_refusal() {
+            return Ok(vec![control_error_body_frame(&frame, error)?]);
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(runtime) = &self.upgrade {
             return runtime
@@ -1079,6 +1089,9 @@ mod unix {
                 Ok(admitted) => admitted.expect("starting an upgrade takes exclusive access"),
                 Err(refusal) => return refuse(refusal),
             };
+            if let Some(error) = handler.restore_restart_refusal() {
+                return refuse(error);
+            }
             let runtime = self.clone();
             let registry = handler.registry.clone();
             let forwarding = handler.forwarding.clone();

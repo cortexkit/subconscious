@@ -259,6 +259,16 @@ descriptor when central storage is configured, and the machine id. An absent
 `storage` means no managed storage is configured; an absent `machine_id` means
 the daemon predates it, never that the machine has none.
 
+The same reply can carry `system`, the installation's salted system fingerprint
+(not the raw hardware or OS id), and two optional times in Unix milliseconds:
+`counts_since_ms` is the last time the person finished a decision;
+`counts_again_ms` is the last time the person decided that this formerly
+replaced computer counts again. A later decision on a copied computer does not
+erase `counts_again_ms`. Neither time is present before anyone has decided.
+These facts never grant authority. Rust modules read them beside `machine_id`
+as `ModuleHandle::system()`, `counts_since_ms()` and `counts_again_ms()`, also
+on a resumed connection. See [A copied computer](control-plane.md#a-copied-computer).
+
 ### 3.1 The manifest
 
 `ModuleManifest` (`crates/subc-protocol/src/manifest.rs`) declares:

@@ -54,6 +54,7 @@ mod live_children;
 pub mod local_listener;
 #[doc(hidden)]
 pub mod log_reader;
+mod machine_copy;
 pub mod machine_id;
 mod memory_peak;
 pub mod observability;
@@ -75,6 +76,9 @@ pub mod proxy_setting;
 pub mod registry;
 mod resource_history;
 mod resource_totals;
+mod restore;
+#[cfg(feature = "test-support")]
+pub mod restore_cut;
 mod resume_tombstone;
 mod route_outage;
 pub mod router;

@@ -21,7 +21,7 @@ The run keeps these artifacts:
 
 | Artifact | Content |
 |---|---|
-| `subc-core-candidate-<system>-<arch>` | The archives of one platform with their `.sha256` files. `linux-x64` also has the documentation pages. |
+| `subc-core-candidate-<system>-<arch>` | The archives of one platform with their `.sha256` files. `linux-x64` also has the documentation pages and the cause lists of the service and of `ck`. |
 | `subc-core-candidate-sums` | `SHA256SUMS` over every file of the release, sorted by name. The run's summary shows the same list. |
 
 Each platform is built in parts on several machines at once. One job for each platform puts the

@@ -20,6 +20,8 @@ pub struct ServerDescribeReply {
     /// from older daemons, and when it couldn't be read in time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_prompt: Option<OperatorPrompt>,
+    #[serde(flatten)]
+    pub machine: crate::machine::MachineFacts,
 }
 
 impl ServerDescribeReply {
@@ -27,6 +29,7 @@ impl ServerDescribeReply {
         Self {
             describe,
             operator_prompt,
+            machine: Default::default(),
         }
     }
 }

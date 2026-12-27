@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.79.0
+
+- A copy of the data folder on another computer stops before starting any module. The service stays available so the person can choose which computer counts. An account notification that another computer took its place also holds the old computer's modules.
+- Bring a computer's backup back: the service keeps a confirmed restore in the settings authority's sealed store, decides each step, holds and starts the modules, and starts the worker of `ck`. A restore goes on after a restart of the service or a lost worker.
+- A finished restore can be taken back for 30 days. The clean-up of what it set aside deletes only the folders that the restore used, recognised by volume and file id.
+- Ask the person before a restore and before taking one back. The question says which computer and which backup it is, and a review on another device lists everything that is deleted. Idle restore watches wait for a committed change, and the Credential Vault can read the confirmed backup of a running restore.
+
 ## 0.78.1
 
 - **A changed settings file comes as a card, on this computer, on your phone and on your other computers.** With Settings protection on, the service held the change back and told nobody: the cards were switched off in every public version. Letting a phone skip "Verify it's you" stays switched off, and has a switch of its own.
@@ -928,7 +935,6 @@
 - A module's operator confirmation on a route a production phone opened asks that phone,
   through Connected Devices (`presence.request`), instead of the computer. An
   unavailable phone path fails closed without prompting on the computer.
-
 
 - A module's operator confirmation on a route a production phone opened asks that phone,
   through Connected Devices (`presence.request`), instead of the computer. An

@@ -1,0 +1,313 @@
+//! The system fingerprint and the person's unfinished decision. This record
+//! is independent of approved settings: their key may be on the old computer.
+
+mod record;
+pub(crate) use record::FILE_NAME;
+#[cfg(test)]
+mod tests;
+
+use std::{collections::BTreeMap, io, path::PathBuf, sync::Mutex};
+
+use sha2::{Digest, Sha256};
+use subc_control::machine::{
+    MachineDecision, MachineFacts, MachinePending, MachineReplacement, MachineState,
+    MachineStatusReply, MachineStep,
+};
+
+use self::record::Record;
+use crate::machine_id::MachineId;
+
+pub(crate) struct MachineCopy {
+    id: MachineId,
+    path: PathBuf,
+    current: Option<String>,
+    record: Mutex<Option<Record>>,
+    /// Keep a confirmation and its commit, or a commit and its child stops or
+    /// starts, from being interleaved with another decision.
+    pub(crate) operation: tokio::sync::Mutex<()>,
+    /// What was enabled before the drain, and what its configuration said.
+    /// Like a manual enable or disable, this intent lasts until a restart.
+    pub(crate) enabled_before_replacement: Mutex<Option<BTreeMap<String, bool>>>,
+}
+
+impl std::fmt::Debug for MachineCopy {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("MachineCopy")
+            .field("state", &self.state(self.record().as_ref()))
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum Refusal {
+    NotCopied,
+    Changed,
+    Unavailable,
+}
+
+impl MachineCopy {
+    pub(crate) fn load(path: PathBuf, id: MachineId, current: io::Result<Option<&str>>) -> Self {
+        let current = match current {
+            Ok(Some(value)) => Some(fingerprint(&id, value)),
+            Ok(None) => {
+                tracing::info!("no system identity; computer copy detection is unavailable");
+                None
+            }
+            Err(error) => {
+                tracing::info!(kind = ?error.kind(), "could not read the system identity; computer copy detection is unavailable");
+                None
+            }
+        };
+        let mut stored = match record::read(&path) {
+            Ok(record) => match (&record, &current) {
+                (Some(_), _) | (None, None) => record,
+                (None, Some(system)) => {
+                    let record = Record::new(system.clone());
+                    if let Err(error) = record::write(&path, &record) {
+                        tracing::warn!(%error, "could not remember this computer's system fingerprint");
+                        None
+                    } else {
+                        Some(record)
+                    }
+                }
+            },
+            Err(error) => {
+                // Parse errors may quote a value from the record. Only log
+                // the kind; the file itself is left for the person to inspect.
+                tracing::warn!(kind = ?error.kind(), path = %path.display(), "could not read the computer fingerprint record; leaving it untouched");
+                None
+            }
+        };
+        if let Some(record) = stored.as_mut() {
+            if current.as_deref() == Some(&record.system)
+                && record.replaced().is_none()
+                && record.vault_step().is_some()
+            {
+                // The old computer still counts. A pending decision made on
+                // the copy does not give it a claim on this installation.
+                let mut cleared = record.clone();
+                cleared.clear_pending();
+                match record::write(&path, &cleared) {
+                    Ok(()) => *record = cleared,
+                    Err(error) => {
+                        tracing::warn!(%error, "could not clear the copy's pending decision on its original computer")
+                    }
+                }
+            }
+        }
+        Self {
+            id,
+            path,
+            current,
+            record: Mutex::new(stored),
+            operation: Default::default(),
+            enabled_before_replacement: Default::default(),
+        }
+    }
+
+    fn record(&self) -> std::sync::MutexGuard<'_, Option<Record>> {
+        self.record
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn state(&self, record: Option<&Record>) -> MachineState {
+        match (&self.current, record) {
+            (None, _) => MachineState::NoSystemId,
+            (Some(current), Some(record)) if record.system != *current => MachineState::Copied,
+            (Some(_), Some(record)) if record.replaced().is_some() => MachineState::Replaced,
+            _ => MachineState::Ok,
+        }
+    }
+
+    pub(crate) fn hold(&self) -> Option<crate::supervise::HoldReason> {
+        self.launch_hold().1
+    }
+
+    /// Keep a replacement from being published between the final check and
+    /// process creation. Anything already spawned is handled by the drain.
+    pub(crate) fn launch_hold(&self) -> (impl Sized + '_, Option<crate::supervise::HoldReason>) {
+        let stored = self.record();
+        let hold = match self.state(stored.as_ref()) {
+            MachineState::Copied => Some(crate::supervise::HoldReason::CopiedComputer),
+            MachineState::Replaced => Some(crate::supervise::HoldReason::ReplacedComputer),
+            _ => None,
+        };
+        (stored, hold)
+    }
+
+    fn facts_of(&self, record: Option<&Record>) -> MachineFacts {
+        MachineFacts {
+            system: record
+                .filter(|_| self.current.is_some())
+                .map(|record| record.system.clone()),
+            counts_since_ms: record.and_then(|record| record.counts_since_ms),
+            counts_again_ms: record.and_then(|record| record.counts_again_ms),
+        }
+    }
+
+    pub(crate) fn facts(&self) -> MachineFacts {
+        self.facts_of(self.record().as_ref())
+    }
+
+    pub(crate) fn status(&self) -> MachineStatusReply {
+        let stored = self.record();
+        let record = stored.as_ref();
+        MachineStatusReply::new(
+            self.state(record),
+            self.id.as_str().into(),
+            self.facts_of(record),
+            record.and_then(Record::pending),
+            record.and_then(Record::replaced),
+        )
+    }
+
+    pub(crate) fn before_begin(
+        &self,
+        decision: MachineDecision,
+    ) -> Result<Option<MachinePending>, Refusal> {
+        let stored = self.record();
+        if !matches!(
+            self.state(stored.as_ref()),
+            MachineState::Copied | MachineState::Replaced
+        ) {
+            return Err(Refusal::NotCopied);
+        }
+        let pending = stored.as_ref().and_then(Record::vault_step);
+        if pending.is_some_and(|pending| pending.decision != decision) {
+            return Err(Refusal::Changed);
+        }
+        Ok(pending)
+    }
+
+    pub(crate) fn begin(
+        &self,
+        decision: MachineDecision,
+        now_ms: u64,
+    ) -> Result<Option<MachinePending>, Refusal> {
+        let pending = self.before_begin(decision)?;
+        if pending.is_some() || decision == MachineDecision::KeepBoth {
+            return Ok(pending);
+        }
+        let pending = MachinePending {
+            decision,
+            at_ms: now_ms,
+            step: MachineStep::Vault,
+        };
+        self.change(|record| {
+            let was_replaced = self.state(Some(record)) == MachineState::Replaced;
+            record.set_pending(pending, was_replaced);
+            Ok(true)
+        })?;
+        Ok(Some(pending))
+    }
+
+    pub(crate) fn finish(&self, now_ms: u64) -> Result<(), Refusal> {
+        let current = self.current.as_deref().ok_or(Refusal::Changed)?;
+        self.change(|record| {
+            if record.vault_step().is_none() {
+                return Err(Refusal::Changed);
+            }
+            let state = self.state(Some(record));
+            if !matches!(state, MachineState::Copied | MachineState::Replaced) {
+                return Err(Refusal::Changed);
+            }
+            let mut since_ms = now_ms;
+            for previous in [
+                record.counts_since_ms,
+                record.replaced().map(|replacement| replacement.at_ms),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                since_ms = since_ms.max(previous.checked_add(1).ok_or(Refusal::Changed)?);
+            }
+            record.finish(current, since_ms, state == MachineState::Replaced);
+            Ok(true)
+        })
+        .map(drop)
+    }
+
+    pub(crate) fn drop_decision(&self) -> Result<(), Refusal> {
+        if self
+            .record()
+            .as_ref()
+            .and_then(Record::vault_step)
+            .is_none()
+        {
+            return Ok(());
+        }
+        self.change(|record| {
+            record.clear_pending();
+            Ok(true)
+        })
+        .map(drop)
+    }
+
+    pub(crate) fn account_told(&self, counts_since_ms: u64) -> Result<(), Refusal> {
+        self.change(|record| {
+            if record.counts_since_ms != Some(counts_since_ms) {
+                return Err(Refusal::Changed);
+            }
+            if record
+                .pending()
+                .is_some_and(|pending| pending.step == MachineStep::Account)
+            {
+                record.clear_pending();
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        })
+        .map(drop)
+    }
+
+    pub(crate) fn replaced(&self, at_ms: u64, same_key: bool) -> Result<bool, Refusal> {
+        self.change(|record| {
+            if record
+                .replaced()
+                .is_some_and(|previous| previous.at_ms >= at_ms)
+            {
+                return Ok(false);
+            }
+            if record
+                .counts_since_ms
+                .is_some_and(|current| current > at_ms)
+            {
+                return Err(Refusal::Changed);
+            }
+            record.set_replaced(MachineReplacement { at_ms, same_key });
+            Ok(true)
+        })
+    }
+
+    fn change(
+        &self,
+        change: impl FnOnce(&mut Record) -> Result<bool, Refusal>,
+    ) -> Result<bool, Refusal> {
+        if self.current.is_none() {
+            return Err(Refusal::Unavailable);
+        }
+        let mut stored = self.record();
+        let mut next = stored.as_ref().ok_or(Refusal::Unavailable)?.clone();
+        let changed = change(&mut next)?;
+        if changed {
+            record::write(&self.path, &next).map_err(|error| {
+                tracing::warn!(%error, "could not publish the computer fingerprint record");
+                Refusal::Unavailable
+            })?;
+            *stored = Some(next);
+        }
+        Ok(changed)
+    }
+}
+
+fn fingerprint(id: &MachineId, system: &str) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(format!(
+            "cortexkit-system/v1\n{id}\n{}",
+            system.to_ascii_lowercase()
+        ))
+    )
+}

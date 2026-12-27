@@ -1,0 +1,25 @@
+[
+  {
+    "request": {
+      "commit_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "manifest_id": "acacacacacacacacacacacacacacacac",
+      "op": "restore.backup_ready",
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "op": "restore.backup_ready"
+    }
+  },
+  {
+    "request": {
+      "document_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "folder": "/example/restores/rr_9da95001c17845e88500869270afb3aa/prepared/example",
+      "module": "example",
+      "op": "restore.prepared",
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "op": "restore.prepared"
+    }
+  }
+]

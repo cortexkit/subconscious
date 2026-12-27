@@ -5,6 +5,8 @@ use super::Definition;
 pub use super::setup::{SERVICE_NOT_RUNNING, SYSTEM_TOO_OLD};
 
 const MODULE: &[StaticValueSpec] = &[StaticValueSpec::thing("module", ThingOf::MODULE).optional()];
+const ASKED_MODULE: &[StaticValueSpec] =
+    &[StaticValueSpec::new("module", ValueType::Quote).optional()];
 const PROGRAM: &[StaticValueSpec] =
     &[StaticValueSpec::thing("program", ThingOf::PROGRAM).optional()];
 const PORT_CONFLICT: &[StaticValueSpec] = &[
@@ -140,6 +142,7 @@ definitions! {
     MESSAGE_HUB_MISSING, "message_hub_missing", CONNECTION, "Shared rooms, locations, and memory sharing are waiting for a message hub. Set up a hub.";
     MESSAGE_HUB_NOT_CHOSEN, "message_hub_not_chosen", SETTINGS, "Shared rooms, locations, and memory sharing need a hub on the paired computers. Choose which computer to use as the hub.";
     NO_MODULE_CHECKS, "no_module_checks", OTHER, "The module has no diagnostic checks that this invocation can run.", MODULE;
+    UNKNOWN_MODULE, "unknown_module", NOT_FOUND, "The app asked to check a part that isn't on this computer.", ASKED_MODULE;
     MODULE_CHECKS_LOCAL_ONLY, "module_checks_local_only", OTHER, "Module program checks are skipped when the service connection is overridden. Run the check locally.";
 
     DOCTOR_USAGE, "doctor_usage", INPUT, "The doctor was started with incompatible or missing options. Check the invocation and try again.";

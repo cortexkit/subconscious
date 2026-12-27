@@ -10,6 +10,7 @@ const FULL: OptionSpec = flag(
     "--full",
     "run deep checks one module at a time (up to 30 minutes each)",
 );
+const MODULE: OptionSpec = value("--module", "id", "check only this module (required)");
 const FROM: OptionSpec = value(
     "--from",
     "file",
@@ -76,6 +77,13 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
         "stream live check events as JSON lines",
         true,
         [FROM, EVIDENCE]
+    ),
+    command!(
+        "doctor --full --stream",
+        "--json --module <id>",
+        "stream one module's full check, asking before a stop",
+        true,
+        [MODULE, EVIDENCE, OWNER]
     ),
     command!(
         "doctor --agent",

@@ -735,14 +735,8 @@ impl DoctorDaemon for SystemDaemon {
                 catalog
                     .modules
                     .into_iter()
-                    .filter_map(|entry| {
-                        let capabilities = entry.capabilities?;
-                        capabilities
-                            .provides
-                            .iter()
-                            .any(|name| name == subc_protocol::manifest::DOCTOR_CAPABILITY)
-                            .then_some(entry.module_id)
-                    })
+                    .filter(declares_doctor)
+                    .map(|entry| entry.module_id)
                     .collect(),
             )
         })
@@ -881,6 +875,15 @@ impl DoctorDaemon for SystemDaemon {
             ))),
         }
     }
+}
+
+pub(super) fn declares_doctor(entry: &CatalogEntry) -> bool {
+    entry.capabilities.as_ref().is_some_and(|capabilities| {
+        capabilities
+            .provides
+            .iter()
+            .any(|name| name == subc_protocol::manifest::DOCTOR_CAPABILITY)
+    })
 }
 
 fn receive_rpc<T>(result: mpsc::Receiver<RpcResult<T>>, deadline: Instant) -> RpcResult<T> {

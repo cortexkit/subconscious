@@ -173,6 +173,7 @@ impl ApprovalChallenge {
                 shown: prompt.clone(),
                 record: record.clone(),
                 asked_by: None,
+                native: Default::default(),
             }),
             Self::Phone { .. } => None,
         }
@@ -282,6 +283,7 @@ pub(super) struct Attempt {
     digest: Digest,
     caller: u64,
     surface: Surface,
+    native_question: Option<Question>,
 }
 
 fn unavailable() -> GateError {
@@ -629,7 +631,13 @@ impl PendingPlan {
         project_file: Option<&str>,
     ) -> Option<Question> {
         if self.kind == PlanKind::Unstamp {
-            return gate_question(TURN_OFF, None, &[], caller, details);
+            return gate_question(TURN_OFF, None, &[], caller, details).map(|question| {
+                question.with_gate_words(
+                    crate::prompt_words::service_phrase("ask_protection_off"),
+                    caller,
+                    details,
+                )
+            });
         }
         if !self.only_settings(project_file) {
             return None;
@@ -661,10 +669,18 @@ impl PendingPlan {
                 .clone()
                 .all(|field| super::plan_texts::writes_unchanged_value(&self.view, field))
         {
-            return gate_question(WRITE_LEVEL, None, &[], caller, details);
+            return gate_question(WRITE_LEVEL, None, &[], caller, details).map(|question| {
+                question.with_gate_words(
+                    crate::prompt_words::service_phrase("ask_keep_level"),
+                    caller,
+                    details,
+                )
+            });
         }
-        if let Some(text) = self.level_question() {
-            return gate_question(&text, None, &[], caller, details);
+        if let Some((text, words)) = self.level_question() {
+            let words = words.filter(|_| proxy.is_none());
+            return gate_question(&text, None, &[], caller, details)
+                .map(|question| question.with_gate_words(words, caller, details));
         }
         let mut fields = user_fields
             .filter(|field| !super::plan_texts::writes_unchanged_value(&self.view, field));
@@ -697,7 +713,9 @@ impl PendingPlan {
     /// The question about a whole safety level. The service works out every value
     /// of such a plan itself, from the approved declarations, so the level's name
     /// says what changes, also when that is more than a question can list.
-    fn level_question(&self) -> Option<String> {
+    fn level_question(&self) -> Option<(String, Option<cortexkit_causes::Phrase>)> {
+        use cortexkit_causes::Value;
+
         let plan = self.edits.as_ref()?.level_plan?;
         let changes = &self.view.plan.changeset;
         if self.decided_rows().next().is_some()
@@ -723,10 +741,21 @@ impl PendingPlan {
             1 => "1 setting changes".into(),
             count => format!("{count} settings change"),
         };
-        Some(format!(
+        let text = format!(
             "Change the safety level{from} to {}. {settings}.",
             level_name(plan.level)
-        ))
+        );
+        let words = crate::prompt_words::service_phrase("ask_change_level").map(|phrase| {
+            let phrase = phrase
+                .with_value("to", Value::choice(plan.level.as_str()))
+                .with_value("count", Value::count(count as u64));
+            if let Some(level) = plan.matched {
+                phrase.with_value("from", Value::choice(level.as_str()))
+            } else {
+                phrase
+            }
+        });
+        Some((text, words))
     }
 }
 
@@ -783,6 +812,21 @@ impl ConfigGate {
             .get(&attempt)
             .map(|attempt| attempt.digest.clone())
             .ok_or_else(unavailable)
+    }
+
+    pub(super) fn approval_words(
+        &self,
+        attempt: u64,
+        caller: u64,
+        question: &Question,
+    ) -> Option<crate::prompt_words::NativeWords> {
+        let attempt = self
+            .attempts
+            .get(&attempt)
+            .filter(|attempt| attempt.caller == caller)?;
+        let saved = attempt.native_question.as_ref()?;
+        (saved.shown == question.shown && saved.record == question.record)
+            .then(|| saved.native.clone())
     }
 
     pub(crate) fn connection_approval_digests(&self, connection: u64) -> Vec<Digest> {
@@ -876,6 +920,7 @@ impl ConfigGate {
         let proxy = plan.proxy_change(store);
         let project_file = plan.project_question_file();
         let only_settings = plan.only_settings(project_file);
+        let mut native_question = None;
         let (surface, challenge) = if wire_apply
             && plan.is_standard()
             && !facts.caller.is_daemon_settings()
@@ -935,6 +980,14 @@ impl ConfigGate {
                 };
                 let question = gate_question(&description, Some(plain), &[], &caller, details)
                     .ok_or_else(unavailable)?;
+                let question = question.with_gate_words(
+                    plan.writes_only_unchanged_level_values()
+                        .then(|| crate::prompt_words::service_phrase("ask_keep_level"))
+                        .flatten(),
+                    &caller,
+                    details,
+                );
+                native_question = Some(question.clone());
                 (
                     Surface::Desktop { channel },
                     ApplyChallenge::Interactive(ApprovalChallenge::Desktop {
@@ -961,6 +1014,7 @@ impl ConfigGate {
             }
             let question = module_set::question(set, proxy.as_ref(), &facts.caller, details)
                 .ok_or_else(unavailable)?;
+            native_question = Some(question.clone());
             (
                 Surface::Modules,
                 ApplyChallenge::Interactive(ApprovalChallenge::OsPrompt {
@@ -982,6 +1036,15 @@ impl ConfigGate {
                 .then(|| gate_question(&text, None, &[], &facts.caller, details))
                 .flatten()
                 .ok_or_else(unavailable)?;
+            let question = question.with_gate_words(
+                beside
+                    .is_empty()
+                    .then(|| crate::prompt_words::service_phrase("ask_protection_on"))
+                    .flatten(),
+                &facts.caller,
+                details,
+            );
+            native_question = Some(question.clone());
             (
                 Surface::Protection,
                 ApplyChallenge::Interactive(ApprovalChallenge::OsPrompt {
@@ -1047,6 +1110,7 @@ impl ConfigGate {
                     local_available: facts.os_prompt_available,
                 }
             } else if facts.os_prompt_available {
+                native_question = Some(question.clone());
                 ApplyChallenge::Interactive(ApprovalChallenge::OsPrompt {
                     attempt: id,
                     prompt: question.shown,
@@ -1060,6 +1124,10 @@ impl ConfigGate {
             let phone = facts
                 .phone
                 .as_ref()
+                // Only the service sends cards for changed settings. A program that
+                // could do it by applying a plan could send them without end, each in
+                // the place of the last one.
+                .filter(|_| !wire_apply || facts.caller.is_daemon_settings())
                 // Turning protection off is a decision at this computer.
                 .filter(|phone| !plan.recovery && plan.kind != PlanKind::Unstamp && phone.trusted())
                 .ok_or_else(|| {
@@ -1097,6 +1165,7 @@ impl ConfigGate {
                 digest: digest.clone(),
                 caller: facts.connection,
                 surface,
+                native_question,
             },
         );
         Ok(challenge)
@@ -1135,6 +1204,7 @@ impl ConfigGate {
                 digest: digest.clone(),
                 caller: facts.connection,
                 surface: Surface::ProjectCarry(approval),
+                native_question: None,
             },
         );
         Ok(ApplyChallenge::WithoutPresence { attempt })

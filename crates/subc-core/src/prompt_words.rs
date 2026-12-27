@@ -1,0 +1,135 @@
+//! The shared phrase catalog used by the shipped daemon.
+
+use cortexkit_causes::Phrase;
+use sentences::Language;
+use subc_daemon::prompt_words::{PromptForm, PromptWords};
+
+#[derive(Debug)]
+pub struct Catalog;
+
+impl PromptWords for Catalog {
+    fn language(&self, locale: &str) -> Option<&'static str> {
+        Language::from_tag(locale).map(Language::tag)
+    }
+
+    fn render(
+        &self,
+        phrase: &Phrase,
+        owner: &str,
+        language: &str,
+        form: PromptForm,
+    ) -> Option<String> {
+        let reader = cause_words::Reader {
+            language: Language::from_tag(language)?,
+            names: &(),
+        };
+        let sentence = match form {
+            PromptForm::Reason => cause_words::system_reason(phrase, owner, &reader),
+            PromptForm::Question => cause_words::system_question(phrase, owner, &reader),
+        }?;
+        Some(sentences::text(&sentence))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cortexkit_causes::{CauseList, Value};
+
+    #[test]
+    fn prompt_words_english_catalog_has_both_exact_forms_for_each_service_question() {
+        // The text before the requester can be different in the two forms.
+        let cases = [
+            ("ask_add_parts", "add “Usage Limits” to CortexKit.", "Add “Usage Limits” to CortexKit?"),
+            ("ask_approve_review", "approve the request from Ada’s laptop. First check that Ada’s laptop shows the same code: ABC-DEF", "Approve the request from Ada’s laptop? First check that Ada’s laptop shows the same code: ABC-DEF"),
+            ("ask_change_level", "change the safety level from “Open” to “Balanced”. 3 settings change.", "Change the safety level from “Open” to “Balanced”? 3 settings change."),
+            ("ask_control_parts", "allow up to 30 min: stop, start and replace parts of CortexKit and apply changed settings.", "Allow up to 30 min: stop, start and replace parts of CortexKit and apply changed settings?"),
+            ("ask_delete_account", "delete your CortexKit account. Once the deletion starts, it can’t be undone", "Delete your CortexKit account? Once the deletion starts, it can’t be undone."),
+            ("ask_keep_level", "keep the safety level as it is, also after updates. No setting changes now.", "Keep the safety level as it is, also after updates? No setting changes now."),
+            ("ask_prepare_update", "prepare an update of the CortexKit service. It’s checked before it starts.", "Prepare an update of the CortexKit service? It’s checked before it starts."),
+            ("ask_protection_off", "turn off Settings protection. Any program you run can then change CortexKit’s settings.", "Turn off Settings protection? Any program you run can then change CortexKit’s settings."),
+            ("ask_protection_on", "turn on Settings protection. A changed setting then waits for your approval.", "Turn on Settings protection? A changed setting then waits for your approval."),
+            ("ask_release_name", "give up the name reserved for Usage Limits, so that another program can use it.", "Give up the name reserved for Usage Limits, so that another program can use it?"),
+            ("ask_reload", "restart Usage Limits so that it reads its settings again.", "Restart Usage Limits so that it reads its settings again?"),
+            ("ask_remove_parts", "remove “Usage Limits” from CortexKit. The data stays on this computer.", "Remove “Usage Limits” from CortexKit? The data stays on this computer."),
+            ("ask_repair_parts", "repair the entries for “Usage Limits” in CortexKit’s settings.", "Repair the entries for “Usage Limits” in CortexKit’s settings?"),
+            ("ask_rescan", "apply what the CortexKit service’s settings file says at the moment you confirm.", "Apply what the CortexKit service’s settings file says at the moment you confirm?"),
+            ("ask_restart", "restart Usage Limits.", "Restart Usage Limits?"),
+            ("ask_start", "start Usage Limits, which was stopped.", "Start Usage Limits, which was stopped?"),
+            ("ask_stop", "stop Usage Limits. It won’t run until somebody starts it.", "Stop Usage Limits? It won’t run until somebody starts it."),
+            ("ask_swap", "replace the running copy of Usage Limits with a new one, without a pause.", "Replace the running copy of Usage Limits with a new one, without a pause?"),
+            ("ask_update_service", "update the CortexKit service without restarting it.", "Update the CortexKit service without restarting it?"),
+        ];
+        let list = CauseList::parse(subc_daemon::CAUSES_JSON).unwrap();
+        assert_eq!(list.phrases.len(), cases.len());
+        for (code, reason, question) in cases {
+            let mut phrase = Phrase::new(code).with_module("subc");
+            match code {
+                "ask_approve_review" => {
+                    phrase = phrase
+                        .with_value("computer", Value::thing_named("here-1", "Ada’s laptop"))
+                        .with_value("code", Value::name("ABC-DEF"));
+                }
+                "ask_add_parts" | "ask_remove_parts" | "ask_repair_parts" => {
+                    phrase = phrase.with_value("parts", Value::choices(["insula"], 1));
+                }
+                "ask_change_level" => {
+                    phrase = phrase
+                        .with_value("from", Value::choice("open"))
+                        .with_value("to", Value::choice("balanced"))
+                        .with_value("count", Value::count(3));
+                }
+                "ask_release_name" | "ask_restart" | "ask_reload" | "ask_start" | "ask_stop"
+                | "ask_swap" => {
+                    phrase =
+                        phrase.with_value("module", Value::thing_named("insula", "Usage Limits"));
+                }
+                _ => {}
+            }
+            let requesters: &[(&str, &str)] = match code {
+                "ask_approve_review" | "ask_delete_account" => &[("", "")],
+                "ask_control_parts" | "ask_protection_off" => &[
+                    ("alfonso", "Requested by Alfonso"),
+                    ("program", "Requested by the program “/opt/bin/ck”"),
+                    ("unknown", "Warning: unknown program"),
+                ],
+                _ => &[
+                    ("alfonso", "Requested by Alfonso"),
+                    ("program", "Requested by the program “/opt/bin/ck”"),
+                    ("unknown", "Warning: an unknown program wants this"),
+                ],
+            };
+            for &(who, suffix) in requesters {
+                let mut phrase = phrase.clone();
+                if !who.is_empty() {
+                    phrase = phrase.with_value("who", Value::choice(who));
+                }
+                if who == "program" {
+                    phrase = phrase.with_value("program", Value::quote("/opt/bin/ck"));
+                }
+                list.allows_phrase(&phrase)
+                    .unwrap_or_else(|error| panic!("{code}: {error}"));
+                let expected_reason = if suffix.is_empty() {
+                    reason.to_owned()
+                } else {
+                    format!("{reason} {suffix}")
+                };
+                let expected_question = if suffix.is_empty() {
+                    question.to_owned()
+                } else {
+                    format!("{question} {suffix}.")
+                };
+                assert_eq!(
+                    Catalog.render(&phrase, "subc", "en", PromptForm::Reason),
+                    Some(expected_reason),
+                    "{code} ({who})"
+                );
+                assert_eq!(
+                    Catalog.render(&phrase, "subc", "en", PromptForm::Question),
+                    Some(expected_question),
+                    "{code} ({who})"
+                );
+            }
+        }
+    }
+}

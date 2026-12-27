@@ -24,5 +24,6 @@
   "route-open-expect-target/v1",
   "accepting-drain/v1",
   "app-trust-expected-cdhash/v1",
-  "operator-confirm-answer-at/v1"
+  "operator-confirm-answer-at/v1",
+  "operator-confirm-words/v1"
 ]

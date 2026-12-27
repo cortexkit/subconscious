@@ -458,11 +458,11 @@ async fn config_at_open_an_agents_change_of_more_settings_than_a_card_holds_is_r
 async fn config_at_open_an_agents_change_asks_here_when_no_card_can_come() {
     let mut fixture = open_rig(2).await;
     let counter = prompts(&fixture);
-    // A person switched approvals on paired devices off.
+    // A service that sends no cards.
     Arc::get_mut(&mut fixture.handler)
         .unwrap()
         .operator_app_policy
-        .phone_enabled = false;
+        .settings_cards = false;
     let digest = plan_edit(&fixture, "b", 5).await;
     fixture.owner.set_caller_is_a_modules_for_tests(true);
     let refused = ask(&fixture, ConfigControlRequest::Apply { digest })
@@ -472,6 +472,79 @@ async fn config_at_open_an_agents_change_asks_here_when_no_card_can_come() {
     assert_eq!(counter.count(), 1);
     assert_eq!(std::fs::read(file(&fixture, "b")).unwrap(), b"{}");
     assert_eq!(approved_limit(&fixture), 1);
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn config_an_agents_change_asks_here_while_connected_devices_is_away() {
+    let fixture = rig().await;
+    let counter = prompts(&fixture);
+    let digest = plan_edit(&fixture, "b", 5).await;
+    fixture.owner.set_caller_is_a_modules_for_tests(true);
+    // The part is still configured, but nobody would take the card.
+    fixture
+        .handler
+        .registry
+        .deregister_connection(PHONE)
+        .unwrap();
+    let refused = ask(&fixture, ConfigControlRequest::Apply { digest })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "approval_declined");
+    assert_eq!(counter.count(), 1);
+    assert_eq!(std::fs::read(file(&fixture, "b")).unwrap(), b"{}");
+    fixture.stop().await;
+}
+
+/// A surface that takes a yes to a card with content that it couldn't show gets
+/// no card at all.
+#[tokio::test]
+async fn config_cards_need_a_surface_that_checks_what_a_yes_is_for() {
+    use subc_protocol::consent::{CONSENT_V1, CONSENT_WAITS_V1};
+    let fixture = rig().await;
+    assert!(fixture.handler.config_phone_surface().await.is_some());
+    fixture
+        .handler
+        .registry
+        .deregister_connection(PHONE)
+        .unwrap();
+    super::one_card_tests::register_surface(&fixture, &[CONSENT_V1, CONSENT_WAITS_V1]);
+    assert!(fixture.handler.config_phone_surface().await.is_none());
+    fixture.stop().await;
+}
+
+/// A yes counts for the whole file. A setting that no part declares would not
+/// be on the card, so the file isn't asked about at all.
+#[tokio::test]
+async fn config_a_file_with_an_undeclared_setting_gets_no_question() {
+    let fixture = rig().await;
+    let counter = prompts(&fixture);
+    std::fs::write(file(&fixture, "a"), b"{\"limit\":4,\"hidden\":true}").unwrap();
+    let planned = ask(
+        &fixture,
+        ConfigControlRequest::Plan {
+            base_generations: None,
+            edits: None,
+        },
+    )
+    .await;
+    if let Ok(ConfigControlResponse::Plan { view }) = &planned {
+        assert!(!view.refusals.is_empty(), "{view:?}");
+        let refused = ask(
+            &fixture,
+            ConfigControlRequest::Apply {
+                digest: view.digest.clone(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.code, "plan_refused");
+    } else {
+        planned.unwrap_err();
+    }
+    assert_eq!(counter.count(), 0);
+    let approved = fixture.owner.approved_snapshot().unwrap().modules;
+    assert_eq!(approved["a"].effective["limit"], 1);
     fixture.stop().await;
 }
 
@@ -489,7 +562,7 @@ async fn config_at_open_a_persons_own_changes_apply_without_a_question() {
     Arc::get_mut(&mut fixture.handler)
         .unwrap()
         .operator_app_policy
-        .phone_enabled = false;
+        .settings_cards = false;
     let digest = plan_edit(&fixture, "b", 6).await;
     let reply = ask(&fixture, ConfigControlRequest::Apply { digest })
         .await

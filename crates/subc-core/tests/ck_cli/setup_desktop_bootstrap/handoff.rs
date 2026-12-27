@@ -105,8 +105,33 @@ impl HandoffFixture {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        (child.id(), wait_output(child))
+        let id = child.id();
+        let mut output = wait_output(child);
+        output.stdout = after_download(&output.stdout);
+        (id, output)
     }
+}
+
+/// What follows the lines about the download of `ck`, which go from zero to all
+/// of it before the downloaded program writes its `start`.
+fn after_download(stdout: &[u8]) -> Vec<u8> {
+    let mut rest = text(stdout);
+    let mut heard = Vec::new();
+    while let Some((line, after)) = rest.split_once('\n') {
+        let event: Value = serde_json::from_str(line).unwrap_or_default();
+        if event["type"] != "download" {
+            break;
+        }
+        assert_eq!(event["schema"], "ck.setup.event/v1");
+        assert_eq!(event["seq"], 0);
+        heard.push((event["done_bytes"].clone(), event["total_bytes"].clone()));
+        rest = after.to_owned();
+    }
+    let all = &heard.first().expect("no line about the download").1;
+    assert_eq!(heard.first(), Some(&(json!(0), all.clone())));
+    assert_eq!(heard.last(), Some(&(all.clone(), all.clone())));
+    assert!(!rest.contains("\"type\":\"download\""), "{rest}");
+    rest.into_bytes()
 }
 
 fn install_root(root: &Path) -> PathBuf {

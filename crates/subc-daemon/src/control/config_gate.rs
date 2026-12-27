@@ -2364,7 +2364,7 @@ impl ControlHandler {
         }) {
             return None;
         }
-        if !self.operator_app_policy.phone_enabled {
+        if !self.operator_app_policy.settings_cards {
             return None;
         }
         let runtime = self.config_runtime.as_ref()?;
@@ -2372,12 +2372,11 @@ impl ControlHandler {
         let (registration, verified) = registrations
             .into_iter()
             .find(|(registration, _)| registration.manifest.module_id == "callosum")?;
+        let serves = |wanted| registration.control_ops.iter().any(|op| op == wanted);
         if !verified
             || !registration.ready
-            || !registration
-                .control_ops
-                .iter()
-                .any(|op| op == subc_protocol::consent::CONSENT_V1)
+            || !serves(subc_protocol::consent::CONSENT_V1)
+            || !serves(subc_protocol::consent::CONSENT_STRICT_V1)
         {
             return None;
         }
@@ -2450,10 +2449,7 @@ impl ControlHandler {
             return None;
         }
         Some(crate::config_gate::PhoneSurface {
-            keeps_cards: registration
-                .control_ops
-                .iter()
-                .any(|op| op == subc_protocol::consent::CONSENT_WAITS_V1),
+            keeps_cards: serves(subc_protocol::consent::CONSENT_WAITS_V1),
             module_id: "callosum".into(),
             connection: connection.get(),
             spawn_generation: status.spawn_generation,
@@ -2592,7 +2588,12 @@ impl ControlHandler {
         frame: &Frame,
         challenge: &ApprovalChallenge,
     ) -> Option<crate::operator_confirm::Outcome> {
-        let question = challenge.question()?;
+        let mut question = challenge.question()?;
+        if let Some(words) = self.config_runtime.as_ref().and_then(|owner| {
+            owner.approval_words(challenge.attempt(), ctx.connection_id.get(), &question)
+        }) {
+            question.native = words;
+        }
         let operation = if matches!(challenge, ApprovalChallenge::ProgramPrompt { .. }) {
             "config.approve_program"
         } else {

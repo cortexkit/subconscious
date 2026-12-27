@@ -515,7 +515,8 @@ impl SettingsHistory {
     /// End the common quiet time and the waits after failures that are over.
     pub(crate) fn elapse(&mut self, now: Instant, quiet: Duration) {
         if self.quiet.as_ref().is_some_and(|waiting| {
-            now >= (waiting.last_change + quiet).min(waiting.first_change + LONGEST_QUIET_WAIT)
+            let longest = LONGEST_QUIET_WAIT.max(quiet);
+            now >= (waiting.last_change + quiet).min(waiting.first_change + longest)
         }) {
             self.quiet = None;
             self.all(SettingsEvent::QuietElapsed);

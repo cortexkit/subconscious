@@ -695,7 +695,8 @@ pub struct ConfigStatus {
     pub waiting_programs: Vec<ConfigWaitingProgram>,
     /// Projects' settings files that don't say what was approved for them. The
     /// approved settings count until a person approves the change: the plan of a
-    /// `config.plan` without edits holds it. No card is filed for such a file.
+    /// `config.plan` without edits holds it. A paired device gets a card for each
+    /// project; `pending_settings_card` and its reason don't speak of those.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting_project_files: Vec<ConfigWaitingProjectFile>,
     /// By module: values that a new version would set differently or no

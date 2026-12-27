@@ -1099,13 +1099,14 @@ must not wait for one before showing progress. The stream refuses `--yes`
 Stdout is UTF-8 JSON Lines: one flushed object with sorted keys and a trailing
 LF per event. Each object has `schema: "ck.setup.event/v1"`, `seq` (starting at
 1 and increasing by one per line), and `type`. Ignore unknown types and fields.
-Stderr is not part of this contract. The first event is `start` and the last is
-`end`. If `end` is missing, the outcome is unknown. A refusal before setup starts
+Stderr is not part of this contract. The first event is `start` (after the
+`download` lines, if there are any) and the last is `end`. If `end` is missing, the outcome is unknown. A refusal before setup starts
 writes only `start`, `error` and `end`. Exit 2 with empty stdout indicates an
 older `ck` without the stream.
 
 | Type | Fields and meaning |
 |---|---|
+| `download` | `done_bytes` and `total_bytes`. Only from `--bootstrap-desktop`, before `start` and with `seq` 0: how far the download of CortexKit's own `ck` is, at the beginning, at the end, and at most twice a second in between. `done_bytes` goes back to 0 when the download starts again. |
 | `start` | `mode` (`install`, `remove`, `upgrade` for [an update](#updates), or `operator_prompt` for [that part alone](#only-what-an-administrator-has-to-allow)), `dry_run`, `log_path`, and `version` (the CortexKit release from the signed index, or null until known). A refusal may have no log path. |
 | `plan` | `parts` and `total_download_bytes`. Each row has `component`, `name` (the part's plain name, such as "Credential Vault"), `module_id` (the id `subc.jsonc` and `ck module` use, such as `claustrum`; `subconscious` for the daemon; null when the part has none), `action` (`install`, `update`, `keep`, `configure` or `remove`), `version` (after setup), `from_version` (before setup), `planned` (the terminal's short phrase), `download_bytes`, and `limit` (a sentence or null). Versions are null when absent or unknown. Sent at most once, before `confirm_plan`; in a `--choose` run the `components` question comes first. |
 | `part` | `component`, `state` (`waiting`, `working`, `model_download`, `done`, `not_now`, `skipped`, `limited` or `failed`) and `text`. `not_now` means that the person left this part for later: the run is finished as far as it is concerned, and it doesn't change the exit code. Show the `text` of a state you don't know, and count the part as finished when `end` arrives. States `working` and `model_download` also have `done_bytes` and `total_bytes` (null when unknown); updates can repeat a state as bytes move. A `skipped` part can have `reason`, a code (a `limited` `operator_prompt` can have one, too, as described below): `app_needs_newer_system` means that the Alfonso app wasn't installed because this computer's Linux is too old for it (its glibc is older than the one the app needs, or it has none). Everything else is installed, and `end` has exit code 0 and no `installed_app`. The exact cause of a failure is in the log, not the stream. |

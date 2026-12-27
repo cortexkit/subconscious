@@ -443,7 +443,7 @@ impl FetchedCandidate {
         // folders apart.
         static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let temp = std::env::temp_dir().join(format!(
+        let temp = upgrade_workspace::temporary_folder().join(format!(
             "ck-setup-{binary}-{}-{}-{sequence}",
             process::id(),
             SystemTime::now()

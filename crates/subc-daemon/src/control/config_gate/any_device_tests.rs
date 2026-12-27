@@ -499,7 +499,7 @@ async fn config_apply_any_device_does_not_send_back_to_connected_devices() {
         Arc::try_unwrap(fixture.handler)
             .ok()
             .unwrap()
-            .with_test_phone_shortcut(false),
+            .with_test_settings_cards(false),
     );
     fixture.handler.observed_peers.lock().unwrap().insert(
         PHONE,
@@ -583,14 +583,8 @@ async fn config_apply_any_device_rechecks_the_settings_after_a_device_says_yes()
 async fn config_apply_any_device_waits_for_the_previous_settings_card_withdrawal() {
     let mut fixture = paired_fixture().await;
     let mut prompts = provider(&fixture, true);
-    let card_apply = fixture.apply();
+    let card_apply = fixture.card();
     let (card_corr, card) = fixture.request().await;
-    let duplicate = fixture.apply_with_corr(882);
-    assert_eq!(
-        bounded(duplicate).await.unwrap().unwrap_err().code,
-        "config_approval_pending"
-    );
-    assert!(fixture.frames.try_recv().is_err());
 
     review_limit(&mut fixture);
     assert_ne!(card.plan_digest, fixture.plan.digest);

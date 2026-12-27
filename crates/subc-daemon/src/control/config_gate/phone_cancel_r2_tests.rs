@@ -10,7 +10,7 @@ async fn config_phone_cancel_during_bind_removes_the_allocated_control_rpc() {
         wait.recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
     });
-    let apply = fixture.apply();
+    let apply = fixture.card();
     tokio::time::timeout(std::time::Duration::from_secs(5), observed)
         .await
         .unwrap()
@@ -145,7 +145,7 @@ async fn cancel_at_publication_boundary(after_claim: bool, cancels: usize) {
     } else {
         fixture.owner.set_prepublication_hook(hook);
     }
-    let apply = fixture.apply();
+    let apply = fixture.card();
     let (corr, request) = fixture.request().await;
     fixture.answer(PHONE, corr, &request);
     tokio::time::timeout(std::time::Duration::from_secs(5), observed)

@@ -33,6 +33,34 @@ fn run() -> MutexGuard<'static, Option<Run>> {
     RUN.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
+/// Where downloads are kept and unpacked. An update of every part needs about
+/// two gigabytes there. Many Linux systems have `/tmp` in memory, where half of
+/// the memory is all there is, and `/var/tmp` on the disk. A folder that the
+/// person has named stays.
+pub(super) fn temporary_folder() -> PathBuf {
+    let temp = std::env::temp_dir();
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("TMPDIR").is_none_or(|named| named.is_empty()) {
+        return on_disk(temp, Path::new("/var/tmp"), in_memory);
+    }
+    temp
+}
+
+#[cfg(target_os = "linux")]
+fn on_disk(temp: PathBuf, disk: &Path, in_memory: impl Fn(&Path) -> bool) -> PathBuf {
+    if in_memory(&temp) && disk.is_dir() && !in_memory(disk) {
+        disk.to_owned()
+    } else {
+        temp
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn in_memory(folder: &Path) -> bool {
+    const TMPFS: rustix::fs::FsWord = 0x0102_1994;
+    rustix::fs::statfs(folder).is_ok_and(|system| system.f_type == TMPFS)
+}
+
 /// A new private folder. Give it back with [`remove`].
 pub(super) fn create(label: &str) -> Result<PathBuf, String> {
     let mut run = run();
@@ -41,7 +69,7 @@ pub(super) fn create(label: &str) -> Result<PathBuf, String> {
         *run = None;
     }
     if run.is_none() {
-        *run = Some(Run::start(&std::env::temp_dir())?);
+        *run = Some(Run::start(&temporary_folder())?);
     }
     let run = run.as_mut().expect("started above");
     let folder = run.folder.join(format!("{label}-{}", run.next));
@@ -116,7 +144,12 @@ fn hold(folder: &Path) -> Option<File> {
 /// Delete what updates that were cut off have left in the temporary folder.
 /// Whatever can't be deleted stays: that is no reason to stop this update.
 pub(super) fn clear_left_over() {
-    clear_left_over_in(&std::env::temp_dir(), is_own);
+    let (temp, used) = (std::env::temp_dir(), temporary_folder());
+    clear_left_over_in(&used, is_own);
+    // An older version unpacked there.
+    if temp != used {
+        clear_left_over_in(&temp, is_own);
+    }
 }
 
 fn clear_left_over_in(temp: &Path, is_own: impl Fn(&Path) -> bool) {
@@ -229,6 +262,22 @@ mod tests {
         file_modes::create_private_directory(&folder).unwrap();
         fs::write(folder.join("ck-aft"), "a program").unwrap();
         folder
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn downloads_go_to_the_disk_when_the_temporary_folder_is_in_memory() {
+        let disk = ScratchDir::new("var-tmp");
+        let temp = PathBuf::from("/tmp");
+        let chosen = |disk: &Path, in_memory: &[&Path]| {
+            on_disk(temp.clone(), disk, |folder| in_memory.contains(&folder))
+        };
+        assert_eq!(chosen(disk.path(), &[&temp]), disk.path());
+        assert_eq!(chosen(disk.path(), &[]), temp);
+        assert_eq!(chosen(disk.path(), &[&temp, disk.path()]), temp);
+        assert_eq!(chosen(&disk.join("missing"), &[&temp]), temp);
+        assert!(in_memory(Path::new("/dev/shm")));
+        assert!(!in_memory(Path::new("/proc")));
     }
 
     /// The number of a process that has ended.

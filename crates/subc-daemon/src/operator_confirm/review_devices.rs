@@ -58,7 +58,12 @@ pub(super) fn start(
         if !confirms.offer_review(surface, &id, |data, serial| {
             attempt = serial;
             ready_connection(&registry, capability) == Some(connection)
-                && request_body(&id, data).is_some_and(|body| rpc.try_send_request(body))
+                && request_body(
+                    &id,
+                    data,
+                    super::phone::supports_words(&registry, connection, capability),
+                )
+                .is_some_and(|body| rpc.try_send_request(body))
         }) {
             return;
         }
@@ -89,23 +94,29 @@ pub(super) fn start(
     Some((surface, cancel))
 }
 
-fn request_body(id: &str, data: &FrozenReview) -> Option<Vec<u8>> {
+fn request_body(id: &str, data: &FrozenReview, words_supported: bool) -> Option<Vec<u8>> {
     let review = data.canonical.encode();
     let digest = data.canonical.digest().to_owned();
+    let words = if words_supported {
+        data.words.clone()
+    } else {
+        None
+    };
     match &data.route {
-        ReviewTarget::Local => serde_json::to_vec(
-            &AnyDevicePresenceRequest::new(
+        ReviewTarget::Local => {
+            let mut request = AnyDevicePresenceRequest::new(
                 id.to_owned(),
                 data.computer_name.clone(),
                 data.summary.clone(),
                 data.asked_by.clone(),
                 data.expires_at_ms,
             )
-            .with_review(review, digest, data.opened_by.clone()),
-        )
-        .ok(),
-        ReviewTarget::Device { fingerprint } => serde_json::to_vec(
-            &PresenceRequest::new(
+            .with_review(review, digest, data.opened_by.clone());
+            request.words = words;
+            serde_json::to_vec(&request).ok()
+        }
+        ReviewTarget::Device { fingerprint } => {
+            let mut request = PresenceRequest::new(
                 id.to_owned(),
                 fingerprint.clone()?,
                 data.summary.clone(),
@@ -117,9 +128,10 @@ fn request_body(id: &str, data: &FrozenReview) -> Option<Vec<u8>> {
                 digest,
                 data.computer_name.clone(),
                 data.opened_by.clone(),
-            ),
-        )
-        .ok(),
+            );
+            request.words = words;
+            serde_json::to_vec(&request).ok()
+        }
     }
 }
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.78.1
+
+- **A changed settings file comes as a card, on this computer, on your phone and on your other computers.** With Settings protection on, the service held the change back and told nobody: the cards were switched off in every public version. Letting a phone skip "Verify it's you" stays switched off, and has a switch of its own.
+- Only the service sends such a card. A program that applies a settings change with `config.apply` can't put one on your phone, so it can't send them without end or push another card aside. And the service sends cards only to a Connected Devices that says it refuses a yes to content it can't show (`consent.strict/v1`).
+- A settings file that keeps changing under its card gets at most three cards in a row. After that the service waits until the file has been left alone for ten minutes.
+- While the card is out, you can also answer at the computer with `ck config apply`. A yes there takes the card away, and after a no there the card still counts.
+- After many updates, `ck config status` no longer says of a module that its new version waits for a configuration review. It took a CortexKit release for a program of your own once the release had left the history.
+- The daemon can use a supplied phrase catalog for the system’s confirmation window without changing the audit, review, or English summary.
+
 ## 0.78.0
 
 - When the check that a person starts from a review in Alfonso hangs in the system after the review has ended, paired devices can answer the next question. It waited in the queue until it ran out. And when Alfonso closes while it asks for another computer's review, the system's window closes, too.

@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn config_phone_process_exit_withdraws_the_pending_card_without_recording() {
     let mut fixture = Fixture::build(true).await;
-    let apply = fixture.apply();
+    let apply = fixture.card();
     let (correlation, _) = fixture.request().await;
     let pid = fixture.module.status().unwrap().pid.unwrap();
     assert!(std::process::Command::new("kill")
@@ -29,7 +29,7 @@ async fn config_phone_process_exit_withdraws_the_pending_card_without_recording(
 #[tokio::test]
 async fn config_phone_actual_cutover_withdraws_the_pending_card_without_recording() {
     let mut fixture = Fixture::build(true).await;
-    let apply = fixture.apply();
+    let apply = fixture.card();
     let (correlation, _) = fixture.request().await;
     let module = fixture.module.clone();
     let swap =
@@ -54,7 +54,10 @@ async fn config_phone_actual_cutover_withdraws_the_pending_card_without_recordin
             candidate,
             // Consent is independent of config.review; lifecycle invalidation may
             // not depend on the module participating in configuration delivery.
-            vec![subc_protocol::consent::CONSENT_V1.into()],
+            vec![
+                subc_protocol::consent::CONSENT_V1.into(),
+                subc_protocol::consent::CONSENT_STRICT_V1.into(),
+            ],
         )
         .unwrap();
     let (sender, _candidate_frames) = mpsc::channel(8);

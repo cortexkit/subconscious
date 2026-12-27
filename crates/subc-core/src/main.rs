@@ -265,7 +265,8 @@ fn startup(args: &[OsString], resume_requested: bool) {
     }
     let config = (|| {
         let config = subc_daemon::bootstrap::BootstrapConfig::from_env_for_daemon_binary()?
-            .with_cgroup_placement(placement);
+            .with_cgroup_placement(placement)
+            .with_prompt_words(std::sync::Arc::new(subc_core::prompt_words::Catalog));
         let config = match config_store_root {
             Some(root) => config.with_config_store_root(root)?,
             None => config,

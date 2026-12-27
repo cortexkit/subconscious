@@ -2680,6 +2680,13 @@ impl ControlHandler {
         self
     }
 
+    /// Lets a test take away the cards for changed settings.
+    #[cfg(all(test, unix))]
+    pub(crate) fn with_test_settings_cards(mut self, enabled: bool) -> Self {
+        self.operator_app_policy.settings_cards = enabled;
+        self
+    }
+
     fn handle_goodbye(&self, connection_id: ConnectionId) -> Result<Vec<Frame>, RouterError> {
         debug!(connection_id = connection_id.get(), "handling GOODBYE");
         #[cfg(any(test, target_os = "macos"))]

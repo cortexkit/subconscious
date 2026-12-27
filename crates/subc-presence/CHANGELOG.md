@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.17
+
+- Read the display languages on macOS and Windows. Preserve the wording of a macOS reason already written for the system’s sentence.
+
 ## 0.2.16
 
 - Windows: the question takes the keyboard when it opens. It stood in front of the other windows, but what a person typed for it went to the program they had used before, for example their PIN into a chat.

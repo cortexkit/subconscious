@@ -6,6 +6,8 @@
 //! The audit always gets them.
 
 use crate::caller_identity::CallerIdentity;
+use crate::prompt_words::{service_phrase, NativeWords};
+use cortexkit_causes::{Phrase, Value};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use subc_protocol::operator_review::{OperatorReview, OperatorReviewEntry, OperatorReviewSection};
@@ -20,7 +22,7 @@ const ALFONSO: &str = "Alfonso";
 
 /// One question to the person, in the words they read and in the words that the
 /// audit keeps.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Question {
     pub(crate) shown: String,
     /// Always holds the checksum and the process number, if the question is
@@ -28,6 +30,7 @@ pub(crate) struct Question {
     pub(crate) record: String,
     /// The requester label in a settings question that can also be shown on a device.
     pub(crate) asked_by: Option<String>,
+    pub(crate) native: NativeWords,
 }
 
 impl Question {
@@ -37,7 +40,27 @@ impl Question {
             shown: text(details),
             record: text(true),
             asked_by: None,
+            native: NativeWords::default(),
         }
+    }
+
+    pub(crate) fn with_words(mut self, words: Option<Phrase>) -> Self {
+        self.native.phrase = words;
+        self
+    }
+
+    /// Add the requester facts used in the settings question without technical details.
+    pub(crate) fn with_gate_words(
+        mut self,
+        words: Option<Phrase>,
+        caller: &CallerIdentity,
+        details: bool,
+    ) -> Self {
+        if !details {
+            self.native.phrase =
+                words.and_then(|phrase| with_requester(phrase, caller, self.asked_by.as_deref()));
+        }
+        self
     }
 }
 
@@ -49,6 +72,7 @@ impl From<String> for Question {
             record: text.clone(),
             shown: text,
             asked_by: None,
+            native: NativeWords::default(),
         }
     }
 }
@@ -273,24 +297,79 @@ pub(crate) fn operation_question(
     caller: &CallerIdentity,
     details: bool,
 ) -> Question {
-    Question::new(details, |details| {
-        if details {
-            prompt_text(operation, caller)
-        } else {
-            plain_request(
-                &operation.description_with(None, false),
-                caller,
-                home_folders(),
-            )
-            .expect("every operation leaves room for the requester")
+    let record = prompt_text(operation, caller);
+    if details {
+        return record.into();
+    }
+    let description = operation.description_with(None, false);
+    let (shown, requester) = plain_request_with_asker(&description, caller, home_folders())
+        .expect("every operation leaves room for the requester");
+    let question = Question {
+        shown,
+        record,
+        asked_by: None,
+        native: NativeWords::default(),
+    };
+    let code = match operation {
+        PrivilegedOperation::UpgradeInPlace { .. } => "ask_update_service",
+        PrivilegedOperation::Restart { .. } => "ask_restart",
+        PrivilegedOperation::Swap { .. } => "ask_swap",
+        PrivilegedOperation::Reload { .. } => "ask_reload",
+        PrivilegedOperation::Rescan => "ask_rescan",
+        PrivilegedOperation::SetEnabled { enabled: true, .. } => "ask_start",
+        PrivilegedOperation::SetEnabled { enabled: false, .. } => "ask_stop",
+        PrivilegedOperation::ReleaseReserved { .. } => "ask_release_name",
+    };
+    question.with_words(service_phrase(code).and_then(|mut phrase| {
+        if let Some(id) = operation.named_target() {
+            let name = crate::cortexkit_modules::display_name(id)?;
+            phrase = phrase.with_value("module", Value::thing_named(id, name));
         }
-    })
+        with_requester(phrase, caller, Some(&requester))
+    }))
 }
 
 /// `<description> — requested by <path>`, or `None` if `description` leaves no
 /// room for that.
+#[cfg(test)]
 fn plain_request(description: &str, caller: &CallerIdentity, homes: &[PathBuf]) -> Option<String> {
     plain_request_with_asker(description, caller, homes).map(|(text, _)| text)
+}
+
+fn with_requester(phrase: Phrase, caller: &CallerIdentity, shown: Option<&str>) -> Option<Phrase> {
+    use icu_properties::{
+        props::{BidiControl, QuotationMark},
+        CodePointSetData,
+    };
+
+    if caller.is_alfonso() {
+        return Some(phrase.with_value("who", Value::choice("alfonso")));
+    }
+    let Some(path) = caller.executable() else {
+        return Some(phrase.with_value("who", Value::choice("unknown")));
+    };
+    let raw = path.to_str()?;
+    let quotes = CodePointSetData::new::<QuotationMark>();
+    let bidi = CodePointSetData::new::<BidiControl>();
+    // Test the whole path, before its display form can replace or hide a character.
+    if raw.chars().any(|c| {
+        quotes.contains(c)
+            || bidi.contains(c)
+            || matches!(
+                c,
+                '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+            )
+    }) {
+        return Some(phrase.with_value("who", Value::choice("unknown")));
+    }
+    if raw.chars().any(forbidden) {
+        return None;
+    }
+    Some(
+        phrase
+            .with_value("who", Value::choice("program"))
+            .with_value("program", Value::quote(shown?)),
+    )
 }
 
 fn plain_request_with_asker(
@@ -362,26 +441,44 @@ fn prompt_text(operation: PrivilegedOperation<'_>, caller: &CallerIdentity) -> S
 }
 
 pub(crate) fn module_control_question(caller: &CallerIdentity, details: bool) -> Question {
-    Question::new(details, |details| {
+    let question = Question::new(details, |details| {
         module_control_text(caller, home_folders(), details)
-    })
+    });
+    let words = (!details)
+        .then(|| service_phrase("ask_control_parts"))
+        .flatten()
+        .and_then(|phrase| {
+            let path = caller
+                .executable()
+                .map(|path| shown_path(path, home_folders(), module_control_path_budget()));
+            with_requester(phrase, caller, path.as_deref())
+        });
+    question.with_words(words)
+}
+
+const MODULE_CONTROL_TAIL: &str = " to restart, stop, start, swap, reload and rescan modules for up to 30 minutes, until it disconnects?";
+
+fn module_control_path_budget() -> usize {
+    SUMMARY_LIMIT - "Allow ".len() - MODULE_CONTROL_TAIL.chars().count()
 }
 
 fn module_control_text(caller: &CallerIdentity, homes: &[PathBuf], details: bool) -> String {
-    const TAIL: &str = " to restart, stop, start, swap, reload and rescan modules for up to 30 minutes, until it disconnects?";
+    let tail = MODULE_CONTROL_TAIL;
     match caller.pid().zip(caller.executable()) {
         Some((_, path)) if !details => {
-            let budget = SUMMARY_LIMIT - "Allow ".len() - TAIL.chars().count();
-            format!("Allow {}{TAIL}", shown_path(path, homes, budget))
+            format!(
+                "Allow {}{tail}",
+                shown_path(path, homes, module_control_path_budget())
+            )
         }
-        None if !details => format!("Allow {UNIDENTIFIED_PROGRAM}{TAIL}"),
+        None if !details => format!("Allow {UNIDENTIFIED_PROGRAM}{tail}"),
         Some((pid, path)) => {
             let prefix = format!("Allow process {pid} (");
-            let budget = SUMMARY_LIMIT - prefix.chars().count() - 1 - TAIL.chars().count();
+            let budget = SUMMARY_LIMIT - prefix.chars().count() - 1 - tail.chars().count();
             let path = shorten_path(&sanitize(&path.to_string_lossy()), budget);
-            format!("{prefix}{path}){TAIL}")
+            format!("{prefix}{path}){tail}")
         }
-        None => format!("Allow an unidentified local process{TAIL}"),
+        None => format!("Allow an unidentified local process{tail}"),
     }
 }
 
@@ -433,6 +530,7 @@ pub(crate) fn gate_question(
         shown,
         record,
         asked_by: Some(asked_by),
+        native: NativeWords::default(),
     })
 }
 
@@ -470,6 +568,7 @@ pub(crate) fn gate_list_question(
         // The audit writes one line for each question.
         record: text(true, " | "),
         asked_by: Some(requester(details)),
+        native: NativeWords::default(),
     })
 }
 
@@ -741,6 +840,93 @@ mod tests {
             assert!(question.record.ends_with(&known), "{}", question.record);
             assert_eq!(ask(true).shown, detailed);
         }
+    }
+
+    #[test]
+    fn prompt_words_program_paths_cannot_end_the_quote_or_reorder_the_sentence() {
+        let ask = |path| {
+            operation_question(
+                PrivilegedOperation::Restart {
+                    module_id: "insula",
+                },
+                &asked_by(path),
+                false,
+            )
+        };
+        let question = ask("/opt/bin/ck");
+        let words = question.native.phrase.unwrap();
+        assert_eq!(words.values["who"], Value::choice("program"));
+        assert_eq!(words.values["program"], Value::quote("/opt/bin/ck"));
+        assert_eq!(
+            question.shown,
+            "Restart module insula — requested by /opt/bin/ck"
+        );
+        assert_eq!(
+            question.record,
+            "Restart module insula — requested by process 55005 (/opt/bin/ck)"
+        );
+        for unsafe_path in [
+            "/bin/‘fake’",
+            "/bin/\"fake\"",
+            "/bin/«fake»",
+            "/bin/fake\n",
+            "/bin/fake\u{202e}",
+        ] {
+            let words = ask(unsafe_path).native.phrase.unwrap();
+            assert_eq!(
+                words.values["who"],
+                Value::choice("unknown"),
+                "{unsafe_path}"
+            );
+            assert!(!words.values.contains_key("program"));
+        }
+        assert!(ask("/bin/fa\u{200b}ke").native.phrase.is_none());
+        let details = operation_question(
+            PrivilegedOperation::Restart {
+                module_id: "insula",
+            },
+            &asked_by("/opt/bin/ck"),
+            true,
+        );
+        assert!(details.native.phrase.is_none());
+        assert_eq!(details.shown, question.record);
+        assert_eq!(details.record, question.record);
+    }
+
+    #[test]
+    fn prompt_words_privileged_operations_keep_the_audit_text() {
+        let expected = [
+            (
+                "ask_update_service",
+                format!(
+                    "Upgrade the CortexKit service in place to the program with SHA-256 {DIGEST}"
+                ),
+            ),
+            ("ask_restart", "Restart module aft".into()),
+            ("ask_swap", "Swap module aft".into()),
+            ("ask_reload", "Reload module aft".into()),
+            (
+                "ask_rescan",
+                "Apply the service config file as it reads when approved (rescan)".into(),
+            ),
+            ("ask_start", "Start module aft".into()),
+            ("ask_stop", "Stop module aft".into()),
+            ("ask_release_name", "Release reserved module id aft".into()),
+        ];
+        let caller = asked_by("/opt/bin/ck");
+        let operations = operations();
+        assert_eq!(expected.len(), operations.len());
+        for (operation, (code, description)) in operations.into_iter().zip(expected) {
+            let question = operation_question(operation, &caller, false);
+            assert_eq!(question.native.phrase.unwrap().code, code);
+            assert_eq!(
+                question.record,
+                format!("{description} — requested by process {PID} (/opt/bin/ck)")
+            );
+        }
+        let grant = module_control_question(&caller, false);
+        assert_eq!(grant.native.phrase.unwrap().code, "ask_control_parts");
+        assert_eq!(grant.record, "Allow process 55005 (/opt/bin/ck) to restart, stop, start, swap, reload and rescan modules for up to 30 minutes, until it disconnects?");
     }
 
     #[test]

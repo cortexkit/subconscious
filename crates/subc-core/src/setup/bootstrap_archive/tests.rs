@@ -100,6 +100,7 @@ impl Fixture {
             &self.source(deadline),
             target,
             VERSION,
+            &mut |_, _| {},
         )
     }
 
@@ -240,7 +241,13 @@ pub(super) fn signed_zip_fetch(
         }
     });
     move |file| {
-        let verified = fetch_for_target(file, &fixture.source(DEADLINE), target, VERSION);
+        let verified = fetch_for_target(
+            file,
+            &fixture.source(DEADLINE),
+            target,
+            VERSION,
+            &mut |_, _| {},
+        );
         fixture.assert_requests(&["/index", ARCHIVE_PATH]);
         verified
     }
@@ -367,7 +374,7 @@ fn cannot_write_class_comes_from_the_real_archive_writer() {
 #[test]
 fn unsupported_computer_class_comes_from_the_real_fetch_entry() {
     let scratch = ScratchDir::new("bootstrap-unsupported");
-    let error = fetch_for_platform(staging(&scratch), false, None).unwrap_err();
+    let error = fetch_for_platform(staging(&scratch), false, None, &mut |_, _| {}).unwrap_err();
     assert_class(&error, BootstrapErrorClass::UnsupportedComputer);
     assert!(!error.retry());
 }
@@ -743,6 +750,42 @@ fn a_slow_download_may_take_longer_than_a_silent_one() {
 }
 
 #[test]
+fn a_long_download_is_reported_at_most_twice_a_second() {
+    let fixture = serve_index(
+        |base| signed(index(base)),
+        |socket| {
+            start_chunked(socket);
+            for part in ARCHIVE.chunks(1) {
+                thread::sleep(Duration::from_millis(60));
+                chunk(socket, part).unwrap();
+            }
+            chunk(socket, b"").unwrap();
+        },
+    );
+    let mut heard = Vec::new();
+    let started = std::time::Instant::now();
+    fetch_for_target(
+        staging(&fixture.stage),
+        &fixture.source(DEADLINE),
+        AlphaTarget::LinuxX64,
+        VERSION,
+        &mut |done, total| heard.push((done, total)),
+    )
+    .unwrap();
+    let half_seconds = started.elapsed().as_millis() / 500;
+    let all = ARCHIVE.len() as u64;
+    assert_eq!(heard.first(), Some(&(0, all)));
+    assert_eq!(heard.last(), Some(&(all, all)));
+    assert!(heard.is_sorted(), "{heard:?}");
+    assert!(
+        heard.iter().any(|(done, _)| (1..all).contains(done)),
+        "{heard:?}"
+    );
+    // One at zero and one at the end come in any case.
+    assert!(heard.len() as u128 <= half_seconds + 2, "{heard:?}");
+}
+
+#[test]
 fn a_download_that_broke_off_starts_again() {
     let tries = std::sync::atomic::AtomicU32::new(0);
     let fixture = serve_index(
@@ -759,16 +802,20 @@ fn a_download_that_broke_off_starts_again() {
     );
     let mut source = fixture.source(Duration::from_millis(300));
     source.retries = 1;
+    let mut heard = Vec::new();
     let fetched = fetch_for_target(
         staging(&fixture.stage),
         &source,
         AlphaTarget::LinuxX64,
         VERSION,
+        &mut |done, total| heard.push((done, total)),
     );
     let (mut file, _) = fetched.unwrap().into_parts();
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).unwrap();
     assert_eq!(bytes, ARCHIVE, "nothing of the first try is left");
+    let all = ARCHIVE.len() as u64;
+    assert_eq!(heard, [(0, all), (0, all), (all, all)]);
     fixture.assert_requests(&["/index", ARCHIVE_PATH, ARCHIVE_PATH]);
 }
 
@@ -870,7 +917,7 @@ fn real_fixture_source_fetches_without_path_tools_or_environment_proxy() {
             .write(true)
             .open(stage)
             .unwrap();
-        let (_, metadata) = fetch(file, true).unwrap().into_parts();
+        let (_, metadata) = fetch(file, true, &mut |_, _| {}).unwrap().into_parts();
         assert_eq!(metadata.version, env!("CARGO_PKG_VERSION"));
         assert!(metadata.preserve_test_source);
         return;

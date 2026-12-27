@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.25.54
+
+- **When a Fonso or another program changes a settings file, you get a card:** in Alfonso on this computer, on your phone, and on your other computers. One card holds everything that waits, about half a minute after the last change. The change never had an effect without your yes, but until now nobody told you that it waits.
+- `ck config status` no longer names a part whose update needs nothing from you.
+- Linux: an update keeps its downloads on the disk. Where `/tmp` is in memory, as on Ubuntu 26.04 and Fedora, a large update failed on a computer with 4 GB of memory, with the advice to check the network connection.
+- When there isn't enough room for an update's download, `ck upgrade` says that.
+- `ck setup --stream --bootstrap-desktop` says how far the first download is, with `download` lines before `start`. An app can show that instead of a page that stands still.
+- A computer that already has a Fonso joins your other computers' hub without stopping halfway. `ck hub join` and Alfonso ended with "CortexKit couldn't read what comes along" while the lists were still being copied.
+- "Verify it's you" asks in plainer words: "Stop Usage Limits? It won't run until somebody starts it." instead of "Stop module insula". It names who asked in a sentence of its own.
+
 ## 0.25.53
 
 - **Alfonso Setup works with a slow internet connection.** It gave its first download 30 seconds. With less than about 5 megabits per second it ended with "CortexKit couldn't be downloaded", and trying again ended the same way. Now it goes on for as long as something arrives, and starts again by itself when the connection breaks off or stands still for a minute.

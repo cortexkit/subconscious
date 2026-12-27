@@ -179,27 +179,146 @@ pub(in crate::config_gate) fn question(
     let proxy = proxy.map_or_else(String::new, ProxyChange::beside);
     // Modules can be counted instead of named, the proxy can't be shortened.
     let limit = QUESTION_LIMIT.checked_sub(proxy.chars().count())?;
+    let (description, single) = describe(set, limit)?;
+    let mut question = gate_question(&format!("{description}{proxy}"), None, &[], caller, details)?;
+    if details {
+        return Some(question);
+    }
+    let lists = [&set.removed, &set.added, &set.repaired];
+    if lists
+        .iter()
+        .any(|ids| ids.iter().any(|id| !catalog_part(id)))
+    {
+        let first = |ids: &[String]| {
+            let mut ids = ids.to_vec();
+            ids.sort_by_key(|id| catalog_part(id));
+            ids
+        };
+        let mut sorted = ConfigModuleSet::default();
+        sorted.removed = first(&set.removed);
+        sorted.added = first(&set.added);
+        sorted.repaired = first(&set.repaired);
+        question.native.fallback = describe(&sorted, limit).and_then(|(text, _)| {
+            gate_question(&format!("{text}{proxy}"), None, &[], caller, false)
+                .map(|question| question.shown)
+        });
+        return Some(question);
+    }
+    let words = single.filter(|_| proxy.is_empty()).and_then(|(code, ids)| {
+        Some(crate::prompt_words::service_phrase(code)?.with_value(
+            "parts",
+            cortexkit_causes::Value::choices(ids.iter().take(3).cloned(), ids.len() as u64),
+        ))
+    });
+    Some(question.with_gate_words(words, caller, details))
+}
+
+fn catalog_part(id: &str) -> bool {
+    crate::prompt_words::service_catalog()
+        .and_then(|list| {
+            list.phrases
+                .iter()
+                .find(|phrase| phrase.code == "ask_remove_parts")
+        })
+        .and_then(|phrase| phrase.values.iter().find(|value| value.name == "parts"))
+        .and_then(|value| value.options.as_ref())
+        .is_some_and(|parts| parts.iter().any(|part| part == id))
+}
+
+type SingleChange<'a> = (&'static str, &'a [String]);
+
+#[test]
+fn prompt_words_for_part_changes_list_three_ids_and_keep_the_audit() {
+    let caller = CallerIdentity::default();
+    for (code, verb, preposition) in [
+        ("ask_add_parts", "Add", "to"),
+        ("ask_repair_parts", "Repair", "in"),
+        ("ask_remove_parts", "Remove", "from"),
+    ] {
+        let ids = ["insula", "cerebellum", "aft", "magic-context"]
+            .map(String::from)
+            .to_vec();
+        let mut set = ConfigModuleSet::default();
+        match code {
+            "ask_add_parts" => set.added = ids,
+            "ask_repair_parts" => set.repaired = ids,
+            _ => set.removed = ids,
+        }
+        let question = question(&set, None, &caller, false).unwrap();
+        let words = question.native.phrase.unwrap();
+        assert_eq!(words.code, code);
+        assert_eq!(
+            words.values["parts"],
+            cortexkit_causes::Value::choices(["insula", "cerebellum", "aft"], 4)
+        );
+        assert_eq!(question.record, format!("{verb} Usage Limits, Browser and Computer Use, Agent Foundational Toolkit and Context and Memory Manager {preposition} CortexKit — requested by an unidentified local process"));
+    }
+}
+
+#[test]
+fn prompt_words_keep_third_party_parts_visible_without_changing_the_audit() {
+    let mut set = ConfigModuleSet::default();
+    set.removed = [
+        "magic-context",
+        "cerebellum",
+        "aft",
+        "insula",
+        "widget-plugin-with-driver-code",
+    ]
+    .map(String::from)
+    .to_vec();
+    let caller = CallerIdentity::default();
+    let ask = |details| question(&set, None, &caller, details).unwrap();
+    let plain = ask(false);
+    assert!(plain.native.phrase.is_none());
+    assert!(plain.shown.starts_with("Remove Context and Memory Manager"));
+    assert!(!plain.shown.contains("widget-plugin"));
+    assert_eq!(plain.record, "Remove Context and Memory Manager, Browser and Computer Use, Agent Foundational Toolkit, Usage Limits and 1 more from CortexKit — requested by an unidentified local process");
+    assert!(plain
+        .native
+        .fallback
+        .unwrap()
+        .starts_with("Remove widget-plugin-with-driver-code, "));
+    let details = ask(true);
+    assert!(details.native.fallback.is_none());
+    assert_eq!(details.shown, plain.record);
+    assert_eq!(details.record, plain.record);
+}
+
+fn describe(set: &ConfigModuleSet, limit: usize) -> Option<(String, Option<SingleChange<'_>>)> {
     let list = |modules: &[String], frame: &str, share: usize| {
         list(modules, limit.checked_sub(frame.len())? / share)
     };
     let description = if !set.removed.is_empty() {
         let frame = "Remove  from CortexKit";
-        format!("Remove {} from CortexKit", list(&set.removed, frame, 1)?)
+        (
+            format!("Remove {} from CortexKit", list(&set.removed, frame, 1)?),
+            Some(("ask_remove_parts", set.removed.as_slice())),
+        )
     } else if set.repaired.is_empty() {
         let frame = "Add  to CortexKit";
-        format!("Add {} to CortexKit", list(&set.added, frame, 1)?)
+        (
+            format!("Add {} to CortexKit", list(&set.added, frame, 1)?),
+            Some(("ask_add_parts", set.added.as_slice())),
+        )
     } else if set.added.is_empty() {
         let frame = "Repair  in CortexKit";
-        format!("Repair {} in CortexKit", list(&set.repaired, frame, 1)?)
+        (
+            format!("Repair {} in CortexKit", list(&set.repaired, frame, 1)?),
+            Some(("ask_repair_parts", set.repaired.as_slice())),
+        )
     } else {
         let frame = "Add  to CortexKit, and repair ";
-        format!(
-            "Add {} to CortexKit, and repair {}",
-            list(&set.added, frame, 2)?,
-            list(&set.repaired, frame, 2)?
+        (
+            format!(
+                "Add {} to CortexKit, and repair {}",
+                list(&set.added, frame, 2)?,
+                list(&set.repaired, frame, 2)?
+            ),
+            None,
         )
     };
-    gate_question(&format!("{description}{proxy}"), None, &[], caller, details)
+    Some(description)
 }
 
 /// The modules of `set` that must stay, in words.

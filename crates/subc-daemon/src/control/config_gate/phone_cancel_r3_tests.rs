@@ -240,7 +240,7 @@ async fn config_phone_failed_bind_never_cancels_an_unsent_card() {
         wait.recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
     });
-    let apply = fixture.apply();
+    let apply = fixture.card();
     tokio::time::timeout(std::time::Duration::from_secs(5), observed)
         .await
         .unwrap()

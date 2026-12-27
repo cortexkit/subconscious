@@ -43,6 +43,18 @@ impl<'a> SensitiveReview<'a> {
         serde_json::from_str(self.0.get(key)?.get()).ok()
     }
 
+    fn words(&self) -> Option<serde_json::Value> {
+        // An unreadable value is still a supplied field, so it gets the warning.
+        self.0
+            .get("words")
+            .map(|raw| serde_json::from_str(raw.get()).unwrap_or_default())
+    }
+
+    pub(crate) fn without_words(mut self) -> Self {
+        self.0.remove("words");
+        self
+    }
+
     pub(crate) fn route(&self) -> Option<(u16, u32)> {
         Some((self.field("route_channel")?, self.field("route_epoch")?))
     }
@@ -157,6 +169,7 @@ pub(crate) struct ServiceReview {
 pub(crate) struct FrozenReview {
     request_id: String,
     pub(crate) summary: String,
+    pub(super) words: Option<serde_json::Value>,
     pub(crate) deadline: Instant,
     pub(crate) expires_at_ms: u64,
     pub(crate) canonical: CanonicalOperatorReview,
@@ -384,7 +397,12 @@ impl OperatorConfirms {
         let Some(request_id) = state.reviews.next_request_id() else {
             return vec![Outcome::unavailable(Reason::ProviderError).frame(frame)];
         };
-        let data = match FrozenReview::new(
+        let words = state.words.as_ref().and_then(|catalog| {
+            let raw = request.words()?;
+            let phrase = crate::prompt_words::module_phrase(&**catalog, module, &summary, &raw)?;
+            crate::prompt_words::presence_words(Some(&phrase), module)
+        });
+        let mut data = match FrozenReview::new(
             request_id,
             summary,
             content,
@@ -400,6 +418,7 @@ impl OperatorConfirms {
             }
             Err(_) => return vec![Outcome::unavailable(Reason::ProviderError).frame(frame)],
         };
+        data.words = words;
         let request_id = data.request_id.clone();
         let route = ReviewRoute {
             forwarding: Arc::downgrade(forwarding),
@@ -512,7 +531,7 @@ impl OperatorConfirms {
             return;
         }
         let deadline = request.question_deadline;
-        let Ok(data) = FrozenReview::freeze(
+        let Ok(mut data) = FrozenReview::freeze(
             id.clone(),
             service.document.title.clone(),
             service.document,
@@ -526,6 +545,7 @@ impl OperatorConfirms {
         ) else {
             return;
         };
+        data.words.clone_from(&request.presence_words);
         let legs = self.open_review_legs(state, &forwarding, &service.registry, &data);
         let confirms = Arc::clone(self);
         let expiry_id = id.clone();
@@ -678,6 +698,7 @@ impl FrozenReview {
         Ok(Self {
             request_id,
             summary,
+            words: None,
             deadline,
             expires_at_ms,
             check_code: canonical.check_code(),
@@ -1609,7 +1630,15 @@ impl ReviewPrompt {
     /// Aborting the waiter must not release a slot still used by the provider.
     /// A window that doesn't close after its question was taken back no longer
     /// holds the slot: then the next questions go to paired devices.
-    pub(crate) fn run(mut self, text: String) -> tokio::task::JoinHandle<ProviderResult> {
+    pub(crate) fn run(self, text: String) -> tokio::task::JoinHandle<ProviderResult> {
+        self.run_with_words(text, None)
+    }
+
+    pub(crate) fn run_with_words(
+        mut self,
+        text: String,
+        words: Option<cortexkit_causes::Phrase>,
+    ) -> tokio::task::JoinHandle<ProviderResult> {
         tokio::spawn(async move {
             if let Some(after) = self.after.take() {
                 if after.await.is_err() {
@@ -1621,20 +1650,28 @@ impl ReviewPrompt {
                 return refused;
             }
             let (id, grace, asked) = (self.id, self.stuck_grace, self.control.clone());
-            let mut window = tokio::task::spawn_blocking(move || {
-                let prompt = self;
-                let control = prompt.control.clone();
-                if control.status().cancelled {
-                    return ProviderResult::Unavailable;
-                }
-                let program = prompt.confirms.program(Some(prompt.program_of));
-                prompt.provider.prompt_for(
-                    &text,
-                    program.as_ref(),
-                    true,
-                    Box::new(move |handle| control.publish(handle)),
-                )
-            });
+            let mut window =
+                tokio::task::spawn_blocking(move || {
+                    let prompt = self;
+                    let control = prompt.control.clone();
+                    if control.status().cancelled {
+                        return ProviderResult::Unavailable;
+                    }
+                    let program = prompt.confirms.program(Some(prompt.program_of));
+                    let window = prompt.confirms.window_text("subc", words.as_ref(), &text);
+                    let publish = Box::new(move |handle| control.publish(handle));
+                    match window {
+                        crate::prompt_words::WindowText::Legacy(text) => prompt
+                            .provider
+                            .prompt_for(text, program.as_ref(), true, publish),
+                        crate::prompt_words::WindowText::Catalog(text) => {
+                            prompt
+                                .provider
+                                .ask_catalog(&text, program.as_ref(), true, publish)
+                                .result
+                        }
+                    }
+                });
             let hangs = async {
                 asked.cancelled().await;
                 tokio::time::sleep(grace).await;

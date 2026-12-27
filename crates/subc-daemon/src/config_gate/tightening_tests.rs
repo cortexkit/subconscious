@@ -700,10 +700,11 @@ async fn an_ordinary_setting_with_another_program_asks() {
     assert_eq!(calls, 1, "{reply}");
 }
 
-/// A phone gets the same request as for any other setting.
+/// Only the service sends a card. A program that applies its plan itself is told
+/// how else the change can be approved.
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn an_ordinary_setting_from_a_phone_asks_there() {
+async fn a_card_for_changed_settings_comes_from_the_service_alone() {
     let (_rig, owner) = with_ordinary_settings(None, true);
     let label = json!({"module_id":"a", "layer":"user", "path":"/labels/team", "set":"x"});
     let view = plan(&owner, 1, &[paint("red"), label]);
@@ -725,15 +726,16 @@ async fn an_ordinary_setting_from_a_phone_asks_there() {
         active_registration: true,
         keeps_cards: false,
     });
-    let order = owner.next_settings_request_order();
-    let challenge = owner
-        .begin_approval_inner(
-            &view.digest,
-            &facts,
-            None,
-            Some((order, crate::config_gate::ApplyPresence::Local)),
-        )
-        .unwrap();
+    let mut begin = |facts: &ApprovalFacts| {
+        let order = owner.next_settings_request_order();
+        let presence = crate::config_gate::ApplyPresence::Local;
+        owner.begin_approval_inner(&view.digest, facts, None, Some((order, presence)))
+    };
+    let refused = begin(&facts).err().unwrap();
+    assert_eq!(refused.code, "approval_surface_unavailable");
+    assert!(refused.detail.contains("ck config revert"), "{refused}");
+    facts.caller = crate::caller_identity::CallerIdentity::daemon_settings();
+    let challenge = begin(&facts).unwrap();
     assert!(matches!(
         challenge,
         crate::config_gate::ApplyChallenge::Interactive(ApprovalChallenge::Phone { .. })

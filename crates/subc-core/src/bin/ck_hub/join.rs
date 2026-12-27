@@ -956,7 +956,12 @@ async fn await_report(
                 }
             }
             Err(CallFailure::Refused(refusal)) => match refusal.code.as_str() {
-                "join_keys_pending" => continue,
+                // Agents and Projects is still taking the other hub's records over,
+                // or was too busy for this look. The report comes afterwards.
+                "join_keys_pending"
+                | "hub_not_ready"
+                | "identity_log_contended"
+                | "agents_not_imported" => continue,
                 "no_join_pending" => {}
                 "pending_writes" => return Err(pending_writes(&refusal, previous)),
                 "hub_unavailable" => {

@@ -616,12 +616,35 @@ async fn config_plan_level_of_several_modules_fits_one_question() {
     let crate::config_gate::ApplyChallenge::Interactive(challenge) = challenge else {
         panic!("a person has to answer")
     };
-    let question = challenge.question().unwrap().shown;
+    let question = challenge.question().unwrap();
     let text = format!(
         "Change the safety level from Balanced to Locked. {} settings change.",
         fields.len()
     );
-    assert!(question.starts_with(&text), "{question}");
+    assert!(question.shown.starts_with(&text), "{}", question.shown);
+    assert_eq!(
+        question.record,
+        format!("{text} — requested by an unidentified local process")
+    );
+    let words = rig
+        .owner
+        .approval_words(challenge.attempt(), facts.connection, &question)
+        .unwrap()
+        .phrase
+        .unwrap();
+    assert_eq!(words.code, "ask_change_level");
+    assert_eq!(
+        words.values["from"],
+        cortexkit_causes::Value::choice("balanced")
+    );
+    assert_eq!(
+        words.values["to"],
+        cortexkit_causes::Value::choice("locked")
+    );
+    assert_eq!(
+        words.values["count"],
+        cortexkit_causes::Value::count(fields.len() as u64)
+    );
 }
 
 /// Counts the questions about settings and declines each.

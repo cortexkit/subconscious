@@ -579,6 +579,7 @@ fn config_wire_consent_waits_v1_samples_are_the_real_bodies() {
         );
     }
     assert_eq!(CONSENT_WAITS_V1, "consent.waits/v1");
+    assert_eq!(CONSENT_STRICT_V1, "consent.strict/v1");
 }
 
 #[test]

@@ -177,7 +177,7 @@ pub use subc_protocol::{
     session::{
         AnyDevicePresenceRequest, HealthReport, HealthStatus, PresenceOutcome, PresenceReply,
         PresenceRequest, ANY_DEVICE_PRESENCE_CAPABILITY, PRESENCE_REQUEST_CAPABILITY,
-        PRESENCE_REQUEST_OP,
+        PRESENCE_REQUEST_OP, PRESENCE_REQUEST_WORDS_CAPABILITY,
     },
     AdmissionClass, MachineId, SUBC_PROTOCOL_CRATE_VERSION,
 };

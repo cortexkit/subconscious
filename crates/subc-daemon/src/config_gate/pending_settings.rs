@@ -63,7 +63,15 @@ impl OwnerState {
             .is_some_and(|attempt| self.gate.approval_digest(*attempt).is_ok())
     }
 
-    pub(super) fn check_settings_approval(&self, digest: &Digest, daemon: bool) -> Result<()> {
+    /// Whether an approval of this plan may begin. `asked_here` says that the
+    /// person is asked at this computer: that question may take the place of the
+    /// service's own card for the same change.
+    pub(super) fn check_settings_approval(
+        &self,
+        digest: &Digest,
+        daemon: bool,
+        asked_here: bool,
+    ) -> Result<()> {
         if self.project_card_is_out(digest) {
             return Err(approval_pending(digest));
         }
@@ -90,7 +98,7 @@ impl OwnerState {
                     "a settings approval is already open",
                 ));
             }
-            if open == digest && phone {
+            if open == digest && phone && !asked_here {
                 return Err(approval_pending(digest));
             }
         }
@@ -1329,7 +1337,7 @@ impl RuntimeOwner {
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn mark_settings_card_open(&self, digest: &Digest, attempt: u64) -> Result<()> {
         let mut state = self.lock()?;
-        state.check_settings_approval(digest, true)?;
+        state.check_settings_approval(digest, true, false)?;
         self.set_settings_approval(&mut state, digest, attempt, true, true);
         Ok(())
     }
@@ -1388,9 +1396,11 @@ impl RuntimeOwner {
                 .is_some_and(|(_, id)| *id == prior)
             {
                 state.pending_settings_card = None;
-                if !state.gate.plans.get(&withdrawn).is_some_and(|plan| {
-                    plan.kept_after_refused_decline || plan.decline_accepted || plan.restoring
-                }) {
+                if withdrawn != *digest
+                    && !state.gate.plans.get(&withdrawn).is_some_and(|plan| {
+                        plan.kept_after_refused_decline || plan.decline_accepted || plan.restoring
+                    })
+                {
                     Self::discard_settings_plan(state, &withdrawn);
                 }
             }
@@ -1501,7 +1511,15 @@ impl RuntimeOwner {
             || (!state.project_cards.contains_key(digest)
                 && state
                     .active_settings_approval()
-                    .is_some_and(|(_, current, _)| current != attempt)))
+                    .is_some_and(|(open, current, _)| open != digest && current != attempt)))
+    }
+
+    /// Whether the person is asked at this computer about the plan of this card.
+    pub(crate) fn settings_card_taken_over(&self, digest: &Digest, attempt: u64) -> Result<bool> {
+        Ok(self
+            .lock()?
+            .active_settings_approval()
+            .is_some_and(|(open, current, _)| open == digest && current != attempt))
     }
 
     /// Reserve a plan for the service's own card. `project` has the project whose

@@ -1597,11 +1597,13 @@ contains `no_check_by_setting`. Current readers decode unknown channels as
 `unrecognized`; a store containing one in retained history can still serve
 reads but refuses writes and new edit plans, to avoid rewriting that history.
 
-If the same digest already has an open phone card, `config.apply` returns
-`config_approval_pending` with `detail.digest`; it does not start another
-approval. A later explicit apply for another digest withdraws the previous
-settings card before prompting locally or on the phone. The service files that
-card again if its change still waits. An automatic request
+If the service's own card for the same digest is out, `config.apply` still asks at
+this computer. The card stands meanwhile: a yes here takes it away, and after a no
+here it can still be answered. Where nobody can be asked at this computer,
+`config.apply` returns `config_approval_pending` with `detail.digest`. For the card
+of a project's own file it always does. An explicit apply for another digest
+withdraws the card before it asks, and the service files the card again if its
+change still waits. An automatic request
 does not replace an explicit approval. A revert that preserves a
 concurrent save may return `config_changed_since_review` with
 `detail.recovery_path`; the same recovery entry is shown in status under
@@ -3417,6 +3419,16 @@ The service asks a paired device to approve a settings change with a channel-0
 `plan_digest`, `base_revision` and `input_vector`, which repeat the plan's own.
 The answer is a `ConsentResponse` with the same three members and a `decision`.
 
+**Only the service sends such a card,** for changed settings files. A `config.apply`
+never does: a plan that this computer can't ask about is refused with
+`approval_surface_unavailable`.
+
+**The surface has to list `consent.strict/v1`** next to `consent/v1` in its HELLO
+`control_ops`, or it gets no card. No request has that name. It says that a yes
+counts only for what the person could see: the surface refuses an approval of a
+card with content that it can't describe, shows characters that hide or reorder
+text in an escaped form, and never takes an old answer for a new one.
+
 **A card can wait without an end.** The service files a card by itself for changed
 settings files. The change waits until a person answers, also for days.
 
@@ -4381,6 +4393,32 @@ In Rust, `ModuleHandle::confirm_at_this_computer` checks the capability, sends t
 request and returns both members. The recorded samples are in
 [`vectors/operator-confirm-answer-at-v1`](../vectors/operator-confirm-answer-at-v1/README.md).
 
+#### Words for the system window
+
+If the current connection advertises `operator-confirm-words/v1` in
+`HELLO_ACK.subc_capabilities`, a module may send `words` beside the required
+English `summary`. `words` is a phrase object as defined by `cortexkit-causes`,
+using a phrase listed as `system_reason` for the asking module. Its `module`
+may be omitted; if supplied, it must name the asking module.
+
+The service reads the English system reason and compares it to `summary`
+byte for byte, even on Windows and Linux. If they agree, macOS can show the
+reason in its sentence, and Windows and polkit can show the standalone question.
+Only English is enabled now. A missing, invalid, unknown, mismatched, or
+unusable phrase keeps the normal English prompt; it never refuses an approval
+request. With question details on, the local prompt stays as it was. `summary`
+still supplies the audit and shortcut rules. Words do not change who can answer
+or what a yes means.
+
+On `presence.request`, `words` can accompany `summary` on both targeted and
+any-device requests, with or without a full review. The verified relay must
+advertise `presence-request-words/v1` in `capabilities.provides`, in addition to
+the presence capabilities the request already needs. The service supplies the
+phrase owner (`subc` or the asking module's registered ID) and omits the member
+if its JSON value exceeds 4,096 bytes. The paired review and its digest do not
+include `words` and do not change. See the
+[relay samples](../vectors/operator-confirm-words-v1/README.md).
+
 #### Operator review
 
 A module can attach the full list of changes for the person to review:
@@ -4708,6 +4746,8 @@ only in `server.describe`.
 | `config.settings.projects/v1` | Project settings are enabled in that runtime. Workspace and project edits, project show and delivery, opted-in project watch rows, and the project-specific refusal codes are supported. |
 | `fleet-setting-list/v1` | Beside `config.settings/v1`. The daemon reads a shared setting whose signature covers a list of digests ([section 5.2](#52-configfleet_deliver)), so a person can confirm several settings at once. It speaks for this computer only: an app signs a list only when it knows this of every computer of the person, because a daemon without it refuses each of those settings. Since 0.75.2. |
 | `operator-confirm-answer-at/v1` | `HELLO_ACK` only, never `server.describe`, because only modules send `operator.confirm`. The request accepts `answer_at`, and the reply then has `answered_at` and `interactive`. See [asking only at this computer](#asking-only-at-this-computer). |
+| `operator-confirm-words/v1` | `HELLO_ACK` only. `operator.confirm` accepts [optional facts for the system window](#words-for-the-system-window). |
+| `presence-request-words/v1` | Relay manifest capability. `presence.request` may carry `words` beside `summary` when the relay lists it in `capabilities.provides`. |
 | `hub-commands/v1` | `server.describe` only, never `HELLO_ACK`. The `ck` installed with this daemon has `ck hub status`, `ck hub move` and `ck hub join`; `ck` and the daemon ship and are placed together. An app checks it before telling the person to run one of them. |
 | `operator-prompt-setup/v1` | `server.describe` only, never `HELLO_ACK`, on every system. The `ck` installed with this daemon has [`ck setup operator-prompt --stream`](ck-json.md#only-what-an-administrator-has-to-allow), with which an app sets up what only an administrator can allow, and on Windows PowerShell 7. An app checks it before it shows a button for that. |
 | `settings-protection/v1` | `server.describe` only, never `HELLO_ACK`, and only beside `config.settings/v1`. Turning Settings protection on leaves running modules alone where a new start would change nothing, and every module starts again after a restart. An app offers "Turn on" only with it. Services before 0.25.41 could keep modules off. |

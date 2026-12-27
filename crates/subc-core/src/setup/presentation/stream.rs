@@ -45,6 +45,20 @@ impl StreamQuestion {
     }
 }
 
+const SETUP_SCHEMA: &str = "ck.setup.event/v1";
+
+/// Say how far the first download is, for an app that has only a small `ck` and
+/// fetches CortexKit with it. The downloaded program opens the stream itself
+/// with `start`. This line comes before it, so its number is zero.
+pub fn write_first_download(out: &mut dyn Write, done_bytes: u64, total_bytes: u64) {
+    let line = json!({
+        "schema": SETUP_SCHEMA, "seq": 0, "type": "download",
+        "done_bytes": done_bytes, "total_bytes": total_bytes,
+    });
+    // An app that no longer reads finds out what became of setup by itself.
+    let _ = writeln!(out, "{}", sorted(line)).and_then(|()| out.flush());
+}
+
 #[derive(Clone)]
 pub struct SetupStream(Arc<Shared>);
 
@@ -190,7 +204,7 @@ impl SetupStream {
         Self(Arc::new(Shared {
             state: Mutex::new(State {
                 out: Some(Box::new(out)),
-                schema: "ck.setup.event/v1",
+                schema: SETUP_SCHEMA,
                 start_fields: None,
                 stop_fields: json!({}),
                 log,

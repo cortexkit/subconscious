@@ -103,6 +103,75 @@ mod module_control_tests;
 mod no_password_tests;
 #[path = "phone_tests.rs"]
 mod phone_tests;
+
+#[tokio::test]
+async fn prompt_words_are_display_only_and_never_refuse_a_module_request() {
+    use serde_json::json;
+
+    for (summary, words, expected) in [
+        (
+            "reset the cache",
+            Some(json!({"code":"ask_reset_cache"})),
+            Some(if cfg!(target_os = "macos") {
+                "reset the cache"
+            } else {
+                "Reset the cache?"
+            }),
+        ),
+        (
+            "reset the caches",
+            Some(json!({"code":"ask_reset_cache"})),
+            None,
+        ),
+        ("reset the cache", Some(json!(false)), None),
+        ("reset the cache", Some(json!({"code":"unknown"})), None),
+        ("reset the cache", None, None),
+    ] {
+        let (provider, mut events) =
+            Controlled::new(ProviderResult::Approved, false, false, Duration::ZERO);
+        let f = Fixture::new(Arc::new(provider.clone()), OperatorLimits::default());
+        f.forwarding.operator_confirms().lock().words =
+            Some(Arc::new(crate::prompt_words::tests::Catalog));
+        let mut module = f.module("fixture", 1, "nonce").await;
+        let mut request = OperatorConfirmRequest::new(summary, module.key.channel, module.epoch);
+        let warns = words.is_some() && expected.is_none();
+        request.words = words;
+        let (logs, _guard) = crate::router::test_log::log_capture(tracing::Level::INFO);
+        assert!(f
+            .handler
+            .handle_control_frame(
+                &module.ctx,
+                frame(
+                    FrameType::Request,
+                    4,
+                    serde_json::to_value(request).unwrap()
+                )
+            )
+            .await
+            .unwrap()
+            .is_empty());
+        let shown = event(&mut events).await;
+        provider.release();
+        let fallback =
+            format!("approve a request from fixture: {summary} (requested by a local program)");
+        assert_eq!(shown, Event::Shown(expected.unwrap_or(&fallback).into()));
+        assert_eq!(body(&receive(&mut module.rx).await)["outcome"], "confirmed");
+        let logs = crate::router::test_log::captured_logs(&logs);
+        let audit = logs
+            .lines()
+            .find(|line| line.contains("operator_confirm_audit"))
+            .unwrap();
+        assert!(
+            audit.contains(&format!("summary={summary:?} principal=")),
+            "{audit}"
+        );
+        assert_eq!(
+            logs.matches("operator confirmation words could not be matched")
+                .count(),
+            usize::from(warns)
+        );
+    }
+}
 #[cfg(target_os = "linux")]
 #[path = "program_tests.rs"]
 mod program_tests;
@@ -348,6 +417,9 @@ impl Fixture {
         let ack = receive(&mut rx).await;
         let ack: ModuleHelloAckBody = serde_json::from_slice(&ack.body).unwrap();
         assert!(ack.subc_ops.contains(&"operator.confirm".into()));
+        assert!(ack
+            .subc_capabilities
+            .contains(&subc_protocol::session::OPERATOR_CONFIRM_WORDS_CAPABILITY.into()));
         self.forwarding.cutover_candidate(name).unwrap();
         let (client, mut client_rx) = ctx_fn(id + 10000);
         let pending = self

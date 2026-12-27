@@ -160,6 +160,27 @@ fn a_listed_release_starts_and_is_recorded_as_one() {
         !warnings.iter().any(|warning| warning.contains("re-review")),
         "{warnings:?}"
     );
+    // Neither after many more updates, when the history has dropped this one.
+    let mut long_after = after.clone();
+    long_after.generations.remove(&after.last_generation);
+    let module = "a".to_owned();
+    for body in [&after, &long_after] {
+        assert!(
+            !crate::config_gate::reviewed_build::pending(body, [&module])
+                .unwrap()
+                .is_empty()
+        );
+        assert!(crate::config_gate::reviewed_build::shown(body, [&module])
+            .unwrap()
+            .is_empty());
+    }
+    // A program that a person approved after it is no release.
+    long_after.releases.modules.get_mut("a").unwrap().admitted = None;
+    assert!(
+        crate::config_gate::reviewed_build::shown(&long_after, [&module])
+            .unwrap()
+            .contains_key("a")
+    );
     let settings = |body: &crate::config_store::StoreBody| {
         body.approved
             .iter()

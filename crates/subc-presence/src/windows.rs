@@ -44,6 +44,17 @@ use windows::{
     },
 };
 use windows_future::{AsyncOperationCompletedHandler, AsyncStatus, IAsyncOperation};
+
+#[allow(unsafe_code)]
+pub(super) fn display_language() -> Option<String> {
+    use windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
+
+    let mut tag = [0; 85]; // LOCALE_NAME_MAX_LENGTH, including the terminating NUL.
+                           // SAFETY: the first call takes no pointers. The second writes only within the slice.
+    let len = unsafe { LCIDToLocaleName(u32::from(GetUserDefaultUILanguage()), Some(&mut tag), 0) };
+    let chars = usize::try_from(len).ok()?.checked_sub(1)?;
+    String::from_utf16(tag.get(..chars)?).ok()
+}
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{

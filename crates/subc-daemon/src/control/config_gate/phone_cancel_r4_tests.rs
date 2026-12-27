@@ -61,7 +61,7 @@ async fn reply(socket: &mut tokio::io::DuplexStream) -> Frame {
 
 #[tokio::test]
 async fn config_connection_loop_duplicate_correlation_cannot_cancel_the_reserved_apply() {
-    let mut fixture = Fixture::new().await;
+    let fixture = cancel_r3_tests::os_fixture().await;
     let router = Arc::new(crate::Router::with_control_handler(fixture.handler.clone()));
     let (connection, mut socket, server) = crate::server::config_test_connection_loop(router);
     fixture.handler.observed_peers.lock().unwrap().insert(
@@ -88,49 +88,10 @@ async fn config_connection_loop_duplicate_correlation_cannot_cancel_the_reserved
         .unwrap();
     crate::write_frame(&mut socket, &apply).await.unwrap();
     // The first task owns the reader reservation but has not claimed it yet.
-    // A duplicate must be refused, not open a card with that task's token.
-    let first = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        tokio::select! {
-            response = crate::read_frame(&mut socket) => Ok(response.unwrap().unwrap()),
-            card = fixture.frames.recv() => Err(card.unwrap()),
-        }
-    })
-    .await
-    .unwrap();
-    let (duplicate, applied, winner_cancelled) = match first {
-        Ok(duplicate) => {
-            release.send(()).unwrap();
-            let (corr, request) = fixture.request().await;
-            fixture.answer(PHONE, corr, &request);
-            let applied =
-                serde_json::from_slice::<ConfigControlResponse>(&reply(&mut socket).await.body)
-                    .unwrap();
-            (duplicate, Some(applied), false)
-        }
-        Err(card) => {
-            // Keep the stolen card alive until cancellation is observed. Dropping
-            // it would close the send_flushed acknowledgment channel and make
-            // the test itself cause a writer failure.
-            release.send(()).unwrap();
-            let duplicate = reply(&mut socket).await;
-            let cancel =
-                tokio::time::timeout(std::time::Duration::from_secs(5), fixture.frames.recv())
-                    .await
-                    .unwrap()
-                    .unwrap();
-            let winner_cancelled = cancel.frame.header.ty == FrameType::Cancel
-                && cancel.frame.header.corr == card.frame.header.corr;
-            let withdrawn = reply(&mut socket).await;
-            assert_eq!(
-                serde_json::from_slice::<subc_protocol::ErrorBody>(&withdrawn.body)
-                    .unwrap()
-                    .code,
-                "approval_surface_unavailable"
-            );
-            drop(card);
-            (duplicate, None, winner_cancelled)
-        }
-    };
+    // A duplicate must be refused, not ask the person with that task's token.
+    let duplicate = reply(&mut socket).await;
+    release.send(()).unwrap();
+    let applied = reply(&mut socket).await;
     let history = fixture
         .owner
         .on_blocking(|owner| owner.history())
@@ -152,7 +113,14 @@ async fn config_connection_loop_duplicate_correlation_cannot_cancel_the_reserved
             .code,
         "config_busy"
     );
-    assert!(matches!(applied, Some(ConfigControlResponse::Applied { generation: 2, .. })),
-        "a duplicate Apply must not steal the first task's token or let its losing guard cancel the winner; winner_cancelled={winner_cancelled}, applied={applied:?}, history={history}");
+    let answer = serde_json::from_slice::<ConfigControlResponse>(&applied.body);
+    assert!(
+        matches!(
+            answer,
+            Ok(ConfigControlResponse::Applied { generation: 2, .. })
+        ),
+        "a duplicate must not take the first request's token or cancel it: {:?}",
+        String::from_utf8_lossy(&applied.body)
+    );
     assert_eq!(history, 2);
 }

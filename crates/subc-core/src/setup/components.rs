@@ -665,8 +665,11 @@ impl ReleaseArtifactSource {
                 )
             }))
         };
-        let mut say_still = |seen| {
-            if seen == download_watch::Seen::StandsStill {
+        let mut say = |seen| match seen {
+            // The end is reported below, when the archive has been checked.
+            download_watch::Seen::Bytes(done) if done < asset.bytes => progress(done),
+            download_watch::Seen::Bytes(_) => {}
+            download_watch::Seen::StandsStill => {
                 super::messages::progress(download_watch::STANDS_STILL.into());
             }
         };
@@ -674,7 +677,7 @@ impl ReleaseArtifactSource {
             let first = scope.spawn(download);
             meanwhile(self).inspect_err(|_| stop.store(true, Ordering::Relaxed))?;
             progress(0);
-            download_watch::follow(&archive, || first.is_finished(), &mut say_still);
+            download_watch::follow(&archive, || first.is_finished(), &mut say);
             Ok::<_, String>(first.join().unwrap_or_else(|_| {
                 let stopped = DownloadError::Network("it stopped".into());
                 (Vec::new(), Err(stopped))
@@ -685,7 +688,7 @@ impl ReleaseArtifactSource {
         if let Some(damaged) = finish(self, first)? {
             super::presentation::log(format!("{damaged}. Downloading it again."));
             progress(0);
-            let again = download_watch::watched(&archive, download, &mut say_still)
+            let again = download_watch::watched(&archive, download, &mut say)
                 .map_err(|_| self.network_download_error(binary, "it stopped"))?;
             if let Some(damaged) = finish(self, again)? {
                 return Err(damaged);

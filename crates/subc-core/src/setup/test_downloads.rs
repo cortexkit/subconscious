@@ -55,6 +55,15 @@ pub(super) struct Server {
 impl Server {
     /// `on_request` runs before a file is sent.
     pub(super) fn new(archives: &[Archive], on_request: impl Fn(&str) + Send + 'static) -> Self {
+        Self::pausing(archives, on_request, |_| ())
+    }
+
+    /// `halfway` runs when half of a file has been sent.
+    pub(super) fn pausing(
+        archives: &[Archive],
+        on_request: impl Fn(&str) + Send + 'static,
+        halfway: impl Fn(&str) + Send + 'static,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let mut components = serde_json::Map::new();
@@ -89,10 +98,13 @@ impl Server {
                 log.lock().unwrap().push(name.clone());
                 on_request(&name);
                 let body = &files[&name];
+                let (first, rest) = body.split_at(body.len() / 2);
                 let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n", body.len());
                 // A download that was ended doesn't read its answer.
                 let _ = write!(stream, "{head}Connection: close\r\n\r\n")
-                    .and_then(|()| stream.write_all(body));
+                    .and_then(|()| stream.write_all(first))
+                    .map(|()| halfway(&name))
+                    .and_then(|()| stream.write_all(rest));
             }
         });
         Self {

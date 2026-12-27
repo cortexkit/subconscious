@@ -741,17 +741,15 @@ impl ConfigGate {
         }
         // Bind the full retained view and operation, including identity-only and
         // declaration-only changes a module's scalar diff would not describe.
-        // Keep activation policy and the checksums of the project list out of
-        // reviewer metadata. `only_settings` in approval.rs allows a question
-        // without the review only when `review` is null, so either one left in it
-        // would deny that question to every change.
-        let mut lift = |member| {
-            let review = changeset.apply_plan.as_object_mut()?;
-            review.remove(member)
-        };
-        let edit_registry = lift("edit_registry");
-        let transitions = lift("module_transitions");
-        if (transitions.is_some() || edit_registry.is_some())
+        // Keep activation policy out of reviewer metadata. `small_prompt` in
+        // approval.rs offers the compact one-change prompt only when `review`
+        // is null, so leaving the transition table in it would deny that
+        // prompt to every one-field change.
+        let transitions = changeset
+            .apply_plan
+            .as_object_mut()
+            .and_then(|review| review.remove("module_transitions"));
+        if transitions.is_some()
             && changeset
                 .apply_plan
                 .as_object()
@@ -782,9 +780,6 @@ impl ConfigGate {
             "previous": previous,
             "snapshot": candidate.to_store()?,
         });
-        if let Some(edit_registry) = edit_registry {
-            changeset.apply_plan["edit_registry"] = edit_registry;
-        }
         if let Some(mut transitions) = transitions {
             if let Some(table) = transitions.as_object_mut() {
                 if projects.is_some() {

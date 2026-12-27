@@ -145,7 +145,7 @@ async fn a_change_of_the_users_settings_can_be_asked_about_on_a_computer_with_pr
     let view = finish(&rig.owner, plan);
     let changes = &view.plan.changeset;
     assert!(changes.affected_projects.is_empty());
-    assert!(changes.apply_plan["edit_registry"].is_object());
+    assert!(changes.apply_plan["review"]["edit_registry"].is_object());
 
     let facts = ApprovalFacts {
         desktop_app: false,

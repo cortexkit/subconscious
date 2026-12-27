@@ -334,7 +334,7 @@ impl PendingPlan {
             && self.edits.is_some()
             && self.decided_rows().next().is_none()
             && changes.launch_manifests.is_empty()
-            && changes.apply_plan["review"].is_null()
+            && reviews_nothing(changes)
             && self.changed.iter().all(|key| {
                 matches!(
                     key,
@@ -430,7 +430,7 @@ impl PendingPlan {
         self.kind == PlanKind::Change
             && !self.desktop_only()
             && changes.affected_projects.is_empty()
-            && changes.apply_plan["review"].is_null()
+            && reviews_nothing(changes)
             && changes.apply_plan["replaces_invalid_layer"].is_null()
     }
 
@@ -531,6 +531,17 @@ impl PendingPlan {
             "Change the safety level{from} to {}. {settings}.",
             level_name(plan.level)
         ))
+    }
+}
+
+/// Whether nothing in the plan needs the review. The checksums of the project
+/// list, which a plan with edits carries for the check at its apply, stand in
+/// `review`, too, but a person decides nothing about them.
+fn reviews_nothing(changes: &subc_config::Changeset) -> bool {
+    match &changes.apply_plan["review"] {
+        serde_json::Value::Null => true,
+        serde_json::Value::Object(review) => review.keys().all(|member| member == "edit_registry"),
+        _ => false,
     }
 }
 

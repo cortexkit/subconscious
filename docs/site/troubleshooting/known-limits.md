@@ -27,6 +27,8 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **You chose the level Open before 27 December.** Since the Agent Foundational Toolkit 0.77.0, commands of your main Fonsos can't read keys and passwords there. If you want them to, choose the level once more: `ck safety set open`, or **Settings → Safety** in Alfonso.
 
+**A command says "No such file or directory", although the file is there.** Fonsos' commands can't open closed places such as `~/.ssh`, and some programs then say this. `ssh` also doesn't know the short server names from your `~/.ssh/config` there. The Fonso can ask you to run such a command outside its sandbox.
+
 **A Fonso changes a project's settings file.** With Settings protection on, the change waits for your yes, but no card asks you for it yet. That needs an Agent Foundational Toolkit newer than 0.77.0. Until then, `ck config status` names the file, `ck config plan` shows the change and `ck config apply <digest>` approves it. For your own settings files, the card comes.
 
 **Approving larger changes of settings on a server.** Without Alfonso and without a paired phone, the terminal can approve up to ten changed settings of one module at a time. `ck safety set` changes a whole safety level with one question. The terminal can't approve changed lists, or a change of which programs run. For those, run `ck config protect off`, make the change, and turn protection on again.

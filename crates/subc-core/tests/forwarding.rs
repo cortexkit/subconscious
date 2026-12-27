@@ -9200,7 +9200,7 @@ async fn swap_starts_the_program_of_the_new_app_through_the_same_link() {
         .temp_dir
         .join("apps")
         .join(module_id)
-        .join("Code Tools.app");
+        .join("Agent Foundational Toolkit.app");
     let in_app = folder.join("Contents/MacOS/fake-aft-stub");
     // Copied by another process, so that no test that starts a program at the
     // same moment inherits the file while it is open for writing.
@@ -9222,7 +9222,7 @@ async fn swap_starts_the_program_of_the_new_app_through_the_same_link() {
     std::os::unix::fs::symlink(
         Path::new("../apps")
             .join(module_id)
-            .join("Code Tools.app/Contents/MacOS/fake-aft-stub"),
+            .join("Agent Foundational Toolkit.app/Contents/MacOS/fake-aft-stub"),
         &link,
     )
     .unwrap();

@@ -60,7 +60,7 @@
 
 ## 0.30.4
 
-- Add `SubcProvider.configEditNote(note)` for Code Tools: it tells the service
+- Add `SubcProvider.configEditNote(note)` for the Agent Foundational Toolkit: it tells the service
   which agent changed a settings file, so that the person who approves the change
   sees the name. `false` means that the service doesn't watch the file, or that
   the note changes nothing. An older service gives `not_supported`.

@@ -9,7 +9,7 @@ impl ModuleHandle {
     /// Tell the service who changed a settings file, so that the person who
     /// approves the change sees the name.
     ///
-    /// Only Code Tools may send this; the service refuses every other module with
+    /// Only the Agent Foundational Toolkit may send this; the service refuses every other module with
     /// `caller_forbidden`, although all of them see the operation in HELLO_ACK.
     /// `false` means that the note was of no use: the service doesn't watch the
     /// file, or the note changes nothing. Notes may be sent late and in any order.

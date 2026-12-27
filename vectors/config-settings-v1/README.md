@@ -203,7 +203,7 @@ and immutable baseline. No module process is started.
   The other plan samples are older than `field_texts` and don't show it.
 - `presence-setting-questions.json`: the system question for a changed value,
   with a checked part's title, with `question_details`, and without a checked part.
-- `edit-note.request.json`: `config.edit_note` from Code Tools. A worker of an agent
+- `edit-note.request.json`: `config.edit_note` from the Agent Foundational Toolkit. A worker of an agent
   ran a command while the module's user file changed.
   `edit-note.reply.json` is the answer for a watched file, and
   `edit-note.not-recorded.reply.json` for another one.

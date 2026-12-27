@@ -1014,7 +1014,7 @@ export class SubcProvider {
 
   /**
    * Tell the service who changed a settings file, so that the person who approves the change
-   * sees the name. Only Code Tools may send this; the service refuses others with
+   * sees the name. Only the Agent Foundational Toolkit may send this; the service refuses others with
    * `caller_forbidden`. `false` means that the service doesn't watch the file, or that the note
    * changes nothing. Never retried: a change whose note is lost counts as somebody else's.
    */

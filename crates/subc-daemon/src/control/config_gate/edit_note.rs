@@ -1,4 +1,4 @@
-//! `config.edit_note`: Code Tools says who changed a settings file.
+//! `config.edit_note`: the Agent Foundational Toolkit says who changed a settings file.
 
 use super::*;
 use crate::config_gate::runtime::EditNoteAnswer;
@@ -61,7 +61,7 @@ impl ControlHandler {
         if !self.sends_edit_notes(connection) {
             return Err(GateError::new(
                 "caller_forbidden",
-                "only Code Tools may say who changed a settings file",
+                "only the Agent Foundational Toolkit may say who changed a settings file",
             ));
         }
         let note: ConfigEditNote = serde_json::from_slice(&frame.body).map_err(|_| {

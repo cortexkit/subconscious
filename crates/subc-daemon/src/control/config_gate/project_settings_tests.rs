@@ -181,7 +181,7 @@ impl Rig {
         folder.join(format!("{module}.jsonc"))
     }
 
-    /// Change a file and tell the service who did it, as Code Tools does.
+    /// Change a file and tell the service who did it, as the Agent Foundational Toolkit does.
     async fn fonso_writes(&self, path: &Path, text: &str) {
         let before = std::fs::read(path).ok();
         std::fs::write(path, text).unwrap();

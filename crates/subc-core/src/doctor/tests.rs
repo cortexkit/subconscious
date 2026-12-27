@@ -68,6 +68,7 @@ struct Fixture {
     operator_prompt: Option<subc_control::operator_prompt::OperatorPrompt>,
     programs_unprotected: Option<bool>,
     macos_too_old: Option<crate::setup::MacosTooOld>,
+    programs_emulated: bool,
     account_deletion_ms: Option<u64>,
     account_deletion_gate: Option<Arc<Gate>>,
     network: Option<Obstacle>,
@@ -125,6 +126,7 @@ impl Fixture {
             operator_prompt: None,
             programs_unprotected: None,
             macos_too_old: None,
+            programs_emulated: false,
             account_deletion_ms: None,
             account_deletion_gate: None,
             network: None,
@@ -344,6 +346,10 @@ impl DoctorHost for Fixture {
 
     fn macos_too_old(&self) -> Option<crate::setup::MacosTooOld> {
         self.macos_too_old.clone()
+    }
+
+    fn programs_emulated(&self) -> bool {
+        self.programs_emulated
     }
 
     fn pending_account_deletion(&self, _: Instant) -> Option<u64> {
@@ -2601,6 +2607,64 @@ fn crash_loop_counts_only_recent_crashes_and_windowed_restarts_and_keeps_tail() 
 }
 
 #[test]
+fn doctor_causes_keep_a_read_refusal_behind_the_check_cause() {
+    let reply = subc_client_rs::CallError::Module(
+        subc_protocol::ErrorBody::new("module_not_found", "The part was removed")
+            .with_detail(json!({"causes":[{"code":"part_not_installed","group":"not_found"}]})),
+    );
+    let refused = crate::doctor::module_checks::rpc_finding(
+        "supervisor.terminals",
+        Some("example"),
+        reply.into(),
+    );
+    assert_eq!(refused.id, "module.check_failed");
+    let causes = refused.causes.unwrap();
+    assert_eq!(causes.first().code, "check_diagnostic");
+    assert_eq!(causes.as_slice()[1].code, "part_not_installed");
+    assert_eq!(causes.as_slice()[1].module.as_deref(), Some("subc"));
+    assert!(causes.first().started.is_none());
+}
+
+#[test]
+fn doctor_causes_keep_health_owner_values_and_order() {
+    let mut host = Fixture::new("doctor-health-causes");
+    let mut row = module("example", "running");
+    row.health = Health::Failing;
+    row.last_probe_ms = Some(10);
+    let mut causes =
+        vec![json!({"code":"local_data_unavailable","group":"disk","values":{"count":3}})];
+    causes.extend(
+        (0..7).map(|i| json!({"code":format!("second_{i}"),"module":"outside","group":"wait"})),
+    );
+    host.set_daemon(FakeDaemon {
+        modules: vec![row],
+        health_data: vec![serde_json::from_value(json!({
+            "module_id":"example", "status":"failing", "consecutive_failures":2,
+            "causes": causes,
+        }))
+        .unwrap()],
+        ..FakeDaemon::default()
+    });
+    let result = execute(host);
+    let found = serde_json::to_value(finding(&result, "module.unhealthy")).unwrap();
+    let causes = found["causes"].as_array().unwrap();
+    assert_eq!(causes.len(), 8);
+    assert_eq!(
+        causes[0],
+        json!({"code":"module_unhealthy","group":"defect","module":"ck","values":{"module":{"id":"example"}}})
+    );
+    assert_eq!(
+        causes[1],
+        json!({"code":"local_data_unavailable","group":"disk","module":"example","values":{"count":3}})
+    );
+    assert_eq!(
+        causes[7],
+        json!({"code":"second_5","module":"outside","group":"wait"})
+    );
+    assert!(found["evidence"].get("causes").is_none());
+}
+
+#[test]
 fn admission_and_list_health_and_not_serving_use_the_right_inputs() {
     let mut host = Fixture::new("doctor-admission-health");
     let mut refused = module("a-refused", "failed");
@@ -3307,6 +3371,29 @@ fn doctor_inspected_network_is_a_note_if_accepted_and_a_warning_if_not() {
 }
 
 #[test]
+fn x64_programs_on_an_arm_computer_are_a_warning_that_says_how_to_exchange_them() {
+    let result = execute(Fixture::new("doctor-own-processor"));
+    assert!(!ids(&result).contains(&"install.programs_emulated"));
+
+    let mut host = Fixture::new("doctor-programs-emulated");
+    host.programs_emulated = true;
+    let result = execute(host);
+    let row = finding(&result, "install.programs_emulated");
+    assert_eq!(
+        (row.severity, row.layer),
+        (Severity::Warning, Layer::Install)
+    );
+    let hint = row.evidence["hint"].as_str().unwrap();
+    assert!(hint.contains("ck setup --uninstall"), "{hint}");
+    assert!(row.fix.is_none());
+    let row = serde_json::to_value(row).unwrap();
+    assert_eq!(
+        row["causes"],
+        json!([{"code":"programs_emulated","group":"other","module":"ck"}])
+    );
+}
+
+#[test]
 fn a_macos_that_is_too_old_is_a_warning_without_a_repair() {
     use crate::setup::{macos_too_old, macos_version};
     for supported in ["15.0", "26.2", "not a version"] {
@@ -3335,6 +3422,11 @@ fn a_macos_that_is_too_old_is_a_warning_without_a_repair() {
         })
     );
     assert!(row.fix.is_none());
+    let row = serde_json::to_value(row).unwrap();
+    assert_eq!(
+        row["causes"],
+        json!([{"code":"system_too_old","group":"update","module":"ck","values":{"system":"macos","has":"14.7","needs":"15"}}])
+    );
     assert_eq!(result.exit_code, 0);
 }
 

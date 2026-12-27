@@ -226,6 +226,10 @@ impl AdmissionCache {
             return cache;
         };
         for module in approved.modules() {
+            // Its settings are approved like a module's, but nothing starts it.
+            if module == super::super::daemon_settings::DAEMON_SETTINGS_MODULE {
+                continue;
+            }
             let versions = body
                 .versions
                 .iter()

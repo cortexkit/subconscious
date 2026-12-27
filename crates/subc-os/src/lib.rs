@@ -164,6 +164,7 @@ mod macos_version;
 pub mod named_pipe;
 #[cfg(target_os = "macos")]
 mod named_terminal;
+mod windows_on_arm;
 #[cfg(target_os = "macos")]
 pub use named_terminal::name_the_input_terminal;
 #[cfg(target_os = "macos")]
@@ -177,6 +178,7 @@ pub use file_changes::MappedForWriting;
 pub use free_memory::release_free_memory;
 pub use glibc_version::glibc_version;
 pub use macos_version::macos_version;
+pub use windows_on_arm::windows_on_arm;
 mod private_directory;
 #[cfg(unix)]
 pub mod process_group;

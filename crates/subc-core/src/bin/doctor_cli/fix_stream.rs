@@ -5,8 +5,10 @@ use std::{
     sync::Arc,
 };
 
+use cortexkit_causes::{Causes, Started};
 use cortexkit_doctor::{FixClass, Mode as CheckMode};
 use serde_json::json;
+use subc_core::causes::{doctor::*, new};
 use subc_core::doctor::{
     self, DoctorOptions, Interrupt, ModuleFix, ModuleFixOutcome, ModuleFixSkip, ModuleRestart,
     ProgramRun, Programs, StreamFix,
@@ -72,7 +74,16 @@ fn batch<'a, W: Write>(
             Err((reason, message)) => {
                 events.emit(
                     "fix_skipped",
-                    json!({"key":key,"reason":reason,"sentence":stream::sentence(message)}),
+                    stream::with_cause(
+                        json!({"key":key,"reason":reason,"sentence":stream::sentence(message)}),
+                        new(match reason {
+                            "gone" => FIX_FINDING_GONE,
+                            "changed" => FIX_PLAN_CHANGED,
+                            "risky_needs_force" => FIX_RISKY_NOT_ALLOWED,
+                            _ => FIX_NOT_AVAILABLE,
+                        })
+                        .with_started(Started::NO),
+                    ),
                 )?;
             }
         }
@@ -108,7 +119,7 @@ fn batch<'a, W: Write>(
     });
     events.emit("confirm_wait", json!({"prompt":prompt}))?;
     let confirmation = confirm(&prompt);
-    events.emit("confirm_result", json!({"outcome":confirmation}))?;
+    events.emit("confirm_result", confirmation.fields())?;
     if confirmation != Confirmation::Approved {
         return end(events, 2);
     }
@@ -124,7 +135,8 @@ fn batch<'a, W: Write>(
         all_fixed &= outcome == "fixed";
         events.emit(
             "fix_result",
-            json!({"key":key,"outcome":outcome,"sentence":stream::sentence(&message)}),
+            json!({"key":key,"outcome":outcome,"sentence":stream::sentence(&message),
+                "causes":result_causes(result.as_ref())}),
         )?;
     }
     let after_ok = events.is_detached() || after(events)?;
@@ -172,6 +184,60 @@ fn result_message(result: Option<&ModuleFix>) -> (&'static str, Cow<'static, str
     }
     let (outcome, message) = fixed_result_message(result);
     (outcome, message.into())
+}
+
+fn result_causes(row: Option<&ModuleFix>) -> Causes {
+    let Some(row) = row else {
+        return Causes::pass_on(
+            new(FIX_PLAN_CHANGED).with_started(Started::NO),
+            None,
+            "subc",
+        );
+    };
+    let mut cause = new(if row.not_asked.is_some() {
+        FIX_NOT_VERIFIED
+    } else if row.restart == Some(ModuleRestart::Failed) {
+        FIX_RESTART_FAILED
+    } else if let Some(skip) = row.skip_reason {
+        match skip {
+            ModuleFixSkip::ProgramChanged => FIX_PROGRAM_CHANGED,
+            ModuleFixSkip::StopFailed => FIX_STOP_FAILED,
+            ModuleFixSkip::OperatorPresenceUnavailable => FIX_NOT_VERIFIED,
+            ModuleFixSkip::Interrupted | ModuleFixSkip::SignalSetupFailed => FIX_NOT_SAFE_TO_RUN,
+            _ => FIX_NO_RESULT,
+        }
+    } else {
+        match row.result.as_ref().map(|result| result.outcome) {
+            Some(ModuleFixOutcome::Fixed) => FIX_APPLIED,
+            Some(ModuleFixOutcome::Refused) => FIX_REFUSED,
+            Some(ModuleFixOutcome::Failed) => FIX_FAILED,
+            Some(ModuleFixOutcome::NoResult) | None => FIX_NO_RESULT,
+        }
+    });
+    if row.stopped_for_fix
+        || row
+            .result
+            .as_ref()
+            .is_some_and(|result| result.outcome == ModuleFixOutcome::Fixed)
+    {
+        cause = cause.with_started(Started::YES);
+    } else if row.restart.is_none()
+        && (matches!(
+            row.skip_reason,
+            Some(
+                ModuleFixSkip::ProgramChanged
+                    | ModuleFixSkip::OperatorPresenceUnavailable
+                    | ModuleFixSkip::SignalSetupFailed
+            )
+        ) || row
+            .service_causes
+            .as_ref()
+            .and_then(|causes| causes.first().started.as_ref())
+            .is_some_and(|started| started.as_str() == Started::NO))
+    {
+        cause = cause.with_started(Started::NO);
+    }
+    Causes::pass_on(cause, row.service_causes.as_ref(), "subc")
 }
 
 fn fixed_result_message(result: Option<&ModuleFix>) -> (&'static str, &'static str) {
@@ -331,6 +397,37 @@ mod tests {
         assert!(message.contains("ck setup operator-prompt"), "{message}");
     }
 
+    #[test]
+    fn doctor_causes_distinguish_refused_stop_from_lost_fix_result() {
+        let program = fixture();
+        let (_, selection) = two_selections(&program).into_iter().next().unwrap();
+        let mut fix = applied_result(&selection.unwrap(), ModuleFixOutcome::NoResult);
+        assert_eq!(
+            json!(result_causes(Some(&fix)))[0],
+            json!({
+                "code":"fix_no_result", "group":"defect", "module":"ck"
+            })
+        );
+        fix.stopped_for_fix = true;
+        assert_eq!(json!(result_causes(Some(&fix)))[0]["started"], "yes");
+        fix.stopped_for_fix = false;
+        fix.skip_reason = Some(ModuleFixSkip::OperatorPresenceUnavailable);
+        fix.result = None;
+        fix.service_causes = Causes::new(vec![cortexkit_causes::Cause::new(
+            "verify_needs_setup",
+            "settings",
+        )
+        .with_started(Started::NO)])
+        .ok();
+        assert_eq!(
+            json!(result_causes(Some(&fix))),
+            json!([
+                {"code":"fix_not_verified", "group":"permission", "module":"ck", "started":"no"},
+                {"code":"verify_needs_setup", "group":"settings", "module":"subc", "started":"no"}
+            ])
+        );
+    }
+
     fn applied_result(fix: &StreamFix<'_>, outcome: ModuleFixOutcome) -> ModuleFix {
         ModuleFix {
             module: fix.program.module_id.clone(),
@@ -339,6 +436,8 @@ mod tests {
             decision: ModuleFixDecision::Applied,
             skip_reason: None,
             not_asked: None,
+            service_causes: None,
+            stopped_for_fix: false,
             result: Some(ModuleFixResult {
                 outcome,
                 code: None,

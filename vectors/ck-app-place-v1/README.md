@@ -7,6 +7,8 @@ The file name is the `state`, then the `reason` where there is one, then
 `reopened` where the command opened the app. The exit code is 1 for `failed` and
 0 for every other state.
 
+The waiting and failed answers include causes beside their unchanged reasons and sentences.
+
 | File | What it shows |
 | --- | --- |
 | `nothing.json` | No version waits. `version` is null. |

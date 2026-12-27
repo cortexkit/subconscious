@@ -3,6 +3,13 @@
     "body": {
       "code": "operator_presence_unavailable",
       "detail": {
+        "causes": [
+          {
+            "code": "verify_failed",
+            "group": "defect",
+            "module": "subc"
+          }
+        ],
         "reason": "not_connected"
       },
       "message": "operator confirmation refused"

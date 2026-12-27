@@ -609,7 +609,8 @@ fn record(
                     finding.summary(),
                     finding.evidence(),
                 )
-                .for_module(&id);
+                .for_module(&id)
+                .with_module_causes(finding.causes());
                 row.fix = Some(finding.fix().clone());
                 row.setup_command = setup_steps::is_offered(&id, finding)
                     .then_some(subc_control::operator_prompt::SETUP_COMMAND);

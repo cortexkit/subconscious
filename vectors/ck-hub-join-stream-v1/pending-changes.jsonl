@@ -6,5 +6,5 @@
 {"schema":"ck.hub.join.event/v1","seq":6,"type":"prompt_end"}
 {"phase":"connecting","schema":"ck.hub.join.event/v1","seq":7,"text":"Connecting to Studio.","type":"phase"}
 {"phase":"reading_report","schema":"ck.hub.join.event/v1","seq":8,"text":"Finding out what comes along.","type":"phase"}
-{"changed":true,"code":"pending_writes","next":"Make this computer its own main computer again, wait a moment, then join once more.","retry":true,"schema":"ck.hub.join.event/v1","sentence":"This computer has 2 changes that aren't saved yet with the main computer it used before.","seq":9,"type":"failed"}
+{"causes":[{"code":"pending_writes","group":"wait","module":"ck","started":"yes","values":{"computer":{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","name":"Desk"},"count":2}}],"changed":true,"code":"pending_writes","next":"Make this computer its own main computer again, wait a moment, then join once more.","retry":true,"schema":"ck.hub.join.event/v1","sentence":"This computer has 2 changes that aren't saved yet with the main computer it used before.","seq":9,"type":"failed"}
 {"exit_code":1,"schema":"ck.hub.join.event/v1","seq":10,"type":"end"}

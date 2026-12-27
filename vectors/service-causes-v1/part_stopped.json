@@ -1,0 +1,20 @@
+{
+  "code": "target_unavailable",
+  "detail": {
+    "causes": [
+      {
+        "code": "part_stopped",
+        "group": "other",
+        "module": "subc",
+        "values": {
+          "module": {
+            "id": "stopped-recovery"
+          }
+        }
+      }
+    ],
+    "expected_back": false,
+    "state": "stopped"
+  },
+  "message": "module_id 'stopped-recovery' is supervised but not available (state=stopped, enabled=true, live=false)"
+}

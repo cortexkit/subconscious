@@ -1,1 +1,1 @@
-{"backup":false,"backup_bytes":0,"error":{"code":"offline","sentence":"The list of updates couldn't be downloaded. Check the network connection, then try again."},"left_stopped":[],"plan":null,"schema":"ck.upgrade/v1"}
+{"backup":false,"backup_bytes":0,"error":{"causes":[{"code":"download_failed","group":"connection","module":"ck"}],"code":"offline","sentence":"The list of updates couldn't be downloaded. Check the network connection, then try again."},"left_stopped":[],"plan":null,"schema":"ck.upgrade/v1"}

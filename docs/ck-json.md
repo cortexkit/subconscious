@@ -25,10 +25,11 @@ Under ckni, setup refuses where ck would ask, and
 terminal app. `doctor --agent --forget` does not prompt and works under ckni.
 Under either name, `upgrade` can ask about backups when stdin and stderr are
 terminals; `upgrade --undo --forget` requires terminal confirmation.
-Under both names, `stack stop`, `stack start`, `stack restart`, `upgrade --undo` and `doctor --fix`
-(when it attempts an undo) ask the person through the system approval dialog,
-including with `--json`, and exit 2 if approval is declined or cannot be
-obtained. The doctor streams and issue preview have their own contracts below.
+Under both names, `stack stop`, `stack start` and `stack restart` ask the person through
+the system approval dialog, including with `--json`, and exit 2 if approval is declined
+or cannot be obtained. `upgrade --undo` and `doctor --fix` (when it attempts an undo) do the
+same if the service's setting `confirm_update_undo` is on. While it is off, they show what
+the undo does, and ask for a plain yes if stdin and stderr are terminals. The doctor streams and issue preview have their own contracts below.
 
 ## JSON conventions and exceptions
 
@@ -139,6 +140,13 @@ outcome, the arrays reflect only the dispositions observed so far. `build` is
 `attempt_id` is omitted if no attempt could be identified. Usage, discovery,
 and initial connection errors still use stderr rather than this report.
 
+## Causes
+
+`ck --causes` prints the `ck` cause catalog offline. The same bytes ship beside
+the release archives as `causes-ck.json`. A `causes` member adds facts for
+translation beside the existing state, reason, or text; it does not replace
+those fields. Entries from the service or a module keep that producer's owner.
+
 ## Moving the hub
 
 Use `ck hub move <computer> [--wait <minutes>] [--json]` to move the message-bus
@@ -232,6 +240,7 @@ it does not invent PID, uptime or build fields from other sources.
 
 `hub move <computer>` returns the same shape as [`hub status`](#ckhubstatusv1).
 `ckni --json` adds `schema:"ck.hub.move/v1"`; `ck --json` does not add a schema field.
+If the wait expires, `causes` on the snapshot says why it ended; a computer's `causes` stays on its row as in `hub status`.
 
 ### `ck.hub.status/v1`
 
@@ -244,6 +253,8 @@ it does not invent PID, uptime or build fields from other sources.
  new_hub_id:string|null, hub_fingerprint?:string,
  removed_computers?:[{name:string, fingerprint:string}]}
 ```
+
+A computer's `causes` is on its row beside `message`.
 
 `ckni --json` adds `schema:"ck.hub.status/v1"`; `ck --json` does not add a
 schema field. The local computer comes first, followed by peers in fingerprint
@@ -441,6 +452,8 @@ person has just confirmed the pairing and Connected Devices provides
 | `report_changed`, `report_of_another_hub`, `no_join_pending` | The report isn't valid any more. Start again. |
 | `join_residence_unknown`, `join_agent_retired_in_fleet`, `join_archived_agents_present`, `join_agent_archived_in_fleet`, `join_agent_conflict`, `join_agent_held_in_fleet`, `join_agent_name_unavailable`, `join_record_refused`, `join_hub_replaced`, `join_not_cancellable`, `join_member_removed` | Fonsos and Projects, which keeps the shared records, refused the join with this code. `sentence` says why. |
 
+`causes` is on a `failed` event and on each `staying` row of a `report` event.
+
 Recorded samples are in
 [`vectors/ck-hub-join-stream-v1/`](../vectors/ck-hub-join-stream-v1/README.md).
 
@@ -450,6 +463,7 @@ Recorded samples are in
 hub ID is 64 hexadecimal digits. If Entorhinal refuses cancellation, the command
 returns `{code:string, message:string}` and exits with status 1. `ckni --json` adds
 `schema:"ck.hub.join.cancel/v1"`; `ck --json` does not add a schema field.
+On a refusal, `detail.causes` accompanies the existing `code` and `message`.
 
 ### `ck.module.resources/v1`
 
@@ -692,6 +706,8 @@ or null if no revert was attempted. `fix.skipped` is null when the revert ran,
 otherwise `"nothing_to_fix"` or `"manager_observation_overdue"`. `findings_before`
 holds the first pass; `findings` repeats it if there was no second pass.
 
+A finding can carry `causes` beside `summary` in either pass.
+
 `account.deletion_pending` (when present) comes first in `findings`, then
 `vault.locked`. The other findings are grouped by `install`, `service`, `daemon`, `disk`, `window`, then
 `module`, with worst severity first within a layer. The owner is `ck`, except
@@ -853,6 +869,8 @@ an older `ck` that doesn't support the stream. An `error` reports a one-line
 Display sentences as plain text, not Markdown. Sentences are at most 500
 characters; truncation ends with `…`.
 
+Causes stand inside finding objects and `issue_result.failed` rows, or at the top level of `error`, `fix_skipped`, `fix_result`, `signin_failed`, `signin_needed` with a refusal sentence, `group_end` whose `outcome` isn't `checked`, and `confirm_result` whose `outcome` isn't `approved`.
+
 | Mode | Exit `0` | Exit `1` | Exit `2` |
 | --- | --- | --- | --- |
 | check | No error finding | An error finding | Refusal |
@@ -1004,6 +1022,9 @@ are shortened with an ellipsis to fit the prompt; `plan` and the issue
 preview retain their full values.
 
 ### `ck.setup.event/v1`
+
+Failures and limitations in Setup and update events can carry `causes`; when
+settings protection is off they stand inside `summary.settings_protection`.
 
 ```text
 ck setup --stream [<component> | --with <component>,<component>] [--dry-run]
@@ -1430,7 +1451,7 @@ as updated: the next run goes on with the others, and a repaired release replace
 it.
 
 When the databases of a part that keeps permissions went back, the `sentence` of
-the error also says that permissions removed since then count again. For Approvals
+the error also says that permissions removed since then may count again and new ones may be gone. For Approvals
 it adds that answered questions may be asked again.
 
 | `error` code | Meaning |
@@ -1456,6 +1477,8 @@ interrupted; 2 refused before any change. Recorded samples are in
 [`vectors/ck-upgrade-run-v1/`](../vectors/ck-upgrade-run-v1/README.md).
 
 ### `ck.app.open_after_setup/v1`
+
+On refusal, `causes` stands beside `reason` and `sentence`.
 
 ```text
 ck app open alfonso-desktop --after-setup <index_pair_sha256> --json [--bootstrap-desktop]
@@ -1489,6 +1512,8 @@ command can be repeated. Show an unknown reason by its sentence.
 The command ends within 90 seconds. Samples are in `vectors/ck-app-open-after-setup-v1`.
 
 ### `ck.app.place/v1`
+
+An outcome with a reason carries `causes` beside it.
 
 ```text
 ck app place-waiting [--wait] [--reopen] --json
@@ -1547,6 +1572,8 @@ keys are sorted. Each `text` is the sanitized body that would be filed in that
 target's repository. The preview saves an owner-only snapshot keyed by the
 digest; submission does not rebuild the report from a later clock or log tail.
 Nothing is filed by previewing.
+
+The report in each target's `text` includes only the module and code of each cause.
 
 To add the person's own words, run `ck doctor --issue --json --preview
 --words-stdin`. Write the words as UTF-8 to the child's stdin and close the
@@ -1645,6 +1672,8 @@ and module health are `"unknown"`. Exit 0 means a report was rendered, not that
 the daemon, manager or roster was readable; exit 2 means no report could be
 rendered.
 
+`causes` is on the report for `manager_error`, inside `roster_error`, and on each `unfinished` row.
+
 `menu` is there only with `--quick`, and only when `source` is `"daemon"`. It is what the
 CortexKit menu shows of the modules, from the same reply of the service as `modules`.
 Each entry is `{module_id:string, display_name?:string, state:string, enabled:boolean,
@@ -1714,8 +1743,12 @@ Exit 2 is a refusal; a start refusal may still remove a stale stopped
 marker, reported in `marker_removed`. Exit 1 is a failure such as a survivor, an
 unreachable daemon after starting, or an unhealthy module. Start lists modules
 that were not health-checked at the deadline without failing on their account.
+`causes` is on the report for `refusal` and `manager_error`, inside `roster_error`, and on each survivor row with a `reason`.
 
 ### `ck.upgrade/v1`
+
+Review errors, approval and app holds, and an unavailable backup can carry
+`causes` beside their existing reason or text.
 
 `ck --json upgrade` (including `--check` without `--report` and `--dry-run`)
 prints one object to stdout once the command has been accepted:

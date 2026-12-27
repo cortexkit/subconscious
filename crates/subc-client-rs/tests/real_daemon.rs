@@ -1009,8 +1009,13 @@ async fn route_open_refusal_keeps_the_daemons_code_and_detail() {
         .route_open_refusal()
         .unwrap_or_else(|| panic!("the last refusal must survive the deadline: {warming}"));
     assert_eq!(refusal.code, "module_warming");
+    let mut detail = refusal.detail.clone();
+    let causes = detail
+        .as_mut()
+        .and_then(|detail| detail.as_object_mut()?.remove("causes"));
+    assert_eq!(causes.unwrap()[0]["code"], "part_needs_update");
     assert_eq!(
-        refusal.detail,
+        detail,
         Some(serde_json::json!({
             "reason": "required_capability_unprovided",
             "capability": "refusal-nobody/v1",
@@ -1698,7 +1703,7 @@ async fn module_handle_set_ready_controls_new_binds_without_interrupting_health_
             assert_eq!(response.header.ty, FrameType::Error);
             let error: ErrorBody = serde_json::from_slice(&response.body).unwrap();
             assert_eq!(error.code, "module_warming");
-            assert_eq!(error.detail, Some(json!({"reason": "declared_not_ready"})));
+            assert_eq!(error.detail.unwrap()["reason"], "declared_not_ready");
             assert!(subc_client_rs::is_retryable_route_open_code(&error.code));
         }
 

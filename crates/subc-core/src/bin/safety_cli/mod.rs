@@ -325,6 +325,17 @@ impl Outcome {
         }
     }
 
+    fn app_cause(&self) -> Option<cortexkit_causes::Cause> {
+        use subc_core::causes::{self, setup as words};
+        Some(causes::new(match self.reason? {
+            Reason::Waiting | Reason::Declined => words::NOT_APPROVED,
+            Reason::TimedOut => words::APPROVAL_TIMED_OUT,
+            Reason::Unavailable => words::SAFETY_LEVEL_UNAVAILABLE,
+            Reason::Failed => words::SAFETY_LEVEL_FAILED,
+            Reason::Refused => words::SETTINGS_CHANGE_REFUSED,
+        }))
+    }
+
     fn finish(&self, print: &dyn Fn(&str)) {
         let name = text::label(self.level);
         match self.reason {
@@ -584,7 +595,12 @@ impl AfterSetup {
         }
         if session.stream().is_some() {
             outcome.finish(&|line| log(line));
-            emit(outcome.app_note(nutshell));
+            let note = outcome.app_note(nutshell);
+            if let Some(cause) = outcome.app_cause() {
+                setup::presentation::emit_with_causes(note, subc_core::causes::one(cause));
+            } else {
+                emit(note);
+            }
         } else {
             let note = |line: &str| emit(SetupEvent::SummaryNote { line: line.into() });
             if outcome.reason.is_none() && !nutshell.is_empty() {

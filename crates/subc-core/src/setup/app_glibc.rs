@@ -53,6 +53,14 @@ impl Unmet {
         &self.needs
     }
 
+    pub(super) fn cause(&self) -> cortexkit_causes::Cause {
+        crate::causes::setup::system_too_old(
+            "linux",
+            self.has.as_ref().map(ToString::to_string),
+            Some(self.needs.to_string()),
+        )
+    }
+
     /// The need and what this computer has. `app` names the app, with its
     /// version if there is another one beside it.
     fn compared(&self, app: &str) -> String {

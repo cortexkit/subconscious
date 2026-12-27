@@ -1,6 +1,6 @@
 {"schema":"ck.doctor.event/v1","seq":1,"type":"start","from":null,"mode":"agent"}
 {"schema":"ck.doctor.event/v1","seq":2,"type":"signin_needed","api_key_providers":["anthropic","openai"],"providers":["anthropic","openai-codex","openai","github-copilot"],"terminal_command":"ck doctor --agent"}
-{"schema":"ck.doctor.event/v1","seq":3,"type":"signin_failed","sentence":"Pi did not accept that API key."}
+{"schema":"ck.doctor.event/v1","seq":3,"type":"signin_failed","causes":[{"code":"agent_sign_in_failed","group":"sign_in","module":"ck"}],"sentence":"Pi did not accept that API key."}
 {"schema":"ck.doctor.event/v1","seq":4,"type":"signin_needed","api_key_providers":["anthropic","openai"],"providers":["anthropic","openai-codex","openai","github-copilot"],"terminal_command":"ck doctor --agent"}
 {"schema":"ck.doctor.event/v1","seq":5,"type":"signin_done","provider":"openai"}
 {"schema":"ck.doctor.event/v1","seq":6,"type":"consent_needed","bytes":76,"model":"fixture-model","provider":"openai","text_path":"<text_path>"}

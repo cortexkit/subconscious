@@ -7,6 +7,7 @@ use std::{
 };
 
 use ck_ui::setup::{Question, SafetyChoice, SafetyStatus, SAFETY_QUESTION};
+use cortexkit_causes::Causes;
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 
@@ -14,9 +15,8 @@ use super::{
     listen_with_stream, part_name, EventScope, PartState, PresentationSink, SetupEvent, SetupLog,
     ALREADY_CURRENT,
 };
-use crate::setup::{
-    first_app::InstalledApp, setup_steps, Component, SetupChecklist, SetupChoiceError,
-};
+use crate::causes::{self, setup as words};
+use crate::setup::{first_app::InstalledApp, setup_steps, Component, SetupChecklist};
 
 /// Setup's last part in the stream's `component` members.
 pub(in crate::setup) const OPERATOR_PROMPT: &str = "operator_prompt";
@@ -300,6 +300,10 @@ impl SetupStream {
     /// Report the last part's state. It isn't a component that setup installs,
     /// so it has no place among the engine's own events.
     pub fn operator_prompt(&self, state: &'static str, text: &str) {
+        self.operator_prompt_result(state, text, None);
+    }
+
+    pub fn operator_prompt_result(&self, state: &'static str, text: &str, causes: Option<&Causes>) {
         let mut stream = self.state();
         stream.log(&format!("{OPERATOR_PROMPT}: {state}: {text}"));
         let mut fields =
@@ -307,6 +311,9 @@ impl SetupStream {
         if state == "working" {
             fields["done_bytes"] = Value::Null;
             fields["total_bytes"] = Value::Null;
+        }
+        if let Some(causes) = causes {
+            fields["causes"] = crate::causes::wire(causes);
         }
         stream.event("part", fields);
     }
@@ -321,6 +328,7 @@ impl SetupStream {
             json!({
                 "component": OPERATOR_PROMPT, "state": "limited", "text": plain(text, 500),
                 "reason": "needs_administrator", "command": command,
+                "causes": causes::wire(&causes::one(causes::new(words::ADMINISTRATOR_NEEDED))),
             }),
         );
     }
@@ -333,15 +341,34 @@ impl SetupStream {
         self.state().event("error", error(code, sentence, retry));
     }
 
+    pub fn error_with_causes(&self, code: &str, sentence: &str, retry: bool, causes: &Causes) {
+        self.state().event(
+            "error",
+            causes.add_to_object(Some(error(code, sentence, retry))),
+        );
+    }
+
     /// The error of an update that setup ran. Its code is one of the update's.
     #[doc(hidden)]
-    pub fn forward_error(&self, code: &str, sentence: &str, retry: bool) {
-        self.state().event("error", error(code, sentence, retry));
+    pub fn forward_error(&self, code: &str, sentence: &str, retry: bool, origin: Option<&Causes>) {
+        let fields = error(code, sentence, retry);
+        let fields = match origin {
+            Some(origin) => origin.add_to_object(Some(fields)),
+            None => fields,
+        };
+        self.state().event("error", fields);
     }
 
     /// Bootstrap errors retain diagnostics separately from the sentence shown to a person.
-    pub fn error_with_detail(&self, code: &'static str, sentence: &str, retry: bool, detail: &str) {
-        let mut fields = error(code, sentence, retry);
+    pub fn error_with_detail(
+        &self,
+        code: &'static str,
+        sentence: &str,
+        retry: bool,
+        detail: &str,
+        causes: &Causes,
+    ) {
+        let mut fields = causes.add_to_object(Some(error(code, sentence, retry)));
         fields["detail"] = json!(technical_detail(detail));
         self.state().event("error", fields);
     }
@@ -369,8 +396,8 @@ impl SetupStream {
 
     fn event_sink(&self) -> PresentationSink {
         let stream = self.clone();
-        Arc::new(move |event, display| {
-            stream.state().handle(event, display);
+        Arc::new(move |event, display, causes| {
+            stream.state().handle(event, display, causes.as_ref());
             stream.0.input.notify_all();
         })
     }
@@ -388,7 +415,7 @@ impl SetupStream {
 
     pub fn important(&self, line: &str) {
         self.state()
-            .handle(SetupEvent::Notice { line: line.into() }, None);
+            .handle(SetupEvent::Notice { line: line.into() }, None, None);
     }
 
     pub fn ask(&self, question: Question, meta: StreamQuestion) -> Option<usize> {
@@ -522,15 +549,10 @@ impl SetupStream {
                 .into_iter()
                 .map(|index| rows[index].component)
                 .collect();
-            match checklist.validate(&chosen) {
-                Ok(()) => return Some(chosen),
-                Err(SetupChoiceError::Refused(sentence)) => {
-                    self.error("choice_refused", &sentence, false);
-                }
-                Err(SetupChoiceError::PlanChanged) => {
-                    unreachable!("checklist validation does not compare observations")
-                }
-            }
+            let Some((sentence, cause)) = checklist.choice_refusal(&chosen) else {
+                return Some(chosen);
+            };
+            self.error_with_causes("choice_refused", &sentence, false, &causes::one(cause));
         }
     }
 
@@ -801,7 +823,7 @@ impl State {
         self.ended = true;
     }
 
-    fn handle(&mut self, event: SetupEvent, display: Option<SetupEvent>) {
+    fn handle(&mut self, event: SetupEvent, display: Option<SetupEvent>, causes: Option<&Causes>) {
         match &event {
             SetupEvent::SettingsProtection {
                 line: Some(line), ..
@@ -852,7 +874,7 @@ impl State {
                     }
                     _ => state,
                 };
-                self.part(component, state, None, None);
+                self.part(component, state, None, None, causes);
             }
             SetupEvent::DownloadProgress {
                 component,
@@ -860,14 +882,20 @@ impl State {
                 done_bytes,
                 total_bytes,
                 ..
-            } => self.part(component, state, done_bytes, total_bytes),
+            } => self.part(component, state, done_bytes, total_bytes, causes),
             SetupEvent::Prompt { sentence } => {
                 self.event("prompt", json!({"sentence": plain(&sentence, 500)}))
             }
             SetupEvent::PromptEnded => self.event("prompt_end", json!({})),
-            SetupEvent::Notice { line } => self.event("notice", json!({"text": plain(&line, 500)})),
-            SetupEvent::SummaryNote { line } => self.note("text", &line, &[]),
-            SetupEvent::StreamNote { kind, line, lines } => self.note(kind, &line, &lines),
+            SetupEvent::Notice { line } => {
+                let mut fields = json!({"text": plain(&line, 500)});
+                if let Some(causes) = causes {
+                    fields["causes"] = crate::causes::wire(causes);
+                }
+                self.event("notice", fields);
+            }
+            SetupEvent::SummaryNote { line } => self.note("text", &line, &[], causes),
+            SetupEvent::StreamNote { kind, line, lines } => self.note(kind, &line, &lines, causes),
             // The terminal's own. The app has `command` in the part's line.
             SetupEvent::SummaryCommand { .. } | SetupEvent::Log { .. } | SetupEvent::Unfinished => {
             }
@@ -876,6 +904,9 @@ impl State {
                 let mut member = json!({"state": if on { "on" } else { "off" }});
                 if let Some(reason) = reason {
                     member["reason"] = json!(plain(&reason, 500));
+                }
+                if let Some(causes) = causes {
+                    member["causes"] = crate::causes::wire(causes);
                 }
                 self.settings_protection = Some(member);
             }
@@ -892,10 +923,13 @@ impl State {
         }
     }
 
-    fn note(&mut self, kind: &'static str, line: &str, lines: &[String]) {
+    fn note(&mut self, kind: &'static str, line: &str, lines: &[String], causes: Option<&Causes>) {
         let mut note = json!({"kind": kind, "text": plain(line, 500)});
         if !lines.is_empty() {
             note["lines"] = json!(sentences(lines));
+        }
+        if let Some(causes) = causes {
+            note["causes"] = crate::causes::wire(causes);
         }
         self.event("summary_note", note);
     }
@@ -906,16 +940,26 @@ impl State {
         state: PartState,
         done_bytes: Option<u64>,
         total_bytes: Option<u64>,
+        causes: Option<&Causes>,
     ) {
-        let code = match state {
-            PartState::Skipped { code, .. } => code,
-            _ => None,
+        let (code, default) = match &state {
+            PartState::Skipped { code, .. } => (*code, Some(words::SETUP_PART_SKIPPED)),
+            PartState::Limited { .. } => (None, Some(words::SETUP_PART_LIMITED)),
+            PartState::Failed { .. } => (None, Some(words::SETUP_PART_FAILED)),
+            PartState::Waiting
+            | PartState::Working { .. }
+            | PartState::ModelDownload { .. }
+            | PartState::Done { .. } => (None, None),
         };
         let (state, text) = part_text(&state);
         let mut fields =
             json!({"component": component.label(), "state": state, "text": plain(text, 500)});
         if let Some(code) = code {
             fields["reason"] = json!(code);
+        }
+        let default = default.map(|definition| crate::causes::one(crate::causes::new(definition)));
+        if let Some(causes) = causes.or(default.as_ref()) {
+            fields["causes"] = crate::causes::wire(causes);
         }
         if matches!(state, "working" | "model_download") {
             fields["done_bytes"] = json!(done_bytes);

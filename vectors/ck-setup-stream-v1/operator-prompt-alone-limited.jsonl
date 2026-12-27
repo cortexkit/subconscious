@@ -4,6 +4,6 @@
 {"component":"operator_prompt","done_bytes":null,"schema":"ck.setup.event/v1","seq":4,"state":"working","text":"Waiting for the administrator's password.","total_bytes":null,"type":"part"}
 {"schema":"ck.setup.event/v1","sentence":"Linux asks for the administrator's password, so that CortexKit can ask whether it's you.","seq":5,"type":"prompt"}
 {"schema":"ck.setup.event/v1","seq":6,"type":"prompt_end"}
-{"component":"operator_prompt","schema":"ck.setup.event/v1","seq":7,"state":"limited","text":"Linux didn't allow it, so nobody can confirm anything on this computer yet. CortexKit itself works.","type":"part"}
-{"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":8,"settings_path":"/example/config/cortexkit/subc.jsonc","settings_protection":{"reason":"Nobody can be asked on this computer yet.","state":"off"},"type":"summary"}
+{"causes":[{"code":"operator_setup_not_finished","group":"other","module":"ck"}],"component":"operator_prompt","schema":"ck.setup.event/v1","seq":7,"state":"limited","text":"Linux didn't allow it, so nobody can confirm anything on this computer yet. CortexKit itself works.","type":"part"}
+{"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":8,"settings_path":"/example/config/cortexkit/subc.jsonc","settings_protection":{"causes":[{"code":"protection_cannot_confirm","group":"permission","module":"ck"}],"reason":"Nobody can be asked on this computer yet.","state":"off"},"type":"summary"}
 {"exit_code":0,"schema":"ck.setup.event/v1","seq":9,"type":"end"}

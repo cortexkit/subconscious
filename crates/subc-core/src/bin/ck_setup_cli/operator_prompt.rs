@@ -409,7 +409,12 @@ pub(super) async fn alone_in_the_app(session: &SetupSession, stream: &SetupStrea
     match is_set_up() {
         Ok(true) => {}
         Ok(false) => {
-            stream.error("not_installed", NOT_SET_UP, false);
+            stream.error_with_causes(
+                "not_installed",
+                NOT_SET_UP,
+                false,
+                &super::not_started(subc_core::causes::setup::NOT_INSTALLED),
+            );
             return 1;
         }
         // The part itself needs none of the files that couldn't be read.
@@ -488,6 +493,7 @@ pub(super) fn before_pairing(session: &SetupSession) -> Option<String> {
 
 /// Returns whether the administrator allowed it.
 fn in_the_app(session: &SetupSession, planned: &Planned) -> bool {
+    use subc_core::causes::{self, setup as words};
     let stream = session.stream().expect("checked by the caller");
     if let Some(needed) = planned.powershell() {
         powershell_in_the_app(stream, planned, needed);
@@ -502,7 +508,8 @@ fn in_the_app(session: &SetupSession, planned: &Planned) -> bool {
         if work.step.is_some() {
             text.push(LeftOver::Limits.problem());
         }
-        stream.operator_prompt("not_now", &text.join(" "));
+        let cause = causes::one(causes::new(words::OPERATOR_SETUP_LEFT_FOR_LATER));
+        stream.operator_prompt_result("not_now", &text.join(" "), Some(&cause));
     };
     let (mut allowed, mut refused) = (false, false);
     let mut outcome = None;
@@ -621,7 +628,15 @@ fn in_the_app(session: &SetupSession, planned: &Planned) -> bool {
     if limits.is_empty() {
         stream.operator_prompt("done", &done(work));
     } else {
-        stream.operator_prompt("limited", &limits.join(" "));
+        let definition = if left.as_ref().is_some_and(|left| {
+            left.prompt.state == subc_control::operator_prompt::OperatorPromptState::PasswordMissing
+        }) {
+            words::ACCOUNT_HAS_NO_PASSWORD
+        } else {
+            words::OPERATOR_SETUP_NOT_FINISHED
+        };
+        let cause = causes::one(causes::new(definition));
+        stream.operator_prompt_result("limited", &limits.join(" "), Some(&cause));
     }
     allowed
 }
@@ -629,6 +644,7 @@ fn in_the_app(session: &SetupSession, planned: &Planned) -> bool {
 /// The same page for PowerShell 7. Windows asks nothing, so no line announces a question
 /// of the system.
 fn powershell_in_the_app(stream: &SetupStream, planned: &Planned, needed: &Needed) {
+    use subc_core::causes::{self, setup as words};
     let mut meta = StreamQuestion::new("operator_prompt", NOT_NOW);
     meta.headings = headings(planned);
     let end = (stream.ask(question(planned, None), meta) == Some(0)).then(|| {
@@ -636,13 +652,28 @@ fn powershell_in_the_app(stream: &SetupStream, planned: &Planned, needed: &Neede
         setup_steps::install_powershell(&mut || {})
     });
     match end {
-        None | Some(WingetEnd::Refused) => stream.operator_prompt(
+        None | Some(WingetEnd::Refused) => stream.operator_prompt_result(
             "not_now",
             &format!("Not set up yet. {}", needed.left_over().problem()),
+            Some(&causes::one(causes::new(
+                words::OPERATOR_SETUP_LEFT_FOR_LATER,
+            ))),
         ),
         Some(end) => match powershell_problem(needed.proof(), end, false) {
             None => stream.operator_prompt("done", POWERSHELL_WORKS),
-            Some(problem) => stream.operator_prompt("limited", &problem),
+            Some(problem) => {
+                let definition = match end {
+                    WingetEnd::Offline => words::DOWNLOAD_FAILED,
+                    WingetEnd::DiskFull => words::DISK_TOO_FULL,
+                    WingetEnd::TookTooLong => words::OPERATOR_INSTALL_TIMED_OUT,
+                    WingetEnd::Complete
+                    | WingetEnd::AlreadyThere
+                    | WingetEnd::Refused
+                    | WingetEnd::Other(_) => words::OPERATOR_SETUP_NOT_FINISHED,
+                };
+                let cause = causes::one(causes::new(definition));
+                stream.operator_prompt_result("limited", &problem, Some(&cause));
+            }
         },
     }
 }

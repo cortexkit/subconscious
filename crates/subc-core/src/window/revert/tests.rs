@@ -123,6 +123,11 @@ impl Environment for Fake {
     fn undo_needs_confirmation(&self) -> bool {
         !self.skip_undo_prompt.get()
     }
+    fn ask_plainly(&self, text: &str) -> Result<(), String> {
+        self.event("plain question");
+        self.prompt.replace(Some(text.into()));
+        self.refusal.get().map_or(Ok(()), |error| Err(error.into()))
+    }
     fn lock(&self) -> Result<Box<dyn StackOps + '_>, String> {
         self.event("lock");
         if let Some(error) = self.lock_error.get() {

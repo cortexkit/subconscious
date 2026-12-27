@@ -1,6 +1,15 @@
 {
   "reply": {
     "code": "approval_declined",
+    "detail": {
+      "causes": [
+        {
+          "code": "verify_declined",
+          "group": "permission",
+          "module": "subc"
+        }
+      ]
+    },
     "message": "approval was declined or unanswered"
   },
   "request": {

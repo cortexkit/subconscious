@@ -27,7 +27,7 @@
 {"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":27,"state":"working","text":"restarting","total_bytes":null,"type":"part"}
 {"phase":"check","schema":"ck.setup.event/v1","seq":28,"text":"Checking that every part works.","type":"phase"}
 {"component":"claustrum","schema":"ck.setup.event/v1","seq":29,"state":"done","text":"updated; it stays off","type":"part"}
-{"component":"alfonso-desktop","schema":"ck.setup.event/v1","seq":30,"state":"failed","text":"The download failed. The next update tries again.","type":"part"}
-{"code":"partly_updated","retry":true,"schema":"ck.setup.event/v1","sentence":"CortexKit, Context and Memory Manager and Credential Vault are updated. Alfonso still has the old version. Start the update again to finish it.","seq":31,"type":"error"}
+{"causes":[{"code":"download_failed","group":"connection","module":"ck"}],"component":"alfonso-desktop","schema":"ck.setup.event/v1","seq":30,"state":"failed","text":"The download failed. The next update tries again.","type":"part"}
+{"causes":[{"code":"update_not_finished","group":"update","module":"ck","started":"yes","values":{"not_updated":{"names":["Alfonso"],"total":1},"updated":{"names":["CortexKit","Context and Memory Manager","Credential Vault"],"total":3}}}],"code":"partly_updated","retry":true,"schema":"ck.setup.event/v1","sentence":"CortexKit, Context and Memory Manager and Credential Vault are updated. Alfonso still has the old version. Start the update again to finish it.","seq":31,"type":"error"}
 {"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":32,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
 {"at_ms":1797955200000,"exit_code":1,"schema":"ck.setup.event/v1","seq":33,"type":"end","upgrade":{"app":null,"result":"partly","undo":{"available_until_ms":1798041600000,"update_id":"20261222-160000-1a2b"}}}

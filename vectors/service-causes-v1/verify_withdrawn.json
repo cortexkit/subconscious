@@ -1,0 +1,14 @@
+{
+  "code": "operator_declined",
+  "detail": {
+    "causes": [
+      {
+        "code": "verify_withdrawn",
+        "group": "other",
+        "module": "subc"
+      }
+    ],
+    "reason": "route_closed"
+  },
+  "message": "operator confirmation refused"
+}

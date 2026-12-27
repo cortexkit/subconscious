@@ -471,7 +471,12 @@ pub(in super::super) fn begin(
     facts: &ApprovalFacts,
 ) -> Result<ApplyChallenge> {
     let order = owner.next_settings_request_order();
-    owner.begin_approval_inner(&view.digest, facts, None, Some(order))
+    owner.begin_approval_inner(
+        &view.digest,
+        facts,
+        None,
+        Some((order, super::ApplyPresence::Local)),
+    )
 }
 
 pub(in super::super) fn finish(
@@ -495,7 +500,7 @@ pub(in super::super) fn finish_with(
     before();
     let reply = match challenge {
         ApplyChallenge::WithoutPresence { .. } => ApplyReply::WithoutPresence,
-        ApplyChallenge::Interactive(_) => {
+        ApplyChallenge::Interactive(_) | ApplyChallenge::SettingsPresence { .. } => {
             ApprovalReply::Presence(PresenceDecision::InteractiveApproval).into()
         }
     };
@@ -543,6 +548,7 @@ fn assert_differs(owner: &Arc<RuntimeOwner>, expected: &[(&str, Option<&str>, Op
     // "Verify it's you": it needs the review.
     let error = begin(owner, &view, &person(true)).err().unwrap();
     assert_eq!(error.code, "approval_surface_unavailable");
+    assert!(owner.plan_needs_a_person(&view.digest).unwrap());
 }
 
 #[test]
@@ -553,6 +559,8 @@ fn a_new_computer_turns_it_on_without_a_question() {
     assert_eq!(reasons(&view), []);
     assert_eq!(view.standard, Some(true));
     assert_eq!(view.safety_level, Some(SafetyLevel::Balanced));
+    // A setup without a terminal can apply it, too.
+    assert!(!owner.plan_needs_a_person(&view.digest).unwrap());
 
     assert_eq!(turn_on(&owner).unwrap(), 1);
     let (history, _) = owner.history().unwrap();
@@ -565,18 +573,37 @@ fn a_new_computer_turns_it_on_without_a_question() {
         Some("standard_installation")
     );
     let status = owner.status().unwrap();
-    let approval = status.approval.unwrap();
+    let approval = status.approval.clone().unwrap();
     assert!(approval.on);
     assert_eq!(
         approval.channel,
         Some(ApprovalChannel::StandardInstallation)
     );
-    // Nothing waits.
-    assert_eq!(status.pending_proposals, 0);
+    // Nothing waits, and nothing is held back.
+    for status in [status, owner.polled_status().unwrap()] {
+        assert_eq!(status.pending_proposals, 0);
+        assert_eq!(status.gated_modules, Vec::<String>::new());
+    }
 }
 
 /// Without this, a program could change a setting while protection is on and
 /// have it approved by turning on what is on already.
+/// Setup writes the chosen safety level into the settings files, the service's own
+/// among them, before it turns protection on.
+#[test]
+fn the_services_own_settings_wait_for_nothing_once_they_are_approved() {
+    let computer = computer!(the_services_own_settings_wait_for_nothing_once_they_are_approved);
+    let owner = computer.owner();
+    computer.write_settings("daemon", r#"{"settings_changes": "prompt_loosening"}"#);
+    assert_eq!(turn_on(&owner).unwrap(), 1);
+    let status = owner.polled_status().unwrap();
+    assert_eq!(status.pending_proposals, 0);
+    assert_eq!(status.gated_modules, Vec::<String>::new());
+
+    computer.write_settings("daemon", r#"{"settings_changes": "no_prompt"}"#);
+    assert_eq!(owner.polled_status().unwrap().pending_proposals, 1);
+}
+
 #[test]
 fn it_never_approves_a_change_while_it_is_on() {
     let computer = computer!(it_never_approves_a_change_while_it_is_on);

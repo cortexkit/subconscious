@@ -70,6 +70,8 @@ Each `.jsonl` file is what `ck upgrade --stream` prints.
 | `check-recovery-needed.json` | `ck --json upgrade --check --report` | The check report after an update was cut off, with that run in `apply`. |
 | `last-*.json` | `ck --json upgrade --last` | The newest run: none, running, updated, partly updated, up to date, not approved, interrupted, and stopped because the plan was stale. |
 
+The recorded reasons and error texts now carry their structured causes, including the service's own cause for an interrupted update.
+
 A sample that a release tag contains never changes. Add a new file instead.
 
 Regenerate from the repository root, then inspect the diff:

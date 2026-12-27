@@ -31,7 +31,7 @@ pub struct Part {
     /// The id of the part, the same as in the check report.
     pub(super) component: String,
     pub(super) name: String,
-    module_id: Option<String>,
+    pub(super) module_id: Option<String>,
     from: Option<String>,
     to: String,
     finish: String,
@@ -65,9 +65,22 @@ pub struct BackupReview {
     /// Why no backup is possible: the sentence for the person and the technical
     /// cause.
     pub refusal: Option<(String, String)>,
+    /// The size of the backup when lack of space prevents it.
+    pub(crate) no_space: Option<u64>,
     /// The run first completes the record of an update that stopped between two
     /// parts.
     pub finishes_last: bool,
+}
+
+impl BackupReview {
+    pub fn refusal_cause(&self) -> cortexkit_causes::Cause {
+        use crate::causes::{self, setup as words};
+        match self.no_space {
+            Some(needed) => causes::new(words::DISK_TOO_FULL)
+                .with_value("needed", cortexkit_causes::Value::size(needed)),
+            None => causes::new(words::BACKUP_NOT_POSSIBLE),
+        }
+    }
 }
 
 /// What the review says about that.
@@ -216,6 +229,19 @@ impl UpgradePreview {
         if service.in_place {
             plan["in_place"] = json!(true);
         }
+        if backup.refusal.is_some() {
+            plan["backup"]["causes"] =
+                crate::causes::wire(&crate::causes::one(backup.refusal_cause()));
+        }
+        if let Some(held) = plan["held"].as_array_mut() {
+            for row in held
+                .iter_mut()
+                .filter(|row| row["code"] == super::waiting_app::APP_NEEDS_NEWER_SYSTEM)
+            {
+                let cause = crate::causes::setup::system_too_old("linux", None, None);
+                row["causes"] = crate::causes::wire(&crate::causes::one(cause));
+            }
+        }
         name_waiting(&mut plan, &self.needs_approval);
         plan
     }
@@ -234,7 +260,12 @@ pub struct ServiceStep {
 /// there are some.
 pub(super) fn name_waiting(answer: &mut Value, parts: &[NeedsApproval]) {
     if !parts.is_empty() {
-        answer[NEEDS_APPROVAL] = json!(parts);
+        use crate::causes;
+        answer[NEEDS_APPROVAL] = parts
+            .iter()
+            .map(|part| causes::one(part.cause()).add_to_object(Some(json!(part))))
+            .collect::<Vec<_>>()
+            .into();
     }
 }
 
@@ -380,6 +411,7 @@ pub fn answer(
         answer["error"] = json!({
             "code": "upgrade_running", "sentence": super::update_run::running_sentence(),
             "run_id": run_id,
+            "causes": crate::causes::wire(&crate::causes::one(crate::causes::new(crate::causes::setup::OTHER_INSTALLER_RUNNING).with_started("no"))),
         });
     }
     answer
@@ -387,7 +419,22 @@ pub fn answer(
 
 /// The `error` member of a dry run whose `plan` is null.
 pub fn plan_error(code: &str, detail: &str) -> Value {
-    json!({"code": code, "sentence": plan_error_sentence(code, detail)})
+    let fields = json!({"code": code, "sentence": plan_error_sentence(code, detail)});
+    crate::causes::one(plan_error_cause(code)).add_to_object(Some(fields))
+}
+
+pub(super) fn plan_error_cause(code: &str) -> cortexkit_causes::Cause {
+    use crate::causes::{self, setup as words};
+    causes::new(match code {
+        "offline" => words::DOWNLOAD_FAILED,
+        "index_stale" => words::RELEASE_LIST_TOO_OLD,
+        "signature_invalid" | "index_invalid" | "key_list_refresh_failed" => words::LIST_NOT_USABLE,
+        "unsupported_platform" => words::COMPUTER_NOT_SUPPORTED,
+        "release_incomplete" => words::RELEASE_NOT_PUBLISHED,
+        "discovery_failed" => words::INSTALL_RECORDS_UNREADABLE,
+        // A new release-check code may be returned by a newer service.
+        _ => words::UPDATE_PLAN_NOT_POSSIBLE,
+    })
 }
 
 pub(super) fn no_space_sentence(needed_bytes: u64) -> String {
@@ -409,6 +456,7 @@ impl UpgradeBackupPlan {
             bytes: self.bytes,
             free_bytes: self.free_bytes(),
             refusal: None,
+            no_space: None,
             finishes_last: false,
         };
         let open = self.check_open_updates(connection);
@@ -417,6 +465,7 @@ impl UpgradeBackupPlan {
             return review;
         }
         let refusal = if !self.fits() {
+            review.no_space = Some(self.needed_bytes());
             Some((
                 no_space_sentence(self.needed_bytes()),
                 "the backup does not fit".to_owned(),

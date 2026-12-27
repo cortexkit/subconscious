@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 #[cfg(unix)]
 use std::{path::Path, sync::Arc};
 
@@ -41,6 +41,7 @@ fn page(bytes: usize) -> ForwardedResponse {
         payload: json!({"tools": [], "text": "x".repeat(bytes)}),
         observed_at_ms: 1,
         spawn_elapsed_ms: None,
+        tools_revision: 0,
     }
 }
 
@@ -49,7 +50,9 @@ fn a_servers_pages_are_kept_as_long_as_they_fit() {
     const PAGE: usize = SERVER_TOOLS_CACHE_BYTES / 4;
     let all = CacheBytes::default();
     let server = ConfiguredServer::new("fixture", config(true));
-    let keep = |cursor: &str, bytes| server.keep_tools(Some(cursor.into()), &page(bytes), &all);
+    let keep = |cursor: &str, bytes| {
+        server.keep_tools(Some(cursor.into()), &page(bytes), &all, Duration::ZERO)
+    };
 
     assert!(!keep("alone too large", SERVER_TOOLS_CACHE_BYTES));
     // The text around a page takes some room, too.
@@ -85,14 +88,14 @@ fn the_pages_of_all_servers_share_one_limit() {
         .map(|_| ConfiguredServer::new("fixture", config(true)))
         .collect::<Vec<_>>();
     for server in &servers {
-        assert!(server.keep_tools(None, &page(PAGE), &all));
+        assert!(server.keep_tools(None, &page(PAGE), &all, Duration::ZERO));
     }
     let next = ConfiguredServer::new("fixture", config(true));
-    assert!(!next.keep_tools(None, &page(PAGE), &all));
+    assert!(!next.keep_tools(None, &page(PAGE), &all, Duration::ZERO));
     assert_eq!(next.tools().len(), 0);
     // Changed settings replace a server's entry, and its pages go with it.
     drop(servers);
-    assert!(next.keep_tools(None, &page(PAGE), &all));
+    assert!(next.keep_tools(None, &page(PAGE), &all, Duration::ZERO));
 }
 
 /// Requests go through the handler to a server that answers every page.

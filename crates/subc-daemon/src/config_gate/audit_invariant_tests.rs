@@ -21,6 +21,28 @@ async fn current_program_refusal_parks_only_under_its_recorded_hold() {
     .unwrap();
     let parked = fixture.module.status().unwrap();
     drop(fixture.primary);
+    let mut app = crate::control::claims::tests::Net::new(fixture.router.clone()).await;
+    let refused = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let reply = app
+                .call(crate::control::claims::tests::request(json!({
+                    "op": "route.open",
+                    "target": {"kind": "tool_provider", "module_id": "a"},
+                    "identity": {"harness": "test", "session": "held"},
+                })))
+                .await;
+            assert_eq!(reply.header.ty, subc_protocol::FrameType::Error);
+            let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+            // The connection that was just dropped leaves the registry a moment later.
+            if body["detail"]["causes"][0]["code"] != "part_stopped" {
+                break body;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    crate::causes::tests::pin_route("part_waits_for_settings", &refused);
     fixture.module.stop().await.unwrap();
     assert!(!parked.process_alive);
     assert_eq!(parked.restart_count, before.restart_count);

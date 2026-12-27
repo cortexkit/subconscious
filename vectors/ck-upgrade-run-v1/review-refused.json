@@ -1,1 +1,1 @@
-{"backup":false,"backup_bytes":0,"error":{"code":"check_refused","sentence":"No safe update plan could be made for this installation. Nothing was changed."},"left_stopped":[],"plan":null,"schema":"ck.upgrade/v1"}
+{"backup":false,"backup_bytes":0,"error":{"causes":[{"code":"update_plan_not_possible","group":"other","module":"ck"}],"code":"check_refused","sentence":"No safe update plan could be made for this installation. Nothing was changed."},"left_stopped":[],"plan":null,"schema":"ck.upgrade/v1"}

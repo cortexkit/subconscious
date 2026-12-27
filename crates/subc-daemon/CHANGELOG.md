@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.77.2
+
+- With Settings protection on, `config.status` no longer counts one waiting change for ever on a computer where a safety level was chosen. It compared the approved settings of the service itself with nothing, because the poll didn't read `daemon.jsonc`, and it named the service among the modules without approved settings.
+- With Settings protection on, a change of the safety level can be asked about on this computer ("Change the safety level from Balanced to Careful. 6 settings change."), also when it changes settings of several modules. Before, only Alfonso or a paired phone could approve it, so `ck safety set` failed in a terminal.
+- A settings change that a program other than Alfonso plans with `edits` can be asked about on this computer again when the changed module keeps settings per project. It was refused with `approval_surface_unavailable`.
+- When a "Verify it's you" question hangs in the system, paired devices can still answer the next one, and local questions go on as soon as the old call has returned.
+- The password question for a settings change made in Alfonso says "requested by Alfonso". On Linux it said "requested by a program that CortexKit can't identify", because Alfonso hides its process from other programs.
+- A settings change that is refused before anybody was asked leaves a line in the service's log, with the reason and the ways to ask that were there.
+- Update status and watch keep the updater's causes and report a service-owned cause when the updater stopped without an outcome.
+- Verification and module-availability refusals include a cause for translation alongside the existing error code, message and details.
+- A short Verify it's you question for `config.apply` can be answered on paired devices as well as on this computer. The first answer withdraws the other prompts, and approval history stays readable by older services.
+
 ## 0.77.1
 
 - An in-place update right after a start waits up to ten seconds, not two, until the service knows its own program. On a busy computer it was refused as unsupported, and the update became a full restart.

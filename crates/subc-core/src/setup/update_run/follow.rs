@@ -51,6 +51,7 @@ pub fn follow(root: &Path, id: &str, out: &mut impl Write) -> Result<Option<i32>
                 return Ok(None);
             }
             let mut last = error(INTERRUPTED.0, INTERRUPTED.1, true, None);
+            last["causes"] = Value::Array(vec![records::interrupted_cause().to_json_value()]);
             envelope(&mut last, "error", seq + 1);
             let mut end = json!({"exit_code": 1, "at_ms": now_ms(), "upgrade": null});
             envelope(&mut end, "end", seq + 2);
@@ -113,6 +114,17 @@ impl Refusal {
         };
         (code, sentence.into())
     }
+
+    fn cause(&self) -> Option<cortexkit_causes::Cause> {
+        use crate::causes::{self, setup as words};
+        Some(match self {
+            Self::BadArgs | Self::Ckni => return None,
+            Self::MacosTooOld(old) => old.cause(),
+            Self::NotInstalled => causes::new(words::NOT_INSTALLED).with_started("no"),
+            Self::RunNotFound => causes::new(words::UPDATE_RUN_NOT_FOUND),
+            Self::NotStarted => causes::new(words::UPDATE_DID_NOT_START),
+        })
+    }
 }
 
 /// Print the whole stream of a command that has no run to show, and return its
@@ -130,6 +142,9 @@ pub fn refuse(
     envelope(&mut start, "start", 1);
     let (code, sentence) = refusal.words();
     let mut refused = error(code, &sentence, refusal == Refusal::NotStarted, detail);
+    if let Some(cause) = refusal.cause() {
+        refused["causes"] = Value::Array(vec![cause.to_json_value()]);
+    }
     envelope(&mut refused, "error", 2);
     let mut end = json!({"exit_code": 2, "at_ms": now_ms(), "upgrade": null});
     envelope(&mut end, "end", 3);

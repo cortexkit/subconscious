@@ -24,6 +24,8 @@ fixture settings. The bytes are compact JSON with no trailing newline.
 | `expect-digest-malformed.json` | ERROR | `invalid_params`, naming `expect_digest` as the invalid field. |
 | `tools-list-request.json` | REQUEST | `tools/list` for `weather`, a fixture MCP server, without a cursor. |
 | `tools-list-live.json` | RESPONSE | The first page, served live with `payload_kind: "result"`: a tool with an `inputSchema`, and `nextCursor`. This request started the server, so `spawn_elapsed_ms` is present. |
+| `tools-list-fresh-request.json` | REQUEST | Ask `weather` to list its tools live, even if the first page is already cached. |
+| `tools-list-fresh-live.json` | RESPONSE | The first page after an idle child is replaced. It is served live and includes `spawn_elapsed_ms` for the replacement. |
 | `tools-list-next-page-request.json` | REQUEST | `tools/list` with `params.cursor` set to that `nextCursor`. |
 | `tools-list-next-page-live.json` | RESPONSE | The next page, served live from the running server, so no `spawn_elapsed_ms`. It has no `nextCursor`. |
 | `tools-list-next-page-cache.json` | RESPONSE | The same request again, served from the cache with the live capture's `observed_at_ms` and `payload_kind: "result"`. |

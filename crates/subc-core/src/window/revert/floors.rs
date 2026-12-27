@@ -7,7 +7,9 @@ use serde_json::Value;
 
 use crate::setup::install_journal::is_reparse_point;
 use crate::setup::{
+    listed_formats::of_program,
     owner_control,
+    release_stores::NamedFormats,
     runtime::{self, RuntimePlatform},
     Component,
 };
@@ -173,10 +175,16 @@ pub(super) fn check(
             continue;
         }
         let (map, json) = if let Some(native) = native {
+            let listed = if native.named_formats.is_empty() {
+                listed_formats(dir, i + 1, step)
+            } else {
+                None
+            };
+            let named = listed.as_ref().unwrap_or(&native.named_formats);
             let versions = native
                 .formats
                 .iter()
-                .chain(&native.named_formats)
+                .chain(named)
                 .collect::<BTreeMap<_, _>>();
             (
                 "prior inventory".to_owned(),
@@ -222,6 +230,29 @@ pub(super) fn check(
         }
     }
     Ok(())
+}
+
+/// The formats that the saved program of a step can read, if the update didn't
+/// write them down: an older `ck` made it, or had installed that program. The list
+/// that the update replaced stands in the window's own folder, and the current one
+/// beside the windows.
+fn listed_formats(dir: &Path, index: usize, step: &journal::Step) -> Option<NamedFormats> {
+    let (kind, prior, _) = placement::placement(step)?;
+    placement::verify_copy(dir, index, kind, &prior).ok()?;
+    let saved = placement::saved(dir, index);
+    let kept = dir.join("saved").join("release-index");
+    let current = dir.ancestors().nth(2)?.join("release-index");
+    of_program(&[&kept, &current], |name, asset| {
+        let listed = asset.executable_sha256.as_deref();
+        let program = match kind {
+            files::Kind::File => prior.digest.clone(),
+            files::Kind::Bundle => files::Kind::File
+                .digest(&saved.join("Contents/MacOS").join(name))
+                .ok()
+                .flatten(),
+        };
+        listed.is_some() && program.as_deref() == listed
+    })
 }
 
 /// A floor file holds the floors of everything in its folder, and it goes back as

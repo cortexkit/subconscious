@@ -1,40 +1,96 @@
-//! A second presence leg for module confirmations that use the local queue.
+//! Ask paired devices alongside the confirmation prompt on this computer.
 
 use super::*;
 use crate::{
     activity::ActivityLedger, forwarding::ModuleControlRpcOutcome, ForwardingTable, Registry,
 };
-use std::{sync::Weak, time::SystemTime};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Weak,
+    },
+    time::SystemTime,
+};
 use subc_control::{ActivityActor, ActivityRecordRequest};
 use subc_protocol::session::{
     AnyDevicePresenceRequest, PresenceOutcome, PresenceReply, ANY_DEVICE_PRESENCE_CAPABILITY,
 };
 
 pub(crate) struct AnyDeviceContext {
-    epoch: u32,
+    origin: Origin,
     asked_by: String,
     forwarding: Weak<ForwardingTable>,
     registry: Arc<Registry>,
     ledger: Option<ActivityLedger>,
+    relay_was_ready: AtomicBool,
+}
+
+#[derive(Clone, Copy)]
+enum Origin {
+    Module { epoch: u32 },
+    ConfigApply { local_available: bool },
 }
 
 impl AnyDeviceContext {
-    /// Only the module-facing confirmation can ask paired devices. Phone and
-    /// desktop routes never fan out, even when their stamp cannot prove presence.
+    /// Phone and desktop routes never fan out, even when their stamp cannot prove presence.
     pub(crate) fn for_operator_confirm(
         binding: &RouteBinding,
         asked_by: &str,
         forwarding: &Arc<ForwardingTable>,
         registry: &Arc<Registry>,
         ledger: Option<&ActivityLedger>,
+        relay_ready: bool,
     ) -> Option<Self> {
         (!PhoneContext::is_device_route(binding)).then(|| Self {
-            epoch: binding.module_epoch,
+            origin: Origin::Module {
+                epoch: binding.module_epoch,
+            },
             asked_by: asked_by.into(),
             forwarding: Arc::downgrade(forwarding),
             registry: registry.clone(),
             ledger: ledger.cloned(),
+            relay_was_ready: relay_ready.into(),
         })
+    }
+
+    pub(crate) fn for_config_apply(
+        asked_by: &str,
+        local_available: bool,
+        forwarding: &Arc<ForwardingTable>,
+        registry: &Arc<Registry>,
+        ledger: Option<&ActivityLedger>,
+    ) -> Self {
+        // Sample the relay before approval admission takes the confirmation lock.
+        Self {
+            origin: Origin::ConfigApply { local_available },
+            asked_by: asked_by.into(),
+            forwarding: Arc::downgrade(forwarding),
+            registry: registry.clone(),
+            ledger: ledger.cloned(),
+            relay_was_ready: Self::relay_ready(registry).into(),
+        }
+    }
+
+    pub(crate) fn relay_ready(registry: &Registry) -> bool {
+        phone::ready_presence_connection(registry, ANY_DEVICE_PRESENCE_CAPABILITY).is_some()
+    }
+
+    pub(super) fn had_ready_relay(context: Option<&Self>) -> bool {
+        context.is_some_and(|context| context.relay_was_ready.load(Ordering::Relaxed))
+    }
+
+    pub(super) fn refresh_relay_readiness(&self) {
+        self.relay_was_ready
+            .store(Self::relay_ready(&self.registry), Ordering::Relaxed);
+    }
+
+    pub(super) fn local_available(&self) -> bool {
+        !matches!(
+            self.origin,
+            Origin::ConfigApply {
+                local_available: false
+            }
+        )
     }
 }
 
@@ -88,14 +144,13 @@ impl Audit {
         };
         let nobody = remote.outcome == "timeout" || remote.reason == Some("timed_out");
         let here = local
-            .reason
-            .as_deref()
+            .reason()
             .filter(|_| local.code == error_codes::OPERATOR_PRESENCE_UNAVAILABLE)
             .filter(|reason| ["no_presence", "provider_error"].contains(reason))?;
         nobody.then(|| {
             tracing::info!(target: "subc_daemon::operator_confirm", reason = here,
                 "nobody answered on a device, and this computer could not show the question");
-            Outcome::unavailable("timeout")
+            Outcome::unavailable(Reason::Timeout)
         })
     }
 }
@@ -247,7 +302,7 @@ fn remote_answer(
             let (outcome, answer) = if reply.outcome == PresenceOutcome::Verified {
                 ("verified", Outcome::from_provider(ProviderResult::Approved))
             } else {
-                ("declined", Outcome::declined("person"))
+                ("declined", Outcome::declined(Reason::Person))
             };
             (outcome, Some((answer, device)))
         }
@@ -256,12 +311,6 @@ fn remote_answer(
 }
 
 impl OperatorConfirms {
-    pub(super) fn any_device_prompt_already_ended(&self, id: u64) -> bool {
-        self.lock().prompt.as_ref().is_some_and(|active| {
-            active.request.id == id && active.committed && active.any_device.is_some()
-        })
-    }
-
     pub(super) fn start_any_device(self: &Arc<Self>, request: &Arc<Request>) {
         let Some(context) = &request.any_device else {
             return;
@@ -313,11 +362,14 @@ impl OperatorConfirms {
         let body = AnyDevicePresenceRequest::new(
             request_id,
             computer_name,
-            request.summary.clone(),
+            match context.origin {
+                Origin::Module { .. } => request.summary.clone(),
+                Origin::ConfigApply { .. } => request.text.clone(),
+            },
             context.asked_by.clone(),
             expires_at_ms,
         );
-        let epoch = context.epoch;
+        let origin = context.origin;
         let request = Arc::clone(request);
         let this = Arc::clone(self);
         tokio::spawn(async move {
@@ -331,16 +383,27 @@ impl OperatorConfirms {
                     }
                 }
             };
-            let RequestKind::Module(key) = request.kind else {
-                unreachable!("only a module confirm can ask paired devices");
-            };
-            if forwarding
-                .with_operator_route(request.ctx.connection_id, key.channel, epoch, |binding| {
-                    this.end_any_device(request.id, audit, answer, binding.is_none());
-                })
-                .is_err()
-            {
-                this.end_any_device(request.id, audit, None, false);
+            match (&request.kind, origin) {
+                (RequestKind::Module(key), Origin::Module { epoch }) => {
+                    if forwarding
+                        .with_operator_route(
+                            request.ctx.connection_id,
+                            key.channel,
+                            epoch,
+                            |binding| {
+                                this.end_any_device(request.id, audit, answer, binding.is_none());
+                            },
+                        )
+                        .is_err()
+                    {
+                        this.end_any_device(request.id, audit, None, false);
+                    }
+                }
+                (RequestKind::Privileged { .. }, Origin::ConfigApply { .. }) => {
+                    // Dropping the Apply request withdraws its queue entry; there is no module route to recheck.
+                    this.end_any_device(request.id, audit, answer, false);
+                }
+                _ => unreachable!("presence context must match the request's origin"),
             }
         });
     }
@@ -369,7 +432,7 @@ impl OperatorConfirms {
         active.any_device_audit = Audit::Asked(audit);
         let now = Instant::now();
         let (outcome, device) = if route_closed {
-            (Outcome::declined("route_closed"), None)
+            (Outcome::declined(Reason::Withdrawn("route_closed")), None)
         } else if let Some((outcome, device)) =
             reply.filter(|_| now < active.request.question_deadline)
         {
@@ -378,7 +441,7 @@ impl OperatorConfirms {
         } else if let Some(outcome) = race.local_failure.take() {
             (outcome, None)
         } else if now >= active.request.question_deadline {
-            (Outcome::unavailable("timeout"), None)
+            (Outcome::unavailable(Reason::Timeout), None)
         } else {
             // The local provider is still in flight and can answer on its own.
             return;

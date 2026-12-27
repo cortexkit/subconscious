@@ -72,6 +72,8 @@ You can also set it yourself in Alfonso, in the settings of the CortexKit servic
 
 All of CortexKit's traffic goes through this proxy. So with [Settings protection](../how-it-works/settings.md#settings-protection) on, CortexKit asks you before it uses another one or none. It doesn't ask if you chose the safety level Open. And while a proxy is saved, Settings protection doesn't go on by itself: turn it on with `ck config protect on`.
 
+**On a Mac, with a proxy in the same network:** macOS asks once for each part of CortexKit that goes online whether it may find devices on local networks, for example 'Allow "AI Model Routing" to find devices on local networks?' Press Allow in each window. Otherwise that part stays without an internet connection. A proxy outside your own network causes no such windows.
+
 ### A proxy with a name and password
 
 CortexKit doesn't save them, because settings files are no place for a password. In the terminal, they go into the variable: `HTTPS_PROXY=http://name:password@proxy.example:8080`. Write special characters in them with a percent sign, for example `%40` for `@`.

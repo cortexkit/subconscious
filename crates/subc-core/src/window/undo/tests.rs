@@ -88,6 +88,29 @@ fn undo_warns_about_the_recovery_key_only_when_restoring_a_vault_copy() {
     let prompt = candidate.prompt(false, false, false);
     assert!(prompt.contains(CHANGES_UNDONE));
     assert!(!prompt.contains("recovery key"));
+    assert!(prompt.contains("store.db"));
+    // There was no database, and there is none: nothing goes away.
+    fs::remove_file(root.join("store.db")).unwrap();
+    let prompt = candidate.prompt(false, false, false);
+    assert_eq!(prompt.lines().count(), 1, "{prompt}");
+}
+
+/// The process that does the undo reads the setting anew. It can have been
+/// switched on while the question was open.
+#[test]
+fn a_plain_yes_is_not_enough_once_the_person_has_to_verify() {
+    let answer = |verified| Confirmed {
+        update: OLDER.into(),
+        question: "Undo Update?".into(),
+        verified,
+    };
+    assert!(answer(false).covers("Undo Update?", false).is_ok());
+    let refused = answer(false).covers("Undo Update?", true).unwrap_err();
+    assert_eq!(refused, MUST_VERIFY_NOW);
+    assert!(answer(true).covers("Undo Update?", true).is_ok());
+    assert!(answer(true).covers("Undo Update?", false).is_ok());
+    let changed = answer(true).covers("Undo another one?", true).unwrap_err();
+    assert_eq!(changed, CHANGED);
 }
 
 /// The service is stopped here: only its file says who keeps permissions.
@@ -132,7 +155,7 @@ fn undo_says_once_which_permissions_and_questions_come_back() {
         report.updates.push(candidate.summary());
         (candidate.prompt(false, false, false), report.human())
     };
-    const COUNT_AGAIN: &str = "Permissions you removed on this computer since then count again. Look at Permissions afterwards.";
+    const COUNT_AGAIN: &str = "Permissions you removed since then may count again, and new ones may be gone. Look at Permissions.";
     const ASKED_AGAIN: &str = "Questions you answered since then may be asked again. To take back a yes, remove it under Permissions.";
     let beside = CHANGES_UNDONE_BESIDE_PERMISSIONS;
     for (modules, unchanged, end) in [
@@ -149,12 +172,16 @@ fn undo_says_once_which_permissions_and_questions_come_back() {
         (&["plain"], &["lists"], format!("\n{CHANGES_UNDONE}")),
     ] {
         let (question, answer) = say(modules, unchanged);
+        assert_eq!(question.matches(WAITING_AGAIN).count(), 1, "{question}");
         for text in [question, answer] {
             assert!(text.ends_with(&end), "{modules:?}: {text}");
             assert_eq!(text.matches("are undone, too").count(), 1, "{text}");
             assert!(text.matches(COUNT_AGAIN).count() <= 1, "{text}");
         }
     }
+    // No database goes back, so no queue does either.
+    let (question, _) = say(&[], &["lists"]);
+    assert!(!question.contains(WAITING_AGAIN), "{question}");
 }
 
 #[test]

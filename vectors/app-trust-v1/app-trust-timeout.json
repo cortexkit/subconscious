@@ -2,6 +2,13 @@
   "code": "operator_presence_unavailable",
   "message": "operator confirmation refused",
   "detail": {
+    "causes": [
+      {
+        "code": "verify_timed_out",
+        "group": "permission",
+        "module": "subc"
+      }
+    ],
     "reason": "timeout"
   }
 }

@@ -122,6 +122,25 @@ fn a_plan_that_got_stale_is_made_again() {
     assert_eq!(outcome, TurnOn::TurnedOn);
 }
 
+/// Modules are still taking in the safety level that Setup chose just before.
+#[test]
+fn settings_that_change_while_the_plan_is_made_are_looked_at_again() {
+    let outcome = against(
+        vec![
+            never_on(),
+            (
+                json!({"op": "config.stamp"}),
+                FrameType::Error,
+                json!({"code": "plan_stale", "message": "plan again"}),
+            ),
+            stamp(json!({"standard": true})),
+            applied(),
+        ],
+        |connection| turn_on_at(connection, None),
+    );
+    assert_eq!(outcome, TurnOn::TurnedOn);
+}
+
 #[test]
 fn an_installation_that_is_not_standard_says_why() {
     let row = |message| json!({"module_id": "aft", "code": "entry_differs", "message": message});

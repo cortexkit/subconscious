@@ -626,6 +626,10 @@ async fn upgrade_after(
 
 const CHANGES_UNDONE: &str = "Changes you made since the update are undone, too. If you unpaired a device or took a permission away, do it again.";
 
+const GOES_AWAY: &str =
+    "What was saved after these copies were made won't be in CortexKit any more:";
+const KEPT_AND_WAITING: &str = "The files that are replaced stay in a folder, which is named at the end.\nA message or job that was waiting then can be sent or run a second time.";
+
 fn seed_update(
     root: &Path,
     id: &str,
@@ -762,8 +766,8 @@ fn upgrade_undo_stdout_and_store_confirmation_match_the_contract() {
     let offset = time.format("%:z");
     let store_line = |path: &Path, second: u8| {
         format!(
-            "  {} (snapshot: 2024-01-02 12:34:{second} {offset})\n",
-            path.display().to_string().escape_debug()
+            "  {} (2024-01-02 12:34:{second} {offset})\n",
+            ordinary(path)
         )
     };
     let new_store_lines = format!(
@@ -810,18 +814,18 @@ fn upgrade_undo_stdout_and_store_confirmation_match_the_contract() {
     assert_exit(&undone, 0);
     let kept = format!(
         "What the newer version of worker saved is still in this folder. Delete it when you don't need it any more: {}\n",
-        root.join("windows").join(&newer).join("aside").display()
+        ordinary(&root.join("windows").join(&newer).join("aside"))
     );
     let intent = if cfg!(windows) {
         "Modules will be told to stop and give up long-running work."
     } else {
         "Modules will be told the stack is restarting and may keep long-running work."
     };
-    assert_eq!(text(&undone.stderr), format!("Waiting for you to verify it's you on this computer to undo the update.\nUndo Updated Worker and restart the stack? {intent}\nEverything saved after these copies were made will be lost:\n{new_store_lines}{CHANGES_UNDONE}\n"));
+    assert_eq!(text(&undone.stderr), format!("Waiting for you to verify it's you on this computer to undo the update.\nUndo Updated Worker and restart the stack? {intent}\n{GOES_AWAY}\n{new_store_lines}{KEPT_AND_WAITING}\n{CHANGES_UNDONE}\n"));
     assert_eq!(
         text(&undone.stdout),
         format!(
-            "Undone: Updated Worker.\nStores rolled back:\n{new_store_lines}{CHANGES_UNDONE}\n{kept}"
+            "Undone: Updated Worker.\nData that is back as it was then:\n{new_store_lines}{CHANGES_UNDONE}\n{kept}"
         )
     );
     assert!(new_paths.iter().all(|path| !path.exists()));
@@ -830,7 +834,7 @@ fn upgrade_undo_stdout_and_store_confirmation_match_the_contract() {
     assert_exit(&undone, 0);
     // Only an update that puts an older vault back says this.
     assert!(text(&undone.stderr).ends_with(&format!(
-        "will be lost:\n{old_store_line}Sign-ins renewed since then may need to be done again.\n{CHANGES_UNDONE}\n"
+        "{GOES_AWAY}\n{old_store_line}{KEPT_AND_WAITING}\nSign-ins renewed since then may need to be done again.\n{CHANGES_UNDONE}\n"
     )));
     json_report(
         &undone,

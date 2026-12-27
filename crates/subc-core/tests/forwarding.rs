@@ -3687,6 +3687,19 @@ async fn supervisor_set_enabled_disable_tears_down_blocks_then_enable_respawns()
 
     let error = attach_error_on_stream(&mut client, &project, 323, "ses-disabled", module_id).await;
     assert_eq!(error.code, "target_unavailable");
+    // Callers tell a module that somebody switched off from one that is starting or
+    // broken by these two members, never by the message.
+    assert_eq!(
+        error.detail,
+        Some(serde_json::json!({
+            "state": "disabled",
+            "expected_back": false,
+            "causes": [{
+                "code": "part_switched_off", "group": "settings", "module": "subc",
+                "values": {"module": {"id": module_id}}
+            }]
+        }))
+    );
 
     let applied = supervisor_ack_on_stream(
         &mut client,

@@ -163,6 +163,12 @@ test('fixture builds serve searchable, light-only docs and remove stale module c
     }
   });
 
+  await t.test('the sitemap names every module page and only pages that exist', () => {
+    const pages = [...readFileSync(join(out, 'sitemap.xml'), 'utf8').matchAll(/<loc>https:\/\/docs\.cortexkit\.io\/([^<]*)<\/loc>/g)].map(([, path]) => path);
+    for (const { id } of components) assert.ok(pages.includes(`modules/${id}/`), id);
+    for (const path of pages) assert.ok(statSync(join(out, path, 'index.html')).isFile(), path);
+  });
+
   await t.test('a clean replay of the same assembly exports the same routes and visible text', async () => {
     const initial = await snapshot(browser, origin);
     assert.ok(initial.some(([route]) => route === `${moduleRoute}/`));

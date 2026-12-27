@@ -513,7 +513,7 @@ async fn offline_peers_do_not_hold_a_completed_move() {
                 format!("fed:{PEER}:ckbus"),
                 "ckbus.hub_status",
                 json!({}),
-                Err(CallFailure::RouteUnavailable),
+                Err(CallFailure::RouteRefused(None)),
             );
             calls.expect(
                 format!("fed:{PEER}:entorhinal"),
@@ -584,6 +584,10 @@ async fn status_says_in_words_that_the_shared_lists_were_changed_separately() {
                 let row = &serde_json::from_str::<Value>(&out).unwrap()["computers"][0];
                 assert_eq!(row["state"], "needs_attention");
                 assert_eq!(row["message"].as_str(), (state == parted).then_some(parted));
+                assert_eq!(
+                    row["causes"][0]["code"].as_str(),
+                    (state == parted).then_some("lists_parted")
+                );
             } else {
                 assert!(
                     out.contains(&format!("Desk (this computer) | {state}\n")),
@@ -629,9 +633,10 @@ async fn move_timeout_reports_fenced_computers_with_a_distinct_exit() {
                 json!({
                     "computers":[
                         {"name":"Desk","fingerprint":LOCAL,"this_computer":true,"state":"done","hub_id":NEW,"entorhinal_state":"installed"},
-                        {"name":"Studio","fingerprint":PEER,"this_computer":false,"state":"needs_attention","message":PARTED_STUDIO,"hub_id":NEW,"entorhinal_state":"fenced"}
+                        {"name":"Studio","fingerprint":PEER,"this_computer":false,"state":"needs_attention","message":PARTED_STUDIO,"hub_id":NEW,"entorhinal_state":"fenced","causes":[{"code":"lists_parted","group":"update","module":"ck","values":{"computer":{"id":PEER,"name":"Studio"}}}]}
                     ],
-                    "new_hub_id":NEW
+                    "new_hub_id":NEW,
+                    "causes":[{"code":"move_wait_expired","group":"wait","module":"ck","started":"yes"}]
                 })
             );
         } else {
@@ -658,7 +663,7 @@ async fn status_reads_one_snapshot_of_the_selected_peer_and_keeps_unknowns_disti
         "ckbus",
         "ckbus.hub_status",
         json!({}),
-        Err(CallFailure::RouteUnavailable),
+        Err(CallFailure::RouteRefused(None)),
     );
     calls.expect(
         "entorhinal",
@@ -868,6 +873,18 @@ async fn status_says_why_this_computer_is_not_connected_to_its_hub() {
                 let row = &serde_json::from_str::<Value>(&out).unwrap()["computers"][0];
                 assert_eq!(row["state"], "unknown");
                 assert_eq!(row["message"], shown);
+                let cause = &row["causes"][0];
+                assert_eq!(
+                    cause["code"],
+                    if not_connected["reason"] == "signed_out" {
+                        "hub_signed_out"
+                    } else {
+                        "hub_peer_away"
+                    }
+                );
+                assert_eq!(cause["values"]["main_computer"]["id"], PEER);
+                assert_eq!(cause["values"]["main_computer"]["name"], name);
+                assert!(cause.get("started").is_none());
             } else {
                 let hub = name.as_str().unwrap_or("unnamed");
                 assert_eq!(
@@ -911,6 +928,9 @@ async fn status_says_that_a_computer_needs_pairing_after_it_came_back() {
                     let status: Value = serde_json::from_str(&out).unwrap();
                     assert_eq!(status["computers"][1]["state"], "offline");
                     assert_eq!(status["computers"][1]["message"], message);
+                    let cause = &status["computers"][1]["causes"][0];
+                    assert_eq!(cause["code"], "needs_pairing_again");
+                    assert_eq!(cause["values"]["computer"]["id"], PEER);
                 } else {
                     assert!(out.ends_with(&format!(" | {role}{message}\n")), "{out}");
                 }

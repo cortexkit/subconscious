@@ -573,3 +573,57 @@ async fn app_confirm_outlasts_the_question_and_cancels_on_timeout() {
     assert_eq!(cancel.frame.header.ty, FrameType::Cancel);
     assert_eq!(cancel.frame.header.corr, key.corr);
 }
+
+#[tokio::test]
+async fn a_restore_run_is_asked_about_and_an_older_service_is_told_apart() {
+    let run = json!({
+        "op": "restore.run", "run": "run-1", "state": "running", "finished": [],
+        "step": {"module": "example", "phase": "place"}
+    });
+    let refusal = json!({"code": "unknown_control_op", "message": "unknown client control op"});
+    for (ty, body) in [
+        (FrameType::Response, run.clone()),
+        (FrameType::Error, refusal),
+    ] {
+        let (consumer, mut rx) = fake_consumer();
+        let caller = consumer.clone();
+        let call =
+            tokio::spawn(async move { caller.restore_run("run-1", Duration::from_secs(5)).await });
+        let request = rx.recv().await.unwrap();
+        let sent: serde_json::Value = serde_json::from_slice(&request.frame.body).unwrap();
+        assert_eq!(sent, json!({"op": "restore.run", "run": "run-1"}));
+        answer(&consumer, request, ty, body).await;
+        match call.await.unwrap() {
+            Ok(reply) => assert_eq!((ty, reply), (FrameType::Response, run.clone())),
+            Err(error) => {
+                assert_eq!(ty, FrameType::Error);
+                assert_eq!(error.code(), Some("unknown_control_op"));
+            }
+        }
+    }
+
+    for (reply, active) in [
+        (json!({"op": "restore.active"}), None),
+        (
+            json!({"op": "restore.active", "run": "run-1"}),
+            Some("run-1"),
+        ),
+    ] {
+        let (consumer, mut rx) = fake_consumer();
+        let caller = consumer.clone();
+        let call = tokio::spawn(async move { caller.restore_active(Duration::from_secs(5)).await });
+        let request = rx.recv().await.unwrap();
+        answer(&consumer, request, FrameType::Response, reply).await;
+        assert_eq!(call.await.unwrap().unwrap().as_deref(), active);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restore_question_without_an_answer_ends_at_its_timeout() {
+    let (consumer, _rx) = fake_consumer();
+    let error = consumer
+        .restore_run("run-1", Duration::from_secs(5))
+        .await
+        .unwrap_err();
+    assert!(!matches!(error, CallError::Module(_)), "{error:?}");
+}

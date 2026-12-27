@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.36
+
+- `SubcConsumer::restore_run` and `SubcConsumer::restore_active` ask the service about the restore of a lost computer, for a module or for its program while the module is stopped. A service before core 0.25.52 answers `unknown_control_op`.
+
 ## 0.52.35
 
 - `SubcConsumer::config_plan_level_all` prepares plans to save a safety preset, including values that already match their defaults.

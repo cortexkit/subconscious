@@ -238,7 +238,12 @@ fn choice_summary_events() -> Vec<SetupEvent> {
 
 pub type SetupEventSink = Arc<dyn Fn(SetupEvent) + Send + Sync + 'static>;
 
-type PresentationSink = Arc<dyn Fn(SetupEvent, Option<SetupEvent>) + Send + Sync + 'static>;
+type PresentationSink = Arc<
+    dyn Fn(SetupEvent, Option<SetupEvent>, Option<cortexkit_causes::Causes>)
+        + Send
+        + Sync
+        + 'static,
+>;
 
 static SINK: RwLock<Option<PresentationSink>> = RwLock::new(None);
 
@@ -262,7 +267,7 @@ fn with_test_sink<T>(sink: PresentationSink, run: impl FnOnce() -> T) -> T {
 /// Hands the events of `run` to `listener`, on this thread only.
 #[cfg(all(test, unix))]
 pub(super) fn with_test_listener<T>(listener: SetupEventSink, run: impl FnOnce() -> T) -> T {
-    with_test_sink(Arc::new(move |event, _| listener(event)), run)
+    with_test_sink(Arc::new(move |event, _, _| listener(event)), run)
 }
 
 /// Installs an event consumer for one setup invocation. The guard restores the
@@ -278,7 +283,7 @@ impl Drop for EventScope {
 }
 
 pub fn listen(sink: SetupEventSink) -> EventScope {
-    listen_with_stream(Arc::new(move |event, _| sink(event)))
+    listen_with_stream(Arc::new(move |event, _, _| sink(event)))
 }
 
 fn listen_with_stream(sink: PresentationSink) -> EventScope {
@@ -298,19 +303,29 @@ fn active_sink() -> Option<PresentationSink> {
 }
 
 pub fn emit(event: SetupEvent) {
-    emit_to_sink(event, None);
+    emit_to_sink(event, None, None);
+}
+
+/// Keep structured facts alongside the stream text without changing terminal rendering.
+#[doc(hidden)]
+pub fn emit_with_causes(event: SetupEvent, causes: cortexkit_causes::Causes) {
+    emit_to_sink(event, None, Some(causes));
 }
 
 /// Show app-specific wording in the stream while keeping the original wording
 /// in the terminal and log.
 #[doc(hidden)]
 pub fn emit_with_stream(event: SetupEvent, stream: SetupEvent) {
-    emit_to_sink(event, Some(stream));
+    emit_to_sink(event, Some(stream), None);
 }
 
-fn emit_to_sink(event: SetupEvent, stream: Option<SetupEvent>) {
+fn emit_to_sink(
+    event: SetupEvent,
+    stream: Option<SetupEvent>,
+    causes: Option<cortexkit_causes::Causes>,
+) {
     if let Some(sink) = active_sink() {
-        sink(event, stream);
+        sink(event, stream, causes);
     }
 }
 
@@ -392,15 +407,18 @@ pub(super) fn skipped(component: Component, reason: impl Into<String>) {
 }
 
 /// Setup leaves the app out, because this computer's system is too old for it.
-pub(super) fn app_needs_newer_system(reason: String) {
+pub(super) fn app_needs_newer_system(reason: String, cause: cortexkit_causes::Cause) {
     if is_listening() {
-        emit(SetupEvent::Part {
-            component: Component::AlfonsoDesktop,
-            state: PartState::Skipped {
-                reason,
-                code: Some(APP_NEEDS_NEWER_SYSTEM),
+        emit_with_causes(
+            SetupEvent::Part {
+                component: Component::AlfonsoDesktop,
+                state: PartState::Skipped {
+                    reason,
+                    code: Some(APP_NEEDS_NEWER_SYSTEM),
+                },
             },
-        });
+            crate::causes::one(cause),
+        );
     } else {
         crate::cli_output::println!("{reason}");
     }

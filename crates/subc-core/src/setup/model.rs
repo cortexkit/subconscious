@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
     str::FromStr,
+    sync::OnceLock,
 };
 
 use super::{
@@ -364,8 +365,30 @@ pub enum PlatformObservation {
     Unsupported(HostTarget),
 }
 
+/// The platform of a first installation that this process makes, when it isn't
+/// the one this program was built for.
+static FIRST_INSTALL: OnceLock<AlphaTarget> = OnceLock::new();
+
+/// Whether these are the x64 programs, on a Windows computer with an Arm processor.
+pub fn programs_emulated() -> bool {
+    cfg!(target_arch = "x86_64") && subc_os::windows_on_arm()
+}
+
+/// Let a first installation get the programs for the computer's own processor.
+/// The `ck` inside the x64 Alfonso Setup runs on a Windows Arm computer, too,
+/// but the x64 programs it would install are only emulated there, and some of
+/// them don't work. An installation that exists keeps its platform.
+pub(super) fn install_for_the_computers_processor() {
+    if programs_emulated() {
+        let _ = FIRST_INSTALL.set(AlphaTarget::WindowsArm64);
+    }
+}
+
 impl PlatformObservation {
     pub fn current() -> Self {
+        if let Some(target) = FIRST_INSTALL.get() {
+            return Self::Supported(*target);
+        }
         let host = HostTarget::current();
         AlphaTarget::from_parts(&host.os, &host.arch)
             .map(Self::Supported)
@@ -1451,6 +1474,7 @@ mod tests {
             ("inspect", "Process Inspector"),
             ("insula", "Usage Limits"),
             ("magic-context", "Context and Memory Manager"),
+            ("mcp-stdio-adapter", "Local MCP Servers"),
             ("motor", "Remote Builds"),
             ("nats-hub", "Message Bus Hub"),
             ("nats-server", "Message Bus Server"),

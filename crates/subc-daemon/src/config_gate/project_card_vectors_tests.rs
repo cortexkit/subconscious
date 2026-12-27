@@ -75,6 +75,7 @@ async fn project_card_samples_match_the_daemons_bytes() {
             &facts,
             &ApprovalRequest::for_attempt(0),
             token,
+            crate::config_gate::ApplyPresence::Local,
         )
         .unwrap();
     let crate::config_gate::ApplyChallenge::Interactive(

@@ -1,0 +1,14 @@
+{
+  "code": "operator_presence_unavailable",
+  "detail": {
+    "causes": [
+      {
+        "code": "verify_timed_out",
+        "group": "permission",
+        "module": "subc"
+      }
+    ],
+    "reason": "timeout"
+  },
+  "message": "operator confirmation refused"
+}

@@ -151,7 +151,7 @@ public struct FedFrame: Sendable, Equatable {
         return detail
     }
 
-    /// The host-warming hint from a terminal `call_frame` error body, applying
+    /// The hint from a terminal `call_frame` error body, applying
     /// the closed-set decoding rule documented on `FedHostRefusalHint`.
     ///
     /// Returns nil unless the body's code is exactly `fed_target_unavailable`
@@ -166,11 +166,8 @@ public struct FedFrame: Sendable, Equatable {
         else {
             return nil
         }
-        var reason: FedHostRefusalHint.HostReason?
-        if refusal == .moduleWarming, let reasonText = detail["host_reason"] as? String {
-            reason = FedHostRefusalHint.HostReason(rawValue: reasonText)
-        }
-        return FedHostRefusalHint(hostRefusal: refusal, hostReason: reason)
+        let reason = (detail["host_reason"] as? String).flatMap(FedHostRefusalHint.HostReason.init(rawValue:))
+        return FedHostRefusalHint(hostRefusal: refusal, hostReason: reason?.refusal == refusal ? reason : nil)
     }
 
     /// The code of a `bye`/`goodbye` frame, which genuinely lives in the header.

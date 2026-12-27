@@ -239,7 +239,7 @@ impl Running {
     async fn answer(&mut self) -> serde_json::Value {
         if let Some(task) = self.task.take() {
             let answer = task.await.unwrap();
-            serde_json::json!({"code":answer.code,"detail":{"reason":answer.reason}})
+            serde_json::json!({"code":answer.code,"detail":{"reason":answer.reason()}})
         } else {
             let answer = receive(&mut self.module.rx).await;
             assert_eq!(answer.header.corr, 91);

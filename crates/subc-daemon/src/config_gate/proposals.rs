@@ -39,11 +39,14 @@ impl Proposal {
 
 /// Turning settings approval on or off, or going back to earlier settings, is
 /// up to a person. Any other change can wait for a card.
+///
+/// A standard installation turns it on by itself, whoever runs its setup: a
+/// setup without a terminal can't be told from a module's process.
 fn needs_a_person(plan: &PendingPlan) -> bool {
     matches!(
         plan.kind,
         PlanKind::Stamp | PlanKind::Unstamp | PlanKind::Rollback(_)
-    )
+    ) && !plan.is_standard()
 }
 
 /// Edits that a card would cover if they weren't too many for one.

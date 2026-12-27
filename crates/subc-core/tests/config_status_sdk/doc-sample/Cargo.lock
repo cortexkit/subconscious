@@ -73,6 +73,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cortexkit-causes"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fad8161bf51f387a7fce5ee114755f0ef5fd9ab664e7e042b93be8ba1e43fc3c"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -440,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.52.33"
+version = "0.52.35"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -459,7 +469,7 @@ dependencies = [
 
 [[package]]
 name = "subc-config"
-version = "0.2.18"
+version = "0.2.19"
 dependencies = [
  "regex",
  "ryu",
@@ -471,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.52.26"
+version = "0.52.28"
 dependencies = [
  "serde",
  "serde_json",
@@ -488,7 +498,7 @@ dependencies = [
 
 [[package]]
 name = "subc-os"
-version = "0.1.94"
+version = "0.1.96"
 dependencies = [
  "libc",
  "plist",
@@ -502,9 +512,10 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.40.16"
+version = "0.40.19"
 dependencies = [
  "base64 0.22.1",
+ "cortexkit-causes",
  "serde",
  "serde_json",
  "sha2",

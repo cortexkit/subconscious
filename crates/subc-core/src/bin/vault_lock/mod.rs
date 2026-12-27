@@ -15,6 +15,7 @@ use std::{
 };
 
 use ck_ui::setup::{Password, PasswordAnswer, PasswordForm, PASSWORD_TOO_SHORT, PASSWORD_WRONG};
+use cortexkit_causes::Causes;
 use serde_json::Value;
 use subc_control::ClientControlRequest;
 use subc_core::setup::{
@@ -81,18 +82,22 @@ pub(super) fn vault_program() -> Option<PathBuf> {
 
 /// Whether the installed vault is locked, from its own health report.
 pub(super) async fn look(subc: Option<&Path>) -> Vault {
+    look_with_causes(subc).await.0
+}
+
+pub(super) async fn look_with_causes(subc: Option<&Path>) -> (Vault, Option<Causes>) {
     if vault_program().is_none() {
-        return Vault::Unknown;
+        return (Vault::Unknown, None);
     }
     let Ok(connection) = discover_connection_file(subc) else {
-        return Vault::Unknown;
+        return (Vault::Unknown, None);
     };
     let Ok(mut client) = CkClient::connect(connection).await else {
-        return Vault::Unknown;
+        return (Vault::Unknown, None);
     };
     let deadline = Instant::now() + START_TIMEOUT;
     loop {
-        if let Some(state) = answer(&mut client).await {
+        if let Some(state) = answer_with_causes(&mut client).await {
             return state;
         }
         let starting = supervisor_list(&mut client).await.is_ok_and(|modules| {
@@ -101,7 +106,7 @@ pub(super) async fn look(subc: Option<&Path>) -> Vault {
             })
         });
         if !starting || Instant::now() >= deadline {
-            return Vault::Open;
+            return (Vault::Open, None);
         }
         tokio::time::sleep(POLL_INTERVAL).await;
     }
@@ -109,13 +114,35 @@ pub(super) async fn look(subc: Option<&Path>) -> Vault {
 
 /// What the vault itself says now, or `None` if it doesn't run or gives no answer.
 pub(super) async fn answer(client: &mut CkClient) -> Option<Vault> {
+    answer_with_health(client).await.map(|(state, _)| state)
+}
+
+pub(super) async fn answer_with_health(client: &mut CkClient) -> Option<(Vault, Value)> {
     let report = client
         .rpc_value(ClientControlRequest::SupervisorHealthProbe {
             module_id: VAULT.into(),
         })
         .await
         .ok()?;
-    state_in(&report)
+    Some((state_in(&report)?, report))
+}
+
+async fn answer_with_causes(client: &mut CkClient) -> Option<(Vault, Option<Causes>)> {
+    let (vault, report) = answer_with_health(client).await?;
+    let causes = Causes::from_object(&report).map(|origin| {
+        Causes::new(
+            origin
+                .into_vec()
+                .into_iter()
+                .map(|mut cause| {
+                    cause.module.get_or_insert_with(|| VAULT.into());
+                    cause
+                })
+                .collect(),
+        )
+        .expect("the vault's cause list keeps its size")
+    });
+    Some((vault, causes))
 }
 
 /// What stands above a list of all modules' health while the vault is locked. Most
@@ -144,10 +171,11 @@ pub(super) fn state_in(report: &Value) -> Option<Vault> {
 }
 
 /// Why a locked vault stays locked.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(super) enum Refusal {
     /// Say this sentence. Nothing was changed.
     Say(String),
+    Reported(String, Causes),
     /// Nobody answered the question any more, for example because of Ctrl-C.
     Unanswered,
 }
@@ -171,7 +199,7 @@ pub(super) async fn open(
     prompt: Option<&PasswordPrompt>,
     start_again: Option<StartAgain<'_>>,
 ) -> Result<Vault, Refusal> {
-    let seen = look(subc).await;
+    let (seen, origin) = look_with_causes(subc).await;
     if seen != Vault::PasswordNeeded {
         return Ok(seen);
     }
@@ -188,7 +216,15 @@ pub(super) async fn open(
         subc,
         control: control.flatten(),
     };
-    ask_and_unlock(prompt, offers.as_mut(), &mut vault).await
+    match (
+        ask_and_unlock(prompt, offers.as_mut(), &mut vault).await,
+        origin,
+    ) {
+        (Err(Refusal::Say(sentence)), Some(origin)) if prompt.is_none() => {
+            Err(Refusal::Reported(sentence, origin))
+        }
+        (other, _) => other,
+    }
 }
 
 /// What a person is offered besides another try. See [`StartAgain`].

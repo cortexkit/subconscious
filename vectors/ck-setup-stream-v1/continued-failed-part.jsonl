@@ -8,6 +8,6 @@
 {"component":"alfonso-desktop","done_bytes":null,"schema":"ck.setup.event/v1","seq":8,"state":"working","text":"downloading","total_bytes":null,"type":"part"}
 {"component":"alfonso-desktop","done_bytes":0,"schema":"ck.setup.event/v1","seq":9,"state":"working","text":"downloading","total_bytes":838,"type":"part"}
 {"component":"alfonso-desktop","done_bytes":0,"schema":"ck.setup.event/v1","seq":10,"state":"working","text":"downloading","total_bytes":838,"type":"part"}
-{"component":"alfonso-desktop","schema":"ck.setup.event/v1","seq":11,"state":"failed","text":"This part could not be installed. See the log, then try again.","type":"part"}
+{"causes":[{"code":"setup_part_failed","group":"other","module":"ck"}],"component":"alfonso-desktop","schema":"ck.setup.event/v1","seq":11,"state":"failed","text":"This part could not be installed. See the log, then try again.","type":"part"}
 {"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":12,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
 {"exit_code":1,"schema":"ck.setup.event/v1","seq":13,"type":"end"}

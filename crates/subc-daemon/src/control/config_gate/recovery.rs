@@ -116,6 +116,23 @@ impl ControlHandler {
         if recovery_allows_request(op, running_module) {
             return Ok(None);
         }
+        if !running_module && op == Some(ops::ROUTE_OPEN) {
+            if let Ok(ClientControlRequest::RouteOpen { target, .. }) =
+                parse_client_control_request(&frame.body)
+            {
+                use crate::control::route_open::{part_refusal_frame, target_module_id};
+                return part_refusal_frame(
+                    frame,
+                    target_module_id(&target),
+                    ErrorBody::new(
+                        "config_gated",
+                        subc_control::StoppedReason::store_unreadable().message,
+                    ),
+                    Some(crate::causes::PART_SETTINGS_UNREADABLE),
+                )
+                .map(Some);
+            }
+        }
         recovery_refusal_frame(frame).map(Some)
     }
 

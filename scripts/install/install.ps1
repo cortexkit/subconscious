@@ -200,6 +200,15 @@ $rawArchitecture = $env:PROCESSOR_ARCHITEW6432
 if ([string]::IsNullOrWhiteSpace($rawArchitecture)) {
     $rawArchitecture = $env:PROCESSOR_ARCHITECTURE
 }
+# On an Arm computer, a shell built for x64 only runs emulated, and PowerShell
+# started from it does, too, for example from Git Bash. Both see an x64 computer in
+# their environment. The registry has the computer's own processor.
+$machineEnvironment = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' -ErrorAction SilentlyContinue
+if ($null -ne $machineEnvironment -and
+    $machineEnvironment.PSObject.Properties['PROCESSOR_ARCHITECTURE'] -and
+    $machineEnvironment.PROCESSOR_ARCHITECTURE -eq 'ARM64') {
+    $rawArchitecture = 'ARM64'
+}
 if ([string]::IsNullOrWhiteSpace($rawArchitecture)) {
     Refuse 'unsupported-platform' 'could not determine Windows architecture'
 }

@@ -102,6 +102,7 @@ fn every_text_for_the_person_is_one_short_line_and_causes_stand_apart() {
         &long,
         true,
         Some("GET https://user:secret@example.test/a.zip?token=hidden failed"),
+        &causes::one(causes::new(words::UPDATE_FAILED)),
     );
     run.up_to_date(None);
     run.notice("after the end");
@@ -119,6 +120,8 @@ fn every_text_for_the_person_is_one_short_line_and_causes_stand_apart() {
     let detail = lines[3]["detail"].as_str().unwrap();
     assert!(detail.contains("example.test/a.zip"), "{detail}");
     assert!(!detail.contains("secret") && !detail.contains("hidden"));
+    let cause = crate::causes::tests::pin(&lines[3], "update_failed");
+    assert!(cause.values.is_empty());
     let kinds: Vec<_> = lines.iter().map(|line| &line["type"]).collect();
     assert_eq!(
         kinds,
@@ -156,12 +159,23 @@ fn a_no_is_no_error_and_a_prompt_that_never_came_is_one() {
     ] {
         let run = started(&root);
         let watcher = run.prompt_watcher();
-        watcher(PromptEvent::Asking { again: false });
-        watcher(event);
+        watcher(PromptEvent::Asking { again: false }, None);
+        let origin = Causes::from_object(&json!({"causes": [
+            {"code": "verify_declined", "group": "permission"}
+        ]}));
+        watcher(event, origin);
         run.stop_unfinished(Some("declined"));
         let lines = lines(&root, run.id());
         let found: Vec<_> = lines.iter().map(|line| &line["type"]).collect();
         assert_eq!(found, kinds);
+        let code = if event == PromptEvent::NotApproved {
+            "not_approved"
+        } else {
+            "cannot_verify"
+        };
+        crate::causes::tests::pin(&lines[3], code);
+        assert_eq!(lines[3]["causes"][1]["module"], "subc");
+        assert_eq!(lines[3]["causes"][1]["code"], "verify_declined");
     }
 }
 

@@ -38,8 +38,8 @@ down.
 
 ## Route surface (field-level)
 
-Tool request envelope: `{"server": "<configured-name>", "op": "tools/list" | "tools/call", "payload": <MCP-shaped request>, "expect_digest": "<hex>"}`,
-where `expect_digest` is OPTIONAL.
+Tool request envelope: `{"server": "<configured-name>", "op": "tools/list" | "tools/call", "payload": <MCP-shaped request>, "expect_digest": "<hex>", "fresh": true}`.
+Both `expect_digest` and `fresh` are optional; `fresh` is only allowed on `tools/list`.
 
 `expect_digest` binds the request to a reviewed server entry. Its value is the `server_digest`
 that `mcp.server_entry` or `mcp.server_list` reported: exactly 64 lowercase hexadecimal
@@ -56,6 +56,14 @@ was compared with a different entry. Without `expect_digest`, requests behave as
 advertises support with the `mcp-expect-digest/v1` token in its manifest's
 `capabilities.provides`; send the field only to an adapter that declares it. Byte samples are in
 [mcp-server-entry-v1](../vectors/mcp-server-entry-v1/).
+
+Use `"fresh": true` when opening a server's page to ask the program for its tools now. The
+adapter never serves that request from the cache. It replaces an idle child first, since that child
+may still be running the old program. If a call is running, the adapter asks that child instead and
+does not interrupt the call. Concurrent fresh requests share one start. Use `fresh` on the first page
+and follow any `nextCursor` without it to avoid restarting the child again. `false` is the same as
+omitting it. Older adapters ignore unknown members on tool envelopes, so they ignore `fresh` and
+may still answer from their cache. Sample bytes are in [mcp-server-entry-v1](../vectors/mcp-server-entry-v1/).
 
 Child stderr is discarded (connected to `/dev/null`), so no refusal ever carries a child's stderr.
 
@@ -100,7 +108,7 @@ caller-branchable outcome:
 |---|---|---|
 | `bad_request` | envelope invalid: unknown/unsupported `op`, missing/non-string `server`, non-object `payload`, `payload.method` disagreeing with `op`, request over size ceiling, or spawn/command/argv-shaped fields anywhere in the request (the no-wire-spawn boundary's carrier) | fix the request; terminal |
 | `server_unknown` | name not in registry (reply never enumerates the registry) | terminal |
-| `invalid_params` | `expect_digest` is present but not 64 lowercase hexadecimal characters; `detail.field` is `expect_digest` | fix the request; terminal |
+| `invalid_params` | `expect_digest` is not 64 lowercase hexadecimal characters, or `fresh` is not a boolean or is present on `tools/call`; `detail.field` names the field | fix the request; terminal |
 | `server_changed` | `expect_digest` differs from the installed entry's digest; nothing was started or sent; `detail.server` names the server | review the entry again before retrying |
 | `server_disabled` | configured but disabled | terminal |
 | `spawn_failed` | child could not start within the spawn budget (below); `detail.cause` names the category (`exec`, `initialize_timeout`, `credential_resolution`) so the operator remedy is addressable; while the cooldown is armed, `detail.retry_after_ms` carries the remaining cooldown so callers wait it out by number rather than hardcoding the adapter's constant | terminal for THIS call; the adapter self-recovers via the cooldown probe, so callers must NOT circuit-break on spawn_failed streaks (caller-side suspension stacks a second breaker on the adapter's own and converts self-healing outages into permanent ones) — back off to `retry_after_ms` cadence instead |
@@ -372,15 +380,16 @@ refusal at review time.
 
 ## Capability cache (ruled)
 
-- Stores BOTH the `initialize` capability response AND the most recent successful `tools/list`
-  result per server (initialize alone cannot answer discovery).
-- In-memory only; dies with the process. Keyed on the spawn-spec identity (hash of
-  command+args+env-var NAMES+cwd). Because config is immutable per process (no hot reload), a
-  config edit implies a restart which empties the cache — the key is defense-in-depth against any
-  future reload path, not the primary invalidation mechanism, and the spec says so to keep the
-  no-hot-reload rule and the invalidation story from reading as a contradiction.
+- Keeps successful `tools/list` pages in memory by server entry and request cursor. Changing the
+  server's settings discards its cache. A new child discards the old pages once it has initialized;
+  a failed start does not. A running child's `notifications/tools/list_changed` also discards its
+  pages. A reply to a request sent before the notification still reaches its caller, but is not kept.
 - Cache-warm `tools/list` spawns nothing and serves `served_from: "cache"` with the capture's
-  `observed_at_ms`. `cache_tools_list: false` disables cached serves for that server.
+  `observed_at_ms`, even when no child is running. `cache_tools_list: false` turns off the cache for
+  that server. A page is kept for less than 24 hours, measured by a monotonic clock that counts
+  host sleep. Reading the cache or a Connectors row drops expired pages. Dropping pages can remove
+  a row's counts, and changing the cached list can change those counts; `connectors.watch` reports
+  the resulting changes to the row.
 - The cached `tools/list` pages take at most `SERVER_TOOLS_CACHE_BYTES = 8 MiB` for one server and
   `TOOLS_CACHE_BYTES = 32 MiB` for all servers together, counted as JSON. A page that doesn't fit is
   not kept: the next request for it goes to the child, which may have to be started for it. The pages
@@ -472,8 +481,7 @@ refusal at review time.
 
 - No HTTP/SSE MCP transport (stdio only; remote MCP is plexus's connector domain).
 - No wire-supplied server definitions — permanent boundary.
-- No route-visible keep-warm or any caller-influences-lifecycle channel — permanent boundary
-  (ruled); future residency need = operator-declared `min_warm` config flag, never a wire hint.
+- No route-visible keep-warm. Fresh discovery can replace an idle child but cannot keep one resident.
 - No tool-surface policy and no facade exposure of child tools (plexus governs; subc-mcp never
   advertises adapter children).
 - No authorization decisions of its own (route-plane identity and reserved-module gating trusted).

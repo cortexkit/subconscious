@@ -86,6 +86,8 @@ as the small downloader.
 | `choose-not-installed.jsonl` | Refuse before observation because the vault is not installed. |
 | `choose-needs-repair.jsonl` | Refuse before observation because Core's NATS migration is pending. |
 
+The failure, limitation, and protection recordings include causes beside their original text.
+
 On x86-64 Linux, compare the `choose-*`, `operator-prompt-*` and `protection-*` recordings byte for byte
 from the repository root:
 

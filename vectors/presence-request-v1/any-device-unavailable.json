@@ -3,6 +3,13 @@
     "body": {
       "code": "operator_presence_unavailable",
       "detail": {
+        "causes": [
+          {
+            "code": "verify_nobody_here",
+            "group": "permission",
+            "module": "subc"
+          }
+        ],
         "reason": "no_presence"
       },
       "message": "operator confirmation refused"

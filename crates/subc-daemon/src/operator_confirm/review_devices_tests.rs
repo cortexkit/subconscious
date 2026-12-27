@@ -903,7 +903,7 @@ async fn withdrawal_race(by: WithdrawBy) {
         let reply = receive(&mut module.rx).await;
         check_control_frame(&reply, FrameType::Error, MODULE_CORR);
         assert_eq!(
-            body(&reply),
+            crate::causes::tests::without_cause(body(&reply), "verify_withdrawn"),
             json!({"code":"operator_declined",
             "message":"operator confirmation refused", "detail":{"reason":"caller_cancelled"}})
         );
@@ -1041,7 +1041,7 @@ async fn expiry_ends_both_surface_legs_and_records_only_binding_metadata() {
     let reply = receive(&mut module.rx).await;
     check_control_frame(&reply, FrameType::Error, MODULE_CORR);
     assert_eq!(
-        body(&reply),
+        crate::causes::tests::without_cause(body(&reply), "verify_timed_out"),
         json!({"code":"operator_presence_unavailable",
         "message":"operator confirmation refused", "detail":{"reason":"timeout"}})
     );

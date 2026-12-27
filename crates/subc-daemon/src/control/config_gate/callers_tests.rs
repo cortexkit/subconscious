@@ -300,7 +300,12 @@ async fn config_person_caller_keeps_the_immediate_check() {
     };
     let refused = apply().await.unwrap_err();
     assert_eq!(refused.code, "approval_declined");
-    assert!(refused.wire_detail.is_none());
+    assert_eq!(
+        refused.wire_detail.as_deref(),
+        Some(&json!({"causes": [{
+            "code": "verify_declined", "group": "permission", "module": "subc"
+        }]}))
+    );
     assert_eq!(counter.count(), 1);
     assert_eq!(std::fs::read(file(&fixture, "b")).unwrap(), b"{}");
 
@@ -385,7 +390,12 @@ async fn config_person_caller_timeout_is_unanswered_and_never_starts_backoff() {
         let reply: ErrorBody = serde_json::from_slice(&frame.body).unwrap();
         assert_eq!(reply.code, "approval_declined");
         assert_eq!(reply.message, "Nobody answered before the question ended.");
-        assert_eq!(reply.detail, Some(json!({"reason": "timeout"})));
+        assert_eq!(
+            reply.detail,
+            Some(json!({"reason": "timeout", "causes": [{
+                "code": "verify_timed_out", "group": "permission", "module": "subc"
+            }]}))
+        );
         assert_eq!(approved_limit(&fixture), 1);
     }
     fixture.stop().await;

@@ -74,6 +74,7 @@ mod filing {
     use sha2::{Digest, Sha256};
     use subc_control::ModuleProtocol;
     use subc_core::{
+        causes::{doctor::*, new},
         doctor::{self, run_program_pool, DoctorOptions, Programs, Prompter},
         setup::{self, internet, proxy},
     };
@@ -339,7 +340,7 @@ mod filing {
         load: impl FnOnce() -> Option<Snapshot>,
         mut current: impl FnMut(&[Target]) -> bool,
         confirm: impl FnOnce(&str) -> presence::Confirmation,
-        mut file_target: impl FnMut(&Target) -> Result<String, &'static str>,
+        mut file_target: impl FnMut(&Target) -> Result<String, FilingFailure>,
     ) -> io::Result<i32> {
         events.emit("start", json!({"mode":invocation::Mode::Issue}))?;
         let Some(snapshot) = load() else {
@@ -374,7 +375,7 @@ mod filing {
         );
         events.emit("confirm_wait", json!({"prompt":prompt}))?;
         let confirmation = confirm(&prompt);
-        events.emit("confirm_result", json!({"outcome":confirmation}))?;
+        events.emit("confirm_result", confirmation.fields())?;
         if confirmation != presence::Confirmation::Approved {
             return submit_end(events, 2);
         }
@@ -387,7 +388,10 @@ mod filing {
         for target in &snapshot.targets {
             match file_target(target) {
                 Ok(url) => filed.push(json!({"owner":target.owner,"url":url})),
-                Err(sentence) => failed.push(json!({"owner":target.owner,"sentence":sentence})),
+                Err(failure) => failed.push(stream::with_cause(
+                    json!({"owner":target.owner,"sentence":failure.sentence}),
+                    failure.cause(),
+                )),
             }
         }
         let outcome = if failed.is_empty() {
@@ -406,7 +410,18 @@ mod filing {
         code: &str,
         sentence: &str,
     ) -> io::Result<i32> {
-        events.emit("error", json!({"code":code,"sentence":sentence}))?;
+        let definition = if code == "no_targets" {
+            ISSUE_NO_TARGETS
+        } else {
+            ISSUE_PREVIEW_CHANGED
+        };
+        events.emit(
+            "error",
+            stream::with_cause(
+                json!({"code":code,"sentence":sentence}),
+                new(definition).with_started(cortexkit_causes::Started::NO),
+            ),
+        )?;
         submit_end(events, 2)
     }
 
@@ -464,6 +479,22 @@ mod filing {
         })
     }
 
+    struct FilingFailure {
+        sentence: &'static str,
+        definition: cortexkit_causes::StaticCauseDefinition,
+    }
+
+    impl FilingFailure {
+        fn cause(&self) -> cortexkit_causes::Cause {
+            let cause = new(self.definition);
+            if self.definition.code == ISSUE_SIGN_IN_UNAVAILABLE.code {
+                cause.with_started(cortexkit_causes::Started::NO)
+            } else {
+                cause
+            }
+        }
+    }
+
     fn file_target(
         target: &Target,
         mut run: impl FnMut(
@@ -471,7 +502,7 @@ mod filing {
             &mut tokio::process::Command,
             Option<&[u8]>,
         ) -> Option<io::Result<Output>>,
-    ) -> Result<String, &'static str> {
+    ) -> Result<String, FilingFailure> {
         let repository = target
             .repository
             .strip_prefix("https://github.com/")
@@ -482,7 +513,10 @@ mod filing {
             None,
         );
         if !auth.is_some_and(|result| result.is_ok_and(|output| output.status.success())) {
-            return Err("GitHub CLI sign-in is unavailable.");
+            return Err(FilingFailure {
+                sentence: "GitHub CLI sign-in is unavailable.",
+                definition: ISSUE_SIGN_IN_UNAVAILABLE,
+            });
         }
         run(
             "gh issue create",
@@ -491,7 +525,10 @@ mod filing {
         )
         .and_then(Result::ok)
         .and_then(issue_url)
-        .ok_or("GitHub CLI did not confirm that it filed the issue.")
+        .ok_or(FilingFailure {
+            sentence: "GitHub CLI did not confirm that it filed the issue.",
+            definition: ISSUE_NOT_CONFIRMED,
+        })
     }
 
     enum ManifestOutcome {

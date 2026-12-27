@@ -1,4 +1,85 @@
 use super::*;
+
+#[test]
+fn service_causes_verify_samples_and_malformed_requests() {
+    let request = frame(
+        FrameType::Request,
+        1,
+        serde_json::json!({"op": "operator.confirm"}),
+    );
+    let now = std::time::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    for (code, outcome) in [
+        (
+            "verify_another_open",
+            Outcome::unavailable(Reason::QueueFull),
+        ),
+        (
+            "verify_declined",
+            Outcome::from_provider(ProviderResult::Declined),
+        ),
+        ("verify_failed", phone::unavailable()),
+        (
+            "verify_needs_setup",
+            Outcome::from_provider(ProviderResult::SetupRequired),
+        ),
+        (
+            "verify_no_password",
+            Outcome::from_provider(ProviderResult::ProviderError {
+                reason: subc_control::operator_prompt::ACCOUNT_WITHOUT_PASSWORD,
+            }),
+        ),
+        (
+            "verify_nobody_here",
+            Outcome::from_provider(ProviderResult::NoPresence),
+        ),
+        (
+            "verify_not_for_root",
+            Outcome::unavailable(Reason::RootUser),
+        ),
+        (
+            "verify_not_possible",
+            Outcome::from_provider(ProviderResult::UnsupportedPlatform),
+        ),
+        (
+            "verify_only_in_app",
+            Outcome::refusal("dangerous_from_terminal"),
+        ),
+        ("verify_timed_out", Outcome::unavailable(Reason::Timeout)),
+        ("verify_wait_a_moment", backoff(Duration::from_secs(600))),
+        (
+            "verify_withdrawn",
+            Outcome::declined(Reason::Withdrawn("route_closed")),
+        ),
+        (
+            "verify_wrong_password",
+            Outcome::from_provider(ProviderResult::ProviderError {
+                reason: NOT_AUTHENTICATED,
+            }),
+        ),
+    ] {
+        let reply = body(&outcome.frame_at(&request, now));
+        if code == "verify_wait_a_moment" {
+            assert_eq!(reply["detail"]["retry_after_ms"], 600_000);
+            assert_eq!(
+                reply["detail"]["causes"][0]["values"]["until"],
+                1_800_000_600_000_i64
+            );
+        }
+        crate::causes::tests::pin(code, &reply);
+    }
+    // Nobody saw a question that waited too long for its turn.
+    let never_shown = Outcome::unavailable(Reason::QueueWait).cause(now).unwrap();
+    assert_eq!(never_shown.code, "verify_another_open");
+    for code in [
+        error_codes::OPERATOR_SUMMARY_INVALID,
+        error_codes::OPERATOR_REVIEW_INVALID,
+        error_codes::OPERATOR_REQUEST_NOT_PERMITTED,
+    ] {
+        let reply = body(&Outcome::refusal(code).frame(&request));
+        assert_eq!(reply["code"], code);
+        assert!(reply.get("detail").is_none());
+    }
+}
 use crate::{
     forwarding::{ClientRouteKey, RouteBindRelayOutcome},
     router::{FrameSink, OutboundFrame},
@@ -165,7 +246,7 @@ fn config_desktop_provider_readiness_is_explicit_and_stuck_workers_are_unavailab
     assert!(!confirms.config_gate_ready());
     confirms.configure(Arc::new(Ready(true)), OperatorLimits::default());
     assert!(confirms.config_gate_ready());
-    confirms.lock().stuck = true;
+    confirms.lock().stuck = Some(StuckPrompt::for_test());
     assert!(!confirms.config_gate_ready());
 }
 struct Module {
@@ -876,7 +957,7 @@ async fn fifo_module_limit_and_queue_full() {
     }
 }
 #[tokio::test]
-async fn timeout_stuck_and_prompt_slot_wait_for_provider_return() {
+async fn timeout_refuses_local_only_requests_until_provider_returns() {
     let (provider, mut events) =
         Controlled::new(ProviderResult::Approved, false, true, Duration::ZERO);
     let f = Fixture::new(Arc::new(provider.clone()), short_limits());
@@ -897,7 +978,7 @@ async fn timeout_stuck_and_prompt_slot_wait_for_provider_return() {
     assert_eq!(event(&mut events).await, Event::Returned);
     // Synchronize on the state transition, not on a sleep or provider's event.
     tokio::time::timeout(Duration::from_secs(1), async {
-        while f.forwarding.operator_confirms().lock().stuck {
+        while f.forwarding.operator_confirms().lock().stuck.is_some() {
             tokio::task::yield_now().await;
         }
     })
@@ -955,7 +1036,7 @@ async fn stuck_precedes_module_limit_with_undelivered_answer() {
     .await
     .expect("the actual answer is blocked on full egress");
     assert!(confirms.lock().modules.contains_key("m"));
-    confirms.lock().stuck = true;
+    confirms.lock().stuck = Some(StuckPrompt::for_test());
     assert_reason(&f.request(&m, 5, "valid").await[0], "provider_stuck");
 }
 #[tokio::test]
@@ -970,7 +1051,9 @@ async fn backoff_uses_module_and_principal_not_route() {
     assert_reason(&person_decline, "person");
     assert_eq!(
         body(&person_decline)["detail"],
-        serde_json::json!({"reason": "person"})
+        serde_json::json!({"reason": "person", "causes": [{
+            "code": "verify_declined", "group": "permission", "module": "subc"
+        }]})
     );
     f.handler
         .cleanup_connection(first.ctx.connection_id)
@@ -1002,7 +1085,15 @@ async fn delayed_withdraw_handle_does_not_delay_timeout_or_routing() {
     let mut m = f.module("m", 1, "nonce").await;
     assert!(f.request(&m, 4, "valid").await.is_empty());
     assert_reason(&receive(&mut m.rx).await, "timeout");
-    assert!(f.forwarding.operator_confirms().lock().prompt.is_some());
+    let confirms = f.forwarding.operator_confirms();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while confirms.lock().stuck.is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(confirms.lock().prompt.is_none());
     let pong = f
         .handler
         .handle_control_frame(&m.ctx, frame(FrameType::Ping, 10, serde_json::json!({})))
@@ -1045,7 +1136,7 @@ async fn blocking_withdraw_does_not_delay_route_open_or_stuck_grace() {
     .await
     .expect("route.open must not wait for withdraw");
     tokio::time::timeout(Duration::from_millis(500), async {
-        while !f.forwarding.operator_confirms().lock().stuck {
+        while f.forwarding.operator_confirms().lock().stuck.is_none() {
             tokio::task::yield_now().await;
         }
     })
@@ -1488,12 +1579,12 @@ async fn adjacent_check_pairs_keep_the_first_refusal() {
         body(&f.request(&m, 5, "").await[0])["code"],
         error_codes::OPERATOR_SUMMARY_INVALID
     );
-    confirms.lock().stuck = true;
+    confirms.lock().stuck = Some(StuckPrompt::for_test());
     assert_reason(&f.request(&m, 6, "valid").await[0], "backoff");
     {
         let mut state = confirms.lock();
         state.backoff.clear();
-        state.stuck = false;
+        state.stuck = None;
         state.modules.insert("m".into(), 999);
     }
     // With this module already holding its one slot, the per-module limit
@@ -1839,7 +1930,7 @@ async fn privileged_requests_share_stuck_provider_refusal() {
     assert_reason(&decision(task).await, "timeout");
     assert_eq!(event(&mut events).await, Event::Withdraw("timeout".into()));
     tokio::time::timeout(Duration::from_secs(2), async {
-        while !f.forwarding.operator_confirms().lock().stuck {
+        while f.forwarding.operator_confirms().lock().stuck.is_none() {
             tokio::task::yield_now().await;
         }
     })
@@ -2998,6 +3089,7 @@ async fn config_gate_and_legacy_prompts_share_decline_cooldown() {
                         "Approve config plan".into(),
                         "direct".into(),
                         key.clone(),
+                        None,
                     )
                     .await
             } else {
@@ -3014,7 +3106,7 @@ async fn config_gate_and_legacy_prompts_share_decline_cooldown() {
                     )
                     .await
             };
-            assert_eq!(outcome.reason.as_deref(), Some("person"));
+            assert_eq!(outcome.reason(), Some("person"));
         }
         let outcome = if gate_first {
             confirms
@@ -3037,11 +3129,12 @@ async fn config_gate_and_legacy_prompts_share_decline_cooldown() {
                     "Approve config plan".into(),
                     "direct".into(),
                     key,
+                    None,
                 )
                 .await
         };
         assert_eq!(outcome.code, error_codes::OPERATOR_DECLINED);
-        assert_eq!(outcome.reason.as_deref(), Some("backoff"));
+        assert_eq!(outcome.reason(), Some("backoff"));
     }
 }
 #[tokio::test]

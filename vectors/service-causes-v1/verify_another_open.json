@@ -1,0 +1,14 @@
+{
+  "code": "operator_presence_unavailable",
+  "detail": {
+    "causes": [
+      {
+        "code": "verify_another_open",
+        "group": "wait",
+        "module": "subc"
+      }
+    ],
+    "reason": "queue_full"
+  },
+  "message": "operator confirmation refused"
+}

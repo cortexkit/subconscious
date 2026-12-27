@@ -15,7 +15,8 @@ const SUMMARY_LIMIT: usize = 200;
 /// shows that at once.
 const LIST_LIMIT: usize = 1500;
 const TARGET_LIMIT: usize = 64;
-const UNIDENTIFIED_PROGRAM: &str = "a program that CortexKit can't identify";
+pub(crate) const UNIDENTIFIED_PROGRAM: &str = "a program that CortexKit can't identify";
+const ALFONSO: &str = "Alfonso";
 
 /// One question to the person, in the words they read and in the words that the
 /// audit keeps.
@@ -25,6 +26,8 @@ pub(crate) struct Question {
     /// Always holds the checksum and the process number, if the question is
     /// about any.
     pub(crate) record: String,
+    /// The requester label in a settings question that can also be shown on a device.
+    pub(crate) asked_by: Option<String>,
 }
 
 impl Question {
@@ -33,6 +36,7 @@ impl Question {
         Self {
             shown: text(details),
             record: text(true),
+            asked_by: None,
         }
     }
 }
@@ -44,6 +48,7 @@ impl From<String> for Question {
         Self {
             record: text.clone(),
             shown: text,
+            asked_by: None,
         }
     }
 }
@@ -285,9 +290,18 @@ pub(crate) fn operation_question(
 /// `<description> — requested by <path>`, or `None` if `description` leaves no
 /// room for that.
 fn plain_request(description: &str, caller: &CallerIdentity, homes: &[PathBuf]) -> Option<String> {
+    plain_request_with_asker(description, caller, homes).map(|(text, _)| text)
+}
+
+fn plain_request_with_asker(
+    description: &str,
+    caller: &CallerIdentity,
+    homes: &[PathBuf],
+) -> Option<(String, String)> {
     let prefix = format!("{description} — requested by ");
     let budget = SUMMARY_LIMIT.checked_sub(prefix.chars().count())?;
     let requester = match caller.executable() {
+        _ if caller.is_alfonso() && budget >= ALFONSO.len() => ALFONSO.to_owned(),
         Some(path) if budget >= 3 => shown_path(path, homes, budget),
         Some(_) => return None,
         // The shorter words are those of the question with details. They keep a
@@ -297,7 +311,7 @@ fn plain_request(description: &str, caller: &CallerIdentity, homes: &[PathBuf]) 
             .find(|name| name.chars().count() <= budget)?
             .to_owned(),
     };
-    Some(format!("{prefix}{requester}"))
+    Some((format!("{prefix}{requester}"), requester))
 }
 
 /// The person's home folder, as the environment names it and as the system
@@ -405,13 +419,21 @@ pub(crate) fn gate_question(
     caller: &CallerIdentity,
     details: bool,
 ) -> Option<Question> {
-    let record = gate_prompt_text(description, targets, caller)?;
-    let shown = if details {
-        record.clone()
+    let (record, requester) = gate_prompt_with_asker(description, targets, caller)?;
+    let (shown, asked_by) = if details && caller.is_alfonso() && caller.executable().is_none() {
+        // The service recognised Alfonso, although the system can't name its program.
+        let asked_by = ALFONSO.to_owned();
+        (format!("{description} — requested by {asked_by}"), asked_by)
+    } else if details {
+        (record.clone(), requester)
     } else {
-        plain_request(plain.unwrap_or(description), caller, home_folders())?
+        plain_request_with_asker(plain.unwrap_or(description), caller, home_folders())?
     };
-    Some(Question { shown, record })
+    Some(Question {
+        shown,
+        record,
+        asked_by: Some(asked_by),
+    })
 }
 
 /// A question about several changes, one on each line under `title`, or `None` if
@@ -424,16 +446,17 @@ pub(crate) fn gate_list_question(
     caller: &CallerIdentity,
     details: bool,
 ) -> Option<Question> {
+    let requester = |details: bool| match caller.pid().zip(caller.executable()) {
+        Some((pid, path)) if details => {
+            let path = shorten_path(&sanitize(&path.to_string_lossy()), SUMMARY_LIMIT);
+            format!("process {pid} ({path})")
+        }
+        Some((_, path)) => shown_path(path, home_folders(), SUMMARY_LIMIT),
+        None if details => "an unidentified local process".into(),
+        None => UNIDENTIFIED_PROGRAM.into(),
+    };
     let text = |details: bool, line_break: &str| {
-        let requester = match caller.pid().zip(caller.executable()) {
-            Some((pid, path)) if details => {
-                let path = shorten_path(&sanitize(&path.to_string_lossy()), SUMMARY_LIMIT);
-                format!("process {pid} ({path})")
-            }
-            Some((_, path)) => shown_path(path, home_folders(), SUMMARY_LIMIT),
-            None if details => "an unidentified local process".into(),
-            None => UNIDENTIFIED_PROGRAM.into(),
-        };
+        let requester = requester(details);
         format!(
             "{title}{line_break}{}{line_break}Requested by: {requester}",
             lines.join(line_break)
@@ -446,6 +469,7 @@ pub(crate) fn gate_list_question(
         shown: text(details, "\n"),
         // The audit writes one line for each question.
         record: text(true, " | "),
+        asked_by: Some(requester(details)),
     })
 }
 
@@ -484,6 +508,14 @@ pub(crate) fn gate_prompt_text(
     targets: &[&str],
     caller: &CallerIdentity,
 ) -> Option<String> {
+    gate_prompt_with_asker(description, targets, caller).map(|(text, _)| text)
+}
+
+fn gate_prompt_with_asker(
+    description: &str,
+    targets: &[&str],
+    caller: &CallerIdentity,
+) -> Option<(String, String)> {
     if sanitize(description) != description
         || targets
             .iter()
@@ -491,10 +523,12 @@ pub(crate) fn gate_prompt_text(
     {
         return None;
     }
-    let text = match caller.pid().zip(caller.executable()) {
+    let requester = match caller.pid().zip(caller.executable()) {
         Some((pid, path)) => {
-            let prefix = format!("{description} — requested by process {pid} (");
-            let budget = SUMMARY_LIMIT.checked_sub(prefix.chars().count() + 1)?;
+            let prefix = format!("process {pid} (");
+            let budget = SUMMARY_LIMIT.checked_sub(
+                description.chars().count() + " — requested by ".chars().count() + prefix.len() + 1,
+            )?;
             if budget < 3 {
                 return None;
             }
@@ -503,9 +537,10 @@ pub(crate) fn gate_prompt_text(
                 shorten_path(&sanitize(&path.to_string_lossy()), budget)
             )
         }
-        None => format!("{description} — requested by an unidentified local process"),
+        None => "an unidentified local process".into(),
     };
-    (text.chars().count() <= SUMMARY_LIMIT).then_some(text)
+    let text = format!("{description} — requested by {requester}");
+    (text.chars().count() <= SUMMARY_LIMIT).then_some((text, requester))
 }
 
 fn forbidden(c: char) -> bool {
@@ -675,6 +710,36 @@ mod tests {
                 };
                 assert!(text.contains(requester), "{text}");
             }
+        }
+    }
+
+    #[test]
+    fn a_question_from_a_recognised_alfonso_names_alfonso() {
+        for caller in [asked_by("/opt/tools/alfonso"), CallerIdentity::default()] {
+            let ask = |details| {
+                let caller = caller.clone().recognised_alfonso();
+                let plain = Some("Approve the settings change");
+                gate_question("Approve config plan 1", plain, &[], &caller, details).unwrap()
+            };
+            let question = ask(false);
+            assert_eq!(
+                question.shown,
+                "Approve the settings change — requested by Alfonso"
+            );
+            // The audit keeps what the system knows. The technical details show it,
+            // unless that's less than what the service knows.
+            let (known, detailed) = match caller.executable() {
+                Some(_) => {
+                    let known = format!("process {PID} (/opt/tools/alfonso)");
+                    (known, question.record.clone())
+                }
+                None => (
+                    "an unidentified local process".into(),
+                    "Approve config plan 1 — requested by Alfonso".into(),
+                ),
+            };
+            assert!(question.record.ends_with(&known), "{}", question.record);
+            assert_eq!(ask(true).shown, detailed);
         }
     }
 

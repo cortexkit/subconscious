@@ -1,0 +1,20 @@
+{
+  "code": "target_unavailable",
+  "detail": {
+    "causes": [
+      {
+        "code": "part_waits_for_settings",
+        "group": "permission",
+        "module": "subc",
+        "values": {
+          "module": {
+            "id": "a"
+          }
+        }
+      }
+    ],
+    "expected_back": true,
+    "state": "stopped"
+  },
+  "message": "module_id 'a' is supervised but not available (state=stopped, enabled=true, live=false)"
+}

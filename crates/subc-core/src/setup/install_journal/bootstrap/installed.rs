@@ -19,6 +19,7 @@ use crate::setup::{
     inventory::Inventory,
     messages,
     presentation::SetupLog,
+    release_notices,
 };
 use semver::Version;
 use serde_json::Value;
@@ -35,6 +36,14 @@ pub(in crate::setup) enum Installed {
     /// The listed `ck` has to be placed first. An unfinished transaction must
     /// be recovered before that.
     Replace { unfinished: bool },
+}
+
+/// The platform whose programs the installation at `root` has, by its own record.
+/// `None` means that there is no record that can be read.
+pub(in crate::setup) fn recorded_platform(root: &Path) -> Option<String> {
+    let record = fs::read(root.join("installer-manifest.json")).ok()?;
+    let record: Value = serde_json::from_slice(&record).ok()?;
+    record["platform"].as_str().map(str::to_owned)
 }
 
 /// Read the installation at `root` without changing it. `refusal` is why this
@@ -248,7 +257,9 @@ pub(in crate::setup) fn replace(
         )?;
         recover_open(&manifest, journal, &mut FileRecovery, false)
             .map_err(BootstrapError::local)?;
-        verify_adopted(&manifest, &target, metadata).map_err(BootstrapError::local)
+        verify_adopted(&manifest, &target, metadata).map_err(BootstrapError::local)?;
+        release_notices::keep_for_placed_ck(root, &prepared.path());
+        Ok::<_, BootstrapError>(())
     });
     result
         .map(|()| metadata.executable_sha256.clone())

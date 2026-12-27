@@ -85,6 +85,12 @@ pub(super) enum Action {
     },
 }
 
+/// A digest as people copy it: with or without its `sha256:` in front.
+fn sha256<T: serde::de::DeserializeOwned>(typed: &str) -> Result<T, serde_json::Error> {
+    let hex = typed.strip_prefix("sha256:").unwrap_or(typed);
+    serde_json::from_value(json!(format!("sha256:{hex}")))
+}
+
 pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
     let strings: Vec<_> = tail.iter().map(|arg| arg.to_string_lossy()).collect();
     let words: Vec<_> = strings.iter().map(|arg| arg.as_ref()).collect();
@@ -114,8 +120,12 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
             _ => return Err(CkError::Usage(HELP.into())),
         },
         [verb @ ("apply" | "revert"), digest] => {
-            let digest = serde_json::from_value(json!(digest))
-                .map_err(|error| CkError::Usage(format!("invalid digest: {error}\n{HELP}")))?;
+            let digest = sha256(digest).map_err(|_| {
+                CkError::Usage(format!(
+                    "\"{digest}\" isn't the digest of a plan. ck config plan shows the whole \
+                     command, ready to copy."
+                ))
+            })?;
             if *verb == "revert" {
                 Request::Revert { digest }
             } else {
@@ -131,12 +141,8 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
             Request::PlaceProgram {
                 module_id: module.to_string(),
                 path: path.to_string(),
-                sha256: serde_json::from_value(json!(if digest.starts_with("sha256:") {
-                    digest.to_string()
-                } else {
-                    format!("sha256:{digest}")
-                }))
-                .map_err(|error| CkError::Usage(format!("invalid sha256: {error}\n{HELP}")))?,
+                sha256: sha256(digest)
+                    .map_err(|error| CkError::Usage(format!("invalid sha256: {error}\n{HELP}")))?,
                 manifest: rest
                     .first()
                     .map(|value| serde_json::from_str(value))
@@ -402,8 +408,25 @@ mod tests {
             matches!(parsed, Command::Config(Action::Ask(Request::Revert { digest: got }))
             if got.to_string() == digest)
         );
+        // The bare digits, as somebody copies them out of the line, mean the same plan.
+        for verb in ["apply", "revert"] {
+            let parsed = parse(&[verb.into(), "a".repeat(64).into()]).unwrap();
+            let Command::Config(Action::Ask(
+                Request::Apply { digest: got } | Request::Revert { digest: got },
+            )) = parsed
+            else {
+                panic!("{verb} asks for one plan");
+            };
+            assert_eq!(got.to_string(), digest);
+        }
         assert!(parse(&["revert".into()]).is_err());
-        assert!(parse(&["revert".into(), "bad".into()]).is_err());
+        let Err(error) = parse(&["revert".into(), "bad".into()]) else {
+            panic!("\"bad\" isn't a digest");
+        };
+        assert!(
+            error.to_string().contains("ck config plan shows"),
+            "{error}"
+        );
         assert!(parse(&["revert".into(), digest.into(), "extra".into()]).is_err());
     }
 

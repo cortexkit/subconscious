@@ -155,6 +155,7 @@ pub(super) fn explain_port(findings: &mut [Finding], reason: impl FnOnce() -> Op
     if let Some(reason) = reason() {
         finding.evidence["port_in_use"] = json!(reason);
         finding.summary = one_line(&reason);
+        finding.refresh_cause();
     }
 }
 
@@ -163,6 +164,7 @@ pub(super) fn advise_start(findings: &mut [Finding], blocker: Option<(&str, &str
         for finding in findings.iter_mut().filter(|f| f.id == "service.stopped") {
             finding.summary = format!("The service was stopped deliberately; resolve {id} for {subject} before starting it");
             finding.evidence["start_blocked_by"] = json!({"id": id, "window_id": subject});
+            finding.refresh_cause();
         }
     }
 }
@@ -342,6 +344,22 @@ pub(super) fn macos_too_old(host: &dyn DoctorHost) -> Option<Finding> {
             Severity::Warning,
             old.fact(),
             old.evidence(),
+        )
+    })
+}
+
+/// `ck` is installed with the other programs, so it answers for all of them.
+/// Setup can't exchange them in place: an installation keeps its platform.
+pub(super) fn programs_emulated(host: &dyn DoctorHost) -> Option<Finding> {
+    host.programs_emulated().then(|| {
+        Finding::new(
+            "install.programs_emulated",
+            Layer::Install,
+            Severity::Warning,
+            "CortexKit's programs for x64 are installed on this computer, but it has an Arm processor. Some parts don't work that way, for example Automations.",
+            json!({
+                "hint": "Install the Arm programs: in a PowerShell window, run ck setup --uninstall, which keeps your settings and data, and then install CortexKit again.",
+            }),
         )
     })
 }

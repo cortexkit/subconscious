@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.106
+
+- On the message hub, a computer that is linked to yours can create, pause, end and confirm only its own readers. Until now it could name those of another computer in a few requests (`cortexkit-bus-naming` 0.5.37, with the message server's 0.1.11).
+- Integration tests use the current service and daemon release requirements.
+- Built with cortexkit-doctor 0.7.7.
+
 ## 0.13.105
 
 - The hub remembers for good which chats were deleted, so that a computer that was off can't bring one back later (bucket `engram-deletions`, for Backup and Restore).

@@ -13,7 +13,7 @@ import (
 	"github.com/nats-io/nats-server/v2/server"
 )
 
-const version = "0.1.10"
+const version = "0.1.11"
 const patchID = "reload-signaturecb-1+consumer-flush-1+recovery-progress-1+source-retry-1"
 
 // How often the status is looked at, which wakes an idle computer each time. It is also

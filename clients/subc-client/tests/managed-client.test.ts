@@ -1992,10 +1992,10 @@ describe("tool provider calls", () => {
   });
 
   test.each([
-    ["disabled", {
-      code: "target_unavailable",
-      message: "module is disabled",
-      detail: { state: "disabled", expected_back: false },
+    ["disabled", JSON.parse(readFileSync(new URL("../../../vectors/service-causes-v1/part_switched_off.json", import.meta.url), "utf8")) as {
+      code: string;
+      message: string;
+      detail: unknown;
     }],
     ["health-only", JSON.parse(readFileSync(new URL("../../../crates/subc-protocol/tests/golden/error_body_role_not_provided.json", import.meta.url), "utf8")) as {
       code: string;
@@ -2019,6 +2019,7 @@ describe("tool provider calls", () => {
       expect(stats.routeOpens).toBe(1);
       expect(stats.dataRequests).toBe(0);
       expect(result).toMatchObject({ kind: "terminal", code: refusal.code, detail: refusal.detail });
+      expect((result as SubcCallError).detail).toEqual(refusal.detail);
     } finally {
       client.close();
     }

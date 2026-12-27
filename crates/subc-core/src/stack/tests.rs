@@ -6,7 +6,7 @@ use crate::setup::runtime::CommandResult;
 use cortexkit_test_support::ScratchDir;
 use plist::{Dictionary, Value as Plist};
 use serde_json::{json, Value};
-use std::{cell::Cell, collections::VecDeque};
+use std::{cell::Cell, collections::VecDeque, ops::Range};
 use subc_client_rs::SupervisorListResponse;
 use subc_control::SupervisorHealthReport;
 use subc_daemon::{ExecutableIdentity, RecordReadError};
@@ -634,6 +634,9 @@ fn login_set_call(stack: &Stack, enabled: bool) -> String {
 struct FakeHost {
     list: Option<SupervisorListResponse>,
     list_replies: VecDeque<SupervisorListResponse>,
+    /// Which of the requests for the list get no answer, counted from 1.
+    no_list_at: Range<usize>,
+    lists_asked: usize,
     cached_health: Vec<SupervisorHealthReport>,
     health_limits: Vec<Duration>,
     connect: bool,
@@ -652,6 +655,10 @@ struct FakeHost {
 impl Host for FakeHost {
     fn list(&mut self, _: Duration) -> Option<SupervisorListResponse> {
         self.reads.push("list");
+        self.lists_asked += 1;
+        if self.no_list_at.contains(&self.lists_asked) {
+            return None;
+        }
         self.list_replies.pop_front().or_else(|| self.list.clone())
     }
     fn cached_health(&mut self, limit: Duration) -> Vec<SupervisorHealthReport> {
@@ -2151,6 +2158,79 @@ fn start_lists_degraded_at_deadline_without_failing() {
             );
         }
     }
+}
+
+#[test]
+fn start_waits_a_moment_for_parts_that_are_only_degraded() {
+    use SupervisorHealthStatus::{Degraded, Failing, Ok as Healthy};
+    let state =
+        |name: &str, health| wire(name, "Running", true, health).with_last_probe_ms(Some(1));
+    let polls = (super::DEGRADED_SETTLE.as_millis() / POLL.as_millis()) as usize;
+    // The second part is still failing in the first replies, then turns degraded and
+    // later healthy. Each change starts the short wait again.
+    let run = |replies: Vec<Vec<SupervisorEntry>>, last: Vec<SupervisorEntry>, no_list_at| {
+        let fixture = Fixture::new(Linux);
+        let clock = FakeClock::default();
+        let mut runner = fixture.runner(&clock);
+        let mut host = FakeHost {
+            list_replies: replies.into_iter().map(list).collect(),
+            list: Some(list(last)),
+            no_list_at,
+            processes: BTreeMap::from([
+                (50, ProcessReading::Alive(11)),
+                (51, ProcessReading::Alive(11)),
+            ]),
+            ..FakeHost::default()
+        };
+        seed_roster(
+            &mut host,
+            fixture._tmp.join("live-children.json"),
+            vec![entry("index", 50), entry("tools", 51)],
+        );
+        let result = fixture.lock("ck stack start").start_inner(
+            Budget::new(&clock, Duration::from_secs(120)),
+            Update,
+            || WindowCheck::NoWindow,
+            &mut host,
+            &mut runner,
+        );
+        (clock.elapsed(), result)
+    };
+
+    let waits = vec![state("index", Degraded), state("tools", Healthy)];
+    let (took, result) = run(Vec::new(), waits.clone(), 0..0);
+    assert_eq!(took, super::DEGRADED_SETTLE);
+    assert_eq!(result.exit, 0);
+    assert_eq!(result.degraded.len(), 1);
+
+    let mut replies = vec![vec![state("index", Degraded), state("tools", Failing)]; 40];
+    replies.extend(vec![
+        vec![state("index", Degraded), state("tools", Degraded)];
+        polls - 1
+    ]);
+    let (took, result) = run(replies, waits.clone(), 0..0);
+    assert_eq!(
+        took,
+        POLL * (40 + polls as u32 - 1) + super::DEGRADED_SETTLE
+    );
+    assert_eq!(result.exit, 0);
+
+    // The service didn't answer for a while, so it may have started again.
+    let (took, result) = run(Vec::new(), waits, polls..polls + 50);
+    assert_eq!(
+        took,
+        POLL * (polls as u32 - 1 + 50) + super::DEGRADED_SETTLE
+    );
+    assert_eq!(result.exit, 0);
+
+    // A part that doesn't work is waited for as long as before.
+    let (took, result) = run(
+        Vec::new(),
+        vec![state("index", Degraded), state("tools", Failing)],
+        0..0,
+    );
+    assert_eq!(took, Duration::from_secs(120));
+    assert_eq!(result.exit, 1);
 }
 
 #[test]

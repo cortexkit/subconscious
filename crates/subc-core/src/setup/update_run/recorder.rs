@@ -4,10 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ck_ui::upgrade::{StageEvent, StageStatus, UpgradeEvent};
+use cortexkit_causes::{Cause, Causes, Value as CauseValue, MAX_NAMES};
 use serde::Serialize;
 use subc_control::UpdateRunResult;
 
 use super::{unchanged_reason, Phase, UpdateRun};
+use crate::causes::{self, setup as words};
 use crate::setup::{
     comeback::StillDown,
     model::{Component, UpgradeOperation},
@@ -95,6 +97,27 @@ pub(super) enum Failure {
 }
 
 impl Failure {
+    fn cause(self, row: &Row) -> Cause {
+        let module = |definition| {
+            words::for_module(
+                definition,
+                row.module_id.as_deref().unwrap_or(&row.component),
+                &row.name,
+            )
+        };
+        match self {
+            Self::Download => causes::new(words::DOWNLOAD_FAILED),
+            Self::Untouched => causes::new(words::OLD_VERSION_KEPT),
+            Self::NotApproved => causes::new(words::NOT_APPROVED),
+            Self::PutBack => module(words::NEW_VERSION_PUT_BACK),
+            Self::KeptNew { data_updated } => module(words::NEW_VERSION_NOT_RUNNING).with_value(
+                "data_updated",
+                CauseValue::choice(if data_updated { "yes" } else { "no" }),
+            ),
+            Self::Unknown => module(words::NEW_VERSION_NOT_PROVED),
+        }
+    }
+
     fn text(self) -> &'static str {
         match self {
             Self::Download => "The download failed.",
@@ -132,6 +155,7 @@ enum Progress {
 struct Row {
     component: String,
     name: String,
+    module_id: Option<String>,
     /// Programs that still have to prove that they work.
     unproved: BTreeSet<&'static str>,
     /// Some of its programs work already.
@@ -188,6 +212,7 @@ impl Recorder {
             .map(|(at, part)| Row {
                 component: part.component.clone(),
                 name: part.name.clone(),
+                module_id: part.module_id.clone(),
                 unproved: proofs
                     .iter()
                     .copied()
@@ -338,7 +363,7 @@ impl Recorder {
             None if off => "updated; it stays off".into(),
             None => "updated".into(),
         };
-        self.run.part(&row.component, "done", &text);
+        self.run.done(&row.component, &text);
     }
 
     /// Write the last lines of a run in which the engine did its work.
@@ -425,7 +450,7 @@ impl Recorder {
                     let row = &mut self.rows[*at];
                     row.progress = Progress::Settled;
                     row.left_out = true;
-                    self.run.needs_approval(&row.component, &left.sentence);
+                    self.run.needs_approval(&row.component, left);
                 }
                 _ => {
                     for at in rows {
@@ -433,7 +458,8 @@ impl Recorder {
                         row.unproved
                             .retain(|label| !left.targets.iter().any(|t| t.label() == *label));
                     }
-                    self.run.notice(&left.sentence);
+                    self.run
+                        .notice_with_causes(&left.sentence, &causes::one(left.cause()));
                 }
             }
         }
@@ -442,10 +468,13 @@ impl Recorder {
     /// Name the modules that don't run or can't be used yet.
     fn name_not_running(&self) {
         for down in &self.not_running {
-            self.run.notice(&down.sentence);
+            self.run.notice_with_causes(&down.sentence, &down.causes());
         }
         for sentence in &self.cannot_be_used {
-            self.run.notice(sentence);
+            self.run.notice_with_causes(
+                sentence,
+                &causes::one(causes::new(words::PART_CANNOT_BE_USED)),
+            );
         }
     }
 
@@ -471,27 +500,34 @@ impl Recorder {
                 continue;
             }
             let row = &mut self.rows[part];
-            let (state, text, progress) = match app {
-                _ if app_failed.is_some() => (
-                    "failed",
-                    app_failed.as_deref().unwrap_or_default(),
-                    Progress::Settled,
-                ),
-                Some(AppState {
-                    state: "placed", ..
-                }) => ("done", "updated", Progress::Done),
+            let (text, progress) = match (app, &app_failed) {
+                (_, Some(text)) => (text.as_str(), Progress::Settled),
+                (
+                    Some(AppState {
+                        state: "placed", ..
+                    }),
+                    None,
+                ) => ("updated", Progress::Done),
                 _ => (
-                    "done",
                     "ready; installed as soon as you close Alfonso",
                     Progress::Done,
                 ),
             };
             row.progress = progress;
-            self.run.part(&row.component, state, text);
+            if app_failed.is_some() {
+                self.run.part_with_cause(
+                    &row.component,
+                    "failed",
+                    text,
+                    causes::new(words::DOWNLOAD_FAILED),
+                );
+            } else {
+                self.run.done(&row.component, text);
+            }
         }
         self.name_not_running();
         if app_failed.is_some() {
-            self.unfinished(StoppedAt::Other, None)
+            self.unfinished(StoppedAt::Other, None, None)
         } else {
             UpdateRunResult::Updated
         }
@@ -514,15 +550,24 @@ impl Recorder {
             }
             row.progress = Progress::Settled;
             if part == Some(at) {
-                self.run.part(&row.component, "failed", failure.text());
-            } else if row.component == APP && self.app_kept {
-                self.run.part(
+                self.run.part_with_cause(
                     &row.component,
-                    "done",
+                    "failed",
+                    failure.text(),
+                    failure.cause(row),
+                );
+            } else if row.component == APP && self.app_kept {
+                self.run.done(
+                    &row.component,
                     "ready; installed as soon as you close Alfonso",
                 );
             } else {
-                self.run.part(&row.component, "skipped", "not updated");
+                self.run.part_with_cause(
+                    &row.component,
+                    "skipped",
+                    "not updated",
+                    causes::new(words::OLD_VERSION_KEPT),
+                );
             }
         }
         self.name_not_running();
@@ -539,14 +584,21 @@ impl Recorder {
                 &format!("The download failed, so nothing was changed. {advice}"),
                 true,
                 Some(detail),
+                &causes::one(causes::new(words::DOWNLOAD_FAILED).with_started("no")),
             );
             return UpdateRunResult::Failed;
         }
-        self.unfinished(stopped_at.unwrap_or_default(), Some(detail))
+        let row_cause = part.map(|part| failure.cause(&self.rows[part]));
+        self.unfinished(stopped_at.unwrap_or_default(), Some(detail), row_cause)
     }
 
     /// Write the error of a run that didn't update everything.
-    fn unfinished(&self, stopped_at: StoppedAt, detail: Option<&str>) -> UpdateRunResult {
+    fn unfinished(
+        &self,
+        stopped_at: StoppedAt,
+        detail: Option<&str>,
+        row_cause: Option<Cause>,
+    ) -> UpdateRunResult {
         // A part counts as updated as soon as its main program is: for
         // CortexKit itself that is the service, long before the last tool.
         let updated = |row: &Row| row.progress == Progress::Done || row.proved;
@@ -563,6 +615,17 @@ impl Recorder {
                 .map(|(_, row)| row)
         };
         let done = names(rows(true));
+        let entries = |primary: Cause| {
+            let permissions = self
+                .permissions
+                .as_ref()
+                .map(|_| causes::new(words::PERMISSIONS_WENT_BACK));
+            let all = std::iter::once(primary)
+                .chain(row_cause.clone())
+                .chain(permissions)
+                .collect();
+            Causes::new(all).expect("an unfinished run has one to three causes")
+        };
         let permissions = self
             .permissions
             .as_ref()
@@ -576,7 +639,13 @@ impl Recorder {
                     "The new version of {} didn't work here, so every part has its old version again. {permissions}Try again later.",
                     self.rows[part].name
                 );
-                self.run.error("update_failed", &sentence, true, detail);
+                self.run.error(
+                    "update_failed",
+                    &sentence,
+                    true,
+                    detail,
+                    &entries(causes::new(words::UPDATE_FAILED).with_started("yes")),
+                );
                 return UpdateRunResult::Failed;
             }
             StoppedAt::PutBack(part) => format!(
@@ -592,7 +661,13 @@ impl Recorder {
         if done.is_none() && named.is_none() {
             let sentence =
                 "The update failed, and every part still has its old version. Try again later.";
-            self.run.error("update_failed", sentence, true, detail);
+            self.run.error(
+                "update_failed",
+                sentence,
+                true,
+                detail,
+                &entries(causes::new(words::UPDATE_FAILED)),
+            );
             return UpdateRunResult::Failed;
         }
         let refused =
@@ -602,7 +677,20 @@ impl Recorder {
             sentence += &format!("{names} still {has} the old version. ");
         }
         sentence += "Start the update again to finish it.";
-        self.run.error("partly_updated", &sentence, true, detail);
+        let mut cause = causes::new(words::UPDATE_NOT_FINISHED).with_started("yes");
+        for (name, value) in [
+            ("updated", cause_names(rows(true))),
+            (
+                "not_updated",
+                cause_names(rows(false).filter(|row| !refused(row))),
+            ),
+        ] {
+            if let Some(value) = value {
+                cause = cause.with_value(name, value);
+            }
+        }
+        self.run
+            .error("partly_updated", &sentence, true, detail, &entries(cause));
         UpdateRunResult::Partly
     }
 }
@@ -643,4 +731,10 @@ fn names<'a>(rows: impl Iterator<Item = &'a Row>) -> Option<(String, bool)> {
         _ => format!("{} parts", names.len()),
     };
     Some((text, names.len() == 1))
+}
+
+fn cause_names<'a>(rows: impl Iterator<Item = &'a Row>) -> Option<CauseValue> {
+    let names = rows.map(|row| row.name.as_str()).collect::<Vec<_>>();
+    (!names.is_empty())
+        .then(|| CauseValue::names(names.iter().take(MAX_NAMES).copied(), names.len() as u64))
 }

@@ -106,6 +106,7 @@ impl RouteRig {
             body["message"],
             subc_control::StoppedReason::store_unreadable().message
         );
+        crate::causes::tests::pin_route("part_settings_unreadable", &body);
         assert!(
             self.binds.try_recv().is_err(),
             "a refused open must not reach its target"

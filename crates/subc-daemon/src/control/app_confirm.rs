@@ -7,6 +7,7 @@ use crate::{
     operator_apps::COMPILED_APP,
     operator_confirm::{
         review::ReviewPromptRefused, DeclineKey, OperatorOsErrorKind, Outcome, ProviderResult,
+        Reason,
     },
 };
 use subc_config::safety_line_forbidden;
@@ -139,18 +140,14 @@ impl ControlHandler {
         )?])
     }
 
-    async fn approve_paired_review(
-        &self,
-        ctx: &RouteCtx,
-        text: String,
-    ) -> Result<(), &'static str> {
+    async fn approve_paired_review(&self, ctx: &RouteCtx, text: String) -> Result<(), Reason> {
         let prompt = self
             .forwarding
             .operator_confirms()
             .reserve_review_prompt(ctx.connection_id)
             .map_err(|error| match error {
-                ReviewPromptRefused::Busy => "busy",
-                ReviewPromptRefused::ProviderStuck => "provider_stuck",
+                ReviewPromptRefused::Busy => Reason::Busy,
+                ReviewPromptRefused::ProviderStuck => Reason::ProviderStuck,
             })?;
         match prompt.run(text).await {
             Ok(ProviderResult::Approved) => Ok(()),
@@ -163,19 +160,19 @@ impl ControlHandler {
                 | ProviderResult::ProviderError {
                     reason: NOT_AUTHENTICATED,
                 },
-            ) => Err("check_failed"),
+            ) => Err(Reason::CheckFailed),
             Ok(
                 ProviderResult::NoPresence
                 | ProviderResult::LocalAuthenticationError {
                     failure: OperatorOsErrorKind::NoPresence,
                     ..
                 },
-            ) => Err("no_presence"),
-            Ok(ProviderResult::UnsupportedPlatform) => Err("unsupported_platform"),
+            ) => Err(Reason::NoPresence),
+            Ok(ProviderResult::UnsupportedPlatform) => Err(Reason::UnsupportedPlatform),
             Ok(ProviderResult::ProviderError {
                 reason: ACCOUNT_WITHOUT_PASSWORD,
-            }) => Err(ACCOUNT_WITHOUT_PASSWORD),
-            _ => Err("provider_error"),
+            }) => Err(Reason::AccountWithoutPassword),
+            _ => Err(Reason::ProviderError),
         }
     }
 

@@ -1,0 +1,178 @@
+{
+  "schema": "cortexkit.causes/v1",
+  "owner": "subc",
+  "causes": [
+    {
+      "code": "part_busy",
+      "group": "wait",
+      "about": "The part cannot take this request while other work or recovery is in progress. Try again shortly.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module"
+        }
+      ]
+    },
+    {
+      "code": "part_needs_update",
+      "group": "update",
+      "about": "The requested feature is unavailable because a required capability is missing. Check that the necessary parts are installed and up to date.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module"
+        }
+      ]
+    },
+    {
+      "code": "part_not_installed",
+      "group": "not_found",
+      "about": "The part is not installed on this computer or was removed. Install it to use it here.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module"
+        }
+      ]
+    },
+    {
+      "code": "part_settings_unreadable",
+      "group": "settings",
+      "about": "The service cannot read its record of approved settings, so it starts no part. The person can approve the settings again or let CortexKit check itself.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module"
+        }
+      ]
+    },
+    {
+      "code": "part_starting",
+      "group": "wait",
+      "about": "The part has not finished starting or is not ready to serve requests yet. Try again shortly.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module"
+        }
+      ]
+    },
+    {
+      "code": "part_stopped",
+      "group": "other",
+      "about": "The part stopped or could not start, so it cannot accept this request. Check the part's status and start it again if available.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module"
+        }
+      ]
+    },
+    {
+      "code": "part_switched_off",
+      "group": "settings",
+      "about": "The part is switched off in settings. Turn it on to send requests to it.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module"
+        }
+      ]
+    },
+    {
+      "code": "part_waits_for_settings",
+      "group": "permission",
+      "about": "Settings protection is on, and the part does not start until a change of its settings or its program is approved. Review the waiting changes.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module"
+        }
+      ]
+    },
+    {
+      "code": "update_cut_off",
+      "group": "other",
+      "about": "The updater stopped without reporting an outcome. Start the update again to finish or undo what was left."
+    },
+    {
+      "code": "verify_another_open",
+      "group": "wait",
+      "about": "The service has no room to ask another question or is waiting for an earlier question to close. Let it finish and try again."
+    },
+    {
+      "code": "verify_declined",
+      "group": "permission",
+      "about": "The person declined the 'Verify it's you' question, so the requested action was not approved."
+    },
+    {
+      "code": "verify_failed",
+      "group": "defect",
+      "about": "The service could not complete the verification check. Try again, and contact support if it keeps failing."
+    },
+    {
+      "code": "verify_needs_setup",
+      "group": "settings",
+      "about": "The computer is not set up to show the verification question. Complete the verification setup and try again."
+    },
+    {
+      "code": "verify_no_password",
+      "group": "sign_in",
+      "about": "This local account has no password to verify. Set a password on the computer before trying again."
+    },
+    {
+      "code": "verify_nobody_here",
+      "group": "permission",
+      "about": "No one is signed in at a screen that can show the verification question. Sign in at such a screen and try again."
+    },
+    {
+      "code": "verify_not_for_root",
+      "group": "other",
+      "about": "CortexKit runs under the root account, which has nobody to ask. Install and use it with a regular account."
+    },
+    {
+      "code": "verify_not_possible",
+      "group": "other",
+      "about": "Verification does not work on this system. Try from a computer whose system CortexKit can use for it."
+    },
+    {
+      "code": "verify_only_in_app",
+      "group": "permission",
+      "about": "The verification question cannot be asked from the terminal for this action. Start the action from the app."
+    },
+    {
+      "code": "verify_timed_out",
+      "group": "permission",
+      "about": "Nobody answered the 'Verify it's you' question in time, so nothing was done. The person can start it again."
+    },
+    {
+      "code": "verify_wait_a_moment",
+      "group": "wait",
+      "about": "Too many recent declines paused new verification questions. Wait until the pause ends and try again.",
+      "values": [
+        {
+          "name": "until",
+          "type": "time"
+        }
+      ]
+    },
+    {
+      "code": "verify_withdrawn",
+      "group": "other",
+      "about": "The verification question was taken back before an answer counted. Start the action again if it is still needed."
+    },
+    {
+      "code": "verify_wrong_password",
+      "group": "sign_in",
+      "about": "The password did not verify or the password question was closed. Try again with the computer account's password."
+    }
+  ]
+}

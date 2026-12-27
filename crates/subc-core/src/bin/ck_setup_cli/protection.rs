@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use subc_core::causes::{self, setup as words};
 use subc_core::setup::{
     presentation::{self, SetupEvent},
     settings_protection::{turn_on, TurnOn},
@@ -20,11 +21,23 @@ pub(super) fn finish(connection: Option<&Path>, well: bool) -> bool {
     let outcome = turn_on(connection);
     presentation::log(outcome.for_log());
     if let Some((on, reason)) = outcome.state() {
-        presentation::emit(SetupEvent::SettingsProtection {
+        let event = SetupEvent::SettingsProtection {
             on,
             reason,
             line: outcome.line(),
-        });
+        };
+        let definition = match &outcome {
+            TurnOn::TurnedOff => Some(words::PROTECTION_TURNED_OFF),
+            TurnOn::NotStandard(_) => Some(words::PROTECTION_NEEDS_REVIEW),
+            TurnOn::NobodyToAsk(_) => Some(words::PROTECTION_CANNOT_CONFIRM),
+            TurnOn::Failed(_) => Some(words::PROTECTION_NOT_ENABLED),
+            TurnOn::TurnedOn | TurnOn::AlreadyOn | TurnOn::Unknown => None,
+        };
+        if let Some(definition) = definition {
+            presentation::emit_with_causes(event, causes::one(causes::new(definition)));
+        } else {
+            presentation::emit(event);
+        }
     }
     outcome == TurnOn::TurnedOn
 }

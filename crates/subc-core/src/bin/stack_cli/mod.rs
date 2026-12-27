@@ -197,17 +197,19 @@ async fn status(
     let stack = tokio::task::spawn_blocking(move || {
         Stack::current(of_stack.as_deref()).and_then(|stack| stack.status(timeout))
     });
+    let mut vault_health = None;
     let look = async {
         if quick {
             return None;
         }
-        unfinished::look(connection.as_deref(), timeout).await
+        unfinished::look(connection.as_deref(), timeout, &mut vault_health).await
     };
     let (stack, left) = tokio::join!(stack, look);
     let mut status = stack
         .map_err(|error| CkError::Message(format!("stack command did not finish: {error}")))?
         .map_err(CkError::Usage)?;
     status.unfinished = left;
+    status.set_unfinished_vault_health(vault_health.as_ref());
     if !quick {
         status.menu = None;
     }

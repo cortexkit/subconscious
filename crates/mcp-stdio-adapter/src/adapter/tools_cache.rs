@@ -10,6 +10,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         Arc,
     },
+    time::Duration,
 };
 
 use serde_json::Value;
@@ -20,6 +21,7 @@ use crate::constants::{SERVER_TOOLS_CACHE_BYTES, TOOLS_CACHE_BYTES};
 /// Counted for every page on top of its text, so that very many small pages
 /// have a limit too.
 const PAGE_OVERHEAD: usize = 512;
+const MAX_PAGE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The JSON text that the pages of all servers have at the moment, in bytes.
 #[derive(Clone, Default)]
@@ -66,28 +68,60 @@ impl Drop for TakenBytes {
 struct Page {
     tools: CachedTools,
     taken: TakenBytes,
+    expires_at: Duration,
 }
 
 /// One server's pages by the cursor of the request.
 #[derive(Default)]
-pub(super) struct ToolsCache(BTreeMap<Option<String>, Page>);
+pub(super) struct ToolsCache {
+    pages: BTreeMap<Option<String>, Page>,
+    next_expiry: Option<Duration>,
+    // A reply already on its way must not put a discarded page back.
+    pub(super) revision: u64,
+}
 
 impl ToolsCache {
     pub(super) fn get(&self, cursor: &Option<String>) -> Option<&CachedTools> {
-        self.0.get(cursor).map(|page| &page.tools)
+        self.pages.get(cursor).map(|page| &page.tools)
     }
 
-    /// Keeps `answer` in place of an older one, if it fits. Returns whether
-    /// anything has changed.
+    pub(super) fn invalidate(&mut self) -> bool {
+        self.revision += 1;
+        let changed = !self.pages.is_empty();
+        self.pages.clear();
+        self.next_expiry = None;
+        changed
+    }
+
+    pub(super) fn expire(&mut self, now: Duration) -> bool {
+        if self.next_expiry.is_none_or(|first| now < first) {
+            return false;
+        }
+        let before = self.pages.len();
+        self.pages.retain(|_, page| now < page.expires_at);
+        self.next_expiry = self.pages.values().map(|page| page.expires_at).min();
+        self.pages.len() != before
+    }
+
+    /// Keeps `answer` in place of an older one, if it fits and still belongs to
+    /// the current list. Returns whether anything was kept or dropped.
     pub(super) fn keep(
         &mut self,
         cursor: Option<String>,
         answer: &ForwardedResponse,
         all: &CacheBytes,
+        now: Duration,
     ) -> bool {
-        let had_one = self.0.remove(&cursor).is_some();
+        if self.revision != answer.tools_revision {
+            return false;
+        }
+        let had_one = self.pages.remove(&cursor).is_some();
         let bytes = PAGE_OVERHEAD + cursor.as_ref().map_or(0, String::len) + size(&answer.payload);
-        let taken = self.0.values().map(|page| page.taken.bytes).sum::<usize>();
+        let taken = self
+            .pages
+            .values()
+            .map(|page| page.taken.bytes)
+            .sum::<usize>();
         if taken + bytes > SERVER_TOOLS_CACHE_BYTES {
             return had_one;
         }
@@ -99,13 +133,25 @@ impl ToolsCache {
             payload: answer.payload.clone(),
             observed_at_ms: answer.observed_at_ms,
         };
-        self.0.insert(cursor, Page { tools, taken });
+        let expires_at = now + MAX_PAGE_AGE;
+        self.next_expiry = Some(
+            self.next_expiry
+                .map_or(expires_at, |first| first.min(expires_at)),
+        );
+        self.pages.insert(
+            cursor,
+            Page {
+                tools,
+                taken,
+                expires_at,
+            },
+        );
         true
     }
 
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
-        self.0.len()
+        self.pages.len()
     }
 }
 

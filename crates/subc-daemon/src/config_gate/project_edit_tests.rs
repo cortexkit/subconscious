@@ -132,6 +132,63 @@ async fn project_edit_first_layer_reviews_shared_root_readers_and_checks_joiners
     assert!(state.store.body().unwrap().project_write_back.is_empty());
 }
 
+/// The plan of a program that isn't Alfonso, such as `ck safety set`.
+#[tokio::test]
+async fn a_change_of_the_users_settings_can_be_asked_about_on_a_computer_with_projects() {
+    let rig = CaptureRig::new();
+    let folder = root(&rig.project_scratch, "garden");
+    let project = member("P", Some("W"), &[&folder]);
+    *rig.registry.reply.lock().unwrap() = Some(enumerate(&rig.workspace, vec![project]));
+    let plan = prepare(&rig, vec![edit("user", None, None, 9)])
+        .await
+        .unwrap();
+    assert_eq!(plan.project_reviews().count(), 0);
+    let view = rig
+        .owner
+        .finish_plan(plan, |old, new| {
+            let mut field = subc_config::FieldChange::new(
+                "a",
+                "/limit",
+                RecordedValue::new(json!(4)),
+                RecordedValue::new(json!(9)),
+                subc_config::ApplyKind::Live,
+            );
+            field.new_source = subc_config::Layer::User;
+            let mut changeset = daemon_review(old, new)?;
+            changeset.fields = vec![field];
+            Ok(changeset)
+        })
+        .unwrap();
+    let changes = &view.plan.changeset;
+    assert!(changes.affected_projects.is_empty());
+    assert!(changes.apply_plan["review"]["edit_registry"].is_object());
+
+    let facts = ApprovalFacts {
+        desktop_app: false,
+        attested_operator_app: false,
+        os_prompt_available: true,
+        phone: None,
+        ..Rig::facts()
+    };
+    let challenge = rig
+        .owner
+        .begin_settings_apply_for_request(
+            &view.digest,
+            &facts,
+            &ApprovalRequest::for_attempt(0),
+            rig.owner.next_settings_request_order(),
+            crate::config_gate::ApplyPresence::Local,
+        )
+        .unwrap();
+    let crate::config_gate::ApplyChallenge::Interactive(
+        crate::config_gate::ApprovalChallenge::OsPrompt { prompt, .. },
+    ) = challenge
+    else {
+        panic!("the question of this computer")
+    };
+    assert!(prompt.starts_with("Change a /limit from "), "{prompt}");
+}
+
 /// With protection on, a project without approved settings of its own uses those
 /// of the whole computer. A first change there names what it changes, and not
 /// every setting of the module.

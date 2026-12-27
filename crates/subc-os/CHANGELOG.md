@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.96
+
+- Add `windows_on_arm()`: whether Windows runs on an Arm processor, also for a program built for x64 that only runs emulated there.
+- `running_programs()` on Linux: a program that ends at that moment is left out. Before, a look in the middle of its end listed it without a path, as if it hid it.
+
 ## 0.1.95
 
 - Linux: a module gets its own name back in `ps` and `top` when it takes its registration channel with `take_registration_channel()`. The service starts it through an open file, and Linux named it after the file's number. Modules that sign in without the channel call the new `process_name::restore()` at their start.

@@ -489,8 +489,12 @@ async fn check_raw_review_validation(routine_actions: &str, legacy_prompts: usiz
                 .contains(&sentinel),
             "{label}: leaked text"
         );
-        let refusal = body(reply);
+        let mut refusal = body(reply);
         assert_eq!(refusal["code"], case.code, "{label}");
+        // The others are faults between programs, which nobody has to translate.
+        if case.code == "dangerous_from_terminal" {
+            refusal = crate::causes::tests::without_cause(refusal, "verify_only_in_app");
+        }
         match case.detail {
             Some((reason, path)) => {
                 assert_eq!(
@@ -811,7 +815,7 @@ async fn a_delivered_review_survives_failed_legs_and_can_be_reopened() {
     );
     let mut module = f.module("review-fixture", 51, "nonce").await;
     let confirms = f.forwarding.operator_confirms();
-    confirms.lock().stuck = true;
+    confirms.lock().stuck = Some(StuckPrompt::for_test());
     let mut desktop_events = register(&confirms, desktop(71));
     let mut paired_events = register(&confirms, paired());
     assert!(send(

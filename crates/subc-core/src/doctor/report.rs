@@ -120,6 +120,12 @@ pub struct ModuleFix {
     /// For a person: why nobody could be asked whether it's them.
     #[serde(skip)]
     pub not_asked: Option<&'static str>,
+    /// The service's own facts about a stop or restart it refused.
+    #[serde(skip)]
+    pub service_causes: Option<cortexkit_causes::Causes>,
+    /// Whether the service confirmed that this fix stopped the module.
+    #[serde(skip)]
+    pub stopped_for_fix: bool,
     pub result: Option<ModuleFixResult>,
     pub restart: Option<ModuleRestart>,
 }
@@ -226,6 +232,9 @@ pub struct Finding {
     pub owner: String,
     /// A one-line explanation for operators.
     pub summary: String,
+    /// Facts an app can render in the person's language.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub causes: Option<cortexkit_causes::Causes>,
     /// Catalogue-specific structured fields.
     pub evidence: serde_json::Value,
     /// The validated fix declaration of a program finding.
@@ -273,12 +282,13 @@ impl Finding {
         summary: impl Into<String>,
         evidence: impl Serialize,
     ) -> Self {
-        Self {
+        let mut finding = Self {
             id: id.into(),
             layer,
             severity,
             owner: "ck".into(),
             summary: one_line(&summary.into()),
+            causes: None,
             evidence: serde_json::to_value(evidence)
                 .expect("findings use JSON-compatible evidence"),
             fix: None,
@@ -286,7 +296,47 @@ impl Finding {
             subject: String::new(),
             check: "",
             module: None,
+        };
+        finding.refresh_cause();
+        finding
+    }
+
+    pub(super) fn refresh_cause(&mut self) {
+        self.causes = super::cause_facts::for_finding(&self.id, self.severity, &self.evidence)
+            .and_then(|cause| cortexkit_causes::Causes::new(vec![cause]).ok());
+    }
+
+    pub(super) fn with_fact(mut self, key: &str, value: cortexkit_causes::Value) -> Self {
+        if let Some(own) = self.causes.take() {
+            let mut list = own.into_vec();
+            super::cause_facts::set_value(&mut list[0], key, value);
+            self.causes = cortexkit_causes::Causes::new(list).ok();
         }
+        self
+    }
+
+    pub(super) fn with_origin(
+        mut self,
+        origin: Option<&cortexkit_causes::Causes>,
+        module: &str,
+    ) -> Self {
+        if let (Some(own), Some(origin)) = (&self.causes, origin) {
+            self.causes = Some(origin.passed_on(own.first().clone(), module));
+        }
+        self
+    }
+
+    pub(super) fn with_module_causes(mut self, causes: &[cortexkit_causes::Cause]) -> Self {
+        let causes = causes.iter().cloned().map(|mut cause| {
+            if cause.module.is_none() {
+                cause.module = Some(self.owner.clone());
+            }
+            cause
+        });
+        self.causes =
+            cortexkit_causes::Causes::new(causes.filter(|cause| cause.check().is_ok()).collect())
+                .ok();
+        self
     }
 
     pub(super) fn for_subject(mut self, subject: impl Into<String>) -> Self {
@@ -297,6 +347,13 @@ impl Finding {
     pub(super) fn for_module(mut self, module: &str) -> Self {
         self.owner = module.into();
         self.module = Some(module.into());
+        if self
+            .causes
+            .as_ref()
+            .is_some_and(|causes| super::cause_facts::accepts_module(causes.first()))
+        {
+            self = self.with_fact("module", cortexkit_causes::Value::thing(module));
+        }
         self
     }
 

@@ -9,8 +9,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use cortexkit_causes::Causes;
 use serde_json::Value;
 use subc_control::{UpdateRun, UpdateRunError, UpdateRunResult, UpdateRunState};
+
+use crate::causes;
 
 const ENDING: &str = ".jsonl";
 /// A run writes a few hundred short lines. More than this is no run file.
@@ -21,6 +24,11 @@ pub const INTERRUPTED: (&str, &str) = (
     "interrupted",
     "The update stopped before it was finished. Start it again to finish it.",
 );
+
+/// The service's cause when the updater stopped without reporting an outcome.
+pub fn interrupted_cause() -> cortexkit_causes::Cause {
+    causes::new(causes::UPDATE_CUT_OFF)
+}
 
 /// The reason of a run that a person didn't say yes to.
 const NOT_APPROVED: &str = "not_approved";
@@ -146,7 +154,12 @@ pub fn read(root: &Path, id: &str) -> Result<Option<Seen>, String> {
             seen.run.reason = Some(NOT_APPROVED.into());
         } else {
             seen.run.state = UpdateRunState::Interrupted;
-            seen.run.error = Some(UpdateRunError::new(INTERRUPTED.0, INTERRUPTED.1));
+            let mut error = UpdateRunError::new(INTERRUPTED.0, INTERRUPTED.1);
+            error.extra.insert(
+                "causes".into(),
+                Value::Array(vec![interrupted_cause().to_json_value()]),
+            );
+            seen.run.error = Some(error);
         }
     }
     Ok(Some(seen))
@@ -256,6 +269,17 @@ fn parse(id: &str, bytes: &[u8]) -> Seen {
                         if let Some(recovered) = line.get(RECOVERED) {
                             error.extra.insert(RECOVERED.into(), recovered.clone());
                         }
+                        if let Some(causes) = Causes::from_object(&line) {
+                            let entries = causes
+                                .into_vec()
+                                .into_iter()
+                                .map(|mut cause| {
+                                    cause.module.get_or_insert_with(|| "ck".into());
+                                    cause.to_json_value()
+                                })
+                                .collect();
+                            error.extra.insert("causes".into(), Value::Array(entries));
+                        }
                         error
                     });
             }
@@ -357,6 +381,25 @@ mod tests {
     }
 
     #[test]
+    fn update_run_forwards_error_causes_in_order() {
+        let causes = json!([
+            {"code": "not_approved", "group": "permission", "started": "no"},
+            {"code": "verify_declined", "group": "permission", "module": "subc"}
+        ]);
+        let recorded = lines(&[
+            start(),
+            json!({"type": "error", "code": "cannot_verify", "sentence": "Old words.", "causes": causes}),
+            end("failed"),
+        ]);
+        let reply = sorted(&parse(ID, &recorded).run).unwrap();
+        let mut expected = causes;
+        expected[0]["module"] = json!("ck");
+        assert_eq!(reply["error"]["causes"], expected);
+        assert_eq!(reply["error"]["code"], "cannot_verify");
+        assert_eq!(reply["error"]["sentence"], "Old words.");
+    }
+
+    #[test]
     fn a_run_is_running_only_while_its_writer_holds_the_lock() {
         let root = ScratchDir::new("update-runs-lock");
         assert!(newest(&root).unwrap().is_none());
@@ -383,7 +426,11 @@ mod tests {
         drop(file);
         let run = newest(&root).unwrap().unwrap().run;
         assert_eq!(run.state, UpdateRunState::Interrupted);
-        assert_eq!(run.error.unwrap().code, "interrupted");
+        let error = run.error.unwrap();
+        assert_eq!(error.code, "interrupted");
+        assert_eq!(error.extra["causes"][0]["code"], "update_cut_off");
+        assert_eq!(error.extra["causes"][0]["module"], "subc");
+        assert!(error.extra["causes"][0].get("started").is_none());
         assert_eq!((run.result, run.finished_at_ms), (None, None));
     }
 

@@ -89,6 +89,48 @@ Tests:
 `operator_review_app_confirm_maps_provider_results_without_backoff` (`crates/subc-daemon/src/control/operator_review/tests.rs`) and
 `a_reason_reads_on_behind_the_program_name_that_macos_writes` (`crates/subc-presence/src/lib.rs`).
 
+### Causes of the service
+
+For the refusals below, the service adds one entry to `detail.causes` with
+`module: "subc"`. The existing error code, message, reason and retry verdict
+are unchanged. Errors in the request itself do not get a cause. A module's own
+route refusal is passed on unchanged. `ck-subc --causes` prints the service's
+`cortexkit.causes/v1` list offline; the same file is published beside the release
+archives as `causes-subc.json`.
+
+| Verification cause | Group | When it is sent | Values |
+|---|---|---|---|
+| `verify_another_open` | `wait` | Another question is open or the queue cannot take another one. | — |
+| `verify_declined` | `permission` | The person declined. | — |
+| `verify_failed` | `defect` | The service could not complete its verification check. | — |
+| `verify_needs_setup` | `settings` | The verification prompt needs setup. | — |
+| `verify_no_password` | `sign_in` | The local account has no password. | — |
+| `verify_nobody_here` | `permission` | No one is signed in at a screen that can answer. | — |
+| `verify_not_for_root` | `other` | The service runs as root, so nobody can be asked. | — |
+| `verify_not_possible` | `other` | Verification isn't supported on this system. | — |
+| `verify_only_in_app` | `permission` | The action cannot ask from the terminal. | — |
+| `verify_timed_out` | `permission` | The question expired in the queue or before an answer. | — |
+| `verify_wait_a_moment` | `wait` | Too many declines paused new questions. | `until`: Unix milliseconds, using the delay in `retry_after_ms` |
+| `verify_withdrawn` | `other` | The question was taken back. | — |
+| `verify_wrong_password` | `sign_in` | The password did not verify or the password question was closed. | — |
+
+Each route-opening cause includes `module`, a `thing` of `module` containing
+its id and a title when the service knows it from the release catalog.
+
+| Route-opening cause | Group | When it is sent |
+|---|---|---|
+| `part_busy` | `wait` | The part is reloading, updating, recovering from a daemon handover, or temporarily cannot accept new routes. |
+| `part_needs_update` | `update` | The target or a required capability is not provided. While an installed, enabled module that provides the capability isn't registered yet, it's `part_starting`. |
+| `part_not_installed` | `not_found` | The part is unknown here or was removed. |
+| `part_settings_unreadable` | `settings` | The service can't read its record of approved settings, so it starts no part. |
+| `part_starting` | `wait` | The part is starting or is not ready yet. |
+| `part_stopped` | `other` | The part stopped, failed or disappeared while opening the route. |
+| `part_switched_off` | `settings` | The part is disabled. |
+| `part_waits_for_settings` | `permission` | Settings protection holds the part until a change of its settings or program is approved. |
+
+Only a refusal that still permits retrying in place can report a `wait` cause.
+In particular, `detail.expected_back: false` remains terminal.
+
 ## 2. Client requests
 
 Any authenticated connection that has not registered as a module may send
@@ -1402,7 +1444,7 @@ review unless the entire change fits the Verify it's you prompt. A small plan mu
 field and one changed input. The daemon-generated description must remain
 unaltered, with no sanitizer substitutions or target truncation, in the 200-character
 summary (target names are limited to 64 characters). Such a small change may
-use Verify it's you alone. On Linux, the question can also hold up to ten changes of one module's
+use Verify it's you without a review. On Linux, the question can also hold up to ten changes of one module's
 settings file or of `subc.jsonc`, one on each line with the setting's path, the old
 and the new value, if the whole text stays under 1,500 characters. Each line follows
 the rules for a single change. If the prompt can't show the old and new values
@@ -1581,6 +1623,24 @@ no sibling, without overriding umask or directory restrictions. On macOS the
 folder's inheritable access-control list (ACL) applies just as it does to a
 file you create there.
 Windows uses the inherited security descriptor in this case.
+
+#### Answering a command's settings question on a paired device
+
+When `config.apply` can ask about just settings with a short Verify it's you
+question, it also sends the same question to your paired devices through
+[Any-device presence](#any-device-presence). The first yes or no decides, and
+the other prompts are withdrawn. If this computer can't show the question,
+including when its previous OS prompt is stuck, your devices can still answer
+through a ready relay. Questions longer than the device request's 200-character
+limit stay on this computer. A request from Connected Devices or a connection
+with a paired-device route isn't sent back to devices.
+
+This doesn't change how turning Settings protection on or off, changing a
+module's program or launch entry, changing Connected Devices or the proxy, or
+reviewing a plan is approved. A device answer to the short question is not a
+settings card. The approval is recorded as `os_prompt`, with the answering
+device in the activity ledger. The service still checks that nothing changed
+after the question was asked before it applies the plan.
 
 #### One card for changed settings files
 
@@ -1858,8 +1918,9 @@ too, which lets only a person's own changes apply without a question.
 **`person_only`** refuses `config.unstamp` and `config.rollback` from such a caller,
 the recovery unstamp included, before anything is shown to a person. An apply of a
 plan that turns settings approval on or off, or goes back to earlier settings, is
-refused in the same way. `config.stamp` itself is answered, because it only makes
-a plan. This holds with settings approval off, too. If the caller is an Alfonso that
+refused in the same way, with one exception: a plan that turns it on for a
+[standard installation](#turning-settings-protection-on-without-a-question) asks nobody, so anybody may apply it.
+`config.stamp` itself is answered, because it only makes a plan. This holds with settings approval off, too. If the caller is an Alfonso that
 isn't a released one, such as a build that the person trusted with `ck app trust`,
 `detail.reason` is `app_not_released`, and the message says what helps. For any
 other caller there is no `detail`.
@@ -3554,6 +3615,14 @@ operations without a prompt are decided before either place is asked, as
 today. A `callosum` that doesn't advertise `presence-request-any/v1` never
 receives this form, and the confirmation is asked locally only.
 
+If the OS prompt doesn't return after withdrawal and a grace period, the
+daemon stops asking on this computer until that call returns. A confirmation
+that needs a prompt and cannot use a ready paired-device relay is refused with
+`provider_stuck`. With a ready relay and an eligible request, only the devices
+are asked. If nobody answers in time, the result is `timeout`, not
+`provider_stuck`. The old OS prompt's late answer does not count, and a local
+prompt does not join a question that is already open on the devices.
+
 #### Review on a local route
 
 A local review is offered to eligible [Desktop watches](#desktop-review-watch-and-answer)
@@ -4174,6 +4243,9 @@ a `summary` and the caller's `route_channel` and `route_epoch` on the module's
 connection. It may also attach a [review](#operator-review). Only
 `outcome: "confirmed"` confirms, and a review confirmation must carry the
 binding fields described below.
+
+If you pass on a verification cause to the caller, keep the entry unchanged,
+including `module: "subc"`.
 
 A summary-only request with `kind: "operation"` and an `operation` in the
 manifest's `confirm_operations` may use the audit-gated shortcut on trusted desktop app

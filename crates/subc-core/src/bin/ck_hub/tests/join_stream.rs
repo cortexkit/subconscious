@@ -393,7 +393,7 @@ impl Calls {
 
     fn holds_nothing(&mut self) {
         self.holds(json!([]), json!([]), json!([]));
-        self.permissions(Err(CallFailure::RouteUnavailable));
+        self.permissions(Err(CallFailure::RouteRefused(None)));
     }
 
     fn may_choose_unasked(&mut self, provides: bool) {
@@ -516,7 +516,15 @@ async fn join_stream_asks_first_and_once_more_when_a_fonso_stays_or_merges() {
     assert_eq!(report["report"], review["reply"]["result"]);
     assert_eq!(report["fonsos"][1]["renamed_to"], "Robin-Workshop-2");
     assert_eq!(report["fonsos"][0]["merged"], true);
-    assert_eq!(report["staying"], json!([{"name":"Wren", "runs_on":null}]));
+    assert_eq!(
+        report["staying"],
+        json!([{"name":"Wren", "runs_on":null, "causes":[{
+            "code":"fonso_stays_behind", "group":"other", "module":"ck", "values": {
+                "fonso":{"id":"agent_000000000000000d","name":"Wren"},
+                "computer":{"id":"fedcba9876543210fedcba9876543210"}
+            }
+        }]}])
+    );
     assert_eq!(
         report["projects"],
         json!({"count":2, "changing_place":["Local project"]})
@@ -1249,6 +1257,7 @@ async fn join_stream_failures_say_whether_anything_changed() {
     .await;
     assert_eq!(run.outcome()["code"], "declined");
     assert_eq!(run.outcome()["changed"], false);
+    assert_eq!(run.outcome()["causes"][0]["started"], "no");
 
     let run = sample(
         "computer-not-there",
@@ -1259,11 +1268,16 @@ async fn join_stream_failures_say_whether_anything_changed() {
     .await;
     assert_eq!(run.outcome()["code"], "computer_unavailable");
     assert_eq!(run.outcome()["changed"], false);
+    assert_eq!(
+        run.outcome()["causes"][0]["values"]["computer"],
+        json!({"id":PEER,"name":"Studio"})
+    );
 
     // Nobody knows what became of it.
     let run = play(refused_choice(CallFailure::NoReply), join(false), yes).await;
     assert_eq!(run.outcome()["code"], "hub_change_unconfirmed");
     assert_eq!(run.outcome()["changed"], true);
+    assert_eq!(run.outcome()["causes"][0]["started"], "unknown");
 
     let mut calls = Calls::joins_with_something(JOIN_HUB);
     calls.join_report(Err(refusal("pending_writes", Some(json!({"count":2})))));
@@ -1271,6 +1285,8 @@ async fn join_stream_failures_say_whether_anything_changed() {
     let failed = run.outcome();
     assert_eq!(failed["code"], "pending_writes");
     assert_eq!(failed["changed"], true);
+    assert_eq!(failed["causes"][0]["values"]["count"], 2);
+    assert_eq!(failed["causes"][0]["started"], "yes");
     assert_eq!(
         failed["next"],
         "Make this computer its own main computer again, wait a moment, then join once more."
@@ -1290,6 +1306,61 @@ async fn join_stream_failures_say_whether_anything_changed() {
     let run = sample("no-report-in-time", calls, join(false), yes).await;
     assert_eq!(run.exit_code, 1);
     assert_eq!(run.outcome()["code"], "report_timeout");
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_stream_keeps_foreign_causes_and_their_owners() {
+    let yes = &[Answer::Choice(JOIN)];
+    let verify =
+        json!({"code":"verify_wrong_password","group":"sign_in","module":"subc","future":true});
+    let detail = json!({"reason":"declined","causes":[{"code":"!","group":"wait"}, verify]});
+    let run = play(
+        refused_choice(refusal("fed_operator_confirmation_refused", Some(detail))),
+        join(false),
+        yes,
+    )
+    .await;
+    assert_eq!(
+        run.outcome()["causes"],
+        json!([
+            {"code":"declined","group":"permission","module":"ck","started":"no"}, verify
+        ])
+    );
+
+    let part = json!({"code":"part_not_installed","group":"not_found","values":{"module":{"id":"callosum"}}});
+    let error = ErrorBody {
+        code: "module_unavailable".into(),
+        message: "unavailable".into(),
+        detail: Some(json!({"causes":[part]})),
+    };
+    let run = play(
+        refused_choice(CallFailure::RouteRefused(Some(error))),
+        join(false),
+        yes,
+    )
+    .await;
+    assert_eq!(run.outcome()["causes"][0]["code"], "devices_unavailable");
+    assert_eq!(run.outcome()["causes"][1]["module"], "subc");
+
+    for apply in [false, true] {
+        let detail = json!({"causes":[{"code":"another_code","group":"input","future":true}]});
+        let refused = refusal("join_agent_conflict", Some(detail));
+        let mut calls = Calls::joins_with_something(JOIN_HUB);
+        if apply {
+            calls.join_report(Ok(plain_review(FIRST_DIGEST)));
+            calls.join_apply(FIRST_DIGEST, Err(refused));
+        } else {
+            calls.join_report(Err(refused));
+        }
+        let run = play(calls, join(false), yes).await;
+        assert_eq!(run.outcome()["code"], "join_agent_conflict");
+        assert_eq!(
+            run.outcome()["causes"],
+            json!([{
+                "code":"another_code", "group":"input", "module":"entorhinal", "future":true
+            }])
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -1346,7 +1417,7 @@ async fn join_stream_texts_never_send_the_person_to_a_terminal() {
         assert_eq!(run.outcome()["type"], "failed", "{code}");
     }
     let run = play(
-        refused_choice(CallFailure::RouteUnavailable),
+        refused_choice(CallFailure::RouteRefused(None)),
         join(false),
         yes,
     )

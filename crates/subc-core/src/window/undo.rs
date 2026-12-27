@@ -18,6 +18,7 @@ use crate::{
     setup::{
         self,
         install_journal::Journal,
+        path_for_people,
         runtime::RuntimePlatform,
         waiting_app::{self, Removal},
     },
@@ -26,8 +27,14 @@ use crate::{
 pub(super) mod kept;
 
 const PREFIX: &str = "upgrade-undo-";
+/// A queue is in the copy as it was. The module may already have sent what
+/// waited there, and it can't always tell.
+const WAITING_AGAIN: &str =
+    "A message or job that was waiting then can be sent or run a second time.";
 pub(super) const CHANGED: &str =
     "The newest update changed while waiting for confirmation; run `ck upgrade --undo` again.";
+
+const MUST_VERIFY_NOW: &str = "Nothing was undone: since you answered, undoing an update needs \"Verify it's you\". Run `ck upgrade --undo` again.";
 
 /// Pairings and permissions are in the databases too, so an older copy brings
 /// back what the person has taken away since. This one is for an undo of which
@@ -63,8 +70,24 @@ impl From<&UndoReport> for UndoAnswer {
 #[derive(Debug, Deserialize, Serialize)]
 pub(super) struct Confirmed {
     update: String,
-    /// The question. `None` if this computer needs none.
-    pub(super) question: Option<String>,
+    /// The question. It names all that the undo does and everything that gets lost.
+    pub(super) question: String,
+    /// Whether the person proved that it's them, or only said yes.
+    pub(super) verified: bool,
+}
+
+impl Confirmed {
+    /// A yes to another question is none to this one, and a plain yes isn't enough
+    /// if the setting that asks for more was switched on in the meantime.
+    pub(super) fn covers(&self, question: &str, must_verify: bool) -> Result<(), String> {
+        if self.question != question {
+            Err(CHANGED.into())
+        } else if must_verify && !self.verified {
+            Err(MUST_VERIFY_NOW.into())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// An undo that waits for the process that does the work.
@@ -286,14 +309,22 @@ impl UndoCandidate {
         let mut text = if person_stopped {
             format!("Undo {title}? CortexKit will remain stopped.")
         } else if in_place {
-            format!("Undo {title}? Your chats go on.")
+            format!("Undo {title}? Your chats go on if the running service can hand over to the earlier version. If it can't, CortexKit restarts, and that interrupts running work.")
         } else {
             format!("Undo {title} and restart the stack? {intent}")
         };
-        let stores = self.stores();
+        let mut stores = self.stores();
+        stores.retain(SavedStore::goes_back);
         if !stores.is_empty() {
-            text.push_str("\nEverything saved after these copies were made will be lost:");
+            text.push_str(
+                "\nWhat was saved after these copies were made won't be in CortexKit any more:",
+            );
             append_stores(&mut text, &stores);
+            text.push_str(
+                "\nThe files that are replaced stay in a folder, which is named at the end.",
+            );
+            text.push('\n');
+            text.push_str(WAITING_AGAIN);
             if stores
                 .iter()
                 .any(|store| store.module.as_deref() == Some("claustrum"))
@@ -677,10 +708,12 @@ impl UndoReport {
                 require_installer_idle(windows.root())?;
                 let update = &newest.snapshot.id;
                 let Part::Work(confirmed, request) = part else {
-                    let question = windows.ask_undo(newest, in_place, &mut self.restored)?;
+                    let (question, verified) =
+                        windows.ask_undo(newest, in_place, &mut self.restored)?;
                     return Ok(Some(Confirmed {
                         update: update.clone(),
                         question,
+                        verified,
                     }));
                 };
                 if confirmed.update != *update {
@@ -854,13 +887,22 @@ impl UndoReport {
             UndoAction::Undo => {
                 let item = &self.updates[0];
                 text.push_str(&format!("Undone: {}.", item.title.escape_debug()));
-                for path in &self.restored {
-                    if !item.stores.iter().any(|store| store.path == *path) {
-                        text.push_str(&format!("\nRestored {}", path.display()));
+                let files = self
+                    .restored
+                    .iter()
+                    .filter(|path| !item.stores.iter().any(|store| store.path == **path))
+                    .count();
+                match files {
+                    0 => {}
+                    1 => text.push_str("\n1 file is as it was before the update."),
+                    files => {
+                        text.push_str(&format!(
+                            "\n{files} files are as they were before the update."
+                        ));
                     }
                 }
                 if !item.stores.is_empty() {
-                    text.push_str("\nStores rolled back:");
+                    text.push_str("\nData that is back as it was then:");
                 }
                 append_stores(&mut text, &item.stores);
                 if let Some(changes) = &item.changes_undone {
@@ -941,8 +983,8 @@ pub(super) fn local_time(ms: u64) -> String {
 fn append_stores(text: &mut String, stores: &[SavedStore]) {
     for store in stores {
         text.push_str(&format!(
-            "\n  {} (snapshot: {})",
-            store.path.display().to_string().escape_debug(),
+            "\n  {} ({})",
+            path_for_people(&store.path),
             local_time(store.snapshot_time)
         ));
     }

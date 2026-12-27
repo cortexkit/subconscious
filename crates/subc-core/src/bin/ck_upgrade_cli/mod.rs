@@ -380,7 +380,9 @@ async fn open_vault(subc: Option<&Path>) -> Result<(), CkError> {
     let prompt = vault_lock::upgrade_prompt();
     match vault_lock::open(subc, prompt.as_ref(), None).await {
         Ok(_) => Ok(()),
-        Err(vault_lock::Refusal::Say(sentence)) => Err(CkError::rejected(sentence)),
+        Err(vault_lock::Refusal::Say(sentence) | vault_lock::Refusal::Reported(sentence, _)) => {
+            Err(CkError::rejected(sentence))
+        }
         Err(vault_lock::Refusal::Unanswered) => Err(CkError::rejected(vault_lock::locked())),
     }
 }
@@ -767,7 +769,7 @@ fn refuse_unplanned(
 /// version can't run on this computer.
 fn note_app(run: &UpdateRun, planned: &Planned) {
     if let Some(sentence) = &planned.observed.app_needs_newer_system {
-        run.notice(sentence);
+        run.notice_app_system(sentence);
     }
 }
 
@@ -811,7 +813,13 @@ fn settle(
         let connection = planned.connection.as_deref();
         let review = tokio::task::block_in_place(|| planned.backup.review(connection));
         if let Some((sentence, detail)) = &review.refusal {
-            run.stop("backup_not_possible", sentence, false, Some(detail));
+            run.stop(
+                "backup_not_possible",
+                sentence,
+                false,
+                Some(detail),
+                review.refusal_cause().with_started("no"),
+            );
             return Err(CkError::RenderedExit { exit_code: 2 });
         }
     }
@@ -835,11 +843,22 @@ async fn apply_command(
     let out = out(options);
     if let (Some(run), Some(approved)) = (run, approved) {
         // Nobody is there to enter the password.
-        if vault_lock::look(subc).await == vault_lock::Vault::PasswordNeeded {
+        let (vault, origin) = vault_lock::look_with_causes(subc).await;
+        if vault == vault_lock::Vault::PasswordNeeded {
             run.start(Some(approved), None);
             // The app shows this sentence, and shows no backticks.
             let sentence = vault_lock::locked().replace('`', "");
-            run.stop("vault_locked", &sentence, true, None);
+            let causes = origin.unwrap_or_else(|| {
+                subc_core::causes::one(
+                    subc_core::causes::new(subc_core::causes::setup::VAULT_WAITS_FOR_PASSWORD)
+                        .with_started("no"),
+                )
+            });
+            run.error("vault_locked", &sentence, true, None, &causes);
+            run.end(&update_run::Outcome::new(
+                2,
+                subc_control::UpdateRunResult::Failed,
+            ));
             return Err(CkError::RenderedExit { exit_code: 2 });
         }
     }
@@ -879,6 +898,7 @@ async fn apply_command(
                     "The last update was cut off and is in order again. The update goes on as a new run.",
                     false,
                     None,
+                    subc_core::causes::new(subc_core::causes::setup::UPDATE_RECOVERED).with_started("yes"),
                 );
             }
             summary.hand_over = true;
@@ -919,6 +939,7 @@ async fn apply_command(
                     "An earlier update that was cut off was finished or undone first. Start the update again.",
                     true,
                     None,
+                    subc_core::causes::new(subc_core::causes::setup::UPDATE_RECOVERED).with_started("yes"),
                 );
             }
             out.line("Run `ck upgrade` again to continue.");

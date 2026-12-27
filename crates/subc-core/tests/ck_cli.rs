@@ -815,12 +815,17 @@ fn doctor_document(output: &Output, exit_code: i32) -> Value {
         !findings.iter().any(|f| f["severity"] == "error")
     );
     for finding in findings {
-        let fix = finding.get("fix");
+        let (fix, causes) = (finding.get("fix"), finding.get("causes"));
         assert_eq!(
             finding.as_object().unwrap().len(),
-            6 + usize::from(fix.is_some()),
+            6 + usize::from(fix.is_some()) + usize::from(causes.is_some()),
             "{finding}"
         );
+        if let Some(causes) = causes {
+            let causes = causes.as_array().unwrap();
+            assert!((1..=8).contains(&causes.len()), "{finding}");
+            assert!(causes.iter().all(|cause| cause["code"].is_string()));
+        }
         if let Some(fix) = fix {
             assert!(fix.is_object(), "{finding}");
             assert!(finding["evidence"].is_array(), "{finding}");
@@ -3701,6 +3706,50 @@ fn setup_owned_newer_daemon_refuses_even_when_configuration_is_correct() {
         *index.requests.lock().unwrap(),
         vec!["/index.json", "/index.json"]
     );
+}
+
+#[test]
+fn ck_causes_prints_the_release_list_without_starting() {
+    let root = TempDir::new("ck-offline-causes");
+    let absent = root.join("not-created");
+    let output = Command::new(env!("CARGO_BIN_EXE_ck"))
+        .arg("--causes")
+        .current_dir(root.path())
+        .env("HOME", &absent)
+        .env("USERPROFILE", &absent)
+        .env("XDG_CONFIG_HOME", &absent)
+        .env("XDG_DATA_HOME", &absent)
+        .env("XDG_RUNTIME_DIR", &absent)
+        .env("LOCALAPPDATA", &absent)
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+    assert_eq!(output.stdout, include_bytes!("../causes-ck.json"));
+    assert!(!absent.exists());
+}
+
+#[test]
+fn daemon_causes_prints_the_release_list_without_starting() {
+    let root = TempDir::new("daemon-offline-causes");
+    let absent = root.join("not-created");
+    let output = Command::new(env!("CARGO_BIN_EXE_ck-subc"))
+        .arg("--causes")
+        .env("HOME", &absent)
+        .env("USERPROFILE", &absent)
+        .env("XDG_CONFIG_HOME", &absent)
+        .env("XDG_DATA_HOME", &absent)
+        .env("XDG_RUNTIME_DIR", &absent)
+        .env("SUBC_CGROUP_PLACEMENT", "invalid-must-not-be-read")
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+    assert_eq!(
+        output.stdout,
+        include_bytes!("../../subc-daemon/causes-subc.json")
+    );
+    assert!(!absent.exists());
 }
 
 #[test]
@@ -11307,6 +11356,12 @@ fn assert_exit(output: &Output, expected: i32) {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// The path as `ck` shows it to people: without Windows' `\\\\?\\` in front.
+fn ordinary(path: &Path) -> String {
+    let path = path.display().to_string();
+    path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned()
 }
 
 fn home_connection_file(home: &Path) -> PathBuf {

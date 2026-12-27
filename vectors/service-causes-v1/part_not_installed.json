@@ -1,0 +1,19 @@
+{
+  "code": "unknown_module",
+  "detail": {
+    "causes": [
+      {
+        "code": "part_not_installed",
+        "group": "not_found",
+        "module": "subc",
+        "values": {
+          "module": {
+            "id": "ckbus",
+            "name": "Message Bus"
+          }
+        }
+      }
+    ]
+  },
+  "message": "module_id 'ckbus' is not registered"
+}

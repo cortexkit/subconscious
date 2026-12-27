@@ -34,6 +34,7 @@ struct Scenario {
     record_fix: bool,
     private_ref: Option<String>,
     private_path: Option<String>,
+    cause_project: Option<String>,
     record_stages: bool,
     manifest_sleep_ms: u64,
     log_template: Option<String>,
@@ -59,6 +60,7 @@ impl Default for Scenario {
             record_fix: false,
             private_ref: None,
             private_path: None,
+            cause_project: None,
             record_stages: false,
             manifest_sleep_ms: 0,
             log_template: None,
@@ -192,14 +194,30 @@ fn finding(scenario: &Scenario) -> Finding {
             .unwrap(),
         );
     }
-    Finding::new(
+    let finding = Finding::new(
         id,
         scenario.severity,
         "The fixture state needs repair.",
         evidence,
         fix,
     )
-    .unwrap()
+    .unwrap();
+    match &scenario.cause_project {
+        Some(project)
+            if env::var("CORTEXKIT_DOCTOR_READS")
+                .is_ok_and(|reads| reads.split(',').any(|entry| entry == "causes/v1")) =>
+        {
+            use cortexkit_causes::{Cause, Group, Value};
+            finding
+                .with_causes(vec![
+                    Cause::new("fixture_stale", Group::SETTINGS)
+                        .with_value("project", Value::thing(project)),
+                    Cause::new("store_locked", Group::WAIT).with_module("fixture-store"),
+                ])
+                .unwrap()
+        }
+        _ => finding,
+    }
 }
 
 fn check(scenario: &Scenario, check_kind: &str, fixed: bool) {

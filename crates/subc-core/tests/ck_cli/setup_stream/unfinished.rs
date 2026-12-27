@@ -318,7 +318,10 @@ impl Computer {
 fn rows(left: &[Value]) -> Vec<(&str, &str, bool)> {
     left.iter()
         .map(|row| {
-            assert_eq!(row.as_object().unwrap().len(), 4, "{row}");
+            assert_eq!(row.as_object().unwrap().len(), 5, "{row}");
+            let causes =
+                cortexkit_causes::Causes::from_object(row).expect("unfinished row has causes");
+            assert_eq!(causes.first().module.as_deref(), Some("ck"), "{row}");
             assert!(row["text"].as_str().unwrap().ends_with('.'), "{row}");
             (
                 row["component"].as_str().unwrap(),
@@ -504,6 +507,14 @@ async fn without_a_service_the_vaults_program_is_not_started() {
             ("operator_prompt", "Verify it's you", true),
             ("operator_prompt", "Saved keys", true),
         ]
+    );
+    assert_eq!(
+        report["unfinished"][0]["causes"][0]["code"],
+        "unfinished_confirm_not_set_up"
+    );
+    assert_eq!(
+        report["unfinished"][1]["causes"][0]["code"],
+        "unfinished_vault_protection"
     );
     assert!(!computer.status_looks().exists());
     stack_vectors::sample("status-unfinished", output, 0, |stdout| stdout);

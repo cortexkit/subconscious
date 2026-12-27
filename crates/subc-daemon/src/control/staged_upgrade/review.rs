@@ -3,7 +3,7 @@ use super::{
 };
 use crate::{
     control::upgrade_in_place::prepare_image::PrepareBoot,
-    operator_confirm::{staged_upgrade::Clock, DeclineKey, Outcome},
+    operator_confirm::{staged_upgrade::Clock, DeclineKey, Outcome, Reason, StagedApprovalRefusal},
     privileged_prompt::{gate_question, PrivilegedOperation},
     router::{RouteCtx, RouterError},
     supervise::handover::HexBytes,
@@ -118,7 +118,8 @@ impl ControlHandler {
             if !self.confirms_every_restart() {
                 let Some(expires_at_monotonic_ns) = options.clock.approval_expiry() else {
                     return Ok(PrepareReview::Refused(
-                        Outcome::unavailable("approval_clock").frame(frame),
+                        Outcome::unavailable(Reason::StagedUpgrade(StagedApprovalRefusal::Clock))
+                            .frame(frame),
                     ));
                 };
                 // Reading the release lists takes a moment.
@@ -152,7 +153,8 @@ impl ControlHandler {
             details,
         ) else {
             return Ok(PrepareReview::Refused(
-                Outcome::unavailable("prompt_text").frame(frame),
+                Outcome::unavailable(Reason::StagedUpgrade(StagedApprovalRefusal::PromptText))
+                    .frame(frame),
             ));
         };
         let mut review = self
@@ -198,11 +200,11 @@ impl ControlHandler {
         }
         let unavailable = |reason| {
             Ok(PrepareReview::Refused(
-                Outcome::unavailable(reason).frame(frame),
+                Outcome::unavailable(Reason::StagedUpgrade(reason)).frame(frame),
             ))
         };
         let Some(expires_at_monotonic_ns) = outcome.staged_expires_at else {
-            return unavailable("approval_clock");
+            return unavailable(StagedApprovalRefusal::Clock);
         };
         let remaining = || {
             let now = options.clock.now()?;
@@ -211,12 +213,12 @@ impl ControlHandler {
                 .filter(|ns| *ns != 0)
         };
         let Some(ns) = remaining() else {
-            return unavailable("approval_expired");
+            return unavailable(StagedApprovalRefusal::Expired);
         };
         match tokio::time::timeout(Duration::from_nanos(ns), check_path()).await {
             Ok(Ok(())) => (),
             Ok(Err(refusal)) => return refuse(refusal),
-            Err(_) => return unavailable("approval_expired"),
+            Err(_) => return unavailable(StagedApprovalRefusal::Expired),
         }
         // Work may have started while the person was deciding. This is the last
         // check before the approval is issued.
@@ -224,7 +226,7 @@ impl ControlHandler {
             return refuse(refusal);
         }
         if remaining().is_none() {
-            return unavailable("approval_expired");
+            return unavailable(StagedApprovalRefusal::Expired);
         }
         Ok(PrepareReview::Reviewed(ReviewedPrepare {
             request,

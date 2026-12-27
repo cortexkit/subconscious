@@ -37,6 +37,8 @@ against scripted replies of the modules. "Studio" is the other computer. The
 | `pending-changes.jsonl` | This computer has changes that aren't saved yet with the main computer it used before. |
 | `contents-unread.jsonl` | It can't be read what this computer has. |
 
+Failures carry `causes` beside their original text; the report puts causes on the rows for Fonsos that stay behind.
+
 The test compares every recording byte for byte:
 
 ```sh

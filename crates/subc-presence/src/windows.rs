@@ -33,9 +33,13 @@ use windows::{
                 IUserConsentVerifierInterop, RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED,
             },
         },
-        UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, DispatchMessageW, GetForegroundWindow, PeekMessageW,
-            TranslateMessage, MSG, PM_REMOVE, WS_EX_TOPMOST, WS_OVERLAPPED,
+        UI::{
+            Input::KeyboardAndMouse::{SendInput, INPUT, INPUT_MOUSE},
+            WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
+                PeekMessageW, SetForegroundWindow, TranslateMessage, MSG, PM_REMOVE, WS_EX_TOPMOST,
+                WS_OVERLAPPED,
+            },
         },
     },
 };
@@ -190,6 +194,36 @@ fn middle_of_screen() -> (i32, i32) {
     ((area.left + area.right) / 2, (area.top + area.bottom) / 2)
 }
 
+/// Let the question that opens over `window` have the keyboard. Otherwise it stands
+/// in front, but what the person types for it, even a PIN, goes to the program they
+/// used before.
+///
+/// Windows lets a background program take the keyboard only if the last input was
+/// for it. An empty mouse event counts as such an input and moves nothing. Somebody
+/// who is typing or clicking at that moment can still win, so this tries again for a
+/// moment. If Windows goes on refusing, the question opens anyway: without it nobody
+/// could confirm anything.
+#[allow(unsafe_code)]
+fn take_keyboard(window: HWND) {
+    let nothing = INPUT {
+        r#type: INPUT_MOUSE,
+        ..Default::default()
+    };
+    for _ in 0..10 {
+        // SAFETY: the array holds initialized values of the size that is passed, and
+        // the window belongs to the calling thread.
+        unsafe {
+            SendInput(&[nothing], size_of::<INPUT>() as i32);
+            let _ = SetForegroundWindow(window);
+            if GetForegroundWindow() == window {
+                return;
+            }
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    tracing::warn!("Windows didn't give the keyboard to the question");
+}
+
 struct Owner {
     close: mpsc::Sender<()>,
     thread: Option<thread::JoinHandle<()>>,
@@ -232,6 +266,7 @@ impl Owner {
                     let _ = ready.send(Err(()));
                     return;
                 };
+                take_keyboard(window);
                 state.lock().unwrap_or_else(|e| e.into_inner()).window = Some(window.0 as usize);
                 let _ = ready.send(Ok(()));
                 loop {

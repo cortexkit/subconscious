@@ -1,6 +1,7 @@
 use crate::caller_identity::CallerIdentity;
 use crate::privileged_prompt::{gate_question, Question};
 use subc_config::Digest;
+use subc_control::config::SafetyLevel;
 use subc_protocol::consent::{ConsentRequest, ConsentResponse};
 
 use super::{
@@ -157,6 +158,7 @@ impl ApprovalChallenge {
                 Some(Question {
                     shown: prompt.clone(),
                     record: record.clone(),
+                    asked_by: None,
                 })
             }
             Self::Phone { .. } => None,
@@ -168,21 +170,34 @@ impl ApprovalChallenge {
 /// of `begin_approval` still receive an interactive challenge.
 pub(crate) enum ApplyChallenge {
     Interactive(ApprovalChallenge),
-    WithoutPresence { attempt: u64 },
+    SettingsPresence {
+        attempt: u64,
+        question: Question,
+        local_available: bool,
+    },
+    WithoutPresence {
+        attempt: u64,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ApplyPresence {
+    Local,
+    AnyDevice,
 }
 
 impl ApplyChallenge {
     pub(crate) fn attempt(&self) -> u64 {
         match self {
             Self::Interactive(challenge) => challenge.attempt(),
-            Self::WithoutPresence { attempt } => *attempt,
+            Self::SettingsPresence { attempt, .. } | Self::WithoutPresence { attempt } => *attempt,
         }
     }
 
     pub(super) fn into_interactive(self) -> Result<ApprovalChallenge> {
         match self {
             Self::Interactive(challenge) => Ok(challenge),
-            Self::WithoutPresence { .. } => Err(unavailable()),
+            Self::SettingsPresence { .. } | Self::WithoutPresence { .. } => Err(unavailable()),
         }
     }
 }
@@ -319,7 +334,7 @@ impl PendingPlan {
             && self.edits.is_some()
             && self.decided_rows().next().is_none()
             && changes.launch_manifests.is_empty()
-            && changes.apply_plan["review"].is_null()
+            && reviews_nothing(changes)
             && self.changed.iter().all(|key| {
                 matches!(
                     key,
@@ -415,7 +430,7 @@ impl PendingPlan {
         self.kind == PlanKind::Change
             && !self.desktop_only()
             && changes.affected_projects.is_empty()
-            && changes.apply_plan["review"].is_null()
+            && reviews_nothing(changes)
             && changes.apply_plan["replaces_invalid_layer"].is_null()
     }
 
@@ -440,6 +455,9 @@ impl PendingPlan {
             && self.writes_only_unchanged_level_values()
         {
             return gate_question(WRITE_LEVEL, None, &[], caller, details);
+        }
+        if let Some(text) = self.level_question() {
+            return gate_question(&text, None, &[], caller, details);
         }
         let mut fields = changes
             .fields
@@ -475,6 +493,65 @@ impl PendingPlan {
             return None;
         }
         setting_list::field_question(&self.view, field, caller, details, titled_module)
+    }
+}
+
+impl PendingPlan {
+    /// The question about a whole safety level. The service works out every value
+    /// of such a plan itself, from the approved declarations, so the level's name
+    /// says what changes, also when that is more than a question can list.
+    fn level_question(&self) -> Option<String> {
+        let plan = self.edits.as_ref()?.level_plan?;
+        let changes = &self.view.plan.changeset;
+        if self.decided_rows().next().is_some()
+            || !changes.launch_manifests.is_empty()
+            || !self.user_layer_only()
+            || changes
+                .fields
+                .iter()
+                .any(|field| field.project_id.is_some() || !field.reasons.is_empty())
+        {
+            return None;
+        }
+        let from = plan
+            .matched
+            .map(|level| format!(" from {}", level_name(level)))
+            .unwrap_or_default();
+        let count = changes
+            .fields
+            .iter()
+            .filter(|field| !super::plan_texts::writes_unchanged_value(&self.view, field))
+            .count();
+        let settings = match count {
+            0 => return None,
+            1 => "1 setting changes".into(),
+            count => format!("{count} settings change"),
+        };
+        Some(format!(
+            "Change the safety level{from} to {}. {settings}.",
+            level_name(plan.level)
+        ))
+    }
+}
+
+/// Whether nothing in the plan needs the review. The checksums of the project
+/// list, which a plan with edits carries for the check at its apply, stand in
+/// `review`, too, but a person decides nothing about them.
+fn reviews_nothing(changes: &subc_config::Changeset) -> bool {
+    match &changes.apply_plan["review"] {
+        serde_json::Value::Null => true,
+        serde_json::Value::Object(review) => review.keys().all(|member| member == "edit_registry"),
+        _ => false,
+    }
+}
+
+fn level_name(level: SafetyLevel) -> &'static str {
+    match level {
+        SafetyLevel::Open => "Open",
+        SafetyLevel::Balanced => "Balanced",
+        SafetyLevel::Careful => "Careful",
+        SafetyLevel::Locked => "Locked",
+        other => other.as_str(),
     }
 }
 
@@ -552,7 +629,7 @@ impl ConfigGate {
         current: &GateSnapshot,
         facts: &ApprovalFacts,
     ) -> Result<ApprovalChallenge> {
-        self.begin_apply_approval(digest, store, current, facts, false, None)?
+        self.begin_apply_approval(digest, store, current, facts, None, None)?
             .into_interactive()
     }
 
@@ -562,7 +639,7 @@ impl ConfigGate {
         store: &mut ConfigStore,
         current: &GateSnapshot,
         facts: &ApprovalFacts,
-        wire_apply: bool,
+        wire_apply: Option<ApplyPresence>,
         titled_module: Option<&str>,
     ) -> Result<ApplyChallenge> {
         let plan = self
@@ -590,6 +667,8 @@ impl ConfigGate {
         }
         self.next_attempt = self.next_attempt.checked_add(1).ok_or_else(unavailable)?;
         let id = self.next_attempt;
+        let ask_devices = matches!(wire_apply, Some(ApplyPresence::AnyDevice));
+        let wire_apply = wire_apply.is_some();
         let settings = daemon_settings::settings_changes(self.daemon_view.as_ref());
         let details = daemon_settings::question_details(self.daemon_view.as_ref());
         let proxy = plan.proxy_change(store);
@@ -644,9 +723,14 @@ impl ConfigGate {
                         "Approve the settings change",
                     )
                 };
-                let question =
-                    gate_question(&description, Some(plain), &[], &facts.caller, details)
-                        .ok_or_else(unavailable)?;
+                let caller = match channel {
+                    subc_config::ApprovalChannel::AttestedDesktop => {
+                        facts.caller.clone().recognised_alfonso()
+                    }
+                    _ => facts.caller.clone(),
+                };
+                let question = gate_question(&description, Some(plain), &[], &caller, details)
+                    .ok_or_else(unavailable)?;
                 (
                     Surface::Desktop { channel },
                     ApplyChallenge::Interactive(ApprovalChallenge::Desktop {
@@ -719,17 +803,27 @@ impl ConfigGate {
             })
             .flatten()
         {
-            if !facts.os_prompt_available {
-                return Err(unavailable());
-            }
-            (
-                Surface::Os,
+            // Only a settings question that fits unchanged can be repeated on devices.
+            let challenge = if ask_devices
+                && plan.only_settings()
+                && proxy.is_none()
+                && crate::operator_confirm::valid_summary(&question.shown)
+            {
+                ApplyChallenge::SettingsPresence {
+                    attempt: id,
+                    question,
+                    local_available: facts.os_prompt_available,
+                }
+            } else if facts.os_prompt_available {
                 ApplyChallenge::Interactive(ApprovalChallenge::OsPrompt {
                     attempt: id,
                     prompt: question.shown,
                     record: question.record,
-                }),
-            )
+                })
+            } else {
+                return Err(unavailable());
+            };
+            (Surface::Os, challenge)
         } else {
             let phone = facts
                 .phone

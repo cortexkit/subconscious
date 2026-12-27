@@ -14,7 +14,11 @@ struct ServiceFixture {
 
 impl ServiceFixture {
     async fn new(provider: Arc<dyn OperatorProvider>) -> Self {
-        let f = privileged_fixture(provider, OperatorLimits::default());
+        Self::with_limits(provider, OperatorLimits::default()).await
+    }
+
+    async fn with_limits(provider: Arc<dyn OperatorProvider>, limits: OperatorLimits) -> Self {
+        let f = privileged_fixture(provider, limits);
         let (client, client_rx) = ctx_fn(800);
         let desktop = Desktop::watch(&f, 801).await;
         let relay = Relay::register(&f, &[ANY, REVIEW], true).await;
@@ -212,6 +216,81 @@ async fn service_review_desktop_approval_replaces_the_plain_prompt_with_a_fresh_
 #[tokio::test]
 async fn service_review_paired_approval_wins_during_the_desktop_handoff() {
     desktop_handoff("handoff").await;
+}
+
+#[tokio::test]
+async fn service_review_expiry_releases_queued_devices_during_stuck_desktop_handoff() {
+    let (provider, mut events) =
+        Controlled::new(ProviderResult::Approved, false, true, Duration::ZERO);
+    let mut service = ServiceFixture::with_limits(
+        Arc::new(provider.clone()),
+        OperatorLimits {
+            stuck_grace: Duration::from_millis(50),
+            ..Default::default()
+        },
+    )
+    .await;
+    let mut next = service.f.module("next", 61, "nonce").await;
+    let confirms = service.f.forwarding.operator_confirms();
+    let task = service.request(restart(9));
+    let (carrier, offer) = service.opening().await;
+    assert!(matches!(event(&mut events).await, Event::Shown(_)));
+    send(
+        &service.f,
+        &service.desktop.ctx,
+        service.desktop.answer(&offer, "approve"),
+    )
+    .await;
+    assert_eq!(
+        event(&mut events).await,
+        Event::Withdraw("desktop_review".into())
+    );
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while confirms.lock().stuck.is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    assert!(service
+        .f
+        .request(&next, 7, "queued question")
+        .await
+        .is_empty());
+    {
+        let state = confirms.lock();
+        assert!(state.review_prompt_busy);
+        assert!(state.prompt.is_none());
+        assert_eq!(state.queue.len(), 1);
+    }
+    assert!(service.relay.rx.try_recv().is_err());
+
+    confirms.set_review_wall_ms_for_test(offer["expires_at_ms"].as_u64().unwrap());
+    assert_reason(&decision(task).await, "timeout");
+    let question = loop {
+        let outbound = receive(&mut service.relay.rx).await;
+        if outbound.header.ty == FrameType::Request {
+            break outbound;
+        }
+        check_control_frame(&outbound, FrameType::Cancel, carrier.header.corr);
+    };
+    assert_eq!(body(&question)["summary"], "queued question");
+    assert!(
+        confirms.lock().stuck.is_some(),
+        "review expiry must not wait for the OS call"
+    );
+    assert!(events.try_recv().is_err());
+    service
+        .relay
+        .reply(
+            &service.f,
+            question.header.corr,
+            json!({"op":"presence.request","outcome":"verified","device":DEVICE}),
+        )
+        .await;
+    assert_eq!(body(&receive(&mut next.rx).await)["outcome"], "confirmed");
+    provider.release();
 }
 
 #[tokio::test]

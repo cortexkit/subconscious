@@ -7,6 +7,7 @@
 use std::{borrow::Cow, error::Error, fmt, io};
 
 use super::proxy;
+use crate::causes::{self, setup as words};
 
 /// What a person reads when another installer holds the install lock.
 pub const SETUP_RUNNING: &str =
@@ -124,6 +125,24 @@ impl BootstrapError {
                 "setup_unavailable"
             }
         }
+    }
+
+    pub(super) fn cause(&self) -> cortexkit_causes::Cause {
+        use BootstrapErrorClass as Class;
+        causes::new(match self.class {
+            Class::DownloadFailed | Class::UnknownCertificate => words::DOWNLOAD_FAILED,
+            Class::ListUnusable => words::LIST_NOT_USABLE,
+            Class::SetupTooNew => words::INSTALLER_TOO_NEW,
+            Class::DownloadDamaged => words::DOWNLOAD_DAMAGED,
+            Class::NoSpace => words::DISK_TOO_FULL,
+            Class::CannotWrite => words::FILES_NOT_SAVED,
+            Class::UnsupportedComputer => words::COMPUTER_NOT_SUPPORTED,
+            Class::OtherCk => words::OTHER_CK_IN_THE_WAY,
+            Class::OtherApp => words::OTHER_APP_IN_THE_WAY,
+            Class::SetupRunning => words::OTHER_INSTALLER_RUNNING,
+            Class::UnknownFiles => words::FOLDER_HAS_UNKNOWN_FILES,
+            Class::SetupUnavailable => words::SETUP_DID_NOT_START,
+        })
     }
 
     pub fn sentence(&self) -> Cow<'static, str> {
@@ -256,6 +275,7 @@ mod tests {
             &error.sentence(),
             error.retry(),
             error.detail(),
+            &error.causes(),
         );
         assert_eq!(stream.finish(i32::from(error.exit_code())), 2);
         let recorded = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();

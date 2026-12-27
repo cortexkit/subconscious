@@ -22,7 +22,7 @@ use std::{
 
 use super::{
     journal::{self, paths, Action, Liveness, Locked, Owner, Record, Snapshot, State},
-    undo::{require_installer_idle, Confirmed, UndoCandidate, UndoStep, CHANGED},
+    undo::{require_installer_idle, Confirmed, UndoCandidate, UndoStep},
     Windows,
 };
 use crate::{
@@ -94,13 +94,13 @@ impl Windows {
     }
 
     /// Check everything that can be checked before anything stops, and ask the
-    /// person. Returns the question, if there was one.
+    /// person. Returns the question.
     pub(super) fn ask_undo(
         &self,
         plan: &UndoCandidate,
         in_place: Option<Box<dyn InPlaceService>>,
         restored: &mut Vec<PathBuf>,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<(String, bool), String> {
         self.ask_undo_with(
             plan,
             &System {
@@ -121,7 +121,7 @@ impl Windows {
         &self,
         update: &UndoCandidate,
         env: &impl Environment,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<(String, bool), String> {
         self.check_before_stop(update, env)?;
         let _stack = env.lock_for(true)?;
         self.how_to_undo(update, env)?.confirm(update, env)
@@ -651,22 +651,26 @@ struct How {
 }
 
 impl How {
-    /// Ask the person, if that is needed. Returns the question.
+    /// Say what the undo does and what gets lost, and ask. Whether the person has
+    /// to prove for this that it's them is a setting. Returns the question, and
+    /// whether they had to.
     fn confirm(
         &self,
         update: &UndoCandidate,
         env: &impl Environment,
-    ) -> Result<Option<String>, String> {
-        if !env.undo_needs_confirmation() {
-            return Ok(None);
-        }
+    ) -> Result<(String, bool), String> {
         let question = update.prompt(
             env.platform() == RuntimePlatform::Windows,
             self.person_stopped,
             self.takes_back,
         );
-        env.confirm_undo(&question)?;
-        Ok(Some(question))
+        let verify = env.undo_needs_confirmation();
+        if verify {
+            env.confirm_undo(&question)?;
+        } else {
+            env.ask_plainly(&question)?;
+        }
+        Ok((question, verify))
     }
 }
 
@@ -859,6 +863,11 @@ trait Environment {
     fn undo_needs_confirmation(&self) -> bool {
         true
     }
+    /// Show `text`, and take a yes or a no at the terminal. A script gets only
+    /// the text.
+    fn ask_plainly(&self, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
     fn person_stopped_for_upgrade(&self) -> Result<bool, String> {
         Ok(false)
     }
@@ -959,13 +968,7 @@ impl Environment for System<'_> {
     }
     fn confirm_undo(&self, text: &str) -> Result<(), String> {
         if let Some(confirmed) = self.confirmed {
-            // The question names all that this undo does and everything that
-            // gets lost, so a yes to another question is none to this one.
-            return if confirmed.question.as_deref() == Some(text) {
-                Ok(())
-            } else {
-                Err(CHANGED.into())
-            };
+            return confirmed.covers(text, true);
         }
         eprintln!("Waiting for you to verify it's you on this computer to undo the update.");
         #[cfg(feature = "test-support")]
@@ -974,6 +977,26 @@ impl Environment for System<'_> {
             return Ok(());
         }
         self.confirm(text)
+    }
+    fn ask_plainly(&self, text: &str) -> Result<(), String> {
+        use std::io::{stderr, stdin, IsTerminal, Write};
+        if let Some(confirmed) = self.confirmed {
+            return confirmed.covers(text, false);
+        }
+        eprintln!("{text}");
+        if !(stdin().is_terminal() && stderr().is_terminal()) {
+            return Ok(());
+        }
+        eprint!("Go on? [y/N] ");
+        let mut answer = String::new();
+        stderr()
+            .flush()
+            .and_then(|()| stdin().read_line(&mut answer))
+            .map_err(|error| format!("couldn't read your answer: {error}"))?;
+        match answer.trim().to_ascii_lowercase().as_str() {
+            "y" | "yes" => Ok(()),
+            _ => Err("Nothing was done: you didn't say yes.".into()),
+        }
     }
     fn undo_needs_confirmation(&self) -> bool {
         crate::setup::owner_control::update_undo_needs_confirmation(

@@ -200,7 +200,8 @@ pub(super) fn classify(
                     "owner_liveness": liveness,
                 }),
             )
-            .for_subject(snapshot.id),
+            .for_subject(snapshot.id)
+            .with_fact("title", cortexkit_causes::Value::name(title)),
         );
     }
     result

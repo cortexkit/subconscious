@@ -27,6 +27,7 @@ pub mod caller_identity;
 mod caller_placement;
 pub(crate) mod capability_requirements;
 mod catalog_manifest_store;
+mod causes;
 #[cfg(target_os = "linux")]
 mod cgroup_recovery;
 mod child_output;
@@ -98,6 +99,7 @@ pub mod watchdog;
 #[cfg(feature = "bench-harness")]
 pub mod bench_harness;
 
+pub use causes::CAUSES_JSON;
 pub use control::{ControlHandler, MIN_SUPPORTED_VERSION};
 pub use forwarding::{ForwardingError, ForwardingTable, ModuleEndpointId};
 // The frame codec now lives in its natural homes: the `Frame` data type in

@@ -11,5 +11,5 @@
 {"component":"aft","schema":"ck.setup.event/v1","seq":11,"state":"done","text":"already current","type":"part"}
 {"component":"insula","schema":"ck.setup.event/v1","seq":12,"state":"done","text":"already current","type":"part"}
 {"component":"claustrum","schema":"ck.setup.event/v1","seq":13,"state":"done","text":"already current","type":"part"}
-{"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":14,"settings_path":"/example/config/cortexkit/subc.jsonc","settings_protection":{"reason":"Agent Foundational Toolkit starts with settings that somebody added by hand.","state":"off"},"type":"summary"}
+{"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":14,"settings_path":"/example/config/cortexkit/subc.jsonc","settings_protection":{"causes":[{"code":"protection_needs_review","group":"settings","module":"ck"}],"reason":"Agent Foundational Toolkit starts with settings that somebody added by hand.","state":"off"},"type":"summary"}
 {"exit_code":0,"schema":"ck.setup.event/v1","seq":15,"type":"end"}

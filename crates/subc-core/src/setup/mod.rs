@@ -43,6 +43,7 @@ pub(crate) mod install_journal;
 #[doc(hidden)]
 pub use install_journal::with_plan_digest;
 pub(crate) mod install_lock;
+pub(crate) mod listed_formats;
 mod local_mcp;
 pub(crate) mod macos_version;
 mod messages;
@@ -58,7 +59,7 @@ mod kept_app;
 #[cfg(all(feature = "key-list", feature = "test-support"))]
 mod key_list;
 pub(crate) mod known_digests;
-pub(crate) use inventory::{undo_rows, UndoRow};
+pub(crate) use inventory::{path_for_people, undo_rows, UndoRow};
 #[cfg(all(feature = "key-list", feature = "test-support"))]
 #[doc(hidden)]
 pub use key_list::{
@@ -180,9 +181,9 @@ pub use macos_version::{macos_too_old, unreadable_macos, MacosTooOld};
 #[doc(hidden)]
 pub use model::UpgradeObserved;
 pub use model::{
-    version_transition, AlphaTarget, Component, ComponentState, PlanOutcome, PlatformObservation,
-    SetupComputer, SetupObserved, SetupOperation, SetupRequest, UpgradeOperation, UpgradeState,
-    UpgradeTarget,
+    programs_emulated, version_transition, AlphaTarget, Component, ComponentState, PlanOutcome,
+    PlatformObservation, SetupComputer, SetupObserved, SetupOperation, SetupRequest,
+    UpgradeOperation, UpgradeState, UpgradeTarget,
 };
 #[doc(hidden)]
 pub use planner::{parts_waiting_for_update, plan_setup_for_stream};

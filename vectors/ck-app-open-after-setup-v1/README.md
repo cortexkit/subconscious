@@ -9,6 +9,7 @@ trailing newline. See the
 `reason` and comes with exit code 1. A sentence that tells the person how to
 open Alfonso by hand differs per system; those files end in `-macos`,
 `-windows` or `-linux`. `files` is present only for `files_differ`.
+The refusal answers also record the causes, without putting any of those file paths in the facts.
 
 Regenerate from the repository root, then inspect the diff:
 

@@ -1,6 +1,7 @@
 //! Bounded, read-only diagnostics for the local stack and its daemon.
 
 mod account_checks;
+mod cause_facts;
 mod fix;
 mod host;
 #[cfg(target_os = "linux")]

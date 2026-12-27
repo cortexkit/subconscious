@@ -5,14 +5,17 @@ use std::{
     time::Duration,
 };
 
+use cortexkit_causes::Started;
 use serde_json::{json, Value};
+use subc_core::causes::{self, hub};
 use subc_core::setup::callosum;
 use subc_protocol::ErrorBody;
 use tokio::time::{self, Instant};
 
 use super::{
-    connection_choice, discover_connection_file, format_json_output, open_management,
-    response_budget, terminal_safe_string, CkClient, CkError, Command, JsonOutput,
+    connection_choice, discover_connection_file, format_json_output, response_budget,
+    terminal_safe_string, BindIdentity, CkClient, CkError, ClientControlRequest,
+    ClientControlResponse, Command, FrameType, JsonOutput, RouteHandle, RouteTarget, CK_HARNESS,
     CONTROL_RESPONSE_TIMEOUT,
 };
 
@@ -115,7 +118,7 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
 
 #[derive(Debug)]
 enum CallFailure {
-    RouteUnavailable,
+    RouteRefused(Option<ErrorBody>),
     NoReply,
     Refused(ErrorBody),
 }
@@ -129,9 +132,17 @@ impl From<CkError> for CallFailure {
 impl CallFailure {
     fn route_unavailable(&self) -> bool {
         match self {
-            Self::RouteUnavailable => true,
+            Self::RouteRefused(_) => true,
             Self::Refused(refusal) => refusal.code == "fed_target_unavailable",
             Self::NoReply => false,
+        }
+    }
+
+    fn causes(&self, module: &str) -> Vec<Value> {
+        match self {
+            Self::RouteRefused(Some(error)) => hub::relayed(error.detail.as_ref(), "subc"),
+            Self::Refused(error) => hub::relayed(error.detail.as_ref(), module),
+            _ => Vec::new(),
         }
     }
 }
@@ -165,12 +176,7 @@ impl ModuleCalls for CkClient {
         method: &str,
         params: Value,
     ) -> Result<Value, CallFailure> {
-        let route = open_management(self, module, "hub")
-            .await
-            .map_err(|error| match error {
-                CkError::Rejected { .. } => CallFailure::RouteUnavailable,
-                _ => CallFailure::NoReply,
-            })?;
+        let route = open_hub_route(self, module).await?;
         let timeout = if matches!(method, HUB_SET | join::APPLY | join::CANCEL) {
             CONTROL_RESPONSE_TIMEOUT + response_budget::operator()
         } else {
@@ -216,6 +222,40 @@ impl ModuleCalls for CkClient {
         .await
         .ok()
         .flatten()
+    }
+}
+
+async fn open_hub_route(client: &mut CkClient, module: &str) -> Result<RouteHandle, CallFailure> {
+    let request = ClientControlRequest::RouteOpen {
+        busy_refusals: None,
+        target: RouteTarget::ManagementSurface {
+            module_id: module.to_owned(),
+        },
+        identity: BindIdentity::new(CK_HARNESS, "hub"),
+        consumer_identity: None,
+        consumer_capabilities: None,
+        role_versions: None,
+        admission_facts: None,
+        scope: None,
+    };
+    let frame = client
+        .rpc_frame_with_timeout(request, CONTROL_RESPONSE_TIMEOUT)
+        .await?;
+    if frame.header.ty == FrameType::Error {
+        return Err(CallFailure::RouteRefused(
+            serde_json::from_slice(&frame.body).ok(),
+        ));
+    }
+    match serde_json::from_slice(&frame.body) {
+        Ok(ClientControlResponse::RouteOpen {
+            route_channel,
+            route_epoch,
+            ..
+        }) => Ok(RouteHandle {
+            channel: route_channel,
+            epoch: route_epoch,
+        }),
+        _ => Err(CallFailure::NoReply),
     }
 }
 
@@ -282,7 +322,7 @@ fn switch_failure(action: &str, error: &CallFailure) -> CkError {
             "fed_target_unavailable" => "the target is unavailable. Try again when it reconnects.",
             _ => "Connected Devices refused the hub change.",
         },
-        CallFailure::RouteUnavailable => "the Connected Devices route is unavailable.",
+        CallFailure::RouteRefused(_) => "the Connected Devices route is unavailable.",
         CallFailure::NoReply => {
             return message(
                 "Connected Devices did not confirm the hub change. Check `ck hub status` before retrying.",
@@ -424,7 +464,7 @@ async fn run_with(
         // answer was lost, keep the hold so Fonso moves cannot race the switch.
         if matches!(
             error,
-            CallFailure::Refused(_) | CallFailure::RouteUnavailable
+            CallFailure::Refused(_) | CallFailure::RouteRefused(_)
         ) && calls.call(REGISTRY, CANCEL, json!({})).await.is_err()
         {
             output_line(
@@ -498,7 +538,12 @@ async fn monitor(
         }
         last = Some(progress);
     }
-    let last = last.unwrap_or_else(|| status::Progress::unknown(initial_roster));
+    let mut last = last.unwrap_or_else(|| status::Progress::unknown(initial_roster));
+    let cause = match initial_roster.main_computer() {
+        Some(old) if last.waits_for_join() => old.cause(hub::MOVE_WAITS_FOR_JOIN),
+        _ => causes::new(hub::MOVE_WAIT_EXPIRED),
+    };
+    last.causes = Some(cause.with_started(Started::YES).into());
     last.render(output.json_output, output.out)?;
     match initial_roster.main_computer() {
         // A move asks nobody to join, so this doesn't end by itself.

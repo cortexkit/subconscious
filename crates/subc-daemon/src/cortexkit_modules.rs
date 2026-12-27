@@ -85,6 +85,7 @@ const MODULES: &[Module] = &[
     Module::new("inspect", "Process Inspector", &[]),
     Module::new("insula", "Usage Limits", &[]),
     Module::new("magic-context", "Context and Memory Manager", &[]),
+    Module::new("mcp-stdio-adapter", "Local MCP Servers", &[]),
     Module::new("motor", "Remote Builds", &[]),
     Module::new("nats-hub", "Message Bus Hub", &[]),
     Module::new("nats-server", "Message Bus Server", &[]),

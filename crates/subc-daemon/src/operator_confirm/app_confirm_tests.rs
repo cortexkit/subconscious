@@ -136,6 +136,20 @@ async fn reply(f: &Fixture, ctx: &RouteCtx, request: Frame) -> Frame {
     reply
 }
 
+fn assert_backoff_sample(mut reply: Frame) {
+    let mut body: ErrorBody = serde_json::from_slice(&reply.body).unwrap();
+    let detail = body.detail.as_mut().unwrap();
+    let delay = detail["retry_after_ms"].as_u64().unwrap();
+    let until = &mut detail["causes"][0]["values"]["until"];
+    let deadline = until.as_u64().unwrap();
+    let now = crate::stderr_tail::unix_ms(std::time::SystemTime::now());
+    assert!(deadline > now && deadline <= now + delay);
+    // Keep the relative delay exact and fix only the wall clock in the sample.
+    *until = json!(1_800_000_000_000_u64 + delay);
+    reply.body = serde_json::to_vec(&body).unwrap();
+    assert_sample::<ErrorBody>(&reply, FrameType::Error, sample!("backoff"));
+}
+
 fn assert_sample<T: DeserializeOwned + Serialize>(reply: &Frame, ty: FrameType, sample: &[u8]) {
     assert_eq!(reply.header.ty, ty);
     assert_eq!(
@@ -345,11 +359,11 @@ async fn app_confirm_three_declines_back_off_only_that_caller() {
         assert_sample::<ErrorBody>(&declined, FrameType::Error, sample!("operator-declined"));
     }
     let backoff = reply(&f, &client, request(94)).await;
-    assert_sample::<ErrorBody>(&backoff, FrameType::Error, sample!("backoff"));
+    assert_backoff_sample(backoff);
     let approval_backoff = reply(&f, &client, approval_request(97)).await;
-    assert_sample::<ErrorBody>(&approval_backoff, FrameType::Error, sample!("backoff"));
+    assert_backoff_sample(approval_backoff);
     let grant_backoff = reply(&f, &client, grant_request(98)).await;
-    assert_sample::<ErrorBody>(&grant_backoff, FrameType::Error, sample!("backoff"));
+    assert_backoff_sample(grant_backoff);
     assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
 
     let (other, _rx) = ctx_fn(102);

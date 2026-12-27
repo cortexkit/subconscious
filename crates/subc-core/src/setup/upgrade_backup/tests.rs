@@ -6,7 +6,10 @@ use crate::{
         update::{ChangeAction, ChangeState, UpdateMetadata},
     },
 };
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use cortexkit_release_index::kept;
 use cortexkit_test_support::ScratchDir;
+use ed25519_dalek::{Signer as _, SigningKey};
 use serde_json::{json, Value};
 use std::{fs, io::Write};
 
@@ -184,11 +187,6 @@ fn upgrade_undo_discards_the_new_mc_store_floor_without_a_binary_format_map() {
 
 #[test]
 fn upgrade_undo_checks_named_formats_and_store_floors_against_the_prior_release() {
-    use crate::{
-        setup::{Component, UpgradeTarget},
-        window::RevertOutcome,
-    };
-
     for (prior, store_floor, refusal) in [
         (Some(2), 3, None),
         (Some(3), 3, None),
@@ -208,123 +206,235 @@ fn upgrade_undo_checks_named_formats_and_store_floors_against_the_prior_release(
             Some("state.sqlite floor 4, restored image reads 3"),
         ),
     ] {
-        let root = ScratchDir::new("upgrade-undo-named-formats");
-        let bin = root.join("bin");
-        subc_os::create_private_directory_exclusive(&bin).unwrap();
-        let module = "synapse";
-        let data_home = root.join("data");
-        let folder = data_home.join("cortexkit").join(module);
-        fs::create_dir_all(folder.parent().unwrap()).unwrap();
-        subc_os::create_private_directory_exclusive(&folder).unwrap();
-        let config = root.join("subc.jsonc");
-        fs::write(
-            &config,
-            json!({"version":1,"storage":{"backend":"sqlite","data_home":data_home}}).to_string(),
-        )
-        .unwrap();
-
-        let target = |binary, module_id| ManagedUpgradeTarget {
-            target: UpgradeTarget {
-                component: Component::Synapse,
-                binary,
-                module_id,
-            },
-            destination: bin.join(format!("{binary}{}", std::env::consts::EXE_SUFFIX)),
-            installed_version: "1.0.0".into(),
-            installed_archive_sha256: None,
-            registration_channel_missing: false,
-            waiting_archive_sha256: None,
-        };
-        let primary = target("ck-synapse", Some(module));
-        let companion = target("ck-synapse-worker-llama", None);
-        let destination = &companion.destination;
-        write_owned_fixture_file(destination, b"prior executable");
-        let mut inventory = inventory(&root);
-        let mut row = json!({"stores":{"state.sqlite":3}});
-        if let Some(prior) = prior {
-            row["formats"] = json!({"agent-grants":prior});
-        }
-        inventory.record(
-            "managed-binary",
-            &primary.destination,
-            row.as_object().unwrap().clone(),
-        );
-        inventory.record(
-            "managed-binary",
-            destination,
-            json!({"formats":{"agent-grants":9}})
-                .as_object()
-                .unwrap()
-                .clone(),
-        );
-        inventory.save().unwrap();
-
-        let next: ReleaseIndex = serde_json::from_value(json!({
-            "schema": 1, "channel": "alpha", "generated_at_ms": 1,
-            "components": {"synapse": {"release": "v2.0.0", "formats": {"agent-grants": 3}}}
-        }))
-        .unwrap();
-        let grants = folder.join("agent-grants");
-        write_owned_fixture_file(&grants, br#"{"data":"not SQLite"}"#);
-        let mut plan = record_fixture(&root);
-        plan.files.clear();
-        plan.plan_binary(&companion, super::super::components::host_alpha_target())
-            .unwrap();
-        plan.plan_module_stores(
-            &next,
-            &inventory,
-            &companion,
-            Some(&primary),
-            &config,
-            module,
-        )
-        .unwrap();
-        assert!(
-            plan.stores.is_empty(),
-            "named formats must not plan snapshots"
-        );
-
-        plan.apply(None, true, || {
-            inventory.start_transaction().unwrap();
-            inventory
-                .transaction()
-                .unwrap()
-                .write(destination, b"next executable", 0o755)
-                .unwrap();
-            inventory.commit_transaction(&mut FileRecovery).unwrap();
-        })
-        .unwrap();
-        drop(inventory);
-        #[cfg(windows)]
-        replace_with_owned_fixture_file(destination);
-        write_owned_fixture_file(
-            &folder.join("format-floor.json"),
-            json!({"floors":{"agent-grants":2,"state.sqlite":store_floor}})
-                .to_string()
-                .as_bytes(),
-        );
-
-        let result = Windows::at(&root, None).unwrap().undo_with_test_stack();
-        if let Some(refusal) = refusal {
-            assert_eq!(
-                result.outcome,
-                RevertOutcome::RefusedBeforeChange,
-                "{}",
-                result.human()
-            );
-            assert!(result.human().contains(refusal), "{}", result.human());
-            assert_eq!(fs::read(destination).unwrap(), b"next executable");
-        } else {
-            assert_eq!(
-                result.outcome,
-                RevertOutcome::Reverted,
-                "{}",
-                result.human()
-            );
-            assert_eq!(fs::read(destination).unwrap(), b"prior executable");
-        }
-        assert_eq!(fs::read(&grants).unwrap(), br#"{"data":"not SQLite"}"#);
+        check_prior_formats(prior, store_floor, None, refusal);
     }
+}
+
+/// A signed list that names the prior program, and where it is found.
+#[derive(Clone, Copy, PartialEq)]
+enum List {
+    /// The current list when the update began.
+    AtTheUpdate,
+    /// Only the update's folder has it. An older `ck` made that update.
+    InTheWindow,
+    /// It lists the same release with another program.
+    OfAnotherProgram,
+}
+
+fn list_key() -> SigningKey {
+    SigningKey::from_bytes(&[0x35; 32])
+}
+
+fn keep_list(root: &Path, program: &str) {
+    let platform = super::super::PlatformObservation::current().to_string();
+    let name = format!("ck-synapse-worker-llama{}", std::env::consts::EXE_SUFFIX);
+    let asset = |name: &str, sha256: &str| {
+        json!({(name): {
+            "url": "https://example.invalid/part.zip", "sha256": "0".repeat(64),
+            "executable_sha256": sha256,
+        }})
+    };
+    let bytes = serde_json::to_vec(&json!({
+        "schema": 1, "channel": "alpha", "generated_at_ms": 1,
+        "components": {
+            "aft": {
+                "version": "1.0.0", "release": "v1.0.0", "formats": {"agent-grants": 9},
+                "assets": {(platform.as_str()): asset("ck-aft", &"1".repeat(64))},
+            },
+            "synapse": {
+                "version": "1.0.0", "release": "v1.0.0", "formats": {"agent-grants": 2},
+                "assets": {(platform.as_str()): asset(&name, program)},
+            },
+        }
+    }))
+    .unwrap();
+    let signature = STANDARD.encode(list_key().sign(&bytes).to_bytes());
+    fs::create_dir_all(root).unwrap();
+    let staged = kept::stage_generation(root, &bytes, &signature).unwrap();
+    kept::swap_current(root, &staged).unwrap();
+}
+
+/// A program that an older `ck` installed has no formats in its row. The signed
+/// lists on this computer know them, and only for exactly that program.
+#[test]
+fn upgrade_undo_takes_missing_formats_from_the_list_that_names_the_prior_program() {
+    const CHILD: &str = "CK_UNDO_LISTED_FORMATS_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let test = format!(
+            "{}::upgrade_undo_takes_missing_formats_from_the_list_that_names_the_prior_program",
+            module_path!()
+        );
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                test.strip_prefix("subc_core::").unwrap(),
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env(
+                "CK_TEST_RELEASE_INDEX_PUBKEY",
+                STANDARD.encode(list_key().verifying_key()),
+            )
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && said.contains("1 passed"),
+            "{said}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let unknown = Some("agent-grants floor 2, restored image reads nothing");
+    check_prior_formats(None, 3, Some(List::AtTheUpdate), None);
+    check_prior_formats(None, 3, Some(List::InTheWindow), None);
+    check_prior_formats(None, 3, Some(List::OfAnotherProgram), unknown);
+    // What the row says counts, not a list.
+    let older = Some("agent-grants floor 2, restored image reads 1");
+    check_prior_formats(Some(1), 3, Some(List::InTheWindow), older);
+}
+
+fn check_prior_formats(
+    prior: Option<u32>,
+    store_floor: u32,
+    list: Option<List>,
+    refusal: Option<&str>,
+) {
+    use crate::{
+        setup::{Component, UpgradeTarget},
+        window::RevertOutcome,
+    };
+
+    let root = ScratchDir::new("upgrade-undo-named-formats");
+    let bin = root.join("bin");
+    subc_os::create_private_directory_exclusive(&bin).unwrap();
+    let module = "synapse";
+    let data_home = root.join("data");
+    let folder = data_home.join("cortexkit").join(module);
+    fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    subc_os::create_private_directory_exclusive(&folder).unwrap();
+    let config = root.join("subc.jsonc");
+    fs::write(
+        &config,
+        json!({"version":1,"storage":{"backend":"sqlite","data_home":data_home}}).to_string(),
+    )
+    .unwrap();
+
+    let target = |binary, module_id| ManagedUpgradeTarget {
+        target: UpgradeTarget {
+            component: Component::Synapse,
+            binary,
+            module_id,
+        },
+        destination: bin.join(format!("{binary}{}", std::env::consts::EXE_SUFFIX)),
+        installed_version: "1.0.0".into(),
+        installed_archive_sha256: None,
+        registration_channel_missing: false,
+        waiting_archive_sha256: None,
+    };
+    let primary = target("ck-synapse", Some(module));
+    let companion = target("ck-synapse-worker-llama", None);
+    let destination = &companion.destination;
+    write_owned_fixture_file(destination, b"prior executable");
+    let mut inventory = inventory(&root);
+    let program = super::super::components::digest_file(destination).unwrap();
+    let mut row = json!({"stores":{"state.sqlite":3},"sha256":program});
+    if let Some(prior) = prior {
+        row["formats"] = json!({"agent-grants":prior});
+    }
+    inventory.record(
+        "managed-binary",
+        &primary.destination,
+        row.as_object().unwrap().clone(),
+    );
+    inventory.record(
+        "managed-binary",
+        destination,
+        json!({"formats":{"agent-grants":9}})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    inventory.save().unwrap();
+
+    let next: ReleaseIndex = serde_json::from_value(json!({
+        "schema": 1, "channel": "alpha", "generated_at_ms": 1,
+        "components": {"synapse": {"release": "v2.0.0", "formats": {"agent-grants": 3}}}
+    }))
+    .unwrap();
+    let grants = folder.join("agent-grants");
+    write_owned_fixture_file(&grants, br#"{"data":"not SQLite"}"#);
+    if list == Some(List::AtTheUpdate) {
+        keep_list(&root.join("release-index"), &program);
+    }
+    let mut plan = record_fixture(&root);
+    plan.files.clear();
+    plan.plan_binary(&companion, super::super::components::host_alpha_target())
+        .unwrap();
+    plan.plan_module_stores(
+        &next,
+        &inventory,
+        &companion,
+        Some(&primary),
+        &config,
+        module,
+    )
+    .unwrap();
+    assert!(
+        plan.stores.is_empty(),
+        "named formats must not plan snapshots"
+    );
+
+    plan.apply(None, true, || {
+        inventory.start_transaction().unwrap();
+        inventory
+            .transaction()
+            .unwrap()
+            .write(destination, b"next executable", 0o755)
+            .unwrap();
+        inventory.commit_transaction(&mut FileRecovery).unwrap();
+    })
+    .unwrap();
+    drop(inventory);
+    let saved = || read_update(&root).0.join("saved").join("release-index");
+    match list {
+        Some(List::InTheWindow) => keep_list(&saved(), &program),
+        Some(List::OfAnotherProgram) => keep_list(&saved(), &"2".repeat(64)),
+        Some(List::AtTheUpdate) => {
+            // The record has them, so the undo doesn't need the list any more.
+            fs::remove_dir_all(root.join("release-index")).unwrap();
+        }
+        None => {}
+    }
+    #[cfg(windows)]
+    replace_with_owned_fixture_file(destination);
+    write_owned_fixture_file(
+        &folder.join("format-floor.json"),
+        json!({"floors":{"agent-grants":2,"state.sqlite":store_floor}})
+            .to_string()
+            .as_bytes(),
+    );
+
+    let result = Windows::at(&root, None).unwrap().undo_with_test_stack();
+    if let Some(refusal) = refusal {
+        assert_eq!(
+            result.outcome,
+            RevertOutcome::RefusedBeforeChange,
+            "{}",
+            result.human()
+        );
+        assert!(result.human().contains(refusal), "{}", result.human());
+        assert_eq!(fs::read(destination).unwrap(), b"next executable");
+    } else {
+        assert_eq!(
+            result.outcome,
+            RevertOutcome::Reverted,
+            "{}",
+            result.human()
+        );
+        assert_eq!(fs::read(destination).unwrap(), b"prior executable");
+    }
+    assert_eq!(fs::read(&grants).unwrap(), br#"{"data":"not SQLite"}"#);
 }
 
 fn write_owned_fixture_file(path: &Path, bytes: &[u8]) {

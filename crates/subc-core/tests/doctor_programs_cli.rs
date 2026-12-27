@@ -1854,6 +1854,41 @@ fn doctor_stream_override_has_no_module_groups_and_marks_the_unreachable_daemon(
 }
 
 #[test]
+fn doctor_causes_reach_report_and_stream_without_requesting_evidence() {
+    let mut rig = Rig::new();
+    rig.program(
+        "example",
+        json!({"finding":"module.failed", "cause_project":"personal-project"}),
+    );
+    let output = rig.output(&["doctor", "--json"]);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let output = rig.output(&["doctor", "--json", "--stream"]);
+    let events = doctor_stream_frames(&output.stdout);
+    let report_row = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["owner"] == "example" && row["id"] == "module.failed")
+        .unwrap();
+    let stream_row = events
+        .iter()
+        .filter_map(|line| line.get("finding"))
+        .find(|row| row["key"] == "example/module.failed")
+        .unwrap();
+    let expected = json!([
+        {"module":"example", "code":"fixture_stale", "group":"settings", "values":{"project":{"id":"personal-project"}}},
+        {"module":"fixture-store", "code":"store_locked", "group":"wait"}
+    ]);
+    assert_eq!(report_row["causes"], expected);
+    assert_eq!(stream_row["causes"], expected);
+    assert!(stream_row.get("evidence").is_none());
+    assert!(events
+        .iter()
+        .filter(|line| line["type"] == "summary")
+        .all(|line| line.get("causes").is_none()));
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 fn doctor_stream_groups_summaries_and_duplicate_keys_in_a_successful_check() {
     let mut rig = Rig::new();

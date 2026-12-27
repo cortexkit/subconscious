@@ -1066,7 +1066,7 @@ fn error_reply_ownership_requires_evidence_and_operator_decline_never_owns() {
                 if enabled {
                     Ok(false)
                 } else {
-                    Err(SetEnabledError::Reply(code.into()))
+                    Err(SetEnabledError::Reply(code.into(), None))
                 }
             },
         );
@@ -1103,7 +1103,9 @@ fn a_stop_that_nobody_could_confirm_keeps_the_reason_for_the_person() {
         [Ok(vec![]), Ok(vec![entry("m", true, "running")])],
         move |_, _, _| {
             let body = subc_protocol::ErrorBody::new("operator_presence_unavailable", "no")
-                .with_detail(json!({"reason":"operator_prompt_setup_required"}));
+                .with_detail(json!({"reason":"operator_prompt_setup_required", "causes":[
+                    {"code":"verify_needs_setup","group":"settings","started":"no"}
+                ]}));
             Err(crate::doctor::host::set_enabled_refusal(body))
         },
     );
@@ -1114,6 +1116,10 @@ fn a_stop_that_nobody_could_confirm_keeps_the_reason_for_the_person() {
         Some(ModuleFixSkip::OperatorPresenceUnavailable)
     );
     assert!(row.not_asked.unwrap().contains("ck setup operator-prompt"));
+    assert_eq!(
+        row.service_causes.as_ref().unwrap().first().code,
+        "verify_needs_setup"
+    );
 }
 
 #[test]
@@ -1231,7 +1237,7 @@ fn start_failure_survives_clean_second_pass_once() {
         ],
         |_, enabled, _| {
             if enabled {
-                Err(SetEnabledError::Reply("start_failed".into()))
+                Err(SetEnabledError::Reply("start_failed".into(), None))
             } else {
                 Ok(true)
             }
@@ -1353,7 +1359,7 @@ fn interrupt_after_stop_decision_restores_only_owned_stops_and_skips_later_fixes
                 match kind {
                     "applied" => Ok(true),
                     "unapplied" => Ok(false),
-                    "untouched" => Err(SetEnabledError::Reply("stop_failed".into())),
+                    "untouched" => Err(SetEnabledError::Reply("stop_failed".into(), None)),
                     _ => Err(SetEnabledError::Rpc(RpcError::TimedOut)),
                 }
             },

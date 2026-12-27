@@ -6,5 +6,5 @@
 {"schema":"ck.hub.join.event/v1","seq":6,"type":"prompt_end"}
 {"phase":"connecting","schema":"ck.hub.join.event/v1","seq":7,"text":"Connecting to Studio.","type":"phase"}
 {"phase":"reading_report","schema":"ck.hub.join.event/v1","seq":8,"text":"Finding out what comes along.","type":"phase"}
-{"changed":true,"code":"report_timeout","next":"Check that Studio is awake and connected, then try again.","retry":true,"schema":"ck.hub.join.event/v1","sentence":"This computer uses Studio as its main computer now, but none of your other computers has let it in yet.","seq":9,"type":"failed"}
+{"causes":[{"code":"report_timeout","group":"connection","module":"ck","started":"yes","values":{"main_computer":{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","name":"Studio"}}}],"changed":true,"code":"report_timeout","next":"Check that Studio is awake and connected, then try again.","retry":true,"schema":"ck.hub.join.event/v1","sentence":"This computer uses Studio as its main computer now, but none of your other computers has let it in yet.","seq":9,"type":"failed"}
 {"exit_code":1,"schema":"ck.hub.join.event/v1","seq":10,"type":"end"}

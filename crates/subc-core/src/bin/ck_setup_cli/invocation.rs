@@ -85,27 +85,27 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
     }
     let removing = !bootstrap && !choosing && tail.iter().any(|arg| arg == "--uninstall");
     let dry_run = !bootstrap && tail.iter().any(|arg| arg == "--dry-run");
-    let refusal = |code, sentence: &str| {
+    let refusal = |code, sentence: &str, cause| {
         let stream = SetupStream::new(io::stdout(), None, removing, dry_run);
-        stream_refusal(&stream, code, sentence)
+        stream_refusal(&stream, code, sentence, cause)
     };
     if ckni {
-        return refusal("ckni", CKNI_STREAM);
+        return refusal("ckni", CKNI_STREAM, None);
     }
     if bootstrap {
         let Some(request) = (domain == 0)
             .then(|| DesktopBootstrap::parse(tail))
             .flatten()
         else {
-            return refusal("bad_args", BAD_STREAM_ARGS);
+            return refusal("bad_args", BAD_STREAM_ARGS, None);
         };
         if let Some(old) = setup::macos_too_old() {
-            return refusal(MacosTooOld::CODE, &old.for_setup());
+            return refusal(MacosTooOld::CODE, &old.for_setup(), Some(old.cause()));
         }
         return Some(request.run());
     }
     let Some(options) = (domain == 0).then(|| options(tail, removing)).flatten() else {
-        return refusal("bad_args", BAD_STREAM_ARGS);
+        return refusal("bad_args", BAD_STREAM_ARGS, None);
     };
     #[cfg(unix)]
     let (interrupt, stop_allowed) = own_interrupts(choosing);
@@ -114,10 +114,10 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
 
     let (mut request, level) = match parse_setup_options(&options.args) {
         Ok(parsed) => parsed,
-        Err(_) => return refusal("bad_args", BAD_STREAM_ARGS),
+        Err(_) => return refusal("bad_args", BAD_STREAM_ARGS, None),
     };
     if let Some(old) = super::unsupported_macos(&request) {
-        return refusal(MacosTooOld::CODE, &old.for_setup());
+        return refusal(MacosTooOld::CODE, &old.for_setup(), Some(old.cause()));
     }
     request.first_install = options.expected_archive.is_some() || options.continues;
     let log = if options.expected_archive.is_some() {
@@ -127,7 +127,7 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
     };
     let (program, log) = match (super::super::running_executable(), log) {
         (Ok(program), Ok(log)) => (program, log),
-        _ => return refusal("setup_unavailable", CANNOT_OPEN),
+        _ => return refusal("setup_unavailable", CANNOT_OPEN, Some(cannot_open())),
     };
     let stream = SetupStream::new(io::stdout(), log, removing, dry_run);
     if request.choose {
@@ -233,22 +233,22 @@ fn read_stdin(stream: &SetupStream, stop_allowed: bool, choosing: bool) {
 
 /// `ck setup operator-prompt --stream`.
 async fn operator_prompt_alone(good_args: bool, ckni: bool) -> Option<i32> {
-    let refusal = |code, sentence| {
+    let refusal = |code, sentence, cause| {
         let stream = SetupStream::for_operator_prompt(io::stdout(), None);
-        stream_refusal(&stream, code, sentence)
+        stream_refusal(&stream, code, sentence, cause)
     };
     if ckni {
-        return refusal("ckni", CKNI_STREAM);
+        return refusal("ckni", CKNI_STREAM, None);
     }
     if !good_args {
-        return refusal("bad_args", BAD_STREAM_ARGS);
+        return refusal("bad_args", BAD_STREAM_ARGS, None);
     }
     #[cfg(unix)]
     let (_interrupt, stop_allowed) = own_interrupts(false);
     #[cfg(not(unix))]
     let stop_allowed = true;
     let Ok(log) = SetupLog::create() else {
-        return refusal("setup_unavailable", CANNOT_OPEN);
+        return refusal("setup_unavailable", CANNOT_OPEN, Some(cannot_open()));
     };
     let stream = SetupStream::for_operator_prompt(io::stdout(), Some(log));
     let session = SetupSession::Stream(stream.clone());
@@ -258,9 +258,23 @@ async fn operator_prompt_alone(good_args: bool, ckni: bool) -> Option<i32> {
     Some(stream.finish(code))
 }
 
-fn stream_refusal(stream: &SetupStream, code: &'static str, sentence: &str) -> Option<i32> {
+fn cannot_open() -> cortexkit_causes::Cause {
+    use subc_core::causes;
+    causes::new(causes::setup::SETUP_DID_NOT_START).with_started("no")
+}
+
+fn stream_refusal(
+    stream: &SetupStream,
+    code: &'static str,
+    sentence: &str,
+    cause: Option<cortexkit_causes::Cause>,
+) -> Option<i32> {
     stream.start(None);
-    stream.error(code, sentence, false);
+    if let Some(cause) = cause {
+        stream.error_with_causes(code, sentence, false, &subc_core::causes::one(cause));
+    } else {
+        stream.error(code, sentence, false);
+    }
     stream.end(2);
     Some(2)
 }

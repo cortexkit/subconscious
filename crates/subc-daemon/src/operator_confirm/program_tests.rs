@@ -88,6 +88,7 @@ async fn approve_for_client(f: &Fixture, connection: u64) {
             "apply settings".into(),
             "test".into(),
             DeclineKey::Connection(ctx.connection_id),
+            None,
         )
         .await;
     assert_eq!(outcome.code, "confirmed");

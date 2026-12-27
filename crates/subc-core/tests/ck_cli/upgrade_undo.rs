@@ -785,13 +785,7 @@ fn signed_upgrade_round_trip(interrupt: bool, upgrade_has_notice: bool, configur
         .with_timezone(&chrono::Local)
         .format("%Y-%m-%d %H:%M:%S %:z")
         .to_string();
-    let path = db
-        .canonicalize()
-        .unwrap()
-        .display()
-        .to_string()
-        .escape_debug()
-        .to_string();
+    let path = super::ordinary(&db.canonicalize().unwrap());
     for output in [&undone.stderr, &undone.stdout] {
         let output = text(output);
         assert_eq!(output.contains(&path), saved.is_some(), "{output}");

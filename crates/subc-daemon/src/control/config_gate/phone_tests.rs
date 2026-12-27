@@ -19,6 +19,8 @@ use tokio::sync::mpsc;
 const PHONE: ConnectionId = ConnectionId::new(90);
 const CALLER: ConnectionId = ConnectionId::new(7);
 
+#[path = "any_device_tests.rs"]
+mod any_device_tests;
 #[path = "callers_tests.rs"]
 mod callers_tests;
 #[path = "phone_cancel_r2_tests.rs"]
@@ -285,6 +287,16 @@ impl Fixture {
         extra: Option<serde_json::Value>,
         projects: Option<Arc<dyn crate::config_gate::project_registry::ProjectRegistry>>,
     ) -> Self {
+        Self::build_with_presence(lifecycle, development_module, extra, projects, false).await
+    }
+
+    async fn build_with_presence(
+        lifecycle: bool,
+        development_module: bool,
+        extra: Option<serde_json::Value>,
+        projects: Option<Arc<dyn crate::config_gate::project_registry::ProjectRegistry>>,
+        any_device: bool,
+    ) -> Self {
         let layers = if projects.is_some() {
             json!(["user", "workspace", "project"])
         } else {
@@ -366,9 +378,19 @@ impl Fixture {
             owner
         });
         for (id, connection) in [("a", ConnectionId::new(20)), ("callosum", PHONE)] {
+            let mut properties = if id == "a" || any_device {
+                json!({"limit":{"type":"integer","description":"Limit","default":1}})
+            } else {
+                json!({})
+            };
+            if id == "a" && any_device {
+                for key in ["first", "second", "third"] {
+                    properties[key] = json!({"type":"string","description":key,"default":"before"});
+                }
+            }
             owner.declare(connection, id, ConfigDeclareRequest::new(json!({
                 "$schema":"https://json-schema.org/draft/2020-12/schema","type":"object",
-                "properties": if id == "a" { json!({"limit":{"type":"integer","description":"Limit","default":1}}) } else { json!({}) },
+                "properties":properties,
                 "unevaluatedProperties":false,"x-ck-layers":layers,"x-ck-apply":"live"
             }), path.join(format!("cortexkit/{id}.jsonc")).to_string_lossy(), vec![]), true).unwrap();
         }
@@ -471,8 +493,15 @@ impl Fixture {
             .lock()
             .unwrap()
             .record(PHONE, nonce.as_deref());
-        let mut manifest =
-            subc_protocol::manifest::ModuleManifest::builder("callosum", "1.0.0").build();
+        let mut manifest = subc_protocol::manifest::ModuleManifest::builder("callosum", "1.0.0")
+            .capabilities(
+                any_device.then(|| subc_protocol::manifest::CapabilityDeclarations {
+                    provides: vec![subc_protocol::session::ANY_DEVICE_PRESENCE_CAPABILITY.into()],
+                    requires: vec![],
+                    must_never_reach: vec![],
+                }),
+            )
+            .build();
         manifest.ready = Some(true);
         registry
             .register_unpublished_verified_with_control_ops(
@@ -540,6 +569,14 @@ impl Fixture {
         &self,
         correlation: u64,
     ) -> tokio::task::JoinHandle<std::result::Result<ConfigControlResponse, GateError>> {
+        self.apply_as(CALLER, correlation)
+    }
+
+    fn apply_as(
+        &self,
+        connection: ConnectionId,
+        correlation: u64,
+    ) -> tokio::task::JoinHandle<std::result::Result<ConfigControlResponse, GateError>> {
         let handler = self.handler.clone();
         let owner = self.owner.clone();
         let digest = self.plan.digest.clone();
@@ -560,7 +597,7 @@ impl Fixture {
             handler
                 .execute_config_request(
                     &RouteCtx {
-                        connection_id: CALLER,
+                        connection_id: connection,
                         egress: crate::FrameSink::new(sender),
                     },
                     &frame,

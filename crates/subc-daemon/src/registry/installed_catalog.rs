@@ -275,13 +275,30 @@ impl Registry {
     /// configuration isn't known, or an enabled module has never declared
     /// itself. A registered module counts even if the configuration disables it.
     pub(crate) fn configured_module_offers(&self, op: &str) -> Option<bool> {
+        self.configured_module_has(
+            |module| module.control_ops.iter().any(|offered| offered == op),
+            |declaration| declaration.control_ops.iter().any(|offered| offered == op),
+        )
+    }
+
+    /// The same question about a capability that a module provides.
+    pub(crate) fn configured_module_provides(&self, capability: &str) -> Option<bool> {
+        let provides = |declared: Option<&CapabilityDeclarations>| {
+            declared.is_some_and(|all| all.provides.iter().any(|provided| provided == capability))
+        };
+        self.configured_module_has(
+            |module| provides(module.manifest.capabilities.as_ref()),
+            |declaration| provides(declaration.manifest.capabilities.as_ref()),
+        )
+    }
+
+    fn configured_module_has(
+        &self,
+        registered: impl Fn(&RegisteredModule) -> bool,
+        declared: impl Fn(&Declaration) -> bool,
+    ) -> Option<bool> {
         let inner = self.lock_inner().ok()?;
-        let offers = |ops: &[String]| ops.iter().any(|offered| offered == op);
-        if inner
-            .modules
-            .values()
-            .any(|module| offers(&module.control_ops))
-        {
+        if inner.modules.values().any(registered) {
             return Some(true);
         }
         let mut all_known = true;
@@ -293,7 +310,7 @@ impl Registry {
             .filter(|(id, enabled)| **enabled && !inner.modules.contains_key(*id))
         {
             match inner.installed_catalog.last_declaration(id) {
-                Some(declaration) if offers(&declaration.control_ops) => return Some(true),
+                Some(declaration) if declared(declaration) => return Some(true),
                 Some(_) => {}
                 None => all_known = false,
             }
@@ -662,6 +679,48 @@ mod tests {
         registry
             .replace_catalog_for_connection(connection, provides, None, Some(true))
             .unwrap();
+    }
+
+    /// A module that waits for a capability is only starting while one that can
+    /// still bring it is installed and on.
+    #[tokio::test]
+    async fn catalog_knows_who_can_provide_a_capability() {
+        let dir = cortexkit_test_support::ScratchDir::new("catalog-provides");
+        let registry = service(&dir.path().join("catalog.json"), NEVER, &["vault", "new"]).await;
+        let configured = |vault, new| {
+            registry.catalog_configured(
+                [("vault", vault), ("new", new)]
+                    .map(|(id, on)| (id.to_owned(), ModuleProtocol::Subc, on)),
+            );
+        };
+        let provides = |capability: &str| registry.configured_module_provides(capability);
+        assert_eq!(provides("sample/v1"), None, "no configuration yet");
+        configured(true, true);
+
+        let connection = ConnectionId::new(1);
+        let mut manifest = ModuleManifest::builder("vault", "1.0.0").build();
+        manifest.capabilities = Some(CapabilityDeclarations {
+            provides: vec!["sample/v1".into()],
+            requires: Vec::new(),
+            must_never_reach: Vec::new(),
+        });
+        registry
+            .register_with_control_ops(
+                manifest,
+                subc_protocol::PROTOCOL_VERSION,
+                connection,
+                Vec::new(),
+            )
+            .unwrap();
+        assert_eq!(provides("sample/v1"), Some(true));
+        assert_eq!(provides("other/v1"), None, "`new` never declared itself");
+        configured(true, false);
+        assert_eq!(provides("other/v1"), Some(false));
+
+        registry.deregister_connection(connection).unwrap();
+        assert_eq!(provides("sample/v1"), Some(true), "it comes back");
+        configured(false, false);
+        assert_eq!(provides("sample/v1"), Some(false), "it's switched off");
     }
 
     /// The version of each stored module.

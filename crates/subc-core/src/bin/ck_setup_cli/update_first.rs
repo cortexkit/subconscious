@@ -182,13 +182,23 @@ fn forward_error(stream: &SetupStream, error: &Value) {
     }
     if error["code"] == "plan_stale" {
         // The person confirmed setup's plan, not a list of updates.
-        stream.error("plan_changed", super::PLAN_CHANGED, true);
+        if let Some(causes) = cortexkit_causes::Causes::from_object(error) {
+            stream.error_with_causes("plan_changed", super::PLAN_CHANGED, true, &causes);
+        } else {
+            stream.error_with_causes(
+                "plan_changed",
+                super::PLAN_CHANGED,
+                true,
+                &super::not_started(subc_core::causes::setup::PLAN_CHANGED),
+            );
+        }
         return;
     }
     stream.forward_error(
         error["code"].as_str().unwrap_or("update_failed"),
         error["sentence"].as_str().unwrap_or_default(),
         error["retry"].as_bool().unwrap_or(true),
+        cortexkit_causes::Causes::from_object(error).as_ref(),
     );
 }
 
@@ -223,10 +233,13 @@ pub(super) fn run_in_stream(
         Ok(code) => code,
         Err(cause) => {
             presentation::log(cause);
-            stream.error(
+            stream.error_with_causes(
                 "not_started",
                 "The update couldn't be started or followed. See the log, then try again.",
                 true,
+                &subc_core::causes::one(subc_core::causes::new(
+                    subc_core::causes::setup::UPDATE_DID_NOT_START,
+                )),
             );
             2
         }
@@ -329,7 +342,7 @@ impl Relay<'_> {
             }
             "prompt" => presentation::prompt(text("sentence")),
             "prompt_end" => presentation::prompt_ended(),
-            "notice" => presentation::emit(SetupEvent::Notice { line: text("text") }),
+            "notice" => relay_causes(SetupEvent::Notice { line: text("text") }, &line),
             "nothing_changed" => self.not_approved = line["reason"] == "not_approved",
             "error" => self.error = Some(line),
             "part" => {
@@ -366,10 +379,18 @@ impl Relay<'_> {
             }
         };
         if let PartState::Failed { .. } = state {
-            presentation::emit(SetupEvent::Part { component, state });
+            relay_causes(SetupEvent::Part { component, state }, line);
             return;
         }
         self.settled.insert(component, state);
+    }
+}
+
+fn relay_causes(event: SetupEvent, line: &Value) {
+    if let Some(causes) = cortexkit_causes::Causes::from_object(line) {
+        presentation::emit_with_causes(event, causes);
+    } else {
+        presentation::emit(event);
     }
 }
 

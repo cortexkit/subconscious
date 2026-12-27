@@ -35,7 +35,7 @@
 {"component":"synapse","done_bytes":297,"schema":"ck.setup.event/v1","seq":35,"state":"working","text":"downloading","total_bytes":297,"type":"part"}
 {"component":"synapse","done_bytes":0,"schema":"ck.setup.event/v1","seq":36,"state":"working","text":"downloading","total_bytes":300,"type":"part"}
 {"component":"synapse","done_bytes":300,"schema":"ck.setup.event/v1","seq":37,"state":"working","text":"downloading","total_bytes":300,"type":"part"}
-{"component":"synapse","schema":"ck.setup.event/v1","seq":38,"state":"skipped","text":"not supported on this computer: no usable GPU","type":"part"}
+{"causes":[{"code":"setup_part_skipped","group":"other","module":"ck"}],"component":"synapse","schema":"ck.setup.event/v1","seq":38,"state":"skipped","text":"not supported on this computer: no usable GPU","type":"part"}
 {"kind":"join_computers","schema":"ck.setup.event/v1","seq":39,"text":"Join your other computers in the app.","type":"summary_note"}
 {"kind":"recovery_key","schema":"ck.setup.event/v1","seq":40,"text":"Recovery key: not set up yet. In Alfonso, open Sign-ins & keys to make one, or to use the one from your other computer.","type":"summary_note"}
 {"body":["This computer has no graphics hardware Local AI Engine can use, so search works by exact words."],"choices":[{"detail":[],"label":"Continue","tone":null}],"id":3,"kind":"search_unavailable","leave":"Continue","schema":"ck.setup.event/v1","selected":0,"seq":41,"title":"Search by meaning","type":"question"}

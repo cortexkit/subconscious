@@ -39,13 +39,23 @@ impl MacosTooOld {
         self.with_way_out("update CortexKit again")
     }
 
+    pub fn cause(&self) -> cortexkit_causes::Cause {
+        crate::causes::setup::system_too_old(
+            "macos",
+            Some(self.has.to_string()),
+            Some(OLDEST.into()),
+        )
+        .with_started("no")
+    }
+
     fn with_way_out(&self, then: &str) -> String {
         format!("{} {UPDATE_MACOS}, then {then}.", self.fact())
     }
 
     /// The `error` member of `ck --json upgrade`.
     pub fn update_error(&self) -> Value {
-        json!({"code": Self::CODE, "sentence": self.for_update()})
+        let fields = json!({"code": Self::CODE, "sentence": self.for_update()});
+        crate::causes::one(self.cause()).add_to_object(Some(fields))
     }
 
     /// What `ck doctor` knows about it.

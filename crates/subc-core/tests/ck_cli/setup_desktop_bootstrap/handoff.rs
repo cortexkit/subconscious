@@ -26,7 +26,11 @@ impl HandoffFixture {
         executable: &[u8],
         edit: impl FnOnce(&mut Value, &mut BTreeMap<String, Vec<u8>>, &str),
     ) -> Self {
-        let archive = stored_zip(&[(&platform_binary("ck"), executable)]);
+        // As in a release: the program and the license texts of what is in it.
+        let archive = stored_zip(&[
+            (&platform_binary("ck"), executable),
+            ("THIRD-PARTY-NOTICES.md", b"license texts"),
+        ]);
         let archive_sha = sha256_hex(&archive);
         let executable_sha = sha256_hex(executable);
         let index = serve_signed_index(|base| {

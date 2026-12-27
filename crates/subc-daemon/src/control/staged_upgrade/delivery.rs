@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     control::{control_response_body_frame, upgrade_in_place::prepare_image::PrepareBoot},
-    operator_confirm::{staged_upgrade::Clock, Outcome},
+    operator_confirm::{staged_upgrade::Clock, Outcome, Reason, StagedApprovalRefusal},
     router::{RouteCtx, RouterError},
     supervise::handover::HexBytes,
     write_frame, Frame, FrameIoError,
@@ -203,9 +203,9 @@ impl Reservation {
         &self,
         reviewed: ReviewedPrepare,
         clock: Clock,
-    ) -> Result<(DaemonPrepareUpgradeReply, QueuedApproval), &'static str> {
+    ) -> Result<(DaemonPrepareUpgradeReply, QueuedApproval), StagedApprovalRefusal> {
         let mut state = self.owner.lock();
-        let expired = "approval_expired";
+        let expired = StagedApprovalRefusal::Expired;
         if !self.owns(&state) {
             return Err(expired);
         }
@@ -214,16 +214,16 @@ impl Reservation {
             .filter(Deadline::is_live)
             .ok_or(expired)?;
         if slot.approved.is_some() {
-            return Err("already_approved");
+            return Err(StagedApprovalRefusal::AlreadyApproved);
         }
         let mut random = [0; 16];
-        getrandom::getrandom(&mut random).map_err(|_| "approval_id")?;
+        getrandom::getrandom(&mut random).map_err(|_| StagedApprovalRefusal::Id)?;
         let reply = DaemonPrepareUpgradeReply::new(
             HexBytes(random).to_string(),
             reviewed.request.executable_sha256(),
             reviewed.expires_at_monotonic_ns,
         )
-        .map_err(|_| "approval_body")?;
+        .map_err(|_| StagedApprovalRefusal::Body)?;
         if !deadline.is_live() {
             return Err(expired);
         }
@@ -256,7 +256,7 @@ impl PrepareTask {
             Err(reason) => {
                 return ctx
                     .egress
-                    .send(Outcome::unavailable(reason).frame(request))
+                    .send(Outcome::unavailable(Reason::StagedUpgrade(reason)).frame(request))
                     .await
             }
         };

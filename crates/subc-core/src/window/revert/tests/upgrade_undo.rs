@@ -155,6 +155,36 @@ fn data_that_the_old_version_cannot_read_refuses_before_the_question() {
     assert_eq!(fs::read(&binary).unwrap(), b"new");
 }
 
+/// The usual safety level doesn't ask who sits there, but what gets lost is said
+/// all the same, and before anything stops.
+#[cfg(unix)]
+#[test]
+fn an_undo_says_what_it_does_also_where_nobody_has_to_prove_who_they_are() {
+    for refusal in [None, Some("you didn't say yes")] {
+        let rig = Rig::new();
+        let (daemon, _) = daemon_update(&rig, Some("0.58.9"));
+        let installed = fs::read(&daemon).unwrap();
+        let plan = rig.windows.undo_candidates().unwrap().remove(0);
+        rig.env.skip_undo_prompt.set(true);
+        rig.env.refusal.set(refusal);
+        let result = run(&rig);
+        assert!(!rig.env.happened("prompt"));
+        assert_eq!(
+            rig.env.prompt.take(),
+            Some(plan.prompt(false, false, false)),
+            "the same text as with the question"
+        );
+        let undone = fs::read(&daemon).unwrap() != installed;
+        assert_eq!(undone, refusal.is_none(), "{}", result.human());
+        assert_eq!(rig.env.happened("stop/restart"), refusal.is_none());
+        if refusal.is_none() {
+            let events = rig.env.events.borrow();
+            let at = |name: &str| events.iter().position(|event| event == name).unwrap();
+            assert!(at("plain question") < at("stop/restart"), "{events:?}");
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn upgrade_undo_rechecks_a_new_version_floor_after_the_stack_stops() {
@@ -422,7 +452,7 @@ fn a_complete_undo_deletes_its_copies_and_names_the_newer_data_that_it_keeps() {
             assert!(aside.join("new-3/1/fresh.db").is_file());
             let kept = format!(
                 "What the newer version of Agent Foundational Toolkit saved is still in this folder. Delete it when you don't need it any more: {}",
-                aside.display()
+                crate::setup::path_for_people(&aside)
             );
             assert_eq!(message.lines().last(), Some(kept.as_str()));
         } else {
@@ -1049,8 +1079,9 @@ fn an_undo_in_place_stops_nothing_and_says_that_chats_go_on() {
     assert!(!rig.env.happened("stop/restart"));
     assert!(!rig.env.happened("start"));
     let prompt = rig.env.prompt.borrow().clone().unwrap();
-    assert!(prompt.contains("Your chats go on."), "{prompt}");
-    assert!(!prompt.contains("restart"), "{prompt}");
+    assert!(prompt.contains("Your chats go on if"), "{prompt}");
+    // The hand-over can still fail, and then the undo restarts CortexKit.
+    assert!(prompt.contains("CortexKit restarts"), "{prompt}");
 
     // The same undo where the service can't take the earlier version.
     let rig = Rig::new();

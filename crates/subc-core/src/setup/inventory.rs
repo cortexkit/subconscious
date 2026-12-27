@@ -799,6 +799,16 @@ fn ordinary_drive_path(path: &str) -> Option<&str> {
         .then_some(rest)
 }
 
+/// A path for a person to read: in Windows' ordinary spelling, and without
+/// characters that could steer a terminal.
+pub(crate) fn path_for_people(path: &Path) -> String {
+    let path = path.display().to_string();
+    let path = ordinary_drive_path(&path).unwrap_or(&path);
+    path.chars()
+        .map(|ch| if ch.is_control() { '?' } else { ch })
+        .collect()
+}
+
 /// Ordinary Windows paths accept either separator. Do not rewrite recorded
 /// strings, fold case, resolve symlinks or normalize device paths.
 fn entry_has_path(entry: &Value, path: &str, windows_separators: bool) -> bool {
@@ -1131,6 +1141,18 @@ mod tests {
             inventory.commit_transaction(&mut FileRecovery).unwrap();
         } else {
             inventory.undo_transaction(&mut FileRecovery).unwrap();
+        }
+    }
+
+    #[test]
+    fn people_read_windows_paths_in_their_ordinary_spelling() {
+        for (path, shown) in [
+            (r"\\?\C:\Users\alex\store.db", r"C:\Users\alex\store.db"),
+            (r"\\?\UNC\server\share\a", r"\\?\UNC\server\share\a"),
+            ("/home/alex/a\u{1b}[2Jb", "/home/alex/a?[2Jb"),
+            ("/home/alex/Müll \\ x", "/home/alex/Müll \\ x"),
+        ] {
+            assert_eq!(path_for_people(Path::new(path)), shown);
         }
     }
 

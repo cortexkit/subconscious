@@ -441,8 +441,9 @@ async fn expect_digest_vectors_match_handler_bytes() {
         payload: json!({"tools":[{"name":"example"}]}),
         observed_at_ms: 1_700_000_000_000,
         spawn_elapsed_ms: None,
+        tools_revision: 0,
     };
-    assert!(server.keep_tools(None, &answer, &handler.cache_bytes));
+    assert!(server.keep_tools(None, &answer, &handler.cache_bytes, (handler.tools_clock)()));
     let route = RouteHandle::detached(1, 1);
     // Spelled out so the sample bytes keep one key order whatever serde_json features
     // the workspace enables.

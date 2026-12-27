@@ -6,6 +6,7 @@
 
 use std::time::{Duration, Instant};
 
+use cortexkit_causes::Causes;
 use serde::Serialize;
 use serde_json::Value;
 use subc_control::NotReadyReason;
@@ -30,10 +31,16 @@ pub struct StillDown {
     /// Its process runs, but reports a failure or doesn't answer.
     #[serde(skip)]
     process_runs: bool,
+    causes: Value,
 }
 
 impl StillDown {
     pub(super) fn new(module: &str, process_runs: bool) -> Self {
+        Self::with_health(module, process_runs, None)
+    }
+
+    pub(super) fn with_health(module: &str, process_runs: bool, health: Option<&Causes>) -> Self {
+        use crate::causes::{self, setup as words};
         let name = if module == local_mcp::MODULE {
             local_mcp::DISPLAY_NAME
         } else {
@@ -49,7 +56,17 @@ impl StillDown {
             name: name.into(),
             sentence: format!("{name} still {trouble}, as before the update."),
             process_runs,
+            causes: causes::wire(&Causes::pass_on(
+                words::for_module(words::PART_NOT_RUNNING, module, name),
+                health,
+                module,
+            )),
         }
+    }
+
+    pub(super) fn causes(&self) -> Causes {
+        Causes::from_object(&serde_json::json!({"causes": self.causes}))
+            .expect("a stopped part has at least its own cause")
     }
 
     /// The words after the name of the module.
@@ -182,6 +199,7 @@ pub(super) struct Comeback {
     /// When the service had tried the start.
     since: Option<Instant>,
     last: Option<Seen>,
+    pub(super) health_causes: Option<Causes>,
 }
 
 impl Comeback {
@@ -190,6 +208,7 @@ impl Comeback {
             settle,
             since: None,
             last: None,
+            health_causes: None,
         }
     }
 
@@ -197,6 +216,7 @@ impl Comeback {
     /// the wait goes on.
     pub(super) fn look(&mut self, status: Option<&Value>, now: Instant) -> Option<Verdict> {
         self.last = status.map(Seen::read);
+        self.health_causes = status.and_then(|status| Causes::from_object(&status["health"]));
         let seen = self.last?;
         if seen == Seen::NotTried {
             self.since = None;
@@ -274,6 +294,22 @@ mod tests {
     use serde_json::json;
 
     const SETTLE: Duration = Duration::from_secs(20);
+
+    #[test]
+    fn update_down_part_keeps_its_health_cause_after_the_update_cause() {
+        let health = Causes::from_object(&json!({"causes": [
+            {"code": "disk_full", "group": "disk", "module": "cortexkit-store",
+             "values": {"module": {"id": "broca"}}},
+            {"code": "waiting_for_disk", "group": "wait"}
+        ]}))
+        .unwrap();
+        let down = StillDown::with_health("broca", true, Some(&health));
+        let published = serde_json::to_value(down).unwrap();
+        let local = crate::causes::tests::pin(&published, "part_not_running");
+        assert_eq!(local.module.as_deref(), Some("ck"));
+        assert_eq!(published["causes"][1], health.as_slice()[0].to_json_value());
+        assert_eq!(published["causes"][2]["module"], "broca");
+    }
 
     fn status(state: &str, live: bool, health: Option<&str>, crashes: u32) -> Value {
         json!({

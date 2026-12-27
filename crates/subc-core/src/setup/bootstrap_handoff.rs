@@ -14,7 +14,9 @@ use super::{
         },
         files, Journal,
     },
-    kept_app, place_desktop_bootstrap,
+    kept_app,
+    model::install_for_the_computers_processor,
+    place_desktop_bootstrap,
     presentation::{SetupLog, SetupStream},
     DesktopBootstrapError as Failure, PlatformObservation, SetupBackend, SetupRequest,
 };
@@ -37,6 +39,7 @@ pub fn run(
             allow_test_source,
         );
     }
+    install_for_the_computers_processor();
     let prepared = bootstrap_archive::prepare(allow_test_source).map_err(Failure::NoChange)?;
     if prepared.metadata().lists_app {
         refuse_other_app(desktop::first_install_refusal()).map_err(Failure::NoChange)?;
@@ -57,6 +60,11 @@ fn continue_install(
     refusal: &BootstrapError,
     allow_test_source: bool,
 ) -> Result<String, Failure> {
+    // An installation keeps its platform. Without a record of one, this is still
+    // the first installation.
+    if installed::recorded_platform(root).as_deref() != Some("windows-x64") {
+        install_for_the_computers_processor();
+    }
     let inspect = || installed::inspect(root, refusal).map_err(Failure::NoChange);
     let mut found = inspect()?;
     if found == (Installed::Replace { unfinished: true }) {

@@ -29,9 +29,13 @@ const START_TIMEOUT: Duration = Duration::from_secs(15);
 const ABORT_TIMEOUT: Duration = Duration::from_secs(5);
 const PI_EXITED: &str = "The rescue agent exited unexpectedly.";
 
+use super::stream::with_cause;
+use subc_core::causes::{doctor::*, new};
+
 enum Failure {
     Output(io::Error),
     Operational(&'static str),
+    Known(&'static str, cortexkit_causes::StaticCauseDefinition),
 }
 
 impl From<io::Error> for Failure {
@@ -61,7 +65,17 @@ fn finish<W: Write>(
     let code = match run(events) {
         Ok(()) => 0,
         Err(Failure::Operational(sentence)) => {
-            events.emit("error", json!({"sentence":sentence}))?;
+            events.emit(
+                "error",
+                with_cause(json!({"sentence":sentence}), new(AGENT_FAILED)),
+            )?;
+            1
+        }
+        Err(Failure::Known(sentence, definition)) => {
+            events.emit(
+                "error",
+                with_cause(json!({"sentence":sentence}), new(definition)),
+            )?;
             1
         }
         Err(Failure::Output(error)) => return Err(error),
@@ -84,7 +98,7 @@ fn live<W: Write>(
     };
     let mut provider = tools
         .provider(&setup)
-        .map_err(|_| Failure::Operational("Pi sign-in is unavailable."))?;
+        .map_err(|_| Failure::Known("Pi sign-in is unavailable.", AGENT_SIGN_IN_NEEDED))?;
     let mut talk = Talk::default();
     let saved_keys = setup.saved_api_keys().map_err(|_| {
         Failure::Operational("The rescue profile's saved credentials could not be read.")
@@ -198,8 +212,12 @@ fn install<W: Write, T, E>(
         "setup_progress",
         json!({"done_bytes":null,"total_bytes":null}),
     )?;
-    let tools = install()
-        .map_err(|_| Failure::Operational("The pinned rescue tools could not be installed."))?;
+    let tools = install().map_err(|_| {
+        Failure::Known(
+            "The pinned rescue tools could not be installed.",
+            AGENT_SETUP_FAILED,
+        )
+    })?;
     events.emit("setup_done", json!({}))?;
     Ok(Some(tools))
 }
@@ -233,6 +251,7 @@ fn sign_in<W: Write, E>(
             "terminal_command":"ck doctor --agent"});
         if let Some(sentence) = sentence.take() {
             fields["sentence"] = json!(sentence);
+            fields = with_cause(fields, new(AGENT_SIGN_IN_NEEDED));
         }
         events.emit("signin_needed", fields)?;
         let accepted = wait_command(events, rx, |command| match command {
@@ -253,7 +272,10 @@ fn sign_in<W: Write, E>(
             }
             Ok(false) => events.emit(
                 "signin_failed",
-                json!({"sentence":"Pi did not accept that API key."}),
+                with_cause(
+                    json!({"sentence":"Pi did not accept that API key."}),
+                    new(AGENT_SIGN_IN_FAILED),
+                ),
             )?,
             Err(_) => {
                 return Err(Failure::Operational(
@@ -482,7 +504,7 @@ impl Talk {
                 Some(Input::App(Some(Command::Ask { .. }))) if answer.is_some() => {
                     events.emit(
                         "error",
-                        json!({"code":"busy","sentence":"The rescue agent is still answering."}),
+                        with_cause(json!({"code":"busy","sentence":"The rescue agent is still answering."}), new(AGENT_BUSY)),
                     )?;
                 }
                 Some(Input::App(Some(Command::Ask { text }))) => {
@@ -550,7 +572,7 @@ impl Talk {
                             match failure {
                                 Some(Refusal::SignIn) => return Ok(Ending::SignIn),
                                 Some(Refusal::Other { retry }) => {
-                                    events.emit("error", json!({"sentence":"The provider could not answer this question.","retry":retry}))?;
+                                    events.emit("error", with_cause(json!({"sentence":"The provider could not answer this question.","retry":retry}), new(AGENT_PROVIDER_FAILED)))?;
                                     events.emit("ready", json!({}))?;
                                 }
                                 None => (),
@@ -572,6 +594,9 @@ impl Talk {
 fn bad_command<W: Write>(events: &mut Events<W>) -> io::Result<()> {
     events.emit(
         "error",
-        json!({"code":"bad_command","sentence":"The command is invalid or not available now."}),
+        with_cause(
+            json!({"code":"bad_command","sentence":"The command is invalid or not available now."}),
+            new(AGENT_BAD_COMMAND),
+        ),
     )
 }

@@ -13,6 +13,7 @@ pub struct CallerIdentity {
     resolved: Option<SocketPeer>,
     daemon_settings: bool,
     a_modules: bool,
+    alfonso: bool,
 }
 
 impl CallerIdentity {
@@ -61,6 +62,7 @@ impl CallerIdentity {
             }),
             daemon_settings: false,
             a_modules: false,
+            alfonso: false,
         }
     }
 
@@ -69,6 +71,7 @@ impl CallerIdentity {
             resolved: None,
             daemon_settings: true,
             a_modules: false,
+            alfonso: false,
         }
     }
 
@@ -84,6 +87,19 @@ impl CallerIdentity {
 
     pub(crate) fn is_a_modules(&self) -> bool {
         self.a_modules
+    }
+
+    /// The connection of an Alfonso that the service recognises. Alfonso hides its
+    /// process from other programs of the account, so the system often can't name it.
+    pub(crate) fn recognised_alfonso(self) -> Self {
+        Self {
+            alfonso: true,
+            ..self
+        }
+    }
+
+    pub(crate) fn is_alfonso(&self) -> bool {
+        self.alfonso
     }
 
     pub fn pid(&self) -> Option<u32> {

@@ -1,8 +1,10 @@
 use std::io::Write;
 
+use cortexkit_causes::{Cause, Causes, StaticCauseDefinition};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use subc_control::HubUnreachableReason;
+use subc_core::causes::hub;
 
 use super::{
     callosum, format_json_output, join::Name, message, output_line, refusal, terminal_safe_string,
@@ -149,7 +151,13 @@ impl Computer {
                 None => UNNAMED.to_owned(),
             },
             this_computer: self.this_computer,
+            id: Some(self.fingerprint.clone()),
+            given: name.filter(|name| !name.is_empty()).map(str::to_owned),
         }
+    }
+
+    pub(super) fn cause(&self, definition: StaticCauseDefinition) -> Cause {
+        hub::computer(definition, &self.fingerprint, self.name.as_deref())
     }
 
     pub(super) fn display_name_or_fingerprint(&self) -> String {
@@ -277,13 +285,21 @@ impl Roster {
 }
 
 pub(super) async fn read_roster(calls: &mut impl ModuleCalls) -> Result<Roster, CkError> {
+    read_roster_with_causes(calls)
+        .await
+        .map_err(|(error, _)| error)
+}
+
+pub(super) async fn read_roster_with_causes(
+    calls: &mut impl ModuleCalls,
+) -> Result<Roster, (CkError, Vec<Value>)> {
     let reply = calls
         .call(callosum::MODULE, callosum::DEVICES_READ, json!({}))
         .await
-        .map_err(|_| {
-            message("Connected Devices did not answer the request for paired computers and the current hub.")
+        .map_err(|error| {
+            (message("Connected Devices did not answer the request for paired computers and the current hub."), error.causes(callosum::MODULE))
         })?;
-    parse_roster(&reply)
+    parse_roster(&reply).map_err(|error| (error, Vec::new()))
 }
 
 fn roster_body(reply: &Value) -> &Value {
@@ -571,10 +587,22 @@ pub(super) async fn old_hub_id(
     calls: &mut impl ModuleCalls,
     action: &str,
 ) -> Result<Option<String>, CkError> {
-    let status = read_bus(calls, None).await.map_err(|_| {
-        message(format!(
-            "{action}: ck-bus did not report the old hub ID. Try again shortly."
-        ))
+    old_hub_id_with_causes(calls, action)
+        .await
+        .map_err(|(error, _)| error)
+}
+
+pub(super) async fn old_hub_id_with_causes(
+    calls: &mut impl ModuleCalls,
+    action: &str,
+) -> Result<Option<String>, (CkError, Vec<Value>)> {
+    let status = read_bus(calls, None).await.map_err(|error| {
+        (
+            message(format!(
+                "{action}: ck-bus did not report the old hub ID. Try again shortly."
+            )),
+            error.causes(BUS),
+        )
     })?;
     Ok(status.hub.map(|hub| hub.id))
 }
@@ -671,6 +699,10 @@ struct ComputerProgress {
     /// Shown instead of the state's own words.
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    causes: Option<Vec<Value>>,
+    #[serde(skip)]
+    given_name: Option<String>,
     hub_id: Option<String>,
     entorhinal_state: Option<RegistryState>,
 }
@@ -692,6 +724,10 @@ impl ComputerProgress {
                     computer.in_command()
                 )
             }),
+            causes: computer
+                .needs_pairing
+                .then(|| vec![computer.cause(hub::NEEDS_PAIRING_AGAIN).to_json_value()]),
+            given_name: computer.name.clone(),
             hub_id: None,
             entorhinal_state: None,
         }
@@ -710,6 +746,8 @@ impl ComputerProgress {
 #[derive(Serialize)]
 pub(super) struct Progress {
     computers: Vec<ComputerProgress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) causes: Option<Causes>,
     pub(super) new_hub_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hub_fingerprint: Option<String>,
@@ -725,6 +763,7 @@ impl Progress {
                 .iter()
                 .map(ComputerProgress::unknown)
                 .collect(),
+            causes: None,
             new_hub_id: None,
             hub_fingerprint: None,
             removed_computers: Vec::new(),
@@ -941,6 +980,12 @@ fn apply_sample(
                 &row.name
             };
             row.message = Some(format!("{who} {}", refusal::PARTED));
+            row.causes = Some(vec![hub::computer(
+                hub::LISTS_PARTED,
+                &row.fingerprint,
+                row.given_name.as_deref(),
+            )
+            .to_json_value()]);
         }
         return;
     }
@@ -966,10 +1011,18 @@ fn apply_sample(
             // The sentences speak of this computer, so another computer's row
             // keeps the short words.
             if row.this_computer && row.state == State::Unknown {
-                row.message = bus
-                    .as_ref()
-                    .and_then(BusStatus::not_connected)
-                    .map(|reason| reason.sentence(hub_name));
+                let reason = bus.as_ref().and_then(BusStatus::not_connected);
+                row.message = reason.map(|reason| reason.sentence(hub_name));
+                row.causes = reason.map(|reason| {
+                    let definition = if reason == HubUnreachableReason::SignedOut {
+                        hub::HUB_SIGNED_OUT
+                    } else {
+                        hub::HUB_PEER_AWAY
+                    };
+                    let origin =
+                        hub::relayed(bus.as_ref().and_then(|bus| bus.not_connected.as_ref()), BUS);
+                    hub::preceded_by(hub::computer(definition, hub_fingerprint, hub_name), origin)
+                });
             }
             return;
         }

@@ -24,6 +24,9 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+#[path = "parallel_calls/fresh_list.rs"]
+mod fresh_list;
+
 /// How long a stuck child may stay silent in these tests.
 const PING_ANSWER_BUDGET: Duration = Duration::from_millis(300);
 
@@ -100,12 +103,15 @@ impl Stage {
     }
 
     fn request(&self, server: &str, method: &str, params: Value) -> Call {
-        let body = json!({
+        self.submit(json!({
             "server": server,
             "op": method,
             "payload": {"method": method, "params": params},
-        })
-        .to_string();
+        }))
+    }
+
+    fn submit(&self, request: Value) -> Call {
+        let body = request.to_string();
         let cancel = CancellationToken::new();
         let (handler, token) = (Arc::clone(&self.handler), cancel.clone());
         let outcome = tokio::spawn(async move {

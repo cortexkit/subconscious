@@ -58,6 +58,10 @@ const RESTART_PROMPT: &str = "Allow `ck stack restart` to restart CortexKit?";
 const RESTART_COMMAND: &str = "ck stack restart";
 
 const POLL: Duration = Duration::from_millis(100);
+/// How long a start waits for parts that run and are only degraded. Many report
+/// that for a moment while they come up; one that waits for the person would hold
+/// the command for its whole budget, although it doesn't make it fail.
+const DEGRADED_SETTLE: Duration = Duration::from_secs(15);
 const DAEMON_STOP_BOUND: Duration = Duration::from_secs(60);
 const DAEMON_REQUEST_BOUND: Duration = Duration::from_secs(2);
 /// How long the manager may still name a process that has ended.
@@ -1053,6 +1057,7 @@ impl LockedStack<'_> {
         let mut read = false;
         let mut details = Vec::new();
         let mut degraded_notes: Option<BTreeMap<String, String>> = None;
+        let mut only_degraded: Option<(Vec<String>, Duration)> = None;
         loop {
             if let Some(list) = host.list(budget.remaining().min(DAEMON_REQUEST_BOUND)) {
                 read = true;
@@ -1104,11 +1109,29 @@ impl LockedStack<'_> {
                             .collect(),
                     );
                 }
-            } else if let Some((manager, started_after)) = &mut start {
-                if let Some(reason) = self.failed_start(*started_after, manager) {
-                    result.start_failed = true;
-                    result.note(reason);
-                    break;
+                if result.unhealthy.is_empty() && result.not_health_checked.is_empty() {
+                    let names: Vec<_> = result.degraded.iter().map(|m| m.name.clone()).collect();
+                    let now = budget.clock.elapsed();
+                    match &only_degraded {
+                        Some((same, since)) if *same == names => {
+                            if now.saturating_sub(*since) >= DEGRADED_SETTLE {
+                                break;
+                            }
+                        }
+                        _ => only_degraded = Some((names, now)),
+                    }
+                } else {
+                    only_degraded = None;
+                }
+            } else {
+                // The service may have ended meanwhile, so the wait begins again.
+                only_degraded = None;
+                if let Some((manager, started_after)) = &mut start {
+                    if let Some(reason) = self.failed_start(*started_after, manager) {
+                        result.start_failed = true;
+                        result.note(reason);
+                        break;
+                    }
                 }
             }
             if !budget.tick() {

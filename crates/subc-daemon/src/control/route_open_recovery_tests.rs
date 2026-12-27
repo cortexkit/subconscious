@@ -61,6 +61,7 @@ async fn route_open_disabled_module_is_not_expected_back() {
     assert_eq!(error["code"], "target_unavailable");
     assert_eq!(error["detail"]["state"], "disabled");
     assert_eq!(error["detail"]["expected_back"], false);
+    crate::causes::tests::pin_route("part_switched_off", &error);
 }
 
 #[tokio::test]
@@ -129,6 +130,7 @@ async fn route_open_stopped_without_restart_budget_is_not_expected_back() {
     assert_eq!(error["code"], "target_unavailable");
     assert_eq!(error["detail"]["state"], "stopped");
     assert_eq!(error["detail"]["expected_back"], false);
+    crate::causes::tests::pin_route("part_stopped", &error);
 }
 
 #[tokio::test]
@@ -176,6 +178,7 @@ async fn route_open_declared_not_ready_preserves_reason_and_is_expected_back() {
         } else {
             assert!(error["detail"].get("state").is_none());
             assert!(error["detail"].get("expected_back").is_none());
+            crate::causes::tests::pin_route("part_starting", &error);
         }
     }
 }
@@ -270,8 +273,46 @@ async fn route_open_registered_availability_refusals_report_supervised_recovery_
                 assert_eq!(error["detail"]["state"], "running", "{reason}");
                 assert_eq!(error["detail"]["expected_back"], true, "{reason}");
             } else {
-                assert!(error.get("detail").is_none(), "{reason}: {error}");
+                assert!(error["detail"].get("state").is_none(), "{reason}: {error}");
+                assert!(error["detail"].get("expected_back").is_none(), "{reason}: {error}");
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn service_causes_route_not_installed_uses_known_titles_only() {
+    let handler = ControlHandler::default();
+    let (ctx, _rx) = route_ctx(ConnectionId::new(2040));
+    for (id, name) in [("ckbus", Some("Message Bus")), ("unknown-part", None)] {
+        let response = handler.handle_control_frame(
+            &ctx, route_open_frame(1, id, unique_project_root("causes-missing")),
+        ).await.unwrap();
+        let error = parse_error(&response[0]);
+        assert_eq!(error["code"], "unknown_module");
+        let cause = &error["detail"]["causes"][0];
+        assert_eq!(cause["values"]["module"]["id"], id);
+        assert_eq!(cause["values"]["module"]["name"].as_str(), name);
+        if name.is_some() {
+            crate::causes::tests::pin_route("part_not_installed", &error);
+        }
+    }
+}
+
+#[test]
+fn service_causes_route_wait_follows_the_body_verdict() {
+    let frame = route_open_frame(1, "example", unique_project_root("body-verdict"));
+    for (code, expected_back, group) in [
+        ("target_unavailable", false, "other"),
+        ("target_unavailable", true, "wait"),
+        ("unknown_module", true, "other"),
+    ] {
+        let error = ErrorBody::new(code, "refused").with_detail(json!({"expected_back": expected_back}));
+        let refusal = super::route_open::part_refusal_frame(
+            &frame, "example", error, Some(crate::causes::PART_STARTING),
+        ).unwrap();
+        let body = parse_error(&refusal);
+        assert_eq!(body["detail"]["expected_back"], expected_back);
+        assert_eq!(body["detail"]["causes"][0]["group"], group, "{body}");
     }
 }

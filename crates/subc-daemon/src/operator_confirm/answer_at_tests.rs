@@ -189,13 +189,22 @@ async fn answer_at_yes_from_the_operator_script_is_not_interactive() {
 
 #[tokio::test]
 async fn answer_at_refusals_keep_their_code_and_reason() {
-    for (result, reason) in [
-        (ProviderResult::NoPresence, "no_presence"),
+    for (result, reason, cause) in [
+        (
+            ProviderResult::NoPresence,
+            "no_presence",
+            "verify_nobody_here",
+        ),
         (
             ProviderResult::SetupRequired,
             "operator_prompt_setup_required",
+            "verify_needs_setup",
         ),
-        (ProviderResult::Unavailable, "provider_error"),
+        (
+            ProviderResult::Unavailable,
+            "provider_error",
+            "verify_failed",
+        ),
     ] {
         let f = Fixture::new(
             Arc::new(AtPrompt(Immediate(result))),
@@ -209,7 +218,7 @@ async fn answer_at_refusals_keep_their_code_and_reason() {
         let answer = receive(&mut asker.rx).await;
         assert_unavailable(&answer, reason);
         assert_eq!(
-            body(&answer),
+            crate::causes::tests::without_cause(body(&answer), cause),
             json!({"code":"operator_presence_unavailable",
                 "message":"operator confirmation refused", "detail":{"reason":reason}})
         );

@@ -41,7 +41,7 @@ Cross-builds are static (`CGO_ENABLED=0`); signing and distribution are separate
 
 The script downloads the committed module graph, verifies its checksums, copies
 the pinned upstream module into a temporary build directory, applies
-the four `.patch` files beside this one with zero fuzz, and builds through a temporary module
+the five `.patch` files beside this one with zero fuzz, and builds through a temporary module
 replacement. It never modifies the module cache or commits upstream source.
 Tests must use the same script so they exercise the carried patches.
 Release hosts without the pinned Go version can run
@@ -75,6 +75,13 @@ the sources of a stream again when a link comes up, but not while it waits for t
 to an earlier request, up to 30 seconds. A request sent while the link was down never gets
 one, so with the patch the new link ends that wait. The patch also lowers the longest wait
 after a failed request from two minutes to ten seconds.
+
+`consumer-name.patch` refuses a request that makes a reader on the subject without a name
+(`$JS.API.CONSUMER.CREATE.<stream>`) but names one in its body. NATS takes that name and
+changes a reader that already has it. A permission sees only the subject, so a computer
+that may make unnamed readers on a stream it shares could have ended or paused another
+computer's. NATS' own readers for a stream's sources keep working: a stream marks its request as
+one for a source, and the server gives such a reader a new name of its own.
 
 Once a second the engine looks at its status. When more than 30 seconds of the wall clock
 lie between two looks, the computer slept, and the engine closes its links to hubs so that

@@ -86,7 +86,7 @@ pub struct SetupBackend {
         super::waiting_app::StillWaiting,
     )>,
     /// Why the listed app can't run on this computer, for the person.
-    app_needs_newer_system: Option<String>,
+    app_needs_newer_system: Option<(String, cortexkit_causes::Cause)>,
     /// The small Alfonso started this setup on an existing installation, so
     /// the person continues in the regular app also if it was already placed.
     continues_first_install: bool,
@@ -2468,7 +2468,9 @@ impl SetupBackend {
                 }
             }
             Installed::Left(download, why) => self.left_app = Some((download, why)),
-            Installed::NeedsNewerSystem(sentence) => self.app_needs_newer_system = Some(sentence),
+            Installed::NeedsNewerSystem(sentence, cause) => {
+                self.app_needs_newer_system = Some((sentence, cause))
+            }
         }
         Ok(())
     }

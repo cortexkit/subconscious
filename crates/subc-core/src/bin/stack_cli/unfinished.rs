@@ -58,7 +58,11 @@ type Seen = Option<Option<LeftOver>>;
 /// An empty list says that nothing is missing. `None` says that nobody knows:
 /// there is no installation, a setup works on it now, or something couldn't be
 /// read and nothing else was found.
-pub(super) async fn look(connection: Option<&Path>, limit: Duration) -> Option<Vec<LeftOver>> {
+pub(super) async fn look(
+    connection: Option<&Path>,
+    limit: Duration,
+    vault_health: &mut Option<serde_json::Value>,
+) -> Option<Vec<LeftOver>> {
     let deadline = Instant::now() + limit;
     let mut left = Vec::new();
     match in_time(deadline, on_thread(installation)).await {
@@ -77,7 +81,7 @@ pub(super) async fn look(connection: Option<&Path>, limit: Duration) -> Option<V
             on_thread(|| Some(operator_prompt::missing().and_then(LeftOver::confirm)))
         ),
         in_time(deadline, on_thread(move || limits_within(time_left))),
-        from_service(deadline, connection),
+        from_service(deadline, connection, vault_health),
     );
     let seen = [vault, confirm, Some(protection), limits, safety, models];
     let everything = seen.iter().all(Option::is_some);
@@ -95,7 +99,11 @@ fn limits_within(limit: Duration) -> Seen {
 }
 
 /// The vault, the safety level and the search models. Nothing without a service.
-async fn from_service(deadline: Instant, connection: Option<&Path>) -> [Seen; 3] {
+async fn from_service(
+    deadline: Instant,
+    connection: Option<&Path>,
+    vault_health: &mut Option<serde_json::Value>,
+) -> [Seen; 3] {
     let named = connection.map(Path::to_owned);
     // Found once for all, so that each look reaches the same service.
     let found = on_thread(move || discover_connection_file_quiet(named.as_deref()).ok());
@@ -103,7 +111,7 @@ async fn from_service(deadline: Instant, connection: Option<&Path>) -> [Seen; 3]
         return [None, None, None];
     };
     let (vault, no_level, no_models) = tokio::join!(
-        in_time(deadline, vault(&connection)),
+        in_time(deadline, vault(&connection, vault_health)),
         in_time(deadline, async {
             Some(safety_cli::nobody_was_asked(Some(&connection)).await)
         }),
@@ -118,13 +126,17 @@ async fn from_service(deadline: Instant, connection: Option<&Path>) -> [Seen; 3]
     ]
 }
 
-async fn vault(connection: &Path) -> Seen {
+async fn vault(connection: &Path, vault_health: &mut Option<serde_json::Value>) -> Seen {
     let Some(program) = vault_lock::vault_program() else {
         return Some(None);
     };
     let found = discover_connection_file_quiet(Some(connection)).ok()?;
     let mut client = CkClient::connect(found).await.ok()?;
-    match vault_lock::answer(&mut client).await? {
+    let (state, report) = vault_lock::answer_with_health(&mut client).await?;
+    if state.is_closed() {
+        *vault_health = Some(report);
+    }
+    match state {
         Vault::PasswordNeeded => Some(Some(LeftOver::VaultLocked)),
         Vault::Closed(summary) => Some(Some(LeftOver::VaultClosed(summary))),
         Vault::Open | Vault::New => Some(

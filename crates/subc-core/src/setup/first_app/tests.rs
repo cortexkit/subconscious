@@ -601,6 +601,23 @@ fn first_app_continue_checks_everything_before_it_opens() {
 }
 
 #[test]
+fn app_refusal_facts_do_not_expose_paths() {
+    let path = "Contents/Info.plist";
+    let answer = answer_on(&Err(Refusal::FilesDiffer(vec![path.into()])), "macos");
+    let cause = crate::causes::tests::pin(&answer, "app_files_differ");
+    assert_eq!(answer["files"], serde_json::json!([path]));
+    assert_eq!(answer["reason"], "files_differ");
+    assert_eq!(
+        cause
+            .started
+            .as_ref()
+            .map(cortexkit_causes::Started::as_str),
+        Some("no")
+    );
+    assert!(cause.values.is_empty());
+}
+
+#[test]
 fn first_app_answers_match_the_samples() {
     let directory =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/ck-app-open-after-setup-v1");

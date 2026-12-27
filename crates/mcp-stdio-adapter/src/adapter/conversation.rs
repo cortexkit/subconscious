@@ -365,6 +365,7 @@ impl Conversation {
         self: Arc<Self>,
         stdout: ChildStdout,
         replies: mpsc::Sender<Value>,
+        tools_changed: impl Fn(&Arc<Self>),
     ) -> OutputEnd {
         let mut stdout = BufReader::new(stdout);
         loop {
@@ -389,6 +390,10 @@ impl Conversation {
                         json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32601, "message":"client method not supported"}})
                     };
                     let _ = replies.send(reply).await;
+                } else if method.as_str() == Some("notifications/tools/list_changed") {
+                    // Process this in stdout order, before releasing any later
+                    // reply that might otherwise put the stale list back.
+                    tools_changed(&self);
                 }
                 continue;
             }
@@ -465,10 +470,11 @@ impl Queues {
         child: &Arc<Conversation>,
         stdin: ChildStdin,
         stdout: ChildStdout,
+        tools_changed: impl Fn(&Arc<Conversation>) + Send + 'static,
     ) -> Pipes {
         let (reply, replies) = self.replies;
         Pipes {
-            reading: tokio::spawn(Arc::clone(child).read_lines(stdout, reply)),
+            reading: tokio::spawn(Arc::clone(child).read_lines(stdout, reply, tools_changed)),
             writing: tokio::spawn(Arc::clone(child).write_lines(stdin, self.lines, replies)),
         }
     }

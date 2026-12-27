@@ -2,6 +2,13 @@
   "code": "operator_declined",
   "message": "operator confirmation refused",
   "detail": {
+    "causes": [
+      {
+        "code": "verify_declined",
+        "group": "permission",
+        "module": "subc"
+      }
+    ],
     "reason": "person"
   }
 }

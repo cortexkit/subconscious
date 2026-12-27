@@ -4,6 +4,8 @@
 
 mod apart;
 #[doc(hidden)]
+pub mod causes;
+#[doc(hidden)]
 pub mod cli_output;
 
 pub mod doctor;

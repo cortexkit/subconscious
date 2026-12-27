@@ -4,7 +4,7 @@ use crate::{
     operator_apps::checksum_builds::{hash_image, ChecksumBuilds},
     operator_confirm::{
         tests::{event, Controlled, Event},
-        OperatorLimits, ProviderResult,
+        OperatorLimits, ProviderResult, Reason,
     },
 };
 use cortexkit_test_support::ScratchDir;
@@ -432,7 +432,7 @@ fn emit_audit_on_other_thread() {
             "audit-fixture",
             "",
             "",
-            &Outcome::declined("person"),
+            &Outcome::declined(Reason::Person),
             Duration::ZERO,
             Duration::ZERO,
             false,

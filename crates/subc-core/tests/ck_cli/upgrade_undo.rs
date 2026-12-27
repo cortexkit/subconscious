@@ -1426,7 +1426,7 @@ fn doctor_fix_undoes_updates(person_stopped: bool) {
                 "The new version runs at the next ck stack start."
             );
         } else {
-            assert!(text(&output.stderr).contains(" and restart the stack?"));
+            assert!(text(&output.stderr).contains(" and restart CortexKit?"));
         }
         assert_eq!(result["restored"], json!([target]));
         assert_exit(&output, i32::from(!report["ok"].as_bool().unwrap()));

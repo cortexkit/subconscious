@@ -301,17 +301,17 @@ impl UndoCandidate {
     /// `in_place` says that the running service hands over to the earlier one.
     pub fn prompt(&self, windows: bool, person_stopped: bool, in_place: bool) -> String {
         let intent = if windows {
-            "Modules will be told to stop and give up long-running work."
+            "This interrupts running work."
         } else {
-            "Modules will be told the stack is restarting and may keep long-running work."
+            "This interrupts running work, except in parts that can go on with it."
         };
-        let title = self.title().escape_debug().to_string();
+        let title = what_is_undone(&self.title());
         let mut text = if person_stopped {
             format!("Undo {title}? CortexKit will remain stopped.")
         } else if in_place {
             format!("Undo {title}? Your chats go on if the running service can hand over to the earlier version. If it can't, CortexKit restarts, and that interrupts running work.")
         } else {
-            format!("Undo {title} and restart the stack? {intent}")
+            format!("Undo {title} and restart CortexKit? {intent}")
         };
         let mut stores = self.stores();
         stores.retain(SavedStore::goes_back);
@@ -886,7 +886,7 @@ impl UndoReport {
             }
             UndoAction::Undo => {
                 let item = &self.updates[0];
-                text.push_str(&format!("Undone: {}.", item.title.escape_debug()));
+                text.push_str(&format!("Undone: {}.", what_is_undone(&item.title)));
                 let files = self
                     .restored
                     .iter()
@@ -978,6 +978,16 @@ pub(super) fn local_time(ms: u64) -> String {
                     .to_string()
             },
         )
+}
+
+/// The title of an update as the object of a sentence: "Updated Automations at
+/// 10:24" becomes "the update of Automations at 10:24". A title that somebody
+/// else gave is quoted.
+fn what_is_undone(title: &str) -> String {
+    match title.strip_prefix("Updated ") {
+        Some(rest) => format!("the update of {}", rest.escape_debug()),
+        None => format!("\"{}\"", title.escape_debug()),
+    }
 }
 
 fn append_stores(text: &mut String, stores: &[SavedStore]) {

@@ -118,7 +118,7 @@ async fn terminal_undo_reports_the_stop_before_it_can_finish() {
     assert!(screen
         .screen()
         .contents()
-        .contains("Undone: Added a companion."));
+        .contains("Undone: \"Added a companion\"."));
     updated.is_undone().await;
 }
 
@@ -164,12 +164,12 @@ async fn an_undo_that_nobody_disturbs_says_how_it_went() {
     let plain = output(updated.undo(&[])).await;
     assert_exit(&plain, 0);
     let said = text(&plain.stdout);
-    assert!(said.starts_with("Undone: Added a companion."), "{said}");
+    assert!(said.starts_with("Undone: \"Added a companion\"."), "{said}");
     // The question stood in the process with the terminal, and only there.
     let asked = text(&plain.stderr);
     assert_eq!(
         asked
-            .matches("Undo Added a companion and restart the stack?")
+            .matches("Undo \"Added a companion\" and restart CortexKit?")
             .count(),
         1,
         "{asked}"

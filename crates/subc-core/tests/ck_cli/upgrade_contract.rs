@@ -817,15 +817,15 @@ fn upgrade_undo_stdout_and_store_confirmation_match_the_contract() {
         ordinary(&root.join("windows").join(&newer).join("aside"))
     );
     let intent = if cfg!(windows) {
-        "Modules will be told to stop and give up long-running work."
+        "This interrupts running work."
     } else {
-        "Modules will be told the stack is restarting and may keep long-running work."
+        "This interrupts running work, except in parts that can go on with it."
     };
-    assert_eq!(text(&undone.stderr), format!("Waiting for you to verify it's you on this computer to undo the update.\nUndo Updated Worker and restart the stack? {intent}\n{GOES_AWAY}\n{new_store_lines}{KEPT_AND_WAITING}\n{CHANGES_UNDONE}\n"));
+    assert_eq!(text(&undone.stderr), format!("Waiting for you to verify it's you on this computer to undo the update.\nUndo the update of Worker and restart CortexKit? {intent}\n{GOES_AWAY}\n{new_store_lines}{KEPT_AND_WAITING}\n{CHANGES_UNDONE}\n"));
     assert_eq!(
         text(&undone.stdout),
         format!(
-            "Undone: Updated Worker.\nData that is back as it was then:\n{new_store_lines}{CHANGES_UNDONE}\n{kept}"
+            "Undone: the update of Worker.\nData that is back as it was then:\n{new_store_lines}{CHANGES_UNDONE}\n{kept}"
         )
     );
     assert!(new_paths.iter().all(|path| !path.exists()));

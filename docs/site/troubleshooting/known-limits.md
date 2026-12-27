@@ -152,8 +152,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **The open MCP directory.** Alfonso says that every action asks you first. Tools that the server itself marks as read-only run without asking; everything else asks.
 
-**A reminder or watch that you removed can come back without asking you.** That happens if its Fonso sets it up again with other words or another interval. So tell the Fonso, too, that you don't want it any more. Automations that a Fonso wrote itself come back only with your approval.
-
 ## Backup and restore
 
 **Putting chats back from a backup.** This isn't finished yet. Restoring a backup gives you the files. On a new computer it doesn't bring your chats back into the app, so you can't go on with them there yet. Keep the backup: an update brings the rest.

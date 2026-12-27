@@ -4,7 +4,7 @@
 //! retain the technical explanation. Keeping the class beside that explanation
 //! avoids recovering either one by parsing display text.
 
-use std::{borrow::Cow, error::Error, fmt, io};
+use std::{borrow::Cow, error::Error, fmt, io, path::Path};
 
 use super::proxy;
 use crate::causes::{self, setup as words};
@@ -38,6 +38,7 @@ pub enum BootstrapErrorClass {
 pub struct BootstrapError {
     class: BootstrapErrorClass,
     detail: String,
+    folder: Option<String>,
 }
 
 impl BootstrapError {
@@ -45,6 +46,7 @@ impl BootstrapError {
         Self {
             class,
             detail: detail.into(),
+            folder: None,
         }
     }
 
@@ -76,10 +78,7 @@ impl BootstrapError {
         } else {
             BootstrapErrorClass::CannotWrite
         };
-        Self {
-            class,
-            detail: detail.into(),
-        }
+        Self::new(class, detail)
     }
 
     /// Install errors wrap several platform error types. Inspect their typed
@@ -98,9 +97,16 @@ impl BootstrapError {
 
     pub fn with_context(self, context: impl FnOnce(&str) -> String) -> Self {
         Self {
-            class: self.class,
             detail: context(&self.detail),
+            ..self
         }
+    }
+
+    pub(super) fn with_install_folder(mut self, root: &Path) -> Self {
+        if self.class == BootstrapErrorClass::UnknownFiles {
+            self.folder = Some(super::components::display_home_path(root));
+        }
+        self
     }
 
     pub fn class(&self) -> BootstrapErrorClass {
@@ -129,7 +135,7 @@ impl BootstrapError {
 
     pub(super) fn cause(&self) -> cortexkit_causes::Cause {
         use BootstrapErrorClass as Class;
-        causes::new(match self.class {
+        let cause = causes::new(match self.class {
             Class::DownloadFailed | Class::UnknownCertificate => words::DOWNLOAD_FAILED,
             Class::ListUnusable => words::LIST_NOT_USABLE,
             Class::SetupTooNew => words::INSTALLER_TOO_NEW,
@@ -142,7 +148,16 @@ impl BootstrapError {
             Class::SetupRunning => words::OTHER_INSTALLER_RUNNING,
             Class::UnknownFiles => words::FOLDER_HAS_UNKNOWN_FILES,
             Class::SetupUnavailable => words::SETUP_DID_NOT_START,
-        })
+        });
+        if let Some(folder) = self.folder.as_deref() {
+            let named = cause
+                .clone()
+                .with_value("folder", cortexkit_causes::Value::name(folder));
+            if named.check().is_ok() {
+                return named;
+            }
+        }
+        cause
     }
 
     pub fn sentence(&self) -> Cow<'static, str> {
@@ -268,7 +283,10 @@ mod tests {
     fn sample(class: BootstrapErrorClass, detail: &str) {
         let output = Capture::default();
         let stream = SetupStream::new(output.clone(), None, false, false);
-        let error = DesktopBootstrapError::NoChange(BootstrapError::new(class, detail));
+        let error = DesktopBootstrapError::NoChange(
+            BootstrapError::new(class, detail)
+                .with_install_folder(Path::new("/example/state/cortexkit")),
+        );
         stream.start(None);
         stream.error_with_detail(
             error.code(),

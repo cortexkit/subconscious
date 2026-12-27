@@ -659,11 +659,15 @@ fn a_newer_due_update_waits_for_younger_finish_times_and_first_seen_legacy() {
 fn low_space_does_not_reclaim_a_backup_without_confirmed_health() {
     let f = Fixture::new();
     let a = f.add(1, Some(START), &["a"]);
+    f.change(&a, |meta| meta.parts.push("core".into()));
     let b = f.add(2, Some(START), &["b"]);
     let c = f.add(3, Some(START), &["c"]);
     let now = START + DAY_MS + HOUR;
     let report = f.run(now, || Some(LOW), offline);
-    assert_eq!(report.low_space_blocked.unwrap().id, a);
+    let blocked = report.low_space_blocked.unwrap();
+    assert_eq!(blocked.id, a);
+    assert_eq!(blocked.at_ms, START);
+    assert_eq!(blocked.parts, ["core"]);
     for id in [&a, &b, &c] {
         f.assert_open(id);
     }

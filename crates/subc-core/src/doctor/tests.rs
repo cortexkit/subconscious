@@ -24,7 +24,7 @@ use subc_os::{host::DiskSpace, MemoryKind, ResourceUsage};
 
 use crate::{
     setup::inspected_network::{Inspected, Obstacle},
-    stack::{manager::Job, ManagerState, MarkerState},
+    stack::{manager::Job, named_port::PortConflict, ManagerState, MarkerState},
     window::{
         journal::{self, Action, Liveness, Locked, Owner, Record, Step},
         sweep::{LowSpaceBlocked, SweepReport},
@@ -53,7 +53,7 @@ struct Fixture {
     replacements: Mutex<std::collections::VecDeque<RpcResult<Arc<FakeDaemon>>>>,
     manager: (Result<Job, String>, MarkerState),
     manager_gate: Option<Arc<Gate>>,
-    port_in_use: Option<String>,
+    port_in_use: Option<PortConflict>,
     process: Option<ProcessEntry>,
     start_reads: AtomicUsize,
     process_changed: bool,
@@ -273,7 +273,7 @@ impl DoctorHost for Fixture {
         self.manager.clone()
     }
 
-    fn port_in_use(&self) -> Option<String> {
+    fn port_in_use(&self) -> Option<PortConflict> {
         self.port_in_use.clone()
     }
 
@@ -1622,16 +1622,22 @@ fn sweep_findings_report_failing_modules_for_older_updates_and_expire_space_note
     let closed = (Ok(record.snapshot().clone()), None);
     let mut a = UpdateMetadata::new("An older upgrade".into(), None);
     a.finished_ms = Some(now - DAY_MS);
+    a.modules.push("daemon".into());
     let mut sample = Observation::first(Health::Unhealthy, now);
     sample.first_unhealthy_ms = Some(now - 1000);
     sample.failing = true;
     a.health.insert("provider".into(), sample);
     a.down_before = Some(Default::default());
+    let old_record = serde_json::to_value(a).unwrap();
+    assert!(old_record.get("parts").is_none());
+    let a: UpdateMetadata = serde_json::from_value(old_record).unwrap();
     let mut b = UpdateMetadata::new("Latest upgrade".into(), None);
     b.finished_ms = Some(now);
     let mut next_meta = UpdateMetadata::new("Middle upgrade".into(), None);
     next_meta.finished_ms = Some(now - 1000);
     let mut c = UpdateMetadata::new("Space-saving upgrade".into(), None);
+    c.parts.push("core".into());
+    c.finished_ms = Some(now - 1000);
     c.close_reason = Some("low-space".into());
     c.closed_ms = Some(now);
     let make_scan = |rows| WindowScan {
@@ -1666,6 +1672,13 @@ fn sweep_findings_report_failing_modules_for_older_updates_and_expire_space_note
     assert_eq!(warning.severity, Severity::Warning);
     assert_eq!(warning.evidence["window_id"], id(&older));
     assert_eq!(warning.evidence["first_unhealthy_ms"], now - 1000);
+    assert_eq!(warning.evidence["title"], "An older upgrade");
+    let cause = warning.causes.as_ref().unwrap().first().to_json_value();
+    assert_eq!(cause["code"], "update_module_unhealthy");
+    assert_eq!(
+        cause["values"],
+        json!({"at": now - DAY_MS, "module": {"id":"provider"}})
+    );
     assert!(warning.summary.contains("provider"));
     assert!(warning.summary.contains("An older upgrade"));
     assert!(!warning.summary.contains("Undo"), "{}", warning.summary);
@@ -1677,6 +1690,12 @@ fn sweep_findings_report_failing_modules_for_older_updates_and_expire_space_note
         .unwrap();
     assert_eq!(note.severity, Severity::Info);
     assert_eq!(note.evidence["window_id"], id(&closed));
+    let cause = note.causes.as_ref().unwrap().first().to_json_value();
+    assert_eq!(cause["code"], "update_closed_low_space");
+    assert_eq!(
+        cause["values"],
+        json!({"at": now - 1000, "parts": {"names":["CortexKit (subconscious)"], "total": 1}})
+    );
     let later = classify(all_rows(), now + DAY_MS);
     assert_eq!(later.findings.len(), 1);
     assert_eq!(later.findings[0].id, "window.unhealthy_update");
@@ -1686,6 +1705,57 @@ fn sweep_findings_report_failing_modules_for_older_updates_and_expire_space_note
     let offer = found.offer.expect("the newest open update can be undone");
     assert_eq!(offer.window_id, only_open_id);
     assert_eq!(offer.command, "ck upgrade --undo");
+}
+
+#[test]
+fn unfinished_update_causes_name_known_parts_and_when_the_update_began() {
+    use crate::window::update::UpdateMetadata;
+
+    for (phase, code) in [
+        (WindowPhase::Update(Liveness::Gone), "update_interrupted"),
+        (WindowPhase::Update(Liveness::Alive), "update_running"),
+        (
+            WindowPhase::Revert(Liveness::Gone),
+            "update_undo_interrupted",
+        ),
+        (WindowPhase::Revert(Liveness::Alive), "update_undo_running"),
+        (
+            WindowPhase::Revert(Liveness::Unreadable),
+            "update_undo_unconfirmed",
+        ),
+    ] {
+        let host = Fixture::new("doctor-window-cause-facts");
+        let row = host.add_window(10_000, 1, phase);
+        let snap = row.0.as_ref().unwrap();
+        let (id, began_ms) = (snap.id.clone(), snap.began_ms);
+        let mut meta = UpdateMetadata::new("Update title for people".into(), None);
+        meta.parts = vec!["core".into(), "claustrum".into(), "future-part".into()];
+        let found = super::window_checks::classify(
+            WindowScan {
+                rows: vec![row],
+                metadata: BTreeMap::from([(id, meta)]),
+                ..WindowScan::default()
+            },
+            Check::Finished(Ok(SweepReport::default())),
+            now_ms(),
+        );
+        let [finding] = &found.findings[..] else {
+            panic!("expected one window finding")
+        };
+        assert_eq!(finding.evidence["title"], "Update title for people");
+        let cause = finding.causes.as_ref().unwrap().first().to_json_value();
+        assert_eq!(cause["code"], code);
+        assert_eq!(cause["values"]["at"], began_ms);
+        assert_eq!(
+            cause["values"]["parts"],
+            json!({"names": ["CortexKit (subconscious)", "Credential Vault (claustrum)"], "total": 2})
+        );
+        assert!(cause["values"].get("title").is_none());
+        if code == "update_interrupted" {
+            assert_eq!(cause["values"]["step"], 1);
+            assert_eq!(cause["values"]["total"], 1);
+        }
+    }
 }
 
 /// An undo restores old programs, which parts installed since may not work with. So
@@ -1891,7 +1961,7 @@ fn legacy_finished_updates_have_no_keep_findings_or_offer() {
 
 #[test]
 fn a_named_port_in_use_explains_a_stopped_service_but_not_one_that_a_person_stopped() {
-    let reason = "Another program uses port 9000";
+    let reason = "The configured port is already in use";
     for (state, marker, id, explained) in [
         (
             ManagerState::Loaded,
@@ -1914,11 +1984,22 @@ fn a_named_port_in_use_explains_a_stopped_service_but_not_one_that_a_person_stop
     ] {
         let mut host = Fixture::new("doctor-port-in-use");
         host.set_manager(state, marker, None);
-        host.port_in_use = Some(reason.into());
+        host.port_in_use = Some(PortConflict {
+            port: 9000,
+            reason: reason.into(),
+        });
         let result = execute(host);
         let service = finding(&result, id);
         assert_eq!(service.summary == reason, explained, "{service:?}");
         assert_eq!(service.evidence["port_in_use"] == reason, explained);
+        let cause = service.causes.as_ref().unwrap().first().to_json_value();
+        if explained {
+            assert_eq!(cause["code"], "service_port_in_use");
+            assert_eq!(cause["values"], json!({"port": 9000}));
+        } else {
+            assert_eq!(cause["code"], "service_stopped");
+            assert!(cause.get("values").is_none());
+        }
     }
 }
 
@@ -2240,6 +2321,8 @@ fn doctor_keeps_a_completed_sweep_result_when_the_window_read_times_out() {
             id: "oldest".into(),
             title: "Unverified backup".into(),
             free_bytes: 4096,
+            at_ms: 1_798_000_000_000,
+            parts: vec!["core".into()],
         }),
         ..SweepReport::default()
     }));
@@ -2259,6 +2342,13 @@ fn doctor_keeps_a_completed_sweep_result_when_the_window_read_times_out() {
     assert_eq!(
         finding(&result, "window.low_space_blocked").evidence["title"],
         "Unverified backup"
+    );
+    let blocked = finding(&result, "window.low_space_blocked");
+    let cause = blocked.causes.as_ref().unwrap().first().to_json_value();
+    assert_eq!(cause["code"], "update_cleanup_blocked");
+    assert_eq!(
+        cause["values"],
+        json!({"at": 1_798_000_000_000u64, "parts": {"names":["CortexKit (subconscious)"], "total": 1}})
     );
 }
 

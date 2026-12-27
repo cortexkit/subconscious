@@ -141,16 +141,22 @@ pub(super) fn for_finding(id: &str, severity: Severity, evidence: &Json) -> Opti
             "has" => text("version").map(Value::name),
             "module" => text("module").map(Value::thing),
             "needs" => text("oldest").map(Value::name),
+            "port" => evidence["port"].as_u64().map(Value::count),
+            "program" if definition.code == SERVICE_PORT_IN_USE.code => {
+                text("program").map(Value::name)
+            }
             "program" => text("component")
                 .or_else(|| text("binary"))
                 .map(Value::thing),
             "project" => text("project_id").map(Value::thing),
+            "setting" if id == "module.config_view_problem" => text("pointer").map(Value::name),
+            // The setting of that name in `daemon.jsonc`.
+            "setting" if id == "network.proxy_unusable" => Some(Value::name("proxy")),
             "setting" => text("set_in")
                 .filter(|value| !matches!(*value, "cortexkit_settings" | "computer_settings"))
                 .map(Value::name),
             "step" => evidence["unfinished_index"].as_u64().map(Value::count),
             "system" => Some(Value::choice("macos")),
-            "title" => text("title").map(Value::name),
             "total" => evidence["step_count"].as_u64().map(Value::count),
             _ => None,
         };
@@ -172,5 +178,56 @@ pub(super) fn set_value(cause: &mut Cause, key: &str, value: Value) {
     let updated = cause.clone().with_value(key, value);
     if updated.check().is_ok() {
         *cause = updated;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn service_port_in_use_only_names_a_program_from_evidence() {
+        let cause = for_finding(
+            "service.not_running",
+            Severity::Error,
+            &json!({"port_in_use": "The configured port is taken", "port": 9000, "program": "Example"}),
+        )
+        .unwrap();
+        assert_eq!(
+            cause.to_json_value()["values"],
+            json!({"port": 9000, "program": "Example"})
+        );
+    }
+
+    #[test]
+    fn an_unusable_proxy_names_its_setting() {
+        let cause = for_finding(
+            "network.proxy_unusable",
+            Severity::Warning,
+            &json!({"hint": "Correct it"}),
+        )
+        .unwrap()
+        .to_json_value();
+        assert_eq!(cause["code"], "proxy_setting_invalid");
+        assert_eq!(cause["values"], json!({"setting": "proxy"}));
+    }
+
+    #[test]
+    fn module_setting_causes_name_the_pointer_not_the_value() {
+        for (problem, expected_code) in [
+            ("value_invalid", "module_setting_invalid"),
+            ("unknown_key", "module_setting_unknown"),
+        ] {
+            let cause = for_finding(
+                "module.config_view_problem",
+                Severity::Warning,
+                &json!({"code": problem, "pointer": "/network_routing/a~1b", "value": "private"}),
+            )
+            .unwrap();
+            let wire = cause.to_json_value();
+            assert_eq!(wire["code"], expected_code);
+            assert_eq!(wire["values"], json!({"setting": "/network_routing/a~1b"}));
+        }
     }
 }

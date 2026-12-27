@@ -129,7 +129,7 @@ pub const OTHER_CK_IN_THE_WAY: Definition = Definition::new(
 pub const FOLDER_HAS_UNKNOWN_FILES: Definition = Definition::new(
     "folder_has_unknown_files", Group::OTHER,
     "The install folder is not empty and Setup does not recognize it as an installation it can continue.",
-);
+).with_values(&[StaticValueSpec::new("folder", ValueType::Name).optional()]);
 pub const SETUP_DID_NOT_START: Definition = Definition::new(
     "setup_did_not_start", Group::DEFECT,
     "Setup could not start on this computer. Try again and check the log or ask for help if it still fails.",

@@ -707,6 +707,17 @@ otherwise `"nothing_to_fix"` or `"manager_observation_overdue"`. `findings_befor
 holds the first pass; `findings` repeats it if there was no second pass.
 
 A finding can carry `causes` beside `summary` in either pass.
+`module_setting_invalid` and `module_setting_unknown` can include `setting`
+(a name): the setting's JSON pointer, not its value.
+`service_port_in_use` includes the configured `port` (a count). The check
+does not identify the program holding it, so it leaves `program` out.
+
+The update causes `update_undo_interrupted`, `update_undo_running`,
+`update_undo_unconfirmed`, `update_running`, `update_interrupted`,
+`update_module_unhealthy`, `update_closed_low_space`, and `update_cleanup_blocked`
+can include `parts` (display names with a total) and `at` (the recorded finish
+time, or the begin time, in Unix milliseconds). They do not carry the display
+`title` as a cause value; the finding still has it in `evidence`.
 
 `account.deletion_pending` (when present) comes first in `findings`, then
 `vault.locked`. The other findings are grouped by `install`, `service`, `daemon`, `disk`, `window`, then
@@ -722,7 +733,7 @@ uses the following fields (`?` here denotes an optional key):
 | `install.old_layout` | `path:string` (the legacy `ck` binary) |
 | `install.macos_too_old` | `version:string` (what this Mac has), `oldest:string` (the oldest macOS that CortexKit supports), `hint:string` (what the person can do); `severity` is `warning` and there is never a `fix`. Absent when the version can't be read |
 | `install.versions` | `binaries:{[name:string]:string}`; version `"unknown"` when a row has no version |
-| `service.not_loaded`, `service.not_running`, `service.stale_marker`, `service.unknown` | `manager:Manager`, `marker:Marker`, `recorded_pid:number\|null`, `message:string\|null` |
+| `service.not_loaded`, `service.not_running`, `service.stale_marker`, `service.unknown` | `manager:Manager`, `marker:Marker`, `recorded_pid:number\|null`, `message:string\|null`; when the configured port is taken, `service.not_loaded` and `service.not_running` also have `port:number` and `port_in_use:string` (the plain explanation) |
 | `service.stopped` | `manager:Manager`, `marker:Marker`, `recorded_pid:number\|null`, `message:null`, `start_blocked_by?:{id:string,window_id:string}` |
 | `service.operator_prompt` | `state:string`, `reason:string\|null`, `command:string\|null`: "Verify it's you" can't be asked on this Linux computer. State and reason are those of [`server.describe`](control-plane.md#can-the-person-confirm-here); `command` is the one that helps |
 | `service.program_protection` | `alfonso:boolean`, `command:string` (`ck setup operator-prompt`); `severity` is `warning` (`layer` `service`). Other programs of the same account may look into a running one on this Linux computer (`kernel.yama.ptrace_scope` is 0), so the vault gives its keys to no command. `alfonso` says whether Alfonso is installed, whose window then stays empty. Agent Foundational Toolkit finds the same fault with the setup step `aft.saved_keys`; while this finding is there, that one is left out. Absent on a kernel without the setting |
@@ -739,7 +750,7 @@ uses the following fields (`?` here denotes an optional key):
 | `disk.low_space` | `path:string`, `free_bytes:number`, `total_bytes:number` |
 | `disk.folder_permissions` | `path:string`, `mode:number` (Unix permission bits) |
 | `permissions.not_checked_on_windows` | `{}` (in the `disk` layer) |
-| `window.interrupted`, `window.revert_interrupted`, `window.reverting`, `window.update_in_progress` | `window_id:string`, `state:string`, `began_ms:number`, `step_count:number`, `unfinished_index:number\|null` (one-based), `steps:[{action:string,target:string}]`, `owner_liveness:"alive"\|"gone"\|"unreadable"\|null` |
+| `window.interrupted`, `window.revert_interrupted`, `window.reverting`, `window.update_in_progress` | `window_id:string`, `title:string`, `state:string`, `began_ms:number`, `step_count:number`, `unfinished_index:number\|null` (one-based), `steps:[{action:string,target:string}]`, `owner_liveness:"alive"\|"gone"\|"unreadable"\|null` |
 | `window.unreadable` | `window_id:string` (`"windows"` for a top-level scan failure), `error:string` |
 | `window.unhealthy_update` | `window_id:string`, `title:string`, `module:string`, `first_unhealthy_ms:number`: since the update, this module doesn't run or reports a failure, and as far as the update's record says, that wasn't so before. A module that is only degraded, or well again, adds nothing |
 | `window.closed_low_space` | `window_id:string`, `title:string`, `closed_ms:number` |
@@ -1025,6 +1036,8 @@ preview retain their full values.
 
 Failures and limitations in Setup and update events can carry `causes`; when
 settings protection is off they stand inside `summary.settings_protection`.
+`folder_has_unknown_files` can include `folder` (a name): the install folder as
+shown to the person, with `~` for the home directory.
 
 ```text
 ck setup --stream [<component> | --with <component>,<component>] [--dry-run]

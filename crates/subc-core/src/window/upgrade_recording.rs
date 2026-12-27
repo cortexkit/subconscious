@@ -295,6 +295,10 @@ impl Drop for Staging<'_> {
 }
 
 impl Staging<'_> {
+    pub(crate) fn parts(&mut self, parts: Vec<String>) {
+        self.metadata.parts = parts;
+    }
+
     pub(crate) fn native_stores(&mut self, stores: BTreeMap<String, NativeStores>) {
         self.metadata.native_stores = stores;
     }

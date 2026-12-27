@@ -3431,7 +3431,8 @@ settings files. The change waits until a person answers, also for days.
   ```json
   "answers": [{"id": "approve", "label": "Use the new settings"},
               {"id": "decline", "label": "Keep the approved ones"}],
-  "note": "If you keep the approved ones, the file stays as it is and its new values have no effect."
+  "note": "If you keep the approved ones, the file stays as it is and its new values have no effect.",
+  "note_code": "leaves_the_file"
   ```
 
   - `answers` has exactly the two ids `approve` and `decline`, in either order. A surface
@@ -3440,6 +3441,9 @@ settings files. The change waits until a person answers, also for days.
   - A surface that gets anything else, such as another id, a missing one or a text that is
     too long, shows neither member and uses its usual words. So does an older surface that
     doesn't know them. `ConsentRequest::answer_words` in `subc-protocol` checks this.
+  - `note_code` says the same as `note` for a surface that has its own words for it, in
+    the person's language. `leaves_the_file` is the only code today. A surface that doesn't
+    know a code, or gets none, shows the words that were sent.
   - They change nothing about what an answer means: the reply stays `approved` or
     `declined`.
 - **Two places.** The service has at most two waiting requests out at once. One is for

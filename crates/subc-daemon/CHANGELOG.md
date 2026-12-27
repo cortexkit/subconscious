@@ -9,6 +9,7 @@
 - With Settings protection on, `config.apply` can ask at this computer about the changed program of a module that isn't part of CortexKit, with the operation `config.approve_program`. The question names the module and the file, and it goes to no other device.
 - With Settings protection on, a change of your own settings file, or of the safety level, can be asked about at this computer also when projects inherit the same change.
 - Windows: the question about an Alfonso test build shows its path with single backslashes.
+- The card for a project's own settings file says as a code, too, that a "no" leaves the file as it is (`note_code`), so that the apps can say it in your language.
 - A program that opens its next route at once, as soon as a module answers again after it didn't for a while, is no longer refused with "one test route is already being tried". The service sent the reply before it noted that the module works again.
 
 ## 0.77.2

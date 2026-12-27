@@ -586,7 +586,9 @@ fn config_wire_consent_answers_in_words_count_only_as_the_contract_says() {
     use subc_protocol::consent::{ConsentAnswer, ANSWER_APPROVE, ANSWER_DECLINE};
     let plain = consent_request();
     let wire = serde_json::to_value(&plain).unwrap();
-    assert!(wire.get("answers").is_none() && wire.get("note").is_none());
+    for member in ["answers", "note", "note_code"] {
+        assert!(wire.get(member).is_none(), "{member}");
+    }
     assert_eq!(plain.answer_words(), None);
 
     let mut request = plain.clone();
@@ -601,6 +603,12 @@ fn config_wire_consent_answers_in_words_count_only_as_the_contract_says() {
     assert_eq!(words.decline, "Keep the approved ones");
     assert_eq!(words.approve.chars().count(), 40);
     assert_eq!(words.note.len(), 240);
+    // A code that nobody knows takes nothing away from the words.
+    request.note_code = Some("from_a_later_version".into());
+    let read: ConsentRequest =
+        serde_json::from_value(serde_json::to_value(&request).unwrap()).unwrap();
+    assert_eq!(read, request);
+    assert!(read.answer_words().is_some());
 
     type Change = fn(&mut ConsentRequest);
     let wrong: [(&str, Change); 9] = [

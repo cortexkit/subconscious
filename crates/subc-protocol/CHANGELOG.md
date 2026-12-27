@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.20
+
+- A `ConsentRequest` can say what its `note` means as a code, too (`note_code`), so that an app can say it in the person's language. The first one is `leaves_the_file`.
+
 ## 0.40.19
 
 - Add `HealthAnswer` for health replies with optional causes, without changing `HealthReport` or the legacy control response.

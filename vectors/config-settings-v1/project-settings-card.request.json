@@ -63,6 +63,7 @@
     }
   },
   "note": "If you keep the approved ones, the file stays as it is and its new values have no effect.",
+  "note_code": "leaves_the_file",
   "plan": {
     "active_generations": {
       "{\"module\":\"a\",\"project\":\"A\"}": 2,

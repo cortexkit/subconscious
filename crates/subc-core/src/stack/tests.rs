@@ -6,7 +6,7 @@ use crate::setup::runtime::CommandResult;
 use cortexkit_test_support::ScratchDir;
 use plist::{Dictionary, Value as Plist};
 use serde_json::{json, Value};
-use std::{cell::Cell, collections::VecDeque};
+use std::{cell::Cell, collections::VecDeque, ops::Range};
 use subc_client_rs::SupervisorListResponse;
 use subc_control::SupervisorHealthReport;
 use subc_daemon::{ExecutableIdentity, RecordReadError};

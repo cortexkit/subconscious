@@ -194,7 +194,7 @@ fn a_linked_ck_stays_refused() {
 
 #[test]
 fn the_record_names_the_platform_of_the_installation() {
-    let root = ScratchDir::new("installed-platform");
+    let root = cortexkit_test_support::ScratchDir::new("installed-platform");
     assert_eq!(recorded_platform(root.path()), None);
     let record = root.join("installer-manifest.json");
     fs::write(&record, "{").unwrap();

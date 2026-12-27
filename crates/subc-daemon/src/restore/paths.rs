@@ -33,7 +33,7 @@ impl Folders {
         if !valid {
             return Err(BAD_FOLDER);
         }
-        let restores = root.join("restores");
+        let restores = restores(root)?;
         Ok(Self {
             run: restores.join(run),
             restores,
@@ -59,7 +59,19 @@ impl Folders {
 /// Checked before the person's yes is written, so that a run never starts
 /// without a place for its files.
 pub(crate) fn begin_folder(root: &Path) -> Result<()> {
-    make_private(&root.join("restores"))
+    make_private(&restores(root)?)
+}
+
+/// Where the restores of the service's data folder lie. A person may keep that
+/// folder behind a link, for example `~/.local` on another disk, and on macOS the
+/// folder for temporary files is always behind one. So the links above it are
+/// resolved once, here. From it on, and in each module's own checks, a link is
+/// refused.
+pub(super) fn restores(root: &Path) -> Result<PathBuf> {
+    // On Windows this would give the path another form, which modules don't expect.
+    #[cfg(unix)]
+    let root = root.canonicalize().map_err(|_| BAD_FOLDER)?;
+    Ok(root.join("restores"))
 }
 
 fn make_private(path: &Path) -> Result<()> {

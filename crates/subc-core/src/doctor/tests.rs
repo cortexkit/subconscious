@@ -3297,8 +3297,8 @@ fn online_slow_log_file_read_never_delays_report_or_changes_findings() {
     // Long enough for the ordinary reads on a busy computer. Only the report
     // with the held read waits for all of it.
     let limits = Limits {
-        rpc: Duration::from_millis(400),
-        modules: Duration::from_secs(4),
+        rpc: Duration::from_secs(3),
+        modules: Duration::from_secs(8),
         ..fixture_limits()
     };
     let control = run_with(

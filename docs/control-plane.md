@@ -346,7 +346,7 @@ and watch-frame samples.
 
 ### A copied computer
 
-`server.describe` advertises `machine-copy/v1`. The service remembers the
+`server.describe` and a module's hello answer advertise `machine-copy/v1`. The service remembers the
 computer in `machine-id.system` beside `machine-id`. It keeps a SHA-256
 fingerprint scoped to the installation's machine id, never the raw system id.
 `server.describe` can report this fingerprint as `system` and both decision

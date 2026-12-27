@@ -398,6 +398,11 @@ fn status_samples() -> BTreeMap<&'static str, Value> {
     samples.insert("todo.json", json!([
         {"request": RestoreTodoAddRequest::new(RUN.into(), vec![todo]), "response": mutation(RESTORE_TODO_ADD)},
         {"request": RestoreTodoRequest::new("todo_1".into(), true), "response": mutation(RESTORE_TODO)},
+        // A module marks its own rows by their code. In the second example the run's
+        // list is gone, so there is no row to mark.
+        {"request": RestoreOwnTodoRequest::new(RUN.into(), "switch_on".into(), true), "response": mutation(RESTORE_TODO)},
+        {"request": RestoreOwnTodoRequest::new(format!("rr_{}", "0".repeat(32)), "switch_on".into(), true),
+            "response": {"code": "run_unknown", "message": "The restore run is unknown."}},
     ]));
     samples
 }

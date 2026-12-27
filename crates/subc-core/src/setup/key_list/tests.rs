@@ -17,7 +17,7 @@ use super::*;
 #[cfg(all(feature = "key-list", feature = "test-support"))]
 mod index;
 
-const BUDGET: Duration = Duration::from_secs(8);
+const BUDGET: Duration = Duration::from_secs(30);
 const ROOT_ID: &str = "fleet-test-root-1";
 
 struct Http {

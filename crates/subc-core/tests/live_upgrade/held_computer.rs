@@ -312,8 +312,11 @@ async fn adopt_leaves_no_hold_at_the_next_start() {
     assert_eq!(fs::read_to_string(&id).unwrap().trim(), MACHINE);
 
     // A computer that counts, with the fingerprint that belongs to its old id.
+    // `machine adopt` runs without the service, so it reads the real computer.
+    let real = subc_os::system_id::current().ok().flatten();
+    let here = real.as_ref().map_or(HERE, |id| id.as_str());
     fs::remove_file(record(rig.root.path())).unwrap();
-    rig.restart_machine(HERE).await;
+    rig.restart_machine(here).await;
     assert_eq!(rig.state().await, MachineState::Ok);
     rig.module_has_started().await;
     rig.process.kill().await.unwrap();
@@ -327,7 +330,7 @@ async fn adopt_leaves_no_hold_at_the_next_start() {
         "{}",
         said.out
     );
-    rig.restart_machine(HERE).await;
+    rig.restart_machine(here).await;
     let status = rig.machine_local().await.machine_status().await.unwrap();
     assert_eq!((status.state, &*status.machine_id), (MachineState::Ok, NEW));
     rig.module_has_started().await;

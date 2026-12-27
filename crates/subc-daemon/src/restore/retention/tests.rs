@@ -94,10 +94,11 @@ struct Folders {
 impl Folders {
     fn new() -> Self {
         let root = cortexkit_test_support::ScratchDir::new("restore-retention");
-        let mut undo = root.to_path_buf();
-        for name in ["restores", RUN, "undo"] {
-            undo.push(name);
-            subc_os::create_private_directory_exclusive(&undo).unwrap();
+        let restores = super::super::paths::restores(&root).unwrap();
+        let run = restores.join(RUN);
+        let undo = run.join("undo");
+        for folder in [&restores, &run, &undo] {
+            subc_os::create_private_directory_exclusive(folder).unwrap();
         }
         Self { root, undo }
     }
@@ -111,7 +112,11 @@ impl Folders {
     }
 
     fn clean(&self, known: &BTreeSet<String>) -> std::io::Result<usize> {
-        remove::known_folders(&self.root.join("restores"), RUN, known)
+        remove::known_folders(
+            &super::super::paths::restores(&self.root).unwrap(),
+            RUN,
+            known,
+        )
     }
 }
 
@@ -158,7 +163,7 @@ fn the_clean_up_removes_a_link_and_not_what_it_names() {
     let folders = Folders::new();
     let folder = folders.make(MODULE);
     let known = BTreeSet::from([folder_id(&folder).unwrap()]);
-    let outside = folders.root.join("outside");
+    let outside = folders.undo.with_file_name("outside");
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("keep"), b"not restore data").unwrap();
     link(&outside, &folder.join("link"));

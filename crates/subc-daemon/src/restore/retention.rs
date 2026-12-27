@@ -81,7 +81,17 @@ impl UndoCleanup {
             return;
         };
         for (run, folders) in due {
-            match remove::known_folders(&self.root.join("restores"), &run, &folders) {
+            let restores = match super::paths::restores(&self.root) {
+                Ok(restores) => restores,
+                Err(_) => {
+                    tracing::warn!(
+                        run,
+                        "Restore undo cleanup could not find its folder; it will retry."
+                    );
+                    continue;
+                }
+            };
+            match remove::known_folders(&restores, &run, &folders) {
                 Ok(0) => (),
                 // No restore put these there, so they stay for good.
                 Ok(unknown) => {

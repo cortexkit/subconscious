@@ -1,6 +1,29 @@
 use super::*;
 use crate::{control::claims::tests::request, supervise::SupervisorHandle, ConnectionId};
 
+/// A module must be able to tell "nobody has decided yet" from a service that
+/// doesn't know the question.
+#[test]
+fn the_hello_answer_says_that_the_service_knows_copied_computers() {
+    let says = |supervisor| {
+        ControlHandler::default()
+            .with_supervisor(supervisor)
+            .module_hello_capabilities(false)
+            .iter()
+            .any(|name| name == subc_control::machine::CAPABILITY)
+    };
+    assert!(!says(SupervisorHandle::new()));
+    let scratch = cortexkit_test_support::ScratchDir::new("machine-hello");
+    let id = crate::machine_id::MachineId::parse("0123456789abcdef0123456789abcdef").unwrap();
+    let mut supervisor = SupervisorHandle::new();
+    supervisor.machine_copy = Some(Arc::new(MachineCopy::load(
+        scratch.join("machine-id.system"),
+        id,
+        Ok(Some("here")),
+    )));
+    assert!(says(supervisor));
+}
+
 #[tokio::test]
 async fn repeated_machine_replaced_retries_a_failed_module_stop() {
     let scratch = cortexkit_test_support::ScratchDir::new("machine-retry-stop");

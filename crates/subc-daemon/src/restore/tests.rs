@@ -1001,3 +1001,30 @@ fn restore_done_commit_survives_kill_before_reply() {
     let again = RestoreDoneRequest::new(RUN.into(), 1, RestoreDoneResult::Done);
     records.done(again, scratch.path(), 99).unwrap();
 }
+
+/// A person may keep `~/.local` on another disk. Nothing below CortexKit's own folder
+/// may be a link, because the files of a restore would lie wherever it leads.
+#[cfg(unix)]
+#[test]
+fn the_data_folder_may_lie_behind_a_link_and_the_restores_may_not() {
+    use std::os::unix::fs::symlink;
+    let scratch = cortexkit_test_support::ScratchDir::new("restore-behind-a-link");
+    let make = |name: &str| {
+        let folder = scratch.join(name);
+        subc_os::create_private_directory_exclusive(&folder).unwrap();
+        folder
+    };
+    let disk = make("disk");
+    let home = scratch.join("home");
+    symlink(&disk, &home).unwrap();
+    super::begin_folder(&home).unwrap();
+    let folders = Folders::new(&home, RUN).unwrap();
+    folders.make().unwrap();
+    assert!(folders
+        .prepared("example")
+        .starts_with(disk.canonicalize().unwrap()));
+
+    let linked = make("linked");
+    symlink(&disk, linked.join("restores")).unwrap();
+    assert!(super::begin_folder(&linked).is_err());
+}

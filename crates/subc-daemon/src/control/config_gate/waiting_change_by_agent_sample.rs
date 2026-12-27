@@ -57,8 +57,17 @@ pub(super) async fn sample(ctx: &RouteCtx) -> Value {
     let status_request = json!({"op":"config.status"});
     let mut status_reply = call(&handler, ctx, &status_request).await;
     assert_eq!(status_reply["status"]["pending_proposals"], 1);
-    // The sample shows a release service, regardless of the test binary's switches.
-    status_reply["status"]["development_switches"] = json!([]);
+    // The sample shows a release service, whatever the switches of the test binary
+    // are, and nothing of the computer that runs the test.
+    for member in [
+        "development_switches",
+        "missing_approval_surfaces",
+        "ungated_inputs",
+        "warnings",
+    ] {
+        assert!(status_reply["status"][member].is_array(), "{member}");
+        status_reply["status"][member] = json!([]);
+    }
 
     let plan_request = json!({"op":"config.plan"});
     let plan_reply = call(&handler, ctx, &plan_request).await;

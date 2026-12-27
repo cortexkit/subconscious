@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Use native icon tools to check the resource Launch Services actually reads.
 set -euo pipefail
+# A failed [[ ]] doesn't end a script in bash 3.2, which macOS has: every check
+# needs its `|| exit 1`.
 
 if ! command -v sips >/dev/null || ! command -v iconutil >/dev/null; then
   printf 'Menu bundle fixtures skipped: native sips and iconutil are required\n'
@@ -42,7 +44,7 @@ printf 'menu notices\n' > "$notices"
 bash "$SCRIPT_DIR/macos-menu-bundle.sh" "$fixture/ck-menu" "$out" "$notices"
 contents="$out/CortexKit.app/Contents"
 cmp "$fixture/ck-menu" "$contents/MacOS/ck-menu"
-[[ -x "$contents/MacOS/ck-menu" ]]
+[[ -x "$contents/MacOS/ck-menu" ]] || exit 1
 cmp "$notices" "$contents/Resources/THIRD-PARTY-NOTICES.md"
 python3 - "$contents/Info.plist" <<'PY'
 import plistlib
@@ -73,11 +75,11 @@ if CK_MENU_TEST_VERSION='ck-menu unknown' bash "$SCRIPT_DIR/macos-menu-bundle.sh
   echo 'menu bundler accepted an invalid version' >&2; exit 1
 fi
 grep -Fq 'unrecognized ck-menu --version output' "$fixture/error"
-[[ ! -e "$fixture/refused/CortexKit.app" ]]
+[[ ! -e "$fixture/refused/CortexKit.app" ]] || exit 1
 if bash "$SCRIPT_DIR/macos-menu-bundle.sh" "$fixture/ck-menu" "$fixture/refused" "$fixture/missing.md" >"$fixture/error" 2>&1; then
   echo 'menu bundler accepted missing third-party notices' >&2; exit 1
 fi
 grep -Fq 'missing third-party notices' "$fixture/error"
-[[ ! -e "$fixture/refused/CortexKit.app" ]]
+[[ ! -e "$fixture/refused/CortexKit.app" ]] || exit 1
 printf 'Menu bundle fixtures passed (4 checks: structure and icon, existing bundle refusal, version refusal, notices refusal)\n'
 finished=1

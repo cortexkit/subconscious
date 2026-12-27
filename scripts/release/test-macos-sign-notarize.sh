@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# A failed [[ ]] doesn't end a script in bash 3.2, which macOS has: every check
+# needs its `|| exit 1`.
 finished=
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -151,7 +153,7 @@ if PATH="$FIXTURE_DIR/bin:$PATH" CK_TEST_MIXED_BINARY=none CK_TEST_PYTHON_ENTITL
   exit 1
 fi
 grep -Fq 'refusing Python runner: it carries entitlements:' "$FIXTURE_DIR/python-output"
-[[ ! -e "$FIXTURE_DIR/notarytool-invoked" ]]
+[[ ! -e "$FIXTURE_DIR/notarytool-invoked" ]] || exit 1
 rm -rf "$FIXTURE_DIR/source/Subconscious.app"
 
 if PATH="$FIXTURE_DIR/bin:$PATH" CK_TEST_MIXED_BINARY=CortexKit.app \
@@ -160,7 +162,7 @@ if PATH="$FIXTURE_DIR/bin:$PATH" CK_TEST_MIXED_BINARY=CortexKit.app \
   echo 'mixed menu identity fixture unexpectedly succeeded' >&2; exit 1
 fi
 grep -Fq 'refusing mixed signing identities before notarization: ck-menu' "$FIXTURE_DIR/menu-identity-output"
-[[ ! -e "$FIXTURE_DIR/notarytool-invoked" ]]
+[[ ! -e "$FIXTURE_DIR/notarytool-invoked" ]] || exit 1
 rm -rf "$FIXTURE_DIR/source/Subconscious.app" "$FIXTURE_DIR/source/CortexKit.app"
 
 cp "$FIXTURE_DIR/source/ck-menu" "$FIXTURE_DIR/ck-menu"
@@ -175,7 +177,7 @@ if PATH="$FIXTURE_DIR/bin:$PATH" CK_TEST_MIXED_BINARY=none \
   echo 'menu with the crate version instead of the release version unexpectedly passed' >&2; exit 1
 fi
 grep -Fq "signed ck-menu reports 'ck-menu 0.1.0', expected 'ck-menu 1.2.3'" "$FIXTURE_DIR/menu-version-output"
-[[ ! -e "$FIXTURE_DIR/dist/ck-menu-darwin-arm64.zip" ]]
+[[ ! -e "$FIXTURE_DIR/dist/ck-menu-darwin-arm64.zip" ]] || exit 1
 mv "$FIXTURE_DIR/ck-menu" "$FIXTURE_DIR/source/ck-menu"
 rm -rf "$FIXTURE_DIR/source/Subconscious.app" "$FIXTURE_DIR/source/CortexKit.app"
 
@@ -211,7 +213,7 @@ unzip -Z1 "$FIXTURE_DIR/sign-only-dist/ck-menu-darwin-arm64.zip" | grep -Fx 'Cor
 (
   cd "$FIXTURE_DIR/sign-only-dist"
   sidecars=(./*.sha256)
-  [[ "${#sidecars[@]}" -eq 11 ]]
+  [[ "${#sidecars[@]}" -eq 11 ]] || exit 1
   shasum -a 256 -c "${sidecars[@]}" # nonempty-array: exactly eleven sidecars checked above
 )
 rm -rf "$FIXTURE_DIR/source/Subconscious.app" "$FIXTURE_DIR/source/CortexKit.app"
@@ -233,15 +235,15 @@ for binary in ck-subc ck-menu; do
   if grep -Fq "stapler staple $FIXTURE_DIR/dist/$archive" "$FIXTURE_DIR/notary.log"; then
     echo "$binary transport zip was stapled instead of the bundle" >&2; exit 1
   fi
-  [[ "$(unzip -p "$FIXTURE_DIR/dist/$archive" "$bundle/Contents/ticket")" == 'stapled ticket fixture' ]]
-  [[ "$(unzip -p "$FIXTURE_DIR/dist/$archive" "$bundle/Contents/Resources/THIRD-PARTY-NOTICES.md")" == "$binary notices" ]]
+  [[ "$(unzip -p "$FIXTURE_DIR/dist/$archive" "$bundle/Contents/ticket")" == 'stapled ticket fixture' ]] || exit 1
+  [[ "$(unzip -p "$FIXTURE_DIR/dist/$archive" "$bundle/Contents/Resources/THIRD-PARTY-NOTICES.md")" == "$binary notices" ]] || exit 1
   (cd "$FIXTURE_DIR/dist" && shasum -a 256 -c "$archive.sha256")
 done
 unzip -Z1 "$FIXTURE_DIR/dist/ck-subc-darwin-arm64.zip" | grep -Fx 'Subconscious.app/Contents/embedded.provisionprofile' >/dev/null
 for binary in ck-nats-server ck-nats-engine ck-bus ck-mcp-stdio-adapter ck-sandbox-launch; do
   grep -Fq -- "--force --options runtime --timestamp --sign Developer ID Application: CortexKit (ABCDE12345) $FIXTURE_DIR/source/$binary" "$FIXTURE_DIR/codesign.log"
   grep -Fq "notarytool submit $FIXTURE_DIR/dist/$binary-darwin-arm64.zip" "$FIXTURE_DIR/notary.log"
-  [[ "$(unzip -Z1 "$FIXTURE_DIR/dist/$binary-darwin-arm64.zip")" == "$binary"$'\nTHIRD-PARTY-NOTICES.md' ]]
+  [[ "$(unzip -Z1 "$FIXTURE_DIR/dist/$binary-darwin-arm64.zip")" == "$binary"$'\nTHIRD-PARTY-NOTICES.md' ]] || exit 1
   (cd "$FIXTURE_DIR/dist" && shasum -a 256 -c "$binary-darwin-arm64.zip.sha256")
 done
 printf 'signing fixtures passed (12 checks: mixed daemon and menu identities, Python entitlements, menu version, sign-only rehearsal, daemon and menu notarization, NATS wrapper, NATS engine, ck-bus, local MCP adapter, sandbox launcher)\n'

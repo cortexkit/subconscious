@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# A failed [[ ]] doesn't end a script in bash 3.2, which macOS has: every check
+# needs its `|| exit 1`.
 finished=
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -38,7 +40,7 @@ if "${SCRIPT_DIR}/package-unix-archives.sh" linux x64 "$FIXTURE_DIR/source" "$FI
   echo "packager accepted a ck built with test-support" >&2
   exit 1
 fi
-[[ ! -e "$FIXTURE_DIR/dist/ck-linux-x64.zip" ]]
+[[ ! -e "$FIXTURE_DIR/dist/ck-linux-x64.zip" ]] || exit 1
 
 write_ck_fixture off
 mv "$FIXTURE_DIR/source/notices/ck-bus" "$FIXTURE_DIR/ck-bus-notices"
@@ -47,7 +49,7 @@ if "${SCRIPT_DIR}/package-unix-archives.sh" linux x64 "$FIXTURE_DIR/source" "$FI
   exit 1
 fi
 grep -Fq 'refusing to package ck-bus: missing third-party notices' "$FIXTURE_DIR/error"
-[[ ! -e "$FIXTURE_DIR/dist/ck-bus-linux-x64.zip" ]]
+[[ ! -e "$FIXTURE_DIR/dist/ck-bus-linux-x64.zip" ]] || exit 1
 mv "$FIXTURE_DIR/ck-bus-notices" "$FIXTURE_DIR/source/notices/ck-bus"
 "${SCRIPT_DIR}/package-unix-archives.sh" linux x64 "$FIXTURE_DIR/source" "$FIXTURE_DIR/dist"
 
@@ -56,9 +58,9 @@ for binary in "${binaries[@]}"; do # nonempty-array: literal fixture binaries
   archive_path="$FIXTURE_DIR/dist/$archive_name"
   sidecar_path="${archive_path}.sha256"
 
-  [[ "$(unzip -Z1 "$archive_path")" == "$binary"$'\nTHIRD-PARTY-NOTICES.md' ]]
-  [[ "$(unzip -p "$archive_path" THIRD-PARTY-NOTICES.md)" == "$binary notices" ]]
-  [[ "$(wc -l < "$sidecar_path" | tr -d ' ')" == "1" ]]
+  [[ "$(unzip -Z1 "$archive_path")" == "$binary"$'\nTHIRD-PARTY-NOTICES.md' ]] || exit 1
+  [[ "$(unzip -p "$archive_path" THIRD-PARTY-NOTICES.md)" == "$binary notices" ]] || exit 1
+  [[ "$(wc -l < "$sidecar_path" | tr -d ' ')" == "1" ]] || exit 1
   grep -Eq "^[[:xdigit:]]{64}  ${archive_name}$" "$sidecar_path"
   (
     cd "$FIXTURE_DIR/dist"
@@ -105,7 +107,7 @@ if command -v ditto >/dev/null; then
         echo 'darwin menu archive included the bare binary' >&2; exit 1
       fi
     else
-      [[ "$(unzip -Z1 "$archive_path")" == "$binary"$'\nTHIRD-PARTY-NOTICES.md' ]]
+      [[ "$(unzip -Z1 "$archive_path")" == "$binary"$'\nTHIRD-PARTY-NOTICES.md' ]] || exit 1
     fi
     (cd "$FIXTURE_DIR/dist" && shasum -a 256 -c "$archive_name.sha256")
   done

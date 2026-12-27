@@ -854,16 +854,18 @@ On Windows, an app starts `ck` without a console window.
 | Mode | Invocation | Additional options |
 | --- | --- | --- |
 | check | `ck doctor --json --stream` | `--from <file>`, `--evidence` |
+| full | `ck doctor --full --json --stream --module <id>` | `--evidence`, `--parent-window <handle>` |
 | fix | `ck doctor --fix --json --stream --only <key>@<digest>[,<key>@<digest>...]` | `--force`, `--evidence`, `--parent-window <handle>` |
 | agent | `ck doctor --agent --stream` | `--from <file>`, `--parent-window <handle>` |
 | issue preview | `ck doctor --issue --json --preview` | `--words-stdin` |
 | issue submit | `ck doctor --issue --json --stream --submit <digest>` | `--parent-window <handle>` |
 
-The additional options are accepted only where listed. `--stream` rejects
-`--full`, `--report`, `--verbose`, `--forget`, and `--subc`. A connection override
-refuses fixes and issue commands. Issue preview and submit are refused under
-`ckni`. The agent stream needs no terminal, but is refused under `ckni`,
-`SUBC_CONNECTION_FILE`, or `CK_RESCUE_SESSION`.
+The additional options are accepted only where listed. `--module` is only for
+the full stream. `--stream` rejects `--report`, `--verbose`, `--forget`, and
+`--subc`. A connection override refuses full checks, fixes and issue commands.
+Full streams, issue preview and issue submit are refused under `ckni` (the
+non-interactive executable name). The agent stream also refuses `ckni`,
+`SUBC_CONNECTION_FILE`, or `CK_RESCUE_SESSION`, though it needs no terminal.
 `--parent-window` takes a decimal Windows owner-window handle for the system
 confirmation dialog. It is ignored on other platforms.
 
@@ -873,18 +875,19 @@ Each stdout line is a flushed UTF-8 JSON object ending in LF, with
 this contract. A stream begins with `start` and finishes with `end`, whose
 `exit_code` equals the process exit code. If `ck` stops without `end`, the
 outcome is unknown. A refusal before a stream mode starts emits exactly
-`start {mode,from:null}` (`mode` may be null), `error {code,sentence}`, and
-`end {exit_code:2}`. Exit 2 with empty stdout on a stream invocation identifies
+`start {mode,from:null}` (`mode` may be null; see the full check exception below),
+`error {code,sentence}`, and `end {exit_code:2}`. Exit 2 with empty stdout on a stream invocation identifies
 an older `ck` that doesn't support the stream. An `error` reports a one-line
 `sentence` and may include a `code` or, for agent errors, a `retry` boolean.
 Display sentences as plain text, not Markdown. Sentences are at most 500
 characters; truncation ends with `…`.
 
-Causes stand inside finding objects and `issue_result.failed` rows, or at the top level of `error`, `fix_skipped`, `fix_result`, `signin_failed`, `signin_needed` with a refusal sentence, `group_end` whose `outcome` isn't `checked`, and `confirm_result` whose `outcome` isn't `approved`.
+Causes stand inside finding objects and `issue_result.failed` rows, or at the top level of `error`, `fix_skipped`, `fix_result`, `signin_failed`, `signin_needed` with a refusal sentence, `group_end` whose `outcome` isn't `checked`, `confirm_result` whose `outcome` isn't `approved`, and `started_again` whose `ok` is false.
 
 | Mode | Exit `0` | Exit `1` | Exit `2` |
 | --- | --- | --- | --- |
 | check | No error finding | An error finding | Refusal |
+| full | No error finding and no restart failure | An error finding or the part did not start again | Refusal, confirmation declined, unavailable or cancelled, or a cancelled check |
 | fix | All planned fixes `fixed` and no error in the check after | A fix `refused`, `failed`, `changed` or `no_result`, or an error finding after | Refusal, every key skipped, or confirmation declined, unavailable or cancelled |
 | agent | Stdin closed or consent declined | Talk failed (for example, setup failed, sign-in unavailable, or Pi exited unexpectedly) | Refusal |
 | issue preview | Preview printed | Not used | Refusal; nothing on stdout |
@@ -941,6 +944,41 @@ A `next` command is advice, not a fix plan. An eligible update finding offers
 use module display names when available; owners and keys keep module ids.
 `explains_from` is true only for findings matching the `--from` module's group
 or owner, or for an error that reports an unreachable daemon.
+
+#### Full check events
+
+One module program is checked, in the single group `module:<id>`. Keep the
+stdin pipe open while the check should continue; there are no stdin commands.
+Closing stdin withdraws a pending question or cancels an active check. A
+failed stdout write also cancels the check. If `ck` stopped the part, it ends
+the check process and its children before starting the part again, even if it
+cannot write any more events. To cancel, close stdin rather than killing `ck`.
+
+| Type | Fields and meaning |
+| --- | --- |
+| `start` | `mode:"full"`, `module`, `title` (plain display name, falling back to the id), `limit_ms` (time allowed for a full check attempt) |
+| `group_start` | `group`, once before the first attempt |
+| `phase` | `phase`: `checking`, `stopping`, or `starting`; shows the operation now, and can repeat |
+| `confirm_wait` | `prompt`; a Verify it's you question only if the part needs to stop |
+| `confirm_result` | Same as fix. Nothing is stopped unless the answer is `approved`. |
+| `finding`, `summary`, `group_end` | Same as check, with `cancelled` also possible for `group_end.outcome` |
+| `started_again` | `ok`, plus `sentence` and `causes` if false; only when `ck` had a stop to restore |
+| `end` | `exit_code` |
+
+Without a stop, the only phase is `checking`. When the first attempt finds it
+needs a stop, the course is `checking`, `confirm_wait`, `confirm_result`,
+then (only if approved) `stopping`, `checking`, `starting`. Findings and
+summaries are from the attempt that counts, not from an initial attempt that
+needs a stop. If stdin closes during a stopped check, the last records include
+`group_end {outcome:"cancelled"}`, `started_again`, and `end {exit_code:2}`.
+At the Locked safety level, the service asks a second question of its own to
+authorize the stop. This stream does not show that second question.
+
+A refusal before checking begins uses `start {mode:"full",module:null,title:null,limit_ms:null}`,
+`error`, then `end {exit_code:2}`. `unknown_module` means the part is not on
+this computer, `no_checks` means it has no check program that can run, and
+`module_stopped` means someone already stopped it. A check program that does
+not implement the command may reveal `no_checks` only after `checking` begins.
 
 #### Fix events
 

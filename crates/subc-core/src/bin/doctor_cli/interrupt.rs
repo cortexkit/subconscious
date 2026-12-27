@@ -45,6 +45,21 @@ pub(super) fn listen(interrupt: Arc<Interrupt>, terminal: Arc<Terminal>, fail_se
     });
 }
 
+pub(super) fn listen_stream(interrupt: Arc<Interrupt>) {
+    let Ok(mut events) = Events::register(false) else {
+        interrupt.signal_setup_failed();
+        return;
+    };
+    if !events.secondary_registered() {
+        interrupt.signal_setup_failed();
+    }
+    tokio::spawn(async move {
+        if events.recv().await.is_some() {
+            interrupt.cancel();
+        }
+    });
+}
+
 #[cfg(unix)]
 struct Events {
     int: Signal,

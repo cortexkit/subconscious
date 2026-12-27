@@ -1,0 +1,7 @@
+{"schema":"ck.doctor.event/v1","seq":1,"type":"start","limit_ms":1800000,"mode":"full","module":"paper-archive","title":"Paper Archive"}
+{"schema":"ck.doctor.event/v1","seq":2,"type":"group_start","group":"module:paper-archive"}
+{"schema":"ck.doctor.event/v1","seq":3,"type":"phase","phase":"checking"}
+{"schema":"ck.doctor.event/v1","seq":4,"type":"finding","finding":{"evidence":[{"kind":"count","name":"attempts","value":3}],"explains_from":false,"fix":{"class":"safe","digest":"sha256:bff2b9f807d69205d54c0a6074f1c12a98441dfb7913ee9b70b81071322f4c72","needs_stop":false,"steps":["Reset the fixture state.","Verify the fixture state."]},"id":"store.ready","key":"paper-archive/store.ready","next":[{"command":"ck doctor --fix","label":"Run"}],"owner":"paper-archive","section":"fine","sentence":"Paper Archive: The fixture state needs repair.","severity":"info"},"group":"module:paper-archive"}
+{"schema":"ck.doctor.event/v1","seq":5,"type":"summary","group":"module:paper-archive","sentence":"Paper Archive checked: 1 note"}
+{"schema":"ck.doctor.event/v1","seq":6,"type":"group_end","group":"module:paper-archive","outcome":"checked"}
+{"schema":"ck.doctor.event/v1","seq":7,"type":"end","exit_code":0}

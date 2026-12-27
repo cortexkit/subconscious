@@ -21,7 +21,9 @@ use super::{
     module_checks::{self, ModuleFindings, OfflineLogs, HEALTH, LIST},
     module_log::LogFileReads,
     placement_checks::{self, ProgramFacts},
-    program_checks::{self, CheckedProgram, CompletedCheck, ProgramChecks, ProgramConfig},
+    program_checks::{
+        self, CheckedProgram, CompletedCheck, FullObserver, ProgramChecks, ProgramConfig,
+    },
     program_fixes::Programs,
     protection_checks,
     report::{DoctorReport, DoctorRun, Finding, Layer, LogTailRecord, Offer, Severity},
@@ -101,6 +103,111 @@ fn mutation_host(operator_budget: Duration) -> SystemHost {
             .saturating_add(super::program_fixes::DRAIN_RESPONSE_MARGIN)
             .saturating_add(operator_budget),
     }
+}
+
+#[doc(hidden)]
+pub enum FullCheckRefusal {
+    UnknownModule,
+    NoChecks,
+    ModuleStopped,
+}
+
+#[doc(hidden)]
+pub struct FullCheckRun {
+    pub row: ModuleCheck,
+    pub findings: Vec<Finding>,
+    pub restart: Option<super::ModuleRestart>,
+    pub retry_skipped: Option<super::ModuleFixSkip>,
+    pub service_causes: Option<cortexkit_causes::Causes>,
+}
+
+/// Run only the named module's program. The observer answers `ConfirmStop`;
+/// its other return values are ignored. It can cancel the run through `Interrupt`.
+#[doc(hidden)]
+pub fn full_check_with_progress(
+    programs: &Programs<'_>,
+    id: &str,
+    observe: &FullObserver<'_>,
+) -> Result<FullCheckRun, FullCheckRefusal> {
+    let host: Arc<dyn DoctorHost> = Arc::new(mutation_host(programs.operator_budget));
+    full_check_progress_on(
+        &host,
+        programs,
+        id,
+        &Limits::default(),
+        &ProgramConfig::default(),
+        observe,
+    )
+}
+
+pub(super) fn full_check_progress_on(
+    host: &Arc<dyn DoctorHost>,
+    programs: &Programs<'_>,
+    id: &str,
+    limits: &Limits,
+    config: &ProgramConfig,
+    observe: &FullObserver<'_>,
+) -> Result<FullCheckRun, FullCheckRefusal> {
+    let (configured, jobs) = program_checks::configured(config, None);
+    let job = jobs.into_iter().find(|job| job.0 == id);
+    let daemon = host
+        .describe(None, Instant::now() + limits.describe, &|_| {})
+        .ok();
+    let mut lifecycle =
+        super::program_fixes::Daemon::new(host, daemon.clone(), limits.rpc).require_verified_stop();
+    let entry = lifecycle.entry(id);
+    if entry
+        .as_ref()
+        .is_some_and(module_checks::stopped_by_operator)
+    {
+        return Err(FullCheckRefusal::ModuleStopped);
+    }
+    let catalog_entry = daemon.and_then(|daemon| {
+        daemon
+            .catalog(Instant::now() + limits.rpc)
+            .ok()?
+            .into_iter()
+            .find(|row| row.module_id == id)
+    });
+    let Some((id, path)) = job else {
+        return Err(
+            if entry.is_some()
+                || catalog_entry.is_some()
+                || configured.modules.iter().any(|row| row.id == id)
+            {
+                FullCheckRefusal::NoChecks
+            } else {
+                FullCheckRefusal::UnknownModule
+            },
+        );
+    };
+    let declared = catalog_entry
+        .iter()
+        .filter(|row| super::host::declares_doctor(row))
+        .map(|row| row.module_id.clone())
+        .collect();
+
+    observe(super::FullCheckProgress::Start {
+        title: catalog_entry
+            .as_ref()
+            .and_then(|row| row.display_name.as_deref()),
+        limit: config.limits.full_check,
+    });
+    let mut full = program_checks::FullChecks {
+        programs,
+        daemon: lifecycle,
+        asked: &mut BTreeSet::new(),
+    };
+    let (check, restart, retry_skipped) =
+        full.check(id, path, config, &mut Vec::new(), Some(observe));
+    let (row, findings) = check.classify(&declared);
+    Ok(FullCheckRun {
+        row,
+        findings,
+        restart,
+        retry_skipped,
+        service_causes: full.daemon.refusal().cloned(),
+    })
 }
 
 /// Progress from a read-only check pass. Program results need the daemon's

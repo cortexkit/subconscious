@@ -7,13 +7,14 @@ use std::{
 use serde::Serialize;
 
 use super::super::invoked_as_ckni;
-use super::{agent_talk, fix_stream, from, issue, nested, stream, valid_path_arg};
+use super::{agent_talk, fix_stream, from, full_stream, issue, nested, stream, valid_path_arg};
 use subc_core::doctor::rescue::{TALK_EVENTS_ENV, TALK_WINDOW_ENV};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Mode {
     Check,
+    Full,
     Fix,
     Agent,
     Issue,
@@ -39,6 +40,7 @@ struct Options {
     flags: BTreeSet<&'static str>,
     from: Option<PathBuf>,
     only: Vec<(String, String)>,
+    module: Option<String>,
     parent_window: Option<u64>,
     submit: Option<String>,
 }
@@ -89,12 +91,16 @@ pub(super) fn route(argv: &[OsString], usage: Option<&str>) -> Option<i32> {
     if !streaming && !has("--preview") {
         return None;
     }
-    let mode = match (has("--fix"), has("--agent"), has("--issue")) {
-        (true, false, false) => Some(Mode::Fix),
-        (false, true, false) => Some(Mode::Agent),
-        (false, false, true) => Some(Mode::Issue),
-        (false, false, false) if has("--json") => Some(Mode::Check),
-        _ => None,
+    let mode = if streaming && has("--full") {
+        Some(Mode::Full)
+    } else {
+        match (has("--fix"), has("--agent"), has("--issue")) {
+            (true, false, false) => Some(Mode::Fix),
+            (false, true, false) => Some(Mode::Agent),
+            (false, false, true) => Some(Mode::Issue),
+            (false, false, false) if has("--json") => Some(Mode::Check),
+            _ => None,
+        }
     };
     let env_connection = std::env::var_os("SUBC_CONNECTION_FILE");
     let ckni = invoked_as_ckni(Path::new(program));
@@ -173,6 +179,12 @@ pub(super) fn route(argv: &[OsString], usage: Option<&str>) -> Option<i32> {
 
     let mut events = stream::Events::new(std::io::BufWriter::new(std::io::stdout().lock()));
     let result = match outcome {
+        Ok((options, _)) if mode == Some(Mode::Full) => full_stream::run(
+            &mut events,
+            options.module.as_deref().expect("validated module"),
+            options.has("--evidence"),
+            options.parent_window,
+        ),
         Ok((options, _)) if mode == Some(Mode::Issue) => issue::submit(
             &mut events,
             options.submit.as_deref().expect("validated submit digest"),
@@ -237,6 +249,8 @@ fn parse<'a>(mut flags: impl Iterator<Item = &'a OsString>) -> Result<Options, R
             Some("--stream") => "--stream",
             Some("--json") => "--json",
             Some("--fix") => "--fix",
+            Some("--full") => "--full",
+            Some("--module") => "--module",
             Some("--agent") => "--agent",
             Some("--issue") => "--issue",
             Some("--force") => "--force",
@@ -249,9 +263,6 @@ fn parse<'a>(mut flags: impl Iterator<Item = &'a OsString>) -> Result<Options, R
             Some("--submit") => "--submit",
             Some("--subc") => {
                 return Err(Refusal::usage("Doctor --stream cannot be used with --subc"))
-            }
-            Some("--full") => {
-                return Err(Refusal::usage("Doctor --stream cannot be used with --full"))
             }
             Some("--report") => {
                 return Err(Refusal::usage(
@@ -276,6 +287,16 @@ fn parse<'a>(mut flags: impl Iterator<Item = &'a OsString>) -> Result<Options, R
             ));
         }
         match arg {
+            "--module" => {
+                options.module = Some(
+                    flags
+                        .next()
+                        .filter(|value| valid_path_arg(value))
+                        .and_then(|value| value.to_str())
+                        .ok_or_else(|| Refusal::usage("Doctor --module requires a module id"))?
+                        .to_owned(),
+                );
+            }
             "--from" => {
                 let path = flags
                     .next()
@@ -329,6 +350,11 @@ fn validate(
 ) -> Result<(), Refusal<'static>> {
     let override_path = connection.is_some_and(|path| !path.is_empty());
     match mode {
+        Some(Mode::Full) if override_path || ckni => {
+            return Err(Refusal::usage(
+                "The full doctor stream cannot be used with SUBC_CONNECTION_FILE or ckni",
+            ))
+        }
         Some(Mode::Fix) if override_path => {
             return Err(Refusal::usage(
                 "Doctor --fix cannot be used with SUBC_CONNECTION_FILE",
@@ -355,6 +381,14 @@ fn validate(
         _ => (),
     }
     let allowed: &[_] = match mode {
+        Some(Mode::Full) if streaming && options.has("--json") && options.module.is_some() => &[
+            "--full",
+            "--json",
+            "--stream",
+            "--module",
+            "--evidence",
+            "--parent-window",
+        ],
         Some(Mode::Check) if streaming => &["--json", "--stream", "--from", "--evidence"],
         Some(Mode::Fix) if streaming && options.has("--json") && options.has("--only") => &[
             "--fix",

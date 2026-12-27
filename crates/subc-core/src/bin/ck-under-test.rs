@@ -4,12 +4,53 @@
 #![cfg(not(test))]
 
 mod doctor_cli {
+    use std::{io, sync::Arc, thread, time::Duration};
+
+    use subc_core::doctor::Interrupt;
+
+    use super::ck::doctor_cli::presence::{self, Confirmation};
+
+    const _: () = assert!(matches!(
+        env!("CARGO_BIN_NAME").as_bytes(),
+        b"ck-under-test"
+    ));
+
     pub(crate) fn test_settings() -> (Option<std::ffi::OsString>, bool) {
         let (github_api, fail_sigterm) = super::ck::doctor_cli::test_settings();
         (
             std::env::var_os("CK_DOCTOR_TEST_GITHUB_API").or(github_api),
             std::env::var_os("CK_TEST_FAIL_SIGTERM_REGISTRATION").is_some() || fail_sigterm,
         )
+    }
+
+    pub(crate) fn confirm_full_check(
+        text: &str,
+        owner: Option<u64>,
+        interrupt: &Interrupt,
+    ) -> Confirmation {
+        let answer = match std::env::var("CK_TEST_DOCTOR_FULL_PRESENCE").as_deref() {
+            Ok("approve") => Some(subc_presence::Outcome::Approved),
+            Ok("decline") => Some(subc_presence::Outcome::Declined),
+            Ok("hold") => None,
+            _ => return super::ck::doctor_cli::confirm_full_check(text, owner, interrupt),
+        };
+        presence::wait_with_interrupt(None::<io::Empty>, None, Some(interrupt), |publish| {
+            if let Some(answer) = answer {
+                return answer;
+            }
+            struct Release(thread::Thread);
+            impl subc_presence::Withdraw for Release {
+                fn withdraw(&self) {
+                    // This file is written only if the simulated prompt really was withdrawn.
+                    std::fs::write("full-prompt.withdrawn", []).unwrap();
+                    self.0.unpark();
+                }
+            }
+            publish(Arc::new(Release(thread::current())));
+            std::fs::write("full-prompt.published", []).unwrap();
+            thread::park_timeout(Duration::from_secs(15));
+            subc_presence::Outcome::NoPresence
+        })
     }
 }
 

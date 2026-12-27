@@ -28,10 +28,14 @@ pub(crate) use tests::run_with_blocked_describe;
 pub use linux_app::{linux_app_host_advice, linux_app_host_line};
 pub use program_checks::run_program_pool;
 pub use program_checks::CheckedProgram;
+#[doc(hidden)]
+pub use program_checks::FullCheckProgress;
 pub use program_fixes::{Guard, Interrupt, Programs, Prompter, WaitStatus};
 pub use report::*;
 #[doc(hidden)]
 pub use run::{apply_stream_fix, check_with_progress, CheckProgress, StreamFix};
+#[doc(hidden)]
+pub use run::{full_check_with_progress, FullCheckRefusal, FullCheckRun};
 pub use run::{run, run_with_programs, run_with_programs_and_summary, ProgramRun};
 
 #[doc(hidden)]

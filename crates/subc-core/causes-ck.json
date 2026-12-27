@@ -1985,6 +1985,18 @@
       "about": "System protection is off, so commands cannot use saved keys. Finish setup to enable protection."
     },
     {
+      "code": "unknown_module",
+      "group": "not_found",
+      "about": "The app asked to check a part that isn't on this computer.",
+      "values": [
+        {
+          "name": "module",
+          "type": "quote",
+          "optional": true
+        }
+      ]
+    },
+    {
       "code": "update_cleanup_blocked",
       "group": "disk",
       "about": "Disk space is low and a saved update cannot be cleaned up yet. Free space elsewhere.",

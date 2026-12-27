@@ -8,11 +8,11 @@ use std::{
 use serde::Serialize;
 use subc_presence::{LocalAuthenticationFailure, Outcome, Withdraw};
 
-type Publish = Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>;
+pub(crate) type Publish = Box<dyn FnOnce(Arc<dyn Withdraw>) + Send>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Confirmation {
+pub(crate) enum Confirmation {
     Approved,
     Declined,
     Cancelled,
@@ -110,10 +110,31 @@ pub(super) fn confirm_fix(text: &str, owner: Option<u64>, withdraw: Option<&Path
     )
 }
 
+pub(super) fn confirm_full(
+    text: &str,
+    owner: Option<u64>,
+    interrupt: &subc_core::doctor::Interrupt,
+) -> Confirmation {
+    let text = text.to_owned();
+    let _terminal = subc_client_rs::terminal_confirm::enable();
+    wait_with_interrupt(None::<io::Empty>, None, Some(interrupt), move |publish| {
+        subc_presence::prompt_with_owner(&text, owner, publish)
+    })
+}
+
 // Stdin EOF and a talk's withdraw file can cancel, but cannot give consent.
 pub(super) fn wait(
     input: Option<impl Read + Send + 'static>,
     withdraw: Option<&Path>,
+    prompt: impl FnOnce(Publish) -> Outcome + Send + 'static,
+) -> Confirmation {
+    wait_with_interrupt(input, withdraw, None, prompt)
+}
+
+pub(crate) fn wait_with_interrupt(
+    input: Option<impl Read + Send + 'static>,
+    withdraw: Option<&Path>,
+    interrupt: Option<&subc_core::doctor::Interrupt>,
     prompt: impl FnOnce(Publish) -> Outcome + Send + 'static,
 ) -> Confirmation {
     enum Signal {
@@ -122,7 +143,10 @@ pub(super) fn wait(
         Finished(Outcome),
     }
 
-    let withdrawn = || withdraw.is_some_and(|path| !matches!(path.try_exists(), Ok(false)));
+    let withdrawn = || {
+        interrupt.is_some_and(|interrupt| interrupt.signal().is_some())
+            || withdraw.is_some_and(|path| !matches!(path.try_exists(), Ok(false)))
+    };
     if withdrawn() {
         return Confirmation::Cancelled;
     }
@@ -159,7 +183,7 @@ pub(super) fn wait(
     let mut handle = None;
     let mut closed = false;
     loop {
-        let signal = if withdraw.is_some() {
+        let signal = if withdraw.is_some() || interrupt.is_some() {
             match receive.recv_timeout(super::nested::POLL) {
                 Ok(signal) => Some(signal),
                 Err(mpsc::RecvTimeoutError::Timeout) => None,

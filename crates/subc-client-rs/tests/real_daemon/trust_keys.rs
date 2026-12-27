@@ -42,7 +42,7 @@ async fn trust_keys_get_returns_the_real_daemons_list_with_and_without_a_refresh
             "--bin",
             "ck-subc",
             "--features",
-            "test-support,key-list",
+            "test-support",
             "--message-format=json",
         ],
     );
@@ -82,12 +82,22 @@ async fn trust_keys_get_returns_the_real_daemons_list_with_and_without_a_refresh
     let (handle, serving) = spawn_inline_module(&daemon.connection_file, manifest).await;
     assert!(handle.daemon_ops().iter().any(|op| op == "trust.keys_get"));
 
+    // The daemon asks for a newer list by itself with its first check for updates.
+    let asked = ["GET /.well-known/cortexkit-keys.json HTTP/1.1"];
+    tokio::time::timeout(START_TIMEOUT, async {
+        while requests.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the daemon asks for the list");
+
     let list = BUILT_IN.trim_end_matches('\n');
     let stored = handle.trust_keys_get(false).await.unwrap();
     let source = TrustKeysSource::Local;
     assert_eq!(stored.result, TrustKeysResult::Local { source });
     assert_eq!(stored.envelope.as_deref(), Some(list));
-    assert!(requests.lock().unwrap().is_empty(), "a plain read is local");
+    assert_eq!(*requests.lock().unwrap(), asked, "a plain read is local");
 
     // A program that isn't a module gets the same list, but no refresh.
     let consumer = SubcConsumer::connect(&daemon.connection_file, fast_consumer_options())
@@ -97,11 +107,11 @@ async fn trust_keys_get_returns_the_real_daemons_list_with_and_without_a_refresh
     let refused = consumer.trust_keys_get(true).await.unwrap_err();
     assert!(matches!(refused, TrustKeysError::Refused(_)));
     assert_eq!(refused.code(), Some("operator_carrier_required"));
-    assert!(requests.lock().unwrap().is_empty());
+    assert_eq!(*requests.lock().unwrap(), asked);
     consumer.close().await;
 
-    // The daemon runs eight refreshes together. The two that wait for a place
-    // start after the request has ended and must not cause another one.
+    // Those that start while the daemon's own request runs share its answer. The
+    // later ones come within a minute of it and must not cause another one.
     let calls: Vec<_> = (0..10)
         .map(|_| {
             let handle = handle.clone();
@@ -114,10 +124,7 @@ async fn trust_keys_get_returns_the_real_daemons_list_with_and_without_a_refresh
         assert_eq!(refreshed.result, TrustKeysResult::Refreshed { refresh });
         assert_eq!(refreshed.envelope.as_deref(), Some(list));
     }
-    assert_eq!(
-        *requests.lock().unwrap(),
-        ["GET /.well-known/cortexkit-keys.json HTTP/1.1"]
-    );
+    assert_eq!(*requests.lock().unwrap(), asked);
 
     serving.abort();
     daemon.kill_and_wait();

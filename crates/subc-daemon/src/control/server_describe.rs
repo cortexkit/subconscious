@@ -41,7 +41,6 @@ impl ControlHandler {
                     .map(|op| (*op).to_owned()),
             );
         }
-        #[cfg(feature = "key-list")]
         if self.key_list_source.is_some() {
             ops.push(subc_protocol::session::TRUST_KEYS_GET_OP.to_owned());
         }

@@ -279,7 +279,6 @@ pub struct ControlHandler {
     activity_reservations: activity_reservations::ActivityReservations,
     catalog_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
     pub(crate) updates: Arc<crate::updates::Updates>,
-    #[cfg(feature = "key-list")]
     pub(crate) key_list_source: Option<Arc<dyn crate::bootstrap::KeyListSource>>,
     updates_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
     config_settings_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
@@ -527,7 +526,6 @@ impl ControlHandler {
             activity_reservations: Default::default(),
             catalog_streams: Arc::new(Mutex::new(HashMap::new())),
             updates: crate::updates::Updates::new(None, None, crate::clock::wall_now_ms),
-            #[cfg(feature = "key-list")]
             key_list_source: None,
             updates_streams: Arc::default(),
             config_settings_streams: Arc::new(Mutex::new(HashMap::new())),
@@ -1049,7 +1047,6 @@ impl ControlHandler {
         // A key-list refresh can wait 30 seconds for the network. The other
         // frames of the module or app that asked, health replies included, must
         // not wait behind it.
-        #[cfg(feature = "key-list")]
         if frame.header.channel == 0
             && frame.header.ty == FrameType::Request
             && serde_json::from_slice::<ControlOpProbe>(&frame.body)
@@ -1622,7 +1619,6 @@ impl ControlHandler {
                     }) {
                         return self.handle_module_drain_ready(ctx.connection_id, frame);
                     }
-                    #[cfg(feature = "key-list")]
                     if op
                         .as_ref()
                         .is_some_and(|probe| probe.op == subc_protocol::session::TRUST_KEYS_GET_OP)
@@ -1681,7 +1677,6 @@ impl ControlHandler {
                     return result;
                 }
 
-                #[cfg(feature = "key-list")]
                 if op
                     .as_ref()
                     .is_some_and(|probe| probe.op == subc_protocol::session::TRUST_KEYS_GET_OP)
@@ -3272,7 +3267,7 @@ mod scope_outcome_count_tests;
 #[path = "control/control_tests.rs"]
 mod tests;
 
-#[cfg(all(test, feature = "key-list"))]
+#[cfg(test)]
 #[path = "control/key_list_tests.rs"]
 mod key_list_tests;
 

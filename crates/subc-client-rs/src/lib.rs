@@ -27,9 +27,7 @@ mod operator_app;
 mod operator_review;
 mod permission_setup;
 pub use permission_setup::*;
-#[cfg(feature = "key-list")]
 mod trust_keys;
-#[cfg(feature = "key-list")]
 pub use trust_keys::{
     TrustKeysError, TrustKeysRefresh, TrustKeysReply, TrustKeysResult, TrustKeysSource,
 };
@@ -774,7 +772,6 @@ struct ModuleHandleState {
     pending_drain_ready: HashMap<u64, oneshot::Sender<Frame>>,
     pending_restart_self: HashMap<u64, oneshot::Sender<Frame>>,
     pending_permission_setup: HashMap<u64, oneshot::Sender<Frame>>,
-    #[cfg(feature = "key-list")]
     pending_trust_keys: HashMap<u64, oneshot::Sender<Frame>>,
     current_provides: Option<Vec<ProviderRole>>,
     catalog_changes: VecDeque<CatalogChange>,
@@ -939,7 +936,6 @@ impl ModuleHandleShared {
                 pending_drain_ready: HashMap::new(),
                 pending_restart_self: HashMap::new(),
                 pending_permission_setup: HashMap::new(),
-                #[cfg(feature = "key-list")]
                 pending_trust_keys: HashMap::new(),
                 current_provides: None,
                 catalog_changes: VecDeque::new(),
@@ -1020,7 +1016,6 @@ impl ModuleHandle {
     /// nothing is sent if this connection's HELLO_ACK does not list
     /// `trust.keys_get`, as on every released daemon and on a module registered
     /// under another module's ID prefix.
-    #[cfg(feature = "key-list")]
     pub async fn trust_keys_get(&self, refresh: bool) -> Result<TrustKeysReply, TrustKeysError> {
         trust_keys::get(self, refresh).await
     }
@@ -1727,7 +1722,6 @@ impl ModuleHandle {
             let _ = reply.send(frame);
             return true;
         }
-        #[cfg(feature = "key-list")]
         if let Some(reply) = shared
             .lock_inner()
             .pending_trust_keys
@@ -1987,7 +1981,6 @@ impl ModuleHandleShared {
             inner.pending_drain_ready.clear();
             inner.pending_restart_self.clear();
             inner.pending_permission_setup.clear();
-            #[cfg(feature = "key-list")]
             inner.pending_trust_keys.clear();
             inner.pending_config_calls.clear();
             inner.pending_agent_commands.clear();

@@ -134,7 +134,7 @@ pub async fn check_upgrade_report(
     if source.key_list_refresh_failed() {
         report.index.reason = Some(UpgradeCheckReason {
             code: "key_list_refresh_failed".into(),
-            message: super::key_list::REFRESH_WARNING.into(),
+            message: super::key_list::index::REFRESH_WARNING.into(),
             extra: BTreeMap::new(),
         });
     }
@@ -265,7 +265,7 @@ pub(super) fn index_failure(
         Some(IndexRefusal::KeyListRefreshFailed) => {
             return (
                 "key_list_refresh_failed",
-                super::key_list::REFRESH_WARNING.into(),
+                super::key_list::index::REFRESH_WARNING.into(),
             );
         }
         #[cfg(all(feature = "key-list", feature = "test-support"))]

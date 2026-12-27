@@ -56,15 +56,14 @@ mod interrupted;
 pub use interrupted::{unfinished, CutOff, Unfinished};
 mod inventory;
 pub(crate) mod kept_app;
-#[cfg(all(feature = "key-list", feature = "test-support"))]
 mod key_list;
 pub(crate) mod known_digests;
 pub(crate) use inventory::{path_for_people, undo_rows, UndoRow};
+#[doc(hidden)]
+pub use key_list::daemon_key_list_source;
 #[cfg(all(feature = "key-list", feature = "test-support"))]
 #[doc(hidden)]
-pub use key_list::{
-    daemon_key_list_source, initialize_key_list, REFRESH_WARNING as KEY_LIST_REFRESH_WARNING,
-};
+pub use key_list::index::{initialize_key_list, REFRESH_WARNING as KEY_LIST_REFRESH_WARNING};
 #[cfg(unix)]
 mod menu_bundle;
 pub(crate) mod menu_lifecycle;

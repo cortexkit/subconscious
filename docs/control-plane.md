@@ -157,7 +157,7 @@ so over a second, client connection. Test:
 | `catalog.watch` | Follow catalog generations on channel 0. | Registrations, lifecycle state changes and changes of `catalog_complete` advance the generation. The first `STREAM_DATA` reports the captured generation; later advances may coalesce behind backpressure. Cancel by correlation id and refresh the catalog after reconnect. |
 | `updates.status` | Read the latest update check, optionally requesting a fresh one. | Unprivileged; see [Update checks](#update-checks). |
 | `updates.watch` | Read a complete update snapshot and follow changes on channel 0. | Unprivileged; see [Update checks](#update-checks). |
-| `trust.keys_get` | Read the signed list of CortexKit signing keys. With `"refresh":true` the daemon asks the internet for a newer list first. | Any client may read the stored list; only the desktop app may refresh it. Listed and known only on a daemon that serves it. See [Signing key list](#signing-key-list). |
+| `trust.keys_get` | Read the signed list of CortexKit signing keys. With `"refresh":true` the daemon asks the internet for a newer list first. | Any client may read the stored list; only the desktop app may refresh it. Listed and known only on a daemon that keeps a list. See [Signing key list](#signing-key-list). |
 | `route.open` | Open a route to a target (section 2.1). | Reply: `route_channel`, `route_epoch`, optional `target`. A spawn-bound `target` of kind `spawn` carries `effective_declarations_digest` alongside the unchanged `approved_declarations_digest`. |
 | `route.poll` | Read a bound route's last status (`kind: "status"`) or whether its module process is live (`kind: "liveness"`). | Answered from the daemon's own state; the module is never asked. |
 | `supervisor.list` | Supervised modules with state, health, restart counts and policy. | `health` includes the optional [daemon observation](#observed-module-health). `configured_enabled` is from the approved generation when stamped, otherwise the daemon's loaded configuration. Runtime `enabled`, health and launch observations remain in-force supervisor state, not an assertion that approval activated it. Optional [`subtree`](module-subtree-memory.md) reports memory including child processes beside the unchanged per-process `resources`, with an explicit source and process count or unavailability reason. |
@@ -598,8 +598,17 @@ See the recorded [restore samples](../vectors/restore-run-v1/README.md).
 
 ### Signing key list
 
-`trust.keys_get` returns CortexKit's signed list of signing keys. The daemon only
-delivers it: the caller verifies the signature itself before it uses a key. It
+CortexKit signs what a program accepts from its servers, such as the model
+catalog, the versions of other harnesses and the key of an account. A signed list
+names the keys that count for each purpose, so a key can be replaced or withdrawn
+without a new version of every program. `cortexkit.io` serves it at
+`/.well-known/cortexkit-keys.json`. The daemon keeps the newest one that it has
+seen in `<data folder>/trust/fleet-root-1/` and asks for a newer one after each
+[update check](#update-checks).
+
+`trust.keys_get` returns that list. The daemon only
+delivers it: the caller verifies the signature itself before it uses a key, with
+the root key that it has built in (`cortexkit-trust`). It
 serves clients and [modules](#5-module-requests-to-the-daemon) with the same
 request and the same reply:
 
@@ -611,6 +620,10 @@ request and the same reply:
 ```
 
 `envelope` holds the exact text of the signed list, or `null` if none is stored.
+Then go by the keys that you have built in. No list is stored while Third-Party
+Harnesses 0.1.0 is installed: once the list's folder exists, that version accepts
+no list of harness versions any more. The first list comes when the module has
+been updated.
 A reply without a refresh has `source: "local"`. A reply to a refresh has the
 outcome in `refresh`:
 
@@ -634,16 +647,19 @@ that time returns the stored list with `unchanged`, or `failed` if the last
 request failed. A refresh can take 30 seconds and doesn't hold up other requests.
 
 `busy` means that another program holds the store at the moment; try again.
-`local_state_damaged` means that the stored list can't be verified.
+`local_state_damaged` means that the stored list can't be verified. The next
+refresh replaces it with the server's, unless that one is older than what the
+damaged files still say.
 
-Only a daemon that is built with the `key-list` feature and has a source for the
-list serves the operation and names it in `subc_ops`. Released daemons have
-neither. Every other daemon answers a client with `unknown_control_op`, as for any
-operation that it doesn't know. Samples are in
+Daemons serve the operation from core 0.25.55 on. An older one, and one that keeps
+no list, doesn't name it to a client in `subc_ops` and answers `unknown_control_op`,
+as for any operation that it doesn't know. Samples are in
 [`trust-keys-get-v1`](../vectors/trust-keys-get-v1/README.md). Tests:
 `key_list_refresh_is_only_for_the_desktop_app` (`crates/subc-daemon/src/control/key_list_tests.rs`),
-`key_list_answers_clients_with_the_modules_bytes` (`crates/subc-daemon/src/control/key_list_tests.rs`) and
-`concurrent_refreshes_share_one_advance_and_immediate_repeats_are_throttled` (`crates/subc-core/src/setup/key_list/tests.rs`).
+`key_list_answers_clients_with_the_modules_bytes` (`crates/subc-daemon/src/control/key_list_tests.rs`),
+`concurrent_refreshes_share_one_advance_and_immediate_repeats_are_throttled` (`crates/subc-core/src/setup/key_list/tests.rs`),
+`a_first_list_waits_until_third_party_harnesses_can_read_it` (`crates/subc-core/src/setup/key_list/tests.rs`) and
+`every_check_asks_for_newer_signing_keys_whatever_it_found` (`crates/subc-daemon/src/updates/tests/process.rs`).
 
 ### Module-control approval
 
@@ -4246,7 +4262,7 @@ They do not count other replies or timeouts as failures.
  | `supervisor.live_roots` | Request | Count live and pending routes per canonical project root, also including the workdir of each bound scoped route. A route contributes once when both paths match. |
  | `config.fleet_deliver` | Request | Deliver fleet setting records with the fleet's device keys; reserved key registry module only (section 5.2). |
  | `config.edit_note` | Request | Say who changed a settings file; the Agent Foundational Toolkit only ([Who changed a settings file](#who-changed-a-settings-file)). |
-| `trust.keys_get` | Request | Return the stored signed list of CortexKit signing keys, or refresh it first with `"refresh":true`. [Signing key list](#signing-key-list) has the request, the reply and when a daemon serves the operation. A daemon that is built with the `key-list` feature but has no source for the list refuses a module with `not_available`. |
+| `trust.keys_get` | Request | Return the stored signed list of CortexKit signing keys, or refresh it first with `"refresh":true`. [Signing key list](#signing-key-list) has the request, the reply and when a daemon serves the operation. A daemon that keeps no list refuses a module with `not_available`. |
 | `scope.sync`, `scope.apply`, `scope.describe` | Request | Register, change and read scopes. See [`scopes.md`](scopes.md). |
 | `scope.watch` | Subscription | Snapshot and follow the lifetime of selected scope epochs (below). |
 | `config.declare`, `config.get`, `config.applied` | Request | Declare a settings schema, fetch an approved or live view, and acknowledge a delivered attempt. |

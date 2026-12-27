@@ -95,7 +95,9 @@ required-features = ["test-support"]
 
 [features]
 bench-harness = ["subc-daemon/bench-harness"]
-key-list = ["dep:cortexkit-trust", "subc-daemon/key-list"]
+# Checks the list of releases with the key that the signed list of signing keys
+# names. Only together with `test-support`: no released `ck` does it yet.
+key-list = []
 # Enables the dedicated CLI fixture targets, never the shipped CLI test key.
 test-support = ["cortexkit-release-index/test-support", "subc-os/test-support", "subc-daemon/test-support", "subc-presence/test-support"]
 
@@ -119,7 +121,7 @@ cortexkit-paths = "0.1.1"
 cortexkit-release-index = { path = "../cortexkit-release-index", version = "0.3.5" }
 cortexkit-restore = "0.1.5"
 cortexkit-tls = "0.1.1"
-cortexkit-trust = { version = "0.1.0", features = ["file-store"], optional = true }
+cortexkit-trust = { version = "0.1.4", features = ["file-store"] }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 crc32fast = "1"

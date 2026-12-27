@@ -8,6 +8,7 @@ license = "MIT"
 repository = "https://github.com/cortexkit/subconscious"
 
 [features]
+# Has no effect: `trust.keys_get` is always there. Programs that named it keep building.
 key-list = []
 
 [dependencies]

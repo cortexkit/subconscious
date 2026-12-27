@@ -117,7 +117,7 @@ impl CheckError {
                 super::release_index::IndexRefusal::SigningKeyUnrecognized,
             ) => "Signing key not recognized. Check for updates.",
             #[cfg(all(feature = "key-list", feature = "test-support"))]
-            UpdateCheckError::KeyList(_) => super::key_list::INSTALL_REFUSAL,
+            UpdateCheckError::KeyList(_) => super::key_list::index::INSTALL_REFUSAL,
         };
         Self {
             detail,

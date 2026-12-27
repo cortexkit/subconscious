@@ -8,6 +8,7 @@
 - Bring a computer's backup back: the service keeps a confirmed restore in the settings authority's sealed store, decides each step, holds and starts the modules, and starts the worker of `ck`. A restore goes on after a restart of the service or a lost worker.
 - A finished restore can be taken back for 30 days. The clean-up of what it set aside deletes only the folders that the restore used, recognised by volume and file id.
 - Ask the person before a restore and before taking one back. The question says which computer and which backup it is, and a review on another device lists everything that is deleted. Idle restore watches wait for a committed change, and the Credential Vault can read the confirmed backup of a running restore.
+- Every build serves `trust.keys_get`: the signed list of CortexKit's signing keys, for modules and clients. Each update check asks for a newer one. The feature `key-list` is gone.
 
 ## 0.78.1
 

@@ -27,6 +27,12 @@ Set-Content -LiteralPath $env:CK_HEADERS -Value ($lines -join "`n")
 
 pub(in super::super) struct Response {
     pub status: u16,
+    /// The signature of the list of releases is in one. The list of signing keys
+    /// carries its own.
+    #[cfg_attr(
+        not(all(feature = "key-list", feature = "test-support")),
+        allow(dead_code)
+    )]
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }

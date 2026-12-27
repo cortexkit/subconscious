@@ -7106,6 +7106,5 @@ mod project_config;
 
 #[path = "real_daemon/restore.rs"]
 mod restore;
-#[cfg(feature = "key-list")]
 #[path = "real_daemon/trust_keys.rs"]
 mod trust_keys;

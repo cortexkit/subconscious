@@ -153,11 +153,9 @@ fn present_digest<'de, D: serde::Deserializer<'de>>(
     Option::deserialize(deserializer)
 }
 
-#[cfg(feature = "key-list")]
 pub const TRUST_KEYS_GET_OP: &str = "trust.keys_get";
 
 /// Request the local key list, or ask the daemon to refresh it first.
-#[cfg(feature = "key-list")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrustKeysGet {
@@ -166,7 +164,6 @@ pub struct TrustKeysGet {
     pub refresh: bool,
 }
 
-#[cfg(feature = "key-list")]
 impl TrustKeysGet {
     pub fn new(refresh: bool) -> Self {
         Self {
@@ -176,7 +173,6 @@ impl TrustKeysGet {
     }
 }
 
-#[cfg(feature = "key-list")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum TrustKeysGetOp {
     #[serde(rename = "trust.keys_get")]
@@ -184,7 +180,6 @@ enum TrustKeysGetOp {
 }
 
 /// A consumer must independently verify the envelope before using its keys.
-#[cfg(feature = "key-list")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustKeysReply {
     op: TrustKeysGetOp,
@@ -194,7 +189,6 @@ pub struct TrustKeysReply {
     pub result: TrustKeysResult,
 }
 
-#[cfg(feature = "key-list")]
 impl TrustKeysReply {
     pub fn new(envelope: Option<String>, result: TrustKeysResult) -> Self {
         Self {
@@ -205,7 +199,6 @@ impl TrustKeysReply {
     }
 }
 
-#[cfg(feature = "key-list")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum TrustKeysResult {
@@ -213,14 +206,12 @@ pub enum TrustKeysResult {
     Refreshed { refresh: TrustKeysRefresh },
 }
 
-#[cfg(feature = "key-list")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrustKeysSource {
     Local,
 }
 
-#[cfg(feature = "key-list")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrustKeysRefresh {

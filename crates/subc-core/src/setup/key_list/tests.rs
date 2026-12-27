@@ -7,16 +7,18 @@ use std::{
     thread,
 };
 
-use base64::{engine::general_purpose::STANDARD, Engine};
 use cortexkit_test_support::ScratchDir;
+use cortexkit_trust::Purpose;
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::json;
 
 use super::*;
 
+#[cfg(all(feature = "key-list", feature = "test-support"))]
+mod index;
+
 const BUDGET: Duration = Duration::from_secs(8);
-const NOW: u64 = 1_800_000_000_000;
-const INDEX_PATH: &str = "/index.json";
+const ROOT_ID: &str = "fleet-test-root-1";
 
 struct Http {
     base: String,
@@ -80,10 +82,6 @@ impl Http {
             stop,
             thread: Some(worker),
         }
-    }
-
-    fn index_url(&self) -> String {
-        format!("{}{INDEX_PATH}", self.base)
     }
 
     fn assert_paths(&self, paths: &[&str]) {
@@ -189,17 +187,6 @@ fn fetcher(root: &ScratchDir, http: &Http, bundle: Option<Vec<u8>>) -> Fetcher {
     )
 }
 
-fn index_body(time: u64) -> Vec<u8> {
-    serde_json::to_vec(
-        &json!({"schema": 1, "channel": "alpha", "generated_at_ms": time, "components": {}}),
-    )
-    .unwrap()
-}
-
-fn signature(key: &SigningKey, body: &[u8]) -> String {
-    STANDARD.encode(key.sign(body).to_bytes())
-}
-
 #[test]
 fn bundle_bootstraps_the_store_with_exact_public_fixture_bytes() {
     let root = ScratchDir::new("key-list-bundle");
@@ -225,10 +212,85 @@ fn bundle_bootstraps_the_store_with_exact_public_fixture_bytes() {
     );
 }
 
+/// Asks again without waiting for the shortest time between two requests.
+fn fresh_request(fetcher: &Fetcher) -> (Option<String>, TrustKeysRefresh) {
+    fetcher.coordinator.lock().unwrap().last_limited = None;
+    KeyListSource::refresh(fetcher)
+}
+
+/// The list that comes with this version, under the root that every released
+/// program has built in.
+#[test]
+fn the_released_list_is_signed_by_cortexkits_root_and_names_the_keys_in_use() {
+    let list = verify(fleet_bundle(), &fleet_root()).unwrap();
+    assert_eq!(list.seq(), 1);
+    let releases = list
+        .for_new(&Purpose::ReleaseIndex, "release-index-1")
+        .unwrap();
+    assert_eq!(
+        releases.as_bytes(),
+        &cortexkit_release_index::RELEASE_INDEX_PUBKEY
+    );
+    assert!(verify(fleet_bundle(), &test_root()).is_err());
+}
+
+fn install_harnesses(fetcher: &Fetcher, version: &str) {
+    let platform = crate::setup::model::PlatformObservation::current().to_string();
+    let program = crate::setup::components::desired_binary_path(
+        &fetcher.data_dir.join("bin"),
+        "ck-thalamus-harness",
+    );
+    let manifest = fetcher.data_dir.join("installer-manifest.json");
+    let document = json!({
+        "schema_version": 1, "platform": platform, "mutations": [
+            {"kind": "managed-binary", "path": program, "version": version},
+        ],
+    });
+    fs::create_dir_all(&fetcher.data_dir).unwrap();
+    fs::write(manifest, document.to_string()).unwrap();
+}
+
+/// Third-Party Harnesses 0.1.0 accepts no harness version any more once the
+/// list's folder is there.
+#[test]
+fn a_first_list_waits_until_third_party_harnesses_can_read_it() {
+    let root = ScratchDir::new("key-list-old-harnesses");
+    let http = Http::new(vec![
+        response(304, &[], b""),
+        response(200, &[], &overlap_list()),
+    ]);
+    let fetcher = fetcher(&root, &http, Some(old_list(1)));
+    let folder = fetcher.data_dir.join("trust");
+    install_harnesses(&fetcher, "0.1.0");
+    fetcher.bootstrap().unwrap();
+    assert_eq!(KeyListSource::local(&fetcher), Ok(None));
+    assert_eq!(fresh_request(&fetcher), (None, TrustKeysRefresh::Failed));
+    assert!(!folder.exists());
+    http.assert_paths(&[]);
+
+    fs::write(fetcher.data_dir.join("installer-manifest.json"), b"{").unwrap();
+    fetcher.bootstrap().unwrap();
+    assert!(!folder.exists(), "nobody can tell the version");
+
+    install_harnesses(&fetcher, "0.1.1");
+    let (envelope, status) = fresh_request(&fetcher);
+    assert_eq!(status, TrustKeysRefresh::Unchanged);
+    assert_eq!(envelope.unwrap().as_bytes(), old_list(1));
+
+    // Going back to 0.1.0 doesn't take a withdrawn key's list away.
+    install_harnesses(&fetcher, "0.1.0");
+    assert_eq!(fresh_request(&fetcher).1, TrustKeysRefresh::Advanced);
+    http.assert_paths(&[KEY_LIST_PATH; 2]);
+}
+
 #[test]
 fn local_read_distinguishes_empty_from_damaged_store() {
     let root = ScratchDir::new("key-list-local-damaged");
-    let http = Http::new(vec![response(200, &[], &overlap_list())]);
+    let http = Http::new(vec![
+        response(200, &[], &overlap_list()),
+        response(200, &[], &old_list(1)),
+        response(200, &[], &overlap_list()),
+    ]);
     let fetcher = fetcher(&root, &http, Some(old_list(1)));
     assert_eq!(KeyListSource::local(&fetcher), Ok(None));
     fs::write(&fetcher.data_dir, b"not a directory").unwrap();
@@ -256,11 +318,12 @@ fn local_read_distinguishes_empty_from_damaged_store() {
         KeyListSource::local(&fetcher),
         Err(KeyListReadError::LocalStateDamaged)
     );
-    assert_eq!(
-        KeyListSource::refresh(&fetcher),
-        (None, TrustKeysRefresh::Failed)
-    );
-    http.assert_paths(&[KEY_LIST_PATH]);
+    // The list from before still counts for what follows it: an older one is refused.
+    assert_eq!(fresh_request(&fetcher), (None, TrustKeysRefresh::Failed));
+    let (envelope, status) = fresh_request(&fetcher);
+    assert_eq!(status, TrustKeysRefresh::Advanced);
+    assert_eq!(envelope.unwrap().as_bytes(), overlap_list());
+    http.assert_paths(&[KEY_LIST_PATH; 3]);
 }
 
 #[test]
@@ -376,183 +439,8 @@ fn rejects_damage_even_when_the_304_request_had_a_valid_tag() {
         "must not fall back to the bundle"
     );
     assert_eq!(fetcher.refresh(BUDGET, false), TrustKeysRefresh::Failed);
-    http.assert_paths(&[KEY_LIST_PATH]);
-}
-
-#[test]
-fn unknown_signer_refreshes_once_and_retries_verification() {
-    let root = ScratchDir::new("key-list-unknown-advances");
-    let body = index_body(NOW);
-    let next = signature(&next_signer(), &body);
-    let http = Http::new(vec![
-        response(304, &[], b""),
-        response(
-            200,
-            &[(KEY_ID_HEADER, "next"), (SIGNATURE_HEADER, &next)],
-            &body,
-        ),
-        response(200, &[], &overlap_list()),
-    ]);
-    let fetcher = fetcher(&root, &http, Some(old_list(1)));
-    let (index, warning) = fetcher
-        .index(&http.index_url(), BUDGET, NOW, false)
-        .unwrap();
-    assert_eq!(index.bytes, body);
-    assert_eq!(index.signature, next);
-    assert!(!warning);
-    assert_eq!(fetcher.current().unwrap().unwrap().seq(), 2);
-    http.assert_paths(&[KEY_LIST_PATH, INDEX_PATH, KEY_LIST_PATH]);
-}
-
-#[test]
-fn repeated_unknown_signer_is_rate_limited_but_each_index_read_refreshes_first() {
-    let root = ScratchDir::new("key-list-unknown-refuses");
-    let body = index_body(NOW);
-    let sig = signature(&next_signer(), &body);
-    let index = || {
-        response(
-            200,
-            &[(KEY_ID_HEADER, "unknown"), (SIGNATURE_HEADER, &sig)],
-            &body,
-        )
-    };
-    let http = Http::new(vec![
-        response(304, &[], b""),
-        index(),
-        response(304, &[], b""),
-        response(304, &[], b""),
-        index(),
-    ]);
-    let fetcher = fetcher(&root, &http, Some(old_list(1)));
-    for _ in 0..2 {
-        let error = fetcher
-            .index(&http.index_url(), BUDGET, NOW, false)
-            .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "Signing key not recognized. Check for updates."
-        );
-    }
-    http.assert_paths(&[
-        KEY_LIST_PATH,
-        INDEX_PATH,
-        KEY_LIST_PATH,
-        KEY_LIST_PATH,
-        INDEX_PATH,
-    ]);
-}
-
-#[test]
-fn overlap_prefers_next_in_both_header_orders_and_never_uses_old_on_failure() {
-    let root = ScratchDir::new("key-list-overlap");
-    let body = index_body(NOW);
-    let old = signature(&old_signer(), &body);
-    let next = signature(&next_signer(), &body);
-    let ordered: [(&str, &str); 4] = [
-        (KEY_ID_HEADER, "old"),
-        (SIGNATURE_HEADER, &old),
-        (NEXT_KEY_ID_HEADER, "next"),
-        (NEXT_SIGNATURE_HEADER, &next),
-    ];
-    let mut reversed = ordered;
-    reversed.reverse();
-    let mut bad = ordered;
-    bad[3].1 = &old;
-    let mut duplicate_id = ordered;
-    duplicate_id[2].1 = "old";
-    let mut cases = vec![
-        ordered.to_vec(),
-        reversed.to_vec(),
-        ordered[..3].to_vec(),
-        bad.to_vec(),
-        duplicate_id.to_vec(),
-        ordered[1..].to_vec(),
-    ];
-    for (header, value) in ordered {
-        let mut duplicate = ordered.to_vec();
-        duplicate.push((header, value));
-        cases.push(duplicate);
-    }
-    let replies = cases
-        .iter()
-        .flat_map(|headers| [response(304, &[], b""), response(200, headers, &body)])
-        .collect();
-    let http = Http::new(replies);
-    let fetcher = fetcher(&root, &http, Some(overlap_list()));
-    for case in 0..cases.len() {
-        let result = fetcher.index(&http.index_url(), BUDGET, NOW, false);
-        if case < 2 {
-            assert_eq!(result.unwrap().0.signature, next);
-        } else {
-            assert!(
-                matches!(result, Err(IndexRefusal::ListSignatureInvalid { .. })),
-                "header case {case}: {result:?}"
-            );
-        }
-    }
-    assert_eq!(http.requests.lock().unwrap().len(), cases.len() * 2);
-}
-
-#[test]
-fn uses_only_final_response_headers_and_preserves_index_freshness() {
-    let root = ScratchDir::new("key-list-final-headers");
-    let mut index = b"HTTP/1.1 103 Early Hints\r\nX-CortexKit-Signature-Ed25519: ignored\r\nX-CortexKit-Next-Signature-Key-Id: ignored\r\n\r\n".to_vec();
-    let stale = NOW - super::super::release_index::INDEX_FRESHNESS.as_millis() as u64 - 1;
-    let body = index_body(stale);
-    let sign = signature(&old_signer(), &body);
-    index.extend(response(
-        200,
-        &[(KEY_ID_HEADER, "old"), (SIGNATURE_HEADER, &sign)],
-        &body,
-    ));
-    let http = Http::new(vec![response(304, &[], b""), index]);
-    let fetcher = fetcher(&root, &http, Some(old_list(1)));
-    assert!(
-        matches!(fetcher.index(&http.index_url(), BUDGET, NOW, false), Err(IndexRefusal::Stale { generated_at_ms, .. }) if generated_at_ms == stale)
-    );
-    http.assert_paths(&[KEY_LIST_PATH, INDEX_PATH]);
-}
-
-#[test]
-fn neither_request_follows_redirects() {
-    let root = ScratchDir::new("key-list-no-redirects");
-    let redirect = response(302, &[("Location", "/not-allowed")], b"");
-    let http = Http::new(vec![redirect.clone(), response(304, &[], b""), redirect]);
-    let fetcher = fetcher(&root, &http, Some(old_list(1)));
-    assert_eq!(fetcher.refresh(BUDGET, false), TrustKeysRefresh::Failed);
-    assert!(matches!(
-        fetcher.index(&http.index_url(), BUDGET, NOW, false),
-        Err(IndexRefusal::Unreachable { .. })
-    ));
-    http.assert_paths(&[KEY_LIST_PATH, KEY_LIST_PATH, INDEX_PATH]);
-}
-
-#[test]
-fn failed_refresh_allows_read_only_reporting_with_the_verified_copy() {
-    let root = ScratchDir::new("key-list-report");
-    let body = index_body(NOW);
-    let sign = signature(&old_signer(), &body);
-    let failed = response(503, &[], b"");
-    let http = Http::new(vec![
-        failed.clone(),
-        failed,
-        response(
-            200,
-            &[(KEY_ID_HEADER, "old"), (SIGNATURE_HEADER, &sign)],
-            &body,
-        ),
-    ]);
-    let fetcher = fetcher(&root, &http, Some(old_list(1)));
-    assert_eq!(
-        fetcher
-            .index(&http.index_url(), BUDGET, NOW, false)
-            .unwrap_err(),
-        IndexRefusal::KeyListRefreshFailed
-    );
-    let (index, warning) = fetcher.index(&http.index_url(), BUDGET, NOW, true).unwrap();
-    assert!(warning);
-    assert_eq!(index.bytes, body);
-    http.assert_paths(&[KEY_LIST_PATH, KEY_LIST_PATH, INDEX_PATH]);
+    // The second time, the damaged list is asked for anew, and that fails too.
+    http.assert_paths(&[KEY_LIST_PATH, KEY_LIST_PATH]);
 }
 
 #[test]

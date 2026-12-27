@@ -7,7 +7,6 @@ use subc_control::{
     ConnectionDescribeRequest, ConnectionDevBuild,
 };
 
-#[cfg(feature = "key-list")]
 mod trust_keys;
 
 /// How long `app.trust` waits for its answer. The service itself waits up to

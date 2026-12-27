@@ -1159,9 +1159,9 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-trust"
-version = "0.1.0"
+version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74da4eda00bddfdc2a1e418bd0dc4a59503c81a2fae51227576730552ff625cf"
+checksum = "83789a716e61bfb4b0fe07fce66e2f1a4ec01e05a12323973d8f6fc7b2323644"
 dependencies = [
  "cortexkit-lease",
  "ed25519-dalek",

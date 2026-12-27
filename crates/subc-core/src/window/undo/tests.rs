@@ -45,7 +45,7 @@ fn undo_warns_about_the_recovery_key_only_when_restoring_a_vault_copy() {
     let mut candidate = UndoCandidate {
         snapshot: windows.snapshot(OLDER).unwrap(),
         metadata: None,
-        holders: BTreeSet::new(),
+        holders: permissions::Holders::default(),
     };
     candidate.snapshot.steps.push(Entry {
         step: Step {
@@ -123,6 +123,7 @@ fn undo_says_once_which_permissions_and_questions_come_back() {
             ("lists", &["doctor/v1", "permissions/v1"]),
             ("revokes", &["grant-revoke/v1"]),
             ("plain", &["bind-no-project/v1"]),
+            ("callosum", &["grant-revoke/v1"]),
         ],
     );
     fs::write(root.join("store.db"), b"new store").unwrap();
@@ -157,19 +158,34 @@ fn undo_says_once_which_permissions_and_questions_come_back() {
     };
     const COUNT_AGAIN: &str = "Permissions you removed since then may count again, and new ones may be gone. Look at Permissions.";
     const ASKED_AGAIN: &str = "Questions you answered since then may be asked again. To take back a yes, remove it under Permissions.";
-    let beside = CHANGES_UNDONE_BESIDE_PERMISSIONS;
     for (modules, unchanged, end) in [
         (
             &["plain", "lists", "revokes"][..],
             &["cingulate"][..],
-            format!("\n{beside}\n{COUNT_AGAIN}"),
+            format!("\n{CHANGES_UNDONE}\n{COUNT_AGAIN}"),
         ),
         (
             &["lists", "cingulate"],
             &[],
-            format!("\n{beside}\n{COUNT_AGAIN}\n{ASKED_AGAIN}"),
+            format!("\n{CHANGES_UNDONE}\n{COUNT_AGAIN}\n{ASKED_AGAIN}"),
         ),
-        (&["plain"], &["lists"], format!("\n{CHANGES_UNDONE}")),
+        (
+            &["callosum"],
+            &[],
+            format!("\n{CHANGES_UNDONE} {PAIR_AGAIN}\n{COUNT_AGAIN}"),
+        ),
+        // The service never heard from this one, so nobody knows.
+        (
+            &["silent"],
+            &[],
+            format!("\n{CHANGES_UNDONE}\n{COUNT_AGAIN}"),
+        ),
+        // The pairings stay, so nothing needs doing again.
+        (
+            &["plain"],
+            &["lists", "callosum"],
+            format!("\n{CHANGES_UNDONE}"),
+        ),
     ] {
         let (question, answer) = say(modules, unchanged);
         assert_eq!(question.matches(WAITING_AGAIN).count(), 1, "{question}");

@@ -9,7 +9,6 @@ repository = "https://github.com/cortexkit/subconscious"
 
 [features]
 bench-harness = []
-key-list = ["subc-protocol/key-list"]
 test-support = ["cortexkit-release-index/test-support", "subc-os/test-support", "subc-presence/test-support"]
 dev-desktop-approval = []
 dev-placement = []

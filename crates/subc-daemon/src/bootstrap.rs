@@ -121,7 +121,6 @@ pub enum CgroupPlacementConfig {
 
 /// Supplies the exact UTF-8 envelope for modules and clients to verify themselves.
 /// The daemon calls this source on blocking workers, not its async I/O threads.
-#[cfg(feature = "key-list")]
 pub trait KeyListSource: std::fmt::Debug + Send + Sync + 'static {
     /// `Ok(None)` means no list has been stored, not that it could not be read.
     fn local(&self) -> Result<Option<String>, KeyListReadError>;
@@ -130,7 +129,6 @@ pub trait KeyListSource: std::fmt::Debug + Send + Sync + 'static {
     fn refresh(&self) -> (Option<String>, subc_protocol::session::TrustKeysRefresh);
 }
 
-#[cfg(feature = "key-list")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyListReadError {
     /// The store lock could not be acquired within its wait budget.
@@ -142,7 +140,6 @@ pub enum KeyListReadError {
 #[derive(Debug, Clone)]
 pub struct BootstrapConfig {
     pub(crate) prompt_words: Option<Arc<dyn crate::prompt_words::PromptWords>>,
-    #[cfg(feature = "key-list")]
     key_list_source: Option<Arc<dyn KeyListSource>>,
     #[cfg(feature = "test-support")]
     shutdown_intent_window: Duration,
@@ -262,7 +259,6 @@ impl BootstrapConfig {
         self
     }
     /// Enable `trust.keys_get` for registered modules.
-    #[cfg(feature = "key-list")]
     pub fn with_key_list_source(mut self, source: Arc<dyn KeyListSource>) -> Self {
         self.key_list_source = Some(source);
         self
@@ -325,7 +321,6 @@ impl BootstrapConfig {
 
     pub fn new(connection_file_path: impl Into<PathBuf>, port: u16) -> Self {
         Self {
-            #[cfg(feature = "key-list")]
             key_list_source: None,
             prompt_words: None,
             #[cfg(feature = "test-support")]
@@ -1130,7 +1125,6 @@ async fn run_with_config_inner(
         .test_updates_ck
         .clone()
         .map_or(updates_ck, |ck| vec![ck]);
-    #[cfg(feature = "key-list")]
     let key_list_source = config.key_list_source.clone();
     #[cfg(all(
         feature = "test-support",
@@ -1191,7 +1185,6 @@ async fn run_with_config_inner(
                 terminal_journal_path,
                 privacy_trampoline,
                 updates_ck,
-                #[cfg(feature = "key-list")]
                 key_list_source,
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 upgrade,
@@ -1282,7 +1275,6 @@ fn load_bootstrap_authority(
         live_children_path: config.live_children_path,
         privacy_trampoline: config.privacy_trampoline,
         prompt_words: config.prompt_words,
-        #[cfg(feature = "key-list")]
         key_list_source: config.key_list_source,
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         upgrade_binary: config.upgrade_binary,
@@ -1494,7 +1486,7 @@ async fn serve_bound_daemon(
     terminal_journal_path: Option<PathBuf>,
     privacy_trampoline: Option<PathBuf>,
     updates_ck: Vec<PathBuf>,
-    #[cfg(feature = "key-list")] key_list_source: Option<Arc<dyn KeyListSource>>,
+    key_list_source: Option<Arc<dyn KeyListSource>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))] upgrade: Option<UpgradeStartup>,
     #[cfg(any(target_os = "linux", target_os = "macos"))] resume: Option<resume::Resume>,
     #[cfg(all(test, feature = "test-support"))] test_control: Option<
@@ -1566,6 +1558,9 @@ async fn serve_bound_daemon(
     );
     if let Some(install) = crate::waiting_app::install_root() {
         updates.read_app_records_in(install);
+    }
+    if let Some(source) = &key_list_source {
+        updates.refresh_key_list_of(Arc::clone(source));
     }
     let mut publication_lock = bound.publication_lock.take();
     let machine_copy = bound.machine_copy.take();
@@ -1894,7 +1889,6 @@ async fn serve_bound_daemon(
                 .map(|module| (module.module_id.clone(), module.enabled)),
             reserved_capabilities,
         );
-    #[cfg(feature = "key-list")]
     {
         control.key_list_source = key_list_source;
     }

@@ -7,6 +7,7 @@
 - `ModuleHandle::restore_own_todo` lets a module tick off what it asked the person to do, by the code that it gave.
 - `ModuleHandle::restore_run`, `restore_active`, `restore_formats`, `restore_prepared` and `restore_backup_ready` are what the modules themselves need during a restore, the last three for Backup and Restore.
 - `SubcConsumer::restore_begin`, `restore_undo`, `restore_stop`, `restore_drive`, `restore_next`, `restore_progress`, `restore_done`, `restore_formats` and `restore_todo_add` are the typed calls of `ck restore`.
+- `trust_keys_get` on `ModuleHandle` and `SubcConsumer` no longer needs the feature `key-list`, which has no effect any more. Core 0.25.55 is the first released service that answers it.
 
 ## 0.52.39
 

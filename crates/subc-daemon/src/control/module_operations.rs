@@ -1678,7 +1678,6 @@ impl ControlHandler {
     /// `trust.keys_get` from a connection that isn't a module's. The stored list
     /// is public and signed, so every client may read it. Only the desktop app
     /// may make the service ask the internet for a newer one.
-    #[cfg(feature = "key-list")]
     pub(super) async fn handle_client_trust_keys_get(
         &self,
         connection: ConnectionId,
@@ -1705,7 +1704,6 @@ impl ControlHandler {
         self.handle_trust_keys_get(frame).await
     }
 
-    #[cfg(feature = "key-list")]
     pub(super) async fn handle_trust_keys_get(
         &self,
         frame: Frame,
@@ -2332,7 +2330,6 @@ impl ControlHandler {
                     .flat_map(|_| super::restore::MODULE_OPS),
             )
             .chain(advertised_ops::SUBC_HELLO_CAPABILITIES.iter());
-        #[cfg(feature = "key-list")]
         let ops = ops.filter(|&&op| {
             op != subc_protocol::session::TRUST_KEYS_GET_OP || self.key_list_source.is_some()
         });

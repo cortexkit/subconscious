@@ -27,7 +27,6 @@ use super::{
     runtime::powershell_command,
 };
 
-#[cfg(all(feature = "key-list", feature = "test-support"))]
 pub(super) mod key_list_http;
 
 pub const DEFAULT_RELEASE_INDEX_URL: &str = "https://cortexkit.io/releases/v1/index.json";
@@ -196,7 +195,9 @@ impl fmt::Display for IndexRefusal {
                 "index_stale: {url} (generated_at_ms={generated_at_ms})"
             ),
             #[cfg(all(feature = "key-list", feature = "test-support"))]
-            Self::KeyListRefreshFailed => formatter.write_str(super::key_list::INSTALL_REFUSAL),
+            Self::KeyListRefreshFailed => {
+                formatter.write_str(super::key_list::index::INSTALL_REFUSAL)
+            }
             #[cfg(all(feature = "key-list", feature = "test-support"))]
             Self::SigningKeyUnrecognized => {
                 formatter.write_str("Signing key not recognized. Check for updates.")
@@ -223,7 +224,8 @@ pub fn index_url() -> String {
 pub fn fetch_index(url: &str, deadline: Duration) -> Result<SignedIndex, IndexRefusal> {
     #[cfg(all(feature = "key-list", feature = "test-support"))]
     {
-        super::key_list::system_index(url, deadline, unix_now_ms(), false).map(|(index, _)| index)
+        super::key_list::index::system_index(url, deadline, unix_now_ms(), false)
+            .map(|(index, _)| index)
     }
     #[cfg(not(all(feature = "key-list", feature = "test-support")))]
     {
@@ -259,7 +261,7 @@ pub(super) fn fetch_index_for_report(
 ) -> Result<(SignedIndex, bool), IndexRefusal> {
     #[cfg(all(feature = "key-list", feature = "test-support"))]
     {
-        super::key_list::system_index(url, deadline, now_ms, true)
+        super::key_list::index::system_index(url, deadline, now_ms, true)
     }
     #[cfg(not(all(feature = "key-list", feature = "test-support")))]
     {

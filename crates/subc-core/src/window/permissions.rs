@@ -1,10 +1,6 @@
 //! What it does to permissions when a module's older data comes back.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    io::Read,
-    path::Path,
-};
+use std::{collections::BTreeMap, io::Read, path::Path};
 
 use serde::Deserialize;
 
@@ -20,15 +16,16 @@ const MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// What the person has to know when the data of `modules` goes back. The caller's
 /// text before it must say what "since then" means.
 ///
-/// `holders` are the modules that keep permissions, see [`holders`].
+/// Of a module that `holders` doesn't know, this says that a permission may count
+/// again.
 pub(crate) fn sentences<'a>(
     modules: impl IntoIterator<Item = &'a str>,
-    holders: &BTreeSet<String>,
+    holders: &Holders,
 ) -> Vec<&'static str> {
     let (mut count_again, mut asked_again) = (false, false);
     for module in modules {
         asked_again |= module == APPROVALS;
-        count_again |= module == APPROVALS || holders.contains(module);
+        count_again |= module == APPROVALS || holders.0.get(module).copied().unwrap_or(true);
     }
     let mut said = Vec::new();
     said.extend(count_again.then_some(COUNT_AGAIN));
@@ -36,13 +33,17 @@ pub(crate) fn sentences<'a>(
     said
 }
 
-/// The modules that keep permissions, as they told the service themselves. The
-/// service keeps their manifests in a file, so this also works while it is
-/// stopped. It is empty if that file can't be read.
+/// Which modules keep permissions, for each one that told the service about
+/// itself.
+#[derive(Clone, Default)]
+pub(crate) struct Holders(BTreeMap<String, bool>);
+
+/// The service keeps the modules' manifests in a file, so this also works while
+/// it is stopped. No module is known if that file can't be read.
 ///
 /// The names of capabilities are all that is read here. With the service's own
 /// strict types, one field that this `ck` doesn't know would hide every module.
-pub(crate) fn holders(root: &Path) -> BTreeSet<String> {
+pub(crate) fn holders(root: &Path) -> Holders {
     let mut bytes = Vec::new();
     let read = subc_os::open_regular_nofollow(&root.join("run/catalog-manifests.json"))
         .ok()
@@ -50,17 +51,13 @@ pub(crate) fn holders(root: &Path) -> BTreeSet<String> {
     let manifests: Manifests = read
         .and_then(|_| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
-    manifests
-        .modules
-        .into_iter()
-        .filter(|(_, module)| {
-            let manifest = module.declaration.as_ref().map(|found| &found.manifest);
-            manifest
-                .and_then(|manifest| manifest.capabilities.as_ref())
-                .is_some_and(|declared| declared.provides.iter().any(|name| is_of_a_holder(name)))
-        })
-        .map(|(id, _)| id)
-        .collect()
+    let known = manifests.modules.into_iter().filter_map(|(id, module)| {
+        let declared = module.declaration?.manifest.capabilities;
+        let holds = declared
+            .is_some_and(|declared| declared.provides.iter().any(|name| is_of_a_holder(name)));
+        Some((id, holds))
+    });
+    Holders(known.collect())
 }
 
 /// Such a module offers a list of its permissions, or takes one back when asked.

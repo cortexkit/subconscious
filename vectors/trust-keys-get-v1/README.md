@@ -30,5 +30,5 @@ replies byte for byte. It also writes and checks `SHA256SUMS`. Regenerate from t
 repository root and inspect the diff:
 
 ```sh
-UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh --features test-support,key-list -- --exact control::key_list_tests::trust_keys_get_v1_vectors
+UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh --features test-support -- --exact control::key_list_tests::trust_keys_get_v1_vectors
 ```

@@ -7,8 +7,10 @@
 - When another computer took this one's place, `ck machine use-again` takes it back.
 - Keeping both computers comes with a later version. Until then, a copied computer can wait: nothing runs on it, and the old one goes on as before.
 - `ck doctor` reports a copied or replaced computer as one finding, no longer each stopped part. `ck setup`, `ck upgrade --undo` and `ck restore` change nothing there. Updates, `ck setup --uninstall` and the setup of "Verify it's you" stay possible.
+- `ck upgrade --undo` tells you to unpair a device again only when the data of Connected Devices goes back, and speaks of permissions only for parts that keep some, or that it knows nothing about.
 - `ck machine adopt` no longer makes this computer look like a copy at the next start. Even with CortexKit stopped, it won't change the id on a copied or replaced computer. Uninstall won't tell you to remove the other computer from your account.
 - For apps: `ck machine replaces-old --json --stream` goes through the same steps and takes the recovery key or the password on its standard input. `ck --json machine` says which choices there are and which ones this version can carry out.
+- **CortexKit can withdraw a signing key without a new version of every program.** The service keeps the signed list of the keys that count, asks `cortexkit.io` for a newer one with every check for updates, and gives it to the programs that check signatures. While Third-Party Harnesses 0.1.0 is installed, it waits with that: update the module with `ck upgrade`.
 
 ## 0.25.54
 

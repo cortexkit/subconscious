@@ -805,7 +805,7 @@ pub(crate) fn path_for_people(path: &Path) -> String {
     let path = path.display().to_string();
     let path = ordinary_drive_path(&path).unwrap_or(&path);
     path.chars()
-        .map(|ch| if ch.is_control() { '\u{fffd}' } else { ch })
+        .map(|ch| if ch.is_control() { '?' } else { ch })
         .collect()
 }
 
@@ -1149,7 +1149,7 @@ mod tests {
         for (path, shown) in [
             (r"\\?\C:\Users\alex\store.db", r"C:\Users\alex\store.db"),
             (r"\\?\UNC\server\share\a", r"\\?\UNC\server\share\a"),
-            ("/home/alex/a\u{1b}[2Jb", "/home/alex/a\u{fffd}[2Jb"),
+            ("/home/alex/a\u{1b}[2Jb", "/home/alex/a?[2Jb"),
             ("/home/alex/Müll \\ x", "/home/alex/Müll \\ x"),
         ] {
             assert_eq!(path_for_people(Path::new(path)), shown);

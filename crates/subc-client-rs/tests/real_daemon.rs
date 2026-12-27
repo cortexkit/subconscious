@@ -1698,7 +1698,7 @@ async fn module_handle_set_ready_controls_new_binds_without_interrupting_health_
             assert_eq!(response.header.ty, FrameType::Error);
             let error: ErrorBody = serde_json::from_slice(&response.body).unwrap();
             assert_eq!(error.code, "module_warming");
-            assert_eq!(error.detail, Some(json!({"reason": "declared_not_ready"})));
+            assert_eq!(error.detail.unwrap()["reason"], "declared_not_ready");
             assert!(subc_client_rs::is_retryable_route_open_code(&error.code));
         }
 

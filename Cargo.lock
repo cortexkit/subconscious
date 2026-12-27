@@ -4271,7 +4271,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.77.3"
+version = "0.78.0"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-causes",

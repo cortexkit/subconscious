@@ -128,6 +128,7 @@ pub use app_ops::{
 mod config_ops;
 mod connection_facts;
 pub use connection_facts::ConnectionFacts;
+mod restore_ops;
 mod supervisor_ops;
 mod updates;
 use catalog::decode_route_open_response;

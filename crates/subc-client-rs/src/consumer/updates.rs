@@ -9,41 +9,12 @@ impl SubcConsumer {
     /// check; it does not wait for the check to finish. Daemon refusals retain
     /// their code in [`CallError::code`].
     pub async fn updates_status(&self, refresh: bool) -> Result<UpdatesStatusReply, CallError> {
-        const OP: &str = UpdatesStatusRequest::OP;
-        let deadline = Instant::now() + self.shared.opts.call_timeout;
-        let body = serde_json::to_vec(&UpdatesStatusRequest::new(refresh))
-            .map_err(|err| CallError::not_sent(format!("failed to encode {OP}: {err}")))?;
-        let mut attempt = 0usize;
-        loop {
-            attempt = attempt.saturating_add(1);
-            match self.shared.control_call(body.clone(), deadline).await {
-                Ok(TerminalFrame::Response { body, .. }) => {
-                    return serde_json::from_slice(&body).map_err(|err| {
-                        CallError::invalid_response(format!(
-                            "failed to decode {OP} response: {err}"
-                        ))
-                    });
-                }
-                Ok(TerminalFrame::Error { body, .. }) => return Err(CallError::Module(body)),
-                Ok(TerminalFrame::StreamEnd) => {
-                    return Err(CallError::invalid_response(format!(
-                        "{OP} returned StreamEnd"
-                    )));
-                }
-                Err(err)
-                    if is_retryable_catalog_transport_error(&err) && Instant::now() < deadline =>
-                {
-                    let delay = self.shared.jittered(
-                        self.shared
-                            .opts
-                            .reconnect_backoff
-                            .delay_after_attempt(attempt),
-                    );
-                    self.shared.sleep_until_retry(deadline, delay).await?;
-                }
-                Err(err) => return Err(err),
-            }
-        }
+        self.control_read(
+            UpdatesStatusRequest::OP,
+            &UpdatesStatusRequest::new(refresh),
+            Instant::now() + self.shared.opts.call_timeout,
+        )
+        .await
     }
 
     /// Watch update status on channel 0 (`updates.watch`). The first snapshot

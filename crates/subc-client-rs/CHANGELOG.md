@@ -2,7 +2,7 @@
 
 ## 0.52.36
 
-- Built with `subc-os` 0.1.96. No change of its own.
+- `SubcConsumer::restore_run` and `SubcConsumer::restore_active` ask the service about the restore of a lost computer, for a module or for its program while the module is stopped. A service before core 0.25.52 answers `unknown_control_op`.
 
 ## 0.52.35
 

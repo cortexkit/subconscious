@@ -78,8 +78,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Linux before 6.5.** When the CortexKit service updates itself there, its modules start again instead of going on without a pause. On newer kernels they keep running.
 
-**Going back from an update that turned Settings protection on.** `ck upgrade --undo` then says "Nothing was changed", because the earlier version was never approved. Run `ck config protect off` first, and then `ck upgrade --undo`.
-
 ## Networks
 
 **Antivirus programs and company networks that inspect encrypted connections.** CortexKit works there when the inspecting program's certificate is on your computer's own list, but whoever runs the inspection can read what CortexKit sends to the internet, including your sign-ins. See [Company networks and antivirus programs](./inspected-connections.md).
@@ -183,8 +181,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **Several Fonsos that open their browser at the same moment.** One of them may say that Google Chrome couldn't be verified. Nothing is wrong with Chrome. Ask the Fonso to try again.
 
 ## Installing and the terminal
-
-**Setup installs nothing when your shell has `BUN_INSTALL` or a `PYTHON…` variable.** Bun's own installer sets `BUN_INSTALL`. Setup then ends with "This part could not be installed" for CortexKit. Run it once without these variables, on macOS or Linux: `env -u BUN_INSTALL -u PYTHONDONTWRITEBYTECODE ~/.local/share/cortexkit/cmd/ck setup`, with the names that your shell has. `NODE_OPTIONS`, `NODE_PATH` and `BUN_OPTIONS` have the same effect.
 
 **Installing a harness from Alfonso on Linux.** If installing OpenCode, Claude Code or Pi says "operator confirmation refused", run `ck setup operator-prompt` in a terminal once, and press **Try again**.
 

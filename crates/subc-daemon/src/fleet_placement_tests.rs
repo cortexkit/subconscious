@@ -74,6 +74,8 @@ impl Rig {
         .unwrap();
         // Check the placement record at the actual restart request, then let
         // the real CLI and daemon do the restart instead of simulating it.
+        // No service manager started this daemon, so the real CLI would call it
+        // stopped, and the script places nothing on a stopped installation.
         let ck = rig.0.join("bin/ck");
         fs::write(
             &ck,
@@ -84,6 +86,10 @@ if [[ "$1 $2" = "module restart" ]]; then
         absent) [[ ! -e "$RECORD" ]] || { echo 'placement record still present before restart' >&2; exit 1; } ;;
         *) exit 64 ;;
     esac
+fi
+if [[ "$1 $2" = "stack status" ]]; then
+    echo '{"schema":"ck.stack.status/v1","manager":"running"}'
+    exit 0
 fi
 exec "$REAL_CK" "$@"
 "#,

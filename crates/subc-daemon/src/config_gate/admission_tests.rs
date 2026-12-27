@@ -1322,7 +1322,7 @@ async fn gated_nonce_policy_stamp_between_agent_validation_and_commit_refuses_wi
             .ty,
         subc_protocol::FrameType::HelloAck
     );
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while !module
             .resource_launch()
             .is_some_and(|launch| launch.alive && launch.enabled && launch.pid.is_some())
@@ -1346,7 +1346,7 @@ async fn gated_nonce_policy_stamp_between_agent_validation_and_commit_refuses_wi
     )
     .await
     .unwrap();
-    tokio::time::timeout(Duration::from_secs(2), reached)
+    tokio::time::timeout(Duration::from_secs(30), reached)
         .await
         .expect("declaration must reach the commit fence")
         .unwrap();

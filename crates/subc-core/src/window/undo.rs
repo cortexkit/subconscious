@@ -26,6 +26,10 @@ use crate::{
 pub(super) mod kept;
 
 const PREFIX: &str = "upgrade-undo-";
+/// A queue is in the copy as it was. The module may already have sent what
+/// waited there, and it can't always tell.
+const WAITING_AGAIN: &str =
+    "A message or job that was waiting then can be sent or run a second time.";
 pub(super) const CHANGED: &str =
     "The newest update changed while waiting for confirmation; run `ck upgrade --undo` again.";
 
@@ -305,6 +309,10 @@ impl UndoCandidate {
         if !stores.is_empty() {
             text.push_str("\nEverything saved after these copies were made will be lost:");
             append_stores(&mut text, &stores);
+            if stores.iter().any(SavedStore::goes_back) {
+                text.push('\n');
+                text.push_str(WAITING_AGAIN);
+            }
             if stores
                 .iter()
                 .any(|store| store.module.as_deref() == Some("claustrum"))

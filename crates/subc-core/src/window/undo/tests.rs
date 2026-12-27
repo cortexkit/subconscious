@@ -149,12 +149,16 @@ fn undo_says_once_which_permissions_and_questions_come_back() {
         (&["plain"], &["lists"], format!("\n{CHANGES_UNDONE}")),
     ] {
         let (question, answer) = say(modules, unchanged);
+        assert_eq!(question.matches(WAITING_AGAIN).count(), 1, "{question}");
         for text in [question, answer] {
             assert!(text.ends_with(&end), "{modules:?}: {text}");
             assert_eq!(text.matches("are undone, too").count(), 1, "{text}");
             assert!(text.matches(COUNT_AGAIN).count() <= 1, "{text}");
         }
     }
+    // No database goes back, so no queue does either.
+    let (question, _) = say(&[], &["lists"]);
+    assert!(!question.contains(WAITING_AGAIN), "{question}");
 }
 
 #[test]

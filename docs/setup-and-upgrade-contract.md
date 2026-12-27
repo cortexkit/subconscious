@@ -194,6 +194,16 @@ Rules:
   in the module folder. Only `stores` names SQLite files for snapshotting and
   integrity checks. The field is additive: older `ck` versions ignore it,
   and newer `ck` versions accept indexes with or without it.
+  A store's number is the lowest version of its format that a program must
+  know to work with it. `ck` never reads it out of the file. It copies exactly
+  the stores whose number changes in an update, and `ck upgrade --undo` puts
+  those copies back. So raise the number only when the release before can't go
+  on with the migrated store, not for every migration. Putting a copy back
+  loses what happened since the update, and what was waiting at the update can
+  happen again: a queued message is sent a second time. A module whose number
+  has to rise should recognise at its start what it already did, where it can.
+  A test should run the public release on a migrated store before the number
+  stays the same.
 - **`formats`** declares named data formats, not paths to files.
   The owner publishes it in `release-manifest.json` (`{"formats":{"grants":2}}`)
   and the ingester copies it into the component entry. An absent field, `null`,

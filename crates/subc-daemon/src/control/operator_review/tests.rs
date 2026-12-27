@@ -468,10 +468,9 @@ async fn operator_review_answer_rechecks_mark_at_commit() {
         approve_review("Fixture PC", "4F2-9AC"),
     )
     .await;
-    assert_eq!(
-        reply(busy, FrameType::Error, 22)["detail"],
-        json!({"reason":"busy"})
-    );
+    let busy = reply(busy, FrameType::Error, 22);
+    assert_eq!(busy["detail"]["reason"], "busy");
+    assert_eq!(busy["detail"]["causes"][0]["code"], "verify_another_open");
     assert!(prompts.try_recv().is_err());
 
     // Remove only the mark so the OS success reaches the commit-time authority

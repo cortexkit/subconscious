@@ -4,6 +4,7 @@
 
 - A settings change that `ck config apply` asks about can be allowed from your phone and your other computers, too. The first answer counts, and the other questions go away. Changing programs, turning Settings protection on or off, and the settings of Connected Devices still ask only on this computer.
 - Linux: starting from the beginning after a forgotten vault password, and removing a waiting app, no longer stop with "These programs still run" because of a program that had just ended.
+- `ck upgrade --undo` also warns that a message or job that was waiting at the update can be sent or run a second time, when a part's data goes back.
 - `ck upgrade --undo` says what gets lost before it begins, and asks at a terminal, also at the standard safety level. Until now that text only stood in the question that a stricter level asks. It also says that removed permissions *may* count again: one that your other computers know stays removed.
 - `ck-subc --causes` prints the service's cause list without starting the service. The same list is published alongside the release archives.
 - `ck config apply` and `ck config revert` take a plan's digest also without its `sha256:` in front. Until now they answered with the whole help text.

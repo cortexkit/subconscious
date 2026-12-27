@@ -448,6 +448,8 @@ async fn real_parts() {
         println!("\n######## cut while {module} is placed");
         #[cfg(unix)]
         trial.rig.kill_worker(&run);
+        #[cfg(not(unix))]
+        drop(run);
         trial.rig.kill_service();
         drop(begun);
         trial.rig.start_service().await;

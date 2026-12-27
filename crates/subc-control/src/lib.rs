@@ -2702,7 +2702,6 @@ open_string_enum! {
         Running => "running",
         Starting => "starting",
         Restarting => "restarting",
-        Restoring => "restoring",
         Stopped => "stopped",
         Disabled => "disabled",
         Failed => "failed",

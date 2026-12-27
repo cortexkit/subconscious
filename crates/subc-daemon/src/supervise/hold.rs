@@ -41,7 +41,10 @@ impl HoldReason {
 
     pub(crate) fn catalog_state(self) -> subc_control::CatalogState {
         match self {
-            Self::Restoring => subc_control::CatalogState::Restoring,
+            // A variant of its own would break programs that match on every state.
+            Self::Restoring => {
+                subc_control::CatalogState::Unknown(subc_protocol::restore::RESTORING.into())
+            }
             _ => subc_control::CatalogState::Stopped,
         }
     }

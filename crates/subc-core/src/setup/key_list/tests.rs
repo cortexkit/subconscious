@@ -293,12 +293,16 @@ fn local_read_distinguishes_empty_from_damaged_store() {
     ]);
     let fetcher = fetcher(&root, &http, Some(old_list(1)));
     assert_eq!(KeyListSource::local(&fetcher), Ok(None));
-    fs::write(&fetcher.data_dir, b"not a directory").unwrap();
-    assert_eq!(
-        KeyListSource::local(&fetcher),
-        Err(KeyListReadError::LocalStateDamaged)
-    );
-    fs::remove_file(&fetcher.data_dir).unwrap();
+    // Windows says of a file in a folder's place only that nothing is there.
+    #[cfg(unix)]
+    {
+        fs::write(&fetcher.data_dir, b"not a directory").unwrap();
+        assert_eq!(
+            KeyListSource::local(&fetcher),
+            Err(KeyListReadError::LocalStateDamaged)
+        );
+        fs::remove_file(&fetcher.data_dir).unwrap();
+    }
     fs::create_dir(&fetcher.data_dir).unwrap();
     assert_eq!(KeyListSource::local(&fetcher), Ok(None));
 

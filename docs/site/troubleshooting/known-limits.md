@@ -104,6 +104,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Joining two computers that were each used on their own.** Joining keeps the plugins and personas of your main computer. Those that you had installed only on the other one go away, together with their connections and rules, even when Alfonso says that nothing is deleted. Before you join, install on your main computer what you want to keep.
 
+**Unpairing a phone.** The phone then says that it can't reach your computer. It doesn't say yet that you unpaired it. It has no access any more; to use it again, pair it anew.
+
 **Undoing an update of Connected Devices.** `ck upgrade --undo` also brings back its data from before the update. A permission that you took away since then counts again, and a device that you paired since then is gone. Look at your devices after an undo.
 
 **Bringing back a computer that you removed.** If you took a computer out under Connected Devices and want it back, run `ck account login --pair` on that computer and follow what it says. Then pair the computer with your other computers again. Your other computers may show the Fonsos that live there as "Another computer", and can't open their chats: run `ck agents take <Fonso>` for each of them on the computer that came back.

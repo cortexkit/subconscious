@@ -675,6 +675,11 @@ can't call its own settings ordinary.
   `x-ck-inherits`, unless that one is `false`, too.
 - No rule can recognise a program name or an address in an ordinary text. The
   module's author has to leave the word out there.
+- "Spend more" means that a change starts paid work, starts more of it, or
+  raises a limit on spending. A number that only makes requests larger or smaller
+  that are sent anyway, such as how many memories stand at the start of a chat,
+  can be `false`. Give it a `maximum`, so that a typing mistake can't make every
+  request huge.
 - `Schema::settings_without_classification` in `subc-config` lists the settings
   that have none of `x-ck-guards`, `x-ck-bound` and `x-ck-safety`. A module's own
   test can demand that the list is empty.

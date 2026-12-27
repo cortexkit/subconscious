@@ -112,7 +112,7 @@ async fn the_check_after_a_press_in_the_app_is_refused_too() {
         }
     );
     assert_eq!(provider.asked(), 0);
-    assert!(!confirms.lock().review_prompt_busy);
+    assert!(confirms.lock().review_prompt.is_none());
 }
 
 /// Touch ID and Windows Hello don't need the password.

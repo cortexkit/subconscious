@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.77.3
+
+- When the check that a person starts from a review in Alfonso hangs in the system after the review has ended, paired devices can answer the next question. It waited in the queue until it ran out. And when Alfonso closes while it asks for another computer's review, the system's window closes, too.
+
 ## 0.77.2
 
 - With Settings protection on, `config.status` no longer counts one waiting change for ever on a computer where a safety level was chosen. It compared the approved settings of the service itself with nothing, because the poll didn't read `daemon.jsonc`, and it named the service among the modules without approved settings.

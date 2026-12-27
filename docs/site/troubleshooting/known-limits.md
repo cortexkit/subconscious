@@ -148,7 +148,9 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 ## Archiving and retiring a Fonso
 
-**Archiving a Fonso whose project has no folder.** Archiving works and nothing is lost, but this version can't bring the Fonso back, and it can't move it to another computer. Leave such a Fonso where it is until the next version.
+**Archiving a Fonso stops at "Stopping …".** In this version, archiving doesn't get past that step. Press **Cancel**: the Fonso goes on as before, and nothing is lost.
+
+**A Fonso whose project has no folder.** This version can't move it to another computer. Leave it where it is until the next version.
 
 ## Automations, plugins and GitHub
 

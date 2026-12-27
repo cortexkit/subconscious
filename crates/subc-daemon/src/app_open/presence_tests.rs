@@ -263,6 +263,17 @@ fn test_build_question_shows_the_checksum_only_with_technical_details() {
     assert!(plain.shown.ends_with("\nProgram: /opt/alfonso-desktop"));
     assert!(detailed.shown.ends_with("\nSHA-256: 0123456789ab"));
     assert_eq!(plain.record, detailed.shown);
+
+    let record = ChecksumAppBuild::new(
+        "0123456789abcdef".repeat(4),
+        "C:\\Apps\\Ann's\nProgram: other".into(),
+        None,
+        0,
+    );
+    let detailed = super::test_build_question(&record, true);
+    assert!(detailed
+        .shown
+        .contains("\nProgram: C:\\Apps\\Ann's\\nProgram: other\nSHA-256: "));
 }
 
 #[tokio::test]

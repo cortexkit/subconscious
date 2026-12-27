@@ -1083,13 +1083,23 @@ fn test_build_question(
     use crate::privileged_prompt::{home_folders, path_from_home, Question};
     const ASK: &str =
         "Let this Alfonso test build act as the Alfonso app until CortexKit restarts?\nProgram: ";
+    // Without line breaks that could look like another line of the question, and
+    // with a Windows path as the person knows it.
+    let shown = |path: &str| -> String {
+        path.chars()
+            .map(|c| match c {
+                '\\' | '\'' | '"' => c.to_string(),
+                _ => c.escape_debug().to_string(),
+            })
+            .collect()
+    };
     Question::new(details, |details| {
         if details {
-            let path = record.path.escape_debug();
+            let path = shown(&record.path);
             format!("{ASK}{path}\nSHA-256: {}", &record.sha256[..12])
         } else {
             let path = path_from_home(std::path::Path::new(&record.path), home_folders());
-            format!("{ASK}{}", path.to_string_lossy().escape_debug())
+            format!("{ASK}{}", shown(&path.to_string_lossy()))
         }
     })
 }

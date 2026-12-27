@@ -5,6 +5,8 @@
 - Setup and Doctor tell apps which setting, port, or folder needs attention, or which parts an update was for and when it ran, so the app can explain it in your language. An unusable proxy setting is named, too.
 - `ck upgrade --undo` asks in plain words: "Undo the update of Automations at 10:24 and restart CortexKit?"
 - When the check that a review in Alfonso asks for hangs on this computer, your phone and other computers can still answer the next question.
+- `ck module list` and `ck module status` no longer call a part failing for two minutes after it has become ready, for example after you unlock the vault.
+- `ck upgrade` asks you to run `ck setup` for the Chrome extension only after an update that brought a new Browser and Computer Use.
 
 ## 0.25.51
 

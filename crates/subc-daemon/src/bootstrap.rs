@@ -3151,6 +3151,20 @@ pub(crate) async fn upgrade_runtime_for_test(
     supervisor: &Supervisor,
     executable: PathBuf,
 ) -> Arc<crate::control::upgrade_in_place::Runtime> {
+    let (runtime, publication) =
+        starting_upgrade_runtime_for_test(root, supervisor, executable).await;
+    runtime.retain_publication(publication);
+    runtime
+}
+
+/// The upgrade part of a service that clients can reach already, but that hasn't
+/// given it the lock on the connection file yet.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) async fn starting_upgrade_runtime_for_test(
+    root: &Path,
+    supervisor: &Supervisor,
+    executable: PathBuf,
+) -> (Arc<crate::control::upgrade_in_place::Runtime>, StartLock) {
     use crate::control::upgrade_in_place::{BootImage, Runtime};
 
     let config = BootstrapConfig::new(root.join("connection.json"), 0);
@@ -3185,8 +3199,7 @@ pub(crate) async fn upgrade_runtime_for_test(
         run,
         supervisor.retained_children(),
     ));
-    runtime.retain_publication(publication);
-    runtime
+    (runtime, publication)
 }
 
 pub(crate) fn open_owner_only_lock(path: &Path) -> io::Result<fs::File> {

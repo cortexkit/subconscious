@@ -574,6 +574,29 @@ async fn app_confirm_outlasts_the_question_and_cancels_on_timeout() {
     assert_eq!(cancel.frame.header.corr, key.corr);
 }
 
+/// The service answers after it has put a waiting version in place, or after a
+/// person has answered about a test build.
+#[tokio::test(start_paused = true)]
+async fn app_open_waits_longer_than_other_calls() {
+    let (consumer, mut rx) = fake_consumer();
+    let mut call = Box::pin(consumer.app_open("fixture"));
+    let request = tokio::select! {
+        result = &mut call => panic!("app.open ended before sending: {result:?}"),
+        cmd = rx.recv() => cmd.unwrap(),
+    };
+    assert!(consumer
+        .shared
+        .mark_pending_accepted(request.pending.unwrap()));
+    tokio::time::advance(Duration::from_secs(294)).await;
+    std::future::poll_fn(|cx| {
+        assert!(std::future::Future::poll(call.as_mut(), cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(matches!(call.await, Err(AppOpenError::Call(_))));
+}
+
 #[tokio::test]
 async fn a_restore_run_is_asked_about_and_an_older_service_is_told_apart() {
     let run = json!({

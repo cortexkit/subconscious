@@ -345,10 +345,13 @@ impl SubcConsumer {
 
     /// Ask the daemon to open a known installed app. Starting it grants nothing.
     /// Future success statuses and refusal codes are preserved for the caller.
+    ///
+    /// This waits up to 295 seconds, independent of `call_timeout`: a new version
+    /// that waits is put in place first, and a test build asks a person.
     pub async fn app_open(&self, app: &str) -> Result<subc_control::AppOpenReply, AppOpenError> {
         let body = serde_json::to_vec(&subc_control::AppOpenRequest::new(app))
             .map_err(|err| CallError::not_sent(format!("failed to encode app.open: {err}")))?;
-        let deadline = Instant::now() + self.shared.opts.call_timeout;
+        let deadline = Instant::now() + crate::OPERATOR_CONFIRM_TIMEOUT;
         match self.shared.control_call(body, deadline).await? {
             TerminalFrame::Response { body, .. } => serde_json::from_slice(&body).map_err(|err| {
                 CallError::invalid_response(format!("failed to decode app.open: {err}")).into()

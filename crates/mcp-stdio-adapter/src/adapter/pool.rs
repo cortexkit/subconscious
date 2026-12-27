@@ -10,7 +10,7 @@ use std::{
     env,
     ffi::OsString,
     path::PathBuf,
-    sync::{atomic::Ordering, Arc, Mutex, MutexGuard, RwLock},
+    sync::{atomic::Ordering, Arc, Mutex, MutexGuard, RwLock, Weak},
     time::{Duration, Instant},
 };
 
@@ -33,7 +33,7 @@ use super::{
     server_status::{ServerStatus, ServerStatuses},
     tools_cache::{CacheBytes, ToolsCache},
     Changes, CredentialResolver, ForwardedResponse, HealthMetrics, LifecycleError,
-    LifecycleSettings, Operation, SpawnFailureCause,
+    LifecycleSettings, Operation, RouteRequest, SpawnFailureCause,
 };
 use crate::{
     access::{self, StartPreparation, StartRefusal},
@@ -70,6 +70,9 @@ struct ServerState {
     awaiting_room: bool,
     /// Calls that still look for a child to run on.
     arriving: usize,
+    /// Concurrent fresh requests share the first one's decision to replace or
+    /// reuse the child, even if it is briefly idle between their calls.
+    refreshing: Weak<()>,
     /// When the last child was initialized, if it ended by itself between calls.
     idle_exit: Option<Instant>,
     consecutive_failures: u64,
@@ -98,10 +101,22 @@ impl ConfiguredServer {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    pub(super) fn tools(&self) -> MutexGuard<'_, ToolsCache> {
+    fn tools(&self) -> MutexGuard<'_, ToolsCache> {
         self.tools
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(super) fn cached_tools(
+        &self,
+        now: Duration,
+        changes: &Changes,
+    ) -> MutexGuard<'_, ToolsCache> {
+        let mut tools = self.tools();
+        if tools.expire(now) {
+            changes.note();
+        }
+        tools
     }
 
     /// Keeps a page of the tools list for the next request with this cursor, if
@@ -113,8 +128,14 @@ impl ConfiguredServer {
         cursor: Option<String>,
         page: &ForwardedResponse,
         all: &CacheBytes,
+        now: Duration,
     ) -> bool {
-        self.config.cache_tools_list && self.tools().keep(cursor, page, all)
+        if !self.config.cache_tools_list {
+            return false;
+        }
+        let mut tools = self.tools();
+        let expired = tools.expire(now);
+        tools.keep(cursor, page, all, now) || expired
     }
 }
 
@@ -170,7 +191,7 @@ impl From<LifecycleError> for NotForwarded {
 }
 
 enum Begun {
-    Call(RunningCall),
+    Call(RunningCall, u64),
     /// Wait for this start. `mine` if this caller began it.
     Starting {
         start: Shared<StartFuture>,
@@ -208,6 +229,7 @@ pub(super) struct ChildLifecycle {
     data_dir: PathBuf,
     pub(super) confinement: Arc<Confinement>,
     pub(super) statuses: ServerStatuses,
+    changes: Changes,
     servers: Servers,
     room: Arc<Room>,
     /// Children by server name, the retired and ending ones included.
@@ -229,7 +251,8 @@ impl ChildLifecycle {
             settings,
             data_dir,
             confinement: Arc::new(Confinement::new(SandboxHost::current(), changes.clone())),
-            statuses: ServerStatuses::new(changes),
+            statuses: ServerStatuses::new(changes.clone()),
+            changes,
             servers,
             room: Arc::new(Room::new(DEFAULT_MAX_CHILDREN as usize)),
             copies: Mutex::default(),
@@ -241,15 +264,16 @@ impl ChildLifecycle {
     pub(super) async fn forward(
         self: &Arc<Self>,
         server: &Arc<ConfiguredServer>,
-        operation: Operation,
-        payload: &Arc<Value>,
+        request: &RouteRequest,
         cancel: &CancellationToken,
         deadline: Instant,
     ) -> Result<ForwardedResponse, NotForwarded> {
-        let mut may_repeat = operation == Operation::ToolsList;
+        let mut may_repeat = request.op == Operation::ToolsList;
+        let mut refresh = None;
         loop {
-            let (mut call, spawn_elapsed_ms) =
-                self.begin_call(server, payload, cancel, deadline).await?;
+            let (mut call, spawn_elapsed_ms, tools_revision) = self
+                .begin_call(server, request, &mut refresh, cancel, deadline)
+                .await?;
             let given_up = tokio::select! {
                 biased;
                 end = call.ended() => Ok(end),
@@ -269,6 +293,7 @@ impl ChildLifecycle {
                         payload,
                         observed_at_ms: epoch_millis(),
                         spawn_elapsed_ms,
+                        tools_revision,
                     });
                 }
                 Err(CallEnd::NotSent) => continue,
@@ -279,7 +304,7 @@ impl ChildLifecycle {
                     may_repeat = false;
                     continue;
                 }
-                Err(CallEnd::OutcomeUnknown) if operation == Operation::ToolsList => {
+                Err(CallEnd::OutcomeUnknown) if request.op == Operation::ToolsList => {
                     LifecycleError::ChildUnresponsive { sent: true }
                 }
                 Err(CallEnd::OutcomeUnknown) => LifecycleError::CallOutcomeUnknown,
@@ -298,18 +323,19 @@ impl ChildLifecycle {
     async fn begin_call(
         self: &Arc<Self>,
         server: &Arc<ConfiguredServer>,
-        payload: &Arc<Value>,
+        request: &RouteRequest,
+        refresh: &mut Option<Arc<()>>,
         cancel: &CancellationToken,
         deadline: Instant,
-    ) -> Result<(RunningCall, Option<u64>), NotForwarded> {
+    ) -> Result<(RunningCall, Option<u64>, u64), NotForwarded> {
         let _arrival = Arrival::new(server);
         let mut spawn_elapsed_ms = None;
         loop {
             if cancel.is_cancelled() || Instant::now() >= deadline {
                 return Err(LifecycleError::ChildUnresponsive { sent: false }.into());
             }
-            let (start, mine) = match self.begin_or_start(server, payload, deadline)? {
-                Begun::Call(call) => return Ok((call, spawn_elapsed_ms)),
+            let (start, mine) = match self.begin_or_start(server, request, refresh, deadline)? {
+                Begun::Call(call, revision) => return Ok((call, spawn_elapsed_ms, revision)),
                 Begun::Starting { start, mine } => (start, mine),
             };
             let started = tokio::select! {
@@ -336,21 +362,47 @@ impl ChildLifecycle {
     fn begin_or_start(
         self: &Arc<Self>,
         server: &Arc<ConfiguredServer>,
-        payload: &Arc<Value>,
+        request: &RouteRequest,
+        refresh: &mut Option<Arc<()>>,
         deadline: Instant,
     ) -> Result<Begun, NotForwarded> {
         let mut state = server.state();
         if server.replaced.is_cancelled() {
             return Err(NotForwarded::Replaced);
         }
+        let mut replace_idle = false;
+        if request.fresh && refresh.is_none() {
+            let together = state.refreshing.upgrade().unwrap_or_else(|| {
+                let together = Arc::new(());
+                state.refreshing = Arc::downgrade(&together);
+                replace_idle = true;
+                together
+            });
+            *refresh = Some(together);
+        }
         if let Some(child) = state.child.clone() {
             if !child.has_exited() {
-                if let Some(call) = child.begin(payload) {
+                if replace_idle && child.idle_since().is_some() {
+                    let (heir, place) = oneshot::channel();
+                    child.retire_for(heir);
+                    state.child = None;
+                    let start =
+                        self.begin_start(server, &mut state, Place::Refresh(place), deadline);
+                    return Ok(Begun::Starting { start, mine: true });
+                }
+                if let Some(call) = child.begin(&request.payload) {
                     if !child.initialized_at().is_some_and(ended_early) {
                         state.consecutive_failures = 0;
                         state.last_failure_cause = None;
                     }
-                    return Ok(Begun::Call(call));
+                    // This lock still excludes a list-change notice and a new
+                    // child, so the revision belongs to the request just queued.
+                    let revision = if request.op == Operation::ToolsList {
+                        server.tools().revision
+                    } else {
+                        0
+                    };
+                    return Ok(Begun::Call(call, revision));
                 }
             }
             self.child_gone(server, &mut state, &child);
@@ -660,7 +712,16 @@ impl ChildLifecycle {
         queues: Queues,
         (stdin, stdout): (ChildStdin, ChildStdout),
     ) {
-        let mut pipes = queues.serve(&child, stdin, stdout);
+        let changed_server = Arc::clone(&server);
+        let changes = self.changes.clone();
+        let mut pipes = queues.serve(&child, stdin, stdout, move |child| {
+            // A child being started or retired cannot invalidate the list
+            // belonging to the child that is taking new requests.
+            let state = changed_server.state();
+            if state.has_child(child) && changed_server.tools().invalidate() {
+                changes.note();
+            }
+        });
         let (mut reading, mut writing, mut running) = (true, true, true);
         {
             let _timer = EvictionTimerGuard::new(Arc::clone(&self.metrics));
@@ -806,6 +867,8 @@ enum Place {
     Given(OwnedSemaphorePermit),
     /// From the child it replaces, once that one is gone.
     Inherit(oneshot::Receiver<OwnedSemaphorePermit>),
+    /// Also inherits the old child's semaphore permit, but keeps the request's deadline.
+    Refresh(oneshot::Receiver<OwnedSemaphorePermit>),
 }
 
 enum StartFailure {
@@ -924,6 +987,9 @@ impl Start {
             return;
         }
         let alive = child.set_initialized();
+        if self.server.tools().invalidate() {
+            self.lifecycle.changes.note();
+        }
         state.child = Some(Arc::clone(&child));
         self.show(ServerStatus::Running);
         if !alive {
@@ -942,6 +1008,7 @@ impl Start {
                 self.deadline = Instant::now() + Duration::from_millis(config.deadline_ms);
                 place
             }
+            Place::Refresh(place) => place.await.ok(),
             Place::Given(place) => Some(place),
             Place::Reserve => None,
         };

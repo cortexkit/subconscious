@@ -21,7 +21,7 @@ use subc_protocol::Principal;
 use tokio::sync::watch;
 
 use super::{
-    AdapterHandler, AdapterRefusal, ConfiguredServer, ServerStatus, SpawnFailureCause,
+    AdapterHandler, AdapterRefusal, Changes, ConfiguredServer, ServerStatus, SpawnFailureCause,
     MODULE_WARMING, SETTINGS_WARMING,
 };
 use crate::{
@@ -213,14 +213,16 @@ impl AdapterHandler {
     fn connectors(&self) -> ConnectorsReply {
         let access_choices = self.lifecycle.confinement.known_access_choices();
         let configured = self.registry.read().expect("server registry lock").clone();
+        let now = (self.tools_clock)();
         let rows: Vec<_> = configured
             .iter()
             .map(|(server, configured)| {
                 Row::new(
                     server,
-                    configured,
+                    &configured.config,
                     self.lifecycle.statuses.get(server),
                     access_choices.as_deref(),
+                    configured.capabilities(now, &self.changes),
                 )
             })
             .collect();
@@ -421,11 +423,11 @@ struct RowAccess {
 impl Row {
     fn new(
         server: &str,
-        configured: &ConfiguredServer,
+        config: &ServerConfig,
         status: ServerStatus,
         access_choices: Option<&[AccessChoice]>,
+        can: Option<Capabilities>,
     ) -> Self {
-        let config = &configured.config;
         let text = |path: &Path| path.to_string_lossy().into_owned();
         let first_folder = (config.access != Access::Full)
             .then(|| config.folders.first())
@@ -437,10 +439,7 @@ impl Row {
             category: "other",
             name: server.to_string(),
             status: RowStatus::new(config, status, access_choices),
-            can: config
-                .cache_tools_list
-                .then(|| configured.capabilities())
-                .flatten(),
+            can,
             credentials: config
                 .env
                 .values()
@@ -559,8 +558,11 @@ struct Capabilities {
 impl ConfiguredServer {
     /// Counted from the server's complete cached tools list, and only if every
     /// tool says whether it is read-only.
-    fn capabilities(&self) -> Option<Capabilities> {
-        let cached = self.tools();
+    fn capabilities(&self, now: Duration, changes: &Changes) -> Option<Capabilities> {
+        if !self.config.cache_tools_list {
+            return None;
+        }
+        let cached = self.cached_tools(now, changes);
         let mut seen = HashSet::new();
         let mut cursor = None;
         let mut tools = Vec::new();

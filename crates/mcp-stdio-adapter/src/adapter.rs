@@ -233,6 +233,7 @@ pub struct AdapterHandler {
     lifecycle: Arc<ChildLifecycle>,
     /// What the cached tools lists of all servers take.
     cache_bytes: CacheBytes,
+    tools_clock: Arc<dyn Fn() -> Duration + Send + Sync>,
     user_settings: Option<UserSettings>,
     config_state: Mutex<Option<&'static str>>,
 }
@@ -285,9 +286,20 @@ impl AdapterHandler {
                 metrics, resolver, settings, data_dir, changes, registry,
             )),
             cache_bytes: CacheBytes::default(),
+            tools_clock: Arc::new(subc_uptime::suspend_inclusive_now),
             user_settings: None,
             config_state: Mutex::new(None),
         }
+    }
+
+    /// Lets tests advance the cache clock without waiting a day or suspending the host.
+    #[doc(hidden)]
+    pub fn with_tools_cache_clock(
+        mut self,
+        now: impl Fn() -> Duration + Send + Sync + 'static,
+    ) -> Self {
+        self.tools_clock = Arc::new(now);
+        self
     }
 
     /// Use another description of this computer for limited Access. Call it
@@ -464,8 +476,12 @@ impl AdapterHandler {
                 .payload
                 .pointer("/params/cursor")
                 .map(Value::to_string);
-            if request.op == Operation::ToolsList && config.cache_tools_list {
-                if let Some(cached) = server.tools().get(&cursor).cloned() {
+            if request.op == Operation::ToolsList && config.cache_tools_list && !request.fresh {
+                let cached = server
+                    .cached_tools((self.tools_clock)(), &self.changes)
+                    .get(&cursor)
+                    .cloned();
+                if let Some(cached) = cached {
                     self.metrics
                         .cache_served_total
                         .fetch_add(1, Ordering::Relaxed);
@@ -483,7 +499,7 @@ impl AdapterHandler {
             let deadline = asked_at + Duration::from_millis(config.deadline_ms);
             let forwarded = self
                 .lifecycle
-                .forward(&server, request.op, &request.payload, &cancel, deadline)
+                .forward(&server, &request, &cancel, deadline)
                 .await;
             let forwarded = match forwarded {
                 Ok(forwarded) => forwarded,
@@ -494,7 +510,7 @@ impl AdapterHandler {
             // once and never replayed, so the next request asks the server again.
             if request.op == Operation::ToolsList
                 && forwarded.kind == PayloadKind::Result
-                && server.keep_tools(cursor, &forwarded, &self.cache_bytes)
+                && server.keep_tools(cursor, &forwarded, &self.cache_bytes, (self.tools_clock)())
             {
                 // A server's row counts the tools its cached list describes.
                 self.changes.note();
@@ -670,6 +686,7 @@ struct ForwardedResponse {
     payload: Value,
     observed_at_ms: u64,
     spawn_elapsed_ms: Option<u64>,
+    tools_revision: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -856,6 +873,7 @@ struct RouteRequest {
     /// The `server_digest` the caller reviewed. When present, the request runs only
     /// against an installed entry with exactly this digest.
     expect_digest: Option<String>,
+    fresh: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -868,6 +886,7 @@ enum EnvelopeError {
     MethodMismatch,
     SpawnShapedField { field: String },
     InvalidExpectDigest,
+    InvalidFresh,
 }
 
 impl EnvelopeError {
@@ -901,6 +920,11 @@ impl EnvelopeError {
                 "invalid_params",
                 "expect_digest must be 64 lowercase hexadecimal characters",
                 json!({ "field": "expect_digest" }),
+            ),
+            Self::InvalidFresh => AdapterRefusal::with_detail(
+                "invalid_params",
+                "fresh must be a boolean and is only allowed on tools/list",
+                json!({ "field": "fresh" }),
             ),
         };
         refusal.into_handler_outcome()
@@ -978,6 +1002,11 @@ fn parse_envelope(mut value: Value) -> Result<RouteRequest, EnvelopeError> {
     let server = validate_server(object)?;
     validate_payload(object, op)?;
     let expect_digest = validate_expect_digest(object)?;
+    let fresh = match object.get("fresh") {
+        None => false,
+        Some(Value::Bool(fresh)) if op == Operation::ToolsList => *fresh,
+        Some(_) => return Err(EnvelopeError::InvalidFresh),
+    };
     if let Some(field) = find_spawn_shaped_field(&value) {
         return Err(EnvelopeError::SpawnShapedField { field });
     }
@@ -987,6 +1016,7 @@ fn parse_envelope(mut value: Value) -> Result<RouteRequest, EnvelopeError> {
         op,
         payload: Arc::new(payload),
         expect_digest,
+        fresh,
     })
 }
 

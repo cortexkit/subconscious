@@ -56,6 +56,8 @@ fn handler() -> AdapterHandler {
 // Requests are spelled out so the sample bytes keep one key order whatever serde_json
 // features the workspace enables.
 const LIST: &[u8] = br#"{"op":"tools/list","payload":{"method":"tools/list"},"server":"weather"}"#;
+const LIST_FRESH: &[u8] =
+    br#"{"fresh":true,"op":"tools/list","payload":{"method":"tools/list"},"server":"weather"}"#;
 const LIST_NEXT_PAGE: &[u8] = br#"{"op":"tools/list","payload":{"method":"tools/list","params":{"cursor":"page-2"}},"server":"weather"}"#;
 const LIST_BAD_CURSOR: &[u8] = br#"{"op":"tools/list","payload":{"method":"tools/list","params":{"cursor":"expired"}},"server":"weather"}"#;
 const CALL: &[u8] = br#"{"op":"tools/call","payload":{"method":"tools/call","params":{"arguments":{"city":"Lisbon"},"name":"get_forecast"}},"server":"weather"}"#;
@@ -116,6 +118,7 @@ async fn tool_reply_vectors_match_handler_bytes() {
     let handler = handler();
     for (name, request) in [
         ("tools-list-request", LIST),
+        ("tools-list-fresh-request", LIST_FRESH),
         ("tools-list-next-page-request", LIST_NEXT_PAGE),
         ("tools-list-bad-cursor-request", LIST_BAD_CURSOR),
         ("tools-call-request", CALL),
@@ -147,6 +150,12 @@ async fn tool_reply_vectors_match_handler_bytes() {
     check_reply_vector("tools-call-result", &call);
 
     assert_eq!(handler.metrics().snapshot()["spawns_total"], 1);
+
+    let mut fresh = served(&handler, LIST_FRESH).await;
+    assert!(fresh.get("spawn_elapsed_ms").is_some());
+    pin_times(&mut fresh, 1_700_000_004_000);
+    check_reply_vector("tools-list-fresh-live", &fresh);
+    assert_eq!(handler.metrics().snapshot()["spawns_total"], 2);
 }
 
 #[tokio::test]

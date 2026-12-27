@@ -1,6 +1,12 @@
+use std::{path::Path, time::Duration};
+
 use serde_json::{json, Value};
 
 use super::{capabilities_of, is_absolute, watch_request, Capabilities};
+use crate::{
+    adapter::{AdapterHandler, ForwardedResponse, PayloadKind},
+    registry::parse_document,
+};
 
 fn capabilities(annotations: &[Value]) -> Option<Capabilities> {
     let tools: Vec<_> = annotations
@@ -62,4 +68,36 @@ fn only_a_request_for_a_watch_is_taken_for_one() {
     ] {
         assert!(watch_request(other.as_bytes()).is_none(), "{other}");
     }
+}
+
+#[test]
+fn reading_an_expired_row_only_notifies_once() {
+    let (registry, _) = parse_document(
+        Path::new("registry.jsonc"),
+        r#"{"servers":{"fixture":{"command":"fixture"}}}"#,
+    )
+    .unwrap();
+    let day = Duration::from_secs(86_400);
+    let handler = AdapterHandler::new(registry).with_tools_cache_clock(move || day);
+    let server = handler.registry.read().unwrap()["fixture"].clone();
+    let answer = ForwardedResponse {
+        kind: PayloadKind::Result,
+        payload: json!({"tools":[{"name":"example", "annotations":{"readOnlyHint":true}}]}),
+        observed_at_ms: 0,
+        spawn_elapsed_ms: None,
+        tools_revision: 0,
+    };
+    assert!(server.keep_tools(None, &answer, &handler.cache_bytes, Duration::ZERO));
+    let mut changes = handler.changes.subscribe();
+    assert!(handler.connectors().rows[0].can.is_none());
+    assert!(
+        changes.has_changed().unwrap(),
+        "dropping a counted page wakes the watcher"
+    );
+    changes.mark_unchanged();
+    assert!(handler.connectors().rows[0].can.is_none());
+    assert!(
+        !changes.has_changed().unwrap(),
+        "reading the expired row again must not wake the watcher"
+    );
 }

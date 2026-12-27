@@ -2613,7 +2613,7 @@ dependencies = [
 
 [[package]]
 name = "mcp-stdio-adapter"
-version = "0.12.3"
+version = "0.12.4"
 dependencies = [
  "cortexkit-log",
  "cortexkit-sandbox",
@@ -2633,6 +2633,7 @@ dependencies = [
  "subc-os",
  "subc-protocol",
  "subc-transport",
+ "subc-uptime",
  "tokio",
  "tokio-util",
  "tracing",

@@ -157,6 +157,7 @@ impl ApprovalChallenge {
                 Some(Question {
                     shown: prompt.clone(),
                     record: record.clone(),
+                    asked_by: None,
                 })
             }
             Self::Phone { .. } => None,
@@ -168,21 +169,34 @@ impl ApprovalChallenge {
 /// of `begin_approval` still receive an interactive challenge.
 pub(crate) enum ApplyChallenge {
     Interactive(ApprovalChallenge),
-    WithoutPresence { attempt: u64 },
+    SettingsPresence {
+        attempt: u64,
+        question: Question,
+        local_available: bool,
+    },
+    WithoutPresence {
+        attempt: u64,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ApplyPresence {
+    Local,
+    AnyDevice,
 }
 
 impl ApplyChallenge {
     pub(crate) fn attempt(&self) -> u64 {
         match self {
             Self::Interactive(challenge) => challenge.attempt(),
-            Self::WithoutPresence { attempt } => *attempt,
+            Self::SettingsPresence { attempt, .. } | Self::WithoutPresence { attempt } => *attempt,
         }
     }
 
     pub(super) fn into_interactive(self) -> Result<ApprovalChallenge> {
         match self {
             Self::Interactive(challenge) => Ok(challenge),
-            Self::WithoutPresence { .. } => Err(unavailable()),
+            Self::SettingsPresence { .. } | Self::WithoutPresence { .. } => Err(unavailable()),
         }
     }
 }
@@ -552,7 +566,7 @@ impl ConfigGate {
         current: &GateSnapshot,
         facts: &ApprovalFacts,
     ) -> Result<ApprovalChallenge> {
-        self.begin_apply_approval(digest, store, current, facts, false, None)?
+        self.begin_apply_approval(digest, store, current, facts, None, None)?
             .into_interactive()
     }
 
@@ -562,7 +576,7 @@ impl ConfigGate {
         store: &mut ConfigStore,
         current: &GateSnapshot,
         facts: &ApprovalFacts,
-        wire_apply: bool,
+        wire_apply: Option<ApplyPresence>,
         titled_module: Option<&str>,
     ) -> Result<ApplyChallenge> {
         let plan = self
@@ -590,6 +604,8 @@ impl ConfigGate {
         }
         self.next_attempt = self.next_attempt.checked_add(1).ok_or_else(unavailable)?;
         let id = self.next_attempt;
+        let ask_devices = matches!(wire_apply, Some(ApplyPresence::AnyDevice));
+        let wire_apply = wire_apply.is_some();
         let settings = daemon_settings::settings_changes(self.daemon_view.as_ref());
         let details = daemon_settings::question_details(self.daemon_view.as_ref());
         let proxy = plan.proxy_change(store);
@@ -719,17 +735,27 @@ impl ConfigGate {
             })
             .flatten()
         {
-            if !facts.os_prompt_available {
-                return Err(unavailable());
-            }
-            (
-                Surface::Os,
+            // Only a settings question that fits unchanged can be repeated on devices.
+            let challenge = if ask_devices
+                && plan.only_settings()
+                && proxy.is_none()
+                && crate::operator_confirm::valid_summary(&question.shown)
+            {
+                ApplyChallenge::SettingsPresence {
+                    attempt: id,
+                    question,
+                    local_available: facts.os_prompt_available,
+                }
+            } else if facts.os_prompt_available {
                 ApplyChallenge::Interactive(ApprovalChallenge::OsPrompt {
                     attempt: id,
                     prompt: question.shown,
                     record: question.record,
-                }),
-            )
+                })
+            } else {
+                return Err(unavailable());
+            };
+            (Surface::Os, challenge)
         } else {
             let phone = facts
                 .phone

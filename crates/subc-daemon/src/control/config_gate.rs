@@ -43,9 +43,10 @@ const CONFIG_PLAN_TIMEOUT: Duration = Duration::from_secs(25);
 const CONFIG_APPROVAL_COMMIT_TIMEOUT: Duration = Duration::from_secs(30);
 use crate::config_gate::runtime::DeclinedCard;
 use crate::config_gate::{
-    ApplyChallenge, ApplyReply, ApprovalChallenge, ApprovalFacts, ApprovalReply, GateError,
-    PlanKind, PresenceDecision,
+    ApplyChallenge, ApplyPresence, ApplyReply, ApprovalChallenge, ApprovalFacts, ApprovalReply,
+    GateError, PlanKind, PresenceDecision,
 };
+use crate::operator_confirm::AnyDeviceContext;
 
 pub(super) fn is_config_op(op: &str) -> bool {
     matches!(
@@ -1430,6 +1431,14 @@ impl ControlHandler {
                 if !daemon_settings {
                     facts.caller = facts.caller.placed(a_modules);
                 }
+                let presence = if !daemon_settings
+                    && !self.forwarding.config_apply_from_paired_device(connection)
+                    && (facts.os_prompt_available || AnyDeviceContext::relay_ready(&self.registry))
+                {
+                    ApplyPresence::AnyDevice
+                } else {
+                    ApplyPresence::Local
+                };
                 let cancellation = request_guard.request.clone();
                 let (challenge, attempt_guard) =
                     config_work(runtime.clone(), ConfigWake::Delivery, move |owner| {
@@ -1438,6 +1447,7 @@ impl ControlHandler {
                             &facts,
                             &cancellation,
                             order,
+                            presence,
                         )?;
                         // The job owns slot cleanup even if its async caller drops
                         // before this blocking result can be delivered.
@@ -1461,6 +1471,7 @@ impl ControlHandler {
                 let mut asked = None;
                 let reply = match &challenge {
                     ApplyChallenge::WithoutPresence { .. }
+                    | ApplyChallenge::SettingsPresence { .. }
                     | ApplyChallenge::Interactive(
                         ApprovalChallenge::Desktop { .. } | ApprovalChallenge::OsPrompt { .. },
                     ) => {
@@ -1476,14 +1487,13 @@ impl ControlHandler {
                                 if !runtime.on_blocking(move |owner| owner.settings_attempt_active(attempt)).await? {
                                     return Err(GateError::new("approval_surface_unavailable", "a newer settings approval took precedence"));
                                 }
-                                if let ApplyChallenge::Interactive(challenge) = &challenge {
-                                    let outcome = self.ask_config_gate(ctx, frame, challenge).await;
-                                    let decision = outcome.as_ref().map_or(PresenceDecision::Unavailable, PresenceDecision::from_operator_outcome);
-                                    asked = outcome;
-                                    Ok(ApprovalReply::Presence(decision).into())
-                                } else {
-                                    Ok(ApplyReply::WithoutPresence)
+                                // Neither presence prompt can overtake a settings card's withdrawal.
+                                if matches!(challenge, ApplyChallenge::WithoutPresence { .. }) {
+                                    return Ok(ApplyReply::WithoutPresence);
                                 }
+                                asked = self.ask_apply_presence(ctx, frame, &challenge).await;
+                                let decision = asked.as_ref().map_or(PresenceDecision::Unavailable, PresenceDecision::from_operator_outcome);
+                                Ok(ApprovalReply::Presence(decision).into())
                             } => reply?,
                         }
                     }
@@ -2562,17 +2572,60 @@ impl ControlHandler {
         challenge: &ApprovalChallenge,
     ) -> Option<crate::operator_confirm::Outcome> {
         let question = challenge.question()?;
+        Some(self.ask_config_question(ctx, frame, question, None).await)
+    }
+
+    async fn ask_apply_presence(
+        &self,
+        ctx: &RouteCtx,
+        frame: &Frame,
+        challenge: &ApplyChallenge,
+    ) -> Option<crate::operator_confirm::Outcome> {
+        match challenge {
+            ApplyChallenge::Interactive(challenge) => {
+                self.ask_config_gate(ctx, frame, challenge).await
+            }
+            ApplyChallenge::SettingsPresence {
+                question,
+                local_available,
+                ..
+            } => {
+                let asked_by = question
+                    .asked_by
+                    .as_deref()
+                    .unwrap_or(crate::privileged_prompt::UNIDENTIFIED_PROGRAM);
+                let any_device = AnyDeviceContext::for_config_apply(
+                    asked_by,
+                    *local_available,
+                    &self.forwarding,
+                    &self.registry,
+                    self.activity.as_ref(),
+                );
+                Some(
+                    self.ask_config_question(ctx, frame, question.clone(), Some(any_device))
+                        .await,
+                )
+            }
+            ApplyChallenge::WithoutPresence { .. } => None,
+        }
+    }
+
+    async fn ask_config_question(
+        &self,
+        ctx: &RouteCtx,
+        frame: &Frame,
+        question: crate::privileged_prompt::Question,
+        any_device: Option<AnyDeviceContext>,
+    ) -> crate::operator_confirm::Outcome {
         let caller = self.resolve_caller(ctx.connection_id).await;
         let key = crate::operator_confirm::DeclineKey::for_caller(&caller, ctx.connection_id);
         // The engine selects any tightening-only exemption before this step.
         // A presence challenge never consults legacy prompt policy or
         // operator-app shortcuts.
-        Some(
-            self.forwarding
-                .operator_confirms()
-                .approve_config_gate(ctx, frame, question, caller.description(), key)
-                .await,
-        )
+        self.forwarding
+            .operator_confirms()
+            .approve_config_gate(ctx, frame, question, caller.description(), key, any_device)
+            .await
     }
 }
 

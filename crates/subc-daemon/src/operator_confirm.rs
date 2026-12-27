@@ -1333,6 +1333,14 @@ impl OperatorConfirms {
     pub(crate) fn readiness(&self) -> Arc<crate::operator_prompt::Reader> {
         Arc::clone(&self.lock().readiness)
     }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn is_asking_paired_devices_for_test(&self) -> bool {
+        self.lock()
+            .prompt
+            .as_ref()
+            .is_some_and(|active| active.any_device.is_some())
+    }
     /// The result of a question that `provider` can't get an answer to, because
     /// the account has no password. `None` means to ask, also if that isn't known.
     async fn refused_before_asking(
@@ -1588,6 +1596,7 @@ impl OperatorConfirms {
             shortcut,
             ClientPrompt::Privileged,
             review,
+            None,
         )
         .await
     }
@@ -1611,6 +1620,7 @@ impl OperatorConfirms {
             None,
             ClientPrompt::ModuleControlGrant,
             Some(review),
+            None,
         )
         .await
     }
@@ -1635,6 +1645,7 @@ impl OperatorConfirms {
         question: Question,
         caller: String,
         key: DeclineKey,
+        any_device: Option<AnyDeviceContext>,
     ) -> Outcome {
         // Never accept an operator-app shortcut as config review.
         self.approve_client(
@@ -1647,6 +1658,7 @@ impl OperatorConfirms {
             None,
             ClientPrompt::Presence,
             None,
+            any_device,
         )
         .await
     }
@@ -1672,6 +1684,7 @@ impl OperatorConfirms {
             None,
             ClientPrompt::Presence,
             None,
+            None,
         )
         .await
     }
@@ -1693,6 +1706,7 @@ impl OperatorConfirms {
             DeclineKey::for_caller(caller, ctx.connection_id),
             None,
             ClientPrompt::Presence,
+            None,
             None,
         )
         .await
@@ -1717,6 +1731,7 @@ impl OperatorConfirms {
             None,
             ClientPrompt::Presence,
             None,
+            None,
         )
         .await
     }
@@ -1733,6 +1748,7 @@ impl OperatorConfirms {
         shortcut: Option<ShortcutContext>,
         prompt: ClientPrompt,
         review: Option<review::ServiceReview>,
+        any_device: Option<AnyDeviceContext>,
     ) -> Outcome {
         let (answer, receive) = oneshot::channel();
         let id = {
@@ -1792,7 +1808,7 @@ impl OperatorConfirms {
                 prompt_ready: true.into(),
                 shortcut_audit: shortcut.is_some(),
                 phone: None,
-                any_device: None,
+                any_device,
                 answer_here: false,
                 review: review.map(|review| Mutex::new(Some(review))),
             });
@@ -2332,6 +2348,14 @@ impl OperatorConfirms {
                     tokio::spawn(async move {
                         this.start_any_device(&request);
                         let id = request.id;
+                        if request
+                            .any_device
+                            .as_ref()
+                            .is_some_and(|context| !context.local_available())
+                        {
+                            this.returned(id, ProviderResult::NoPresence.into());
+                            return;
+                        }
                         // Paired devices are asked already, and this result is
                         // final only if none of them can answer.
                         if let Some(refused) = this.refused_before_asking(&*provider).await {

@@ -1272,6 +1272,23 @@ impl ForwardingTable {
         Ok(decide(binding.map(Arc::as_ref)))
     }
 
+    pub(crate) fn config_apply_from_paired_device(&self, connection: ConnectionId) -> bool {
+        // Channel zero cannot tell which live route an apply belongs to. Suppressing a
+        // question too often only leaves the approval local, so the cautious side is right.
+        let Ok(inner) = self.read_inner() else {
+            return true;
+        };
+        inner
+            .endpoint_by_connection
+            .get(&connection)
+            .and_then(|endpoint| inner.module_id_by_endpoint.get(endpoint))
+            .is_some_and(|module| module == "callosum")
+            || inner
+                .client_to_module
+                .of(connection)
+                .any(|(_, binding)| crate::operator_confirm::PhoneContext::is_device_route(binding))
+    }
+
     pub(crate) fn counters(&self) -> DaemonCounters {
         self.counters.clone()
     }

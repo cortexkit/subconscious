@@ -727,7 +727,12 @@ async fn an_ordinary_setting_from_a_phone_asks_there() {
     });
     let order = owner.next_settings_request_order();
     let challenge = owner
-        .begin_approval_inner(&view.digest, &facts, None, Some(order))
+        .begin_approval_inner(
+            &view.digest,
+            &facts,
+            None,
+            Some((order, crate::config_gate::ApplyPresence::Local)),
+        )
         .unwrap();
     assert!(matches!(
         challenge,

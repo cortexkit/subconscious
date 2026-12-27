@@ -471,7 +471,12 @@ pub(in super::super) fn begin(
     facts: &ApprovalFacts,
 ) -> Result<ApplyChallenge> {
     let order = owner.next_settings_request_order();
-    owner.begin_approval_inner(&view.digest, facts, None, Some(order))
+    owner.begin_approval_inner(
+        &view.digest,
+        facts,
+        None,
+        Some((order, super::ApplyPresence::Local)),
+    )
 }
 
 pub(in super::super) fn finish(
@@ -495,7 +500,7 @@ pub(in super::super) fn finish_with(
     before();
     let reply = match challenge {
         ApplyChallenge::WithoutPresence { .. } => ApplyReply::WithoutPresence,
-        ApplyChallenge::Interactive(_) => {
+        ApplyChallenge::Interactive(_) | ApplyChallenge::SettingsPresence { .. } => {
             ApprovalReply::Presence(PresenceDecision::InteractiveApproval).into()
         }
     };

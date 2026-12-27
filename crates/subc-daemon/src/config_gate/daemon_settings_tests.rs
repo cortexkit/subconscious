@@ -264,7 +264,10 @@ fn wire_begin(
             &view.digest,
             facts,
             None,
-            Some(owner.next_settings_request_order()),
+            Some((
+                owner.next_settings_request_order(),
+                super::ApplyPresence::Local,
+            )),
         )
         .unwrap()
 }

@@ -3,6 +3,7 @@
 ## 0.77.2
 
 - Verification and module-availability refusals include a cause for translation alongside the existing error code, message and details.
+- A short Verify it's you question for `config.apply` can be answered on paired devices as well as on this computer. The first answer withdraws the other prompts, and approval history stays readable by older services.
 
 ## 0.77.1
 

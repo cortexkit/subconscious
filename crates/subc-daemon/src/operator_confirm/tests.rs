@@ -3074,6 +3074,7 @@ async fn config_gate_and_legacy_prompts_share_decline_cooldown() {
                         "Approve config plan".into(),
                         "direct".into(),
                         key.clone(),
+                        None,
                     )
                     .await
             } else {
@@ -3113,6 +3114,7 @@ async fn config_gate_and_legacy_prompts_share_decline_cooldown() {
                     "Approve config plan".into(),
                     "direct".into(),
                     key,
+                    None,
                 )
                 .await
         };

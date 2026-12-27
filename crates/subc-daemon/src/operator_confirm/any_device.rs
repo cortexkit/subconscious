@@ -1,4 +1,4 @@
-//! A second presence leg for module confirmations that use the local queue.
+//! Ask paired devices alongside the confirmation prompt on this computer.
 
 use super::*;
 use crate::{
@@ -11,16 +11,21 @@ use subc_protocol::session::{
 };
 
 pub(crate) struct AnyDeviceContext {
-    epoch: u32,
+    origin: Origin,
     asked_by: String,
     forwarding: Weak<ForwardingTable>,
     registry: Arc<Registry>,
     ledger: Option<ActivityLedger>,
 }
 
+#[derive(Clone, Copy)]
+enum Origin {
+    Module { epoch: u32 },
+    ConfigApply { local_available: bool },
+}
+
 impl AnyDeviceContext {
-    /// Only the module-facing confirmation can ask paired devices. Phone and
-    /// desktop routes never fan out, even when their stamp cannot prove presence.
+    /// Phone and desktop routes never fan out, even when their stamp cannot prove presence.
     pub(crate) fn for_operator_confirm(
         binding: &RouteBinding,
         asked_by: &str,
@@ -29,12 +34,43 @@ impl AnyDeviceContext {
         ledger: Option<&ActivityLedger>,
     ) -> Option<Self> {
         (!PhoneContext::is_device_route(binding)).then(|| Self {
-            epoch: binding.module_epoch,
+            origin: Origin::Module {
+                epoch: binding.module_epoch,
+            },
             asked_by: asked_by.into(),
             forwarding: Arc::downgrade(forwarding),
             registry: registry.clone(),
             ledger: ledger.cloned(),
         })
+    }
+
+    pub(crate) fn for_config_apply(
+        asked_by: &str,
+        local_available: bool,
+        forwarding: &Arc<ForwardingTable>,
+        registry: &Arc<Registry>,
+        ledger: Option<&ActivityLedger>,
+    ) -> Self {
+        Self {
+            origin: Origin::ConfigApply { local_available },
+            asked_by: asked_by.into(),
+            forwarding: Arc::downgrade(forwarding),
+            registry: registry.clone(),
+            ledger: ledger.cloned(),
+        }
+    }
+
+    pub(crate) fn relay_ready(registry: &Registry) -> bool {
+        phone::ready_presence_connection(registry, ANY_DEVICE_PRESENCE_CAPABILITY).is_some()
+    }
+
+    pub(super) fn local_available(&self) -> bool {
+        !matches!(
+            self.origin,
+            Origin::ConfigApply {
+                local_available: false
+            }
+        )
     }
 }
 
@@ -312,11 +348,14 @@ impl OperatorConfirms {
         let body = AnyDevicePresenceRequest::new(
             request_id,
             computer_name,
-            request.summary.clone(),
+            match context.origin {
+                Origin::Module { .. } => request.summary.clone(),
+                Origin::ConfigApply { .. } => request.text.clone(),
+            },
             context.asked_by.clone(),
             expires_at_ms,
         );
-        let epoch = context.epoch;
+        let origin = context.origin;
         let request = Arc::clone(request);
         let this = Arc::clone(self);
         tokio::spawn(async move {
@@ -330,16 +369,27 @@ impl OperatorConfirms {
                     }
                 }
             };
-            let RequestKind::Module(key) = request.kind else {
-                unreachable!("only a module confirm can ask paired devices");
-            };
-            if forwarding
-                .with_operator_route(request.ctx.connection_id, key.channel, epoch, |binding| {
-                    this.end_any_device(request.id, audit, answer, binding.is_none());
-                })
-                .is_err()
-            {
-                this.end_any_device(request.id, audit, None, false);
+            match (&request.kind, origin) {
+                (RequestKind::Module(key), Origin::Module { epoch }) => {
+                    if forwarding
+                        .with_operator_route(
+                            request.ctx.connection_id,
+                            key.channel,
+                            epoch,
+                            |binding| {
+                                this.end_any_device(request.id, audit, answer, binding.is_none());
+                            },
+                        )
+                        .is_err()
+                    {
+                        this.end_any_device(request.id, audit, None, false);
+                    }
+                }
+                (RequestKind::Privileged { .. }, Origin::ConfigApply { .. }) => {
+                    // Dropping the Apply request withdraws its queue entry; there is no module route to recheck.
+                    this.end_any_device(request.id, audit, answer, false);
+                }
+                _ => unreachable!("presence context must match the request's origin"),
             }
         });
     }

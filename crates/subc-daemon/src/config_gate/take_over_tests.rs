@@ -336,7 +336,7 @@ impl Service {
         before();
         let reply = match challenge {
             ApplyChallenge::WithoutPresence { .. } => ApplyReply::WithoutPresence,
-            ApplyChallenge::Interactive(_) => {
+            ApplyChallenge::Interactive(_) | ApplyChallenge::SettingsPresence { .. } => {
                 ApprovalReply::Presence(PresenceDecision::InteractiveApproval).into()
             }
         };

@@ -15,8 +15,8 @@ use subc_protocol::config::{
 use super::{
     capture::{CapturedConfiguration, ConfigCapturer},
     capture_plan::{self, CapturePlan, ModuleRoots, ProjectCapture},
-    ApplyChallenge, ApplyReply, ApprovalChallenge, ApprovalFacts, ApprovalReply, ConfigGate,
-    GateError, PlanKind, Result,
+    ApplyChallenge, ApplyPresence, ApplyReply, ApprovalChallenge, ApprovalFacts, ApprovalReply,
+    ConfigGate, GateError, PlanKind, Result,
 };
 use crate::{
     config_store::{ConfigStore, DeliverySnapshot, StoreActivity, StoreState},
@@ -3029,8 +3029,9 @@ impl RuntimeOwner {
         facts: &ApprovalFacts,
         request: &ApprovalRequest,
         order: u64,
+        presence: ApplyPresence,
     ) -> Result<ApplyChallenge> {
-        self.begin_approval_inner(digest, facts, Some(request), Some(order))
+        self.begin_approval_inner(digest, facts, Some(request), Some((order, presence)))
     }
 
     fn begin_approval_inner(
@@ -3038,7 +3039,7 @@ impl RuntimeOwner {
         digest: &Digest,
         facts: &ApprovalFacts,
         request: Option<&ApprovalRequest>,
-        settings_apply: Option<u64>,
+        settings_apply: Option<(u64, ApplyPresence)>,
     ) -> Result<ApplyChallenge> {
         #[cfg(test)]
         struct Completion<'a>(&'a std::sync::atomic::AtomicUsize);
@@ -3063,7 +3064,7 @@ impl RuntimeOwner {
             request.ensure_live()?;
         }
         let daemon = facts.caller.is_daemon_settings();
-        if let Some(order) = settings_apply {
+        if let Some((order, _)) = settings_apply {
             if daemon {
                 state.claim_automatic_settings_plan(digest, order)?;
             }
@@ -3159,10 +3160,10 @@ impl RuntimeOwner {
             store,
             &current.diagnostic,
             &facts,
-            settings_apply.is_some(),
+            settings_apply.map(|(_, presence)| presence),
             titled_module.as_deref(),
         )?;
-        if let Some(order) = settings_apply {
+        if let Some((order, _)) = settings_apply {
             self.reserve_settings_approval(&mut state, digest, &challenge, daemon);
             if let Some(plan) = state.gate.plans.get_mut(digest) {
                 plan.settings_attempt_owner = Some(order);

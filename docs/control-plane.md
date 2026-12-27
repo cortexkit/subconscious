@@ -1443,7 +1443,7 @@ review unless the entire change fits the Verify it's you prompt. A small plan mu
 field and one changed input. The daemon-generated description must remain
 unaltered, with no sanitizer substitutions or target truncation, in the 200-character
 summary (target names are limited to 64 characters). Such a small change may
-use Verify it's you alone. On Linux, the question can also hold up to ten changes of one module's
+use Verify it's you without a review. On Linux, the question can also hold up to ten changes of one module's
 settings file or of `subc.jsonc`, one on each line with the setting's path, the old
 and the new value, if the whole text stays under 1,500 characters. Each line follows
 the rules for a single change. If the prompt can't show the old and new values
@@ -1622,6 +1622,23 @@ no sibling, without overriding umask or directory restrictions. On macOS the
 folder's inheritable access-control list (ACL) applies just as it does to a
 file you create there.
 Windows uses the inherited security descriptor in this case.
+
+#### Answering a command's settings question on a paired device
+
+When `config.apply` can ask about just settings with a short Verify it's you
+question, it also sends the same question to your paired devices through
+[Any-device presence](#any-device-presence). The first yes or no decides, and
+the other prompts are withdrawn. If this computer can't show the question,
+your devices can still answer. If the question doesn't fit the device request,
+it stays on this computer. A request from Connected Devices or a connection
+with a paired-device route isn't sent back to devices.
+
+This doesn't change how turning Settings protection on or off, changing a
+module's program or launch entry, changing Connected Devices or the proxy, or
+reviewing a plan is approved. A device answer to the short question is not a
+settings card. The approval is recorded as `os_prompt`, with the answering
+device in the activity ledger. The service still checks that nothing changed
+after the question was asked before it applies the plan.
 
 #### One card for changed settings files
 

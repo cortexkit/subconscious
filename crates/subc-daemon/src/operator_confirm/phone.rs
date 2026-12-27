@@ -67,7 +67,7 @@ impl PhoneContext {
         valid_fingerprint(fingerprint).then_some(fingerprint)
     }
 
-    pub(super) fn is_device_route(binding: &RouteBinding) -> bool {
+    pub(crate) fn is_device_route(binding: &RouteBinding) -> bool {
         matches!(&binding.principal, Principal::Reserved { module_id } if module_id == PHONE_MODULE)
             && (binding.harness.starts_with("fed-phone:")
                 || binding.harness.starts_with("fed-app:"))

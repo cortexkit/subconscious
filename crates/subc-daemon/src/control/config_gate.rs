@@ -1440,6 +1440,12 @@ impl ControlHandler {
                     ApplyPresence::Local
                 };
                 let cancellation = request_guard.request.clone();
+                let ways = (
+                    facts.attested_operator_app,
+                    facts.os_prompt_available,
+                    facts.phone.is_some(),
+                );
+                let caller = facts.caller.description();
                 let (challenge, attempt_guard) =
                     config_work(runtime.clone(), ConfigWake::Delivery, move |owner| {
                         let challenge = owner.begin_settings_apply_for_request(
@@ -1460,7 +1466,20 @@ impl ControlHandler {
                         )?;
                         Ok((challenge, guard))
                     })
-                    .await?;
+                    .await
+                    .inspect_err(|error| {
+                        // Nobody was asked, so the audit has no entry that would say why.
+                        let (alfonso, os_prompt, phone) = ways;
+                        tracing::info!(
+                            code = %error.code,
+                            reason = %error.detail,
+                            alfonso,
+                            os_prompt,
+                            phone,
+                            caller,
+                            "settings change refused before anybody was asked"
+                        );
+                    })?;
                 request_guard.request.ensure_live()?;
                 let (feedback, replaces, of_a_project) = automatic
                     .map(|attempt| (attempt.feedback, attempt.replaces, attempt.of_a_project))

@@ -2,6 +2,8 @@
 
 ## 0.77.2
 
+- The password question for a settings change made in Alfonso says "requested by Alfonso". On Linux it said "requested by a program that CortexKit can't identify", because Alfonso hides its process from other programs.
+- A settings change that is refused before anybody was asked leaves a line in the service's log, with the reason and the ways to ask that were there.
 - Update status and watch keep the updater's causes and report a service-owned cause when the updater stopped without an outcome.
 - Verification and module-availability refusals include a cause for translation alongside the existing error code, message and details.
 - A short Verify it's you question for `config.apply` can be answered on paired devices as well as on this computer. The first answer withdraws the other prompts, and approval history stays readable by older services.

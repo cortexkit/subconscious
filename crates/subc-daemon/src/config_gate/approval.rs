@@ -660,9 +660,14 @@ impl ConfigGate {
                         "Approve the settings change",
                     )
                 };
-                let question =
-                    gate_question(&description, Some(plain), &[], &facts.caller, details)
-                        .ok_or_else(unavailable)?;
+                let caller = match channel {
+                    subc_config::ApprovalChannel::AttestedDesktop => {
+                        facts.caller.clone().recognised_alfonso()
+                    }
+                    _ => facts.caller.clone(),
+                };
+                let question = gate_question(&description, Some(plain), &[], &caller, details)
+                    .ok_or_else(unavailable)?;
                 (
                     Surface::Desktop { channel },
                     ApplyChallenge::Interactive(ApprovalChallenge::Desktop {

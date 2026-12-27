@@ -16,6 +16,7 @@ const SUMMARY_LIMIT: usize = 200;
 const LIST_LIMIT: usize = 1500;
 const TARGET_LIMIT: usize = 64;
 pub(crate) const UNIDENTIFIED_PROGRAM: &str = "a program that CortexKit can't identify";
+const ALFONSO: &str = "Alfonso";
 
 /// One question to the person, in the words they read and in the words that the
 /// audit keeps.
@@ -300,6 +301,7 @@ fn plain_request_with_asker(
     let prefix = format!("{description} — requested by ");
     let budget = SUMMARY_LIMIT.checked_sub(prefix.chars().count())?;
     let requester = match caller.executable() {
+        _ if caller.is_alfonso() && budget >= ALFONSO.len() => ALFONSO.to_owned(),
         Some(path) if budget >= 3 => shown_path(path, homes, budget),
         Some(_) => return None,
         // The shorter words are those of the question with details. They keep a
@@ -704,6 +706,29 @@ mod tests {
                 };
                 assert!(text.contains(requester), "{text}");
             }
+        }
+    }
+
+    #[test]
+    fn a_question_from_a_recognised_alfonso_names_alfonso() {
+        for caller in [asked_by("/opt/tools/alfonso"), CallerIdentity::default()] {
+            let ask = |details| {
+                let caller = caller.clone().recognised_alfonso();
+                let plain = Some("Approve the settings change");
+                gate_question("Approve config plan 1", plain, &[], &caller, details).unwrap()
+            };
+            let question = ask(false);
+            assert_eq!(
+                question.shown,
+                "Approve the settings change — requested by Alfonso"
+            );
+            // The audit and the technical details keep what the system knows.
+            let known = match caller.executable() {
+                Some(_) => format!("process {PID} (/opt/tools/alfonso)"),
+                None => "an unidentified local process".into(),
+            };
+            assert!(question.record.ends_with(&known), "{}", question.record);
+            assert_eq!(ask(true).shown, question.record);
         }
     }
 

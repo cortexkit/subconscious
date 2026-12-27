@@ -2,6 +2,7 @@
 
 ## 0.25.52
 
+- Apps can offer “Check now” for one part with `ck doctor --full --json --stream --module <id>`. The stream shows progress and asks before stopping the part, then reports whether it started again. Close stdin to cancel the check without leaving the part stopped.
 - Setup and Doctor tell apps which setting, port, or folder needs attention, or which parts an update was for and when it ran, so the app can explain it in your language. An unusable proxy setting is named, too.
 - `ck upgrade --undo` asks in plain words: "Undo the update of Automations at 10:24 and restart CortexKit?"
 - When the check that a review in Alfonso asks for hangs on this computer, your phone and other computers can still answer the next question.

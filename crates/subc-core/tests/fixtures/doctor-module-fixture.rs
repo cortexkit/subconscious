@@ -20,6 +20,7 @@ struct Scenario {
     check: String,
     full: Option<String>,
     full_retry: Option<String>,
+    full_retry_finding: Option<String>,
     wait_stage: Option<String>,
     fix: String,
     manifest: String,
@@ -46,6 +47,7 @@ impl Default for Scenario {
             check: "findings".into(),
             full: None,
             full_retry: None,
+            full_retry_finding: None,
             wait_stage: None,
             fix: "fixed".into(),
             manifest: "valid".into(),
@@ -70,6 +72,11 @@ impl Default for Scenario {
 
 fn main() {
     let executable = env::current_exe().unwrap();
+    #[cfg(target_os = "linux")]
+    if env::args().nth(1).as_deref() == Some("--hold-check-child") {
+        thread::sleep(Duration::from_secs(60));
+        return;
+    }
     let name = executable.file_stem().unwrap().to_string_lossy();
     if name == "gh" {
         fake_gh();
@@ -98,7 +105,7 @@ fn main() {
         io::stdout().write_all(&answer).unwrap();
         return;
     }
-    let scenario: Scenario =
+    let mut scenario: Scenario =
         serde_json::from_slice(&fs::read(root.join(format!("{name}.json"))).unwrap()).unwrap();
     let marker = root.join(format!("{name}.fixed"));
     let args = env::args().skip(1).collect::<Vec<_>>();
@@ -142,10 +149,30 @@ fn main() {
         ["doctor", "check", "--json"] => check(&scenario, &scenario.check, fixed),
         ["doctor", "check", "--full", "--json"] => {
             let check_kind = if stage == "full-retry" {
+                if let Some(finding) = scenario.full_retry_finding.take() {
+                    scenario.finding = finding;
+                }
                 scenario.full_retry.as_deref().unwrap()
             } else {
                 scenario.full.as_deref().unwrap()
             };
+            #[cfg(target_os = "linux")]
+            if check_kind == "sleep_with_child" {
+                let mut child = process::Command::new(&executable)
+                    .arg("--hold-check-child")
+                    .spawn()
+                    .unwrap();
+                let pid = child.id();
+                let start_time = subc_os::start_time(pid).expect("read child process start time");
+                fs::write(
+                    stage_path("check-child", "started"),
+                    serde_json::json!({"pid":pid,"start_time":start_time,"image":executable})
+                        .to_string(),
+                )
+                .unwrap();
+                child.wait().unwrap();
+                return;
+            }
             check(&scenario, check_kind, fixed);
         }
         ["doctor", "fix", id, "--digest", digest]
@@ -245,6 +272,7 @@ fn check(scenario: &Scenario, check_kind: &str, fixed: bool) {
             eprintln!("discarded fixture stderr");
             process::exit(41);
         }
+        "panic" => panic!("the fixture check panicked"),
         "sleep" => thread::sleep(Duration::from_secs(60)),
         "invalid" => println!("discarded fixture non-JSON"),
         "oversize" => {

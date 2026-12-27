@@ -9,7 +9,7 @@ use serde_json::json;
 use subc_control::ModuleProtocol;
 use subc_daemon::daemon_config::{self, DaemonConfigError};
 
-use super::{Finding, Interrupt, Layer, ModuleCheck, ModuleOutcome, Severity};
+use super::{Finding, Interrupt, Layer, ModuleCheck, ModuleOutcome, ModuleRestart, Severity};
 use crate::setup::setup_steps;
 use cortexkit_doctor::Mode;
 
@@ -146,24 +146,9 @@ pub(super) fn check_all(
 ) -> ProgramChecks {
     let (mut pass, jobs) = configured(config, override_path);
     if let Some(mut full) = full {
-        let options = config.runner.clone().with_limits(config.limits);
         for (id, path) in jobs {
-            let (job, mode, fallback) = full.check(
-                &id,
-                &path,
-                &options,
-                config.limits,
-                identity_lookup(config),
-                &mut pass.findings,
-            );
-            let mode = job.ran().then_some(mode);
-            pass.completed.push(CompletedCheck {
-                id,
-                path,
-                job,
-                mode,
-                fallback,
-            });
+            let (check, _, _) = full.check(id, path, config, &mut pass.findings, None);
+            pass.completed.push(check);
         }
     } else {
         pass.completed = quick_checks(config, interrupt, start, jobs, |_| {}, |check| check);
@@ -276,6 +261,7 @@ pub(super) fn quick_checks<T: Send>(
                 config.limits,
                 Some(cutoff),
                 identity_lookup(config),
+                false,
             );
             complete((id, path), job)
         },
@@ -401,6 +387,7 @@ fn check_one(
     limits: cortexkit_doctor::runner::Limits,
     cutoff: Option<Instant>,
     identity_lookup: impl FnOnce(&Path) -> Option<subc_os::RetainedFileIdentity>,
+    cancellable: bool,
 ) -> Job {
     if interrupt.signal().is_some() {
         return Job::NotStarted;
@@ -411,13 +398,17 @@ fn check_one(
     if cutoff.is_some_and(|cutoff| Instant::now() > cutoff) {
         return Job::NotStarted;
     }
-    let Some(_guard) = interrupt.protect(
-        "a module check",
-        Instant::now() + limits.check + limits.term_to_kill.max(limits.exit_grace),
-    ) else {
+    let deadline = Instant::now() + limits.check + limits.term_to_kill.max(limits.exit_grace);
+    let Some(guard) = interrupt.protect("a module check", deadline) else {
         return Job::NotStarted;
     };
-    Job::from_result(identity, runner::check(path, Mode::Quick, options))
+    let result = if cancellable {
+        let cancel = guard.cancellable_check("a module check", deadline);
+        runner::check_cancellable(path, Mode::Quick, options, &cancel)
+    } else {
+        runner::check(path, Mode::Quick, options)
+    };
+    Job::from_result(identity, result)
 }
 
 pub(super) struct FullChecks<'a> {
@@ -426,87 +417,156 @@ pub(super) struct FullChecks<'a> {
     pub asked: &'a mut BTreeSet<String>,
 }
 
+/// Milestones shared by the app's single-module stream and the full check runner.
+#[doc(hidden)]
+pub enum FullCheckProgress<'a> {
+    Start {
+        title: Option<&'a str>,
+        limit: Duration,
+    },
+    Checking,
+    ConfirmStop,
+    Stopping,
+    Starting,
+}
+
+pub(super) type FullObserver<'a> = dyn Fn(FullCheckProgress<'_>) -> bool + 'a;
+
 impl FullChecks<'_> {
-    fn check(
+    pub(super) fn check(
         &mut self,
-        id: &str,
-        path: &Path,
-        options: &runner::Options,
-        limits: runner::Limits,
-        identity_lookup: fn(&Path) -> Option<subc_os::RetainedFileIdentity>,
+        id: String,
+        path: PathBuf,
+        config: &ProgramConfig,
         warnings: &mut Vec<Finding>,
-    ) -> (Job, Mode, bool) {
+        observe: Option<&FullObserver<'_>>,
+    ) -> (CompletedCheck, Option<ModuleRestart>, Option<ModuleFixSkip>) {
+        use FullCheckProgress::*;
         let programs = self.programs;
         let interrupt = programs.interrupt;
-        let identity = identity_lookup(path);
+        let limits = config.limits;
+        let options = config.runner.clone().with_limits(limits);
+        let identity_lookup = identity_lookup(config);
+        let identity = identity_lookup(&path);
         let deadline =
             || Instant::now() + limits.full_check + limits.term_to_kill.max(limits.exit_grace);
-        let mut job = if let Some(_guard) = interrupt.protect("a full module check", deadline()) {
+        let check_deadline = deadline();
+        let run = |cancel: Option<&runner::Cancel>| {
+            if let Some(observe) = observe {
+                observe(Checking);
+            }
             Job::from_result(
                 identity,
-                wait_for_full_check(programs, id, path, options, limits.full_check, None),
+                wait_for_full_check(programs, &id, &path, &options, limits.full_check, cancel),
             )
+        };
+        let mut job = if let Some(guard) = interrupt.protect("a full module check", check_deadline)
+        {
+            let cancel =
+                observe.map(|_| guard.cancellable_check("a full module check", check_deadline));
+            run(cancel.as_ref())
         } else {
             Job::NotStarted
         };
+        let mut restart = None;
         let store_in_use = matches!(&job, Job::Checked(_, check) if check.findings().iter().any(|finding| finding.id().as_str() == "store.in_use"));
+        // The stream only reports the attempt that could inspect the store. A
+        // non-stream check still reports what it saw if it couldn't retry.
+        let mut skipped = (observe.is_some() && store_in_use).then_some(ModuleFixSkip::StopFailed);
         if store_in_use
-            && programs.full_feedback
-            && programs.prompter.interactive()
+            && (observe.is_some() || (programs.full_feedback && programs.prompter.interactive()))
             && !interrupt.setup_failed()
             && interrupt.signal().is_none()
-            && !self.asked.contains(id)
+            && !self.asked.contains(&id)
         {
             if let Some(entry) = self
                 .daemon
-                .entry(id)
+                .entry(&id)
                 .filter(|entry| entry.enabled && entry.live)
             {
-                self.asked.insert(id.to_owned());
-                if programs.prompter.confirm_deep_stop(id) && identity_lookup(path) == identity {
-                    let (retry, _) =
-                        self.daemon
-                            .with_stopped(programs, id, Some(&entry), warnings, |owned| {
-                                if identity_lookup(path) != identity {
-                                    return Err(ModuleFixSkip::ProgramChanged);
-                                }
-                                let _guard;
-                                let cancel = if let Some(guard) = owned {
-                                    Some(guard.wait_for_stopped_check(deadline()))
-                                } else {
-                                    _guard = interrupt
-                                        .protect("a full module check", deadline())
-                                        .ok_or(ModuleFixSkip::Interrupted)?;
-                                    None
-                                };
-                                if interrupt.signal().is_some() {
-                                    return Err(ModuleFixSkip::Interrupted);
-                                }
-                                Ok(Job::from_result(
-                                    identity,
-                                    wait_for_full_check(
-                                        programs,
-                                        id,
-                                        path,
-                                        options,
-                                        limits.full_check,
-                                        cancel.as_ref(),
-                                    ),
-                                ))
-                            });
-                    if let Ok(retry) = retry {
-                        job = retry;
+                self.asked.insert(id.clone());
+                let approved = observe.map_or_else(
+                    || programs.prompter.confirm_deep_stop(&id),
+                    |observe| observe(ConfirmStop),
+                );
+                if approved && identity_lookup(&path) == identity {
+                    if let Some(observe) = observe {
+                        observe(Stopping);
                     }
+                    let (retry, restored) = self.daemon.with_stopped(
+                        programs,
+                        &id,
+                        Some(&entry),
+                        warnings,
+                        || {
+                            if let Some(observe) = observe {
+                                observe(Starting);
+                            }
+                        },
+                        |owned| {
+                            if identity_lookup(&path) != identity {
+                                return Err(ModuleFixSkip::ProgramChanged);
+                            }
+                            let _guard;
+                            let cancel = if let Some(guard) = owned {
+                                Some(guard.wait_for_stopped_check(deadline()))
+                            } else {
+                                _guard = interrupt
+                                    .protect("a full module check", deadline())
+                                    .ok_or(ModuleFixSkip::Interrupted)?;
+                                observe.map(|_| {
+                                    _guard.cancellable_check("a full module check", deadline())
+                                })
+                            };
+                            if interrupt.signal().is_some() {
+                                return Err(ModuleFixSkip::Interrupted);
+                            }
+                            Ok(run(cancel.as_ref()))
+                        },
+                    );
+                    restart = restored;
+                    match retry {
+                        Ok(retry) => {
+                            job = retry;
+                            skipped = None;
+                        }
+                        Err(reason) => skipped = Some(reason),
+                    }
+                } else if approved {
+                    skipped = Some(ModuleFixSkip::ProgramChanged);
                 }
             }
         }
+        let mut mode = Mode::Full;
+        let mut fallback = false;
         if matches!(job, Job::Failed(RunError::NoDoctor)) && interrupt.signal().is_none() {
-            let quick = check_one(path, interrupt, options, limits, None, identity_lookup);
+            let quick = check_one(
+                &path,
+                interrupt,
+                &options,
+                limits,
+                None,
+                identity_lookup,
+                observe.is_some(),
+            );
             if !matches!(quick, Job::NotStarted) {
-                return (quick, Mode::Quick, true);
+                job = quick;
+                mode = Mode::Quick;
+                fallback = true;
             }
         }
-        (job, Mode::Full, false)
+        let mode = job.ran().then_some(mode);
+        (
+            CompletedCheck {
+                id,
+                path,
+                job,
+                mode,
+                fallback,
+            },
+            restart,
+            skipped,
+        )
     }
 }
 

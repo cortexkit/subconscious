@@ -1,0 +1,7 @@
+{"schema":"ck.doctor.event/v1","seq":1,"type":"start","limit_ms":1800000,"mode":"full","module":"paper-archive","title":"Paper Archive"}
+{"schema":"ck.doctor.event/v1","seq":2,"type":"group_start","group":"module:paper-archive"}
+{"schema":"ck.doctor.event/v1","seq":3,"type":"phase","phase":"checking"}
+{"schema":"ck.doctor.event/v1","seq":4,"type":"confirm_wait","prompt":"Stop Paper Archive for up to 30 minutes to finish its full check? Fonsos that use it wait until it is back."}
+{"schema":"ck.doctor.event/v1","seq":5,"type":"confirm_result","causes":[{"code":"verify_declined","group":"permission","module":"ck","started":"no"}],"outcome":"declined"}
+{"schema":"ck.doctor.event/v1","seq":6,"type":"group_end","causes":[{"code":"check_skipped","group":"other","module":"ck","values":{"module":{"id":"paper-archive"}}}],"group":"module:paper-archive","outcome":"skipped","sentence":"The check did not continue."}
+{"schema":"ck.doctor.event/v1","seq":7,"type":"end","exit_code":2}

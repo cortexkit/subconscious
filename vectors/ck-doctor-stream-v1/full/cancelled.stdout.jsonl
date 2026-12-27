@@ -1,0 +1,11 @@
+{"schema":"ck.doctor.event/v1","seq":1,"type":"start","limit_ms":1800000,"mode":"full","module":"paper-archive","title":"Paper Archive"}
+{"schema":"ck.doctor.event/v1","seq":2,"type":"group_start","group":"module:paper-archive"}
+{"schema":"ck.doctor.event/v1","seq":3,"type":"phase","phase":"checking"}
+{"schema":"ck.doctor.event/v1","seq":4,"type":"confirm_wait","prompt":"Stop Paper Archive for up to 30 minutes to finish its full check? Fonsos that use it wait until it is back."}
+{"schema":"ck.doctor.event/v1","seq":5,"type":"confirm_result","outcome":"approved"}
+{"schema":"ck.doctor.event/v1","seq":6,"type":"phase","phase":"stopping"}
+{"schema":"ck.doctor.event/v1","seq":7,"type":"phase","phase":"checking"}
+{"schema":"ck.doctor.event/v1","seq":8,"type":"phase","phase":"starting"}
+{"schema":"ck.doctor.event/v1","seq":9,"type":"group_end","causes":[{"code":"check_skipped","group":"other","module":"ck","values":{"module":{"id":"paper-archive"}}}],"group":"module:paper-archive","outcome":"cancelled","sentence":"The check was cancelled."}
+{"schema":"ck.doctor.event/v1","seq":10,"type":"started_again","ok":true}
+{"schema":"ck.doctor.event/v1","seq":11,"type":"end","exit_code":2}

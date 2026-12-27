@@ -105,7 +105,14 @@ impl<W: Write> Events<W> {
         code: &str,
         message: &str,
     ) -> io::Result<()> {
-        self.emit("start", json!({"mode":mode,"from":null}))?;
+        if mode == Some(Mode::Full) {
+            self.emit(
+                "start",
+                json!({"mode":mode,"module":null,"title":null,"limit_ms":null}),
+            )?;
+        } else {
+            self.emit("start", json!({"mode":mode,"from":null}))?;
+        }
         use subc_core::causes::doctor::*;
         let definition = match code {
             "from_refused" => DOCTOR_CONTEXT_REFUSED,
@@ -113,7 +120,7 @@ impl<W: Write> Events<W> {
             _ => DOCTOR_USAGE,
         };
         let cause = subc_core::causes::new(definition);
-        let cause = if matches!(mode, Some(Mode::Fix | Mode::Issue)) {
+        let cause = if matches!(mode, Some(Mode::Fix | Mode::Full | Mode::Issue)) {
             cause.with_started(cortexkit_causes::Started::NO)
         } else {
             cause
@@ -258,10 +265,11 @@ enum Outcome {
     TimedOut,
     Failed,
     Skipped,
+    Cancelled,
 }
 
-struct Check<'a, W> {
-    events: &'a mut Events<W>,
+pub(super) struct Check<'a, W> {
+    pub(super) events: &'a mut Events<W>,
     from: Option<&'a str>,
     evidence: bool,
     after: bool,
@@ -270,7 +278,7 @@ struct Check<'a, W> {
     keys: BTreeMap<(String, String), usize>,
     counts: Counts,
     notes: usize,
-    errors: bool,
+    pub(super) errors: bool,
     explained: bool,
     fleet_outcome: Outcome,
     // The check sample generator supplies the otherwise host-dependent start fields.
@@ -279,7 +287,12 @@ struct Check<'a, W> {
 }
 
 impl<'a, W: Write> Check<'a, W> {
-    fn new(events: &'a mut Events<W>, from: Option<&'a str>, evidence: bool, after: bool) -> Self {
+    pub(super) fn new(
+        events: &'a mut Events<W>,
+        from: Option<&'a str>,
+        evidence: bool,
+        after: bool,
+    ) -> Self {
         Self {
             events,
             from,
@@ -372,6 +385,30 @@ impl<'a, W: Write> Check<'a, W> {
         self.grouped("group_start", json!({"group":group}))
     }
 
+    pub(super) fn start_module(&mut self, id: &str) -> io::Result<()> {
+        self.start_group(&module_group(id))
+    }
+
+    pub(super) fn cancel_module(&mut self, id: &str) -> io::Result<()> {
+        self.end_group(
+            &module_group(id),
+            Outcome::Cancelled,
+            Some("The check was cancelled"),
+        )
+    }
+
+    pub(super) fn skip_module(&mut self, id: &str) -> io::Result<()> {
+        self.end_group(
+            &module_group(id),
+            Outcome::Skipped,
+            Some("The check did not continue"),
+        )
+    }
+
+    pub(super) fn fail_module(&mut self, id: &str, message: &str) -> io::Result<()> {
+        self.end_group(&module_group(id), Outcome::Failed, Some(message))
+    }
+
     fn summary(&mut self, group: &str, summary: &str) -> io::Result<()> {
         self.grouped("summary", json!({"group":group,"sentence":summary}))
     }
@@ -392,7 +429,7 @@ impl<'a, W: Write> Check<'a, W> {
             Outcome::TimedOut => Some(CHECK_TIMED_OUT),
             Outcome::Failed => Some(CHECK_FAILED),
             Outcome::NoChecks => Some(NO_MODULE_CHECKS),
-            Outcome::Skipped => Some(CHECK_SKIPPED),
+            Outcome::Skipped | Outcome::Cancelled => Some(CHECK_SKIPPED),
         };
         if let Some(definition) = definition {
             let mut cause = subc_core::causes::new(definition);
@@ -442,7 +479,16 @@ impl<'a, W: Write> Check<'a, W> {
         Ok(())
     }
 
-    fn module(&mut self, row: ModuleCheck, mut findings: Vec<Finding>) -> io::Result<()> {
+    fn module(&mut self, row: ModuleCheck, findings: Vec<Finding>) -> io::Result<()> {
+        self.module_with_title(row, findings, None)
+    }
+
+    pub(super) fn module_with_title(
+        &mut self,
+        row: ModuleCheck,
+        mut findings: Vec<Finding>,
+        title: Option<&str>,
+    ) -> io::Result<()> {
         let mut rows = self.pending.remove(&row.id).unwrap_or_default();
         rows.append(&mut findings);
         Finding::sort(&mut rows);
@@ -458,7 +504,9 @@ impl<'a, W: Write> Check<'a, W> {
             report: None,
             fix: None,
             modules: None,
-            module_names: Default::default(),
+            module_names: title.map_or_else(BTreeMap::new, |title| {
+                BTreeMap::from([(row.id.clone(), title.to_owned())])
+            }),
         };
         let rows: Vec<_> = report.findings.iter().collect();
         self.findings(&group, &report, &rows)?;
@@ -466,13 +514,18 @@ impl<'a, W: Write> Check<'a, W> {
         if notes != 0 {
             self.summary(
                 &group,
-                &plain::module_summary(plain::module_name(&row.id), notes),
+                &plain::module_summary(title.unwrap_or_else(|| plain::module_name(&row.id)), notes),
             )?;
         }
         if matches!(outcome, Outcome::NoChecks) {
             self.counts.no_checks += 1;
         }
-        let reason = reason.map(|reason| format!("{}: {reason}", plain::module_name(&row.id)));
+        let reason = reason.map(|reason| {
+            format!(
+                "{}: {reason}",
+                title.unwrap_or_else(|| plain::module_name(&row.id))
+            )
+        });
         self.end_group(&group, outcome, reason.as_deref())
     }
 

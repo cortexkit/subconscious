@@ -15,12 +15,13 @@ mod agent;
 mod agent_talk;
 mod fix_stream;
 mod from;
+mod full_stream;
 mod interrupt;
 mod invocation;
 mod issue;
 mod nested;
 mod plain;
-mod presence;
+pub(crate) mod presence;
 mod report_file;
 mod stream;
 pub(super) use invocation::exit_on_stream_invocation;
@@ -37,6 +38,7 @@ usage:
   ck doctor --agent [--forget]
   ck doctor --agent --stream [--from <file>] [--parent-window <handle>]
   ck doctor --json --stream [--from <file>] [--evidence]
+  ck doctor --full --json --stream --module <id> [--evidence] [--parent-window <handle>]
   ck doctor --fix --json --stream --only <key>@<digest>[,...] [--force] [--evidence] [--parent-window <handle>]
   ck doctor --issue --json --preview [--words-stdin]
   ck doctor --issue --json --stream --submit <digest> [--parent-window <handle>]
@@ -56,6 +58,7 @@ usage:
   --stream         write live JSON events instead of one report
   --from <file>    check the module named in a failure file first
   --evidence       include structured evidence in stream findings
+  --module <id>    check just this module in the full stream
   --only           select fixes by finding key and plan digest
   --force          allow selected risky fixes (fix stream only)
   --parent-window  Windows owner window handle in decimal";
@@ -318,6 +321,14 @@ impl Prompter for Terminal {
 // signal registration. The shipped ck never reads those settings from its environment.
 pub(crate) fn test_settings() -> (Option<OsString>, bool) {
     (None, false)
+}
+
+pub(crate) fn confirm_full_check(
+    text: &str,
+    owner: Option<u64>,
+    interrupt: &Interrupt,
+) -> presence::Confirmation {
+    presence::confirm_full(text, owner, interrupt)
 }
 
 pub(super) async fn run(

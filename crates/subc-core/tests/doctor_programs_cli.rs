@@ -19,6 +19,8 @@ use serde_json::{json, Value};
 #[cfg(unix)]
 use std::os::unix::fs::{symlink, PermissionsExt};
 
+#[path = "doctor_stream_vectors/full.rs"]
+mod full_stream;
 #[path = "common/inspecting_program/mod.rs"]
 mod inspecting_program;
 #[path = "common/redirected_terminal.rs"]
@@ -1302,6 +1304,7 @@ fn doctor_issue_interrupted_during_gh_finishes_the_file_and_skips_the_sibling() 
 #[derive(Clone, Copy)]
 enum StartReply {
     Ack,
+    Refused,
     Unanswered,
     SlowStartup,
 }
@@ -1323,6 +1326,15 @@ impl WireDaemon {
         rig: &Rig,
         entry: Option<subc_control::SupervisorEntry>,
         start_reply: StartReply,
+    ) -> Self {
+        Self::start_named(rig, entry, start_reply, None)
+    }
+
+    fn start_named(
+        rig: &Rig,
+        entry: Option<subc_control::SupervisorEntry>,
+        start_reply: StartReply,
+        title: Option<&'static str>,
     ) -> Self {
         use subc_transport::{
             generate_daemon_id, generate_key, write_atomic, ConnectionInfo, Endpoint,
@@ -1357,7 +1369,14 @@ impl WireDaemon {
                 let connection = connection.clone();
                 let entry = entry.clone();
                 let events = Arc::clone(&worker_events);
-                tokio::spawn(Self::serve(stream, connection, entry, start_reply, events));
+                tokio::spawn(Self::serve(
+                    stream,
+                    connection,
+                    entry,
+                    start_reply,
+                    title,
+                    events,
+                ));
             }
         });
         Self {
@@ -1371,6 +1390,7 @@ impl WireDaemon {
         connection: subc_transport::ConnectionInfo,
         mut entry: Option<subc_control::SupervisorEntry>,
         start_reply: StartReply,
+        title: Option<&str>,
         events: Arc<WireEvents>,
     ) {
         use subc_control::{
@@ -1395,7 +1415,8 @@ impl WireDaemon {
         let catalog: Vec<_> = entry
             .iter()
             .map(|row| {
-                let mut module = subc_control::CatalogEntry::new(&row.module_id, vec![], vec![]);
+                let mut module = subc_control::CatalogEntry::new(&row.module_id, vec![], vec![])
+                    .with_display_name(title.map(str::to_owned));
                 module.capabilities = Some(subc_protocol::manifest::CapabilityDeclarations {
                     provides: vec![subc_protocol::manifest::DOCTOR_CAPABILITY.into()],
                     requires: Vec::new(),
@@ -1468,6 +1489,24 @@ impl WireDaemon {
                     assert_ne!(row.enabled, enabled);
                     if enabled && matches!(start_reply, StartReply::Unanswered) {
                         std::future::pending::<()>().await;
+                    }
+                    if enabled && matches!(start_reply, StartReply::Refused) {
+                        let error = subc_protocol::ErrorBody::new(
+                            "target_unavailable",
+                            "The fixture could not start",
+                        );
+                        let reply = Frame::build_with_version(
+                            frame.header.ver,
+                            FrameType::Error,
+                            frame.header.flags,
+                            0,
+                            0,
+                            frame.header.corr,
+                            serde_json::to_vec(&error).unwrap(),
+                        )
+                        .unwrap();
+                        write_frame(&mut stream, &reply).await.unwrap();
+                        continue;
                     }
                     if !enabled && events.hold_stop.load(std::sync::atomic::Ordering::Relaxed) {
                         events.stop_ack.notified().await;
@@ -1570,7 +1609,6 @@ fn doctor_stream_every_usage_refusal_has_a_handshake() {
     let only = format!("vault/check.failed@{digest}");
     let duplicate = format!("{only},{only}");
     for args in [
-        vec!["doctor", "--full", "--json", "--stream"],
         vec!["doctor", "--report", "--json", "--stream"],
         vec!["--subc", "missing", "doctor", "--json", "--stream"],
         vec!["doctor", "--stream", "--json", "--subc", "missing"],
@@ -2300,7 +2338,19 @@ fn doctor_full_decline_keeps_store_in_use() {
     let (stdout, dialogue) = tty.finish(1);
     assert_eq!(dialogue.matches(DEEP_STOP_PROMPT).count(), 1);
     assert!(
-        stdout.contains("blocked: The fixture state needs repair."),
+        dialogue.contains(&format!("{DEEP_STOP_PROMPT} [y/N]")),
+        "{dialogue}"
+    );
+    assert!(
+        dialogue
+            .lines()
+            .any(|line| line == "Checking blocked in full, 0 s of up to 30 min"),
+        "{dialogue}"
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == "  ! blocked: The fixture state needs repair."),
         "{stdout}"
     );
     assert!(!rig.stage(&program, "full-retry.started").exists());

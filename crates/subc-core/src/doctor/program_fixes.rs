@@ -65,15 +65,8 @@ impl Interrupt {
     /// to exit immediately; a latched signal is never replaced or cleared.
     pub fn on_signal(&self, signal: i32) -> Option<WaitStatus> {
         let mut state = self.0.lock().unwrap();
-        if state.signal.is_none() && !state.guards.is_empty() {
-            state.signal = Some(signal);
-            for cancel in state
-                .guards
-                .values()
-                .filter_map(|wait| wait.stopped_check.as_ref())
-            {
-                cancel.cancel();
-            }
+        if !state.guards.is_empty() {
+            state.latch(signal);
         }
         state.signal?;
         Some(
@@ -90,6 +83,12 @@ impl Interrupt {
                 },
             },
         )
+    }
+
+    /// Cancel an app-owned run, including between protected operations.
+    #[doc(hidden)]
+    pub fn cancel(&self) {
+        self.0.lock().unwrap().latch(0);
     }
 
     pub fn signal(&self) -> Option<i32> {
@@ -128,6 +127,21 @@ impl Interrupt {
     }
 }
 
+impl InterruptState {
+    fn latch(&mut self, signal: i32) {
+        if self.signal.is_none() {
+            self.signal = Some(signal);
+            for cancel in self
+                .guards
+                .values()
+                .filter_map(|wait| wait.stopped_check.as_ref())
+            {
+                cancel.cancel();
+            }
+        }
+    }
+}
+
 /// Protects a single running operation and releases it when the operation ends.
 pub struct Guard<'a> {
     interrupt: &'a Interrupt,
@@ -140,8 +154,12 @@ impl Guard<'_> {
     }
 
     pub(super) fn wait_for_stopped_check(&self, deadline: Instant) -> Cancel {
+        self.cancellable_check("a full module check", deadline)
+    }
+
+    pub(super) fn cancellable_check(&self, operation: &'static str, deadline: Instant) -> Cancel {
         let cancel = Cancel::new();
-        self.set_wait("a full module check", deadline, Some(cancel.clone()));
+        self.set_wait(operation, deadline, Some(cancel.clone()));
         cancel
     }
 
@@ -372,34 +390,41 @@ mod lifecycle {
             daemon.entry(id)
         };
         let limits = config.limits;
-        let (result, restart) = daemon.with_stopped(programs, id, entry.as_ref(), warnings, |_| {
-            let deadline = Instant::now()
-                + limits.fix_timeout(plan.timeout_ms(), program.mode)
-                + limits.term_to_kill.max(limits.exit_grace);
-            if !program.unchanged() {
-                return Err(ModuleFixSkip::ProgramChanged);
-            }
-            let Some(_guard) = programs.interrupt.protect("a module fix", deadline) else {
-                return Err(ModuleFixSkip::Interrupted);
-            };
-            row.decision = ModuleFixDecision::Applied;
-            let result = runner::fix(
-                &program.path,
-                finding.id(),
-                plan.digest(),
-                plan.timeout_ms(),
-                program.mode,
-                options,
-            );
-            // A foreground fix can receive the terminal interrupt before ck does.
-            if let Err(RunError::Crashed(crash)) = &result {
-                if let Some(signal) = terminal_interrupt(*crash) {
-                    programs.interrupt.on_signal(signal);
+        let (result, restart) = daemon.with_stopped(
+            programs,
+            id,
+            entry.as_ref(),
+            warnings,
+            || {},
+            |_| {
+                let deadline = Instant::now()
+                    + limits.fix_timeout(plan.timeout_ms(), program.mode)
+                    + limits.term_to_kill.max(limits.exit_grace);
+                if !program.unchanged() {
+                    return Err(ModuleFixSkip::ProgramChanged);
                 }
-            }
-            row.result = Some(fix_result(result));
-            Ok(())
-        });
+                let Some(_guard) = programs.interrupt.protect("a module fix", deadline) else {
+                    return Err(ModuleFixSkip::Interrupted);
+                };
+                row.decision = ModuleFixDecision::Applied;
+                let result = runner::fix(
+                    &program.path,
+                    finding.id(),
+                    plan.digest(),
+                    plan.timeout_ms(),
+                    program.mode,
+                    options,
+                );
+                // A foreground fix can receive the terminal interrupt before ck does.
+                if let Err(RunError::Crashed(crash)) = &result {
+                    if let Some(signal) = terminal_interrupt(*crash) {
+                        programs.interrupt.on_signal(signal);
+                    }
+                }
+                row.result = Some(fix_result(result));
+                Ok(())
+            },
+        );
         row.restart = restart;
         result.err()
     }
@@ -531,6 +556,7 @@ mod lifecycle {
             id: &str,
             entry: Option<&SupervisorEntry>,
             warnings: &mut Vec<Finding>,
+            starting: impl FnOnce(),
             action: impl FnOnce(Option<&Guard<'_>>) -> Result<T, ModuleFixSkip>,
         ) -> (Result<T, ModuleFixSkip>, Option<ModuleRestart>) {
             let mut owned = None;
@@ -561,12 +587,19 @@ mod lifecycle {
                     owned = Some((guard, budget));
                 }
             }
-            let result = if programs.interrupt.signal().is_some() {
-                Err(ModuleFixSkip::Interrupted)
-            } else {
-                stopped.and_then(|()| action(owned.as_ref().map(|(guard, _)| guard)))
-            };
+            use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+            // The action may unwind after the stop. Restore the module before
+            // propagating the panic, just as on an ordinary check failure.
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                if programs.interrupt.signal().is_some() {
+                    Err(ModuleFixSkip::Interrupted)
+                } else {
+                    stopped.and_then(|()| action(owned.as_ref().map(|(guard, _)| guard)))
+                }
+            }));
+            let mut starting_result = Ok(());
             let restart = owned.map(|(guard, budget)| {
+                starting_result = catch_unwind(AssertUnwindSafe(starting));
                 let deadline = Instant::now() + budget;
                 guard.update("a module start or operator approval", deadline);
                 let stop_refusal = self.refusal.take();
@@ -590,7 +623,8 @@ mod lifecycle {
                     }
                 }
             });
-            (result, restart)
+            starting_result.unwrap_or_else(|panic| resume_unwind(panic));
+            (result.unwrap_or_else(|panic| resume_unwind(panic)), restart)
         }
 
         fn replace(&mut self, guard: Option<&Guard<'_>>, cutoff: Option<Instant>) {
@@ -638,6 +672,10 @@ mod lifecycle {
 
         pub(in crate::doctor) fn entry(&mut self, id: &str) -> Option<SupervisorEntry> {
             self.list_entry(id, Instant::now() + self.rpc_budget, None)
+        }
+
+        pub(in crate::doctor) fn refusal(&self) -> Option<&cortexkit_causes::Causes> {
+            self.refusal.as_ref()
         }
 
         fn stop(

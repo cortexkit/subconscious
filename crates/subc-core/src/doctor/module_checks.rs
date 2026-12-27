@@ -435,6 +435,10 @@ pub(super) fn rpc_finding(check: &'static str, module: Option<&str>, error: RpcE
         .with_origin(origin.as_ref(), "subc")
 }
 
+pub(super) fn stopped_by_operator(module: &SupervisorEntry) -> bool {
+    !module.enabled && module.configured_enabled == Some(true)
+}
+
 pub(super) fn classify(
     module: &SupervisorEntry,
     health: Option<&SupervisorHealthReport>,
@@ -452,7 +456,7 @@ pub(super) fn classify(
     };
 
     if !module.enabled {
-        return if module.configured_enabled == Some(true) {
+        return if stopped_by_operator(module) {
             vec![finding(
                 "module.stopped_by_operator",
                 Severity::Info,

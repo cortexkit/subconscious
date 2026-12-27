@@ -54,7 +54,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Leave "Read local app usage" on if you use spending limits.** That switch in the Spending Tracker's settings doesn't only cover apps such as Claude Code or Codex, but also what CortexKit itself spends. Switched off, your limits count nothing and never stop anything. To leave out one app, add it under "Skip usage sources" instead.
 
-**A spending limit for one key.** It doesn't stop voice messages, dictation, transcripts, pictures, video or speech that use this key, and it ends a voice call only after the call's first minute. All of it is counted. Limits for all usage, for a Fonso and for a project do stop it.
+**A spending limit for one key, when you saved several keys of the same provider.** Such a limit may not stop voice messages, dictation, pictures or video before the money is spent. All of it is counted. With one key per provider it works, and limits for all usage, for a Fonso and for a project always do.
 
 **The part of a plan that you keep for your own chats.** It counts for each account's week, not for its five-hour limit. It holds back new workers only when CortexKit chooses the model. Work that is running already goes on, and work that names its model can use the part that you keep.
 

@@ -2154,6 +2154,69 @@ fn start_lists_degraded_at_deadline_without_failing() {
 }
 
 #[test]
+fn start_waits_a_moment_for_parts_that_are_only_degraded() {
+    use SupervisorHealthStatus::{Degraded, Failing, Ok as Healthy};
+    let state =
+        |name: &str, health| wire(name, "Running", true, health).with_last_probe_ms(Some(1));
+    let polls = (super::DEGRADED_SETTLE.as_millis() / POLL.as_millis()) as usize;
+    // The second part is still failing in the first replies, then turns degraded and
+    // later healthy. Each change starts the short wait again.
+    let run = |replies: Vec<Vec<SupervisorEntry>>, last: Vec<SupervisorEntry>| {
+        let fixture = Fixture::new(Linux);
+        let clock = FakeClock::default();
+        let mut runner = fixture.runner(&clock);
+        let mut host = FakeHost {
+            list_replies: replies.into_iter().map(list).collect(),
+            list: Some(list(last)),
+            processes: BTreeMap::from([
+                (50, ProcessReading::Alive(11)),
+                (51, ProcessReading::Alive(11)),
+            ]),
+            ..FakeHost::default()
+        };
+        seed_roster(
+            &mut host,
+            fixture._tmp.join("live-children.json"),
+            vec![entry("index", 50), entry("tools", 51)],
+        );
+        let result = fixture.lock("ck stack start").start_inner(
+            Budget::new(&clock, Duration::from_secs(120)),
+            Update,
+            || WindowCheck::NoWindow,
+            &mut host,
+            &mut runner,
+        );
+        (clock.elapsed(), result)
+    };
+
+    let waits = vec![state("index", Degraded), state("tools", Healthy)];
+    let (took, result) = run(Vec::new(), waits.clone());
+    assert_eq!(took, super::DEGRADED_SETTLE);
+    assert_eq!(result.exit, 0);
+    assert_eq!(result.degraded.len(), 1);
+
+    let mut replies = vec![vec![state("index", Degraded), state("tools", Failing)]; 40];
+    replies.extend(vec![
+        vec![state("index", Degraded), state("tools", Degraded)];
+        polls - 1
+    ]);
+    let (took, result) = run(replies, waits);
+    assert_eq!(
+        took,
+        POLL * (40 + polls as u32 - 1) + super::DEGRADED_SETTLE
+    );
+    assert_eq!(result.exit, 0);
+
+    // A part that doesn't work is waited for as long as before.
+    let (took, result) = run(
+        Vec::new(),
+        vec![state("index", Degraded), state("tools", Failing)],
+    );
+    assert_eq!(took, Duration::from_secs(120));
+    assert_eq!(result.exit, 1);
+}
+
+#[test]
 fn start_returns_early_when_degraded_module_recovers() {
     for platform in PLATFORMS {
         let fixture = Fixture::new(platform);

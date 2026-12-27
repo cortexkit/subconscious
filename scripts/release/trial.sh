@@ -36,6 +36,11 @@ echo "core $version is in $list; the public list has $(core_of "$lists/index.jso
 
 keep_logs() {
   status=$?
+  # What each setup and update did. The last line about Settings protection says why it's off.
+  for folder in "$HOME/.local/state/cortexkit" "$data/state"; do
+    [ ! -d "$folder/setup" ] || cp "$folder"/setup/*.log "$logs/" 2>/dev/null || true
+  done
+  grep -h 'settings protection:' "$logs"/setup-*.log || true
   if [ "$status" -ne 0 ]; then
     "$ck" doctor --verbose > "$logs/doctor.txt" 2>&1 || true
     "$ck" --json health > "$logs/health.json" 2>&1 || true
@@ -93,5 +98,7 @@ fi
 healthy
 [ "$("$ck" --version | tr -d '\r')" = "ck $version" ] || { "$ck" --version; echo "ck isn't $version"; exit 1; }
 "$ck" doctor
-"$ck" config status
+"$ck" config status | tee "$logs/protection.txt"
+# On an empty computer nothing stands in the way of it.
+grep -q '^Settings protection is on' "$logs/protection.txt" || { echo "Settings protection stayed off"; exit 1; }
 echo "TRIAL OK: $kind to $version"

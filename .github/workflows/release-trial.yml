@@ -38,7 +38,7 @@ jobs:
       - name: Install, update and look at every part
         run: bash scripts/release/trial.sh ${{ matrix.kind }} "${GITHUB_REF_NAME#release-trial/}"
       - name: Keep CortexKit's logs
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: logs-${{ matrix.kind }}-${{ matrix.os }}

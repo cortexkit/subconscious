@@ -1,8 +1,9 @@
-//! Check the physical layout of a one-member release ZIP before expanding it.
+//! Check the physical layout of the release ZIP with `ck` before expanding it.
 
 use std::io::{self, Read, Seek, SeekFrom};
 
 use super::MAX_BOOTSTRAP_EXECUTABLE_BYTES;
+use crate::setup::release_notices;
 
 const LOCAL: &[u8; 4] = b"PK\x03\x04";
 const CENTRAL: &[u8; 4] = b"PK\x01\x02";
@@ -19,20 +20,44 @@ pub(super) enum Method {
 #[derive(Clone, Copy)]
 pub(super) struct Member {
     pub method: Method,
+    /// Where its data begins in the archive.
+    pub data_at: u64,
     pub compressed: u64,
     pub expanded: u64,
     pub crc: u32,
 }
 
-/// Verify that the entire archive consists of one local file record, its one central
-/// entry, and the end record. The general ZIP reader indexes members by name, which
-/// can hide a second physical entry with the same name.
-pub(super) fn inspect(zip: &mut (impl Read + Seek), root_name: &str) -> io::Result<Member> {
+/// The members of a release ZIP with `ck`.
+#[derive(Clone, Copy)]
+pub(super) struct Layout {
+    pub program: Member,
+    /// The license texts of what is built into the program.
+    pub notices: Option<Member>,
+}
+
+struct Central {
+    name: Vec<u8>,
+    offset: u64,
+    /// The fields that the local header has to repeat: flags and method.
+    shared: [u8; 4],
+    has_descriptor: bool,
+    method: Method,
+    sizes: [u32; 3],
+}
+
+/// Verify that the entire archive consists of the program, at most the texts of
+/// its licenses, one central entry for each, and the end record. The general ZIP
+/// reader indexes members by name, which can hide a second physical entry with
+/// the same name.
+pub(super) fn inspect(zip: &mut (impl Read + Seek), root_name: &str) -> io::Result<Layout> {
     let (end_at, end) = read_end(zip)?;
     let central_at = u64::from(u32_at(&end, 16));
     let central_len = u64::from(u32_at(&end, 12));
-    if u32_at(&end, 4) != 0 || u16_at(&end, 8) != 1 || u16_at(&end, 10) != 1 {
-        return Err(invalid("expected one physical member in a single-disk ZIP"));
+    let count = u16_at(&end, 10);
+    if u32_at(&end, 4) != 0 || u16_at(&end, 8) != count || !matches!(count, 1 | 2) {
+        return Err(invalid(
+            "expected ck and at most its license texts in a single-disk ZIP",
+        ));
     }
     if central_at + central_len != end_at {
         return Err(invalid(
@@ -40,18 +65,46 @@ pub(super) fn inspect(zip: &mut (impl Read + Seek), root_name: &str) -> io::Resu
         ));
     }
     zip.seek(SeekFrom::Start(central_at))?;
-    let central = read_block::<46>(zip)?;
-    if &central[..4] != CENTRAL || u16_at(&central, 34) != 0 || u32_at(&central, 42) != 0 {
+    let mut entries = Vec::new();
+    for _ in 0..count {
+        entries.push(central_entry(zip)?);
+    }
+    if zip.stream_position()? != end_at {
+        return Err(invalid("the ZIP footer doesn't count every central entry"));
+    }
+    let named = |name: &str| entries.iter().filter(|e| e.name == name.as_bytes()).count();
+    if named(root_name) != 1 || named(root_name) + named(release_notices::NAME) != entries.len() {
         return Err(invalid(
-            "the central entry does not point to the sole local header",
+            "the bootstrap ZIP must hold the root ck executable and at most its license texts",
         ));
     }
-    let central_record_len = 46
-        + u64::from(u16_at(&central, 28))
-        + u64::from(u16_at(&central, 30))
-        + u64::from(u16_at(&central, 32));
-    if central_record_len != central_len {
-        return Err(invalid("expected exactly one physical central entry"));
+
+    entries.sort_by_key(|entry| entry.offset);
+    if entries[0].offset != 0 {
+        return Err(invalid(
+            "the central entries do not point to the local headers",
+        ));
+    }
+    let mut layout = (None, None);
+    for (at, entry) in entries.iter().enumerate() {
+        let next = entries.get(at + 1).map_or(central_at, |next| next.offset);
+        let member = local_member(zip, entry, next)?;
+        if entry.name == root_name.as_bytes() {
+            layout.0 = Some(member);
+        } else {
+            layout.1 = Some(member);
+        }
+    }
+    Ok(Layout {
+        program: layout.0.expect("the program was counted above"),
+        notices: layout.1,
+    })
+}
+
+fn central_entry(zip: &mut impl Read) -> io::Result<Central> {
+    let central = read_block::<46>(zip)?;
+    if &central[..4] != CENTRAL || u16_at(&central, 34) != 0 {
+        return Err(invalid("a central entry is missing or damaged"));
     }
     let attributes = u32_at(&central, 38);
     // The upper bits carry the Unix file type; the lower bits can carry DOS or
@@ -78,33 +131,51 @@ pub(super) fn inspect(zip: &mut (impl Read + Seek), root_name: &str) -> io::Resu
             "the bootstrap ZIP member size is missing or out of range",
         ));
     }
-    read_name(zip, u16_at(&central, 28), root_name)?;
+    let mut name = vec![0; usize::from(u16_at(&central, 28))];
+    zip.read_exact(&mut name)?;
     inspect_extra(zip, u16_at(&central, 30))?;
+    let mut comment = vec![0; usize::from(u16_at(&central, 32))];
+    zip.read_exact(&mut comment)?;
+    Ok(Central {
+        name,
+        offset: u64::from(u32_at(&central, 42)),
+        shared: central[8..12].try_into().expect("four bytes"),
+        has_descriptor: flags & 8 != 0,
+        method,
+        sizes,
+    })
+}
 
-    zip.rewind()?;
+/// Check the local record of `entry`, which has to end exactly at `next`.
+fn local_member(zip: &mut (impl Read + Seek), entry: &Central, next: u64) -> io::Result<Member> {
+    let sizes = entry.sizes;
+    zip.seek(SeekFrom::Start(entry.offset))?;
     let local = read_block::<30>(zip)?;
-    if &local[..4] != LOCAL || local[6..10] != central[8..12] {
+    if &local[..4] != LOCAL || local[6..10] != entry.shared {
         return Err(invalid(
             "the local ZIP header disagrees with the central entry",
         ));
     }
-    let has_descriptor = flags & 8 != 0;
     if member_values(&local, 14)
         .into_iter()
         .zip(sizes)
-        .any(|(local, central)| local != central && !(has_descriptor && local == 0))
+        .any(|(local, central)| local != central && !(entry.has_descriptor && local == 0))
     {
         return Err(invalid(
             "the ZIP member's local sizes or CRC disagree with the central entry",
         ));
     }
-    read_name(zip, u16_at(&local, 26), root_name)?;
+    let mut name = vec![0; usize::from(u16_at(&local, 26))];
+    zip.read_exact(&mut name)?;
+    if name != entry.name {
+        return Err(invalid("the local ZIP header has another name"));
+    }
     inspect_extra(zip, u16_at(&local, 28))?;
     let data_at = zip.stream_position()?;
     let compressed = u64::from(sizes[1]);
     let data_end = data_at + compressed;
-    let gap = central_at.checked_sub(data_end);
-    match (has_descriptor, gap) {
+    let gap = next.checked_sub(data_end);
+    match (entry.has_descriptor, gap) {
         (false, Some(0)) => {}
         (true, Some(12 | 16)) => {
             zip.seek(SeekFrom::Start(data_end))?;
@@ -116,16 +187,16 @@ pub(super) fn inspect(zip: &mut (impl Read + Seek), root_name: &str) -> io::Resu
                     "the ZIP data descriptor disagrees with the central entry",
                 ));
             }
-            zip.seek(SeekFrom::Start(data_at))?;
         }
         _ => {
             return Err(invalid(
-                "unexpected data between the local member and central entry",
+                "unexpected data between the local members and the central entries",
             ))
         }
     }
     Ok(Member {
-        method,
+        method: entry.method,
+        data_at,
         compressed,
         expanded: u64::from(sizes[2]),
         crc: sizes[0],
@@ -160,19 +231,6 @@ fn read_end(zip: &mut (impl Read + Seek)) -> io::Result<(u64, [u8; END_LEN])> {
         start + offset as u64,
         record.try_into().expect("fixed ZIP footer length"),
     ))
-}
-
-fn read_name(zip: &mut impl Read, len: u16, expected: &str) -> io::Result<()> {
-    let wrong_name = || invalid("the sole bootstrap ZIP member must be the root ck executable");
-    if usize::from(len) != expected.len() {
-        return Err(wrong_name());
-    }
-    let mut name = vec![0; usize::from(len)];
-    zip.read_exact(&mut name)?;
-    if name != expected.as_bytes() {
-        return Err(wrong_name());
-    }
-    Ok(())
 }
 
 fn inspect_extra(zip: &mut impl Read, len: u16) -> io::Result<()> {

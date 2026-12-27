@@ -140,6 +140,71 @@ fn stages_unix_and_windows_packager_layouts() {
     accept(windows, WINDOWS, "ck.exe");
 }
 
+/// Our own releases: the program first, then the license texts.
+#[test]
+fn stages_the_license_texts_beside_ck() {
+    const TEXTS: &str = "the licenses of what is built in";
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    let notices = |zip: &mut ZipWriter<Cursor<Vec<u8>>>, name: &str| {
+        zip.start_file(name, options).unwrap();
+        zip.write_all(TEXTS.as_bytes()).unwrap();
+    };
+    for notices_first in [false, true] {
+        for (target, name) in [(LINUX, "ck"), (WINDOWS, "ck.exe")] {
+            let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+            if notices_first {
+                notices(&mut zip, release_notices::NAME);
+            }
+            zip.start_file(name, options).unwrap();
+            zip.write_all(CK).unwrap();
+            if !notices_first {
+                notices(&mut zip, release_notices::NAME);
+            }
+            let zip = zip.finish().unwrap().into_inner();
+            accept(zip.clone(), target, name);
+
+            let parent = ScratchDir::new("bootstrap-content-notices");
+            let prepared = prepare_signed(&parent, zip, &digest(CK), target).unwrap();
+            let read =
+                release_notices::read_file(&prepared.path().with_file_name(release_notices::NAME));
+            assert_eq!(read.unwrap().as_deref(), Some(TEXTS));
+            prepared.close().unwrap();
+        }
+    }
+
+    let three = archive("ck", CompressionMethod::Deflated, |zip| {
+        notices(zip, release_notices::NAME);
+        notices(zip, "LICENSE");
+    });
+    refuse(three, LINUX, &digest(CK), "at most its license texts");
+    let nested = archive("ck", CompressionMethod::Deflated, |zip| {
+        notices(zip, "nested/THIRD-PARTY-NOTICES.md");
+    });
+    refuse(nested, LINUX, &digest(CK), "at most its license texts");
+    let mut link = archive("ck", CompressionMethod::Deflated, |zip| {
+        notices(zip, release_notices::NAME);
+    });
+    let second_central = central(&link) + 48;
+    put32(&mut link, second_central + 38, 0xa1ff_0000);
+    refuse(link, LINUX, &digest(CK), "not a regular file");
+    // Nothing may lie between the two members.
+    let mut gap = archive("ck", CompressionMethod::Deflated, |zip| {
+        notices(zip, release_notices::NAME);
+    });
+    let central_at = central(&gap);
+    let second_local = u32::from_le_bytes(
+        gap[central_at + 48 + 42..central_at + 48 + 46]
+            .try_into()
+            .unwrap(),
+    );
+    gap.insert(second_local as usize, 0);
+    let central_at = central(&gap);
+    put32(&mut gap, central_at + 48 + 42, second_local + 1);
+    let footer = end(&gap);
+    put32(&mut gap, footer + 16, central_at as u32);
+    refuse(gap, LINUX, &digest(CK), "unexpected data between");
+}
+
 #[test]
 fn rejects_siblings_and_duplicate_physical_root_entries() {
     accept(deflated(), LINUX, "ck");
@@ -155,7 +220,7 @@ fn rejects_siblings_and_duplicate_physical_root_entries() {
                 .unwrap();
             zip.write_all(b"sibling").unwrap();
         });
-        refuse(zip, LINUX, &digest(CK), "one physical member");
+        refuse(zip, LINUX, &digest(CK), "at most its license texts");
     }
     let mut duplicate = archive("ck", CompressionMethod::Stored, |zip| {
         zip.start_file("c2", SimpleFileOptions::default()).unwrap();
@@ -169,13 +234,23 @@ fn rejects_siblings_and_duplicate_physical_root_entries() {
         zip::ZipArchive::new(Cursor::new(&duplicate)).unwrap().len(),
         1
     );
-    refuse(duplicate.clone(), LINUX, &digest(CK), "one physical member");
+    refuse(
+        duplicate.clone(),
+        LINUX,
+        &digest(CK),
+        "at most its license texts",
+    );
 
     // Lying in the footer about the count cannot hide the second record.
     let footer = end(&duplicate);
     put16(&mut duplicate, footer + 8, 1);
     put16(&mut duplicate, footer + 10, 1);
-    refuse(duplicate, LINUX, &digest(CK), "one physical central entry");
+    refuse(
+        duplicate,
+        LINUX,
+        &digest(CK),
+        "doesn't count every central entry",
+    );
 }
 
 #[test]
@@ -187,7 +262,12 @@ fn rejects_wrong_root_local_aliases_links_and_reparse_attributes() {
     }
     let mut local_alias = deflated();
     local_alias[31] = b'K';
-    refuse(local_alias, LINUX, &digest(CK), "root ck executable");
+    refuse(
+        local_alias,
+        LINUX,
+        &digest(CK),
+        "local ZIP header has another name",
+    );
     for attributes in [0xa1ff_0000, 0x11a4_0000, 0x81ed_0400, 0x0000_0010] {
         let mut special = deflated();
         let central_at = central(&special);

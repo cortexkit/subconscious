@@ -200,7 +200,7 @@ fn the_record_names_the_platform_of_the_installation() {
     fs::write(&record, "{").unwrap();
     assert_eq!(recorded_platform(root.path()), None);
     let inventory = Inventory::empty(record.clone(), "windows-arm64");
-    inventory.save().unwrap();
+    fs::write(&record, inventory.serialized()).unwrap();
     assert_eq!(
         recorded_platform(root.path()).as_deref(),
         Some("windows-arm64")

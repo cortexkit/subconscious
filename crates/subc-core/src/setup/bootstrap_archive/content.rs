@@ -1,11 +1,11 @@
-//! Stage the signed ck without extracting any other ZIP member.
+//! Stage the signed ck and its license texts, the only members its ZIP may have.
 
 mod expand;
 pub(in crate::setup) mod zip_layout;
 
 use std::{
     fs::{self, File},
-    io::{self, Read as _},
+    io::{self, Read as _, Seek as _},
     path::{Path, PathBuf},
 };
 
@@ -14,6 +14,7 @@ use crate::setup::{
     bootstrap_error::{BootstrapError, BootstrapErrorClass},
     file_modes,
     install_journal::files,
+    release_notices,
 };
 
 pub const MAX_BOOTSTRAP_EXECUTABLE_BYTES: u64 = 256 * 1024 * 1024;
@@ -58,7 +59,7 @@ fn prepare_in(
         )
     })?;
     let (mut archive, metadata) = fetch(download)?.into_parts();
-    let member = zip_layout::inspect(&mut archive, metadata.root_name)
+    let layout = zip_layout::inspect(&mut archive, metadata.root_name)
         .map_err(|error| archive_io(format!("invalid bootstrap ZIP: {error}"), error))?;
     let path = stage.0.join(metadata.root_name);
     let mut file = create_private_file(&path).map_err(|error| {
@@ -67,12 +68,27 @@ fn prepare_in(
             &error,
         )
     })?;
-    expand::copy(archive.take(member.compressed), member, &mut file).map_err(|error| {
+    let mut extract = |member: zip_layout::Member, to: &mut dyn io::Write| {
+        archive.seek(io::SeekFrom::Start(member.data_at))?;
+        expand::copy((&mut archive).take(member.compressed), member, to)
+    };
+    extract(layout.program, &mut file).map_err(|error| {
         archive_io(
             format!("could not extract the bootstrap executable: {error}"),
             error,
         )
     })?;
+    // `release_notices` checks the text when it is placed beside the program.
+    if let Some(notices) = layout.notices {
+        create_private_file(&stage.0.join(release_notices::NAME))
+            .and_then(|mut file| extract(notices, &mut file))
+            .map_err(|error| {
+                archive_io(
+                    format!("could not extract the license texts: {error}"),
+                    error,
+                )
+            })?;
+    }
     drop(file);
     if files::digest(&path)
         .map_err(BootstrapError::local)?

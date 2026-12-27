@@ -66,7 +66,7 @@ def expected_files() -> dict[str, set[str]]:
         names = {f"{archive}-{system}-{arch}.zip" for archive in archives_for(system)}
         expected[f"{ARTIFACT}{system}-{arch}"] = names
     expected[PAGES_ARTIFACT] |= {f"module-{page}.md" for page in MODULE_PAGES}
-    expected[PAGES_ARTIFACT].add("causes-subc.json")
+    expected[PAGES_ARTIFACT] |= {"causes-subc.json", "causes-ck.json"}
     return {
         artifact: names | {f"{name}.sha256" for name in names}
         for artifact, names in expected.items()

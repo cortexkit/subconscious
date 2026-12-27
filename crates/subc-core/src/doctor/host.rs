@@ -108,6 +108,10 @@ pub(crate) trait DoctorHost: Send + Sync + 'static {
     fn macos_too_old(&self) -> Option<setup::MacosTooOld> {
         None
     }
+    /// Whether the installed programs are for x64 and the processor is an Arm one.
+    fn programs_emulated(&self) -> bool {
+        false
+    }
     /// What stands between CortexKit and the internet here, if anything.
     fn network(&self) -> Option<Obstacle> {
         None
@@ -399,6 +403,10 @@ impl DoctorHost for SystemHost {
 
     fn macos_too_old(&self) -> Option<setup::MacosTooOld> {
         setup::macos_too_old()
+    }
+
+    fn programs_emulated(&self) -> bool {
+        setup::programs_emulated()
     }
 
     fn network(&self) -> Option<Obstacle> {

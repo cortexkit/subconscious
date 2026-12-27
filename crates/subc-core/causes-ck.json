@@ -1403,6 +1403,11 @@
       ]
     },
     {
+      "code": "programs_emulated",
+      "group": "other",
+      "about": "The installed programs are for x64, but this Windows computer has an Arm processor. Remove CortexKit, which keeps settings and data, and install it again for Arm."
+    },
+    {
       "code": "programs_unprotected",
       "group": "permission",
       "about": "Other programs can inspect running programs on this computer, so the vault withholds its keys. Turn on program protection."

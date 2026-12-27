@@ -58,6 +58,7 @@ definitions! {
     PROGRAM_CHANGED, "program_changed", UPDATE, "An installed program differs from the original installation. Reinstall it.", PROGRAM;
     PROGRAM_MISSING, "program_missing", NOT_FOUND, "An installed program can no longer be found. Reinstall it.", PROGRAM;
     PROGRAM_NOT_SIGNED, "program_signature_invalid", UPDATE, "The signature of an installed program could not be verified. Reinstall it from a trusted source.", PROGRAM;
+    PROGRAMS_EMULATED, "programs_emulated", OTHER, "The installed programs are for x64, but this Windows computer has an Arm processor. Remove CortexKit, which keeps settings and data, and install it again for Arm.";
     SERVICE_STATE_UNKNOWN, "service_state_unknown", DEFECT, "The check could not determine the service state. Check the service manager.";
     SERVICE_STOPPED, "service_stopped", OTHER, "Someone stopped the service deliberately. Start it when it is needed again.";
     SERVICE_START_BLOCKED, "service_start_blocked", UPDATE, "The service is deliberately stopped and an unfinished undo blocks starting it. Resolve the undo first.";

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.52
+
+- `ck doctor` says when CortexKit's programs for x64 are installed on a Windows computer with an Arm processor, where some parts don't work that way, and how to exchange them.
+
 ## 0.25.51
 
 - With Settings protection on, `ck safety set` asks "Verify it's you" in a terminal and then changes the level. It ended with "This computer can't ask you about this change", so without Alfonso and without a paired phone nobody could change the level. The page of Setup that chooses the model for speech had the same fault on a computer with projects.

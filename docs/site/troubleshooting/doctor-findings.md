@@ -42,6 +42,7 @@ Findings you are likely to see:
 | Settings protection is off (a note, shown by `--verbose`). | The note names the reason and what turns it on. If you turned it off yourself, nothing is said. |
 | This computer doesn't use a setting in a project's settings file. | The line names the project, the setting and the reason, for example that this version doesn't know it. Everything else in the file counts. Correct the setting in the project's file, or update CortexKit. |
 | CortexKit needs macOS 15 or newer, and this Mac has an older one. | Update macOS in System Settings, General, Software Update. Until then CortexKit gets no updates, and parts of it can fail. `ck setup --uninstall` still works. |
+| CortexKit's programs for x64 are installed, but this computer has an Arm processor (Windows). | In a PowerShell window, run `ck setup --uninstall`. It keeps your settings and data. Then [install CortexKit again](../getting-started/install-windows.md), also from PowerShell. |
 | This installation is missing a program, or a program was changed after it was installed. | Run the command shown: `ck setup`, or `ck setup` with the name of the part. |
 | CortexKit can't read its approved settings, so it starts no modules. | Approve the settings again in Alfonso, or turn settings protection off with `ck config protect off`. |
 | A module is stopped, and a sentence says why. For example, settings protection is on, and the module's program isn't the approved one. | Do what the sentence says. `ck config status` shows what waits for your approval. |

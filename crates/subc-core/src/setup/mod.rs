@@ -180,9 +180,9 @@ pub use macos_version::{macos_too_old, unreadable_macos, MacosTooOld};
 #[doc(hidden)]
 pub use model::UpgradeObserved;
 pub use model::{
-    version_transition, AlphaTarget, Component, ComponentState, PlanOutcome, PlatformObservation,
-    SetupComputer, SetupObserved, SetupOperation, SetupRequest, UpgradeOperation, UpgradeState,
-    UpgradeTarget,
+    programs_emulated, version_transition, AlphaTarget, Component, ComponentState, PlanOutcome,
+    PlatformObservation, SetupComputer, SetupObserved, SetupOperation, SetupRequest,
+    UpgradeOperation, UpgradeState, UpgradeTarget,
 };
 #[doc(hidden)]
 pub use planner::{parts_waiting_for_update, plan_setup_for_stream};

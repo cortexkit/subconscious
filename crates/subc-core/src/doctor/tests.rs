@@ -68,6 +68,7 @@ struct Fixture {
     operator_prompt: Option<subc_control::operator_prompt::OperatorPrompt>,
     programs_unprotected: Option<bool>,
     macos_too_old: Option<crate::setup::MacosTooOld>,
+    programs_emulated: bool,
     account_deletion_ms: Option<u64>,
     account_deletion_gate: Option<Arc<Gate>>,
     network: Option<Obstacle>,
@@ -125,6 +126,7 @@ impl Fixture {
             operator_prompt: None,
             programs_unprotected: None,
             macos_too_old: None,
+            programs_emulated: false,
             account_deletion_ms: None,
             account_deletion_gate: None,
             network: None,
@@ -344,6 +346,10 @@ impl DoctorHost for Fixture {
 
     fn macos_too_old(&self) -> Option<crate::setup::MacosTooOld> {
         self.macos_too_old.clone()
+    }
+
+    fn programs_emulated(&self) -> bool {
+        self.programs_emulated
     }
 
     fn pending_account_deletion(&self, _: Instant) -> Option<u64> {
@@ -3362,6 +3368,29 @@ fn doctor_inspected_network_is_a_note_if_accepted_and_a_warning_if_not() {
 
     let result = execute(Fixture::new("doctor-network-direct"));
     assert!(!ids(&result).contains(&"network.inspected"));
+}
+
+#[test]
+fn x64_programs_on_an_arm_computer_are_a_warning_that_says_how_to_exchange_them() {
+    let result = execute(Fixture::new("doctor-own-processor"));
+    assert!(!ids(&result).contains(&"install.programs_emulated"));
+
+    let mut host = Fixture::new("doctor-programs-emulated");
+    host.programs_emulated = true;
+    let result = execute(host);
+    let row = finding(&result, "install.programs_emulated");
+    assert_eq!(
+        (row.severity, row.layer),
+        (Severity::Warning, Layer::Install)
+    );
+    let hint = row.evidence["hint"].as_str().unwrap();
+    assert!(hint.contains("ck setup --uninstall"), "{hint}");
+    assert!(row.fix.is_none());
+    let row = serde_json::to_value(row).unwrap();
+    assert_eq!(
+        row["causes"],
+        json!([{"code":"programs_emulated","group":"other","module":"ck"}])
+    );
 }
 
 #[test]

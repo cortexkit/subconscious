@@ -369,12 +369,17 @@ pub enum PlatformObservation {
 /// the one this program was built for.
 static FIRST_INSTALL: OnceLock<AlphaTarget> = OnceLock::new();
 
+/// Whether these are the x64 programs, on a Windows computer with an Arm processor.
+pub fn programs_emulated() -> bool {
+    cfg!(target_arch = "x86_64") && subc_os::windows_on_arm()
+}
+
 /// Let a first installation get the programs for the computer's own processor.
 /// The `ck` inside the x64 Alfonso Setup runs on a Windows Arm computer, too,
 /// but the x64 programs it would install are only emulated there, and some of
 /// them don't work. An installation that exists keeps its platform.
 pub(super) fn install_for_the_computers_processor() {
-    if cfg!(target_arch = "x86_64") && subc_os::windows_on_arm() {
+    if programs_emulated() {
         let _ = FIRST_INSTALL.set(AlphaTarget::WindowsArm64);
     }
 }

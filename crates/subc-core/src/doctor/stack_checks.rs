@@ -348,6 +348,22 @@ pub(super) fn macos_too_old(host: &dyn DoctorHost) -> Option<Finding> {
     })
 }
 
+/// `ck` is installed with the other programs, so it answers for all of them.
+/// Setup can't exchange them in place: an installation keeps its platform.
+pub(super) fn programs_emulated(host: &dyn DoctorHost) -> Option<Finding> {
+    host.programs_emulated().then(|| {
+        Finding::new(
+            "install.programs_emulated",
+            Layer::Install,
+            Severity::Warning,
+            "CortexKit's programs for x64 are installed on this computer, but it has an Arm processor. Some parts don't work that way, for example Automations.",
+            json!({
+                "hint": "Install the Arm programs: in a PowerShell window, run ck setup --uninstall, which keeps your settings and data, and then install CortexKit again.",
+            }),
+        )
+    })
+}
+
 fn app_finding(app: DamagedApp) -> Finding {
     let path = app.path.to_string_lossy().into_owned();
     let name = app.name;

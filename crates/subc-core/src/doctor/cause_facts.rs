@@ -18,6 +18,7 @@ pub(super) fn for_finding(id: &str, severity: Severity, evidence: &Json) -> Opti
         "install.app_changed" => APP_CHANGED,
         "install.app_link" => APP_LINK_CHANGED,
         "install.macos_too_old" => SYSTEM_TOO_OLD,
+        "install.programs_emulated" => PROGRAMS_EMULATED,
         "service.unknown" => SERVICE_STATE_UNKNOWN,
         "service.stopped" if evidence.get("start_blocked_by").is_some() => SERVICE_START_BLOCKED,
         "service.stopped" => SERVICE_STOPPED,

@@ -44,7 +44,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A little too much room under a spending limit while a Fonso works.** When a Fonso's program asks a paid model for a decision, the Spending Tracker can take the price from the money that it set aside for the Fonso's other work. Until the turn ends, and up to two minutes after it, other requests can go over the limit by the cost of those decisions. The total that you spent is always right, and a limit of zero isn't affected.
 
-**A reply that costs more than expected.** If one reply costs more than the Spending Tracker expected, it can let the next step start although that goes over your limit. Everything still counts at its real cost, so the step after that is stopped.
+**A reply that costs more than expected.** If one reply costs more than the Spending Tracker expected, it can let the next step start although that goes over your limit. Everything still counts at its real cost, and once the real costs are in, your limit stops the Fonso.
 
 **A question at a spending limit for a model that has just lost its price.** If a chat waits for your answer at a limit, and the model's price disappears from the model list before the chat is opened again, the question can count the step as free. The Fonso then goes on, although the step costs money, and also after a "Don't allow". This needs both things at once, and we haven't seen it cost anybody money. A repaired Model Runner is on its way.
 

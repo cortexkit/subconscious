@@ -1,6 +1,6 @@
 [package]
 name = "subc-daemon"
-version = "0.77.1"
+version = "0.77.2"
 edition = "2021"
 publish = true
 description = "Embeddable subc daemon: bootstrap, module supervision, and opaque-byte splice routing."
@@ -51,6 +51,7 @@ required-features = ["test-support"]
 
 [dependencies]
 base64 = "0.22"
+cortexkit-causes = "0.1.1"
 cortexkit-log = { version = "0.3.3" }
 cortexkit-paths = "0.1.1"
 cortexkit-project-identity = "0.1.7"

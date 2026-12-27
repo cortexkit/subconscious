@@ -1,0 +1,20 @@
+{
+  "code": "target_unavailable",
+  "detail": {
+    "causes": [
+      {
+        "code": "part_needs_update",
+        "group": "update",
+        "module": "subc",
+        "values": {
+          "module": {
+            "id": "health-only"
+          }
+        }
+      }
+    ],
+    "expected_back": false,
+    "reason": "role_not_provided"
+  },
+  "message": "module_id 'health-only' does not provide the requested target"
+}

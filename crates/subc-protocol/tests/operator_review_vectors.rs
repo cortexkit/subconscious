@@ -428,9 +428,17 @@ fn assert_module_refusal(case: &Case, code: &str, reason: &str) {
         "{}",
         case.name
     );
+    let (cause, group) = match reason {
+        "person" => ("verify_declined", "permission"),
+        "timeout" => ("verify_timed_out", "permission"),
+        "review_unsupported" => ("verify_failed", "defect"),
+        _ => panic!("no cause expectation for {reason}"),
+    };
     assert_eq!(
         parsed.detail,
-        Some(json!({"reason":reason})),
+        Some(json!({"reason": reason, "causes": [{
+            "code": cause, "group": group, "module": "subc"
+        }]})),
         "{}",
         case.name
     );

@@ -3,6 +3,8 @@
 ## 0.25.51
 
 - Linux: starting from the beginning after a forgotten vault password, and removing a waiting app, no longer stop with "These programs still run" because of a program that had just ended.
+- `ck upgrade --undo` says what gets lost before it begins, and asks at a terminal, also at the standard safety level. Until now that text only stood in the question that a stricter level asks. It also says that removed permissions *may* count again: one that your other computers know stays removed.
+- `ck-subc --causes` prints the service's cause list without starting the service. The same list is published alongside the release archives.
 - `ck config apply` and `ck config revert` take a plan's digest also without its `sha256:` in front. Until now they answered with the whole help text.
 
 ## 0.25.50

@@ -3,7 +3,7 @@ use super::{
     ControlHandler,
 };
 use crate::operator_apps::COMPILED_APP;
-use crate::operator_confirm::Outcome;
+use crate::operator_confirm::{Outcome, Reason};
 use serde::{de::DeserializeOwned, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fmt::Debug, fs, path::PathBuf};
@@ -242,13 +242,16 @@ fn pin_trust_samples(samples: &mut Samples) {
     for (name, outcome) in [
         (
             "app-trust-operator-declined.json",
-            Outcome::declined("person"),
+            Outcome::declined(Reason::Person),
         ),
         (
             "app-trust-no-presence.json",
-            Outcome::unavailable("no_presence"),
+            Outcome::unavailable(Reason::NoPresence),
         ),
-        ("app-trust-timeout.json", Outcome::unavailable("timeout")),
+        (
+            "app-trust-timeout.json",
+            Outcome::unavailable(Reason::Timeout),
+        ),
     ] {
         samples.pin_error_frame(name, outcome.frame(&request));
     }

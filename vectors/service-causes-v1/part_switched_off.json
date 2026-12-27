@@ -1,0 +1,20 @@
+{
+  "code": "target_unavailable",
+  "detail": {
+    "causes": [
+      {
+        "code": "part_switched_off",
+        "group": "settings",
+        "module": "subc",
+        "values": {
+          "module": {
+            "id": "disabled-recovery"
+          }
+        }
+      }
+    ],
+    "expected_back": false,
+    "state": "disabled"
+  },
+  "message": "module_id 'disabled-recovery' is supervised but not available (state=disabled, enabled=false, live=false)"
+}

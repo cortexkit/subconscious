@@ -199,7 +199,7 @@ impl OperatorConfirms {
             tokio::select! {
                 _ = tokio::time::sleep_until(timer_request.question_deadline) => {
                     let mut state = this.lock();
-                    this.end_shortcut(&mut state, timer_request.id, Outcome::unavailable("timeout"), "timeout");
+                    this.end_shortcut(&mut state, timer_request.id, Outcome::unavailable(Reason::Timeout), "timeout");
                 }
                 _ = ending.changed() => {}
             }
@@ -241,7 +241,7 @@ impl OperatorConfirms {
             self.end_shortcut(
                 &mut state,
                 request.id,
-                Outcome::unavailable("timeout"),
+                Outcome::unavailable(Reason::Timeout),
                 "timeout",
             );
             return Decision::Ended("timeout");
@@ -273,7 +273,7 @@ impl OperatorConfirms {
                 &mut state,
                 pending.request,
                 if expired {
-                    Outcome::unavailable("timeout")
+                    Outcome::unavailable(Reason::Timeout)
                 } else {
                     Outcome::from_provider(ProviderResult::Approved)
                 },
@@ -284,9 +284,9 @@ impl OperatorConfirms {
         }
         let now = Instant::now();
         let refusal = if request.phone.is_none() && state.stuck {
-            Some(Outcome::unavailable("provider_stuck"))
+            Some(Outcome::unavailable(Reason::ProviderStuck))
         } else if request.phone.is_none() && state.queue.len() >= 4 {
-            Some(Outcome::unavailable("queue_full"))
+            Some(Outcome::unavailable(Reason::QueueFull))
         } else if let RequestKind::Privileged { key, .. } = &request.kind {
             let now = (state.cooldown_clock)();
             state
@@ -303,7 +303,7 @@ impl OperatorConfirms {
         };
         #[cfg(test)]
         let refusal = if context.hooks.handoff_refused {
-            Some(Outcome::unavailable("queue_full"))
+            Some(Outcome::unavailable(Reason::QueueFull))
         } else {
             refusal
         };
@@ -369,7 +369,7 @@ impl OperatorConfirms {
                 self.end_shortcut(
                     &mut state,
                     request.id,
-                    Outcome::declined("caller_cancelled"),
+                    Outcome::declined(Reason::Withdrawn("caller_cancelled")),
                     "withdrawn",
                 );
                 Decision::Ended("withdrawn")
@@ -433,7 +433,7 @@ impl OperatorConfirms {
                 self.end_shortcut(
                     &mut state,
                     request.id,
-                    Outcome::unavailable("timeout"),
+                    Outcome::unavailable(Reason::Timeout),
                     "timeout",
                 );
             }

@@ -273,6 +273,7 @@ async fn stop_for_update_v1_vectors() {
     let mut error = refused_route_open(&handler, module.module_id(), 1).await;
     assert!(error["detail"]["until_ms"].is_u64(), "{error}");
     error["detail"]["until_ms"] = json!(until_ms);
+    crate::causes::tests::pin_route("part_busy", &error);
     // Keys are written sorted, whatever order this build's JSON map keeps.
     let mut recorded = serde_json::to_vec(&sort_json_keys(error.clone())).unwrap();
     recorded.push(b'\n');

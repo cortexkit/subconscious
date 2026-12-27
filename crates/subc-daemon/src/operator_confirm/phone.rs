@@ -19,7 +19,7 @@ const PHONE_MODULE: &str = "callosum";
 const CANCEL_QUEUE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(super) fn unavailable() -> Outcome {
-    Outcome::unavailable("phone_path_unavailable")
+    Outcome::unavailable(Reason::PhonePathUnavailable)
 }
 
 pub(crate) struct PhoneContext {
@@ -90,10 +90,10 @@ impl PhoneContext {
                         PresenceOutcome::Verified => {
                             Outcome::from_provider(ProviderResult::Approved)
                         }
-                        PresenceOutcome::Declined => Outcome::declined("person"),
+                        PresenceOutcome::Declined => Outcome::declined(Reason::Person),
                         PresenceOutcome::Unavailable => reply
                             .reason
-                            .map(Outcome::unavailable)
+                            .map(|reason| Outcome::unavailable(Reason::external(reason)))
                             .unwrap_or_else(unavailable),
                     },
                     Err(_) => unavailable(),
@@ -104,9 +104,9 @@ impl PhoneContext {
                 .as_ref()
                 .and_then(|detail| detail.get("reason"))
                 .and_then(serde_json::Value::as_str)
-                .map(|reason| Outcome::unavailable(reason.to_owned()))
+                .map(|reason| Outcome::unavailable(Reason::external(reason.to_owned())))
                 .unwrap_or_else(unavailable),
-            ModuleControlRpcOutcome::DeadlineElapsed => Outcome::unavailable("timeout"),
+            ModuleControlRpcOutcome::DeadlineElapsed => Outcome::unavailable(Reason::Timeout),
             _ => unavailable(),
         })
     }
@@ -317,7 +317,7 @@ impl OperatorConfirms {
                 biased;
                 _ = cancelled => return,
                 result = timeout_at(request.question_deadline, exchange) => {
-                    result.unwrap_or_else(|_| Outcome::unavailable("timeout"))
+                    result.unwrap_or_else(|_| Outcome::unavailable(Reason::Timeout))
                 }
             };
             let RequestKind::Module(key) = request.kind else {
@@ -333,9 +333,9 @@ impl OperatorConfirms {
                     |binding| {
                         let mut state = this.lock();
                         let outcome = if binding.is_none() {
-                            Outcome::declined("route_closed")
+                            Outcome::declined(Reason::Withdrawn("route_closed"))
                         } else if Instant::now() >= request.question_deadline {
-                            Outcome::unavailable("timeout")
+                            Outcome::unavailable(Reason::Timeout)
                         } else {
                             outcome
                         };

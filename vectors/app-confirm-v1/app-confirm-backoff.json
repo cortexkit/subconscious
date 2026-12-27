@@ -2,6 +2,16 @@
   "code": "operator_declined",
   "message": "operator confirmation refused",
   "detail": {
+    "causes": [
+      {
+        "code": "verify_wait_a_moment",
+        "group": "wait",
+        "module": "subc",
+        "values": {
+          "until": 1800000600000
+        }
+      }
+    ],
     "reason": "backoff",
     "retry_after_ms": 600000
   }

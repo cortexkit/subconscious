@@ -372,9 +372,9 @@ impl OperatorConfirms {
             if let Some(until) = state.backoff.get(&(module.to_owned(), principal.clone())) {
                 Some(backoff(*until - now))
             } else if state.modules.contains_key(module) {
-                Some(Outcome::unavailable("module_limit"))
+                Some(Outcome::unavailable(Reason::ModuleLimit))
             } else if pending_queue_count(&state) >= 4 {
-                Some(Outcome::unavailable("queue_full"))
+                Some(Outcome::unavailable(Reason::QueueFull))
             } else {
                 None
             };
@@ -382,7 +382,7 @@ impl OperatorConfirms {
             return vec![refusal.frame(frame)];
         }
         let Some(request_id) = state.reviews.next_request_id() else {
-            return vec![Outcome::unavailable("provider_error").frame(frame)];
+            return vec![Outcome::unavailable(Reason::ProviderError).frame(frame)];
         };
         let data = match FrozenReview::new(
             request_id,
@@ -398,7 +398,7 @@ impl OperatorConfirms {
             Err(CanonicalReviewError::Invalid(invalid)) => {
                 return vec![review_error(frame, invalid)]
             }
-            Err(_) => return vec![Outcome::unavailable("provider_error").frame(frame)],
+            Err(_) => return vec![Outcome::unavailable(Reason::ProviderError).frame(frame)],
         };
         let request_id = data.request_id.clone();
         let route = ReviewRoute {
@@ -764,7 +764,7 @@ impl OperatorConfirms {
                 Some("local_prompt"),
                 None,
             ),
-            End::Local(outcome) if outcome.reason.as_deref() == Some("timeout") => {
+            End::Local(outcome) if outcome.reason() == Some("timeout") => {
                 (ReviewEnded::Expired, "expired", None, None)
             }
             End::Local(outcome) if outcome.code == error_codes::OPERATOR_DECLINED => {
@@ -832,12 +832,12 @@ impl OperatorConfirms {
                         End::Decision(decision) if decision.approve => {
                             Outcome::from_provider(ProviderResult::Approved)
                         }
-                        End::Decision(_) => Outcome::declined("person"),
-                        End::Expired => Outcome::unavailable("timeout"),
-                        End::Withdrawn(reason) => Outcome::declined(reason),
+                        End::Decision(_) => Outcome::declined(Reason::Person),
+                        End::Expired => Outcome::unavailable(Reason::Timeout),
+                        End::Withdrawn(reason) => Outcome::declined(Reason::Withdrawn(reason)),
                         End::Unavailable => match local {
                             ServiceLocal::Failed(outcome) => outcome,
-                            _ => Outcome::unavailable("review_unsupported"),
+                            _ => Outcome::unavailable(Reason::ReviewUnsupported),
                         },
                         End::Local(_) => unreachable!(),
                     };
@@ -899,10 +899,10 @@ impl OperatorConfirms {
                 )
                 .expect("bounded review reply")
             }
-            End::Decision(_) => Outcome::declined("person").frame(reply_to),
-            End::Expired => Outcome::unavailable("timeout").frame(reply_to),
-            End::Withdrawn(reason) => Outcome::declined(reason).frame(reply_to),
-            End::Unavailable => Outcome::unavailable("review_unsupported").frame(reply_to),
+            End::Decision(_) => Outcome::declined(Reason::Person).frame(reply_to),
+            End::Expired => Outcome::unavailable(Reason::Timeout).frame(reply_to),
+            End::Withdrawn(reason) => Outcome::declined(Reason::Withdrawn(reason)).frame(reply_to),
+            End::Unavailable => Outcome::unavailable(Reason::ReviewUnsupported).frame(reply_to),
             End::Local(_) => unreachable!(),
         };
         let egress = ctx.egress;

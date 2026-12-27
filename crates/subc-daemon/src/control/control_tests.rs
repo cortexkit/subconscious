@@ -7570,16 +7570,17 @@ async fn route_open_module_rejection_with_daemon_code_carries_no_daemon_origin()
     .await;
     // The module sets the origin bit on its own rejection too: neither
     // the bit nor the daemon code may survive the relay as daemon-owned.
+    let detail = json!({"causes": [{"code": "module_busy", "group": "wait", "module": "example", "future_member": true}]});
     let rejection = Frame::build(
         FrameType::Error,
         crate::router::daemon_error_flags(),
         0,
         0,
         bind.header.corr,
-        serde_json::to_vec(&ErrorBody::new(
-            "module_reloading",
-            "module refused route.bind",
-        ))
+        serde_json::to_vec(
+            &ErrorBody::new("module_reloading", "module refused route.bind")
+                .with_detail(detail.clone()),
+        )
         .unwrap(),
     )
     .unwrap();
@@ -7592,6 +7593,7 @@ async fn route_open_module_rejection_with_daemon_code_carries_no_daemon_origin()
     assert_eq!(response.len(), 1);
     assert_eq!(response[0].header.ty, FrameType::Error);
     assert_eq!(parse_error(&response[0])["code"], "module_reloading");
+    assert_eq!(parse_error(&response[0])["detail"], detail);
     assert!(
         !response[0].header.flags.is_daemon_origin(),
         "a module's own rejection must not carry daemon origin: {:?}",
@@ -7752,7 +7754,10 @@ async fn route_open_role_mismatch_is_final() {
         "../../../subc-protocol/tests/golden/error_body_role_not_provided.json"
     ))
     .unwrap();
-    assert_eq!(parse_error(&response[0]), expected);
+    let mut actual = parse_error(&response[0]);
+    crate::causes::tests::pin_route("part_needs_update", &actual);
+    actual["detail"].as_object_mut().unwrap().remove("causes");
+    assert_eq!(actual, expected);
     assert!(module_rx.try_recv().is_err());
 }
 

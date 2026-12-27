@@ -895,6 +895,15 @@ async fn a_new_daemon_registers_a_pre_diet_manifest_with_its_fields_present() {
     assert_tool_names(&modules[0], &["legacy_tool"]);
 }
 
+/// The refusal's detail without its cause, which must say that the module is only
+/// starting: this service has no configuration, so it can't rule out a provider.
+fn starting_detail(refused: ErrorBody) -> serde_json::Value {
+    let mut detail = refused.detail.unwrap();
+    let causes = detail.as_object_mut().unwrap().remove("causes").unwrap();
+    assert_eq!(causes[0]["code"], "part_starting", "{causes}");
+    detail
+}
+
 // A module that declares a capability `need: required` is held not-ready, and
 // refused `module_warming` at route.open, while no registered module provides
 // that capability. The hold lifts as soon as a provider registers, with no
@@ -939,7 +948,7 @@ async fn required_capability_unprovided_refuses_until_a_provider_registers() {
     let refused =
         route_open_expect_refused(&mut client, &mut consumer, &project, consumer_id, 103).await;
     assert_eq!(refused.code, "module_warming");
-    assert_eq!(refused.detail, Some(expected_detail));
+    assert_eq!(starting_detail(refused), expected_detail);
 
     let counters = server_describe_counters(&server, 104).await;
     assert_eq!(
@@ -1029,11 +1038,11 @@ async fn required_capability_provider_leaving_refuses_new_opens_but_keeps_bound_
         route_open_expect_refused(&mut client, &mut consumer, &project, consumer_id, 205).await;
     assert_eq!(refused.code, "module_warming");
     assert_eq!(
-        refused.detail,
-        Some(serde_json::json!({
+        starting_detail(refused),
+        serde_json::json!({
             "reason": "required_capability_unprovided",
             "capability": "reqcap-leave/v1",
-        }))
+        })
     );
 
     let request = br#"{"jsonrpc":"2.0","id":"after-leave","method":"a"}"#;

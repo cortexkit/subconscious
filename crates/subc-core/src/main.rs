@@ -7,6 +7,10 @@ use cortexkit_log::{Config, SegmentRetention};
 
 fn main() {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if args == ["--causes"] {
+        print!("{}", subc_daemon::CAUSES_JSON);
+        return;
+    }
     // Upgrade executes exactly this standalone probe, even when the active
     // daemon itself was started with resume flags. No startup code runs for it.
     if args == ["--build-info"] {
@@ -200,6 +204,7 @@ fn startup(args: &[OsString], resume_requested: bool) {
               flags:\n  \
                 --version   print the version and exit\n  \
                 --build-info print offline CortexKit version and build identity as JSON\n  \
+                --causes     print the service's cause list as JSON, without starting it\n  \
                 --config-store-root <absolute path> service-pinned configuration authority store\n  \
                 --help      print this and exit\n\n\
              To inspect or control a running service use `ck` (`ck module list`,\n\

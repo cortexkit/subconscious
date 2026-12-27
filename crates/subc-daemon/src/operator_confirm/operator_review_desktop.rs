@@ -621,7 +621,21 @@ async fn assert_answer(peer: &mut Peer, corr: u64, input: Value, outcome: &str) 
 fn assert_refusal(reply: &Value, code: &str, reason: Option<&str>) {
     assert_eq!(reply["code"], code);
     if let Some(reason) = reason {
-        assert_eq!(reply["detail"], json!({"reason":reason}));
+        let (cause, group) = match reason {
+            "busy" | "provider_stuck" => ("verify_another_open", "wait"),
+            "person" => ("verify_declined", "permission"),
+            "check_failed" | "provider_error" | "review_unsupported" => ("verify_failed", "defect"),
+            "no_presence" => ("verify_nobody_here", "permission"),
+            "unsupported_platform" => ("verify_not_possible", "other"),
+            "account_without_password" => ("verify_no_password", "sign_in"),
+            _ => panic!("no cause expectation for {reason}"),
+        };
+        assert_eq!(
+            reply["detail"],
+            json!({"reason": reason, "causes": [{
+                "code": cause, "group": group, "module": "subc"
+            }]})
+        );
     }
 }
 

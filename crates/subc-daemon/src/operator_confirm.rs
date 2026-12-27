@@ -434,16 +434,16 @@ mod os_outcome_tests {
             );
         }
         assert_eq!(
-            Gate::from_operator_outcome(&Outcome::declined("backoff")),
+            Gate::from_operator_outcome(&Outcome::declined(Reason::Backoff)),
             Gate::Declined
         );
         assert_eq!(
-            Gate::from_operator_outcome(&Outcome::unavailable("queue_full")),
+            Gate::from_operator_outcome(&Outcome::unavailable(Reason::QueueFull)),
             Gate::Unavailable
         );
         // Nobody answered. The question itself stood on the screen.
         assert_eq!(
-            Gate::from_operator_outcome(&Outcome::unavailable("timeout")),
+            Gate::from_operator_outcome(&Outcome::unavailable(Reason::Timeout)),
             Gate::Declined
         );
     }
@@ -489,7 +489,7 @@ mod os_outcome_tests {
         );
         let refusal = Outcome::from_provider(root_error);
         assert_eq!(refusal.code, error_codes::OPERATOR_PRESENCE_UNAVAILABLE);
-        assert_eq!(refusal.reason.as_deref(), Some("root_user"));
+        assert_eq!(refusal.reason(), Some("root_user"));
         assert_eq!(os_outcome(Os::NoPresence), ProviderResult::NoPresence);
         assert_eq!(os_outcome(Os::SetupRequired), ProviderResult::SetupRequired);
         // The presence crate and the texts for the person each name this reason.
@@ -497,13 +497,10 @@ mod os_outcome_tests {
             reason: subc_presence::ACCOUNT_WITHOUT_PASSWORD,
         }));
         assert_eq!(refusal.code, error_codes::OPERATOR_PRESENCE_UNAVAILABLE);
-        assert_eq!(refusal.reason.as_deref(), Some(ACCOUNT_WITHOUT_PASSWORD));
+        assert_eq!(refusal.reason(), Some(ACCOUNT_WITHOUT_PASSWORD));
         let refusal = Outcome::from_provider(ProviderResult::SetupRequired);
         assert_eq!(refusal.code, error_codes::OPERATOR_PRESENCE_UNAVAILABLE);
-        assert_eq!(
-            refusal.reason.as_deref(),
-            Some("operator_prompt_setup_required")
-        );
+        assert_eq!(refusal.reason(), Some("operator_prompt_setup_required"));
         assert_eq!(
             os_outcome(Os::UnsupportedPlatform),
             ProviderResult::UnsupportedPlatform
@@ -524,9 +521,113 @@ mod os_outcome_tests {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) enum Reason {
+    ModuleControlApproval,
+    Person,
+    NotAuthenticated,
+    Backoff,
+    Withdrawn(&'static str),
+    Timeout,
+    QueueWait,
+    ProviderStuck,
+    ModuleLimit,
+    QueueFull,
+    Busy,
+    NoPresence,
+    SetupRequired,
+    AccountWithoutPassword,
+    UnsupportedPlatform,
+    RootUser,
+    AppOnly,
+    ProviderError,
+    PhonePathUnavailable,
+    ReviewUnsupported,
+    CheckFailed,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    StagedUpgrade(StagedApprovalRefusal),
+    External(Cow<'static, str>),
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StagedApprovalRefusal {
+    Clock,
+    PromptText,
+    Expired,
+    AlreadyApproved,
+    Id,
+    Body,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl StagedApprovalRefusal {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Clock => "approval_clock",
+            Self::PromptText => "prompt_text",
+            Self::Expired => "approval_expired",
+            Self::AlreadyApproved => "already_approved",
+            Self::Id => "approval_id",
+            Self::Body => "approval_body",
+        }
+    }
+
+    fn cause(self) -> Option<cortexkit_causes::Cause> {
+        use crate::causes::*;
+        Some(new(match self {
+            Self::Expired => VERIFY_WITHDRAWN,
+            Self::Clock | Self::PromptText | Self::Id | Self::Body => VERIFY_FAILED,
+            Self::AlreadyApproved => return None,
+        }))
+    }
+}
+
+impl Reason {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::ModuleControlApproval => "module_control_approval",
+            Self::Person => "person",
+            Self::NotAuthenticated => NOT_AUTHENTICATED,
+            Self::Backoff => "backoff",
+            Self::Withdrawn(reason) => reason,
+            Self::Timeout => "timeout",
+            Self::QueueWait => "queue_wait",
+            Self::ProviderStuck => "provider_stuck",
+            Self::ModuleLimit => "module_limit",
+            Self::QueueFull => "queue_full",
+            Self::Busy => "busy",
+            Self::NoPresence => "no_presence",
+            Self::SetupRequired => "operator_prompt_setup_required",
+            Self::AccountWithoutPassword => subc_control::operator_prompt::ACCOUNT_WITHOUT_PASSWORD,
+            Self::UnsupportedPlatform => "unsupported_platform",
+            Self::RootUser => "root_user",
+            Self::AppOnly => "app_only",
+            Self::ProviderError => "provider_error",
+            Self::PhonePathUnavailable => "phone_path_unavailable",
+            Self::ReviewUnsupported => "review_unsupported",
+            Self::CheckFailed => "check_failed",
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            Self::StagedUpgrade(reason) => reason.as_str(),
+            Self::External(reason) => reason,
+        }
+    }
+
+    // Providers and connected devices already send free-form reason strings.
+    // Preserve their words without treating an unfamiliar reason as a person's refusal.
+    fn external(reason: impl Into<Cow<'static, str>>) -> Self {
+        let reason = reason.into();
+        match reason.as_ref() {
+            "root_user" => Self::RootUser,
+            subc_control::operator_prompt::ACCOUNT_WITHOUT_PASSWORD => Self::AccountWithoutPassword,
+            _ => Self::External(reason),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct Outcome {
     pub code: &'static str,
-    reason: Option<Cow<'static, str>>,
+    reason: Option<Reason>,
     pub(crate) module_control_grant: Option<ModuleControlGrant>,
     retry_after_ms: Option<u64>,
     os_error_domain: Option<String>,
@@ -542,14 +643,85 @@ pub(crate) struct Outcome {
 /// The message of an approval that was refused without a question.
 const TOO_MANY_DECLINES: &str = "Nobody was asked: too many recent declines.";
 
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn backoff_detail(retry_after_ms: u64) -> serde_json::Value {
+    crate::causes::with_cause(
+        Some(legacy_backoff_detail(retry_after_ms)),
+        backoff_cause(retry_after_ms, std::time::SystemTime::now()),
+    )
+    .expect("backoff detail is always present")
+}
+
+fn legacy_backoff_detail(retry_after_ms: u64) -> serde_json::Value {
     serde_json::json!({"reason": "backoff", "retry_after_ms": retry_after_ms})
 }
 
+fn backoff_cause(retry_after_ms: u64, now: std::time::SystemTime) -> cortexkit_causes::Cause {
+    // The existing delay is relative; translated messages need an absolute time.
+    let until = crate::stderr_tail::unix_ms(now)
+        .saturating_add(retry_after_ms)
+        .min((1 << 53) - 1);
+    crate::causes::new(crate::causes::VERIFY_WAIT_A_MOMENT)
+        .with_value("until", cortexkit_causes::Value::time(until))
+}
+
 impl Outcome {
+    fn reason(&self) -> Option<&str> {
+        self.reason.as_ref().map(Reason::as_str)
+    }
+
+    pub(crate) fn cause(&self, now: std::time::SystemTime) -> Option<cortexkit_causes::Cause> {
+        use crate::causes::*;
+        let definition = match &self.reason {
+            None => {
+                return (self.code == "dangerous_from_terminal").then(|| new(VERIFY_ONLY_IN_APP))
+            }
+            Some(reason) => match reason {
+                Reason::ModuleControlApproval => return None,
+                Reason::Person => VERIFY_DECLINED,
+                Reason::NotAuthenticated => VERIFY_WRONG_PASSWORD,
+                Reason::Backoff => {
+                    return self.retry_after_ms.map(|delay| backoff_cause(delay, now))
+                }
+                Reason::Withdrawn(_) => VERIFY_WITHDRAWN,
+                Reason::Timeout | Reason::QueueWait => VERIFY_TIMED_OUT,
+                Reason::ProviderStuck | Reason::ModuleLimit | Reason::QueueFull | Reason::Busy => {
+                    VERIFY_ANOTHER_OPEN
+                }
+                Reason::NoPresence => VERIFY_NOBODY_HERE,
+                Reason::SetupRequired => VERIFY_NEEDS_SETUP,
+                Reason::AccountWithoutPassword => VERIFY_NO_PASSWORD,
+                Reason::UnsupportedPlatform | Reason::RootUser => VERIFY_NOT_POSSIBLE,
+                Reason::AppOnly => VERIFY_ONLY_IN_APP,
+                Reason::ProviderError
+                | Reason::PhonePathUnavailable
+                | Reason::ReviewUnsupported
+                | Reason::CheckFailed => VERIFY_FAILED,
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                Reason::StagedUpgrade(reason) => return reason.cause(),
+                Reason::External(raw) => match raw.as_ref() {
+                    NOT_AUTHENTICATED => VERIFY_WRONG_PASSWORD,
+                    "timeout" | "queue_wait" => VERIFY_TIMED_OUT,
+                    "route_closed" | "module_closed" | "caller_cancelled" | "shutdown" => {
+                        VERIFY_WITHDRAWN
+                    }
+                    "no_presence" => VERIFY_NOBODY_HERE,
+                    "provider_stuck" | "module_limit" | "queue_full" | "busy" => {
+                        VERIFY_ANOTHER_OPEN
+                    }
+                    "operator_prompt_setup_required" => VERIFY_NEEDS_SETUP,
+                    "unsupported_platform" => VERIFY_NOT_POSSIBLE,
+                    "app_only" | "dangerous_from_terminal" => VERIFY_ONLY_IN_APP,
+                    _ => VERIFY_FAILED,
+                },
+            },
+        };
+        Some(new(definition))
+    }
+
     fn presence_answer(&self) -> Option<subc_protocol::session::PresenceOutcome> {
         use subc_protocol::session::PresenceOutcome;
-        match (self.code, self.reason.as_deref()) {
+        match (self.code, self.reason()) {
             ("confirmed", _) => Some(PresenceOutcome::Verified),
             (error_codes::OPERATOR_DECLINED, Some("person")) => Some(PresenceOutcome::Declined),
             _ => None,
@@ -559,16 +731,16 @@ impl Outcome {
     /// For how long nobody is asked any more, if that is why this was refused.
     pub(crate) fn backoff_ms(&self) -> Option<u64> {
         self.retry_after_ms
-            .filter(|_| self.reason.as_deref() == Some("backoff"))
+            .filter(|_| self.reason() == Some("backoff"))
     }
 
     /// What a refused approval of settings tells in addition, for the answers that
     /// weren't a person's "no". An approval has an error code of its own.
     pub(crate) fn not_a_no(&self) -> Option<(&'static str, serde_json::Value)> {
         if let Some(retry_after_ms) = self.backoff_ms() {
-            return Some((TOO_MANY_DECLINES, backoff_detail(retry_after_ms)));
+            return Some((TOO_MANY_DECLINES, legacy_backoff_detail(retry_after_ms)));
         }
-        match self.reason.as_deref() {
+        match self.reason() {
             Some(NOT_AUTHENTICATED) => Some((
                 "The password was wrong, or the question was closed.",
                 serde_json::json!({"reason": NOT_AUTHENTICATED}),
@@ -581,10 +753,10 @@ impl Outcome {
         }
     }
 
-    pub(crate) fn unavailable(reason: impl Into<Cow<'static, str>>) -> Self {
+    pub(crate) fn unavailable(reason: Reason) -> Self {
         Self {
             code: error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
-            reason: Some(reason.into()),
+            reason: Some(reason),
             module_control_grant: None,
             retry_after_ms: None,
             os_error_domain: None,
@@ -595,10 +767,10 @@ impl Outcome {
             staged_expires_at: None,
         }
     }
-    pub(crate) fn declined(reason: &'static str) -> Self {
+    pub(crate) fn declined(reason: Reason) -> Self {
         Self {
             code: error_codes::OPERATOR_DECLINED,
-            reason: Some(reason.into()),
+            reason: Some(reason),
             module_control_grant: None,
             retry_after_ms: None,
             os_error_domain: None,
@@ -641,26 +813,26 @@ impl Outcome {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 staged_expires_at: None,
             },
-            ProviderResult::Declined => Self::declined("person"),
-            ProviderResult::Unavailable => Self::unavailable("provider_error"),
+            ProviderResult::Declined => Self::declined(Reason::Person),
+            ProviderResult::Unavailable => Self::unavailable(Reason::ProviderError),
             // Somebody was asked and couldn't prove who they are. That is refused
             // like a decline, but only `person` counts as one.
             ProviderResult::ProviderError {
                 reason: NOT_AUTHENTICATED,
-            } => Self::declined(NOT_AUTHENTICATED),
-            ProviderResult::ProviderError { reason } => Self::unavailable(reason),
-            ProviderResult::UnsupportedPlatform => Self::unavailable("unsupported_platform"),
-            ProviderResult::NoPresence => Self::unavailable("no_presence"),
-            ProviderResult::SetupRequired => Self::unavailable("operator_prompt_setup_required"),
+            } => Self::declined(Reason::NotAuthenticated),
+            ProviderResult::ProviderError { reason } => Self::unavailable(Reason::external(reason)),
+            ProviderResult::UnsupportedPlatform => Self::unavailable(Reason::UnsupportedPlatform),
+            ProviderResult::NoPresence => Self::unavailable(Reason::NoPresence),
+            ProviderResult::SetupRequired => Self::unavailable(Reason::SetupRequired),
             ProviderResult::LocalAuthenticationError {
                 failure,
                 domain,
                 code,
             } => {
                 let mut outcome = match failure {
-                    OperatorOsErrorKind::Declined => Self::declined("person"),
-                    OperatorOsErrorKind::NoPresence => Self::unavailable("no_presence"),
-                    OperatorOsErrorKind::ProviderError => Self::unavailable("provider_error"),
+                    OperatorOsErrorKind::Declined => Self::declined(Reason::Person),
+                    OperatorOsErrorKind::NoPresence => Self::unavailable(Reason::NoPresence),
+                    OperatorOsErrorKind::ProviderError => Self::unavailable(Reason::ProviderError),
                 };
                 outcome.os_error_domain = Some(domain);
                 outcome.os_error_code = Some(code);
@@ -669,6 +841,10 @@ impl Outcome {
         }
     }
     pub(crate) fn frame(self, request: &Frame) -> Frame {
+        self.frame_at(request, std::time::SystemTime::now())
+    }
+
+    fn frame_at(self, request: &Frame, now: std::time::SystemTime) -> Frame {
         // A refusal is the daemon's own answer to the client's request, so
         // its ERROR carries the daemon-origin bit; a confirmation is a plain
         // response and keeps the control flags.
@@ -686,7 +862,7 @@ impl Outcome {
             )
         } else {
             let mut error = ErrorBody::new(self.code, "operator confirmation refused");
-            if let Some(reason) = self.reason {
+            if let Some(reason) = self.reason() {
                 let detail = match self.retry_after_ms {
                     Some(retry_after_ms) => {
                         serde_json::json!({"reason": reason, "retry_after_ms": retry_after_ms})
@@ -695,11 +871,26 @@ impl Outcome {
                 };
                 error = error.with_detail(detail);
             }
-            (
-                FrameType::Error,
-                serde_json::to_vec(&error).expect("serializable error"),
-                true,
-            )
+            if let Some(cause) = self.cause(now) {
+                error.detail = crate::causes::with_cause(error.detail, cause);
+                if let Some(detail) = error.detail.as_mut() {
+                    detail.sort_all_objects();
+                }
+            }
+            let mut body = serde_json::to_vec(&error).expect("serializable error");
+            // A device's free-form reason can fill a whole frame. Adding a cause
+            // must not replace a refusal that previously fitted with a different one.
+            if body.len() > subc_protocol::MAX_FRAME_BODY_LEN as usize {
+                if let Some(detail) = error
+                    .detail
+                    .as_mut()
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    detail.remove("causes");
+                }
+                body = serde_json::to_vec(&error).expect("serializable error");
+            }
+            (FrameType::Error, body, true)
         };
         let flags = if daemon_origin {
             crate::router::daemon_error_flags()
@@ -708,7 +899,7 @@ impl Outcome {
         };
         // A phone reason can fit in its reply but not in the larger error body.
         if body.len() > subc_protocol::MAX_FRAME_BODY_LEN as usize {
-            return phone::unavailable().frame(request);
+            return phone::unavailable().frame_at(request, now);
         }
         Frame::build_with_version(
             request.header.ver,
@@ -730,7 +921,7 @@ impl crate::config_gate::PresenceDecision {
             error_codes::OPERATOR_DECLINED => Self::Declined,
             // Keep the settings refusal code when an unanswered question ends.
             // The caller uses the outcome to explain that nobody declined it.
-            _ if outcome.reason.as_deref() == Some("timeout") => Self::Declined,
+            _ if outcome.reason() == Some("timeout") => Self::Declined,
             _ => Self::Unavailable,
         }
     }
@@ -745,7 +936,7 @@ fn retry_after_ms(remaining: Duration) -> u64 {
 
 /// Every refusal of this kind says when it is worth trying again.
 fn backoff(remaining: Duration) -> Outcome {
-    Outcome::declined("backoff").with_retry_after_ms(retry_after_ms(remaining))
+    Outcome::declined(Reason::Backoff).with_retry_after_ms(retry_after_ms(remaining))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -790,7 +981,7 @@ fn audit_with_presence(
     device: Option<&str>,
     presence: PresenceAudit<'_>,
 ) {
-    let reason = match (module_id, outcome.reason.as_deref()) {
+    let reason = match (module_id, outcome.reason()) {
         (subc_control::ops::APP_OPEN, Some("backoff")) => "asked too often; wait for the cooldown",
         (_, reason) => reason.unwrap_or_default(),
     };
@@ -898,7 +1089,7 @@ impl ModuleControlGrant {
 
     pub(crate) fn audit_operation(self, operation: &str, text: &str, caller: &str) {
         let outcome = Outcome {
-            reason: Some("module_control_approval".into()),
+            reason: Some(Reason::ModuleControlApproval),
             module_control_grant: Some(self),
             ..Outcome::from_provider(ProviderResult::Approved)
         };
@@ -1283,7 +1474,7 @@ impl OperatorConfirms {
         } else if !valid_summary(&request.summary) {
             Some(Outcome::refusal(error_codes::OPERATOR_SUMMARY_INVALID))
         } else if app_only_refusal {
-            Some(Outcome::unavailable("app_only"))
+            Some(Outcome::unavailable(Reason::AppOnly))
         } else if let Some(until) = state
             .backoff
             .get(&(module_id.to_owned(), principal.clone()))
@@ -1292,12 +1483,12 @@ impl OperatorConfirms {
         {
             Some(backoff(until - now))
         } else if shortcut.is_none() && phone.is_none() && state.stuck {
-            Some(Outcome::unavailable("provider_stuck"))
+            Some(Outcome::unavailable(Reason::ProviderStuck))
         } else if state.modules.contains_key(module_id) {
-            Some(Outcome::unavailable("module_limit"))
+            Some(Outcome::unavailable(Reason::ModuleLimit))
         } else if shortcut.is_none() && phone.is_none() && review::pending_queue_count(&state) >= 4
         {
-            Some(Outcome::unavailable("queue_full"))
+            Some(Outcome::unavailable(Reason::QueueFull))
         } else {
             None
         };
@@ -1559,9 +1750,9 @@ impl OperatorConfirms {
             let refusal = if let Some(until) = state.cooldowns.get(&key) {
                 Some(backoff(*until - now))
             } else if shortcut.is_none() && state.stuck {
-                Some(Outcome::unavailable("provider_stuck"))
+                Some(Outcome::unavailable(Reason::ProviderStuck))
             } else if shortcut.is_none() && review::pending_queue_count(&state) >= 4 {
-                Some(Outcome::unavailable("queue_full"))
+                Some(Outcome::unavailable(Reason::QueueFull))
             } else {
                 None
             };
@@ -1618,7 +1809,7 @@ impl OperatorConfirms {
         };
         receive
             .await
-            .unwrap_or_else(|_| Outcome::unavailable("provider_error"))
+            .unwrap_or_else(|_| Outcome::unavailable(Reason::ProviderError))
     }
 
     fn enqueue(self: &Arc<Self>, state: &mut State, pending: Arc<Request>) {
@@ -1672,8 +1863,8 @@ impl OperatorConfirms {
             // ends the question says so with `false`.
             outcome.confirmed_here.get_or_insert(false);
         }
-        let person_declined = outcome.code == error_codes::OPERATOR_DECLINED
-            && outcome.reason.as_deref() == Some("person");
+        let person_declined =
+            outcome.code == error_codes::OPERATOR_DECLINED && outcome.reason() == Some("person");
         if request.review.is_some() && outcome.service_answered_on.is_none() {
             self.settle_local_service_review(state, request.id, &outcome);
             if started.is_some() && outcome.presence_answer().is_some() {
@@ -1803,7 +1994,12 @@ impl OperatorConfirms {
             .map(|(id, _)| *id)
             .collect();
         for id in ids {
-            self.end_shortcut(&mut state, id, Outcome::declined(reason), "withdrawn");
+            self.end_shortcut(
+                &mut state,
+                id,
+                Outcome::declined(Reason::Withdrawn(reason)),
+                "withdrawn",
+            );
             matched = true;
         }
         let ids: Vec<_> = state
@@ -1813,14 +2009,20 @@ impl OperatorConfirms {
             .map(|(id, _)| *id)
             .collect();
         for id in ids {
-            self.end_phone(&mut state, id, Outcome::declined(reason));
+            self.end_phone(&mut state, id, Outcome::declined(Reason::Withdrawn(reason)));
             matched = true;
         }
         let mut index = 0;
         while index < state.queue.len() {
             if predicate(&state.queue[index]) {
                 let request = state.queue.remove(index).expect("queue index");
-                self.commit(&mut state, request, Outcome::declined(reason), None, false);
+                self.commit(
+                    &mut state,
+                    request,
+                    Outcome::declined(Reason::Withdrawn(reason)),
+                    None,
+                    false,
+                );
                 matched = true;
             } else {
                 index += 1;
@@ -1844,7 +2046,7 @@ impl OperatorConfirms {
             self.commit_with_presence(
                 &mut state,
                 request,
-                Outcome::declined(reason),
+                Outcome::declined(Reason::Withdrawn(reason)),
                 started,
                 shown,
                 presence,
@@ -1957,7 +2159,7 @@ impl OperatorConfirms {
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             let local_expired = false;
             let mut outcome = if expired || local_expired {
-                Outcome::unavailable("timeout")
+                Outcome::unavailable(Reason::Timeout)
             } else {
                 Outcome::from_provider(result)
             };
@@ -2022,7 +2224,7 @@ impl OperatorConfirms {
                         self.commit(
                             &mut state,
                             request,
-                            Outcome::unavailable("queue_wait"),
+                            Outcome::unavailable(Reason::QueueWait),
                             None,
                             false,
                         );
@@ -2036,7 +2238,7 @@ impl OperatorConfirms {
                         && (a.request.question_deadline <= now
                             || a.local_deadline(timeout).is_some_and(|at| at <= now))
                 }) {
-                    let timeout = Outcome::unavailable("timeout");
+                    let timeout = Outcome::unavailable(Reason::Timeout);
                     if !active.local_finished() {
                         active.withdrawn.get_or_insert((now, "timeout"));
                     }
@@ -2086,7 +2288,7 @@ impl OperatorConfirms {
                         self.commit(
                             &mut state,
                             request,
-                            Outcome::unavailable("provider_stuck"),
+                            Outcome::unavailable(Reason::ProviderStuck),
                             None,
                             false,
                         );

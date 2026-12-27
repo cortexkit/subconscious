@@ -109,6 +109,8 @@ public struct SubcError: Error {
     public let message: String
     public let code: String?
     public let closeReason: RouteCloseReason?
+    /// The complete JSON `detail` member from the service, including any causes.
+    public fileprivate(set) var detail: Data?
     /// The daemon's verdict on whether a refused target will come back; nil when
     /// the refusal doesn't say.
     public fileprivate(set) var expectedBack: Bool?
@@ -1122,7 +1124,10 @@ public final class SubcClient {
         let message = String(data: body, encoding: .utf8) ?? "<binary>"
         let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
         var error = SubcError(message: "\(prefix): \(message)", code: object?["code"] as? String)
-        error.expectedBack = wireBoolean((object?["detail"] as? [String: Any])?["expected_back"])
+        if let detail = object?["detail"] {
+            error.detail = try? JSONSerialization.data(withJSONObject: detail, options: [.fragmentsAllowed])
+            error.expectedBack = wireBoolean((detail as? [String: Any])?["expected_back"])
+        }
         return error
     }
 }

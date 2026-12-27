@@ -2582,12 +2582,23 @@ pub(super) fn explain_decline(
     error: GateError,
     outcome: &crate::operator_confirm::Outcome,
 ) -> GateError {
-    match outcome.not_a_no() {
+    let mut error = match outcome.not_a_no() {
         Some((message, detail)) if error.code == "approval_declined" => {
             GateError::new(&error.code, message).with_wire_detail(detail)
         }
         _ => error,
+    };
+    if matches!(
+        error.code.as_str(),
+        "approval_declined" | "approval_surface_unavailable"
+    ) {
+        if let Some(cause) = outcome.cause(std::time::SystemTime::now()) {
+            error.wire_detail =
+                crate::causes::with_cause(error.wire_detail.map(|detail| *detail), cause)
+                    .map(Box::new);
+        }
     }
+    error
 }
 
 fn config_os_prompt_available(provider_ready: bool, policy_present: bool) -> bool {

@@ -1,0 +1,19 @@
+{
+  "code": "module_warming",
+  "detail": {
+    "causes": [
+      {
+        "code": "part_starting",
+        "group": "wait",
+        "module": "subc",
+        "values": {
+          "module": {
+            "id": "not-ready-recovery"
+          }
+        }
+      }
+    ],
+    "reason": "declared_not_ready"
+  },
+  "message": "module_id 'not-ready-recovery' is registered and has declared itself not ready; retry"
+}

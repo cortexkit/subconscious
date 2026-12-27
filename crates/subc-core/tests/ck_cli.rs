@@ -3704,6 +3704,29 @@ fn setup_owned_newer_daemon_refuses_even_when_configuration_is_correct() {
 }
 
 #[test]
+fn daemon_causes_prints_the_release_list_without_starting() {
+    let root = TempDir::new("daemon-offline-causes");
+    let absent = root.join("not-created");
+    let output = Command::new(env!("CARGO_BIN_EXE_ck-subc"))
+        .arg("--causes")
+        .env("HOME", &absent)
+        .env("USERPROFILE", &absent)
+        .env("XDG_CONFIG_HOME", &absent)
+        .env("XDG_DATA_HOME", &absent)
+        .env("XDG_RUNTIME_DIR", &absent)
+        .env("SUBC_CGROUP_PLACEMENT", "invalid-must-not-be-read")
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+    assert_eq!(
+        output.stdout,
+        include_bytes!("../../subc-daemon/causes-subc.json")
+    );
+    assert!(!absent.exists());
+}
+
+#[test]
 fn daemon_build_info_is_offline_and_reports_the_core_release() {
     let root = TempDir::new("daemon-offline-build-info");
     let config_home = root.join("config");

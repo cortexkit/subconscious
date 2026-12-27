@@ -1,0 +1,13 @@
+{
+  "code": "dangerous_from_terminal",
+  "detail": {
+    "causes": [
+      {
+        "code": "verify_only_in_app",
+        "group": "permission",
+        "module": "subc"
+      }
+    ]
+  },
+  "message": "operator confirmation refused"
+}

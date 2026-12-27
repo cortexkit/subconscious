@@ -88,14 +88,13 @@ impl Audit {
         };
         let nobody = remote.outcome == "timeout" || remote.reason == Some("timed_out");
         let here = local
-            .reason
-            .as_deref()
+            .reason()
             .filter(|_| local.code == error_codes::OPERATOR_PRESENCE_UNAVAILABLE)
             .filter(|reason| ["no_presence", "provider_error"].contains(reason))?;
         nobody.then(|| {
             tracing::info!(target: "subc_daemon::operator_confirm", reason = here,
                 "nobody answered on a device, and this computer could not show the question");
-            Outcome::unavailable("timeout")
+            Outcome::unavailable(Reason::Timeout)
         })
     }
 }
@@ -247,7 +246,7 @@ fn remote_answer(
             let (outcome, answer) = if reply.outcome == PresenceOutcome::Verified {
                 ("verified", Outcome::from_provider(ProviderResult::Approved))
             } else {
-                ("declined", Outcome::declined("person"))
+                ("declined", Outcome::declined(Reason::Person))
             };
             (outcome, Some((answer, device)))
         }
@@ -369,7 +368,7 @@ impl OperatorConfirms {
         active.any_device_audit = Audit::Asked(audit);
         let now = Instant::now();
         let (outcome, device) = if route_closed {
-            (Outcome::declined("route_closed"), None)
+            (Outcome::declined(Reason::Withdrawn("route_closed")), None)
         } else if let Some((outcome, device)) =
             reply.filter(|_| now < active.request.question_deadline)
         {
@@ -378,7 +377,7 @@ impl OperatorConfirms {
         } else if let Some(outcome) = race.local_failure.take() {
             (outcome, None)
         } else if now >= active.request.question_deadline {
-            (Outcome::unavailable("timeout"), None)
+            (Outcome::unavailable(Reason::Timeout), None)
         } else {
             // The local provider is still in flight and can answer on its own.
             return;

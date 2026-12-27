@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.77.2
+
+- Verification and module-availability refusals include a cause for translation alongside the existing error code, message and details.
+
 ## 0.77.1
 
 - An in-place update right after a start waits up to ten seconds, not two, until the service knows its own program. On a busy computer it was refused as unsupported, and the update became a full restart.

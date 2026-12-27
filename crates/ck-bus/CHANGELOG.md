@@ -4,6 +4,7 @@
 
 - The hub remembers for good which chats were deleted, so that a computer that was off can't bring one back later (bucket `engram-deletions`, for Backup and Restore).
 - A computer can no longer end the readers of another one on the hub.
+- Integration tests use the current service and daemon release requirements.
 
 ## 0.13.104
 

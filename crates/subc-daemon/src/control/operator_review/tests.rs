@@ -591,7 +591,18 @@ async fn operator_review_app_confirm_maps_provider_results_without_backoff() {
             Some(reason) => {
                 let error = reply(frames, FrameType::Error, 21);
                 assert_eq!(error["code"], "operator_presence_unavailable");
-                assert_eq!(error["detail"], json!({"reason":reason}));
+                let (cause, group) = match reason {
+                    "check_failed" | "provider_error" => ("verify_failed", "defect"),
+                    "no_presence" => ("verify_nobody_here", "permission"),
+                    "unsupported_platform" => ("verify_not_possible", "other"),
+                    _ => panic!("no cause expectation for {reason}"),
+                };
+                assert_eq!(
+                    error["detail"],
+                    json!({"reason": reason, "causes": [{
+                        "code": cause, "group": group, "module": "subc"
+                    }]})
+                );
                 assert!(!error.to_string().contains("Büro PC"));
                 assert!(!error.to_string().contains("4F2-9AC"));
             }

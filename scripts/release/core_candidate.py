@@ -39,8 +39,7 @@ WORKFLOW = ".github/workflows/release.yml"
 ARTIFACT = "subc-core-candidate-"
 SUMS_ARTIFACT = f"{ARTIFACT}sums"
 REHEARSAL = "subc-core-rehearsal-"
-# The documentation site reads these pages from the newest release. They are the same
-# for every system, so only one platform job adds them.
+# Documentation pages and the service cause list are identical for every system.
 MODULE_PAGES = ("ckbus", "subc-mcp")
 PAGES_ARTIFACT = f"{ARTIFACT}linux-x64"
 
@@ -67,6 +66,7 @@ def expected_files() -> dict[str, set[str]]:
         names = {f"{archive}-{system}-{arch}.zip" for archive in archives_for(system)}
         expected[f"{ARTIFACT}{system}-{arch}"] = names
     expected[PAGES_ARTIFACT] |= {f"module-{page}.md" for page in MODULE_PAGES}
+    expected[PAGES_ARTIFACT].add("causes-subc.json")
     return {
         artifact: names | {f"{name}.sha256" for name in names}
         for artifact, names in expected.items()

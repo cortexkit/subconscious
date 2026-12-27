@@ -274,6 +274,16 @@ final class ReaderSkewTests: XCTestCase {
         XCTAssertEqual(missingRole.expectedBack, false)
         XCTAssertFalse(missingRole.routeOpenMayRetry)
 
+        let serviceSample = URL(fileURLWithPath: #filePath)
+            .appendingPathComponent("../../../../../vectors/service-causes-v1/part_switched_off.json")
+            .standardizedFileURL
+        let serviceBody = try Data(contentsOf: serviceSample)
+        let serviceRefusal = try decoded(serviceBody)
+        let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: serviceBody) as? [String: Any])
+        let retained = try JSONSerialization.jsonObject(with: XCTUnwrap(serviceRefusal.detail))
+        XCTAssertEqual(retained as? NSDictionary, sent["detail"] as? NSDictionary)
+        XCTAssertFalse(serviceRefusal.routeOpenMayRetry)
+
         for (code, detail, expectedBack, mayRetry) in [
             ("target_unavailable", nil, nil, true),
             ("target_unavailable", ["reason": "capacity"], nil, true),

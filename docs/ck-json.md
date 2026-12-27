@@ -1430,7 +1430,7 @@ as updated: the next run goes on with the others, and a repaired release replace
 it.
 
 When the databases of a part that keeps permissions went back, the `sentence` of
-the error also says that permissions removed since then count again. For Approvals
+the error also says that permissions removed since then may count again. For Approvals
 it adds that answered questions may be asked again.
 
 | `error` code | Meaning |

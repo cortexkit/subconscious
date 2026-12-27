@@ -5330,6 +5330,13 @@
                 "code": "operator_declined",
                 "message": "operator confirmation refused",
                 "detail": {
+                  "causes": [
+                    {
+                      "code": "verify_declined",
+                      "group": "permission",
+                      "module": "subc"
+                    }
+                  ],
                   "reason": "person"
                 }
               }
@@ -6190,6 +6197,13 @@
                 "code": "operator_presence_unavailable",
                 "message": "operator confirmation refused",
                 "detail": {
+                  "causes": [
+                    {
+                      "code": "verify_timed_out",
+                      "group": "permission",
+                      "module": "subc"
+                    }
+                  ],
                   "reason": "timeout"
                 }
               }
@@ -6361,6 +6375,13 @@
                 "code": "operator_presence_unavailable",
                 "message": "operator confirmation refused",
                 "detail": {
+                  "causes": [
+                    {
+                      "code": "verify_timed_out",
+                      "group": "permission",
+                      "module": "subc"
+                    }
+                  ],
                   "reason": "timeout"
                 }
               }
@@ -6800,6 +6821,13 @@
                 "code": "operator_presence_unavailable",
                 "message": "operator confirmation refused",
                 "detail": {
+                  "causes": [
+                    {
+                      "code": "verify_failed",
+                      "group": "defect",
+                      "module": "subc"
+                    }
+                  ],
                   "reason": "review_unsupported"
                 }
               }
@@ -6883,6 +6911,13 @@
                 "code": "operator_presence_unavailable",
                 "message": "operator confirmation refused",
                 "detail": {
+                  "causes": [
+                    {
+                      "code": "verify_failed",
+                      "group": "defect",
+                      "module": "subc"
+                    }
+                  ],
                   "reason": "review_unsupported"
                 }
               }

@@ -1,4 +1,78 @@
 use super::*;
+
+#[test]
+fn service_causes_verify_samples_and_malformed_requests() {
+    let request = frame(
+        FrameType::Request,
+        1,
+        serde_json::json!({"op": "operator.confirm"}),
+    );
+    let now = std::time::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    for (code, outcome) in [
+        (
+            "verify_another_open",
+            Outcome::unavailable(Reason::QueueFull),
+        ),
+        (
+            "verify_declined",
+            Outcome::from_provider(ProviderResult::Declined),
+        ),
+        ("verify_failed", phone::unavailable()),
+        (
+            "verify_needs_setup",
+            Outcome::from_provider(ProviderResult::SetupRequired),
+        ),
+        (
+            "verify_no_password",
+            Outcome::from_provider(ProviderResult::ProviderError {
+                reason: subc_control::operator_prompt::ACCOUNT_WITHOUT_PASSWORD,
+            }),
+        ),
+        (
+            "verify_nobody_here",
+            Outcome::from_provider(ProviderResult::NoPresence),
+        ),
+        (
+            "verify_not_possible",
+            Outcome::from_provider(ProviderResult::UnsupportedPlatform),
+        ),
+        (
+            "verify_only_in_app",
+            Outcome::refusal("dangerous_from_terminal"),
+        ),
+        ("verify_timed_out", Outcome::unavailable(Reason::Timeout)),
+        ("verify_wait_a_moment", backoff(Duration::from_secs(600))),
+        (
+            "verify_withdrawn",
+            Outcome::declined(Reason::Withdrawn("route_closed")),
+        ),
+        (
+            "verify_wrong_password",
+            Outcome::from_provider(ProviderResult::ProviderError {
+                reason: NOT_AUTHENTICATED,
+            }),
+        ),
+    ] {
+        let reply = body(&outcome.frame_at(&request, now));
+        if code == "verify_wait_a_moment" {
+            assert_eq!(reply["detail"]["retry_after_ms"], 600_000);
+            assert_eq!(
+                reply["detail"]["causes"][0]["values"]["until"],
+                1_800_000_600_000_i64
+            );
+        }
+        crate::causes::tests::pin(code, &reply);
+    }
+    for code in [
+        error_codes::OPERATOR_SUMMARY_INVALID,
+        error_codes::OPERATOR_REVIEW_INVALID,
+        error_codes::OPERATOR_REQUEST_NOT_PERMITTED,
+    ] {
+        let reply = body(&Outcome::refusal(code).frame(&request));
+        assert_eq!(reply["code"], code);
+        assert!(reply.get("detail").is_none());
+    }
+}
 use crate::{
     forwarding::{ClientRouteKey, RouteBindRelayOutcome},
     router::{FrameSink, OutboundFrame},
@@ -970,7 +1044,9 @@ async fn backoff_uses_module_and_principal_not_route() {
     assert_reason(&person_decline, "person");
     assert_eq!(
         body(&person_decline)["detail"],
-        serde_json::json!({"reason": "person"})
+        serde_json::json!({"reason": "person", "causes": [{
+            "code": "verify_declined", "group": "permission", "module": "subc"
+        }]})
     );
     f.handler
         .cleanup_connection(first.ctx.connection_id)
@@ -3014,7 +3090,7 @@ async fn config_gate_and_legacy_prompts_share_decline_cooldown() {
                     )
                     .await
             };
-            assert_eq!(outcome.reason.as_deref(), Some("person"));
+            assert_eq!(outcome.reason(), Some("person"));
         }
         let outcome = if gate_first {
             confirms
@@ -3041,7 +3117,7 @@ async fn config_gate_and_legacy_prompts_share_decline_cooldown() {
                 .await
         };
         assert_eq!(outcome.code, error_codes::OPERATOR_DECLINED);
-        assert_eq!(outcome.reason.as_deref(), Some("backoff"));
+        assert_eq!(outcome.reason(), Some("backoff"));
     }
 }
 #[tokio::test]

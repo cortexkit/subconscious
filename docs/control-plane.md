@@ -89,6 +89,47 @@ Tests:
 `operator_review_app_confirm_maps_provider_results_without_backoff` (`crates/subc-daemon/src/control/operator_review/tests.rs`) and
 `a_reason_reads_on_behind_the_program_name_that_macos_writes` (`crates/subc-presence/src/lib.rs`).
 
+### Causes of the service
+
+For the refusals below, the service adds one entry to `detail.causes` with
+`module: "subc"`. The existing error code, message, reason and retry verdict
+are unchanged. Errors in the request itself do not get a cause. A module's own
+route refusal is passed on unchanged. `ck-subc --causes` prints the service's
+`cortexkit.causes/v1` list offline; the same file is published beside the release
+archives as `causes-subc.json`.
+
+| Verification cause | Group | When it is sent | Values |
+|---|---|---|---|
+| `verify_another_open` | `wait` | Another question is open or the queue cannot take another one. | — |
+| `verify_declined` | `permission` | The person declined. | — |
+| `verify_failed` | `defect` | The service could not complete its verification check. | — |
+| `verify_needs_setup` | `settings` | The verification prompt needs setup. | — |
+| `verify_no_password` | `sign_in` | The local account has no password. | — |
+| `verify_nobody_here` | `permission` | No one is signed in at a screen that can answer. | — |
+| `verify_not_possible` | `other` | Verification isn't supported on this system or as root. | — |
+| `verify_only_in_app` | `permission` | The action cannot ask from the terminal. | — |
+| `verify_timed_out` | `permission` | The question expired in the queue or before an answer. | — |
+| `verify_wait_a_moment` | `wait` | Too many declines paused new questions. | `until`: Unix milliseconds, using the delay in `retry_after_ms` |
+| `verify_withdrawn` | `other` | The question was taken back. | — |
+| `verify_wrong_password` | `sign_in` | The password did not verify or the password question was closed. | — |
+
+Each route-opening cause includes `module`, a `thing` of `module` containing
+its id and a title when the service knows it from the release catalog.
+
+| Route-opening cause | Group | When it is sent |
+|---|---|---|
+| `part_busy` | `wait` | The part is reloading, updating, recovering from a daemon handover, or temporarily cannot accept new routes. |
+| `part_needs_update` | `update` | The target or a required capability is not provided. While an installed, enabled module that provides the capability isn't registered yet, it's `part_starting`. |
+| `part_not_installed` | `not_found` | The part is unknown here or was removed. |
+| `part_settings_unreadable` | `settings` | The service can't read its record of approved settings, so it starts no part. |
+| `part_starting` | `wait` | The part is starting or is not ready yet. |
+| `part_stopped` | `other` | The part stopped, failed or disappeared while opening the route. |
+| `part_switched_off` | `settings` | The part is disabled. |
+| `part_waits_for_settings` | `permission` | Settings protection holds the part until a change of its settings or program is approved. |
+
+Only a refusal that still permits retrying in place can report a `wait` cause.
+In particular, `detail.expected_back: false` remains terminal.
+
 ## 2. Client requests
 
 Any authenticated connection that has not registered as a module may send
@@ -4174,6 +4215,9 @@ a `summary` and the caller's `route_channel` and `route_epoch` on the module's
 connection. It may also attach a [review](#operator-review). Only
 `outcome: "confirmed"` confirms, and a review confirmation must carry the
 binding fields described below.
+
+If you pass on a verification cause to the caller, keep the entry unchanged,
+including `module: "subc"`.
 
 A summary-only request with `kind: "operation"` and an `operation` in the
 manifest's `confirm_operations` may use the audit-gated shortcut on trusted desktop app

@@ -1,5 +1,10 @@
 use super::*;
+use crate::causes::{
+    self, PART_BUSY, PART_NEEDS_UPDATE, PART_NOT_INSTALLED, PART_STARTING, PART_STOPPED,
+    PART_SWITCHED_OFF, PART_WAITS_FOR_SETTINGS,
+};
 use crate::forwarding::RouteBindReservationError;
+use cortexkit_causes::{Group, StaticCauseDefinition};
 
 /// How long subc waits for a module to ack a relayed route.bind before returning
 /// `module_timeout`. The ack waits on the module's own configure, which for AFT
@@ -729,7 +734,12 @@ impl ControlHandler {
             limit,
             "route.open refused"
         );
-        control_error_frame(frame, code, message.into())
+        part_refusal_frame(
+            frame,
+            target_module_id,
+            ErrorBody::new(code, message),
+            Some(PART_BUSY),
+        )
     }
 }
 
@@ -875,13 +885,53 @@ impl ControlHandler {
         } else {
             None
         };
-        control_error_body_frame(
+        let cause = match (reason, code) {
+            ("not_registered" | "removed", _) => Some(PART_NOT_INSTALLED),
+            ("role_not_provided", _)
+            | (
+                _,
+                error_codes::TARGET_FLOW_UNSUPPORTED
+                | error_codes::TARGET_FEDERATED_UNSUPPORTED
+                | error_codes::TARGET_AGENT_RUN_UNSUPPORTED,
+            ) => Some(PART_NEEDS_UPDATE),
+            ("daemon_upgrade" | "reloading" | "relay_timed_out" | "relay_send_timed_out", _)
+            | (
+                "relay_reservation_failed" | "relay_send_failed",
+                error_codes::MODULE_TIMEOUT | error_codes::MODULE_RELOADING,
+            ) => Some(PART_BUSY),
+            (
+                "registration_not_active"
+                | "supervisor_not_live"
+                | "no_forwarding_connection"
+                | "relay_abandoned"
+                | "relay_waiter_canceled"
+                | "relay_reservation_failed"
+                | "relay_reservation_lost"
+                | "relay_send_failed",
+                error_codes::TARGET_UNAVAILABLE,
+            ) => {
+                if detail
+                    .as_ref()
+                    .and_then(|d| d.get("expected_back"))
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+                {
+                    Some(PART_STARTING)
+                } else {
+                    Some(PART_STOPPED)
+                }
+            }
+            _ => None,
+        };
+        part_refusal_frame(
             frame,
+            module_id,
             ErrorBody {
                 code: code.to_string(),
                 message: message.into(),
                 detail,
             },
+            cause,
         )
     }
 
@@ -996,7 +1046,12 @@ impl ControlHandler {
             "route.open refused"
         );
         let refusal = if daemon_authored {
-            control_error_body_frame(frame, body)?
+            let cause = matches!(
+                body.code.as_str(),
+                error_codes::MODULE_TIMEOUT | error_codes::MODULE_RELOADING
+            )
+            .then_some(PART_BUSY);
+            part_refusal_frame(frame, target_module_id, body, cause)?
         } else {
             control_relayed_error_body_frame(frame, body)?
         };
@@ -1057,13 +1112,17 @@ impl ControlHandler {
         } else {
             format!("retrying new routes in {}s", retry_in.as_secs().max(1))
         };
-        control_error_frame(
+        part_refusal_frame(
             frame,
-            "module_timeout",
-            format!(
-                "module '{module_id}' is slow to accept new routes ({consecutive_timeouts} \
+            module_id,
+            ErrorBody::new(
+                error_codes::MODULE_TIMEOUT,
+                format!(
+                    "module '{module_id}' is slow to accept new routes ({consecutive_timeouts} \
                  timed out in a row); {detail}; its established routes are unaffected"
+                ),
             ),
+            Some(PART_BUSY),
         )
     }
 
@@ -1205,18 +1264,43 @@ impl ControlHandler {
         if expected_back.is_some() {
             self.supervisor.observe_warming_refusal(module_id);
         }
-        control_error_body_frame(
+        let detail =
+            self.route_open_recovery_detail(module_id, frame.header.corr, None, expected_back)?;
+        let cause = if status.waiting_for_previous_pid.is_some()
+            || detail
+                .as_ref()
+                .and_then(|d| d.get("reason"))
+                .and_then(serde_json::Value::as_str)
+                == Some("updating")
+        {
+            PART_BUSY
+        } else if !status.enabled {
+            PART_SWITCHED_OFF
+        } else if status.admission_refused.as_deref()
+            == Some(subc_control::REGISTRATION_CHANNEL_UNSUPPORTED)
+        {
+            PART_NEEDS_UPDATE
+        } else if status.state == crate::supervise::ModuleState::Stopped
+            && self
+                .config_runtime
+                .as_ref()
+                .is_some_and(|owner| owner.has_recorded_admission_hold(module_id))
+        {
+            PART_WAITS_FOR_SETTINGS
+        } else if code == error_codes::MODULE_WARMING {
+            PART_STARTING
+        } else {
+            PART_STOPPED
+        };
+        part_refusal_frame(
             frame,
+            module_id,
             ErrorBody {
                 code: code.to_string(),
                 message,
-                detail: self.route_open_recovery_detail(
-                    module_id,
-                    frame.header.corr,
-                    None,
-                    expected_back,
-                )?,
+                detail,
             },
+            Some(cause),
         )
     }
 
@@ -1443,8 +1527,9 @@ impl ControlHandler {
             self.supervisor.observe_warming_refusal(&target_module_id);
             // The registered process can declare itself ready without a
             // restart, so an exhausted crash budget does not prevent serving.
-            return Ok(vec![control_error_body_frame(
+            return Ok(vec![part_refusal_frame(
                 &frame,
+                &target_module_id,
                 ErrorBody {
                     code: error_codes::MODULE_WARMING.to_string(),
                     message: format!(
@@ -1457,6 +1542,7 @@ impl ControlHandler {
                         Some(true),
                     )?,
                 },
+                Some(PART_STARTING),
             )?]);
         }
 
@@ -1496,8 +1582,9 @@ impl ControlHandler {
                 capability = %capability,
                 "route.open refused"
             );
-            return Ok(vec![control_error_body_frame(
+            return Ok(vec![part_refusal_frame(
                 &frame,
+                &target_module_id,
                 ErrorBody {
                     code: error_codes::MODULE_WARMING.to_string(),
                     message: format!(
@@ -1509,6 +1596,14 @@ impl ControlHandler {
                         "capability": capability,
                     })),
                 },
+                // It's only a matter of time if an installed module provides it.
+                Some(
+                    if self.registry.configured_module_provides(&capability) == Some(false) {
+                        PART_NEEDS_UPDATE
+                    } else {
+                        PART_STARTING
+                    },
+                ),
             )?]);
         }
 
@@ -2473,7 +2568,27 @@ impl ControlHandler {
     }
 }
 
-fn target_module_id(target: &RouteTarget) -> &str {
+pub(super) fn part_refusal_frame(
+    frame: &Frame,
+    module_id: &str,
+    mut error: ErrorBody,
+    cause: Option<StaticCauseDefinition>,
+) -> Result<Frame, RouterError> {
+    if let Some(mut cause) = cause {
+        // Even a retryable code may carry expected_back: false. Don't tell the
+        // person to wait when the service says the part won't come back on its own.
+        if cause.group == Group::WAIT && !error_codes::is_retryable_route_open_refusal(&error) {
+            cause = PART_STOPPED;
+        }
+        // The compiled release catalog supplies known titles. A registration's
+        // self-reported name is not evidence that it is a genuine release.
+        let name = crate::cortexkit_modules::display_name(module_id);
+        error.detail = causes::with_cause(error.detail, causes::module(cause, module_id, name));
+    }
+    control_error_body_frame(frame, error)
+}
+
+pub(super) fn target_module_id(target: &RouteTarget) -> &str {
     match target {
         RouteTarget::ToolProvider { module_id }
         | RouteTarget::ManagementSurface { module_id }

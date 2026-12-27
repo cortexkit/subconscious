@@ -160,6 +160,10 @@ impl Rig {
     }
 
     fn handler(&self, server: Value) -> AdapterHandler {
+        self.handler_with(server, Vec::new())
+    }
+
+    fn handler_with(&self, server: Value, runtime_folders: Vec<PathBuf>) -> AdapterHandler {
         let (registry, _) = parse_document(
             Path::new("fixture-registry.jsonc"),
             &json!({"servers": {"fixture": server}}).to_string(),
@@ -183,7 +187,7 @@ impl Rig {
                 (name == "SSH_AUTH_SOCK").then(|| OsString::from(&agent))
             }),
             cortexkit_folders: vec![data],
-            runtime_folders: Vec::new(),
+            runtime_folders,
             connection_file: Some(self.path("agent/connection.json")),
             launch_report_budget: Duration::from_secs(60),
             runs_servers_as_the_person: false,
@@ -293,6 +297,55 @@ async fn a_confined_server_cannot_read_keys_or_cortexkit_data() {
             assert!(rig.unchanged(file), "{access} changed {file}");
         }
     }
+}
+
+/// On a computer with systemd, the person who signed in has a folder in /run/user,
+/// with sockets of the session and CortexKit's own connection file.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_server_starts_for_a_signed_in_person_and_sees_nothing_of_the_session() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    if !can_confine() {
+        return;
+    }
+    let rig = Rig::new();
+    let user = std::fs::metadata(rig.path("h")).unwrap().uid();
+    let session = PathBuf::from(format!("/run/user/{user}"));
+    if !session.is_dir() {
+        // Only root can make this folder. CI does, before it runs these tests.
+        assert!(
+            std::env::var_os("CORTEXKIT_REQUIRE_SANDBOX").is_none_or(|value| value != "1"),
+            "{} has to be there for this test",
+            session.display()
+        );
+        println!("SKIPPED: this person has no folder in /run/user");
+        return;
+    }
+    // A second one, for a computer where XDG_RUNTIME_DIR names another folder.
+    let named = rig.path("runtime");
+    std::fs::create_dir(&named).unwrap();
+    std::fs::set_permissions(&named, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let file = session.join(format!("cortexkit-test-{}.json", std::process::id()));
+    std::fs::write(&file, b"original").unwrap();
+    std::fs::write(named.join("connection.json"), b"original").unwrap();
+
+    for folders in [vec![session.clone()], vec![named.clone(), session.clone()]] {
+        for access in LIMITED {
+            let handler = rig.handler_with(rig.server(access), folders.clone());
+            let started = call(&handler, json!({})).await;
+            assert!(started["environment"].is_object(), "{access}: {started}");
+            for closed in [&file, &named.join("connection.json")] {
+                let secret = folders.iter().any(|folder| closed.starts_with(folder));
+                assert!(
+                    !(secret && allowed(&handler, "read", closed).await),
+                    "{access} read {}",
+                    closed.display()
+                );
+            }
+        }
+    }
+    std::fs::remove_file(&file).unwrap();
 }
 
 /// The person can sign in somewhere while the server keeps running.

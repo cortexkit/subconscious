@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.3
+
+- **On Linux with bubblewrap, a server with limited Access starts for a person who is signed in.** It ended with `sandbox_failed` (`deny_check_failed`), because the launcher wanted to check a closed folder that the sandbox had already taken away: the person's own folder in `/run/user`.
+
 ## 0.12.2
 
 - On Windows, the adapter protects its threads from other programs of the same account, as the CortexKit service does.

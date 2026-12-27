@@ -30,7 +30,8 @@ pub(crate) struct ServerPlaces<'a> {
 struct Denied {
     /// Neither readable nor writable.
     private: Vec<PathBuf>,
-    /// CortexKit's own folders: private except for the temporary folder.
+    /// CortexKit's own folders, and the person's in /run/user: private except for
+    /// the temporary folder.
     stores: Vec<PathBuf>,
     /// Files denied by how their names start.
     prefixes: Vec<PathBuf>,
@@ -125,7 +126,6 @@ impl Confinement {
             &absolute(&host.cortexkit_folders)?,
         );
         let mut private = sandbox_lists::private_paths(&host.homes, &environment);
-        private.extend(host.runtime_folders.iter().cloned());
         if let Some(file) = &host.connection_file {
             private.extend(absolute(std::slice::from_ref(file))?);
         }
@@ -133,6 +133,12 @@ impl Confinement {
             .iter()
             .cloned()
             .chain([places.adapter_data.to_path_buf()])
+            // The person's own folder in /run/user is closed like CortexKit's
+            // folders. For the session services, bubblewrap puts an empty folder
+            // over /run/user, and of the entries in it only one that's closed this
+            // way is still there. Without it the launcher would look for a folder
+            // that it can prove closed, find none, and start nothing.
+            .chain(host.runtime_folders.iter().cloned())
             .collect::<Vec<_>>();
         let mut sockets = sandbox_lists::denied_sockets(&host.homes, &environment, &cortexkit);
         for folder in sandbox_lists::socket_folders(&host.homes, &environment, &cortexkit) {

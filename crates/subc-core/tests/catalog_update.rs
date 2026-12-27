@@ -371,7 +371,11 @@ async fn declared_not_ready_refuses_without_relay_until_catalog_update_marks_rea
         Some(serde_json::json!({
             "reason": "declared_not_ready",
             "state": "running",
-            "expected_back": true
+            "expected_back": true,
+            "causes": [{
+                "code": "part_starting", "group": "wait", "module": "subc",
+                "values": {"module": {"id": module_id}}
+            }]
         }))
     );
 
@@ -482,14 +486,25 @@ async fn declared_not_ready_and_supervised_absence_are_observably_distinct() {
         Some(serde_json::json!({
             "reason": "declared_not_ready",
             "state": "running",
-            "expected_back": true
+            "expected_back": true,
+            "causes": [{
+                "code": "part_starting", "group": "wait", "module": "subc",
+                "values": {"module": {"id": declared_id}}
+            }]
         }))
     );
     // The supervised module that never registered carries no reason, only
     // the supervisor's state and its recovery verdict.
     assert_eq!(
         absent_error.detail,
-        Some(serde_json::json!({"state": "running", "expected_back": true}))
+        Some(serde_json::json!({
+            "state": "running",
+            "expected_back": true,
+            "causes": [{
+                "code": "part_starting", "group": "wait", "module": "subc",
+                "values": {"module": {"id": absent_id}}
+            }]
+        }))
     );
 
     declared.stop().await.unwrap();

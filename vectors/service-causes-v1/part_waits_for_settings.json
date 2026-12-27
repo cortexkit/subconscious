@@ -1,5 +1,5 @@
 {
-  "code": "config_gated",
+  "code": "target_unavailable",
   "detail": {
     "causes": [
       {
@@ -8,11 +8,13 @@
         "module": "subc",
         "values": {
           "module": {
-            "id": "ordinary"
+            "id": "a"
           }
         }
       }
-    ]
+    ],
+    "expected_back": true,
+    "state": "stopped"
   },
-  "message": "CortexKit can't read its approved settings, so it starts no modules. Approve the settings again in Alfonso, or turn settings protection off with ck config protect off."
+  "message": "module_id 'a' is supervised but not available (state=stopped, enabled=true, live=false)"
 }

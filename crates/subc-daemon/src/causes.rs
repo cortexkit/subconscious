@@ -151,6 +151,19 @@ pub(crate) mod tests {
         assert_eq!(body, &recorded, "{}", path.display());
     }
 
+    /// `body` as it is for a reader that doesn't know causes, after a check that it
+    /// has exactly the cause `code`.
+    pub(crate) fn without_cause(mut body: Json, code: &str) -> Json {
+        let detail = body["detail"].as_object_mut().expect("a refusal detail");
+        let causes = detail.remove("causes").expect("a cause");
+        assert_eq!(causes.as_array().unwrap().len(), 1, "{causes}");
+        assert_eq!(causes[0]["code"], code);
+        if detail.is_empty() {
+            body.as_object_mut().unwrap().remove("detail");
+        }
+        body
+    }
+
     pub(crate) fn pin_route(code: &str, body: &Json) {
         pin(code, body);
         let error = serde_json::from_value(body.clone()).unwrap();

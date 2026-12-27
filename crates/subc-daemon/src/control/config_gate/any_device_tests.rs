@@ -181,8 +181,10 @@ async fn assert_answer(
     } else {
         let error = result.unwrap_err();
         assert_eq!(error.code, "approval_declined");
+        let detail = error.wire_detail.expect("a refusal says its cause");
+        assert_eq!(detail["causes"][0]["code"], "verify_declined");
         assert!(
-            error.wire_detail.is_none(),
+            detail.get("reason").is_none(),
             "a person's no is not a timeout"
         );
         assert_eq!(history.len(), 1);
@@ -311,10 +313,9 @@ async fn config_apply_any_device_timeout_is_not_a_decline_by_a_person() {
     answer(&fixture, corr, PresenceOutcome::Unavailable);
     let error = bounded(apply).await.unwrap().unwrap_err();
     assert_eq!(error.code, "approval_declined");
-    assert_eq!(
-        error.wire_detail.as_deref(),
-        Some(&json!({"reason":"timeout"}))
-    );
+    let detail = error.wire_detail.unwrap();
+    assert_eq!(detail["reason"], "timeout");
+    assert_eq!(detail["causes"][0]["code"], "verify_timed_out");
     assert_eq!(fixture.owner.history().unwrap().0.len(), 1);
     fixture.stop().await;
 }

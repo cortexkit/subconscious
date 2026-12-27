@@ -3691,7 +3691,14 @@ async fn supervisor_set_enabled_disable_tears_down_blocks_then_enable_respawns()
     // broken by these two members, never by the message.
     assert_eq!(
         error.detail,
-        Some(serde_json::json!({"state": "disabled", "expected_back": false}))
+        Some(serde_json::json!({
+            "state": "disabled",
+            "expected_back": false,
+            "causes": [{
+                "code": "part_switched_off", "group": "settings", "module": "subc",
+                "values": {"module": {"id": module_id}}
+            }]
+        }))
     );
 
     let applied = supervisor_ack_on_stream(

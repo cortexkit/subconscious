@@ -198,6 +198,8 @@ mod tests {
             // supervisor-reads samples; test-only.
             ("control/supervisor_reads_vectors.rs", 2),
             ("daemon_config.rs", 4),
+            // `UPDATE_SERVICE_CAUSES` rewrites the samples of the service's causes; test-only.
+            ("causes.rs", 1),
             // `UPDATE_HEALTH_CAUSES_VECTORS` rewrites the health samples; test-only.
             ("health_causes.rs", 1),
             ("live_children.rs", 1),

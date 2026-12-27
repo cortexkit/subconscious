@@ -489,8 +489,12 @@ async fn check_raw_review_validation(routine_actions: &str, legacy_prompts: usiz
                 .contains(&sentinel),
             "{label}: leaked text"
         );
-        let refusal = body(reply);
+        let mut refusal = body(reply);
         assert_eq!(refusal["code"], case.code, "{label}");
+        // The others are faults between programs, which nobody has to translate.
+        if case.code == "dangerous_from_terminal" {
+            refusal = crate::causes::tests::without_cause(refusal, "verify_only_in_app");
+        }
         match case.detail {
             Some((reason, path)) => {
                 assert_eq!(

@@ -1864,18 +1864,7 @@ async fn module_check_script(
     command.arg("--check").arg(file);
     // Runtime startup settings must not execute code before the runner's checks.
     for (key, _) in std::env::vars_os() {
-        let name = key.to_string_lossy();
-        let name = if cfg!(windows) {
-            name.to_ascii_uppercase()
-        } else {
-            name.into_owned()
-        };
-        if matches!(
-            name.as_str(),
-            "NODE_OPTIONS" | "BUN_OPTIONS" | "BUN_INSTALL" | "NODE_PATH"
-        ) || name.starts_with("BUN_CONFIG_")
-            || name.starts_with("PYTHON")
-        {
+        if subc_daemon::supervise::forbidden_script_env(&key.to_string_lossy()) {
             command.env_remove(key);
         }
     }

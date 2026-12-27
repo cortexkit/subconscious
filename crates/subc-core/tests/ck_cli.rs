@@ -2971,7 +2971,13 @@ fn vault_fixture_release(
 // Used only by the setup-apply tests, which are gated off Windows above.
 #[cfg(not(windows))]
 fn fixture_archive(_root: &Path, binary: &str, version_line: &str, filler_bytes: u64) -> Vec<u8> {
-    let script = format!("#!/bin/sh\necho '{version_line}'\n").into_bytes();
+    // The real script runners refuse these variables before they read an argument.
+    let refusal = if binary.starts_with("ck-script-runner") {
+        "if env | grep -qE '^(PYTHON|BUN_INSTALL=)'; then echo script_environment_refused >&2; exit 1; fi\n"
+    } else {
+        ""
+    };
+    let script = format!("#!/bin/sh\n{refusal}echo '{version_line}'\n").into_bytes();
     let filler = vec![0; filler_bytes.try_into().unwrap()];
     #[cfg(target_os = "macos")]
     if binary == "ck-subc" {
@@ -5905,6 +5911,9 @@ fn fresh_setup_installs_runner_without_agent_connection_instructions() {
     let output = fixture
         .command(&index, &["setup"])
         .env("CK_TEST_SETUP_RUNTIME_MISSING", "1")
+        // As in the shell of many developers.
+        .env("BUN_INSTALL", "/example/bun")
+        .env("PYTHONDONTWRITEBYTECODE", "1")
         .output()
         .unwrap();
 

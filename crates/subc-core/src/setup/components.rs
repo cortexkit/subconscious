@@ -2305,13 +2305,18 @@ pub(super) fn run_probe_with_args(
 async fn probe_output(path: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
     const TEXT_BUSY: i32 = 26;
     let mut attempts = 0;
+    let mut command = tokio::process::Command::new(path);
+    command.args(args).kill_on_drop(true);
+    // Many developers have `BUN_INSTALL` or a `PYTHON…` variable in their shell.
+    // CortexKit's script runners refuse them, also for `--version`. The service
+    // starts the runners without them, too.
+    for (name, _) in std::env::vars_os() {
+        if subc_daemon::supervise::forbidden_script_env(&name.to_string_lossy()) {
+            command.env_remove(name);
+        }
+    }
     loop {
-        match tokio::process::Command::new(path)
-            .args(args)
-            .kill_on_drop(true)
-            .output()
-            .await
-        {
+        match command.output().await {
             Err(error) if error.raw_os_error() == Some(TEXT_BUSY) && attempts < 20 => {
                 attempts += 1;
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;

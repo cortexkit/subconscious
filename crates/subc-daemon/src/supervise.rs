@@ -12,6 +12,7 @@ mod catalog_probe;
 pub(crate) mod catalog_probe_cgroup;
 mod spawn;
 use catalog::SnapshotGuard;
+pub use script::forbidden_env as forbidden_script_env;
 #[cfg(target_os = "linux")]
 #[cfg(test)]
 use spawn::apply_cgroup_placement;

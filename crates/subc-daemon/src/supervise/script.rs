@@ -11,7 +11,9 @@ use std::{
 
 pub(crate) const LIMIT: u64 = 32 * 1024 * 1024;
 
-pub(crate) fn forbidden_env(key: &str) -> bool {
+/// Whether a script runner refuses to start with this variable, because it could
+/// change what runs.
+pub fn forbidden_env(key: &str) -> bool {
     let key = if cfg!(windows) {
         key.to_ascii_uppercase()
     } else {

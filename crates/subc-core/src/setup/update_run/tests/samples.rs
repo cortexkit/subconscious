@@ -784,7 +784,7 @@ fn last_runs() -> BTreeMap<&'static str, String> {
 /// The sentence about permissions follows the one about the part, and comes once.
 #[test]
 fn the_result_of_a_run_that_went_back_says_what_happens_to_permissions() {
-    const SAID: &str = "The data of Context and Memory Manager is again as it was before the update. Permissions you removed on this computer since then may count again. Look at Permissions afterwards.";
+    const SAID: &str = "The data of Context and Memory Manager is again as it was before the update. Permissions you removed on this computer since then may count again, and those you gave since then may be missing. Look at Permissions afterwards.";
     for service_updated in [true, false] {
         let mut rig = Rig::approved();
         if service_updated {

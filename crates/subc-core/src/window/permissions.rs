@@ -8,7 +8,7 @@ use std::{
 
 use serde::Deserialize;
 
-const COUNT_AGAIN: &str = "Permissions you removed on this computer since then may count again. Look at Permissions afterwards.";
+const COUNT_AGAIN: &str = "Permissions you removed on this computer since then may count again, and those you gave since then may be missing. Look at Permissions afterwards.";
 const ASKED_AGAIN: &str = "Questions you answered since then may be asked again. To take back a yes, remove it under Permissions.";
 
 /// The module with the questions and answers.

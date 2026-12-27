@@ -3,6 +3,7 @@
 ## 0.25.52
 
 - `ck doctor` says when CortexKit's programs for x64 are installed on a Windows computer with an Arm processor, where some parts don't work that way, and how to exchange them.
+- `ck upgrade --undo`: when a part's data goes back, the text says that permissions you gave since then may be missing, too, and no longer only that removed ones may count again.
 
 ## 0.25.51
 

@@ -362,12 +362,12 @@ pub(super) struct RouteBindBreakerGuard<'a> {
 }
 
 impl RouteBindBreakerGuard<'_> {
-    /// The module answered within the budget and took the bind. THE ONLY
-    /// OUTCOME THAT CLEARS THE COUNT. Returns true when this closed an open
-    /// breaker, which is a transition worth logging.
-    fn record_accepted(&mut self) -> bool {
+    /// The module answered within the budget and took the bind. The breaker
+    /// heard of it already, before the client did
+    /// ([`RouteBindBreakers::record_accepted`]), and since then other opens may
+    /// have changed it.
+    fn accepted(&mut self) {
         self.settled = true;
-        self.breakers.record_accepted(self.module_id)
     }
 
     /// The relay burned the whole budget with no answer. THE ONLY ARM THAT
@@ -467,7 +467,12 @@ impl RouteBindBreakers {
         admitted(Some(token))
     }
 
-    fn record_accepted(&self, module_id: &str) -> bool {
+    /// The module took a bind within the budget. THE ONLY OUTCOME THAT CLEARS
+    /// THE COUNT. It is recorded where the route is published and before the
+    /// client hears of it: a client that opens its next route at once must not
+    /// be refused because of the probe that has just succeeded. Returns true when
+    /// this closed an open breaker, which is a transition worth logging.
+    pub(crate) fn record_accepted(&self, module_id: &str) -> bool {
         self.lock()
             .remove(module_id)
             .is_some_and(|state| state.cooldown_until.is_some())
@@ -2459,12 +2464,7 @@ impl ControlHandler {
         match outcome {
             Ok(Ok(RouteBindRelayOutcome::Accepted)) => {
                 reservation.disarm();
-                if breaker.record_accepted() {
-                    info!(
-                        module_id = %target_module_id,
-                        "route.bind breaker closed: the probe was accepted"
-                    );
-                }
+                breaker.accepted();
                 self.observe_route_open_accept(
                     ctx,
                     &target_module_id,

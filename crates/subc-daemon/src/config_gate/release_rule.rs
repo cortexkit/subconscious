@@ -66,9 +66,12 @@ pub(super) fn judge(
     actual: &Programs,
     files: Files,
 ) -> std::result::Result<Admitted, StoppedReason> {
-    let changed = changed_files(lists, approved, actual, files).ok_or_else(needs_approval)?;
+    let changed =
+        changed_files(lists, approved, actual, files).ok_or_else(|| needs_approval(module))?;
     let releases = records.modules.get(module).cloned().unwrap_or_default();
-    match judge_release(lists, records, &releases, approved, actual, &changed) {
+    match judge_release(
+        lists, records, &releases, module, approved, actual, &changed,
+    ) {
         #[cfg(feature = "dev-placement")]
         Err(refused) => placed_build(module, &changed)
             .map(|source| Admitted {
@@ -92,13 +95,15 @@ fn judge_release(
     lists: &KeptLists,
     records: &ReleaseRecords,
     releases: &ModuleReleases,
+    module: &str,
     approved: &Programs,
     actual: &Programs,
     changed: &[ChangedFile<'_>],
 ) -> std::result::Result<Admitted, StoppedReason> {
     let current = lists
         .current(records.newest_list_ms)
-        .ok_or_else(no_current_list)?;
+        .ok_or_else(|| no_current_list(module))?;
+    let needs_approval = || needs_approval(module);
     let actual = stored(actual).ok_or_else(needs_approval)?;
     // The version the last update replaced may come back once.
     let restored = releases
@@ -695,10 +700,11 @@ pub(super) fn unchanged(approved: &Programs, actual: &Programs) -> bool {
 }
 
 /// None of our signed lists names the file.
-pub(super) fn needs_approval() -> StoppedReason {
+pub(super) fn needs_approval(module: &str) -> StoppedReason {
+    let advice = crate::cortexkit_modules::program_approval_advice(module);
     StoppedReason::new(
         codes::NEEDS_APPROVAL,
-        "Settings protection is on, and the program file isn't a CortexKit release this computer can check. Approve it in Alfonso on the module's Settings page.",
+        format!("Settings protection is on, and the program file isn't a CortexKit release this computer can check. {advice}"),
     )
 }
 
@@ -720,9 +726,10 @@ fn withdrawn(version: &Version) -> StoppedReason {
     )
 }
 
-fn no_current_list() -> StoppedReason {
+fn no_current_list(module: &str) -> StoppedReason {
+    let advice = crate::cortexkit_modules::program_approval_advice(module);
     StoppedReason::new(
         codes::RELEASE_LIST_MISSING,
-        "Settings protection is on, and this computer has no current list of CortexKit releases to check the changed program file with. Run ck upgrade to get the list, or approve the file in Alfonso on the module's Settings page.",
+        format!("Settings protection is on, and this computer has no current list of CortexKit releases to check the changed program file with. {advice}"),
     )
 }

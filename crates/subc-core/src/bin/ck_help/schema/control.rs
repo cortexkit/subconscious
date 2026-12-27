@@ -29,6 +29,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     command!("config fleet", "[<module>]", "show settings for all computers and what this computer uses", true, []),
     command!("config plan", "", "prepare a configuration change plan", true, []),
     command!("config apply", "<digest>", "request approval and apply the plan with this digest", true, []),
+    command!("config approve-program", "<module>", "approve a changed program of your own module", true, []),
     command!("config revert", "<digest>", "restore approved settings files covered by a pending capture plan", true, []),
     command!("config stamp", "", "prepare a plan to turn settings protection on", true, []),
     command!("config unstamp", "", "prepare a plan to turn settings protection off", true, []),

@@ -370,9 +370,12 @@ async fn config_apply_any_device_while_local_provider_is_stuck() {
                     .approve_config_gate(
                         &ctx,
                         &frame,
-                        crate::privileged_prompt::Question::new(false, |_| {
-                            "Earlier question".into()
-                        }),
+                        (
+                            "config.apply",
+                            crate::privileged_prompt::Question::new(false, |_| {
+                                "Earlier question".into()
+                            }),
+                        ),
                         "test caller".into(),
                         DeclineKey::Connection(CALLER),
                         None,

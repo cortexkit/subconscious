@@ -3117,7 +3117,14 @@ impl RuntimeOwner {
                 .capture_programs(&program_keys)
                 .map_err(|_| GateError::stale())?;
         }
-        let facts = state.with_desktop_view(digest, facts);
+        let desktop_program_review =
+            program_module.is_some() && (facts.desktop_app || facts.attested_operator_app);
+        let mut facts = state.with_desktop_view(digest, facts);
+        if desktop_program_review && !(facts.desktop_app || facts.attested_operator_app) {
+            // A recognized app must receive the full program plan before a
+            // local presence check can approve it.
+            facts.os_prompt_available = false;
+        }
         let titled_module = state.gate.plans[digest]
             .view
             .plan

@@ -218,7 +218,11 @@ fn a_file_that_no_list_names_for_this_module_and_computer_needs_approval() {
         let list = computer.keep_components(made, components);
         computer.install("1.1.0");
         println!("{case}");
-        computer.refused(&owner, codes::NEEDS_APPROVAL, "Approve it in Alfonso");
+        computer.refused(
+            &owner,
+            codes::NEEDS_APPROVAL,
+            "Approve it with ck config approve-program a.",
+        );
         std::fs::remove_dir_all(list).unwrap();
     }
     assert_eq!(body(&owner).last_generation, 1, "nothing was approved");
@@ -678,7 +682,11 @@ fn without_a_list_the_file_waits_and_starts_once_the_list_is_there() {
     let owner = computer.rig.owner("no-list");
     computer.rig.stamp(&owner);
     computer.install("1.1.0");
-    computer.refused(&owner, codes::RELEASE_LIST_MISSING, "Run ck upgrade to get");
+    computer.refused(
+        &owner,
+        codes::RELEASE_LIST_MISSING,
+        "Approve it with ck config approve-program a.",
+    );
     owner.follow_program_files().unwrap();
     owner.take_admission_transitions().unwrap();
     // A list that somebody changed is no list.
@@ -687,7 +695,11 @@ fn without_a_list_the_file_waits_and_starts_once_the_list_is_there() {
     let bytes = std::fs::read_to_string(&index).unwrap();
     std::fs::write(&index, bytes.replace("alpha", "omega")).unwrap();
     owner.follow_program_files().unwrap();
-    computer.refused(&owner, codes::RELEASE_LIST_MISSING, "Run ck upgrade to get");
+    computer.refused(
+        &owner,
+        codes::RELEASE_LIST_MISSING,
+        "Approve it with ck config approve-program a.",
+    );
 
     computer.keep(20, "1.1.0");
     owner.follow_program_files().unwrap();
@@ -737,7 +749,11 @@ fn changed_arguments_beside_a_genuine_program_stay_unused() {
     let copy = elsewhere.join(BINARY);
     std::fs::rename(computer.rig.path.join(BINARY), &copy).unwrap();
     std::os::unix::fs::symlink(&copy, computer.rig.path.join(BINARY)).unwrap();
-    computer.refused(&owner, codes::NEEDS_APPROVAL, "Approve it in Alfonso");
+    computer.refused(
+        &owner,
+        codes::NEEDS_APPROVAL,
+        "Approve it with ck config approve-program a.",
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -792,7 +808,11 @@ async fn a_program_swapped_after_the_check_neither_runs_nor_counts_as_approved()
             .contains("changed while the module was starting"));
     }
     // The next start reads the file again, and it is no release.
-    computer.refused(&owner, codes::NEEDS_APPROVAL, "Approve it in Alfonso");
+    computer.refused(
+        &owner,
+        codes::NEEDS_APPROVAL,
+        "Approve it with ck config approve-program a.",
+    );
     assert_eq!(body(&owner).last_generation, 2, "only 1.1.0 was recorded");
 }
 

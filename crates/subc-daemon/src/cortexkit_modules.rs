@@ -2,6 +2,16 @@
 
 pub(crate) const SERVICE_DISPLAY_NAME: &str = "CortexKit";
 pub(crate) const GENERIC_MODULE_DISPLAY_NAME: &str = "a module";
+pub(crate) const CORTEXKIT_PROGRAM_ADVICE: &str =
+    "Run ck upgrade to put CortexKit's version back, or approve it on a paired phone.";
+
+pub(crate) fn program_approval_advice(id: &str) -> String {
+    if display_name(id).is_some() {
+        CORTEXKIT_PROGRAM_ADVICE.into()
+    } else {
+        format!("Approve it with ck config approve-program {id}.")
+    }
+}
 
 /// Keep the daemon's display name for daemon-authored requests only. This
 /// projection does not change module identifiers or registration authority.

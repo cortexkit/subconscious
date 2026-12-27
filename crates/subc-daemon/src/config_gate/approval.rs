@@ -1,6 +1,11 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::caller_identity::CallerIdentity;
-use crate::privileged_prompt::{gate_question, Question};
-use subc_config::Digest;
+use crate::config_store::{ProjectFileApproval, ProjectFileLayer};
+use crate::privileged_prompt::{
+    gate_question, home_folders, path_from_home, setting_text_fits, Question,
+};
+use subc_config::{Digest, FieldChange};
 use subc_control::config::SafetyLevel;
 use subc_protocol::consent::{ConsentRequest, ConsentResponse};
 
@@ -130,6 +135,11 @@ pub enum ApprovalChallenge {
         /// As in `Desktop`.
         record: String,
     },
+    ProgramPrompt {
+        attempt: u64,
+        prompt: String,
+        record: String,
+    },
     Phone {
         attempt: u64,
         connection: u64,
@@ -143,24 +153,27 @@ impl ApprovalChallenge {
         match self {
             Self::Desktop { attempt, .. }
             | Self::OsPrompt { attempt, .. }
+            | Self::ProgramPrompt { attempt, .. }
             | Self::Phone { attempt, .. } => *attempt,
         }
     }
     pub fn prompt(&self) -> Option<&str> {
         match self {
-            Self::Desktop { prompt, .. } | Self::OsPrompt { prompt, .. } => Some(prompt),
+            Self::Desktop { prompt, .. }
+            | Self::OsPrompt { prompt, .. }
+            | Self::ProgramPrompt { prompt, .. } => Some(prompt),
             Self::Phone { .. } => None,
         }
     }
     pub(crate) fn question(&self) -> Option<Question> {
         match self {
-            Self::Desktop { prompt, record, .. } | Self::OsPrompt { prompt, record, .. } => {
-                Some(Question {
-                    shown: prompt.clone(),
-                    record: record.clone(),
-                    asked_by: None,
-                })
-            }
+            Self::Desktop { prompt, record, .. }
+            | Self::OsPrompt { prompt, record, .. }
+            | Self::ProgramPrompt { prompt, record, .. } => Some(Question {
+                shown: prompt.clone(),
+                record: record.clone(),
+                asked_by: None,
+            }),
             Self::Phone { .. } => None,
         }
     }
@@ -243,6 +256,8 @@ pub(super) enum Surface {
     Os,
     /// "Verify it's you" for modules that are added, repaired or removed.
     Modules,
+    /// "Verify it's you" for the changed programs of a module of your own.
+    Program,
     /// "Verify it's you" for Settings protection on an installation where only
     /// the proxy isn't standard, or where a person turned protection off before.
     Protection,
@@ -277,9 +292,20 @@ fn unavailable() -> GateError {
 }
 /// For changed settings that the question of this computer can't hold.
 fn needs_a_review(plan: &PendingPlan) -> GateError {
+    if let Some(module) = &plan.program_module {
+        let ways = if crate::cortexkit_modules::display_name(module).is_some() {
+            crate::cortexkit_modules::CORTEXKIT_PROGRAM_ADVICE
+        } else {
+            "The whole question must fit without shortening the path. Review it on a paired phone."
+        };
+        return GateError::new(
+            "approval_surface_unavailable",
+            format!("This computer can't ask you about this changed program. {ways}"),
+        );
+    }
     // Only settings files can be put back, not the file with the programs.
     let ways = if plan.changed.contains(&InputKey::Daemon) {
-        "approve it in Alfonso or on a paired phone, change fewer settings at a time, or change subc.jsonc back"
+        "approve it on a paired phone, change fewer settings at a time, or change subc.jsonc back"
     } else {
         subc_control::config::WITHOUT_A_QUESTION_HERE
     };
@@ -293,6 +319,49 @@ fn declined() -> GateError {
 }
 
 impl PendingPlan {
+    fn only_programs_of(&self, module: &str) -> bool {
+        let changes = &self.view.plan.changeset;
+        self.kind == PlanKind::Change
+            && !self.recovery
+            && self.edits.is_none()
+            && self.development_approval.is_none()
+            && self.project_files.is_empty()
+            && self.view.module_set.is_none()
+            && changes.fields.is_empty()
+            && changes.affected_projects.is_empty()
+            && changes.launch_manifests.len() == 1
+            && changes.launch_manifests.contains_key(module)
+            && self.decided_rows().next().is_none()
+            && !self.changed.is_empty()
+            && self
+                .changed
+                .iter()
+                .all(|key| key.is_program() && key.module() == Some(module))
+    }
+
+    fn program_question(&self, caller: &CallerIdentity, details: bool) -> Option<Question> {
+        let module = self.program_module.as_deref()?;
+        if crate::cortexkit_modules::display_name(module).is_some()
+            || !self.only_programs_of(module)
+            || !setting_text_fits(module)
+        {
+            return None;
+        }
+        let programs = &self.view.program_changes;
+        let example = programs.iter().find(|row| row.new.is_some())?;
+        let path = path_from_home(std::path::Path::new(&example.path), home_folders());
+        let file = path.to_str().filter(|file| setting_text_fits(file))?;
+        let plain = if programs.len() == 1 {
+            format!("Let {module} start its changed program {file}? It isn't a CortexKit release.")
+        } else {
+            let count = programs.len();
+            format!("Let {module} start {count} changed programs, such as {file}? They aren't CortexKit releases.")
+        };
+        let digest = &self.view.digest.as_str()["sha256:".len()..][..12];
+        let detailed = format!("{plain} Plan {digest}.");
+        gate_question(&detailed, Some(&plain), &[module], caller, details)
+    }
+
     pub(super) fn writes_only_unchanged_level_values(&self) -> bool {
         let fields = &self.view.plan.changeset.fields;
         !fields.is_empty()
@@ -317,7 +386,7 @@ impl PendingPlan {
             && self
                 .settings_users
                 .as_ref()
-                .is_some_and(|users| users.is_empty())
+                .is_none_or(|users| users.is_empty())
             && self.decided_rows().next().is_none()
             && changes.launch_manifests.is_empty()
             && changes
@@ -325,6 +394,55 @@ impl PendingPlan {
                 .iter()
                 .all(|field| field.project_id.is_some())
             && self.changed.iter().all(InputKey::is_project)
+    }
+
+    fn can_carry_project_files(&self) -> bool {
+        self.settings_users.is_some() && self.only_project_files()
+    }
+
+    /// A short question can name one project's own file, not a workspace or
+    /// a file whose approval also changes another project's settings.
+    fn project_question_file(&self) -> Option<&str> {
+        if !self.only_project_files() {
+            return None;
+        }
+        let changes = &self.view.plan.changeset;
+        let [ProjectFileApproval::Adopt { target, .. }] = self.project_files.as_slice() else {
+            return None;
+        };
+        let ProjectFileLayer::Project { project_id } = &target.layer else {
+            return None;
+        };
+        let mut project_tuples = self.changed.iter().filter_map(|key| match key {
+            InputKey::ProjectTuple { module, project } => Some((module, project)),
+            _ => None,
+        });
+        let fields = &changes.fields;
+        let one_project = changes.affected_projects.as_slice() == [project_id.as_str()]
+            && fields
+                .iter()
+                .all(|field| field.project_id.as_ref() == Some(project_id))
+            && project_tuples
+                .clone()
+                .all(|(_, project)| project == project_id);
+        if !one_project
+            || fields.iter().any(|field| field.module_id != target.module)
+            || project_tuples.any(|(module, _)| module != &target.module)
+        {
+            return None;
+        }
+        let mut files = self.changed.iter().filter_map(|key| match key {
+            InputKey::ProjectFile { module, path } => Some((module, path.as_str())),
+            _ => None,
+        });
+        let (Some((module, path)), None) = (files.next(), files.next()) else {
+            return None;
+        };
+        // The key's path is a string; don't show a lossy spelling of the file.
+        (module == &target.module
+            && target.path()?.to_str() == Some(path)
+            && setting_text_fits(path))
+        .then_some(path)
     }
 
     fn governed(&self) -> bool {
@@ -351,6 +469,72 @@ impl PendingPlan {
                 .changed
                 .iter()
                 .all(|key| matches!(key, InputKey::Layer { .. }))
+    }
+
+    /// A project tuple records what the project reads, not a second file.
+    /// Only allow it when its module has a changed personal file.
+    fn user_layers_for_question(&self) -> bool {
+        let modules: BTreeSet<_> = self
+            .changed
+            .iter()
+            .filter_map(|key| match key {
+                InputKey::Layer { module, .. } => Some(module.as_str()),
+                _ => None,
+            })
+            .collect();
+        !modules.is_empty()
+            && self.changed.iter().all(|key| match key {
+                InputKey::Layer { .. } => true,
+                InputKey::ProjectTuple { module, .. } => modules.contains(module.as_str()),
+                _ => false,
+            })
+    }
+
+    pub(super) fn one_user_question_file(&self) -> Option<&str> {
+        let mut files = self
+            .changed
+            .iter()
+            .filter(|key| !matches!(key, InputKey::ProjectTuple { .. }));
+        let (Some(InputKey::Layer { module, .. }), None) = (files.next(), files.next()) else {
+            return None;
+        };
+        self.changed
+            .iter()
+            .all(|key| key.module() == Some(module.as_str()))
+            .then_some(module.as_str())
+    }
+
+    /// A personal setting's line covers a project only when it describes the
+    /// very same change there, including when the new value takes effect.
+    pub(super) fn question_fields(
+        &self,
+        project_file: Option<&str>,
+    ) -> Option<impl Iterator<Item = &FieldChange> + Clone> {
+        let project_file = project_file.is_some();
+        let fields = &self.view.plan.changeset.fields;
+        let user = fields.iter().filter(|field| field.project_id.is_none());
+        let projects = fields.iter().filter(|field| field.project_id.is_some());
+        if !project_file && projects.clone().next().is_some() {
+            let user: BTreeMap<_, _> = user
+                .filter(|field| field.reasons.is_empty())
+                .map(|field| ((&field.module_id, &field.path), field))
+                .collect();
+            for field in projects {
+                let personal = user.get(&(&field.module_id, &field.path))?;
+                if !field.reasons.is_empty()
+                    || field.old != personal.old
+                    || field.new != personal.new
+                    || field.apply != personal.apply
+                {
+                    return None;
+                }
+            }
+        }
+        Some(
+            fields
+                .iter()
+                .filter(move |field| field.project_id.is_some() == project_file),
+        )
     }
 
     fn allows_settings_skip(&self, facts: &ApprovalFacts) -> bool {
@@ -424,12 +608,14 @@ impl PendingPlan {
         }
     }
 
-    /// Whether a question without the review can be about this plan at all.
-    pub(super) fn only_settings(&self) -> bool {
+    /// Whether a question without the review can be about these settings at all.
+    fn only_settings(&self, project_file: Option<&str>) -> bool {
         let changes = &self.view.plan.changeset;
         self.kind == PlanKind::Change
             && !self.desktop_only()
-            && changes.affected_projects.is_empty()
+            && (changes.affected_projects.is_empty()
+                || project_file.is_some()
+                || self.user_layers_for_question() && self.question_fields(None).is_some())
             && reviews_nothing(changes)
             && changes.apply_plan["replaces_invalid_layer"].is_null()
     }
@@ -440,59 +626,70 @@ impl PendingPlan {
         caller: &CallerIdentity,
         details: bool,
         titled_module: Option<&str>,
+        project_file: Option<&str>,
     ) -> Option<Question> {
         if self.kind == PlanKind::Unstamp {
             return gate_question(TURN_OFF, None, &[], caller, details);
         }
-        if !self.only_settings() {
+        if !self.only_settings(project_file) {
             return None;
         }
         let changes = &self.view.plan.changeset;
+        if let Some(file) = project_file {
+            let [field] = changes.fields.as_slice() else {
+                return None;
+            };
+            if proxy.is_some() || !field.reasons.is_empty() {
+                return None;
+            }
+            return setting_list::field_question(
+                &self.view,
+                field,
+                caller,
+                details,
+                titled_module,
+                Some(file),
+            );
+        }
+        let mut user_fields = self.question_fields(None)?.peekable();
         if proxy.is_none()
             && self.decided_rows().next().is_none()
             && changes.launch_manifests.is_empty()
-            && self.user_layer_only()
-            && self.writes_only_unchanged_level_values()
+            && self.user_layers_for_question()
+            && user_fields.peek().is_some()
+            && user_fields
+                .clone()
+                .all(|field| super::plan_texts::writes_unchanged_value(&self.view, field))
         {
             return gate_question(WRITE_LEVEL, None, &[], caller, details);
         }
         if let Some(text) = self.level_question() {
             return gate_question(&text, None, &[], caller, details);
         }
-        let mut fields = changes
-            .fields
-            .iter()
+        let mut fields = user_fields
             .filter(|field| !super::plan_texts::writes_unchanged_value(&self.view, field));
         let field = fields.next();
         if proxy.is_none() && (field.is_none() || fields.next().is_some())
             || self.decided_rows().next().is_some()
             || !changes.launch_manifests.is_empty()
-            || self.changed.len() != 1
-            || self
-                .changed
-                .iter()
-                .any(|key| !matches!(key, InputKey::Layer { .. }))
         {
             return None;
         }
+        let module = self.one_user_question_file()?;
         if let Some(proxy) = proxy {
+            if self.changed.len() != 1 {
+                return None;
+            }
             let text = proxy
                 .alone()
                 .filter(|text| text.chars().count() <= module_set::QUESTION_LIMIT)?;
             return gate_question(&text, None, &[], caller, details);
         }
         let field = field?;
-        if self
-            .changed
-            .iter()
-            .any(|key| key.module() != Some(field.module_id.as_str()))
-        {
+        if module != field.module_id || !field.reasons.is_empty() {
             return None;
         }
-        if field.project_id.is_some() || !field.reasons.is_empty() {
-            return None;
-        }
-        setting_list::field_question(&self.view, field, caller, details, titled_module)
+        setting_list::field_question(&self.view, field, caller, details, titled_module, None)
     }
 }
 
@@ -505,21 +702,20 @@ impl PendingPlan {
         let changes = &self.view.plan.changeset;
         if self.decided_rows().next().is_some()
             || !changes.launch_manifests.is_empty()
-            || !self.user_layer_only()
-            || changes
-                .fields
-                .iter()
-                .any(|field| field.project_id.is_some() || !field.reasons.is_empty())
+            || !self.user_layers_for_question()
         {
+            return None;
+        }
+        // A setting counts once, also when projects inherit it.
+        let fields = self.question_fields(None)?;
+        if fields.clone().any(|field| !field.reasons.is_empty()) {
             return None;
         }
         let from = plan
             .matched
             .map(|level| format!(" from {}", level_name(level)))
             .unwrap_or_default();
-        let count = changes
-            .fields
-            .iter()
+        let count = fields
             .filter(|field| !super::plan_texts::writes_unchanged_value(&self.view, field))
             .count();
         let settings = match count {
@@ -534,13 +730,19 @@ impl PendingPlan {
     }
 }
 
-/// Whether nothing in the plan needs the review. The checksums of the project
-/// list, which a plan with edits carries for the check at its apply, stand in
-/// `review`, too, but a person decides nothing about them.
+/// Whether nothing in the plan needs the review. Two members of `review` are
+/// only there for the check at the plan's apply, and a person decides nothing
+/// about them: the checksums of the project list, which a plan with edits
+/// carries, and the record of the programs that have read these settings.
 fn reviews_nothing(changes: &subc_config::Changeset) -> bool {
     match &changes.apply_plan["review"] {
         serde_json::Value::Null => true,
-        serde_json::Value::Object(review) => review.keys().all(|member| member == "edit_registry"),
+        serde_json::Value::Object(review) => review.keys().all(|member| {
+            matches!(
+                member.as_str(),
+                "edit_registry" | super::reviewed_build::REVIEWED_PROGRAMS
+            )
+        }),
         _ => false,
     }
 }
@@ -672,6 +874,8 @@ impl ConfigGate {
         let settings = daemon_settings::settings_changes(self.daemon_view.as_ref());
         let details = daemon_settings::question_details(self.daemon_view.as_ref());
         let proxy = plan.proxy_change(store);
+        let project_file = plan.project_question_file();
+        let only_settings = plan.only_settings(project_file);
         let (surface, challenge) = if wire_apply
             && plan.is_standard()
             && !facts.caller.is_daemon_settings()
@@ -786,26 +990,54 @@ impl ConfigGate {
                     record: question.record,
                 }),
             )
+        } else if let Some(question) = (wire_apply
+            && facts.os_prompt_available
+            && !facts.caller.is_daemon_settings()
+            && !facts.caller.is_a_modules()
+            && store.loaded_admission_state().0 == crate::config_store::StoreState::Stamped)
+            .then(|| plan.program_question(&facts.caller, details))
+            .flatten()
+        {
+            (
+                Surface::Program,
+                ApplyChallenge::Interactive(ApprovalChallenge::ProgramPrompt {
+                    attempt: id,
+                    prompt: question.shown,
+                    record: question.record,
+                }),
+            )
         } else if plan.desktop_only() {
+            if plan.program_module.is_some() {
+                return Err(needs_a_review(plan));
+            }
             return Err(unavailable());
         } else if let Some(question) = (!facts.caller.is_daemon_settings())
             .then(|| {
-                plan.small_question(proxy.as_ref(), &facts.caller, details, titled_module)
-                    .or_else(|| {
-                        // Where nobody can be asked, the phone still can be.
-                        (setting_list::SHOWS_A_LIST
-                            && facts.os_prompt_available
-                            && plan.only_settings()
-                            && !plan.recovery)
-                            .then(|| plan.list_question(&facts.caller, details, titled_module))
-                            .flatten()
-                    })
+                plan.small_question(
+                    proxy.as_ref(),
+                    &facts.caller,
+                    details,
+                    titled_module,
+                    project_file,
+                )
+                .or_else(|| {
+                    // Where nobody can be asked, the phone still can be.
+                    (setting_list::SHOWS_A_LIST
+                        && facts.os_prompt_available
+                        && only_settings
+                        && (project_file.is_none() || proxy.is_none())
+                        && !plan.recovery)
+                        .then(|| {
+                            plan.list_question(&facts.caller, details, titled_module, project_file)
+                        })
+                        .flatten()
+                })
             })
             .flatten()
         {
             // Only a settings question that fits unchanged can be repeated on devices.
             let challenge = if ask_devices
-                && plan.only_settings()
+                && only_settings
                 && proxy.is_none()
                 && crate::operator_confirm::valid_summary(&question.shown)
             {
@@ -885,7 +1117,7 @@ impl ConfigGate {
             .plans
             .get(digest)
             .ok_or_else(|| GateError::new("plan_unknown", "plan is absent or already applied"))?;
-        if !plan.view.refusals.is_empty() || !plan.only_project_files() {
+        if !plan.view.refusals.is_empty() || !plan.can_carry_project_files() {
             return Err(GateError::new(
                 "plan_refused",
                 "the plan changes more than the files of projects",
@@ -1022,7 +1254,7 @@ impl ConfigGate {
                 (*channel, None)
             }
             (
-                Surface::Os | Surface::Modules | Surface::Protection,
+                Surface::Os | Surface::Modules | Surface::Program | Surface::Protection,
                 ApplyReply::Interactive(ApprovalReply::Presence(decision)),
             ) => {
                 presence(decision)?;
@@ -1071,7 +1303,7 @@ impl ConfigGate {
         };
         match (channel, presence_skipped) {
             _ if covered_by.is_some() => {
-                if !plan.only_project_files() {
+                if !plan.can_carry_project_files() {
                     return Err(GateError::stale());
                 }
             }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::config_gate::PresenceDecision;
 use crate::router::test_log::{captured_logs, log_capture};
 use crate::{router::RouteCtx, ControlHandler, FrameSink};
 use serde_json::Value;
@@ -12,6 +13,437 @@ mod left_out_tests;
 #[cfg(target_os = "linux")]
 #[path = "project_vectors_tests.rs"]
 mod project_vectors;
+
+fn local_project_facts() -> ApprovalFacts {
+    ApprovalFacts {
+        desktop_app: false,
+        attested_operator_app: false,
+        ..Rig::facts()
+    }
+}
+
+fn project_question_refused(rig: &CaptureRig, plan: &ConfigPlanView) {
+    let error = rig
+        .owner
+        .begin_approval(&plan.digest, &local_project_facts())
+        .unwrap_err();
+    assert_eq!(error.code, "approval_surface_unavailable");
+    assert_eq!(
+        error.detail,
+        "This computer can't ask you about this change. You can make the change on the part's page in Alfonso, approve it on a paired phone, change fewer settings at a time, or take it back with ck config revert."
+    );
+}
+
+fn assert_project_question(shown: &str, expected: &str) {
+    let (change, requester) = shown.split_once(" — requested by ").unwrap();
+    assert_eq!(change, expected);
+    // The existing prompt uses the shorter requester name when the path takes more room.
+    assert!(matches!(
+        requester,
+        "a program that CortexKit can't identify" | "an unidentified local process"
+    ));
+}
+
+#[tokio::test]
+async fn config_personal_question_covers_inherited_values_but_keeps_an_override() {
+    let rig = CaptureRig::with_declaration(true, RootIoPool::new().unwrap(), true, |declaration| {
+        declaration.schema["properties"]["enabled"] =
+            json!({"type":"boolean","description":"Enabled","default":false});
+    });
+    let a = root(&rig.project_scratch, "a");
+    let b = root(&rig.project_scratch, "b");
+    rig.set_projects(vec![member("A", None, &[&a]), member("B", None, &[&b])]);
+    let file = write_layer(&a, 1);
+    std::fs::write(&file, br#"{"enabled":true}"#).unwrap();
+    write_layer(&b, 9);
+    let initial = finish(&rig.owner, rig.prepare().await.unwrap());
+    let generation = rig.apply(&initial).await.unwrap();
+    rig.ack("A", generation);
+    rig.ack("B", generation);
+
+    std::fs::write(&rig.rig.declaration.user_file, br#"{"limit":2}"#).unwrap();
+    let mut handler = status_handler(&rig);
+    handler.config_review_test_reply = Some(ConfigReviewReply::new(vec![], vec![]));
+    let plan: ConfigPlanView =
+        serde_json::from_value(successful_plan_view(&handler, json!({"op":"config.plan"})).await)
+            .unwrap();
+    let fields = &plan.plan.changeset.fields;
+    assert_eq!(
+        fields
+            .iter()
+            .map(|field| field.project_id.as_deref())
+            .collect::<Vec<_>>(),
+        [None, Some("A")]
+    );
+    let facts = local_project_facts();
+    let question = rig.owner.begin_approval(&plan.digest, &facts).unwrap();
+    assert_project_question(
+        question.prompt().unwrap(),
+        "Change a /limit from 1 to 2. It counts at once.",
+    );
+    let attempt = question.attempt();
+    let witness = rig.owner.recheck_capture_apply(attempt).await.unwrap();
+    let applied = rig
+        .owner
+        .finish_approval_with_commit_window(
+            attempt,
+            &facts,
+            ApprovalReply::Presence(PresenceDecision::InteractiveApproval),
+            2,
+            None,
+            ApprovalRequest::for_attempt(attempt),
+            witness,
+        )
+        .unwrap();
+    let user = rig
+        .owner
+        .module_get(ConnectionId::new(10), "a", ConfigGetRequest::new())
+        .unwrap();
+    let pending = user.pending.unwrap();
+    assert_eq!(pending.generation, applied);
+    assert_eq!(pending.effective["limit"], 2);
+    rig.owner
+        .lock()
+        .unwrap()
+        .store
+        .record_delivery(&tuple(None), applied, true)
+        .unwrap();
+    let a = rig.get("A", 10);
+    assert_eq!(a.pending.or(a.active).unwrap().effective["limit"], 2);
+    let b = rig.get("B", 10);
+    assert_eq!(b.pending.or(b.active).unwrap().effective["limit"], 9);
+}
+
+#[tokio::test]
+async fn config_personal_question_covers_a_safety_level_with_an_inheriting_project() {
+    let rig = CaptureRig::with_declaration(true, RootIoPool::new().unwrap(), true, |declaration| {
+        declaration.schema["properties"]["limit"]["x-ck-safety"] = json!({"balanced":{"value":1,"line":"Keep the limit at one"},
+                   "careful":{"value":2,"line":"Raise the limit to two"}});
+        declaration.schema["properties"]["enabled"] =
+            json!({"type":"boolean","description":"Enabled","default":false});
+    });
+    let project = root(&rig.project_scratch, "a");
+    rig.set_projects(vec![member("A", None, &[&project])]);
+    let file = write_layer(&project, 1);
+    std::fs::write(&file, br#"{"enabled":true}"#).unwrap();
+    let initial = finish(&rig.owner, rig.prepare().await.unwrap());
+    let generation = rig.apply(&initial).await.unwrap();
+    rig.ack("A", generation);
+    let mut handler = status_handler(&rig);
+    handler.config_review_test_reply = Some(ConfigReviewReply::new(vec![], vec![]));
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    let ctx = RouteCtx {
+        connection_id: ConnectionId::new(80),
+        egress: FrameSink::new(tx),
+    };
+    owner_connection(&handler, ctx.connection_id);
+    for (level, expected) in [
+        (
+            "balanced",
+            "Keep the safety level as it is, also after updates. No setting changes now.",
+        ),
+        (
+            "careful",
+            "Change the safety level from Balanced to Careful. 1 setting changes.",
+        ),
+    ] {
+        let frames = request(
+            &handler,
+            &ctx,
+            91,
+            json!({"op":"config.plan_level_all", "level":level}),
+        )
+        .await;
+        let reply: Value = serde_json::from_slice(&frames[0].body).unwrap();
+        let [plan]: [ConfigPlanView; 1] = serde_json::from_value(reply["plans"].clone()).unwrap();
+        assert_eq!(plan.plan.changeset.affected_projects, ["A"]);
+        assert!(plan
+            .plan
+            .changeset
+            .fields
+            .iter()
+            .any(|field| field.project_id.as_deref() == Some("A") && field.path == "/limit"));
+        let question = rig
+            .owner
+            .begin_approval(&plan.digest, &local_project_facts())
+            .unwrap();
+        assert_project_question(question.prompt().unwrap(), expected);
+    }
+}
+
+#[tokio::test]
+async fn config_project_question_names_the_file_and_approves_only_its_project() {
+    let rig = CaptureRig::new();
+    let a = root(&rig.project_scratch, "a");
+    let b = root(&rig.project_scratch, "b");
+    rig.set_projects(vec![member("A", None, &[&a]), member("B", None, &[&b])]);
+    write_layer(&a, 2);
+    write_layer(&b, 3);
+    let initial = finish(&rig.owner, rig.prepare().await.unwrap());
+    let generation = rig.apply(&initial).await.unwrap();
+    rig.ack("A", generation);
+    rig.ack("B", generation);
+
+    let file = write_layer(&a, 4);
+    let plan = finish(&rig.owner, rig.prepare().await.unwrap());
+    let facts = local_project_facts();
+    let ask = || rig.owner.begin_approval(&plan.digest, &facts).unwrap();
+    let answer = |attempt, decision, witness| {
+        rig.owner.finish_approval_with_commit_window(
+            attempt,
+            &facts,
+            ApprovalReply::Presence(decision),
+            2,
+            None,
+            ApprovalRequest::for_attempt(attempt),
+            witness,
+        )
+    };
+    let question = ask();
+    assert_project_question(
+        question.prompt().unwrap(),
+        &format!(
+            "Change a /limit for {} from 2 to 4. It counts at once.",
+            file.display()
+        ),
+    );
+    let attempt = question.attempt();
+    let witness = rig.owner.recheck_capture_apply(attempt).await.unwrap();
+    let error = answer(attempt, PresenceDecision::Declined, witness).unwrap_err();
+    assert_eq!(error.code, "approval_declined");
+    assert_eq!(rig.get("A", 10).active.unwrap().effective["limit"], 2);
+    assert!(rig.get("A", 10).pending.is_none());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{"limit":4}"#);
+
+    let attempt = ask().attempt();
+    let witness = rig.owner.recheck_capture_apply(attempt).await.unwrap();
+    let generation = answer(attempt, PresenceDecision::InteractiveApproval, witness).unwrap();
+    let pending = rig.get("A", 10).pending.unwrap();
+    assert_eq!(pending.generation, generation);
+    assert_eq!(pending.effective["limit"], 4);
+    let other = rig.get("B", 10);
+    assert!(other.pending.is_none());
+    assert_eq!(other.active.unwrap().effective["limit"], 3);
+    let state = rig.owner.lock().unwrap();
+    let entry = &state.store.loaded_admission_state().1.generations[&generation];
+    assert_eq!(entry.tuples, BTreeSet::from([tuple(Some("A"))]));
+    assert_eq!(entry.generation.plan_digest, plan.digest);
+}
+
+#[tokio::test]
+async fn config_project_question_cannot_approve_a_file_changed_while_it_waits() {
+    let rig = CaptureRig::new();
+    let project = root(&rig.project_scratch, "a");
+    rig.set_projects(vec![member("A", None, &[&project])]);
+    write_layer(&project, 2);
+    let plan = finish(&rig.owner, rig.prepare().await.unwrap());
+    let attempt = rig
+        .owner
+        .begin_approval(&plan.digest, &local_project_facts())
+        .unwrap()
+        .attempt();
+    write_layer(&project, 3);
+    let error = rig
+        .owner
+        .recheck_capture_apply(attempt)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "config_changed_since_review");
+    assert_eq!(rig.owner.history().unwrap().0.len(), 1);
+    assert!(rig.get("A", 10).pending.is_none());
+}
+
+#[tokio::test]
+async fn config_project_question_refuses_one_file_read_by_two_projects() {
+    let rig = CaptureRig::new();
+    let shared = root(&rig.project_scratch, "shared");
+    rig.set_projects(vec![
+        member("A", None, &[&shared]),
+        member("B", None, &[&shared]),
+    ]);
+    write_layer(&shared, 2);
+    let plan = finish(&rig.owner, rig.prepare().await.unwrap());
+    assert_eq!(plan.plan.changeset.affected_projects, ["A", "B"]);
+    project_question_refused(&rig, &plan);
+}
+
+#[tokio::test]
+async fn config_project_question_refuses_two_files_of_one_project() {
+    let rig = CaptureRig::with_declaration_and_sibling(
+        true,
+        RootIoPool::new().unwrap(),
+        true,
+        true,
+        |_| {},
+    );
+    let project = root(&rig.project_scratch, "a");
+    rig.set_projects(vec![member("A", None, &[&project])]);
+    write_layer(&project, 2);
+    std::fs::write(project.join(".cortexkit/b.jsonc"), br#"{"limit":3}"#).unwrap();
+    let mut handler = status_handler(&rig);
+    handler.config_review_test_reply = Some(ConfigReviewReply::new(vec![], vec![]));
+    let plan: ConfigPlanView =
+        serde_json::from_value(successful_plan_view(&handler, json!({"op":"config.plan"})).await)
+            .unwrap();
+    assert_eq!(plan.plan.changeset.affected_projects, ["A"]);
+    assert_eq!(plan.plan.changeset.fields.len(), 2);
+    project_question_refused(&rig, &plan);
+}
+
+#[tokio::test]
+async fn config_project_question_refuses_a_program_beside_the_file() {
+    let rig = CaptureRig::new();
+    let project = root(&rig.project_scratch, "a");
+    rig.set_projects(vec![member("A", None, &[&project])]);
+    write_layer(&project, 2);
+    std::fs::write(rig.rig.path.join("program"), b"new program").unwrap();
+    let plan = finish(&rig.owner, rig.prepare().await.unwrap());
+    assert!(rig.owner.lock().unwrap().gate.plans[&plan.digest]
+        .changed
+        .iter()
+        .any(crate::config_gate::InputKey::is_program));
+    project_question_refused(&rig, &plan);
+}
+
+#[tokio::test]
+async fn config_project_question_refuses_a_callosum_file() {
+    let rig = CaptureRig::with_state(true, RootIoPool::new().unwrap(), false);
+    let manifest = rig.rig.path.join("subc.jsonc");
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    doc["modules"]["callosum"] = doc["modules"]["a"].clone();
+    std::fs::write(manifest, serde_json::to_vec(&doc).unwrap()).unwrap();
+    rig.owner
+        .declare(
+            ConnectionId::new(11),
+            "callosum",
+            subc_protocol::config::ConfigDeclareRequest::new(
+                rig.rig.declaration.schema.clone(),
+                rig.rig
+                    .path
+                    .join("cortexkit/callosum.jsonc")
+                    .to_string_lossy(),
+                vec![],
+            ),
+            true,
+        )
+        .unwrap();
+    rig.rig.stamp(&rig.owner);
+    let project = root(&rig.project_scratch, "a");
+    rig.set_projects(vec![member("A", None, &[&project])]);
+    std::fs::create_dir(project.join(".cortexkit")).unwrap();
+    std::fs::write(project.join(".cortexkit/callosum.jsonc"), br#"{"limit":2}"#).unwrap();
+    let mut handler = status_handler(&rig);
+    handler.config_review_test_reply = Some(ConfigReviewReply::new(vec![], vec![]));
+    let plan: ConfigPlanView =
+        serde_json::from_value(successful_plan_view(&handler, json!({"op":"config.plan"})).await)
+            .unwrap();
+    let [field] = plan.plan.changeset.fields.as_slice() else {
+        panic!("expected one setting of the project");
+    };
+    assert_eq!(field.module_id, "callosum");
+    assert_eq!(field.project_id.as_deref(), Some("A"));
+    let error = rig
+        .owner
+        .begin_approval(&plan.digest, &local_project_facts())
+        .unwrap_err();
+    assert_eq!(error.code, "approval_surface_unavailable");
+    assert_eq!(
+        error.detail,
+        "required trusted review surface is unavailable"
+    );
+}
+
+#[tokio::test]
+async fn config_project_question_lists_every_change_of_one_file() {
+    let rig = CaptureRig::with_declaration(true, RootIoPool::new().unwrap(), true, |declaration| {
+        declaration.schema["properties"]["enabled"] =
+            json!({"type":"boolean","description":"Enabled","default":false});
+    });
+    let project = root(&rig.project_scratch, "a");
+    rig.set_projects(vec![member("A", None, &[&project])]);
+    let file = write_layer(&project, 2);
+    std::fs::write(&file, br#"{"limit":2,"enabled":true}"#).unwrap();
+    let plan = finish(&rig.owner, rig.prepare().await.unwrap());
+    if cfg!(target_os = "linux") {
+        let question = rig
+            .owner
+            .begin_approval(&plan.digest, &local_project_facts())
+            .unwrap();
+        assert_eq!(
+            question.prompt().unwrap(),
+            format!(
+                "Change these 2 settings of a for {}:\n\
+                 /enabled from false to true. It counts at once.\n\
+                 /limit from 1 to 2. It counts at once.\n\
+                 Requested by: a program that CortexKit can't identify",
+                file.display()
+            )
+        );
+    } else {
+        project_question_refused(&rig, &plan);
+    }
+}
+
+#[tokio::test]
+async fn config_project_question_refuses_an_unshowable_file_path_or_value() {
+    let rig = CaptureRig::with_declaration(true, RootIoPool::new().unwrap(), true, |declaration| {
+        declaration.schema["properties"]["name"] =
+            json!({"type":"string","description":"Name","default":"before"});
+    });
+    for (folder, contents) in [
+        ("a\u{200b}b", r#"{"limit":2}"#),
+        ("a", r#"{"name":"two  spaces","limit":2}"#),
+    ] {
+        let project = root(&rig.project_scratch, folder);
+        rig.set_projects(vec![member("A", None, &[&project])]);
+        let file = write_layer(&project, 2);
+        std::fs::write(file, contents).unwrap();
+        let plan = finish(&rig.owner, rig.prepare().await.unwrap());
+        assert_eq!(plan.plan.changeset.affected_projects, ["A"]);
+        project_question_refused(&rig, &plan);
+    }
+}
+
+#[tokio::test]
+async fn config_project_question_can_be_answered_on_a_paired_device() {
+    use crate::config_gate::{ApplyChallenge, ApplyPresence};
+
+    let rig = CaptureRig::new();
+    let project = root(&rig.project_scratch, "a");
+    rig.set_projects(vec![member("A", None, &[&project])]);
+    let file = write_layer(&project, 2);
+    let plan = finish(&rig.owner, rig.prepare().await.unwrap());
+    let facts = ApprovalFacts {
+        os_prompt_available: false,
+        ..local_project_facts()
+    };
+    let challenge = rig
+        .owner
+        .begin_settings_apply_for_request(
+            &plan.digest,
+            &facts,
+            &ApprovalRequest::for_attempt(0),
+            rig.owner.next_settings_request_order(),
+            ApplyPresence::AnyDevice,
+        )
+        .unwrap();
+    let ApplyChallenge::SettingsPresence {
+        question,
+        local_available: false,
+        ..
+    } = challenge
+    else {
+        panic!("a short project question must be available to paired devices");
+    };
+    assert_project_question(
+        &question.shown,
+        &format!(
+            "Change a /limit for {} from 1 to 2. It counts at once.",
+            file.display()
+        ),
+    );
+}
 
 async fn show(
     rig: &CaptureRig,

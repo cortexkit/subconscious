@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.53
+
+- **Alfonso Setup works with a slow internet connection.** It gave its first download 30 seconds. With less than about 5 megabits per second it ended with "CortexKit couldn't be downloaded", and trying again ended the same way. Now it goes on for as long as something arrives, and starts again by itself when the connection breaks off or stands still for a minute.
+
 ## 0.25.52
 
 - Apps can offer “Check now” for one part with `ck doctor --full --json --stream --module <id>`. The stream shows progress and asks before stopping the part, then reports whether it started again. Close stdin to cancel the check without leaving the part stopped.

@@ -721,8 +721,59 @@ fn checks_actual_length_and_hash_after_one_fetch_and_accepts_chunked() {
     fixture.assert_requests(&["/index", ARCHIVE_PATH]);
 }
 
+/// The first `ck` has 17 MB. A connection that needs minutes for it is slow, not broken.
 #[test]
-fn global_deadline_covers_archive_body_reads() {
+fn a_slow_download_may_take_longer_than_a_silent_one() {
+    const STILL: Duration = Duration::from_millis(900);
+    let fixture = serve_index(
+        |base| signed(index(base)),
+        |socket| {
+            start_chunked(socket);
+            for part in ARCHIVE.chunks(ARCHIVE.len().div_ceil(10)) {
+                thread::sleep(STILL / 6);
+                chunk(socket, part).unwrap();
+            }
+            chunk(socket, b"").unwrap();
+        },
+    );
+    let started = std::time::Instant::now();
+    fixture.fetch(AlphaTarget::LinuxX64, STILL).unwrap();
+    assert!(started.elapsed() > STILL);
+    fixture.assert_requests(&["/index", ARCHIVE_PATH]);
+}
+
+#[test]
+fn a_download_that_broke_off_starts_again() {
+    let tries = std::sync::atomic::AtomicU32::new(0);
+    let fixture = serve_index(
+        |base| signed(index(base)),
+        move |socket| {
+            if tries.fetch_add(1, Ordering::Relaxed) == 0 {
+                start_chunked(socket);
+                chunk(socket, &ARCHIVE[..1]).unwrap();
+                thread::sleep(Duration::from_millis(650));
+            } else {
+                small_archive(socket);
+            }
+        },
+    );
+    let mut source = fixture.source(Duration::from_millis(300));
+    source.retries = 1;
+    let fetched = fetch_for_target(
+        staging(&fixture.stage),
+        &source,
+        AlphaTarget::LinuxX64,
+        VERSION,
+    );
+    let (mut file, _) = fetched.unwrap().into_parts();
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, ARCHIVE, "nothing of the first try is left");
+    fixture.assert_requests(&["/index", ARCHIVE_PATH, ARCHIVE_PATH]);
+}
+
+#[test]
+fn silence_ends_the_archive_download() {
     let fixture = serve_index(
         |base| signed(index(base)),
         |socket| {

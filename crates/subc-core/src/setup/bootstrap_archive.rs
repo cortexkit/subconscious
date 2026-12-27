@@ -7,6 +7,8 @@ pub use content::{prepare, PreparedBootstrap, MAX_BOOTSTRAP_EXECUTABLE_BYTES};
 use std::{
     fs::File,
     io::{Read, Seek, Write},
+    thread,
+    time::Duration,
 };
 
 use semver::Version;
@@ -106,16 +108,14 @@ fn fetch_for_target(
         super::desktop::listed_program(&index, target)
             .map_err(|reason| BootstrapError::new(BootstrapErrorClass::ListUnusable, reason))?;
     }
-    let mut response = source.get(&selected.url).map_err(|error| {
-        error.with_context(|detail| format!("could not fetch the signed ck archive: {detail}"))
-    })?;
-    let length = content_length(response.headers())?;
-    read_archive(
-        response.body_mut().as_reader(),
-        &mut file,
-        length,
-        &selected,
-    )?;
+    let mut retries = 0;
+    while let Err(error) = download(source, &selected, &mut file) {
+        if error.class() != BootstrapErrorClass::DownloadFailed || retries == source.retries {
+            return Err(error);
+        }
+        retries += 1;
+        thread::sleep(Duration::from_secs(1 << retries.min(4)) / 2);
+    }
     file.rewind()
         .map_err(|error| BootstrapError::from_io(error.to_string(), &error))?;
     Ok(VerifiedArchive {
@@ -129,6 +129,22 @@ fn fetch_for_target(
             preserve_test_source: source.preserves_test_source(),
         },
     })
+}
+
+/// Write the archive into `file`, over what an earlier try left there.
+fn download(
+    source: &Source,
+    selected: &SelectedArchive,
+    file: &mut File,
+) -> Result<(), BootstrapError> {
+    file.set_len(0)
+        .and_then(|()| file.rewind())
+        .map_err(|error| BootstrapError::from_io(error.to_string(), &error))?;
+    let mut response = source.get(&selected.url).map_err(|error| {
+        error.with_context(|detail| format!("could not fetch the signed ck archive: {detail}"))
+    })?;
+    let length = content_length(response.headers())?;
+    read_archive(response.body_mut().as_reader(), file, length, selected)
 }
 
 #[derive(Debug)]

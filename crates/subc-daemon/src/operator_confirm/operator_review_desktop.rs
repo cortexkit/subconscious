@@ -1126,7 +1126,7 @@ async fn paired_desktop_approval() {
         daemon.no_prompt();
     }
 
-    daemon.confirms.lock().stuck = true;
+    daemon.confirms.lock().stuck = Some(super::StuckPrompt::for_test());
     let stuck = desktop.rpc(202, approve_review(), FrameType::Error).await;
     assert_refusal(
         &stuck,
@@ -1134,7 +1134,7 @@ async fn paired_desktop_approval() {
         Some("provider_stuck"),
     );
     daemon.no_prompt();
-    daemon.confirms.lock().stuck = false;
+    daemon.confirms.lock().stuck = None;
 
     for (result, reason) in [
         (ProviderResult::Declined, Some("check_failed")),

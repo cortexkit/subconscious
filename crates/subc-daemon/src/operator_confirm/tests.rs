@@ -246,7 +246,7 @@ fn config_desktop_provider_readiness_is_explicit_and_stuck_workers_are_unavailab
     assert!(!confirms.config_gate_ready());
     confirms.configure(Arc::new(Ready(true)), OperatorLimits::default());
     assert!(confirms.config_gate_ready());
-    confirms.lock().stuck = true;
+    confirms.lock().stuck = Some(StuckPrompt::for_test());
     assert!(!confirms.config_gate_ready());
 }
 struct Module {
@@ -957,7 +957,7 @@ async fn fifo_module_limit_and_queue_full() {
     }
 }
 #[tokio::test]
-async fn timeout_stuck_and_prompt_slot_wait_for_provider_return() {
+async fn timeout_refuses_local_only_requests_until_provider_returns() {
     let (provider, mut events) =
         Controlled::new(ProviderResult::Approved, false, true, Duration::ZERO);
     let f = Fixture::new(Arc::new(provider.clone()), short_limits());
@@ -978,7 +978,7 @@ async fn timeout_stuck_and_prompt_slot_wait_for_provider_return() {
     assert_eq!(event(&mut events).await, Event::Returned);
     // Synchronize on the state transition, not on a sleep or provider's event.
     tokio::time::timeout(Duration::from_secs(1), async {
-        while f.forwarding.operator_confirms().lock().stuck {
+        while f.forwarding.operator_confirms().lock().stuck.is_some() {
             tokio::task::yield_now().await;
         }
     })
@@ -1036,7 +1036,7 @@ async fn stuck_precedes_module_limit_with_undelivered_answer() {
     .await
     .expect("the actual answer is blocked on full egress");
     assert!(confirms.lock().modules.contains_key("m"));
-    confirms.lock().stuck = true;
+    confirms.lock().stuck = Some(StuckPrompt::for_test());
     assert_reason(&f.request(&m, 5, "valid").await[0], "provider_stuck");
 }
 #[tokio::test]
@@ -1085,7 +1085,15 @@ async fn delayed_withdraw_handle_does_not_delay_timeout_or_routing() {
     let mut m = f.module("m", 1, "nonce").await;
     assert!(f.request(&m, 4, "valid").await.is_empty());
     assert_reason(&receive(&mut m.rx).await, "timeout");
-    assert!(f.forwarding.operator_confirms().lock().prompt.is_some());
+    let confirms = f.forwarding.operator_confirms();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while confirms.lock().stuck.is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(confirms.lock().prompt.is_none());
     let pong = f
         .handler
         .handle_control_frame(&m.ctx, frame(FrameType::Ping, 10, serde_json::json!({})))
@@ -1128,7 +1136,7 @@ async fn blocking_withdraw_does_not_delay_route_open_or_stuck_grace() {
     .await
     .expect("route.open must not wait for withdraw");
     tokio::time::timeout(Duration::from_millis(500), async {
-        while !f.forwarding.operator_confirms().lock().stuck {
+        while f.forwarding.operator_confirms().lock().stuck.is_none() {
             tokio::task::yield_now().await;
         }
     })
@@ -1571,12 +1579,12 @@ async fn adjacent_check_pairs_keep_the_first_refusal() {
         body(&f.request(&m, 5, "").await[0])["code"],
         error_codes::OPERATOR_SUMMARY_INVALID
     );
-    confirms.lock().stuck = true;
+    confirms.lock().stuck = Some(StuckPrompt::for_test());
     assert_reason(&f.request(&m, 6, "valid").await[0], "backoff");
     {
         let mut state = confirms.lock();
         state.backoff.clear();
-        state.stuck = false;
+        state.stuck = None;
         state.modules.insert("m".into(), 999);
     }
     // With this module already holding its one slot, the per-module limit
@@ -1922,7 +1930,7 @@ async fn privileged_requests_share_stuck_provider_refusal() {
     assert_reason(&decision(task).await, "timeout");
     assert_eq!(event(&mut events).await, Event::Withdraw("timeout".into()));
     tokio::time::timeout(Duration::from_secs(2), async {
-        while !f.forwarding.operator_confirms().lock().stuck {
+        while f.forwarding.operator_confirms().lock().stuck.is_none() {
             tokio::task::yield_now().await;
         }
     })

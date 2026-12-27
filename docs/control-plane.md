@@ -1630,8 +1630,9 @@ When `config.apply` can ask about just settings with a short Verify it's you
 question, it also sends the same question to your paired devices through
 [Any-device presence](#any-device-presence). The first yes or no decides, and
 the other prompts are withdrawn. If this computer can't show the question,
-your devices can still answer. If the question doesn't fit the device request,
-it stays on this computer. A request from Connected Devices or a connection
+including when its previous OS prompt is stuck, your devices can still answer
+through a ready relay. Questions longer than the device request's 200-character
+limit stay on this computer. A request from Connected Devices or a connection
 with a paired-device route isn't sent back to devices.
 
 This doesn't change how turning Settings protection on or off, changing a
@@ -3613,6 +3614,14 @@ whole confirmation, not to each place. Shortcuts that confirm declared
 operations without a prompt are decided before either place is asked, as
 today. A `callosum` that doesn't advertise `presence-request-any/v1` never
 receives this form, and the confirmation is asked locally only.
+
+If the OS prompt doesn't return after withdrawal and a grace period, the
+daemon stops asking on this computer until that call returns. A confirmation
+that needs a prompt and cannot use a ready paired-device relay is refused with
+`provider_stuck`. With a ready relay and an eligible request, only the devices
+are asked. If nobody answers in time, the result is `timeout`, not
+`provider_stuck`. The old OS prompt's late answer does not count, and a local
+prompt does not join a question that is already open on the devices.
 
 #### Review on a local route
 

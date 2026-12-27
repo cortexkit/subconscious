@@ -116,6 +116,68 @@ pub(super) async fn vectors() -> Vec<(&'static str, serde_json::Value)> {
 }
 
 #[tokio::test]
+async fn any_device_while_local_provider_is_stuck_keeps_queue_order_and_discards_late_yes() {
+    let (provider, mut events) =
+        Controlled::new(ProviderResult::Approved, false, true, Duration::ZERO);
+    let f = Fixture::new(
+        Arc::new(provider.clone()),
+        OperatorLimits {
+            prompt_timeout: Duration::from_secs(2),
+            ..short_limits()
+        },
+    );
+    let mut old = f.module("old", 41, "nonce").await;
+    let mut first = f.module(ASKING_MODULE, 43, "nonce").await;
+    let mut second = f.module("second", 44, "nonce").await;
+    let confirms = f.forwarding.operator_confirms();
+    assert!(f.request(&old, 1, "old question").await.is_empty());
+    assert!(matches!(event(&mut events).await, Event::Shown(_)));
+    let mut relay = register(&f).await;
+    assert!(f.request(&first, 3, "first question").await.is_empty());
+    assert_eq!(confirms.lock().queue.len(), 1);
+    assert!(confirms.cancel(old.ctx.connection_id, 1));
+    assert_reason(&receive(&mut old.rx).await, "caller_cancelled");
+    assert_eq!(
+        event(&mut events).await,
+        Event::Withdraw("caller_cancelled".into())
+    );
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while confirms.lock().stuck.is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let outbound = relay.request().await;
+    assert_eq!(body(&outbound)["summary"], "first question");
+    assert!(f.request(&second, 4, "second question").await.is_empty());
+    assert_eq!(confirms.lock().queue.len(), 1);
+    assert!(relay.rx.try_recv().is_err());
+    assert!(events.try_recv().is_err());
+
+    provider.release();
+    assert_eq!(event(&mut events).await, Event::Returned);
+    wait_for(&confirms, || confirms.lock().stuck.is_none()).await;
+    assert_eq!(confirms.lock().queue.len(), 1);
+    assert!(first.rx.try_recv().is_err());
+    assert!(relay.rx.try_recv().is_err());
+    assert!(events.try_recv().is_err());
+
+    // Let the device's no prove that the local provider's late yes didn't decide.
+    relay
+        .reply(
+            &f,
+            remote_reply(outbound.header.corr, PresenceOutcome::Declined),
+        )
+        .await;
+    assert_reason(&receive(&mut first.rx).await, "person");
+    assert!(
+        matches!(event(&mut events).await, Event::Shown(text) if text.contains("second question"))
+    );
+    assert_confirmed(&receive(&mut second.rx).await);
+}
+
+#[tokio::test]
 async fn any_device_capability_gate_preserves_local_only_confirmation() {
     for (capability, ready) in [
         (PRESENCE_REQUEST_CAPABILITY, true),

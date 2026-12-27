@@ -815,7 +815,7 @@ async fn a_delivered_review_survives_failed_legs_and_can_be_reopened() {
     );
     let mut module = f.module("review-fixture", 51, "nonce").await;
     let confirms = f.forwarding.operator_confirms();
-    confirms.lock().stuck = true;
+    confirms.lock().stuck = Some(StuckPrompt::for_test());
     let mut desktop_events = register(&confirms, desktop(71));
     let mut paired_events = register(&confirms, paired());
     assert!(send(

@@ -283,7 +283,10 @@ impl OperatorConfirms {
             return Decision::Ended(outcome);
         }
         let now = Instant::now();
-        let refusal = if request.phone.is_none() && state.stuck {
+        let refusal = if request.phone.is_none()
+            && state.stuck.is_some()
+            && !AnyDeviceContext::had_ready_relay(request.any_device.as_ref())
+        {
             Some(Outcome::unavailable(Reason::ProviderStuck))
         } else if request.phone.is_none() && state.queue.len() >= 4 {
             Some(Outcome::unavailable(Reason::QueueFull))
@@ -334,6 +337,10 @@ impl OperatorConfirms {
         context: &ShortcutContext,
         handoff: bool,
     ) -> Decision {
+        if let Some(any_device) = request.any_device.as_ref().filter(|_| handoff) {
+            // The registry lock must be taken before forwarding or confirmation locks.
+            any_device.refresh_relay_readiness();
+        }
         if let Some((channel, epoch)) = context.route {
             context
                 .forwarding

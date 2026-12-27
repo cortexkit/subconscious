@@ -4,6 +4,7 @@
 
 - A settings change that `ck config apply` asks about can be allowed from your phone and your other computers, too. The first answer counts, and the other questions go away. Changing programs, turning Settings protection on or off, and the settings of Connected Devices still ask only on this computer.
 - Linux: starting from the beginning after a forgotten vault password, and removing a waiting app, no longer stop with "These programs still run" because of a program that had just ended.
+- When "Verify it's you" hangs on this computer, your phone and other computers can still answer the next question, and this computer asks again as soon as the old window is really gone.
 - The password question for a settings change made in Alfonso says "requested by Alfonso". On Linux it said "requested by a program that CortexKit can't identify".
 - Windows: "Verify it's you" takes the keyboard when it opens. It stood in front, but a PIN or an Enter went to the program used before: with a message half written in Alfonso, Enter sent it.
 - `ck upgrade --undo` ends with the number of files that are back, no longer with a line for each, and shows Windows paths without `\\?\` in front. `--json` names every file, as before.

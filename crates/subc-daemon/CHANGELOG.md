@@ -2,6 +2,7 @@
 
 ## 0.77.2
 
+- When a "Verify it's you" question hangs in the system, paired devices can still answer the next one, and local questions go on as soon as the old call has returned.
 - The password question for a settings change made in Alfonso says "requested by Alfonso". On Linux it said "requested by a program that CortexKit can't identify", because Alfonso hides its process from other programs.
 - A settings change that is refused before anybody was asked leaves a line in the service's log, with the reason and the ways to ask that were there.
 - Update status and watch keep the updater's causes and report a service-owned cause when the updater stopped without an outcome.

@@ -1170,6 +1170,7 @@ impl Request {
 struct Active {
     request: Arc<Request>,
     started: Option<Instant>,
+    local_scheduled: bool,
     handle: Option<Arc<dyn OperatorWithdraw>>,
     // The local provider can no longer decide. A Desktop handoff sets this
     // before the overall service review has an answer.
@@ -1186,6 +1187,7 @@ impl Active {
         Self {
             request,
             started: None,
+            local_scheduled: false,
             handle: None,
             committed: false,
             withdrawn: None,
@@ -1228,6 +1230,27 @@ impl Active {
         self.started.map(|at| at + timeout)
     }
 }
+
+// After grace only the in-flight provider call needs tracking, not its queue slot.
+struct StuckPrompt {
+    id: u64,
+    reason: &'static str,
+    shown: bool,
+    release_for_desktop: Option<oneshot::Sender<()>>,
+}
+
+#[cfg(test)]
+impl StuckPrompt {
+    fn for_test() -> Self {
+        Self {
+            id: 0,
+            reason: "timeout",
+            shown: false,
+            release_for_desktop: None,
+        }
+    }
+}
+
 struct State {
     provider: Arc<dyn OperatorProvider>,
     /// Whether this computer could ask, as `server.describe` tells it.
@@ -1248,7 +1271,7 @@ struct State {
     prompt: Option<Active>,
     review_prompt_busy: bool,
     reviews: review::Reviews,
-    stuck: bool,
+    stuck: Option<StuckPrompt>,
     running: bool,
     next_id: u64,
     shortcuts: HashMap<u64, shortcut::Pending>,
@@ -1312,7 +1335,7 @@ impl Default for OperatorConfirms {
                 prompt: None,
                 review_prompt_busy: false,
                 reviews: review::Reviews::default(),
-                stuck: false,
+                stuck: None,
                 running: false,
                 next_id: 0,
                 shortcuts: HashMap::new(),
@@ -1329,7 +1352,7 @@ impl Default for OperatorConfirms {
 impl OperatorConfirms {
     pub(crate) fn config_gate_ready(&self) -> bool {
         let state = self.lock();
-        !state.stuck && state.provider.config_gate_ready()
+        state.stuck.is_none() && state.provider.config_gate_ready()
     }
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
@@ -1363,7 +1386,7 @@ impl OperatorConfirms {
     pub(crate) fn configure(&self, provider: Arc<dyn OperatorProvider>, limits: OperatorLimits) {
         let mut state = self.lock();
         assert!(
-            !state.running && state.modules.is_empty(),
+            !state.running && state.stuck.is_none() && state.modules.is_empty(),
             "configure before serving"
         );
         state.provider = provider;
@@ -1494,7 +1517,11 @@ impl OperatorConfirms {
             .filter(|_| shortcut.is_none())
         {
             Some(backoff(until - now))
-        } else if shortcut.is_none() && phone.is_none() && state.stuck {
+        } else if shortcut.is_none()
+            && phone.is_none()
+            && state.stuck.is_some()
+            && !AnyDeviceContext::had_ready_relay(any_device.as_ref())
+        {
             Some(Outcome::unavailable(Reason::ProviderStuck))
         } else if state.modules.contains_key(module_id) {
             Some(Outcome::unavailable(Reason::ModuleLimit))
@@ -1769,7 +1796,10 @@ impl OperatorConfirms {
             });
             let refusal = if let Some(until) = state.cooldowns.get(&key) {
                 Some(backoff(*until - now))
-            } else if shortcut.is_none() && state.stuck {
+            } else if shortcut.is_none()
+                && state.stuck.is_some()
+                && !AnyDeviceContext::had_ready_relay(any_device.as_ref())
+            {
                 Some(Outcome::unavailable(Reason::ProviderStuck))
             } else if shortcut.is_none() && review::pending_queue_count(&state) >= 4 {
                 Some(Outcome::unavailable(Reason::QueueFull))
@@ -2141,6 +2171,10 @@ impl OperatorConfirms {
                 active.withdraw_started = true;
                 tokio::task::spawn_blocking(move || handle.withdraw(reason));
             }
+        } else if let Some(stuck) = state.stuck.as_mut().filter(|stuck| stuck.id == id) {
+            stuck.shown = true;
+            let reason = stuck.reason;
+            tokio::task::spawn_blocking(move || handle.withdraw(reason));
         }
         self.wake.notify_one();
     }
@@ -2152,6 +2186,14 @@ impl OperatorConfirms {
         let mut state = self.lock();
         #[cfg(test)]
         self.answer_processed.notify_one();
+        if let Some(stuck) = state.stuck.take_if(|stuck| stuck.id == id) {
+            if let Some(released) = stuck.release_for_desktop {
+                let _ = released.send(());
+            }
+            tracing::debug!(target: "subc_daemon::operator_confirm", ?result, "late operator provider result discarded");
+            self.wake.notify_one();
+            return;
+        }
         let Some(mut active) = state.prompt.take() else {
             return;
         };
@@ -2164,7 +2206,6 @@ impl OperatorConfirms {
                 tokio::task::spawn_blocking(move || handle.withdraw(reason));
             }
         }
-        state.stuck = false;
         if let Some(released) = active.release_for_desktop.take() {
             let _ = released.send(());
         }
@@ -2297,23 +2338,6 @@ impl OperatorConfirms {
                     }
                 }
                 let grace = state.limits.stuck_grace;
-                if !state.stuck
-                    && state.prompt.as_ref().is_some_and(|a| {
-                        a.started.is_some() && a.withdrawn.is_some_and(|(at, _)| at + grace <= now)
-                    })
-                {
-                    state.stuck = true;
-                    tracing::error!(target: "subc_daemon::operator_confirm", "operator provider stuck after withdraw");
-                    while let Some(request) = state.queue.pop_front() {
-                        self.commit(
-                            &mut state,
-                            request,
-                            Outcome::unavailable(Reason::ProviderStuck),
-                            None,
-                            false,
-                        );
-                    }
-                }
                 if let Some(active) = state
                     .prompt
                     .as_mut()
@@ -2323,6 +2347,42 @@ impl OperatorConfirms {
                     let handle = Arc::clone(active.handle.as_ref().expect("handle checked"));
                     let reason = active.withdrawn.expect("withdraw checked").1;
                     tokio::task::spawn_blocking(move || handle.withdraw(reason));
+                }
+                if let Some(active) = state.prompt.as_mut().filter(|a| {
+                    a.local_scheduled
+                        && !a.local_finished()
+                        && a.withdrawn.is_some_and(|(at, _)| at + grace <= now)
+                }) {
+                    let stuck = StuckPrompt {
+                        id: active.request.id,
+                        reason: active.withdrawn.expect("withdraw checked").1,
+                        shown: active.handle.is_some(),
+                        release_for_desktop: active.release_for_desktop.take(),
+                    };
+                    if active.committed {
+                        state.prompt = None;
+                    } else if let Some(race) = &mut active.any_device {
+                        // The current question stays open for devices, but only they can decide.
+                        race.local_finished = true;
+                    }
+                    state.stuck = Some(stuck);
+                    tracing::error!(target: "subc_daemon::operator_confirm", "operator provider stuck after withdraw");
+                    let mut index = 0;
+                    while index < state.queue.len() {
+                        if AnyDeviceContext::had_ready_relay(state.queue[index].any_device.as_ref())
+                        {
+                            index += 1;
+                            continue;
+                        }
+                        let request = state.queue.remove(index).expect("queue index");
+                        self.commit(
+                            &mut state,
+                            request,
+                            Outcome::unavailable(Reason::ProviderStuck),
+                            None,
+                            false,
+                        );
+                    }
                 }
                 // A reserved prompt cancelled before setup needs no provider call.
                 if state
@@ -2337,6 +2397,7 @@ impl OperatorConfirms {
                         state.prompt = Some(Active::new(request));
                     }
                 }
+                let local_stuck = state.stuck.is_some();
                 if let Some(active) = state.prompt.as_mut().filter(|a| {
                     a.started.is_none()
                         && !a.committed
@@ -2346,17 +2407,21 @@ impl OperatorConfirms {
                 }) {
                     active.started = Some(now);
                     let request = Arc::clone(&active.request);
+                    // This question never starts a local check if the provider
+                    // becomes available again while its device leg is open.
+                    let local_available = !local_stuck
+                        && request
+                            .any_device
+                            .as_ref()
+                            .is_none_or(AnyDeviceContext::local_available);
+                    active.local_scheduled = local_available;
                     self.open_service_review(&mut state, &request, now);
                     let provider = Arc::clone(&state.provider);
                     let this = Arc::clone(&self);
                     tokio::spawn(async move {
                         this.start_any_device(&request);
                         let id = request.id;
-                        if request
-                            .any_device
-                            .as_ref()
-                            .is_some_and(|context| !context.local_available())
-                        {
+                        if !local_available {
                             this.returned(id, ProviderResult::NoPresence.into());
                             return;
                         }
@@ -2368,13 +2433,11 @@ impl OperatorConfirms {
                         }
                         let publish_to = Arc::clone(&this);
                         let answer = tokio::task::spawn_blocking(move || {
-                            if (request.any_device.is_some()
-                                && publish_to.any_device_prompt_already_ended(id))
-                                || (request.review.is_some()
-                                    && publish_to.lock().prompt.as_ref().is_some_and(|active| {
-                                        active.request.id == id && active.committed
-                                    }))
-                            {
+                            if publish_to.lock().prompt.as_ref().is_none_or(|active| {
+                                active.request.id != id
+                                    || active.committed
+                                        && (active.any_device.is_some() || request.review.is_some())
+                            }) {
                                 return ProviderResult::Unavailable.into();
                             }
                             let program = publish_to.program(request.program_of);
@@ -2407,7 +2470,7 @@ impl OperatorConfirms {
                     let local = (!active.committed)
                         .then(|| active.local_deadline(timeout))
                         .flatten();
-                    let stuck = (!state.stuck)
+                    let stuck = (active.local_scheduled && !active.local_finished())
                         .then(|| active.withdrawn.map(|(at, _)| at + grace))
                         .flatten();
                     for next in [end, local, stuck].into_iter().flatten() {

@@ -1719,6 +1719,8 @@ impl ControlHandler {
             } else {
                 (None, None, None, false)
             };
+        // Registry publication takes the forwarding lock, so sample relay readiness first.
+        let relay_ready = flow.is_some() && AnyDeviceContext::relay_ready(&self.registry);
         let confirms = self.forwarding.operator_confirms();
         self.forwarding
             .with_operator_route(ctx.connection_id, route.0, route.1, |binding| {
@@ -1761,6 +1763,7 @@ impl ControlHandler {
                         &self.forwarding,
                         &self.registry,
                         self.activity.as_ref(),
+                        relay_ready,
                     )
                 });
                 confirms.admit_with_shortcut(

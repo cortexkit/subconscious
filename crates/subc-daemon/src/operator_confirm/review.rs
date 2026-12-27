@@ -820,6 +820,7 @@ impl OperatorConfirms {
                         .filter(|active| active.request.id == request.id)
                     {
                         shown |= active.handle.is_some();
+                        drop(active.release_for_desktop.take());
                         if !active.committed {
                             active.committed = true;
                             active
@@ -827,6 +828,12 @@ impl OperatorConfirms {
                                 .get_or_insert((Instant::now(), "review_closed"));
                             self.wake.notify_one();
                         }
+                    }
+                    if let Some(stuck) = state.stuck.as_mut().filter(|s| s.id == request.id) {
+                        shown |= stuck.shown;
+                        // The review ended, so the waiting Desktop check must
+                        // release its reservation without waiting for the OS call.
+                        drop(stuck.release_for_desktop.take());
                     }
                     let mut result = match &end {
                         End::Decision(decision) if decision.approve => {
@@ -1642,7 +1649,7 @@ impl OperatorConfirms {
             .prompt
             .as_ref()
             .is_some_and(|active| !active.local_finished())
-            && !state.stuck
+            && state.stuck.is_none()
         {
             return Err(ReviewPromptRefused::Busy);
         }
@@ -1655,7 +1662,7 @@ impl OperatorConfirms {
         program_of: ConnectionId,
         after: Option<oneshot::Receiver<()>>,
     ) -> Result<ReviewPrompt, ReviewPromptRefused> {
-        if state.stuck {
+        if state.stuck.is_some() {
             return Err(ReviewPromptRefused::ProviderStuck);
         }
         if state.review_prompt_busy {

@@ -1,5 +1,7 @@
 use super::*;
-use crate::operator_confirm::{OperatorProvider, OperatorWithdraw, ProviderResult};
+use crate::operator_confirm::{
+    DeclineKey, OperatorLimits, OperatorProvider, OperatorWithdraw, ProviderResult,
+};
 use std::sync::mpsc as blocking;
 use subc_config::{ApplyKind, ApprovalChannel, FieldChange, Layer, RecordedValue};
 use subc_protocol::session::{AnyDevicePresenceRequest, PresenceOutcome, PresenceReply};
@@ -13,7 +15,7 @@ struct Prompt {
 }
 
 struct Withdraw {
-    answer: blocking::Sender<ProviderResult>,
+    answer: Option<blocking::Sender<ProviderResult>>,
     reason: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<String>>>,
 }
 
@@ -22,12 +24,15 @@ impl OperatorWithdraw for Withdraw {
         if let Some(notify) = self.reason.lock().unwrap().take() {
             let _ = notify.send(reason.into());
         }
-        let _ = self.answer.send(ProviderResult::Unavailable);
+        if let Some(answer) = &self.answer {
+            let _ = answer.send(ProviderResult::Unavailable);
+        }
     }
 }
 
 struct Local {
     ready: bool,
+    ignores_withdraw: bool,
     shown: mpsc::UnboundedSender<Prompt>,
 }
 
@@ -52,7 +57,7 @@ impl OperatorProvider for Local {
         let (answer, result) = blocking::channel();
         let (reason, withdrawn) = tokio::sync::oneshot::channel();
         publish(Arc::new(Withdraw {
-            answer: answer.clone(),
+            answer: (!self.ignores_withdraw).then(|| answer.clone()),
             reason: std::sync::Mutex::new(Some(reason)),
         }));
         let _ = self.shown.send(Prompt {
@@ -71,13 +76,25 @@ async fn paired_fixture() -> Fixture {
 }
 
 fn provider(fixture: &Fixture, ready: bool) -> mpsc::UnboundedReceiver<Prompt> {
+    install_provider(fixture, ready, false, OperatorLimits::default())
+}
+
+fn install_provider(
+    fixture: &Fixture,
+    ready: bool,
+    ignores_withdraw: bool,
+    limits: OperatorLimits,
+) -> mpsc::UnboundedReceiver<Prompt> {
     let (shown, events) = mpsc::unbounded_channel();
     fixture.owner.set_os_prompt_policy_for_tests();
-    fixture
-        .handler
-        .forwarding
-        .operator_confirms()
-        .configure(Arc::new(Local { ready, shown }), Default::default());
+    fixture.handler.forwarding.operator_confirms().configure(
+        Arc::new(Local {
+            ready,
+            ignores_withdraw,
+            shown,
+        }),
+        limits,
+    );
     events
 }
 
@@ -318,6 +335,85 @@ async fn config_apply_any_device_timeout_is_not_a_decline_by_a_person() {
     assert_eq!(detail["causes"][0]["code"], "verify_timed_out");
     assert_eq!(fixture.owner.history().unwrap().0.len(), 1);
     fixture.stop().await;
+}
+
+#[tokio::test]
+async fn config_apply_any_device_while_local_provider_is_stuck() {
+    for outcome in [
+        PresenceOutcome::Verified,
+        PresenceOutcome::Declined,
+        PresenceOutcome::Unavailable,
+    ] {
+        let mut fixture = paired_fixture().await;
+        review_limit(&mut fixture);
+        let mut prompts = install_provider(
+            &fixture,
+            true,
+            true,
+            OperatorLimits {
+                stuck_grace: std::time::Duration::from_millis(10),
+                ..Default::default()
+            },
+        );
+        let confirms = fixture.handler.forwarding.operator_confirms();
+        let previous = tokio::spawn({
+            let confirms = Arc::clone(&confirms);
+            async move {
+                let (events, _) = mpsc::channel(1);
+                let ctx = RouteCtx {
+                    connection_id: CALLER,
+                    egress: crate::FrameSink::new(events),
+                };
+                let frame =
+                    Frame::build(FrameType::Request, control_flags(), 0, 0, 19, vec![]).unwrap();
+                confirms
+                    .approve_config_gate(
+                        &ctx,
+                        &frame,
+                        crate::privileged_prompt::Question::new(false, |_| {
+                            "Earlier question".into()
+                        }),
+                        "test caller".into(),
+                        DeclineKey::Connection(CALLER),
+                        None,
+                    )
+                    .await
+            }
+        });
+        let old = bounded(prompts.recv()).await.unwrap();
+        assert!(confirms.cancel(CALLER, 19));
+        assert_eq!(bounded(old.withdrawn).await.unwrap(), "caller_cancelled");
+        bounded(previous).await.unwrap();
+        bounded(async {
+            while confirms.config_gate_ready() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+
+        let mut apply = fixture.apply();
+        let (corr, question) = tokio::select! {
+            sent = request(&mut fixture) => sent,
+            result = &mut apply => panic!("apply ended before asking a device: {result:?}"),
+            shown = prompts.recv() => panic!("the stuck provider was called again: {}", shown.unwrap().text),
+        };
+        assert!(question.summary.starts_with("Change a /limit from 1 to 2."));
+        answer(&fixture, corr, outcome);
+        if outcome == PresenceOutcome::Unavailable {
+            let error = bounded(apply).await.unwrap().unwrap_err();
+            assert_eq!(error.code, "approval_declined");
+            let detail = error.wire_detail.unwrap();
+            assert_eq!(detail["reason"], "timeout");
+            assert_eq!(detail["causes"][0]["code"], "verify_timed_out");
+            assert_eq!(fixture.owner.history().unwrap().0.len(), 1);
+        } else {
+            assert_answer(&fixture, apply, outcome == PresenceOutcome::Verified).await;
+        }
+        assert!(!confirms.config_gate_ready());
+        assert!(prompts.try_recv().is_err());
+        old.answer.send(ProviderResult::Approved).unwrap();
+        fixture.stop().await;
+    }
 }
 
 #[tokio::test]

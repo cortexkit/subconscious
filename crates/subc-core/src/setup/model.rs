@@ -1451,6 +1451,7 @@ mod tests {
             ("inspect", "Process Inspector"),
             ("insula", "Usage Limits"),
             ("magic-context", "Context and Memory Manager"),
+            ("mcp-stdio-adapter", "Local MCP Servers"),
             ("motor", "Remote Builds"),
             ("nats-hub", "Message Bus Hub"),
             ("nats-server", "Message Bus Server"),

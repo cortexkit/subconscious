@@ -9,6 +9,7 @@
 - `ck upgrade --undo` also warns that a message or job that was waiting at the update can be sent or run a second time, when a part's data goes back.
 - `ck upgrade --undo` says what gets lost before it begins, and asks at a terminal, also at the standard safety level. Until now that text only stood in the question that a stricter level asks. It also says that removed permissions *may* count again: one that your other computers know stays removed.
 - `ck-subc --causes` prints the service's cause list without starting the service. The same list is published alongside the release archives.
+- `ck config plan` says when a value stays as it is and is only written down now. It said "15000 becomes 15000". The part that runs local MCP servers has a plain name there, too: Local MCP Servers.
 - `ck config apply` and `ck config revert` take a plan's digest also without its `sha256:` in front. Until now they answered with the whole help text.
 
 ## 0.25.50

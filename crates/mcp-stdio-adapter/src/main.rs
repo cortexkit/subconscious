@@ -119,6 +119,12 @@ fn print_manifest(manifest: ModuleManifest) -> Result<()> {
 
 fn manifest() -> ModuleManifest {
     ModuleManifest::builder(MODULE_ID, env!("CARGO_PKG_VERSION"))
+        .display_name(Some("Local MCP Servers".to_string()))
+        .expect("the display name is valid")
+        .module_name(Some("ck-mcp-stdio-adapter".into()))
+        .expect("the module name is valid")
+        .icon("plug")
+        .expect("the icon name is valid")
         .provides(vec![ProviderRole::ManagementSurface {
         operations: vec![
             ManagementOperation {

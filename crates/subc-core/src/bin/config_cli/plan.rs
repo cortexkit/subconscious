@@ -65,15 +65,7 @@ pub(super) fn settings_text(text: &mut String, view: &ConfigPlanView, reply: &Va
         };
         line("  ", &format!("{}{place}", name(module)));
         for field in fields {
-            line(
-                "    ",
-                &format!(
-                    "{}: {} becomes {}",
-                    field.path,
-                    shown(&field.old),
-                    shown(&field.new)
-                ),
-            );
+            line("    ", &format!("{}: {}", field.path, change(field)));
         }
     }
     let skipped = |row: &subc_control::config::ConfigPlanRefusal| {
@@ -113,6 +105,20 @@ fn project_file(apply_plan: &Value, module: &str, project: &str) -> Option<Strin
             Some(relative.split('/').fold(root, |path, part| path.join(part)))
         })
         .map(|path| path.display().to_string())
+}
+
+/// A file can write down a value that already counts, such as a default. A
+/// hidden value is never compared: it could be another one.
+fn change(field: &FieldChange) -> String {
+    let (old, new) = (shown(&field.old), shown(&field.new));
+    match (&field.old, &field.new) {
+        (RecordedValue::Value { value: old }, RecordedValue::Value { value: new })
+            if old == new =>
+        {
+            format!("stays {}, and is written down now", shown(&field.new))
+        }
+        _ => format!("{old} becomes {new}"),
+    }
 }
 
 fn shown(value: &RecordedValue) -> String {
@@ -177,6 +183,17 @@ mod tests {
                 json!([{"module_id":"a","path":"/limit","code":"x","message":"No."}]);
         });
         whole(&|view| view["unstamped"] = json!(true));
+    }
+
+    /// Such as a default that somebody types into the file.
+    #[test]
+    fn a_value_that_already_counts_is_said_to_stay() {
+        let mut reply = recorded("project-plan-capture.json");
+        let field = &mut reply["view"]["plan"]["changeset"]["fields"][0];
+        field["new"] = field["old"].clone();
+        assert!(text(&reply)
+            .unwrap()
+            .contains("/limit: stays 2, and is written down now\n"));
     }
 
     #[test]

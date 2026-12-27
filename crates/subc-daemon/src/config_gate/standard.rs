@@ -188,13 +188,7 @@ const LOCAL_SERVERS: &str = "mcp-stdio-adapter";
 
 /// A module's name in a sentence for a person.
 pub(crate) fn plain_name(id: &str) -> &str {
-    match crate::cortexkit_modules::display_name(id) {
-        Some(name) => name,
-        // `ck module list` shows this part by its id, so the common list of
-        // names doesn't have it.
-        None if id == LOCAL_SERVERS => "Local MCP Servers",
-        None => id,
-    }
+    crate::cortexkit_modules::display_name(id).unwrap_or(id)
 }
 
 pub const MODULES: &[StandardModule] = &[

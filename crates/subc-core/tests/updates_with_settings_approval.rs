@@ -2417,6 +2417,20 @@ async fn an_update_turns_protection_on() {
     let (exit, text, _) = rig.asked(&["upgrade"]);
     assert_eq!(exit, 0, "{text}");
     assert!(!text.contains(PROTECTED), "{text}");
+    step("taking back the update that turned it on");
+    // The service never saw which version this update replaced.
+    let (exit, text, _) = rig.asked(&["upgrade", "--undo"]);
+    assert_eq!(exit, 2, "{text}");
+    assert!(
+        text.contains("Nothing was changed.") && text.contains("run ck config protect off"),
+        "{text}"
+    );
+    assert_serves(&rig.facts("aft").await, "1.1.0");
+    let (exit, text, _) = rig.asked(&["config", "protect", "off"]);
+    assert_eq!(exit, 0, "{text}");
+    let (exit, text, _) = rig.asked(&["upgrade", "--undo"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_serves(&rig.facts("aft").await, "1.0.0");
 }
 
 /// Which approvals work without the desktop app. The approved settings come

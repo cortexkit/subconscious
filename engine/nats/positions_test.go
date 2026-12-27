@@ -24,13 +24,19 @@ type busClient struct {
 
 func dialBus(t *testing.T, port int) *busClient {
 	t.Helper()
+	return dialBusAs(t, port, "")
+}
+
+// dialBusAs signs in with a user whose password is its name.
+func dialBusAs(t *testing.T, port int, user string) *busClient {
+	t.Helper()
 	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	c := &busClient{t: t, conn: conn, in: bufio.NewReader(conn)}
-	c.write("CONNECT {\"verbose\":false,\"pedantic\":false,\"lang\":\"test\",\"version\":\"1\",\"protocol\":1}\r\n")
+	c.write(fmt.Sprintf("CONNECT {\"verbose\":false,\"pedantic\":false,\"lang\":\"test\",\"version\":\"1\",\"protocol\":1,\"user\":%q,\"pass\":%q}\r\n", user, user))
 	return c
 }
 

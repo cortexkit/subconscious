@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.11
+
+- The message server takes the name of a reader only from the request's subject, which is what permissions see. A computer that is linked to your message hub could give another computer's reader as the name in the request's body, and so end or pause it.
+
 ## 0.1.10
 
 - When this computer wakes from sleep, its link to the message hub is made anew within a few seconds. The old one could look alive for up to six minutes, and until then no message went to your other computers or came from them.

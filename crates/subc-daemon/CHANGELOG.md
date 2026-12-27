@@ -5,6 +5,9 @@
 - When the check that a person starts from a review in Alfonso hangs in the system after the review has ended, paired devices can answer the next question. It waited in the queue until it ran out. And when Alfonso closes while it asks for another computer's review, the system's window closes, too.
 - `ck module list` and `ck module status` stop saying "failing: not ready for 50 minutes" as soon as the module is ready. They went on for two minutes.
 - An in-place update that is asked for in the first moment after the service started, or during a planned restart, is refused as busy, so that `ck` tries again. It could be refused as not supported, and the update became a full restart.
+- With Settings protection on, you can approve a small change to one project's own settings file at this computer without the Alfonso desktop app or a paired phone. The question names the file and shows every old and new value ([issue 226](https://github.com/cortexkit/subconscious/issues/226)).
+- With Settings protection on, `config.apply` can ask at this computer about the changed program of a module that isn't part of CortexKit, with the operation `config.approve_program`. The question names the module and the file, and it goes to no other device.
+- With Settings protection on, a change of your own settings file, or of the safety level, can be asked about at this computer also when projects inherit the same change.
 - Windows: the question about an Alfonso test build shows its path with single backslashes.
 - A program that opens its next route at once, as soon as a module answers again after it didn't for a while, is no longer refused with "one test route is already being tried". The service sent the reply before it noted that the module works again.
 

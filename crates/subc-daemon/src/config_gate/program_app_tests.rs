@@ -147,7 +147,11 @@ fn a_program_that_moves_anywhere_else_needs_an_approval() {
     let owner = at.stamped("app-elsewhere");
     let refused = |case: &str| {
         println!("{case}");
-        computer.refused(&owner, codes::NEEDS_APPROVAL, "Approve it in Alfonso");
+        computer.refused(
+            &owner,
+            codes::NEEDS_APPROVAL,
+            "Approve it with ck config approve-program a.",
+        );
         assert_eq!(body(&owner).last_generation, 1, "{case}");
     };
 

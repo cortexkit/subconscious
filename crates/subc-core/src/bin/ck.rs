@@ -259,7 +259,7 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
     }
 
     let json_output = JsonOutput::for_command(&args.command, args.json, ckni)?;
-    ck_terminal_confirm::prepare(&args.command);
+    ck_terminal_confirm::prepare(&args.command, ckni)?;
 
     if matches!(&args.command, Command::BuildShape) {
         println!("{CK_BUILD_SHAPE}");

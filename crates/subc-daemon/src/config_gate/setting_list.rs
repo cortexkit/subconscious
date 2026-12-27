@@ -54,8 +54,9 @@ impl PendingPlan {
         caller: &CallerIdentity,
         details: bool,
         titled_module: Option<&str>,
+        project_file: Option<&str>,
     ) -> Option<Question> {
-        let (owner, lines) = self.setting_lines(caller, None, false)?;
+        let (owner, lines) = self.setting_lines(caller, None, false, project_file)?;
         if lines.is_empty() || lines.len() > MOST_CHANGES {
             return None;
         }
@@ -63,20 +64,25 @@ impl PendingPlan {
             1 => "this setting".into(),
             count => format!("these {count} settings"),
         };
+        let for_file = for_file(project_file);
         let path_question = gate_list_question(
-            &format!("Change {count} of {owner}:"),
+            &format!("Change {count} of {owner}{for_file}:"),
             &lines,
             caller,
             details,
         );
         let titled = || {
             let titled_module = Some(titled_module?);
-            let (name, lines) = self.setting_lines(caller, titled_module, false)?;
-            let (_, detailed) = self.setting_lines(caller, titled_module, true)?;
-            let plain =
-                gate_list_question(&format!("Change {count} of {name}:"), &lines, caller, false)?;
+            let (name, lines) = self.setting_lines(caller, titled_module, false, project_file)?;
+            let (_, detailed) = self.setting_lines(caller, titled_module, true, project_file)?;
+            let plain = gate_list_question(
+                &format!("Change {count} of {name}{for_file}:"),
+                &lines,
+                caller,
+                false,
+            )?;
             let mut question = gate_list_question(
-                &format!("Change {count} of {name} ({owner}):"),
+                &format!("Change {count} of {name} ({owner}){for_file}:"),
                 &detailed,
                 caller,
                 details,
@@ -95,30 +101,24 @@ impl PendingPlan {
         caller: &CallerIdentity,
         titled_module: Option<&str>,
         show_path: bool,
+        project_file: Option<&str>,
     ) -> Option<(&str, Vec<String>)> {
         let changes = &self.view.plan.changeset;
-        if self.decided_rows().next().is_none() && changes.launch_manifests.is_empty() {
-            let mut fields = changes
-                .fields
-                .iter()
+        if project_file.is_some()
+            || self.decided_rows().next().is_none() && changes.launch_manifests.is_empty()
+        {
+            let mut fields = self
+                .question_fields(project_file)?
                 .filter(|field| !super::plan_texts::writes_unchanged_value(&self.view, field))
                 .peekable();
             let module = fields.peek()?.module_id.as_str();
-            let mut keys = self.changed.iter();
-            let one_file = matches!(
-                (keys.next(), keys.next()),
-                (Some(InputKey::Layer { module: changed, .. }), None) if changed == module
-            );
-            if !one_file {
+            if project_file.is_none() && self.one_user_question_file() != Some(module) {
                 return None;
             }
             let mut owner = module;
             let lines: Option<_> = fields
                 .map(|field| {
-                    if field.module_id != module
-                        || field.project_id.is_some()
-                        || !field.reasons.is_empty()
-                    {
+                    if field.module_id != module || !field.reasons.is_empty() {
                         return None;
                     }
                     let change = field_change(field)?;
@@ -263,13 +263,15 @@ pub(super) fn field_question(
     caller: &CallerIdentity,
     details: bool,
     titled_module: Option<&str>,
+    project_file: Option<&str>,
 ) -> Option<Question> {
     let change = field_change(field)?;
     let module = &field.module_id;
     let path = &field.path;
+    let for_file = for_file(project_file);
     // Both forms show the exact values, even if a value happens to be a checksum.
     let fallback = gate_question(
-        &format!("Change {module} {path} {change}"),
+        &format!("Change {module} {path}{for_file} {change}"),
         None,
         &[module, path],
         caller,
@@ -278,14 +280,18 @@ pub(super) fn field_question(
     let titled = || {
         let (name, title) = super::plan_texts::question_labels(view, field, titled_module)?;
         gate_question(
-            &format!("Change {title:?} of {name} ({module} {path}) {change}"),
-            Some(&format!("Change {title:?} of {name} {change}")),
+            &format!("Change {title:?} of {name} ({module} {path}){for_file} {change}"),
+            Some(&format!("Change {title:?} of {name}{for_file} {change}")),
             &[module, path, title, name],
             caller,
             details,
         )
     };
     titled().or(Some(fallback))
+}
+
+fn for_file(project_file: Option<&str>) -> String {
+    project_file.map_or_else(String::new, |path| format!(" for {path}"))
 }
 
 /// A source matters when it is the only thing that changes.

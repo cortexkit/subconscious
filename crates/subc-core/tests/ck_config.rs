@@ -96,6 +96,7 @@ fn ck_config_commands_reach_the_daemon_and_status_retains_all_diagnostics() {
         vec!["config", "plan"],
         vec!["config", "unstamp"],
         vec!["config", "rollback", "999"],
+        vec!["config", "approve-program", "demo"],
         vec![
             "config",
             "apply",

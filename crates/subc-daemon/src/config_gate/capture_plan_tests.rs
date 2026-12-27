@@ -264,8 +264,9 @@ impl CaptureRig {
             after_snapshot_poll: Mutex::default(),
             silent: Default::default(),
         });
-        // Keep the test archive on the same volume as the project fixtures.
-        let project_scratch = cortexkit_test_support::ScratchDir::new("capture-project-roots");
+        // Keep the archive on the same volume as the fixtures and leave room
+        // for the full settings file path in the operating-system approval prompt.
+        let project_scratch = cortexkit_test_support::ScratchDir::new("roots");
         let mut owner = rig
             .owner("capture-test")
             .with_settings_recovery_data(project_scratch.canonicalize().unwrap());

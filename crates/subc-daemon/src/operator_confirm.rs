@@ -1674,7 +1674,7 @@ impl OperatorConfirms {
         self: &Arc<Self>,
         ctx: &RouteCtx,
         frame: &Frame,
-        question: Question,
+        (operation, question): (&'static str, Question),
         caller: String,
         key: DeclineKey,
         any_device: Option<AnyDeviceContext>,
@@ -1683,7 +1683,7 @@ impl OperatorConfirms {
         self.approve_client(
             ctx,
             frame,
-            "config.apply",
+            operation,
             question,
             caller,
             key,

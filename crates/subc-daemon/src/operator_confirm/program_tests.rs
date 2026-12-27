@@ -85,7 +85,7 @@ async fn approve_for_client(f: &Fixture, connection: u64) {
         .approve_config_gate(
             &ctx,
             &frame(FrameType::Request, 1, serde_json::json!({})),
-            "apply settings".into(),
+            ("config.apply", "apply settings".into()),
             "test".into(),
             DeclineKey::Connection(ctx.connection_id),
             None,

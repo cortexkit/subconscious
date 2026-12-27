@@ -1163,12 +1163,19 @@ absent `programs` means that there are none, or that the service is older.
 
 #### Approving one module's changed program
 
+For a module of your own, run `ck config approve-program <module>`. It shows
+each changed program file and asks whether it's you at this computer, then
+waits up to 20 seconds to see whether the module runs. For a CortexKit module,
+run `ck upgrade` to put CortexKit's version back or approve it on a paired phone.
+
 ```json
 {"op": "config.plan_program", "module_id": "aft"}
 ```
 
-The answer is a plan `view` like that of `config.plan`, and `config.apply` asks the
-person in the same way. The view has every changed program file of the module:
+The answer is a plan `view` like that of `config.plan`. For a module of your own,
+`config.apply` can ask at this computer when the module ID and full program path
+fit in one Verify it's you question. It does not send that question to other
+devices. The view lists every changed program file of the module:
 
 ```json
 "program_changes": [{"path": "/home/example/bin/ck-aft", "old": {…}, "new": {…}}]
@@ -1441,16 +1448,20 @@ on a stamped daemon. The terminal is not a trusted surface and a client's claim
 to have reviewed a diff grants no authority. A stamp is approved in the desktop app only, or needs no check on a
 standard installation.
 When approval is required for another plan, it needs a trusted desktop or phone
-review unless the entire change fits the Verify it's you prompt. A small plan must have one
-field and one changed input. The daemon-generated description must remain
+review unless the entire change fits the Verify it's you prompt. The short question
+normally covers one setting in one file. The daemon-generated description must remain
 unaltered, with no sanitizer substitutions or target truncation, in the 200-character
 summary (target names are limited to 64 characters). Such a small change may
 use Verify it's you without a review. On Linux, the question can also hold up to ten changes of one module's
 settings file or of `subc.jsonc`, one on each line with the setting's path, the old
 and the new value, if the whole text stays under 1,500 characters. Each line follows
-the rules for a single change. If the prompt can't show the old and new values
-distinctly (for example, two spaces would look like one), the change needs the
-fuller review. In `subc.jsonc` only `port`, `drain_timeout_ms`,
+the rules for a single change. A plan that changes only one settings file of one
+project can also use this question. It names the file by its full path; if the path
+doesn't fit or can't be shown exactly, the plan needs a review. A change to your
+own file can be asked about even when projects inherit the same change; the
+question shows the setting once. If the prompt can't
+show the old and new values distinctly (for example, two spaces would look like one),
+the change needs the fuller review. In `subc.jsonc` only `port`, `drain_timeout_ms`,
 `route_bind_relay_timeout_ms`, `activity` and `log` count, and in a module's entry
 `enabled`, `health`, `log`, `restart` and its timeouts; every other change there needs
 the review. The list is never shortened: if one change can't be shown, nothing is

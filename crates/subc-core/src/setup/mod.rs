@@ -43,6 +43,7 @@ pub(crate) mod install_journal;
 #[doc(hidden)]
 pub use install_journal::with_plan_digest;
 pub(crate) mod install_lock;
+pub(crate) mod listed_formats;
 mod local_mcp;
 pub(crate) mod macos_version;
 mod messages;

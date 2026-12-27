@@ -1123,11 +1123,15 @@ impl LockedStack<'_> {
                 } else {
                     only_degraded = None;
                 }
-            } else if let Some((manager, started_after)) = &mut start {
-                if let Some(reason) = self.failed_start(*started_after, manager) {
-                    result.start_failed = true;
-                    result.note(reason);
-                    break;
+            } else {
+                // The service may have ended meanwhile, so the wait begins again.
+                only_degraded = None;
+                if let Some((manager, started_after)) = &mut start {
+                    if let Some(reason) = self.failed_start(*started_after, manager) {
+                        result.start_failed = true;
+                        result.note(reason);
+                        break;
+                    }
                 }
             }
             if !budget.tick() {

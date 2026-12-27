@@ -60,6 +60,11 @@ fn continue_install(
     refusal: &BootstrapError,
     allow_test_source: bool,
 ) -> Result<String, Failure> {
+    // An installation keeps its platform. Without a record of one, this is still
+    // the first installation.
+    if installed::recorded_platform(root).as_deref() != Some("windows-x64") {
+        install_for_the_computers_processor();
+    }
     let inspect = || installed::inspect(root, refusal).map_err(Failure::NoChange);
     let mut found = inspect()?;
     if found == (Installed::Replace { unfinished: true }) {

@@ -37,6 +37,14 @@ pub(in crate::setup) enum Installed {
     Replace { unfinished: bool },
 }
 
+/// The platform whose programs the installation at `root` has, by its own record.
+/// `None` means that there is no record that can be read.
+pub(in crate::setup) fn recorded_platform(root: &Path) -> Option<String> {
+    let record = fs::read(root.join("installer-manifest.json")).ok()?;
+    let record: Value = serde_json::from_slice(&record).ok()?;
+    record["platform"].as_str().map(str::to_owned)
+}
+
 /// Read the installation at `root` without changing it. `refusal` is why this
 /// isn't a first install; it stays the answer when the folder isn't ours.
 pub(in crate::setup) fn inspect(

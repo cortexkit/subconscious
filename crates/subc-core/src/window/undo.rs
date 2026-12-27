@@ -894,10 +894,10 @@ impl UndoReport {
                     .count();
                 match files {
                     0 => {}
-                    1 => text.push_str("\n1 file is back in its earlier version."),
+                    1 => text.push_str("\n1 file is as it was before the update."),
                     files => {
                         text.push_str(&format!(
-                            "\n{files} files are back in their earlier versions."
+                            "\n{files} files are as they were before the update."
                         ));
                     }
                 }

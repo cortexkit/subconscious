@@ -191,3 +191,18 @@ fn a_linked_ck_stays_refused() {
     fixture.assert_refused("not a regular file");
     assert_eq!(fs::read(elsewhere).unwrap(), b"installed ck");
 }
+
+#[test]
+fn the_record_names_the_platform_of_the_installation() {
+    let root = ScratchDir::new("installed-platform");
+    assert_eq!(recorded_platform(root.path()), None);
+    let record = root.join("installer-manifest.json");
+    fs::write(&record, "{").unwrap();
+    assert_eq!(recorded_platform(root.path()), None);
+    let inventory = Inventory::empty(record.clone(), "windows-arm64");
+    inventory.save().unwrap();
+    assert_eq!(
+        recorded_platform(root.path()).as_deref(),
+        Some("windows-arm64")
+    );
+}

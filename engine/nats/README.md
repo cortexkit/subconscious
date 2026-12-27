@@ -80,8 +80,8 @@ after a failed request from two minutes to ten seconds.
 (`$JS.API.CONSUMER.CREATE.<stream>`) but names one in its body. NATS takes that name and
 changes a reader that already has it. A permission sees only the subject, so a computer
 that may make unnamed readers on a stream it shares could have ended or paused another
-computer's. NATS' own readers for a stream's sources keep working: their names begin with
-`JS_SRC_` or `JS_MIRROR_`.
+computer's. NATS' own readers for a stream's sources keep working: a stream marks its request as
+one for a source, and the server gives such a reader a new name of its own.
 
 Once a second the engine looks at its status. When more than 30 seconds of the wall clock
 lie between two looks, the computer slept, and the engine closes its links to hubs so that

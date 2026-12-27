@@ -420,7 +420,11 @@ pub(crate) fn gate_question(
     details: bool,
 ) -> Option<Question> {
     let (record, requester) = gate_prompt_with_asker(description, targets, caller)?;
-    let (shown, asked_by) = if details {
+    let (shown, asked_by) = if details && caller.is_alfonso() && caller.executable().is_none() {
+        // The service recognised Alfonso, although the system can't name its program.
+        let asked_by = ALFONSO.to_owned();
+        (format!("{description} — requested by {asked_by}"), asked_by)
+    } else if details {
         (record.clone(), requester)
     } else {
         plain_request_with_asker(plain.unwrap_or(description), caller, home_folders())?
@@ -722,13 +726,20 @@ mod tests {
                 question.shown,
                 "Approve the settings change — requested by Alfonso"
             );
-            // The audit and the technical details keep what the system knows.
-            let known = match caller.executable() {
-                Some(_) => format!("process {PID} (/opt/tools/alfonso)"),
-                None => "an unidentified local process".into(),
+            // The audit keeps what the system knows. The technical details show it,
+            // unless that's less than what the service knows.
+            let (known, detailed) = match caller.executable() {
+                Some(_) => {
+                    let known = format!("process {PID} (/opt/tools/alfonso)");
+                    (known, question.record.clone())
+                }
+                None => (
+                    "an unidentified local process".into(),
+                    "Approve config plan 1 — requested by Alfonso".into(),
+                ),
             };
             assert!(question.record.ends_with(&known), "{}", question.record);
-            assert_eq!(ask(true).shown, question.record);
+            assert_eq!(ask(true).shown, detailed);
         }
     }
 

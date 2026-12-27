@@ -199,19 +199,29 @@ fn middle_of_screen() -> (i32, i32) {
 /// used before.
 ///
 /// Windows lets a background program take the keyboard only if the last input was
-/// for it. An empty mouse event counts as such an input and moves nothing.
+/// for it. An empty mouse event counts as such an input and moves nothing. Somebody
+/// who is typing or clicking at that moment can still win, so this tries again for a
+/// moment. If Windows goes on refusing, the question opens anyway: without it nobody
+/// could confirm anything.
 #[allow(unsafe_code)]
 fn take_keyboard(window: HWND) {
     let nothing = INPUT {
         r#type: INPUT_MOUSE,
         ..Default::default()
     };
-    // SAFETY: the array holds initialized values of the size that is passed, and
-    // the window belongs to the calling thread.
-    unsafe {
-        SendInput(&[nothing], size_of::<INPUT>() as i32);
-        let _ = SetForegroundWindow(window);
+    for _ in 0..10 {
+        // SAFETY: the array holds initialized values of the size that is passed, and
+        // the window belongs to the calling thread.
+        unsafe {
+            SendInput(&[nothing], size_of::<INPUT>() as i32);
+            let _ = SetForegroundWindow(window);
+            if GetForegroundWindow() == window {
+                return;
+            }
+        }
+        thread::sleep(Duration::from_millis(20));
     }
+    tracing::warn!("Windows didn't give the keyboard to the question");
 }
 
 struct Owner {

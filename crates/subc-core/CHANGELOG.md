@@ -4,6 +4,7 @@
 
 - `ck doctor` says when CortexKit's programs for x64 are installed on a Windows computer with an Arm processor, where some parts don't work that way, and how to exchange them.
 - `ck upgrade --undo`: when a part's data goes back, the text says that permissions you gave since then may be missing, too, and no longer only that removed ones may count again.
+- `ck upgrade --undo` works for Agent Foundational Toolkit and other parts also on a computer whose CortexKit began with version 0.24.99. It said that the previous version can't read the saved data. It counts for each update that brings this version of `ck`, or comes after it.
 
 ## 0.25.51
 

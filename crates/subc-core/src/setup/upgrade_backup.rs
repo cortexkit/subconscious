@@ -4,12 +4,14 @@ use std::{
 };
 
 use chrono::{DateTime, Local};
+use serde_json::Value;
 
 use super::{
     inventory::Inventory,
+    listed_formats,
     model::Component,
     release_index::{ReleaseIndex, ReleaseIndexStores},
-    release_stores::installed_named_formats,
+    release_stores::{installed_named_formats, NamedFormats},
     store_snapshot,
     synapse::{cuda_bundle, nvidia_driver},
     upgrade::{self, ManagedUpgradeTarget},
@@ -581,6 +583,18 @@ impl UpgradeBackupPlan {
         });
     }
 
+    /// What the kept lists say about an installed program whose `row` was written
+    /// before rows named their formats.
+    fn listed_formats(&self, row: &Value) -> Option<NamedFormats> {
+        let is = |field: &str, listed: Option<&str>| {
+            listed.is_some() && row.get(field).and_then(Value::as_str) == listed
+        };
+        listed_formats::of_program(&[&self.root.join("release-index")], |_, asset| {
+            is("archive_sha256", Some(&asset.sha256))
+                || is("sha256", asset.executable_sha256.as_deref())
+        })
+    }
+
     fn plan_module_stores(
         &mut self,
         index: &ReleaseIndex,
@@ -600,7 +614,10 @@ impl UpgradeBackupPlan {
         let named_formats = rows
             .clone()
             .next()
-            .map(installed_named_formats)
+            .map(|row| match row.get("formats") {
+                Some(_) => installed_named_formats(row),
+                None => self.listed_formats(row).unwrap_or_default(),
+            })
             .unwrap_or_default();
         let installed = rows
             .find_map(|row| {

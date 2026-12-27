@@ -634,6 +634,9 @@ fn login_set_call(stack: &Stack, enabled: bool) -> String {
 struct FakeHost {
     list: Option<SupervisorListResponse>,
     list_replies: VecDeque<SupervisorListResponse>,
+    /// Which of the requests for the list get no answer, counted from 1.
+    no_list_at: Range<usize>,
+    lists_asked: usize,
     cached_health: Vec<SupervisorHealthReport>,
     health_limits: Vec<Duration>,
     connect: bool,
@@ -652,6 +655,10 @@ struct FakeHost {
 impl Host for FakeHost {
     fn list(&mut self, _: Duration) -> Option<SupervisorListResponse> {
         self.reads.push("list");
+        self.lists_asked += 1;
+        if self.no_list_at.contains(&self.lists_asked) {
+            return None;
+        }
         self.list_replies.pop_front().or_else(|| self.list.clone())
     }
     fn cached_health(&mut self, limit: Duration) -> Vec<SupervisorHealthReport> {
@@ -2161,13 +2168,14 @@ fn start_waits_a_moment_for_parts_that_are_only_degraded() {
     let polls = (super::DEGRADED_SETTLE.as_millis() / POLL.as_millis()) as usize;
     // The second part is still failing in the first replies, then turns degraded and
     // later healthy. Each change starts the short wait again.
-    let run = |replies: Vec<Vec<SupervisorEntry>>, last: Vec<SupervisorEntry>| {
+    let run = |replies: Vec<Vec<SupervisorEntry>>, last: Vec<SupervisorEntry>, no_list_at| {
         let fixture = Fixture::new(Linux);
         let clock = FakeClock::default();
         let mut runner = fixture.runner(&clock);
         let mut host = FakeHost {
             list_replies: replies.into_iter().map(list).collect(),
             list: Some(list(last)),
+            no_list_at,
             processes: BTreeMap::from([
                 (50, ProcessReading::Alive(11)),
                 (51, ProcessReading::Alive(11)),
@@ -2190,7 +2198,7 @@ fn start_waits_a_moment_for_parts_that_are_only_degraded() {
     };
 
     let waits = vec![state("index", Degraded), state("tools", Healthy)];
-    let (took, result) = run(Vec::new(), waits.clone());
+    let (took, result) = run(Vec::new(), waits.clone(), 0..0);
     assert_eq!(took, super::DEGRADED_SETTLE);
     assert_eq!(result.exit, 0);
     assert_eq!(result.degraded.len(), 1);
@@ -2200,10 +2208,18 @@ fn start_waits_a_moment_for_parts_that_are_only_degraded() {
         vec![state("index", Degraded), state("tools", Degraded)];
         polls - 1
     ]);
-    let (took, result) = run(replies, waits);
+    let (took, result) = run(replies, waits.clone(), 0..0);
     assert_eq!(
         took,
         POLL * (40 + polls as u32 - 1) + super::DEGRADED_SETTLE
+    );
+    assert_eq!(result.exit, 0);
+
+    // The service didn't answer for a while, so it may have started again.
+    let (took, result) = run(Vec::new(), waits, polls..polls + 50);
+    assert_eq!(
+        took,
+        POLL * (polls as u32 - 1 + 50) + super::DEGRADED_SETTLE
     );
     assert_eq!(result.exit, 0);
 
@@ -2211,6 +2227,7 @@ fn start_waits_a_moment_for_parts_that_are_only_degraded() {
     let (took, result) = run(
         Vec::new(),
         vec![state("index", Degraded), state("tools", Failing)],
+        0..0,
     );
     assert_eq!(took, Duration::from_secs(120));
     assert_eq!(result.exit, 1);

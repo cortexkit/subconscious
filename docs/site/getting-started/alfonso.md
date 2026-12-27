@@ -147,7 +147,7 @@ These are the places:
 
 - **Rooms:** channels and meetings that you and your Fonsos share.
 - **Artifacts:** documents, pages and pictures that your Fonsos made for you.
-- **Flows:** automations that run on a schedule or when something happens.
+- **Automations:** what your Fonsos do on a schedule or when something happens. In Alfonso 0.2.2 and older this page is called **Flows**.
 - **Catalog:** plugins, skills, personas and other packages to install.
 - **Computers:** your account, computers and permissions.
 - **Backup & Restore:** your cloud backups, and restoring from them. Until you turn on cloud backup, nothing is backed up. Your chats are then kept on this computer alone.

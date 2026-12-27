@@ -46,6 +46,9 @@ pub(super) fn settings_text(text: &mut String, view: &ConfigPlanView, reply: &Va
     }
     let mut groups: BTreeMap<(&str, Option<&str>), Vec<&FieldChange>> = BTreeMap::new();
     for field in &changes.fields {
+        if only_takes_over(field, &changes.fields) {
+            continue;
+        }
         groups
             .entry((&field.module_id, field.project_id.as_deref()))
             .or_default()
@@ -90,6 +93,23 @@ pub(super) fn settings_text(text: &mut String, view: &ConfigPlanView, reply: &Va
         line("", &sentence);
     }
     Some(())
+}
+
+/// Whether a project's row only repeats the computer's: the project has no value
+/// of its own there and takes the new one over.
+fn only_takes_over(field: &FieldChange, all: &[FieldChange]) -> bool {
+    let own = |layer| matches!(layer, Layer::Project | Layer::Workspace);
+    field.project_id.is_some()
+        && !own(field.old_source)
+        && !own(field.new_source)
+        && all.iter().any(|row| {
+            row.project_id.is_none()
+                && row.module_id == field.module_id
+                && row.path == field.path
+                && row.old == field.old
+                && row.new == field.new
+                && row.apply == field.apply
+        })
 }
 
 /// The project's own settings file, if this plan approves it.
@@ -200,6 +220,34 @@ mod tests {
                 json!([{"module_id":"a","path":"/limit","code":"x","message":"No."}]);
         });
         whole(&|view| view["unstamped"] = json!(true));
+    }
+
+    #[test]
+    fn a_change_that_a_project_only_takes_over_is_said_once() {
+        let mut reply = recorded("project-plan-capture.json");
+        let mut row = reply["view"]["plan"]["changeset"]["fields"][0].clone();
+        assert!(row["project_id"].is_string());
+        row["old_source"] = json!("user");
+        row["new_source"] = json!("user");
+        let mut computers = row.clone();
+        computers.as_object_mut().unwrap().remove("project_id");
+        let mut said = |rows: Value| {
+            reply["view"]["plan"]["changeset"]["fields"] = rows;
+            text(&reply).unwrap().matches("/limit: ").count()
+        };
+        assert_eq!(said(json!([computers, row])), 1);
+        // The project's change is one of its own as soon as anything differs.
+        for (key, value) in [
+            ("old_source", json!("project")),
+            ("new_source", json!("workspace")),
+            ("old", json!({"kind": "value", "value": 7})),
+            ("new", json!({"kind": "value", "value": 7})),
+        ] {
+            let mut own = row.clone();
+            own[key] = value;
+            assert_eq!(said(json!([computers, own])), 2, "{key}");
+        }
+        assert_eq!(said(json!([row])), 1);
     }
 
     /// Such as a default that somebody types into the file.

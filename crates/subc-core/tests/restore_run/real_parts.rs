@@ -13,6 +13,13 @@
 //!   stand-in fills in `run`, `restore_run`, `undo`, the word `HERE_MACHINE_ID`
 //!   and digests that aren't there.
 //! - `look.sh`: prints the part's state. It runs in the data folder.
+//! - `module.json`: its entry in the service's settings (`args`, `env`), if the
+//!   part needs more than its program to start here. `{data}` stands for the
+//!   part's data folder, `{beside}` for the copy of the next folder.
+//! - `beside/`: files that must lie outside the data folder, such as an invented
+//!   key of a vault.
+//! - `identity.json`: the backup's `device` and `commit_hash`, if the part checks
+//!   them. Account and backup keep the stand-in's IDs. Only one part may bring it.
 //!
 //! It proves the service, `ck` and each part's own steps together. What the
 //! state has to be is the owner's to say, so the test prints it and compares
@@ -195,13 +202,27 @@ impl Trial {
                 component["restore"] = rules.clone();
             }
             components.insert(product.to_owned(), component);
-            modules.insert(
-                module.clone(),
-                json!({"program": rig.program(&main_program(module)), "args": [], "enabled": true,
-                    "reserved": true, "registration_channel": true}),
-            );
+            let mut started = json!({"program": rig.program(&main_program(module)), "args": [],
+                "enabled": true, "reserved": true, "registration_channel": true});
+            if part.join("module.json").is_file() {
+                let own = fs::read_to_string(part.join("module.json")).unwrap();
+                let beside = rig.root.join("beside").join(module);
+                let own = own
+                    .replace("{data}", rig.data(module).to_str().unwrap())
+                    .replace("{beside}", beside.to_str().unwrap());
+                let own: serde_json::Map<String, Value> = serde_json::from_str(&own).unwrap();
+                started.as_object_mut().unwrap().extend(own);
+            }
+            modules.insert(module.clone(), started);
             if !nothing_here_yet() && part.join("here").is_dir() {
                 copy_private(&part.join("here"), &rig.data(module));
+            }
+            if part.join("beside").is_dir() {
+                let beside = rig.root.join("beside");
+                if !beside.exists() {
+                    subc_os::create_private_directory_exclusive(&beside).unwrap();
+                }
+                copy_private(&part.join("beside"), &beside.join(module));
             }
             if part.join("prepared").is_dir() {
                 let ready = rig.root.join("fixture/prepared").join(module);
@@ -226,6 +247,18 @@ impl Trial {
         let backup_path = rig.root.join("fixture/backup");
         let mut backup = read_json(&backup_path);
         backup["inventory"]["entries"] = entries.into();
+        let identities: Vec<_> = (self.parts.iter())
+            .map(|module| self.from.join(module).join("identity.json"))
+            .filter(|path| path.is_file())
+            .collect();
+        assert!(identities.len() < 2, "two parts bring an identity");
+        for path in identities {
+            let own = read_json(&path);
+            backup["inventory"]["backup"]["commit_hash"] = own["commit_hash"].clone();
+            backup["source"]["newest"]["commit_hash"] = own["commit_hash"].clone();
+            backup["inventory"]["backup"]["device"] = own["device"].clone();
+            backup["source"]["device"] = own["device"].clone();
+        }
         fs::write(backup_path, backup.to_string()).unwrap();
     }
 

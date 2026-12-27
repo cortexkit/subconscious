@@ -27,6 +27,13 @@ enum Action {
     Run(run_cli::Action),
 }
 
+/// Released programs refuse `ck restore` for now. Nothing asks for the recovery
+/// key yet, so the vault couldn't open a backup, and a person who has just lost
+/// a computer would end in a restore that can't go on. The tests run it as it
+/// will be. Remove this together with `hidden` in the help when `ck` asks for
+/// the key.
+const OFFERED: bool = cfg!(any(test, feature = "test-support"));
+
 struct Args {
     connection: Option<PathBuf>,
     action: Action,
@@ -58,6 +65,10 @@ pub async fn dispatch(words: &[OsString], before_asking: fn()) -> Option<i32> {
         args.peek()?;
     }
     words.iter().find(|word| *word == "restore")?;
+    if !OFFERED {
+        eprintln!("This version of CortexKit can't bring a backup back yet. Your backups stay as they are.");
+        return Some(1);
+    }
     let tail: Vec<_> = args.cloned().collect();
     if tail
         .iter()

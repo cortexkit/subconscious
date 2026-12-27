@@ -404,7 +404,8 @@ to open here between the two. See [the recorded samples](../vectors/machine-copy
 
 ### Restore runs
 
-`server.describe` advertises `restore-run/v1`. A restore plan is one
+`server.describe` advertises `restore-run/v1`. Released versions of `ck` refuse
+`ck restore` for now, so no run can be started with them. A restore plan is one
 `cortexkit.restore-plan/v1` document, at most 256 KiB of RFC 8785 canonical JSON.
 `restore.begin {plan}` checks the plan against the installed programs and the
 signed release index, then asks the person. The service builds the question

@@ -2215,6 +2215,9 @@ reported to stderr before the command runs.
 
 ### `ck.restore.event/v1`
 
+Released versions of `ck` refuse `ck restore` for now: nothing asks for the
+recovery key yet. This is the format that it will have.
+
 `ck restore --plan --backup <id> --stream` prints a `plan` event with the
 canonical `plan` object and `plan_sha256`, then an `ended` event with outcome
 `planned` and `changed: false`. A refusal has an `ended` event with causes

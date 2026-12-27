@@ -33,7 +33,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
         value("--stop", "run", "stop a restore where it can be continued or undone"),
         value("--undo", "run", "take a restore back"),
         value("--dismiss", "run", "stop showing a restore that ended"),
-    ], detail = "Without an option, choose a computer from the list and restore it here. You confirm it on this computer or on one of your devices.\n\nTaking a restore back also takes back work done with the restored data. An undo already underway continues without asking again."),
+    ], detail = "Without an option, choose a computer from the list and restore it here. You confirm it on this computer or on one of your devices.\n\nTaking a restore back also takes back work done with the restored data. An undo already underway continues without asking again.", hidden = true),
     command!("setup", "[<component>]", "plan and apply the managed CortexKit installation", false, [
         value("--with", "component,...", "choose components by name instead of a positional component"),
         flag("--choose", "choose which modules to add or remove"),

@@ -19,7 +19,6 @@ commands:
   machine          say which computer counts after CortexKit was copied, and show this computer's ID
   module           inspect and control supervised modules
   doctor           diagnose the stack, even when the CortexKit service is down
-  restore          bring a computer's CortexKit back from its cloud backup
   setup            plan and apply the managed CortexKit installation
   stack            stop, start, or check the stack
   upgrade          upgrade managed components

@@ -76,12 +76,12 @@ pub(super) fn check(
     // The version before may be one of ours that no kept list names any more. If
     // the module went back once already, that is the reason a person can use.
     let releases = body.releases.modules.get(module);
-    let went_back = releases
-        .is_some_and(|releases| releases.admitted.is_some() && releases.previous.is_none());
+    let went_back =
+        releases.is_some_and(|releases| releases.admitted.is_some() && releases.previous.is_none());
     // Protection went on after this update, often as its last step. So the
     // service never saw which version the update replaced.
-    let on_since_then = releases
-        .is_none_or(|releases| releases.admitted.is_none() && releases.previous.is_none());
+    let on_since_then =
+        releases.is_none_or(|releases| releases.admitted.is_none() && releases.previous.is_none());
     let why = match reason.code.as_str() {
         code if on_since_then && matches!(code, codes::OLDER_VERSION | codes::NEEDS_APPROVAL) => {
             "Settings protection went on after this update, so CortexKit doesn't let the earlier version start. To go back, run ck config protect off and then ck upgrade --undo again.".into()

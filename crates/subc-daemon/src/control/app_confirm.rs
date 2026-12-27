@@ -149,6 +149,8 @@ impl ControlHandler {
                 ReviewPromptRefused::Busy => Reason::Busy,
                 ReviewPromptRefused::ProviderStuck => Reason::ProviderStuck,
             })?;
+        // When Alfonso closes or takes the question back, the window goes, too.
+        let _asking = prompt.cancel_on_drop();
         match prompt.run(text).await {
             Ok(ProviderResult::Approved) => Ok(()),
             Ok(

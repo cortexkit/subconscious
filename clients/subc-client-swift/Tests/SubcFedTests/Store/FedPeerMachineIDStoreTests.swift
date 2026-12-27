@@ -7,7 +7,7 @@ final class FedPeerMachineIDStoreTests: XCTestCase {
     private let localKey = Data(repeating: 0x11, count: 32)
     private let responder = Data(repeating: 0x22, count: 32)
     private let otherResponder = Data(repeating: 0x33, count: 32)
-    private let firstID = "853ecdb6e1681c3dc8c1c578d14c23a2"
+    private let firstID = "0123456789abcdef0123456789abcdef"
     private let secondID = "00000000000000000000000000000002"
 
     func testRecordsMachineIDPerResponderKeyAndAcrossReopen() async throws {

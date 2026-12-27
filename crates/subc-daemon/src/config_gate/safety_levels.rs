@@ -7,7 +7,7 @@ use crate::config_gate::daemon_settings::{self, DAEMON_SETTINGS_MODULE};
 use crate::config_gate::safety_texts::{
     qualify_settings_changes, texts, DEFAULT_LEVEL, NEVER_CHANGES,
 };
-use crate::config_gate::tightening::value_direction;
+use crate::config_gate::tightening::{has_writable_default, value_direction};
 use serde_json::Value;
 use subc_control::config::{
     ConfigControlResponse, ConfigEdit, ConfigEditAction, ConfigPlanRefusal,
@@ -19,6 +19,7 @@ struct LevelSnapshot {
     stamped: bool,
     entries: Vec<ConfigSafetyLevelEntry>,
     bases: BTreeMap<String, u64>,
+    default_values: BTreeMap<String, BTreeSet<String>>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -26,6 +27,7 @@ enum LevelPurpose {
     Preview,
     Question,
     Plan,
+    PlanAll,
 }
 
 impl RuntimeOwner {
@@ -62,9 +64,10 @@ impl RuntimeOwner {
         self: &std::sync::Arc<Self>,
         level: SafetyLevel,
         system: String,
+        write_all: bool,
     ) -> Result<Vec<PreparedPlan>> {
         let plans = self
-            .on_blocking(move |owner| owner.prepare_level_user_plans(level, &system))
+            .on_blocking(move |owner| owner.prepare_level_user_plans(level, &system, write_all))
             .await?;
         if !self.project_settings_enabled() {
             return Ok(plans);
@@ -80,11 +83,18 @@ impl RuntimeOwner {
         &self,
         level: SafetyLevel,
         system: &str,
+        write_all: bool,
     ) -> Result<Vec<PreparedPlan>> {
-        let snapshot = self.level_snapshot(system, LevelPurpose::Plan)?;
+        let purpose = if write_all {
+            LevelPurpose::PlanAll
+        } else {
+            LevelPurpose::Plan
+        };
+        let snapshot = self.level_snapshot(system, purpose)?;
         let (matched, nearest, _) = summarize(&snapshot.entries);
         let plan = LevelPlan {
             level,
+            write_all,
             matched,
             nearest,
         };
@@ -93,7 +103,13 @@ impl RuntimeOwner {
             let Some(choice) = entry.levels.get(level) else {
                 continue;
             };
-            if entry.matched_levels.contains(&level) {
+            let matches = entry.matched_levels.contains(&level);
+            if matches
+                && !snapshot
+                    .default_values
+                    .get(&entry.module_id)
+                    .is_some_and(|paths| paths.contains(&entry.path))
+            {
                 continue;
             }
             if groups
@@ -128,7 +144,13 @@ impl RuntimeOwner {
                 project_id: None,
                 path: entry.path,
                 action: ConfigEditAction::Set {
-                    set: choice.value.clone(),
+                    // Set-valued settings can match in a different order. Save
+                    // the effective value without changing its representation.
+                    set: if matches {
+                        entry.current
+                    } else {
+                        choice.value.clone()
+                    },
                 },
             });
         }
@@ -144,7 +166,6 @@ impl RuntimeOwner {
                     snapshot.bases.clone(),
                     group.edits,
                     touched,
-                    None,
                     Some(plan),
                     group.refusals,
                 )
@@ -196,7 +217,11 @@ impl RuntimeOwner {
         let mut views = result?;
         for view in &mut views {
             if let Some(previous) = state.gate.plans.get(&view.digest) {
+                // Equal plans share a digest. Keep the first view for plan_get,
+                // but return level_written only for the request that set it.
+                let level_written = view.level_written;
                 *view = previous.view.clone();
+                view.level_written = level_written;
             }
         }
         for (digest, plan) in staging.plans {
@@ -238,7 +263,7 @@ impl RuntimeOwner {
             ));
         }
         authority?;
-        if purpose == LevelPurpose::Plan {
+        if matches!(purpose, LevelPurpose::Plan | LevelPurpose::PlanAll) {
             state.store.ensure_history_writable()?;
         }
         let (_, body) = state.store.loaded_admission_state();
@@ -250,6 +275,7 @@ impl RuntimeOwner {
             stamped: body.stamped,
             entries: Vec::new(),
             bases: BTreeMap::new(),
+            default_values: BTreeMap::new(),
         };
         for (module, connection) in std::iter::once((DAEMON_SETTINGS_MODULE, None)).chain(
             state
@@ -341,6 +367,17 @@ impl RuntimeOwner {
             };
             snapshot.bases.insert(module.into(), generation);
             for mut mark in marks {
+                if purpose == LevelPurpose::PlanAll
+                    && base
+                        .as_ref()
+                        .is_ok_and(|view| has_writable_default(&view.sources, &mark.path))
+                {
+                    snapshot
+                        .default_values
+                        .entry(module.into())
+                        .or_default()
+                        .insert(mark.path.clone());
+                }
                 let current = effective
                     .and_then(|value| value.pointer(&mark.path))
                     .cloned()
@@ -528,4 +565,22 @@ pub(super) fn summarize(
         (Some(level), differs)
     });
     (None, level, differs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use subc_config::Layer;
+
+    #[test]
+    fn level_object_uses_descendant_sources_but_leaves_fleet_values_alone() {
+        let mut sources = BTreeMap::from([
+            ("/policy/limit".into(), Layer::Default),
+            ("/policy2/limit".into(), Layer::Fleet),
+        ]);
+        assert!(has_writable_default(&sources, "/policy"));
+        assert!(!has_writable_default(&sources, "/policy2"));
+        sources.insert("/policy/mode".into(), Layer::Fleet);
+        assert!(!has_writable_default(&sources, "/policy"));
+    }
 }

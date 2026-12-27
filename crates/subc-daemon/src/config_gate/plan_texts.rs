@@ -5,12 +5,36 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 use serde_json::Value;
-use subc_config::{field_texts, ChangedSetting, FieldChange, Schema, SettingView};
+use subc_config::{field_texts, ChangedSetting, FieldChange, Layer, Schema, SettingView};
 use subc_control::config::{ConfigFieldText, ConfigPlanView};
 use subc_protocol::consent::ConsentRequest;
 
 use super::{daemon_settings, settings_fingerprint::normalized_schema, GateError, PendingPlan};
 use crate::config_store::DeliverySnapshot;
+
+/// A checked module may lend its own words to the system question. Only the
+/// labels come from the card; the prompt still checks the exact recorded values.
+pub(super) fn question_labels<'a>(
+    view: &'a ConfigPlanView,
+    field: &FieldChange,
+    titled_module: Option<&str>,
+) -> Option<(&'a str, &'a str)> {
+    if titled_module != Some(field.module_id.as_str()) {
+        return None;
+    }
+    let row = view.field_texts.iter().find(|row| {
+        row.module_id == field.module_id
+            && row.path == field.path
+            && row.project_id == field.project_id
+    })?;
+    if ![&row.module_name, &row.title]
+        .iter()
+        .all(|label| !label.is_empty() && crate::privileged_prompt::setting_text_fits(label))
+    {
+        return None;
+    }
+    Some((&row.module_name, &row.title))
+}
 
 /// A reply of more than 4 MiB can't be delivered. The texts are an extra, so
 /// they must never be what makes a plan too large to read. The rest of the
@@ -45,8 +69,21 @@ impl PendingPlan {
                 after: after.view(field),
             })
             .collect();
-        texts_that_fit(&self.view, field_texts(&changes))
+        let mut texts = field_texts(&changes);
+        for (text, field) in texts.iter_mut().zip(fields) {
+            if writes_unchanged_value(&self.view, field) {
+                text.to = "stays as it is, also after updates".into();
+            }
+        }
+        texts_that_fit(&self.view, texts)
     }
+}
+
+pub(super) fn writes_unchanged_value(view: &ConfigPlanView, field: &FieldChange) -> bool {
+    view.level_written.is_some()
+        && field.old_source == Layer::Default
+        && field.new_source == Layer::User
+        && field.old == field.new
 }
 
 fn texts_that_fit(view: &ConfigPlanView, texts: Vec<ConfigFieldText>) -> Vec<ConfigFieldText> {

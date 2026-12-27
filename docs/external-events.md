@@ -238,7 +238,7 @@ week.
 Contract, from the shipped wire (field names are the producer's, not a
 paraphrase):
 
-- `deliver_to` (optional, registry Fonso **id**, e.g. `agent_2bfd6927602f7977`):
+- `deliver_to` (optional, registry Fonso **id**, e.g. `agent_fedcba9876543210`):
   resolved from Fonso name at SET time and frozen as the id — names drift,
   ids do not. Validation outcomes at set time are three-way: mistyped
   (`deliver_to_agent_unknown`), retired (`deliver_to_agent_retired` — Prefrontal's
@@ -258,5 +258,5 @@ Producer-real specimen (events `op=list`, `conn-github`, first live stamped
 row — quoted verbatim so the addendum cannot drift from the wire):
 
 ```json
-{"action":"list_issues","actor_source":{"action":"issue_read","connection_id":"conn-github-comments","methods":["get_comments"]},"authority_expires_at_ms":null,"authority_state":"live","cadence_s":300,"connection_id":"conn-github","cursor_kind":"ordered_timestamp","cursor_state":{"watermark_id":"16","watermark_ms":1787552797000,"window_ms":60000},"deliver_to":"agent_2bfd6927602f7977","fixed_args":{"repo":"commons"},"project_id":null}
+{"action":"list_issues","actor_source":{"action":"issue_read","connection_id":"conn-github-comments","methods":["get_comments"]},"authority_expires_at_ms":null,"authority_state":"live","cadence_s":300,"connection_id":"conn-github","cursor_kind":"ordered_timestamp","cursor_state":{"watermark_id":"16","watermark_ms":1787552797000,"window_ms":60000},"deliver_to":"agent_fedcba9876543210","fixed_args":{"repo":"commons"},"project_id":null}
 ```

@@ -35,15 +35,22 @@ impl Drop for Release {
 #[tokio::test]
 async fn panicking_checks_do_not_remove_lane_workers() {
     let lane = PeerIdentityLane::start();
+    // Printing a panic can take longer than a check may on a busy computer, because it
+    // looks up the names of the whole stack. The time limit isn't what is tested here.
+    let patient = || Instant::now() + std::time::Duration::from_secs(60);
     for _ in 0..WORKERS {
         let result = lane
-            .run_with_admission(Instant::now() + BUDGET, Admission::Wait, || {
+            .run_with_admission(patient(), Admission::Wait, || {
                 panic!("a panicking native check")
             })
             .await;
         assert_eq!(result, Err::<(), _>(PeerIdentityError::CheckFailed));
     }
-    assert_eq!(lane.run(|| 42).await, Some(42), "workers remain available");
+    assert_eq!(
+        lane.run_until(patient(), || 42).await,
+        Some(42),
+        "workers remain available"
+    );
 }
 
 #[tokio::test]

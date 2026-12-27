@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.58
+
+- In the log view, `w` shows long lines in full or switches back to one row per line. This also works for the service log when the service is down.
+- Usage shows each stored key separately, without treating keys as accounts or adding their usage together. When only keys have percentages, the provider bar shows the fullest key.
+
 ## 0.9.57
 
 - When a provider doesn't say whose key it is, the account shows the name under which the key was saved, for example `apikey:deepseek:server`. Two keys of one provider had the same name in the list. The screenshot view hides it.

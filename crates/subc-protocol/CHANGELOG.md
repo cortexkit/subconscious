@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.40.19
+
+- Add `HealthAnswer` for health replies with optional causes, without changing `HealthReport` or the legacy control response.
+
+## 0.40.18
+
+- The `policy_root` module and the `policy_root.get` / `policy_root.rotate` variants of `ModuleControlRequestFromModule` and `ModuleControlResponseToModule` are marked deprecated. The daemon removed these operations and agent policy roots; module permissions come from shared permission records now. The types, constants and helpers stay and still read and write their old wire shape, so nothing breaks and nobody has to change stored or recorded data.
+
 ## 0.40.17
 
 - `ConsentRequest` has the optional members `answers` (`ConsentAnswer`, with the ids `ANSWER_APPROVE` and `ANSWER_DECLINE`) and `note`: what a card's two answers do, in words, where the words that the app usually puts on the buttons would mislead. Read them with `answer_words`, which returns nothing unless both are as the contract says. The card's digest doesn't cover these two members, the replies stay the same, and older readers ignore them.

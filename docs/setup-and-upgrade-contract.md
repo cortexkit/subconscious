@@ -207,6 +207,16 @@ Rules:
   versions ignore the field; newer versions accept indexes with or without it.
   `ck` records named formats alongside stores in the install inventory but
   never opens or snapshots a file based on a format name.
+- **`restore`** says how the module's data comes back from a backup on another
+  computer. The members and their limits are in the contract of the crate
+  `cortexkit-restore`. The ingester checks the members it knows, keeps unknown
+  ones, and copies the object into the component entry. An absent or `null`
+  declaration is left out, and CortexKit's own is ignored. A malformed one is
+  reported as `restore_malformed` and left out too, but it doesn't refuse the
+  release: a mistake here mustn't hold back a repair. A module without a
+  declaration is left out of a restore, which says so.
+  The entry describes only the listed release. Before a restore, the installed
+  program must therefore be the listed one, checked by `executable_sha256`.
 - **Format floors** stop `ck upgrade --undo` from putting back a program that
   would misread newer data. A module writes `format-floor.json` under its data
   folder, `{"floors":{"db/index.sqlite":3,"grants":2}}`, using keys from its

@@ -273,8 +273,10 @@ mod live {
             send(&mut client, &frame).await;
             let reply = receive(&mut client).await;
             let body = decoded(&reply);
+            // Between fork and exec the child still has the shell's name.
             if reply.header.ty == FrameType::Response
                 && body["processes"].as_array().unwrap().len() >= 2
+                && body["processes"][1]["name"] == "sleep"
             {
                 break body;
             }
@@ -297,7 +299,6 @@ mod live {
             .ends_with("sh"));
         assert_eq!(body["processes"][1]["role"], "child");
         assert_eq!(body["processes"][1]["parent_pid"], root_pid);
-        assert_eq!(body["processes"][1]["name"], "sleep");
         assert!(body["memory_kind"].is_string());
 
         let reply = call(

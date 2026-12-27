@@ -8,7 +8,7 @@ final class SubcFedClientMachineIDTests: XCTestCase {
         let store = FedSQLiteStateStore(directoryURL: directory)
         let profile = try FedPublicTestSupport.humanProfile()
         let localKey = try FedPublicTestSupport.localPublicKey()
-        let validID = "853ecdb6e1681c3dc8c1c578d14c23a2"
+        let validID = "0123456789abcdef0123456789abcdef"
         _ = try await store.open(localPublicKey: localKey)
         try await store.observePeerHello(
             responderStaticPublicKey: profile.responderStaticPublicKey,
@@ -50,7 +50,7 @@ final class SubcFedClientMachineIDTests: XCTestCase {
         let store = FedSQLiteStateStore(directoryURL: directory)
         let profile = try FedPublicTestSupport.humanProfile()
         let localKey = try FedPublicTestSupport.localPublicKey()
-        let validID = "853ecdb6e1681c3dc8c1c578d14c23a2"
+        let validID = "0123456789abcdef0123456789abcdef"
         // Include the forwarding wrapper to prove protocol dispatch reaches the
         // SQLite implementation rather than the compatibility default.
         let wrapped = FedFaultInjectingStateStore(wrapping: store)

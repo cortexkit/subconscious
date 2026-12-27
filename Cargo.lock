@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.104"
+version = "0.13.105"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -734,7 +734,7 @@ dependencies = [
 
 [[package]]
 name = "ck-ui"
-version = "0.9.57"
+version = "0.9.58"
 dependencies = [
  "chrono",
  "ck-ui",
@@ -888,9 +888,9 @@ checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
 name = "cortexkit-bus-naming"
-version = "0.5.33"
+version = "0.5.36"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1f05d12332fe345d1b1cc8ecd7cf83dea765acdd4827897faf4ca0c95882a8b6"
+checksum = "a4ceede2a5ef5f4490fcc5292929d7b1d91df2a0bd2ed67959fd72465c7b9bca"
 
 [[package]]
 name = "cortexkit-bus-nats"
@@ -940,6 +940,16 @@ checksum = "71217fa4ac0d12faf79cc8d3583c6d2c6f0b81321325baf8ff36d774fa05950f"
 dependencies = [
  "async-trait",
  "sha2",
+]
+
+[[package]]
+name = "cortexkit-causes"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce72e382a4246f541aed276fc4238003db3d21d559854620ab849ecd4d8c318c"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1052,7 +1062,7 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-release-index"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -2603,7 +2613,7 @@ dependencies = [
 
 [[package]]
 name = "mcp-stdio-adapter"
-version = "0.12.2"
+version = "0.12.3"
 dependencies = [
  "cortexkit-log",
  "cortexkit-sandbox",
@@ -4149,7 +4159,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.52.34"
+version = "0.52.35"
 dependencies = [
  "async-trait",
  "cortexkit-paths",
@@ -4174,7 +4184,7 @@ dependencies = [
 
 [[package]]
 name = "subc-config"
-version = "0.2.18"
+version = "0.2.19"
 dependencies = [
  "regex",
  "ryu",
@@ -4186,7 +4196,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.52.26"
+version = "0.52.28"
 dependencies = [
  "serde",
  "serde_json",
@@ -4196,7 +4206,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.25.49"
+version = "0.25.50"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4258,7 +4268,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.76.1"
+version = "0.77.1"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-fleet-records",
@@ -4331,7 +4341,7 @@ dependencies = [
 
 [[package]]
 name = "subc-mcp"
-version = "0.2.61"
+version = "0.2.62"
 dependencies = [
  "async-trait",
  "cortexkit-doctor",
@@ -4409,9 +4419,10 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.40.17"
+version = "0.40.19"
 dependencies = [
  "base64 0.22.1",
+ "cortexkit-causes",
  "serde",
  "serde_json",
  "sha2",

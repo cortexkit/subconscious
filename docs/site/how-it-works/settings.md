@@ -136,6 +136,8 @@ ck module rescan             # apply it
 
 Open, Balanced, Careful and Locked are presets, not modes. A preset writes the settings it covers once; you can change them individually afterwards. Run `ck safety` to see which preset your current user settings match, or `ck safety set careful` to review and apply Careful. If CortexKit doesn't accept a module's settings file, that module keeps its settings, and the command names the file. Correct it and set the level again. Without settings protection, a preset does not protect the files from later edits. With it, the settings in force before the change decide whether applying the preset needs approval. At Open, CortexKit applies your own changes in Alfonso without asking, and Setup leaves settings protection for you to turn on. See [Approvals and prompts](./approvals.md#prompts-for-service-actions).
 
+A preset also saves values that already match because they are defaults. If a module later changes its default, the value you chose stays in effect. Matching values set by your fleet are left to the fleet.
+
 ### Declaring a setting for a preset
 
 In a module's settings schema, `x-ck-safety` maps one or more of `open`, `balanced`, `careful` and `locked` to objects with exactly two fields: `value`, which must be valid for the setting, and `line`, which tells the person what that value means. Omitting a level leaves that setting unchanged when the level is applied and excludes it when checking for a match. For example, a boolean setting could declare:
@@ -163,7 +165,7 @@ In a module's settings schema, `x-ck-safety` maps one or more of `open`, `balanc
 
 Use `x-ck-absent: "loosest"` on a managed object with `properties` or `patternProperties` when a missing entry is less restrictive than any present value. Declare a map of entries with `patternProperties`. For example, a map of spending limits can mark the object with `x-ck-absent: "loosest"` and give each limit `x-ck-bound: "lower_only"`.
 
-For approval purposes, adding a key to the marked object counts as tightening only if the key is also new in the effective settings. For example, writing a key already supplied by a default or another layer does not count. Removing a key still requires the usual approval, and changing an existing value still has to follow its bound. Adding a key to an unmarked object does not count as tightening. The mark does not change how settings layers merge. Opaque JSON settings cannot use it.
+For approval purposes, adding a key to the marked object counts as tightening only if the key is also new in the effective settings. For example, writing a key already supplied by a default or another layer does not count. When choosing a preset, writing down matching defaults does not stop other changes in the same plan from tightening without a question. Removing a key still requires the usual approval, and changing an existing value still has to follow its bound. Adding a key to an unmarked object does not count as tightening. The mark does not change how settings layers merge. Opaque JSON settings cannot use it.
 
 ## When a change applies
 

@@ -7,7 +7,7 @@ final class BoardSummaryDecodingTests: XCTestCase {
     func testFullRowAndDimmedEmptyBoard() throws {
         let json = """
         [
-          { "harness": "opencode", "session": "ses_12a4fa38dffe81Fz7Y2AsWb5Cg",
+          { "harness": "opencode", "session": "ses_0000000000000000000000002b",
             "projectRoot": "/Users/u/Work/Projects/CortexKit/subconscious",
             "updatedAtMs": 1784958301000,
             "statusText": "ck-cerebellum founded; broca v0.3.2 deployed",

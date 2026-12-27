@@ -1,0 +1,5 @@
+{
+  "checked": "Change \"Foreground wait window\" of Code Tools from 15000 to 20000. It counts at once. — requested by a program that CortexKit can't identify",
+  "checked_with_details": "Change \"Foreground wait window\" of Code Tools (aft /bash/foreground_wait_window_ms) from 15000 to 20000. It counts at once. — requested by an unidentified local process",
+  "not_checked": "Change aft /bash/foreground_wait_window_ms from 15000 to 20000. It counts at once. — requested by a program that CortexKit can't identify"
+}

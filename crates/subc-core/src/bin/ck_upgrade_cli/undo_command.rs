@@ -3,10 +3,11 @@
 
 use std::{
     ffi::OsString,
+    io::{self, IsTerminal as _, Write as _},
     path::{Path, PathBuf},
 };
 
-use subc_core::window::{UndoAction, UndoAnswer, UndoProgress, UndoReport, UndoRequest};
+use subc_core::window::{UndoAction, UndoAnswer, UndoProgress, UndoReport, UndoRequest, UndoStep};
 
 use super::{
     super::{
@@ -47,7 +48,7 @@ pub(super) async fn run(subc: Option<&Path>, action: Undo, json: bool) -> Result
     let answer = match action {
         Undo::List => read(UndoAction::List).await?,
         Undo::Forget => read(UndoAction::Forget).await?,
-        Undo::Restore => undo(subc).await?,
+        Undo::Restore => undo(subc, !json && io::stdout().is_terminal()).await?,
         Undo::Finish(token) => return finish(subc, token).await,
     };
     if json {
@@ -74,7 +75,7 @@ async fn blocking<T: Send + 'static>(
         .map_err(|error| CkError::Message(error.to_string()))
 }
 
-async fn undo(subc: Option<&Path>) -> Result<UndoAnswer, CkError> {
+async fn undo(subc: Option<&Path>, show_steps: bool) -> Result<UndoAnswer, CkError> {
     let connection = subc.map(Path::to_path_buf);
     // The question reads the terminal itself, and Ctrl-C ends `ck` there: nothing
     // has begun yet.
@@ -87,6 +88,7 @@ async fn undo(subc: Option<&Path>) -> Result<UndoAnswer, CkError> {
         Ok(request) => request,
         Err(answer) => return Ok(answer),
     };
+    let mut last_step = None;
     let answer = apart::answer(
         || {
             let ck = running_executable()
@@ -94,7 +96,15 @@ async fn undo(subc: Option<&Path>) -> Result<UndoAnswer, CkError> {
             request.start(&ck, |token| worker_args(token, subc))
         },
         |worker| match request.look(*worker) {
-            UndoProgress::Working => None,
+            UndoProgress::Working(step) => {
+                if show_steps && step != last_step {
+                    if let Some(step) = step {
+                        show_step(step);
+                        last_step = Some(step);
+                    }
+                }
+                None
+            }
             UndoProgress::Done(answer) => Some(answer),
         },
     );
@@ -111,6 +121,25 @@ async fn undo(subc: Option<&Path>) -> Result<UndoAnswer, CkError> {
             exit_code: apart::INTERRUPTED,
         }
     })
+}
+
+fn show_step(step: UndoStep) {
+    let mut out = io::stdout().lock();
+    let line = match step {
+        UndoStep::Stopping => "Stopping CortexKit.",
+        UndoStep::Restoring { current, total } => {
+            let _ = writeln!(
+                out,
+                "Putting the earlier versions and files back ({current} of {total})."
+            );
+            return;
+        }
+        UndoStep::Starting => "Starting CortexKit.",
+        UndoStep::HandingBack => "Handing CortexKit back to the earlier version.",
+        UndoStep::WaitingForHealth => "Waiting for CortexKit's parts to be healthy.",
+        _ => return,
+    };
+    let _ = writeln!(out, "{line}");
 }
 
 /// The process that does the work. Nobody reads its output; the answer goes into

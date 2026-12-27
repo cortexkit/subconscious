@@ -1,5 +1,6 @@
 use super::*;
 use std::{future::Future, pin::Pin};
+use subc_protocol::session::HealthAnswer;
 
 const DEFAULT_HEALTH_CADENCE: Duration = Duration::from_secs(30);
 const DEFAULT_HEALTH_DEADLINE: Duration = Duration::from_secs(5);
@@ -215,8 +216,9 @@ impl HealthProbeRuntime {
                 self.next_probe_at = None;
                 let _ = update_snapshot(snapshot, Some(&spec.module_id), |state| {
                     let unknown = ModuleHealthStatus::default();
-                    if state.health != unknown {
+                    if state.health != unknown || state.health_causes.is_some() {
                         state.health = unknown;
+                        state.health_causes = None;
                         state.last_probe_evidence = None;
                     }
                 });
@@ -263,6 +265,7 @@ impl HealthProbeRuntime {
                     || state.health.last_probe_ms.is_some()
                     || state.health.detail.is_some()
                     || state.health.summary.is_some()
+                    || state.health_causes.is_some()
                     || state.health.metrics.is_some()
                 {
                     state.health.status = SupervisorHealthStatus::Unknown;
@@ -271,6 +274,7 @@ impl HealthProbeRuntime {
                     state.health.last_probe_ms = None;
                     state.health.detail = None;
                     state.health.summary = None;
+                    state.health_causes = None;
                     state.health.metrics = None;
                 }
             });
@@ -299,6 +303,7 @@ impl HealthProbeRuntime {
                 state.health.consecutive_failures = 0;
                 state.health.detail = None;
                 state.health.summary = None;
+                state.health_causes = None;
                 state.health.metrics = None;
             });
         }
@@ -491,7 +496,7 @@ pub(super) async fn run_health_probe_cycle(
     let result = match http {
         Some(url) => probe_http_health(url, runtime.health.deadline)
             .await
-            .map(|report| (report, None)),
+            .map(|report| (HealthAnswer::from(report), None)),
         None => probe_module_health_from(&spec.module_id, runtime, None)
             .await
             .map(|(report, probed)| (report, Some(probed))),
@@ -538,7 +543,7 @@ type ReadinessRpc = Pin<Box<dyn Future<Output = Option<ReadinessAnswer>> + Send>
 
 pub(super) struct ReadinessAnswer {
     connection: ConnectionId,
-    report: HealthReport,
+    report: HealthAnswer,
     now_ms: u64,
     delivery_probe: Option<crate::config_gate::runtime::DeliveryProbe>,
 }
@@ -599,7 +604,7 @@ async fn probe_readiness(
     let report = await_health_probe(&forwarding, pending, deadline, probe_budget)
         .await
         .ok()?;
-    (report.status == HealthStatus::Ok).then_some(ReadinessAnswer {
+    (report.report().status == HealthStatus::Ok).then_some(ReadinessAnswer {
         connection,
         report,
         now_ms,
@@ -863,7 +868,7 @@ pub(super) async fn probe_module_health(
 ) -> Result<HealthReport, HealthProbeError> {
     probe_module_health_from(module_id, runtime, drain_deadline)
         .await
-        .map(|(report, _)| report)
+        .map(|(answer, _)| answer.into_parts().0)
 }
 
 /// [`probe_module_health`], also returning the connection whose registration
@@ -872,7 +877,7 @@ async fn probe_module_health_from(
     module_id: &str,
     runtime: &SupervisorRuntimeConfig,
     drain_deadline: Option<Instant>,
-) -> Result<(HealthReport, ConnectionId), HealthProbeError> {
+) -> Result<(HealthAnswer, ConnectionId), HealthProbeError> {
     let Some(forwarding) = runtime.forwarding.as_ref() else {
         return Err(HealthProbeError::misconfigured(
             "supervisor was not configured with a forwarding table",
@@ -940,7 +945,9 @@ pub(super) async fn probe_endpoint_health(
         .map_err(|err| {
             HealthProbeError::lane_dead(format!("failed to begin health.check RPC: {err}"))
         })?;
-    await_health_probe(forwarding, pending, deadline, runtime.health.deadline).await
+    await_health_probe(forwarding, pending, deadline, runtime.health.deadline)
+        .await
+        .map(|answer| answer.into_parts().0)
 }
 
 /// Send a begun health probe and classify its answer.
@@ -949,7 +956,7 @@ async fn await_health_probe(
     pending: PendingModuleControlRpc,
     deadline: Instant,
     probe_budget: Duration,
-) -> Result<HealthReport, HealthProbeError> {
+) -> Result<HealthAnswer, HealthProbeError> {
     let PendingModuleControlRpc {
         endpoint,
         module_sink,
@@ -1006,11 +1013,13 @@ async fn await_health_probe(
         // Each arm records WHAT WAS OBSERVED. Four of them are the module
         // demonstrably answering -- rejected, non-health, malformed, wrong op --
         // and those prove it is alive even though the probe failed.
-        Ok(Ok(ModuleControlRpcOutcome::Response(response))) => {
-            response.health_report().ok_or_else(|| {
+        Ok(Ok(ModuleControlRpcOutcome::Health(answer, _))) => Ok(answer),
+        Ok(Ok(ModuleControlRpcOutcome::Response(response))) => response
+            .health_report()
+            .map(HealthAnswer::from)
+            .ok_or_else(|| {
                 HealthProbeError::bad_answer("health.check RPC returned a non-health response")
-            })
-        }
+            }),
         Ok(Ok(ModuleControlRpcOutcome::Rejected(body))) => Err(HealthProbeError::bad_answer(
             format!("health.check rejected: {}", body.message),
         )),
@@ -1060,11 +1069,12 @@ pub(super) async fn handle_health_report(
     process_liveness: &SupervisorProcessLiveness,
     snapshot: &SharedSnapshot,
     child: &mut Option<SupervisedChild>,
-    report: HealthReport,
+    answer: impl Into<HealthAnswer>,
     now_ms: u64,
     delivery_probe: Option<crate::config_gate::runtime::DeliveryProbe>,
     source: HealthReportSource,
 ) {
+    let (report, causes) = answer.into().into_parts();
     let (probed, readiness_only) = match source {
         HealthReportSource::Normal(probed) => (probed, false),
         HealthReportSource::Readiness(connection) => (Some(connection), true),
@@ -1137,6 +1147,7 @@ pub(super) async fn handle_health_report(
         state.health.last_probe_ms = Some(now_ms);
         state.health.detail = detail.clone();
         state.health.summary = summary.clone();
+        state.health_causes = causes;
         state.health.metrics = metrics.clone();
         state.health.consecutive_failures = 0;
         state.failed_retry.observe_health(
@@ -1234,6 +1245,7 @@ pub(super) async fn handle_health_probe_failure(
         // The failed probe invalidates the module's last sentence along with
         // the rest of its last report.
         state.health.summary = None;
+        state.health_causes = None;
         state.health.metrics = None;
         failures = state.health.consecutive_failures;
     });

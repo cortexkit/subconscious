@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.19
+
+- Tests only: the time that a file of one MiB may take in a debug build on a busy computer.
+
 ## 0.2.18
 
 - Add the schema word `x-ck-guards`. `false` on a setting says that changing it can't let anything do more, reach more, spend more or send data somewhere else; `true` means the same as leaving the word out. `false` is refused next to `x-ck-bound` or `x-ck-safety`, on a credential reference, on the kinds `path` and `json`, on a text whose `format` is an address, on a list that holds any of these, and on a setting that another one inherits from unless that one is `false` as well. The word belongs to one setting, so a group, a map, a variant and a list's elements can't have it. A service that doesn't know the word refuses the whole schema: see "Settings that never ask" in `docs/control-plane.md` for the version a module has to require.

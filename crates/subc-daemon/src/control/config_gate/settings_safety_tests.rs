@@ -10,6 +10,13 @@ use subc_protocol::config::{ConfigDeclareRequest, ConfigReviewReply};
 const MODULES: [&str; 2] = ["sample-reports", "sample-sync"];
 
 fn fixture(project_settings: bool) -> (SettingsRig, ControlHandler) {
+    fixture_with_defaults(project_settings, false)
+}
+
+fn fixture_with_defaults(
+    project_settings: bool,
+    matching_sync: bool,
+) -> (SettingsRig, ControlHandler) {
     let root = cortexkit_test_support::ScratchDir::new("settings-safety");
     std::fs::create_dir_all(root.join("store")).unwrap();
     std::fs::create_dir_all(root.join("cortexkit")).unwrap();
@@ -36,6 +43,11 @@ fn fixture(project_settings: bool) -> (SettingsRig, ControlHandler) {
     };
     let mut handler = handler(&rig);
     for (connection, module) in (10..).zip(MODULES) {
+        let matches = matching_sync && module == "sample-sync";
+        let mut levels = json!({"locked":{"value":true,"line":"Ask before publishing"}});
+        if matches {
+            levels["balanced"] = levels["locked"].clone();
+        }
         rig.owner
             .declare(
                 ConnectionId::new(connection),
@@ -47,9 +59,9 @@ fn fixture(project_settings: bool) -> (SettingsRig, ControlHandler) {
                         "x-ck-layers":["user"], "x-ck-apply":"live",
                         "properties":{"confirm":{
                             "type":"boolean", "description":"Ask before publishing.",
-                            "default":false, "x-ck-bound":"raise_only",
+                            "default":matches, "x-ck-bound":"raise_only",
                             "x-ck-ordering":[false,true],
-                            "x-ck-safety":{"locked":{"value":true,"line":"Ask before publishing"}}
+                            "x-ck-safety":levels
                         }}
                     }),
                     rig.root
@@ -63,7 +75,7 @@ fn fixture(project_settings: bool) -> (SettingsRig, ControlHandler) {
         let mut field = FieldChange::new(
             module,
             "/confirm",
-            RecordedValue::new(json!(false)),
+            RecordedValue::new(json!(matches)),
             RecordedValue::new(json!(true)),
             ApplyKind::Live,
         );
@@ -134,13 +146,16 @@ fn sample_reply(reply: Value, rig: &SettingsRig) -> Value {
     let root = rig.root.to_string_lossy();
     let escaped = serde_json::to_string(&root).unwrap();
     let mut normalized = normalize(reply, &root, escaped.trim_matches('"'), false);
+    let legacy = normalized["op"] == "config.plan_level";
     for view in normalized["plans"].as_array_mut().unwrap() {
         let plan: subc_config::Plan = serde_json::from_value(view["plan"].clone()).unwrap();
         view["digest"] = json!(plan.digest().unwrap());
         // The level-plan samples predate the display rows for each field.
-        let view = view.as_object_mut().unwrap();
-        view.remove("field_directions");
-        view.remove("field_texts");
+        if legacy {
+            let view = view.as_object_mut().unwrap();
+            view.remove("field_directions");
+            view.remove("field_texts");
+        }
     }
     normalized
 }
@@ -328,7 +343,111 @@ pub(super) async fn samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
         "plan-level-empty.json".into(),
         json!({"request":locked(),"reply":reply}),
     ));
+    samples.extend(all_level_samples(ctx).await);
     samples
+}
+
+async fn all_level_samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
+    let mut samples = Vec::new();
+    for (name, level, stamped) in [
+        ("plan-level-all-stamped.json", "locked", true),
+        ("plan-level-all-only-written.json", "balanced", true),
+        ("plan-level-all-unstamped.json", "locked", false),
+    ] {
+        let (rig, handler) = fixture_with_defaults(false, true);
+        if stamped {
+            rig.stamp();
+        }
+        let request = json!({"op":"config.plan_level_all","level":level});
+        let reply = call(&handler, ctx, request.clone(), FrameType::Response).await;
+        let plans = views(&reply);
+        assert_eq!(plans.len(), if stamped { 1 } else { 3 });
+        let mut changed = false;
+        let mut saved_sync_default = false;
+        for plan in &plans {
+            assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
+            assert_eq!(json!(plan.level_written), level);
+            assert_eq!(plan.unstamped, !stamped);
+            assert_eq!(plan.field_texts.len(), plan.plan.changeset.fields.len());
+            for (field, text) in plan.plan.changeset.fields.iter().zip(&plan.field_texts) {
+                assert_eq!(field.path, text.path);
+                if field.old != field.new {
+                    changed = true;
+                } else {
+                    assert_eq!(
+                        (field.old_source, field.new_source),
+                        (Layer::Default, Layer::User)
+                    );
+                    assert_eq!(text.to, "stays as it is, also after updates");
+                    saved_sync_default |=
+                        field.module_id == "sample-sync" && field.path == "/confirm";
+                }
+            }
+        }
+        assert!(saved_sync_default);
+        assert_eq!(changed, level == "locked");
+        samples.push((
+            name.into(),
+            json!({"request": request, "reply": sample_reply(reply, &rig)}),
+        ));
+    }
+    samples
+}
+
+#[tokio::test]
+async fn config_plan_level_all_writes_a_matching_default_but_legacy_plan_level_does_not() {
+    let (rig, handler) = fixture_with_defaults(false, true);
+    let (ctx, _rx) = context();
+    let legacy = call(&handler, &ctx, locked(), FrameType::Response).await;
+    assert!(legacy["plans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|plan| plan.get("level_written").is_none()));
+    assert_eq!(views(&legacy).len(), 2);
+    assert!(views(&legacy)
+        .iter()
+        .flat_map(|plan| &plan.plan.changeset.fields)
+        .all(|field| field.module_id != "sample-sync"));
+
+    let reply = call(
+        &handler,
+        &ctx,
+        json!({"op":"config.plan_level_all","level":"locked"}),
+        FrameType::Response,
+    )
+    .await;
+    let plans = views(&reply);
+    let saved = plans
+        .iter()
+        .find(|view| {
+            view.plan
+                .changeset
+                .fields
+                .iter()
+                .any(|field| field.module_id == "sample-sync")
+        })
+        .expect("matching default must be written");
+    let [field] = saved.plan.changeset.fields.as_slice() else {
+        panic!("expected one saved default")
+    };
+    assert_eq!(field.old, field.new);
+    assert_eq!(
+        (field.old_source, field.new_source),
+        (Layer::Default, Layer::User)
+    );
+    call(
+        &handler,
+        &ctx,
+        json!({"op":"config.apply","digest":saved.digest}),
+        FrameType::Response,
+    )
+    .await;
+    let file = std::fs::read(rig.root.join("cortexkit/sample-sync.jsonc")).unwrap();
+    assert_eq!(
+        subc_config::parse_layer(&file).unwrap(),
+        json!({"confirm":true})
+    );
 }
 
 #[tokio::test]
@@ -444,21 +563,25 @@ async fn config_plan_level_desktop_review_identifies_the_stamped_view() {
         }
         // Only the daemon has a Careful mark. A one-file unstamped reply
         // still needs no desktop receipt.
-        let frame = request(json!({"op":"config.plan_level","level":"careful"}));
-        let replies = Box::pin(handler.handle_control_frame(&ctx, frame))
-            .await
-            .unwrap();
-        assert_eq!(replies.len(), 1);
-        assert_eq!(replies[0].header.ty, FrameType::Response);
-        let [view]: [ConfigPlanView; 1] = views(&serde_json::from_slice(&replies[0].body).unwrap())
-            .try_into()
-            .unwrap();
-        assert_eq!(
-            handler
-                .config_desktop_review_response(ctx.connection_id, &replies[0])
-                .await,
-            stamped.then_some(view)
-        );
+        for op in ["config.plan_level", "config.plan_level_all"] {
+            let frame = request(json!({"op":op,"level":"careful"}));
+            assert!(handler.config_desktop_review_request(&frame));
+            let replies = Box::pin(handler.handle_control_frame(&ctx, frame))
+                .await
+                .unwrap();
+            assert_eq!(replies.len(), 1);
+            assert_eq!(replies[0].header.ty, FrameType::Response);
+            let [view]: [ConfigPlanView; 1] =
+                views(&serde_json::from_slice(&replies[0].body).unwrap())
+                    .try_into()
+                    .unwrap();
+            assert_eq!(
+                handler
+                    .config_desktop_review_response(ctx.connection_id, &replies[0])
+                    .await,
+                stamped.then_some(view)
+            );
+        }
     }
 }
 

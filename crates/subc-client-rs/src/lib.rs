@@ -17,7 +17,7 @@ use live_upgrade::register_connection;
 #[cfg(test)]
 use live_upgrade::registration_channel_exit_code;
 pub use live_upgrade::{ResumeRefused, ResumeScopeSync, UpgradeNotice};
-pub use subc_protocol::session::{AgentCommandFinished, AgentCommandRoot};
+pub use subc_protocol::session::{AgentCommandFinished, AgentCommandRoot, Causes, HealthAnswer};
 pub mod consumer;
 mod edit_note;
 pub use edit_note::{
@@ -540,7 +540,8 @@ impl RequestDispatcher {
         live_upgrade::abort_tasks(&self.data_aborts);
     }
 
-    fn fold_health(&self, mut report: HealthReport) -> HealthReport {
+    fn fold_health(&self, mut answer: HealthAnswer) -> HealthAnswer {
+        let report = answer.report_mut();
         if let Some(saturation) = self.pools.saturation() {
             if report.status == HealthStatus::Ok {
                 report.status = HealthStatus::Degraded;
@@ -548,12 +549,12 @@ impl RequestDispatcher {
                     report.summary = Some("Busy: requests are waiting.".to_string());
                 }
             }
-            report.detail = Some(match report.detail {
+            report.detail = Some(match report.detail.take() {
                 Some(detail) => format!("{saturation}; {detail}"),
                 None => saturation,
             });
         }
-        report
+        answer
     }
 
     /// Wait, within [`DRAINING_HOOK_START_LIMIT`], until every `on_draining`
@@ -2651,7 +2652,7 @@ pub trait ModuleHandler: Send + Sync + 'static {
     /// keeps this default can report no fault beyond the serve helper's own
     /// saturation check.
     ///
-    /// The serve helper calls this when the daemon sends `health.check`, on a
+    /// The default [`ModuleHandler::health_answer`] calls this on a
     /// task of its own rather than in a handler-slot pool, so a health check
     /// never waits behind the requests it reports on. It then folds in
     /// dispatch saturation: if every slot of a pool is in use and a request
@@ -2684,6 +2685,13 @@ pub trait ModuleHandler: Send + Sync + 'static {
             detail: Some("no health implementation; inherited default".to_string()),
             ..HealthReport::ok()
         }
+    }
+
+    /// Return the module's `health.check` answer. Override this instead of
+    /// [`ModuleHandler::health`] to attach causes. The same nonblocking and
+    /// dispatch-saturation rules apply.
+    async fn health_answer(&self) -> HealthAnswer {
+        self.health().await.into()
     }
 
     /// A route was torn down, rejected, or abandoned before its bind ACK was queued.
@@ -3860,14 +3868,12 @@ where
         // Registration and cancellation still use the same in-flight registry.
         if !cancellation.is_cancelled() {
             let result = async {
-                let report = catch_handler_panic(async { handler.health().await }).await;
-                let panicked = report.is_err();
-                let (ty, body) = match report {
-                    Ok(report) => (
+                let answer = catch_handler_panic(async { handler.health_answer().await }).await;
+                let panicked = answer.is_err();
+                let (ty, body) = match answer {
+                    Ok(answer) => (
                         FrameType::Response,
-                        serde_json::to_vec(&ModuleControlResponse::from(
-                            dispatcher.fold_health(report),
-                        ))?,
+                        serde_json::to_vec(&dispatcher.fold_health(answer))?,
                     ),
                     Err(()) => (
                         FrameType::Error,
@@ -5909,7 +5915,7 @@ mod tests {
             );
         }
 
-        async fn health(&mut self, corr: u64) -> HealthReport {
+        async fn health_frame(&mut self, corr: u64) -> Frame {
             handle_frame(
                 health_request(corr),
                 &self.tx,
@@ -5926,7 +5932,11 @@ mod tests {
             assert_eq!(frame.header.ty, FrameType::Response);
             assert_eq!(frame.header.channel, 0);
             assert_eq!(frame.header.corr, corr);
-            serde_json::from_slice::<ModuleControlResponse>(&frame.body)
+            frame
+        }
+
+        async fn health(&mut self, corr: u64) -> HealthReport {
+            serde_json::from_slice::<ModuleControlResponse>(&self.health_frame(corr).await.body)
                 .unwrap()
                 .health_report()
                 .unwrap()
@@ -5956,6 +5966,65 @@ mod tests {
                 HANDLER_TASK_CAPACITY
             );
         }
+    }
+
+    #[tokio::test]
+    async fn health_check_from_legacy_handler_keeps_wire_bytes() {
+        let report = HealthReport {
+            status: HealthStatus::Degraded,
+            detail: Some("queue 3".into()),
+            metrics: Some(json!({"queued":3})),
+            summary: Some("Replies are slow.".into()),
+        };
+        let mut harness = DispatchHarness::new(report);
+        assert_eq!(
+            harness.health_frame(90).await.body,
+            br#"{"op":"health.check","status":"degraded","detail":"queue 3","metrics":{"queued":3},"summary":"Replies are slow."}"#
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn health_check_sends_health_answer_causes_even_when_saturated() {
+        struct AnswerHandler(HealthAnswer);
+
+        #[async_trait]
+        impl ModuleHandler for AnswerHandler {
+            async fn handle(&self, _ctx: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
+                HandlerOutcome::Response(body)
+            }
+
+            async fn health_answer(&self) -> HealthAnswer {
+                self.0.clone()
+            }
+        }
+
+        let facts =
+            json!({"causes":[{"code":"queue_growing","group":"wait","values":{"queued":3}}]});
+        let answer =
+            HealthAnswer::new(HealthReport::ok().with_summary(Some("Work is queued.".into())))
+                .with_causes(Causes::from_object(&facts));
+        let mut harness = DispatchHarness::new(HealthReport::ok());
+        harness.saturate().await;
+        advance(Duration::from_secs(3)).await;
+        handle_frame(
+            health_request(91),
+            &harness.tx,
+            Arc::new(AnswerHandler(answer)),
+            harness.dispatcher.clone(),
+            harness.module_handle.clone(),
+        )
+        .await
+        .unwrap();
+        let response = timeout(Duration::from_millis(100), harness.rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.header.ty, FrameType::Response);
+        let body: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(body["status"], "degraded");
+        assert_eq!(body["summary"], "Work is queued.");
+        assert_eq!(body["causes"], facts["causes"]);
+        harness.release(HANDLER_TASK_CAPACITY + 1).await;
     }
 
     #[tokio::test(start_paused = true)]

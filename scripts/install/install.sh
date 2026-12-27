@@ -249,9 +249,10 @@ archive_path="$temp_dir/$archive_name"
 extract_dir="$temp_dir/extracted"
 index_path="$temp_dir/index.json"
 
-# `--retry` alone doesn't try again after a connection that broke off. Versions of
-# curl before 7.71 don't know the other option.
-try_again=(--retry 3)
+# A connection that sends nothing for a minute has stalled; without a limit curl waits
+# for ever. `--retry` alone doesn't try again after a connection that broke off. Versions
+# of curl before 7.71 don't know the other option.
+try_again=(--connect-timeout 30 --speed-limit 1 --speed-time 60 --retry 3)
 if curl --help all 2>/dev/null | grep -q -- --retry-all-errors; then
   try_again+=(--retry-all-errors)
 fi
@@ -317,7 +318,13 @@ if [[ ${#expected_digest} -ne 64 || "$expected_digest" == *[!0-9a-f]* ]]; then
   refuse "release-incomplete" "ck sha256 for ${os}-${arch} is missing from $index_url"
 fi
 
-if ! curl --fail --location "${try_again[@]}" --silent --show-error \
+# On a slow connection this takes minutes, and an empty terminal looks stuck.
+printf 'Downloading CortexKit %s...\n' "$release_version"
+shown=(--silent --show-error)
+if [[ -t 2 ]]; then
+  shown=(--progress-bar)
+fi
+if ! curl --fail --location "${try_again[@]}" "${shown[@]}" \
   "$archive_url" --output "$archive_path"; then
   refuse "release-incomplete" "ck archive unavailable: $archive_name from $archive_url"
 fi

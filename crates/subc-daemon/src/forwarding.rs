@@ -26,7 +26,7 @@ use subc_control::{
 };
 use subc_protocol::{
     manifest::Concurrency,
-    session::{LiveRoot, ModuleControlResponse, ModuleControlResponseToModule},
+    session::{HealthAnswer, LiveRoot, ModuleControlResponse, ModuleControlResponseToModule},
     BindIdentity, ErrorBody, Flags, FrameType, Principal, Priority,
 };
 use tokio::sync::{oneshot, Semaphore};
@@ -620,6 +620,7 @@ pub(crate) struct PendingModuleControlRpc {
 pub(crate) enum ModuleControlRpcOutcome {
     RawResponse(Vec<u8>),
     Response(ModuleControlResponse),
+    Health(HealthAnswer, Option<crate::health_causes::DropCounts>),
     Rejected(ErrorBody),
     ModuleGone(String),
     MalformedResponse(String),
@@ -631,6 +632,10 @@ pub(crate) enum ModuleControlRpcOutcome {
 pub(crate) enum ModuleControlRpcCompletion {
     Unknown,
     Settled,
+    HealthCausesDropped {
+        module_id: String,
+        counts: crate::health_causes::DropCounts,
+    },
     LateHealthAnswer {
         module_id: String,
         latency: Duration,
@@ -783,6 +788,7 @@ struct ForwardingInner {
     superseded_endpoints: HashMap<ModuleEndpointId, ModuleConnection>,
     endpoint_by_connection: HashMap<ConnectionId, ModuleEndpointId>,
     module_id_by_endpoint: HashMap<ModuleEndpointId, String>,
+    warned_health_causes: HashSet<ModuleEndpointId>,
     /// Endpoints mid-drain, keyed to the reason the drain was begun with. The
     /// value serves the census ("draining because restart"); membership alone
     /// still answers every admission-gate check.
@@ -2617,7 +2623,31 @@ impl ForwardingTable {
                 }
                 _ => outcome,
             };
-            let _ = pending.sender.send(outcome);
+            let dropped_causes = match &outcome {
+                ModuleControlRpcOutcome::Health(_, counts) => *counts,
+                _ => None,
+            };
+            if pending.sender.send(outcome).is_ok() {
+                if let Some(counts) = dropped_causes {
+                    // This includes nonce-based registrations. For an unmanaged
+                    // module the connection is the only run identity we know.
+                    let first = if let Some(target) =
+                        inner.target_authority_by_connection.get(&connection_id)
+                    {
+                        target.record.first_health_causes_warning()
+                    } else {
+                        inner.warned_health_causes.insert(endpoint)
+                    };
+                    if let Some(module_id) =
+                        inner.module_id_by_endpoint.get(&endpoint).filter(|_| first)
+                    {
+                        return Ok(ModuleControlRpcCompletion::HealthCausesDropped {
+                            module_id: module_id.clone(),
+                            counts,
+                        });
+                    }
+                }
+            }
             return Ok(ModuleControlRpcCompletion::Settled);
         }
 
@@ -4313,6 +4343,7 @@ fn remove_module_connection_locked(
     inner.daemon_shutdown_waits.remove(&endpoint);
     inner.daemon_drain_results.remove(&endpoint);
     let module_id = inner.module_id_by_endpoint.remove(&endpoint);
+    inner.warned_health_causes.remove(&endpoint);
     if let Some(module_id) = module_id.as_ref() {
         if inner
             .modules_by_id

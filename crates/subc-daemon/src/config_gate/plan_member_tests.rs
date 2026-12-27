@@ -405,7 +405,7 @@ async fn refusal_members_block_config_apply() {
 }
 
 #[test]
-fn stored_policy_root_ledger_entry_is_classified_after_commit() {
+fn stored_policy_root_ledger_member_is_classified() {
     fn captured(value: Value) -> CapturedInput {
         CapturedInput {
             state: subc_config::InputState::Present {
@@ -454,12 +454,6 @@ fn stored_policy_root_ledger_entry_is_classified_after_commit() {
         )
         .unwrap();
     let digest = view.digest.clone();
-    let checkpoint = crate::policy_root::ledger::Checkpoint {
-        digest: subc_config::raw_digest(b"ledger-checkpoint-row"),
-        row_count: 1,
-    };
-    // Commits through ConfigGate::commit with a publication checkpoint so the
-    // stored entry carries `policy_root_ledger`, and runs its debug assertion on it.
     let id = gate
         .commit(
             &digest,
@@ -469,12 +463,21 @@ fn stored_policy_root_ledger_entry_is_classified_after_commit() {
             &mut store,
             &current,
             10,
-            move || Ok(Some(checkpoint)),
+            || Ok(()),
         )
         .unwrap();
 
     let body = store.body().unwrap();
-    let stored = &body.generations[&id].generation.changeset.apply_plan;
+    let committed = &body.generations[&id].generation.changeset.apply_plan;
+    assert!(committed.get("policy_root_ledger").is_none(), "{committed}");
+    // Older daemons added `policy_root_ledger` to the top-level `apply_plan` of a
+    // committed generation after commit. A stored change set holding that member
+    // must still pass classification and the debug assertion.
+    let mut stored = committed.clone();
+    stored["policy_root_ledger"] = json!({
+        "digest": subc_config::raw_digest(b"ledger-checkpoint-row"),
+        "row_count": 1,
+    });
     assert_eq!(stored["policy_root_ledger"]["row_count"], 1, "{stored}");
     assert_eq!(
         subc_config::plan_member("policy_root_ledger"),
@@ -486,7 +489,7 @@ fn stored_policy_root_ledger_entry_is_classified_after_commit() {
             "stored generation has unclassified apply_plan member {name}"
         );
     }
-    debug_assert_classified_apply_plan(stored);
+    debug_assert_classified_apply_plan(&stored);
 }
 
 fn assert_no_marker_in_value(value: &Value, marker: &str, context: &str) {
@@ -651,7 +654,7 @@ async fn replaces_invalid_layer_sentences_never_repeat_broken_file() {
         }
 
         let plans = owner
-            .prepare_level(SafetyLevel::Balanced, "linux".into())
+            .prepare_level(SafetyLevel::Balanced, "linux".into(), false)
             .await
             .unwrap();
         let views = owner

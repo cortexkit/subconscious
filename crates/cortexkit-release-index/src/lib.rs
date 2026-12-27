@@ -92,6 +92,10 @@ pub struct IndexComponent {
     /// Named data formats; validate separately so a malformed map only refuses its component.
     #[serde(default)]
     pub formats: Option<Box<RawValue>>,
+    /// How this release is brought back from a backup. Decode it separately, so a
+    /// declaration that this program can't read only leaves the module out.
+    #[serde(default)]
+    pub restore: Option<Box<RawValue>>,
     /// The source repository in `owner/project` form, when declared.
     #[serde(default)]
     pub repository: Option<String>,

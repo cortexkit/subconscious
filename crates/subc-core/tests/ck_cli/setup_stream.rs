@@ -972,18 +972,46 @@ async fn script_local_with_errors(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_stream_full_install_answers_search_speech_and_safety() {
-    full_install(speech_models::Pick::Default, false).await;
+    full_install(speech_models::Pick::Default, false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_stream_full_install_leaves_safety_unanswered_after_timeout() {
-    full_install(speech_models::Pick::Default, true).await;
+    full_install(speech_models::Pick::Default, true, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_stream_reports_releases_published_during_the_install_without_using_them() {
+    full_install(speech_models::Pick::Default, false, true).await;
 }
 
 /// `timed_out`: nobody answers the question about the safety level.
-async fn full_install(pick: speech_models::Pick, timed_out: bool) {
+async fn full_install(pick: speech_models::Pick, timed_out: bool, newer: bool) {
     let fixture = SetupFixture::fresh("setup-stream-install");
-    let index = serve_signed_index(|base| speech_models::index(base, &fixture));
+    let index = serve_signed_index_switch(
+        Duration::ZERO,
+        |base| {
+            let ((index, assets), fresh) = {
+                let (index, assets) = speech_models::index(base, &fixture);
+                let mut fresh = index.clone();
+                if newer {
+                    for (name, binary) in
+                        [("colliculus", "ck-colliculus"), ("striatum", "ck-striatum")]
+                    {
+                        let part = &mut fresh["components"][name];
+                        part["release"] = json!(format!("{name}-v0.2.0"));
+                        part["version"] = json!("0.2.0");
+                        part["assets"][host_target()][binary]["url"] =
+                            json!(format!("{base}/new.zip"));
+                    }
+                }
+                ((index, assets), fresh)
+            };
+            ((index, assets), Some(fresh))
+        },
+        |_| {},
+        Some("/ck-striatum.zip"),
+    );
     let model = "qwen3-embedding-0.6b";
     let devices = json!({"hub":null,"self":{"fingerprint":"local"},"devices":[]});
     let mut daemon = ScriptedDaemon::start_concurrent_sessions("setup-stream-install", vec![
@@ -1068,8 +1096,8 @@ async fn full_install(pick: speech_models::Pick, timed_out: bool) {
                 },
             },
         })),
-        (json!({"op":"config.plan_level","level":"balanced"}), json!({
-            "op":"config.plan_level", "plans":[safety_view.clone()]
+        (json!({"op":"config.plan_level_all","level":"balanced"}), json!({
+            "op":"config.plan_level_all", "plans":[safety_view.clone()]
         })),
     ].into_iter().map(|(request, reply)| (request, Ok(reply))).collect();
     safety_steps.push((
@@ -1173,10 +1201,37 @@ async fn full_install(pick: speech_models::Pick, timed_out: bool) {
         0,
         match pick {
             _ if timed_out => Some("safety-timeout"),
+            _ if newer => Some("newer-parts-available"),
             speech_models::Pick::Default => Some("full-install"),
             _ => None,
         },
     );
+    let newer_notes: Vec<_> = lines
+        .iter()
+        .filter(|row| row["kind"] == "newer_parts_available")
+        .collect();
+    if newer {
+        assert_eq!(newer_notes.len(), 1, "{lines:?}");
+        assert_eq!(
+            newer_notes[0]["text"],
+            "2 parts got a newer version meanwhile. Update them in Alfonso."
+        );
+        let requests = index.requests.lock().unwrap();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|path| *path == "/index.json")
+                .count(),
+            3,
+            "{requests:?}"
+        );
+        assert!(
+            !requests.iter().any(|path| path == "/new.zip"),
+            "{requests:?}"
+        );
+    } else {
+        assert!(newer_notes.is_empty(), "{newer_notes:?}");
+    }
     speech_models::check_outcome(pick, &lines);
     let safety_note = lines
         .iter()

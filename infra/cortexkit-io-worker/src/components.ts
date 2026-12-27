@@ -1,3 +1,4 @@
+import type { RestoreDeclaration } from "./restore";
 import type { NamedFormats, StoreFormats } from "./stores";
 
 export type ComponentId =
@@ -104,6 +105,7 @@ export interface ComponentEntry {
   requires_core: string | null;
   stores?: StoreFormats;
   formats?: NamedFormats;
+  restore?: RestoreDeclaration;
   assets: Record<string, Record<string, AssetEntry>>;
 }
 

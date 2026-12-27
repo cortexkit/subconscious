@@ -65,15 +65,18 @@ impl Updated {
         }
     }
 
-    fn undo_with(&self, ck: &Path, more: &[&str]) -> Child {
-        self.service
-            .command(ck)
+    fn undo_command(&self, ck: &Path, more: &[&str]) -> tokio::process::Command {
+        let mut command = self.service.command(ck);
+        command
             .env("CK_TEST_UPGRADE_PROTECTION", "unstamped")
             .env("CK_TEST_UPGRADE_UNDO_PRESENCE", "1")
             .args(["upgrade", "--undo"])
-            .args(more)
-            .spawn()
-            .unwrap()
+            .args(more);
+        command
+    }
+
+    fn undo_with(&self, ck: &Path, more: &[&str]) -> Child {
+        self.undo_command(ck, more).spawn().unwrap()
     }
 
     fn undo(&self, more: &[&str]) -> Child {
@@ -96,6 +99,27 @@ impl Updated {
         assert_exit(&open, 0);
         assert_eq!(json(&open)["updates"], serde_json::json!([]));
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn terminal_undo_reports_the_stop_before_it_can_finish() {
+    let updated = Updated::new("upgrade-undo-terminal").await;
+    let go = updated.service.folder.join("go");
+    let added = updated.added.clone();
+    let command = updated.undo_command(Path::new(env!("CARGO_BIN_EXE_ck-under-test")), &[]);
+    let screen = super::common::terminal::when_visible(
+        &command.into_std(),
+        "Stopping CortexKit.",
+        move || {
+            assert!(added.exists(), "undo hasn't put the earlier files back yet");
+            fs::write(go, "").unwrap();
+        },
+    );
+    assert!(screen
+        .screen()
+        .contents()
+        .contains("Undone: Added a companion."));
+    updated.is_undone().await;
 }
 
 fn json(output: &Output) -> serde_json::Value {
@@ -150,6 +174,7 @@ async fn an_undo_that_nobody_disturbs_says_how_it_went() {
         1,
         "{asked}"
     );
+    assert!(!asked.contains("Stopping CortexKit."), "{asked}");
     updated.is_undone().await;
 
     let updated = Updated::new("upgrade-undo-json").await;
@@ -160,6 +185,7 @@ async fn an_undo_that_nobody_disturbs_says_how_it_went() {
     assert_eq!(answer["schema"], "ck.upgrade.undo/v1");
     assert_eq!(answer["error"], serde_json::Value::Null);
     assert_eq!(answer["updates"][0]["id"], ID);
+    assert!(!text(&undone.stderr).contains("Stopping CortexKit."));
     updated.is_undone().await;
 }
 

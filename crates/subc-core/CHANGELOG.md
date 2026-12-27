@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.25.50
+
+- **On Linux, added local MCP servers start again.** On a computer with systemd and bubblewrap, each one with limited Access, the usual choice, ended at once and Alfonso said only that something is wrong with it.
+- The install line says what it downloads and shows the progress. A download on macOS and Linux that stands still for a minute starts again, no longer waits for ever.
+- `ck upgrade --backup` and an update from Alfonso wait up to 20 seconds for the service's first answer, no longer 2. On a slow or just started computer they said "The update couldn't start, so nothing was changed."
+- `ck app open` and `ck app open alfonso` open Alfonso. Until now only its id, `alfonso-desktop`, did.
+- `ck quota` names stored keys separately, counts them as keys, and leaves them out of account capacity totals.
+- In the full-screen `ck` app, press `w` in a module or service log to read long lines in full.
+- `ck safety set` and the safety page in Setup save values that already match because of defaults, too. They still work with services that can only plan value changes.
+- `ck policy-root` and the daemon's agent policy pin are gone. Module permissions come from shared permission records now, so nobody has to do anything for this removal. An `agent_policy_root` section left in `subc.jsonc` is ignored like any other entry the service doesn't know; removing it goes through the normal settings gate. Setup no longer reads a vault key to pin a policy root. Setup still reads vault public keys for the message bus's signing keys.
+- Two updates that begin in the same second can't fail any more with "could not reserve an update id".
+- At a terminal, `ck config apply` and `revert` explain the result, and `stamp`, `unstamp` and `rollback` say what their plan would do and how to approve it. Piped output and `--json` are unchanged.
+- At a terminal, `ck upgrade --undo` says when it stops CortexKit, puts files back, starts CortexKit and waits for its parts to be healthy. Piped output and `--json` are unchanged.
+- When a file left by an update is still in use, the update saves the detail in its log instead of warning you about a file it will try to remove again.
+- After installing parts from the release list, Setup says if newer versions came out while it ran. It does not install those versions. Its closing summary also describes the chosen safety level with Settings protection as it stands at the end.
+
 ## 0.25.49
 
 - A changed setting can be approved in the terminal also after you changed another module's settings in Alfonso.

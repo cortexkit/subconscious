@@ -466,7 +466,7 @@ final class SubcFedClientsSharedSQLiteStoreTests: XCTestCase {
         static let computerA = Peer(
             incarnation: "00000000-0000-4000-8000-0000000000aa",
             ledgerEpoch: "computer-a-epoch",
-            machineID: "853ecdb6e1681c3dc8c1c578d14c23a2"
+            machineID: "0123456789abcdef0123456789abcdef"
         )
         static let computerB = Peer(
             incarnation: "00000000-0000-4000-8000-0000000000bb",

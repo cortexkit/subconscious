@@ -89,9 +89,13 @@ impl Rig {
     }
 
     async fn level(&self, level: SafetyLevel) -> Vec<ConfigPlanView> {
+        self.level_plans(level, false).await
+    }
+
+    async fn level_plans(&self, level: SafetyLevel, write_all: bool) -> Vec<ConfigPlanView> {
         let plans = self
             .owner
-            .prepare_level(level, "linux".into())
+            .prepare_level(level, "linux".into(), write_all)
             .await
             .unwrap();
         self.owner
@@ -640,6 +644,68 @@ fn daemon_settings_rollback_restores_valid_legacy_layer_without_external_authori
 }
 
 #[tokio::test]
+async fn config_rollback_restores_the_original_bytes_after_writing_level_defaults() {
+    let old = "{\n  // Use the built-in values.\n}\n";
+    let rig = Rig::new(Some(old));
+    rig.stamp();
+    let target = rig.owner.history().unwrap().0.last().unwrap().id;
+    assert!(rig.level(SafetyLevel::Balanced).await.is_empty());
+
+    let [plan]: [ConfigPlanView; 1] = rig
+        .level_plans(SafetyLevel::Balanced, true)
+        .await
+        .try_into()
+        .unwrap();
+    assert!(!plan.plan.changeset.fields.is_empty());
+    assert!(plan
+        .plan
+        .changeset
+        .fields
+        .iter()
+        .all(|field| field.old == field.new));
+    let apply = |plan: &ConfigPlanView, facts: &ApprovalFacts, time| {
+        let challenge = wire_begin(&rig.owner, plan, facts);
+        if plan.level_written.is_some() {
+            let ApplyChallenge::Interactive(challenge) = &challenge else {
+                panic!("outside the app, writing the defaults down needs an answer");
+            };
+            let question = challenge.question().unwrap();
+            assert!(question.shown.contains("No setting changes now"));
+        }
+        rig.owner
+            .finish_approval(
+                challenge.attempt(),
+                facts,
+                ApprovalReply::Presence(PresenceDecision::InteractiveApproval),
+                time,
+            )
+            .unwrap()
+    };
+    apply(&plan, &facts(false), 2);
+    let path = rig.root.join("cortexkit/daemon.jsonc");
+    let written = std::fs::read(&path).unwrap();
+    assert_ne!(written, old.as_bytes());
+    let rollback = rig.view(PlanKind::Rollback(target));
+    assert!(rollback.refusals.is_empty());
+    apply(&rollback, &facts(true), 3);
+    let approved = rig.owner.approved_snapshot().unwrap();
+    let layer =
+        crate::config_gate::fleet::layers::user_layer(&approved.modules[DAEMON_SETTINGS_MODULE])
+            .unwrap();
+    assert_eq!(layer.bytes.as_deref(), Some(old.as_bytes()));
+    assert_eq!(std::fs::read(path).unwrap(), written);
+    assert!(rig
+        .owner
+        .lock()
+        .unwrap()
+        .store
+        .body()
+        .unwrap()
+        .proposal
+        .is_some());
+}
+
+#[tokio::test]
 async fn daemon_settings_level_batch_registers_nothing_if_capacity_is_insufficient() {
     let rig = Rig::new(None);
     declare_marked(&rig, "marked", 2);
@@ -657,7 +723,7 @@ async fn daemon_settings_level_batch_registers_nothing_if_capacity_is_insufficie
     }
     let plans = rig
         .owner
-        .prepare_level(SafetyLevel::Locked, "linux".into())
+        .prepare_level(SafetyLevel::Locked, "linux".into(), false)
         .await
         .unwrap();
     assert_eq!(plans.len(), 2);
@@ -809,7 +875,7 @@ async fn daemon_settings_newer_history_refuses_planning_but_keeps_reads() {
         "the settings history was written by a newer CortexKit service"
     );
     let error = restarted
-        .prepare_level(SafetyLevel::Balanced, "linux".into())
+        .prepare_level(SafetyLevel::Balanced, "linux".into(), false)
         .await
         .err()
         .unwrap();

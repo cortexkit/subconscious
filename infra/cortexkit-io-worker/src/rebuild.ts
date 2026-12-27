@@ -21,6 +21,7 @@ import {
 import { compareSemVer, parseSemVer } from "./semver";
 import { mainProgram } from "./programs";
 import { signIndex, verifyIndex } from "./sign";
+import { validRestore, type RestoreDeclaration } from "./restore";
 import { validFormats, validStores, type NamedFormats, type StoreFormats } from "./stores";
 import { zipMemberDigestFromSource, type ZipMemberSource } from "./zip-member";
 
@@ -257,6 +258,7 @@ interface ManifestFile {
   requires_core?: string | null;
   stores?: unknown;
   formats?: unknown;
+  restore?: unknown;
   binaries?: unknown;
 }
 
@@ -344,6 +346,17 @@ async function buildEntry(
       return null;
     }
     formats = manifest.formats;
+  }
+
+  // A mistake here mustn't hold back a release with repairs. It's reported, and
+  // without the declaration `ck` leaves this module out of a restore and says so.
+  let restore: RestoreDeclaration | undefined;
+  if (spec.id !== "core" && manifest?.restore != null) {
+    if (validRestore(manifest.restore, spec.id)) {
+      restore = manifest.restore;
+    } else {
+      refuse(refusals, spec.id, release.tag_name, "release-manifest.json", "restore_malformed");
+    }
   }
 
   // A value of another type would make the whole list unreadable for `ck`.
@@ -484,6 +497,7 @@ async function buildEntry(
     requires_core: requiresCore,
     ...(stores === undefined ? {} : { stores }),
     ...(formats === undefined ? {} : { formats }),
+    ...(restore === undefined ? {} : { restore }),
     assets,
   };
 }

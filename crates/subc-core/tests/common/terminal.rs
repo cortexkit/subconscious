@@ -9,7 +9,7 @@ const TERMINAL_EXIT_SECS: u64 = 60;
 // A real terminal is needed here: setting a width or a color variable alone
 // would never exercise stdout's terminal/pipe dispatch boundary.
 pub fn screen(command: &Command) -> vt100::Parser {
-    run(command, None)
+    run(command, None, None)
 }
 
 pub fn answer_prompt(
@@ -17,7 +17,18 @@ pub fn answer_prompt(
     prompt: &'static str,
     answer: &'static str,
 ) -> vt100::Parser {
-    run(command, Some((prompt, answer)))
+    run(command, Some((prompt, answer)), None)
+}
+
+type Visible = (&'static str, Box<dyn FnOnce() + Send>);
+
+#[cfg(target_os = "linux")]
+pub fn when_visible(
+    command: &Command,
+    line: &'static str,
+    then: impl FnOnce() + Send + 'static,
+) -> vt100::Parser {
+    run(command, None, Some((line, Box::new(then))))
 }
 
 pub fn write_answer(writer: &mut impl Write, input: &str) -> std::io::Result<()> {
@@ -31,7 +42,11 @@ pub fn write_answer(writer: &mut impl Write, input: &str) -> std::io::Result<()>
     writer.flush()
 }
 
-fn run(command: &Command, answer: Option<(&'static str, &'static str)>) -> vt100::Parser {
+fn run(
+    command: &Command,
+    answer: Option<(&'static str, &'static str)>,
+    visible: Option<Visible>,
+) -> vt100::Parser {
     use portable_pty::{native_pty_system, CommandBuilder, PtySize};
     let cols = if answer.is_some() { 180 } else { 100 };
     let pair = native_pty_system()
@@ -66,6 +81,7 @@ fn run(command: &Command, answer: Option<(&'static str, &'static str)>) -> vt100
         let mut bytes = Vec::new();
         let mut parser = vt100::Parser::new(30, cols, 0);
         let mut answer = answer;
+        let mut visible = visible;
         let mut answered = false;
         let mut chunk = [0u8; 4096];
         loop {
@@ -80,6 +96,13 @@ fn run(command: &Command, answer: Option<(&'static str, &'static str)>) -> vt100
                 let _ = writer.flush();
             }
             parser.process(&chunk[..n]);
+            if visible
+                .as_ref()
+                .is_some_and(|(line, _)| parser.screen().contents().contains(line))
+            {
+                let (_, then) = visible.take().unwrap();
+                then();
+            }
             if let Some((prompt, input)) = answer {
                 if parser.screen().contents().contains(prompt) {
                     write_answer(&mut writer, input).unwrap();
@@ -87,7 +110,7 @@ fn run(command: &Command, answer: Option<(&'static str, &'static str)>) -> vt100
                 }
             }
         }
-        (parser, answer.is_none())
+        (parser, answer.is_none() && visible.is_none())
     });
     let mut child = pair.slave.spawn_command(builder).unwrap();
     drop(pair.slave);
@@ -116,7 +139,7 @@ fn run(command: &Command, answer: Option<(&'static str, &'static str)>) -> vt100
     assert_eq!(status.exit_code(), 0, "{}", parser.screen().contents());
     assert!(
         reached_prompt,
-        "terminal did not ask for input:\n{}",
+        "terminal did not show the expected line:\n{}",
         parser.screen().contents()
     );
     parser

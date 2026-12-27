@@ -2021,6 +2021,7 @@ fn stage_supervisor_configuration(
     if health_changed {
         let _ = update_snapshot(snapshot, Some(&spec.module_id), |state| {
             state.health = ModuleHealthStatus::default();
+            state.health_causes = None;
             state.last_probe_evidence = None;
         });
     }

@@ -137,6 +137,9 @@ UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- program_and_approval_samples_match
 | `safety-asked.request.json` | Record that the safety question has been answered |
 | `safety-asked.reply.json` | The daemon now has an answer marker |
 | `plan-level-stamped.json` | One Locked plan spanning three user files, with the level recorded in its digest-bound `apply_plan` |
+| `plan-level-all-stamped.json` | One Locked plan with changed values and matching defaults written down |
+| `plan-level-all-only-written.json` | A Balanced plan that writes down matching defaults without changing any values |
+| `plan-level-all-unstamped.json` | Separate Locked plans for each user file, including a file that only writes down a matching default |
 | `plan-level-unstamped.json` | Three Locked plans in entry order, each editing one user file |
 | `plan-level-empty.json` | No plans after the settings already match Locked |
 
@@ -198,6 +201,8 @@ and immutable baseline. No module process is started.
   same plan, as Connected Devices gets it for the phone card. `field_directions`
   and `field_texts` have one row for every change, in the plan's order.
   The other plan samples are older than `field_texts` and don't show it.
+- `presence-setting-questions.json`: the system question for a changed value,
+  with a checked part's title, with `question_details`, and without a checked part.
 - `edit-note.request.json`: `config.edit_note` from Code Tools. A worker of an agent
   ran a command while the module's user file changed.
   `edit-note.reply.json` is the answer for a watched file, and
@@ -212,6 +217,10 @@ and immutable baseline. No module process is started.
   `service_file_authors` alone. The request for a phone card has no names then.
   Regenerate the samples of this and the three points before with
   `UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- --test-threads=1 plan_authors`.
+- `waiting-change-by-agent.jsonl`: three exchanges in order, one per line. The
+  app sees a change waiting in `config.status`, requests a `config.plan`, and
+  reads it again by digest with `config.plan_get`. Both plan views name the
+  author and the reason recorded by `config.edit_note`.
 - `project-settings-card.request.json`: the whole `consent/v1` request for the card of a
   project whose own settings file an agent changed, as a surface gets it that keeps cards.
   `answers` and `note` say in words what the two answers do. The answers are

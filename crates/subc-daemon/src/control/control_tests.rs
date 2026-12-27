@@ -2885,7 +2885,11 @@ fn server_describe_default_build_advertises_no_config_capability() {
             "a default build must not announce configuration authority: {capabilities:?}"
         );
         // Without a runtime there is nothing to turn on and no shared setting to read.
-        for capability in ["settings-protection/v1", "fleet-setting-list/v1"] {
+        for capability in [
+            "settings-protection/v1",
+            "fleet-setting-list/v1",
+            "config-level-all/v1",
+        ] {
             assert_eq!(
                 capabilities.contains(&Value::from(capability)),
                 !allowed.is_empty(),
@@ -3665,6 +3669,96 @@ async fn supervisor_health_probe_relays_a_passing_summary_and_drops_a_broken_one
             // Absent, not null, so the reply keeps its old bytes.
             None => assert!(value.get("summary").is_none(), "{value}"),
         }
+    }
+}
+
+#[tokio::test]
+async fn supervisor_health_probe_relays_causes_and_warns_once_per_registration_without_values() {
+    let registry = Arc::new(Registry::default());
+    let forwarding = Arc::new(ForwardingTable::default());
+    let handler = ControlHandler::with_forwarding(registry.clone(), forwarding.clone());
+    let (output, _guard) = crate::router::test_log::log_capture(tracing::Level::WARN);
+    let module_id = "sample-worker";
+    for connection in [ConnectionId::new(30), ConnectionId::new(31)] {
+        let (module_ctx, mut module_rx) = route_ctx(connection);
+        hello_via_sink(
+            &handler,
+            &module_ctx,
+            &mut module_rx,
+            hello_frame_with_control_ops(
+                module_id,
+                PROTOCOL_VERSION,
+                7,
+                Some(vec![MODULE_CONTROL_OP_HEALTH_CHECK.into()]),
+            ),
+        )
+        .await;
+        for corr in [101, 102] {
+            let (client_ctx, _client_rx) = route_ctx(ConnectionId::new(32));
+            let probe_handler = handler.clone();
+            let probe = tokio::spawn(async move {
+                probe_handler
+                    .handle_control_frame(
+                        &client_ctx,
+                        supervisor_health_probe_frame(corr, module_id),
+                    )
+                    .await
+                    .unwrap()
+            });
+            let request = tokio::time::timeout(Duration::from_secs(1), module_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let answer = Frame::build(
+                FrameType::Response,
+                control_flags(),
+                0,
+                0,
+                request.header.corr,
+                serde_json::to_vec(&json!({"op":"health.check","status":"degraded","causes":[
+                    {"code":"queue_growing","group":"wait","values":{"path":"/sample/private-name"}},
+                    {"code":"bad_values","group":"disk","values":{"secretName":"/sample/rejected-name"}},
+                    {"code":"bad code","group":"disk"}
+                ]})).unwrap(),
+            ).unwrap();
+            handler
+                .handle_control_frame(&module_ctx, answer)
+                .await
+                .unwrap();
+            let reply = probe.await.unwrap();
+            let value: Value = serde_json::from_slice(&reply[0].body).unwrap();
+            assert_eq!(value["status"], "degraded");
+            assert!(value.get("summary").is_none());
+            assert_eq!(
+                value["causes"],
+                json!([
+                    {"code":"queue_growing","group":"wait","module":module_id,"values":{"path":"/sample/private-name"}}
+                ])
+            );
+        }
+        registry.deregister_connection(connection).unwrap();
+        forwarding.cleanup_connection(connection).unwrap();
+    }
+    let logs = crate::router::test_log::captured_logs(&output);
+    let warnings: Vec<_> = logs
+        .lines()
+        .filter(|line| line.contains("dropped entries from a module's health causes"))
+        .collect();
+    assert_eq!(warnings.len(), 2, "{logs}");
+    assert!(
+        warnings
+            .iter()
+            .all(|line| line.contains("received=3") && line.contains("dropped=2")),
+        "{logs}"
+    );
+    for private in [
+        "/sample/",
+        "secretName",
+        "queue_growing",
+        "bad code",
+        "bad_values",
+    ] {
+        assert!(!logs.contains(private), "{logs}");
     }
 }
 

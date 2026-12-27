@@ -6,6 +6,8 @@ use serde_json::{json, Value};
 mod reader;
 #[path = "settings_safety_tests.rs"]
 mod safety;
+#[path = "waiting_change_by_agent_sample.rs"]
+mod waiting_change_by_agent;
 
 fn request(body: Value) -> Frame {
     request_with_corr(body, 91)
@@ -620,8 +622,7 @@ async fn config_settings_handler_refusals_and_capability_gate() {
 }
 
 /// On a kernel that can't give out a handle for the peer's process, the socket's
-/// credentials tell whose connection it is: for settings, the vault's policy key
-/// and app trust.
+/// credentials tell whose connection it is: for settings and app trust.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn only_the_owners_credentials_count_without_a_peer_handle() {
@@ -646,7 +647,6 @@ async fn only_the_owners_credentials_count_without_a_peer_handle() {
         handler.record_captured_peer(ctx.connection_id, peer);
         for (op, refusal) in [
             ("config.modules", "owner_required"),
-            ("policy_root.get", "policy_root_caller_not_permitted"),
             ("app.trusted", "caller_not_authorized"),
         ] {
             let reply = handler
@@ -2026,6 +2026,10 @@ async fn config_settings_vectors_match_real_handler_bytes() {
     // platform-neutral fixtures generated on Linux, so Windows skips them.
     if cfg!(unix) {
         samples.extend(pending_plan_samples(&ctx).await);
+        samples.push((
+            "waiting-change-by-agent.jsonl".into(),
+            waiting_change_by_agent::sample(&ctx).await,
+        ));
     }
 
     let (modules, watch) = bad_number_rows().await;
@@ -2045,8 +2049,18 @@ async fn config_settings_vectors_match_real_handler_bytes() {
     for (name, value) in samples {
         let canonical = subc_config::canonical_json(&value).unwrap();
         let value: Value = serde_json::from_slice(&canonical).unwrap();
-        let mut bytes = serde_json::to_vec_pretty(&value).unwrap();
-        bytes.push(b'\n');
+        let bytes = if name.ends_with(".jsonl") {
+            let mut bytes = Vec::new();
+            for record in value.as_array().unwrap() {
+                serde_json::to_writer(&mut bytes, record).unwrap();
+                bytes.push(b'\n');
+            }
+            bytes
+        } else {
+            let mut bytes = serde_json::to_vec_pretty(&value).unwrap();
+            bytes.push(b'\n');
+            bytes
+        };
         if update {
             std::fs::create_dir_all(&directory).unwrap();
             std::fs::write(directory.join(&name), &bytes).unwrap();

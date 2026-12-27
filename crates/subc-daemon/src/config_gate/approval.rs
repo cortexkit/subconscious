@@ -19,6 +19,40 @@ pub const CONFIG_PHONE_APPROVAL_TIMEOUT: std::time::Duration = std::time::Durati
 
 use crate::config_store::ConfigStore;
 
+/// A marked spawn lends its module's labels only to the same captured files.
+pub(super) fn marked_question_program(
+    current: &GateSnapshot,
+    module: &str,
+    record: &crate::spawn_authority::SpawnAuthorityRecord,
+    admitted: Option<&Digest>,
+) -> bool {
+    if record.module_id() != module || !record.capture().is_some_and(|capture| capture.first_party)
+    {
+        return false;
+    }
+    let programs = current.programs(module);
+    if programs.is_empty() {
+        return false;
+    }
+    if let Some(admitted) = admitted {
+        return &super::program::approved_base(current, module) == admitted;
+    }
+    // A release marked before Settings protection was turned on has only its
+    // executable proof, not an approved set of other files.
+    programs.len() == 1
+        && record.proven_release().is_some_and(|released| {
+            programs.values().next().is_some_and(|input| {
+                input
+                    .program_member("path")
+                    .is_some_and(|path| released.resolved == std::path::Path::new(path))
+                    && input
+                        .program_member("raw")
+                        .and_then(|raw| raw.strip_prefix("sha256:"))
+                        == Some(released.hex_digest().as_str())
+            })
+        })
+}
+
 /// Observed facts from the active registration, its approved declaration/entry,
 /// and the supervisor's current spawn. A claimed module id alone proves none of
 /// these. The owner re-reads every fact when a consent reply arrives.
@@ -244,6 +278,14 @@ fn declined() -> GateError {
 }
 
 impl PendingPlan {
+    pub(super) fn writes_only_unchanged_level_values(&self) -> bool {
+        let fields = &self.view.plan.changeset.fields;
+        !fields.is_empty()
+            && fields
+                .iter()
+                .all(|field| super::plan_texts::writes_unchanged_value(&self.view, field))
+    }
+
     /// Whether this plan turns Settings protection on for a standard
     /// installation. In recovery nobody knows what was approved before.
     pub(super) fn is_standard(&self) -> bool {
@@ -261,7 +303,7 @@ impl PendingPlan {
                 .settings_users
                 .as_ref()
                 .is_some_and(|users| users.is_empty())
-            && changes.policy_changes.is_empty()
+            && self.decided_rows().next().is_none()
             && changes.launch_manifests.is_empty()
             && changes
                 .fields
@@ -274,11 +316,8 @@ impl PendingPlan {
         let changes = &self.view.plan.changeset;
         self.kind == PlanKind::Change
             && !self.view.unstamped
-            && self
-                .edits
-                .as_ref()
-                .is_some_and(|edit| edit.policy_root.is_none())
-            && changes.policy_changes.is_empty()
+            && self.edits.is_some()
+            && self.decided_rows().next().is_none()
             && changes.launch_manifests.is_empty()
             && changes.apply_plan["review"].is_null()
             && self.changed.iter().all(|key| {
@@ -385,6 +424,7 @@ impl PendingPlan {
         proxy: Option<&ProxyChange>,
         caller: &CallerIdentity,
         details: bool,
+        titled_module: Option<&str>,
     ) -> Option<Question> {
         if self.kind == PlanKind::Unstamp {
             return gate_question(TURN_OFF, None, &[], caller, details);
@@ -393,8 +433,21 @@ impl PendingPlan {
             return None;
         }
         let changes = &self.view.plan.changeset;
-        if proxy.is_none() && changes.fields.len() != 1
-            || !changes.policy_changes.is_empty()
+        if proxy.is_none()
+            && self.decided_rows().next().is_none()
+            && changes.launch_manifests.is_empty()
+            && self.user_layer_only()
+            && self.writes_only_unchanged_level_values()
+        {
+            return gate_question(WRITE_LEVEL, None, &[], caller, details);
+        }
+        let mut fields = changes
+            .fields
+            .iter()
+            .filter(|field| !super::plan_texts::writes_unchanged_value(&self.view, field));
+        let field = fields.next();
+        if proxy.is_none() && (field.is_none() || fields.next().is_some())
+            || self.decided_rows().next().is_some()
             || !changes.launch_manifests.is_empty()
             || self.changed.len() != 1
             || self
@@ -410,7 +463,7 @@ impl PendingPlan {
                 .filter(|text| text.chars().count() <= module_set::QUESTION_LIMIT)?;
             return gate_question(&text, None, &[], caller, details);
         }
-        let field = &changes.fields[0];
+        let field = field?;
         if self
             .changed
             .iter()
@@ -421,23 +474,12 @@ impl PendingPlan {
         if field.project_id.is_some() || !field.reasons.is_empty() {
             return None;
         }
-        let description = format!(
-            "Set {} {} {}",
-            field.module_id,
-            field.path,
-            setting_list::field_change(field)?
-        );
-        // The values are what the person decides about, so they are shown even
-        // if one is a checksum.
-        gate_question(
-            &description,
-            None,
-            &[&field.module_id, &field.path],
-            caller,
-            details,
-        )
+        setting_list::field_question(&self.view, field, caller, details, titled_module)
     }
 }
+
+const WRITE_LEVEL: &str =
+    "Keep the safety level as it is, also after updates. No setting changes now.";
 
 impl ConfigGate {
     /// How many approvals somebody asked for. The service's own cards wait for
@@ -510,7 +552,7 @@ impl ConfigGate {
         current: &GateSnapshot,
         facts: &ApprovalFacts,
     ) -> Result<ApprovalChallenge> {
-        self.begin_apply_approval(digest, store, current, facts, false)?
+        self.begin_apply_approval(digest, store, current, facts, false, None)?
             .into_interactive()
     }
 
@@ -521,6 +563,7 @@ impl ConfigGate {
         current: &GateSnapshot,
         facts: &ApprovalFacts,
         wire_apply: bool,
+        titled_module: Option<&str>,
     ) -> Result<ApplyChallenge> {
         let plan = self
             .plans
@@ -593,24 +636,17 @@ impl ConfigGate {
                 if !facts.os_prompt_available {
                     return Err(unavailable());
                 }
-                let question = if let Some(change) = plan
-                    .edits
-                    .as_ref()
-                    .and_then(|edit| edit.policy_root.as_ref())
-                {
-                    // The key's fingerprint stays in either case: the person
-                    // compares it with the one in the plan.
-                    change.review.clone().into()
+                let (description, plain) = if plan.writes_only_unchanged_level_values() {
+                    (format!("{WRITE_LEVEL} Plan {digest}"), WRITE_LEVEL)
                 } else {
-                    gate_question(
-                        &format!("Approve config plan {digest}"),
-                        Some("Approve the settings change"),
-                        &[],
-                        &facts.caller,
-                        details,
+                    (
+                        format!("Approve config plan {digest}"),
+                        "Approve the settings change",
                     )
-                    .ok_or_else(unavailable)?
                 };
+                let question =
+                    gate_question(&description, Some(plain), &[], &facts.caller, details)
+                        .ok_or_else(unavailable)?;
                 (
                     Surface::Desktop { channel },
                     ApplyChallenge::Interactive(ApprovalChallenge::Desktop {
@@ -670,14 +706,14 @@ impl ConfigGate {
             return Err(unavailable());
         } else if let Some(question) = (!facts.caller.is_daemon_settings())
             .then(|| {
-                plan.small_question(proxy.as_ref(), &facts.caller, details)
+                plan.small_question(proxy.as_ref(), &facts.caller, details, titled_module)
                     .or_else(|| {
                         // Where nobody can be asked, the phone still can be.
                         (setting_list::SHOWS_A_LIST
                             && facts.os_prompt_available
                             && plan.only_settings()
                             && !plan.recovery)
-                            .then(|| plan.list_question(&facts.caller, details))
+                            .then(|| plan.list_question(&facts.caller, details, titled_module))
                             .flatten()
                     })
             })
@@ -837,7 +873,7 @@ impl ConfigGate {
             current,
             facts,
             now_ms,
-            || Ok(None),
+            || Ok(()),
         )
     }
 
@@ -850,7 +886,7 @@ impl ConfigGate {
         current: &GateSnapshot,
         facts: &ApprovalFacts,
         now_ms: u64,
-        before_commit: impl FnOnce() -> Result<Option<crate::policy_root::ledger::Checkpoint>>,
+        before_commit: impl FnOnce() -> Result<()>,
     ) -> Result<u64> {
         let pending = self.attempts.remove(&attempt).ok_or_else(unavailable)?;
         if !facts.owner_uid || facts.connection != pending.caller {

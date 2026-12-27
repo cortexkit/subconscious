@@ -27,8 +27,6 @@ use crate::{
 pub(super) mod edits;
 #[path = "pending_settings.rs"]
 mod pending_settings;
-#[path = "policy_root.rs"]
-pub(super) mod policy_root;
 #[path = "project_carry.rs"]
 mod project_carry;
 #[path = "runtime_project_edits.rs"]
@@ -131,10 +129,6 @@ pub struct RuntimeOwner {
     settings_places_freed: std::sync::atomic::AtomicU64,
     /// What the log said last about the proxy that modules get.
     logged_proxy: Mutex<Option<crate::proxy_setting::ProxySetting>>,
-    policy_root_ledger: Option<std::path::PathBuf>,
-    policy_root_unstamped: Mutex<crate::policy_root::Section>,
-    #[cfg(test)]
-    policy_root_fail_after_append: std::sync::atomic::AtomicBool,
     // Enable with the public project-settings capability. Until then an
     // unscoped config.plan must not return project targets or diagnostics.
     project_capture_enabled: bool,
@@ -1320,6 +1314,8 @@ pub(crate) mod standard_judge;
 pub(crate) use release_settings::carried_settings;
 #[path = "proposals.rs"]
 mod proposals;
+#[cfg(test)]
+pub(super) use proposals::covered_by_a_card;
 #[path = "take_over.rs"]
 pub(crate) mod take_over;
 
@@ -1573,10 +1569,6 @@ impl RuntimeOwner {
             #[cfg(test)]
             project_carry_test: Default::default(),
             capturer,
-            policy_root_ledger: None,
-            policy_root_unstamped: Mutex::new(Ok(None)),
-            #[cfg(test)]
-            policy_root_fail_after_append: std::sync::atomic::AtomicBool::new(false),
             project_capture_enabled: false,
             settings_projects: Default::default(),
             live_settings_layers: Default::default(),
@@ -2653,18 +2645,8 @@ impl RuntimeOwner {
         if prepared.edits.is_some() {
             // Carry forward approvals for modules outside the edit set. Changes
             // to those approvals must neither refuse these edits nor be reverted by them.
-            let daemon_edit = prepared
-                .edits
-                .as_ref()
-                .is_some_and(|edit| edit.policy_root.is_some());
-            if daemon_edit {
-                Self::no_pending_policy_root(state)?;
-            }
             let touched = &prepared.touched_modules;
             for (key, input) in &current.diagnostic.inputs {
-                if daemon_edit && *key == super::InputKey::Daemon {
-                    continue;
-                }
                 if key.module().is_none_or(|module| !touched.contains(module)) {
                     prepared
                         .candidate
@@ -3135,6 +3117,33 @@ impl RuntimeOwner {
                 .map_err(|_| GateError::stale())?;
         }
         let facts = state.with_desktop_view(digest, facts);
+        let titled_module = state.gate.plans[digest]
+            .view
+            .plan
+            .changeset
+            .fields
+            .first()
+            .map(|field| field.module_id.clone())
+            .filter(|module| {
+                state
+                    .delivery
+                    .mark_records()
+                    .into_iter()
+                    .any(|(record, admission)| {
+                        let admitted = match &admission {
+                            delivery::MarkAdmission::Stamped(admitted) => {
+                                admitted.as_deref().map(|program| program.base())
+                            }
+                            delivery::MarkAdmission::Unstamped => None,
+                        };
+                        super::approval::marked_question_program(
+                            &current.diagnostic,
+                            module,
+                            &record,
+                            admitted,
+                        )
+                    })
+            });
         let OwnerState { gate, store, .. } = &mut *state;
         if let Some(request) = request {
             request.ensure_live()?;
@@ -3151,6 +3160,7 @@ impl RuntimeOwner {
             &current.diagnostic,
             &facts,
             settings_apply.is_some(),
+            titled_module.as_deref(),
         )?;
         if let Some(order) = settings_apply {
             self.reserve_settings_approval(&mut state, digest, &challenge, daemon);
@@ -3369,18 +3379,6 @@ impl RuntimeOwner {
         #[cfg(test)]
         let prepublication_hook = state.prepublication_hook.take();
         let publication_before = state.store.publication_sequence();
-        let (_, loaded) = state.store.loaded_admission_state();
-        let ledger_checkpoint = crate::policy_root::ledger::last_checkpoint(loaded)
-            .map(|(_, checkpoint)| checkpoint.clone());
-        let pin_history = edit_plan
-            .as_ref()
-            .is_some_and(|edit| edit.policy_root.is_some())
-            && policy_root::has_pin_history(loaded);
-        let stamp_ledger = state
-            .gate
-            .plans
-            .get(&digest)
-            .and_then(|plan| self.stamp_ledger_intent(loaded, plan));
         let decided_files = state.gate.plans[&digest].changed_files.paths();
         let OwnerState {
             gate,
@@ -3424,26 +3422,11 @@ impl RuntimeOwner {
                         delivery,
                     );
                 }
-                let checkpoint = if let Some(change) = edit_plan
-                    .as_ref()
-                    .and_then(|edit| edit.policy_root.as_ref())
-                {
-                    Some(self.publish_policy_root_ledger(
-                        change,
-                        now_ms,
-                        ledger_checkpoint.as_ref(),
-                        pin_history,
-                    )?)
-                } else if let Some(intent) = stamp_ledger {
-                    self.publish_stamp_ledger(intent, now_ms, ledger_checkpoint.as_ref())?
-                } else {
-                    None
-                };
                 #[cfg(test)]
                 if let Some(hook) = publication_hook {
                     hook();
                 }
-                Ok(checkpoint)
+                Ok(())
             },
         );
         let committed_this_call = state.store.publication_sequence() != publication_before;
@@ -3457,12 +3440,6 @@ impl RuntimeOwner {
             if let Some((card, card_attempt)) = state.pending_settings_card.take() {
                 state.cancel_approval(card_attempt);
                 Self::discard_settings_plan(&mut state, &card);
-            }
-            if state.store.status().state == StoreState::Unstamped {
-                self.replace_unstamped_root(
-                    policy_root::captured_section(&current)
-                        .unwrap_or(Err("policy_root_not_canonical")),
-                );
             }
             if let Some(edit_plan) = edit_plan {
                 self.write_user_files(&mut state, &edit_plan.files);

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.52.35
+
+- `SubcConsumer::config_plan_level_all` prepares plans to save a safety preset, including values that already match their defaults.
+- Modules can implement `ModuleHandler::health_answer` to attach causes. Existing `health` handlers send the same replies as before.
+
 ## 0.52.34
 
 - A module waits up to 20 seconds for the service's answer when it connects at its start, no longer 2. On a slow computer that starts all modules at once, a module gave up and counted as crashed, and after a few times it stayed off.

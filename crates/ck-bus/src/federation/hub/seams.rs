@@ -47,6 +47,8 @@ pub enum HubStream {
     FleetRecordResults,
     PlexusEvents,
     PlexusWatches,
+    /// The chats that were deleted, the KV bucket `engram-deletions`.
+    EngramDeletions,
 }
 
 /// The hub instance, through ck-bus's own users on its loopback admin listener.

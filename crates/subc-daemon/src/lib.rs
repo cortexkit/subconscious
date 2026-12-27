@@ -45,6 +45,7 @@ pub mod fleet_lint;
 pub mod forwarding;
 #[cfg(unix)]
 mod group_recovery;
+mod health_causes;
 mod health_summary;
 pub mod identity;
 mod line_file;
@@ -62,7 +63,6 @@ pub mod operator_prompt;
 mod peer_identity_lane;
 #[cfg(any(test, target_os = "macos"))]
 mod permission_setup;
-mod policy_root;
 mod privileged_prompt;
 mod program_digests;
 pub(crate) mod program_origin;

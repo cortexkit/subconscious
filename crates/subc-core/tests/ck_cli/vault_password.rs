@@ -222,13 +222,16 @@ fn setup_asks_for_a_password_and_creates_the_vault_with_it() {
         "{log}"
     );
     let downloads = index.requests.lock().unwrap().clone();
-    // Setup reads the release list again once the plan is confirmed. The password
-    // comes after the programs, so a run that began anew would show up here.
+    // Setup reads the release list again once the plan is confirmed, and at its end to
+    // say what came out meanwhile. The password comes after the programs, so a run that
+    // began anew would show up between them.
+    let is_program = |request: &String| !request.starts_with("/index.json");
     let first = downloads
         .iter()
-        .position(|request| !request.starts_with("/index.json"))
+        .position(is_program)
         .expect("programs were downloaded");
-    let programs = &downloads[first..];
+    let last = downloads.iter().rposition(is_program).unwrap();
+    let programs = &downloads[first..=last];
     for request in programs {
         assert!(!request.starts_with("/index.json"), "{downloads:?}");
         let count = programs.iter().filter(|other| *other == request).count();

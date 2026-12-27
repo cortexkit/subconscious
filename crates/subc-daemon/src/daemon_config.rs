@@ -230,7 +230,6 @@ pub struct DaemonConfig {
     /// that is not configured yet so an operator can reserve an interface before
     /// installing its provider.
     pub reserved_capabilities: BTreeMap<String, String>,
-    pub(crate) agent_policy_root: crate::policy_root::Section,
 }
 
 /// Central storage configuration: one backend for every managed module. subc
@@ -461,8 +460,6 @@ struct RawDaemonConfig {
     federated_scope_owner: String,
     #[serde(default)]
     reserved_capabilities: BTreeMap<String, String>,
-    #[serde(default, deserialize_with = "crate::policy_root::present_section")]
-    agent_policy_root: Option<serde_json::Value>,
 }
 
 fn decode_supervised_modules<'de, D>(de: D) -> Result<BTreeMap<String, RawModuleConfig>, D::Error>
@@ -1267,7 +1264,6 @@ fn parse_doc_with_activity(
             flow_scope_authority_owners,
             federated_scope_owner: raw.federated_scope_owner,
             reserved_capabilities: raw.reserved_capabilities,
-            agent_policy_root: crate::policy_root::parse_section(raw.agent_policy_root),
         },
         raw.activity,
     ))

@@ -16,7 +16,7 @@ use subc_protocol::ErrorBody;
 use tokio::time::{self, Instant};
 
 use super::{
-    ck_terminal_confirm::why_not_asked, discover_connection_file, policy_root_cli, CkClient,
+    ck_terminal_confirm::why_not_asked, discover_connection_file, open_management, CkClient,
     CkError, CONTROL_RESPONSE_TIMEOUT,
 };
 
@@ -107,7 +107,7 @@ impl ModuleCalls for CkClient {
         method: &str,
         params: Value,
     ) -> Result<Value, CallFailure> {
-        let route = policy_root_cli::open_management(self, module, "setup-hub").await?;
+        let route = open_management(self, module, "setup-hub").await?;
         let timeout = if method == REGISTRY_ENABLE {
             REGISTRY_WINDOW
         } else {

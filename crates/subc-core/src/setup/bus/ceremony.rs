@@ -5,9 +5,9 @@
 //! authorizes controls the message bus. So setup compares every key in it with
 //! the public keys it read from the vault itself.
 
+use crate::setup::apply::vault::decode_public_key_hex;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde::{de::IgnoredAny, Deserialize};
-use subc_protocol::policy_root::decode_public_key;
 
 /// The header ck-bus writes on both JWTs.
 const HEADER: &str = r#"{"alg":"ed25519-nkey","typ":"JWT"}"#;
@@ -74,9 +74,9 @@ pub fn ceremony_inputs_match(keys: &CeremonyKeys<'_>, operator: &[u8], account: 
 }
 
 fn matches(keys: &CeremonyKeys<'_>, operator: &[u8], account: &[u8]) -> Option<bool> {
-    let root = nkey(OPERATOR_PREFIX, &decode_public_key(keys.root_pub)?);
-    let signer = nkey(OPERATOR_PREFIX, &decode_public_key(keys.signer_pub)?);
-    let sysaccount = nkey(ACCOUNT_PREFIX, &decode_public_key(keys.sysaccount_pub)?);
+    let root = nkey(OPERATOR_PREFIX, &decode_public_key_hex(keys.root_pub)?);
+    let signer = nkey(OPERATOR_PREFIX, &decode_public_key_hex(keys.signer_pub)?);
+    let sysaccount = nkey(ACCOUNT_PREFIX, &decode_public_key_hex(keys.sysaccount_pub)?);
     let operator: Claims<OperatorClaims> = decode(operator)?;
     let account: Claims<AccountClaims> = decode(account)?;
     Some(
@@ -157,11 +157,11 @@ pub mod testing {
     }
 
     pub fn operator_key(public_hex: &str) -> String {
-        nkey(OPERATOR_PREFIX, &decode_public_key(public_hex).unwrap())
+        nkey(OPERATOR_PREFIX, &decode_public_key_hex(public_hex).unwrap())
     }
 
     pub fn account_key(public_hex: &str) -> String {
-        nkey(ACCOUNT_PREFIX, &decode_public_key(public_hex).unwrap())
+        nkey(ACCOUNT_PREFIX, &decode_public_key_hex(public_hex).unwrap())
     }
 
     pub fn claims(keys: &CeremonyKeys<'_>) -> [Value; 2] {

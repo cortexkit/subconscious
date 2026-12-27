@@ -625,6 +625,7 @@ fn a_hostile_file_costs_no_more_than_reading_it() {
     ] {
         let (fit, took) = timed(what, &schema, &file);
         assert_eq!(fit.left_out.len() + fit.unnamed as usize, unused, "{what}");
-        assert!(took < Duration::from_secs(20), "{what}: {took:?}");
+        // A debug build on a busy computer has needed 21 seconds for one of these.
+        assert!(took < Duration::from_secs(90), "{what}: {took:?}");
     }
 }

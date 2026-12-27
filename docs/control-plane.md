@@ -65,13 +65,19 @@ Update the CortexKit service without a restart — requested by ~/.local/bin/ck
 
 The live setting [`question_details`](operating-the-daemon.md#safety-levels-and-live-daemon-settings)
 adds the checksum of a new program and the process number of the requesting one.
-It changes only the words, never which question is asked or where. The audit and
-the logs hold both facts either way.
+It also adds the path of a setting when the question can use a title. It changes
+only the words, never which question is asked or where. The audit and the logs
+hold these details either way.
 
-Two facts stay visible without the setting, because the person compares them
-with a second copy: the fingerprint of a Fonso policy trust root, and the check
-code of an operator review. Don't hide them. A value in a settings change is
-shown as it is, too.
+For a part whose captured program carries CortexKit's first-party mark, the
+question can say `Change "Foreground wait window" of Agent Foundational Toolkit from 15000 to
+20000. It counts at once.` For another program, or when the title does not fit,
+the question uses the setting's path. It names the sources only if the value
+stays the same and its source changes.
+
+The check code of an operator review stays visible without the setting, because
+the person compares it with a second copy. Don't hide it. A value in a settings
+change is shown as it is, too.
 
 The text is a sentence of its own on Linux (window or terminal) and Windows.
 macOS writes "Subconscious is trying to " in front of it and a period behind it,
@@ -80,7 +86,7 @@ left out. Text from a module is never changed.
 Tests:
 `questions_show_no_checksum_and_no_process_number_by_default` (`crates/subc-daemon/src/privileged_prompt.rs`),
 `a_change_of_question_details_counts_for_the_next_question` (`crates/subc-daemon/src/operator_confirm/question_details_tests.rs`),
-`the_facts_that_a_person_compares_stay_without_the_setting` (`crates/subc-daemon/src/operator_confirm/question_details_tests.rs`) and
+`operator_review_app_confirm_maps_provider_results_without_backoff` (`crates/subc-daemon/src/control/operator_review/tests.rs`) and
 `a_reason_reads_on_behind_the_program_name_that_macos_writes` (`crates/subc-presence/src/lib.rs`).
 
 ## 2. Client requests
@@ -110,8 +116,8 @@ so over a second, client connection. Test:
 | `route.open` | Open a route to a target (section 2.1). | Reply: `route_channel`, `route_epoch`, optional `target`. A spawn-bound `target` of kind `spawn` carries `effective_declarations_digest` alongside the unchanged `approved_declarations_digest`. |
 | `route.poll` | Read a bound route's last status (`kind: "status"`) or whether its module process is live (`kind: "liveness"`). | Answered from the daemon's own state; the module is never asked. |
 | `supervisor.list` | Supervised modules with state, health, restart counts and policy. | `health` includes the optional [daemon observation](#observed-module-health). `configured_enabled` is from the approved generation when stamped, otherwise the daemon's loaded configuration. Runtime `enabled`, health and launch observations remain in-force supervisor state, not an assertion that approval activated it. Optional [`subtree`](module-subtree-memory.md) reports memory including child processes beside the unchanged per-process `resources`, with an explicit source and process count or unavailability reason. |
-| `supervisor.health` | Cached health for every supervised module, including the optional [daemon observation](#observed-module-health). | Each entry's optional `summary` is the module's plain sentence for people from its latest answer, relayed only when it passes the summary rule in [module-surface.md](module-surface.md#5-health) and omitted otherwise. Show `summary` as the module's health line; without it, show a fixed line for the module's status. `detail` is operator text. |
-| `supervisor.health_probe` | Send one fresh `health.check` to a module and return its answer. | Refused `health_not_advertised` when the module did not list `health.check` in its HELLO `control_ops`. Carries an optional `summary` under the same rule as `supervisor.health`. |
+| `supervisor.health` | Cached health for every supervised module, including the optional [daemon observation](#observed-module-health). | Each entry's optional `summary` is the module's plain sentence for people from its latest answer, relayed only when it passes the summary rule in [module-surface.md](module-surface.md#5-health) and omitted otherwise. The entry may carry [structured `causes`](health.md#2-wire-contract-subc-protocol-bump--batch-with-tooldescription) beside it. Text readers use `summary` as the module's health line; without it, show a fixed line for the module's status. `detail` is operator text. |
+| `supervisor.health_probe` | Send one fresh `health.check` to a module and return its answer. | Refused `health_not_advertised` when the module did not list `health.check` in its HELLO `control_ops`. Carries optional `summary` and `causes` under the same rules as `supervisor.health`. |
 | `supervisor.routes` | Live routes served by one module or every module. | Answered from the forwarding table; safe during a drain. Each route may include diagnostic `opener` information: `connection_id`, `transport` (`local` or `tcp`), and, for a local endpoint, the accept-time peer `pid` if known. `command` is the process's short name at reply time and is omitted if the opener has exited or the name cannot be read. No PID lookup is done for TCP. |
 | `supervisor.provenance` | Daemon-observed process facts beside module-declared build facts. | |
 | `supervisor.stderr_tail` | Retained stderr for one module, bounded by `max_lines` and `max_bytes`. | |
@@ -1019,6 +1025,7 @@ not new variants of the legacy exhaustive client control enums:
 | `config.stamp`, `config.plan`, `config.unstamp`, `config.rollback` | A reviewable plan and digest; none commits configuration. `config.stamp` turns Settings protection on and `config.unstamp` turns it off. The service then takes over [the settings files of projects](#the-settings-files-of-projects-when-protection-goes-on). See [Turning it on without a question](#turning-settings-protection-on-without-a-question), [Turning it off](#turning-settings-protection-off) and [Adding and removing modules](#adding-repairing-and-removing-modules). |
 | `config.plan_program` | A plan that approves the program files of one module as they are now, and nothing else. Listed in `subc_ops`. See [below](#approving-one-modules-changed-program). |
 | `config.plan_level` | Return the reviewable edit plans for a safety preset. |
+| `config.plan_level_all` | Return the plans to save a safety preset, including matching defaults. |
 | `config.apply` | Applies the plan after any required approval, then reports `generation` and `restart_required` (always serialized; absent on older replies means false). For a module's process the change can [wait for a card](#changes-from-a-modules-process) instead. |
 | `config.history` | Retained generations and summaries of pruned history. |
 | `config.revert` | Restores the files a pending file-capture plan covers to their approved bytes, skipping any file edited since review. It is listed in `subc_ops`, so a client can tell whether the daemon serves it. |
@@ -1447,8 +1454,8 @@ ones change together with tightening ones. History then has `presence_skipped:
 "ordinary_settings"`. One setting that is neither makes the whole plan ask. Under
 `prompt_always` an ordinary change asks, too.
 
-`config.plan`, `config.plan_level` and `config.plan_get` can also return
-`view.field_directions` (on each view in `plans` for `config.plan_level`). The
+`config.plan`, `config.plan_level`, `config.plan_level_all` and `config.plan_get`
+can also return `view.field_directions` (on each view in a level plan's `plans`). The
 array is in `plan.changeset.fields` order and each row repeats the field's
 `module_id`, `path` (JSON pointer) and `project_id` when present. Its `direction`
 is `ordinary` if the approved declaration says so with `x-ck-guards: false`,
@@ -1513,7 +1520,7 @@ take more than 16 KB. A sample is `consent-request-field-texts.json` in
 
 `settings_changes` is read before applying the plan. It governs explicit
 settings edits on a stamped store, not stamp, unstamp, rollback, recovery,
-capture plans, hand-edit approval cards, policy-root moves, `subc.jsonc` changes,
+capture plans, hand-edit approval cards, `subc.jsonc` changes,
 or plans that admit a declaration or change a program. `prompt_always` removes
 the tightening-only exception except for genuine tightening-only level plans
 applied unchanged from an attested desktop channel. `no_prompt` lets eligible
@@ -1843,7 +1850,7 @@ many settings the plan changes. Make a plan for fewer settings at a time.
 
 Where no card would come for all of the plan, the service never answers this way
 and asks at this computer, as it asks everybody, and the question names the
-program: for a project's own file, a policy root, `subc.jsonc`, the settings of
+program: for a project's own file, `subc.jsonc`, the settings of
 Connected Devices, and on a computer without Connected Devices or with approval
 on paired devices switched off. That holds with `settings_changes: "no_prompt"`,
 too, which lets only a person's own changes apply without a question.
@@ -1864,7 +1871,8 @@ Samples are `apply-waiting.json`, `unstamp-person-only.json` and
 #### Safety-level reads, answer state and plans
 
 The standalone client requests `{"op":"config.safety_levels"}` and
-`{"op":"config.plan_level","level":"careful"}` are not listed in `subc_ops`.
+`{"op":"config.plan_level","level":"careful"}` and `config.plan_level_all`
+are not listed in `subc_ops`.
 `level` is one of `open`, `balanced`, `careful` or `locked`. Both operations
 use the marked settings of `daemon` and modules with currently admitted
 declarations. On a stamped store they use approved marks, not declarations
@@ -1936,6 +1944,21 @@ unapproved edit in a touched file causes a refusal, except that an invalid
 approved `daemon` layer can be replaced as a whole. An unrelated hand edit
 remains pending. If a touched file changes after planning, apply stops with
 `config_changed_since_review`.
+
+Use `{"op":"config.plan_level_all","level":"careful"}` when someone chooses a
+level. It returns `{"op":"config.plan_level_all","plans":[...]}` with the same
+batch and approval rules. It also writes down matching values that come from
+defaults so that a later change of a default doesn't change the chosen level.
+It leaves matching fleet values alone. Use `config.plan_level` for differences
+only, or when an older service answers `unknown_control_op` to the new request.
+A service that supports the new request advertises `config-level-all/v1`.
+
+Each new view has `level_written` with the preset name, for display only. It
+doesn't enter the digest. If both operations produce the same plan,
+`config.plan_get` returns the retained view, which may omit `level_written`.
+Keep rows with equal old and new values in the digest-bound plan; they record
+writing the value from `default` to `user`. They are not changes to list for a
+person. `field_texts` still has a row for each of them, in field order.
 
 A plan with refusals can't be applied. If it also has changed fields, or if
 every plan has refusals, apply none. Otherwise discard the plans with refusals,
@@ -2124,7 +2147,7 @@ treat its top-level members according to this table:
 | `project_approval_digests` | `Bookkeeping` | Daemon binding of each reviewed project tuple's digest. A card need not show it. |
 | `fleet_records` | `Bookkeeping` | Daemon binding of held fleet records that apply rechecks. A card need not show it. |
 | `level_before` | `Bookkeeping` | The safety level in force before a level plan, as `{"matches", "nearest"}` with the same meaning as in `config.safety_levels`. A card may use it to say "from Careful to Balanced"; without it, it names only the new level. |
-| `policy_root_ledger` | `Bookkeeping` | Policy-root ledger write receipt added to stored history after commit; a card never sees it on a pending plan. A card need not show it. |
+| `policy_root_ledger` | `Bookkeeping` | Ledger write receipt that older daemons added to stored change sets after commit. New plans never write it. Kept classified so cards and readers of stored history still read those generations; a card need not show it. |
 | `setting_notes` | `Bookkeeping` | What a module's update means for its settings, as in `notes` of `config.show`. Only generations that the daemon recorded itself for a release have it; a card never sees it on a pending plan. |
 | `operation` | `Shown` | Say what kind of plan it is, or offer only declining: `stamp` switches Settings protection on, `unstamp` switches it off, `rollback` returns to an earlier version. A `change` needs no words of its own. The person who approves on another device didn't send the request, so the card has to tell them. |
 | `rollback_to` | `Shown` | For a rollback, say which version it returns to, or offer only declining. `null` needs nothing. |
@@ -2458,42 +2481,6 @@ The state is the one that `config.fleet_status` shows, so a value that applied
 stays listed when its module was removed later or isn't connected. A record that
 arrived while its module was missing here (`waiting`) isn't listed. A computer
 that has the module lists it.
-
-### Fonso policy trust root
-
-These channel-0 requests reject unknown fields. `server.describe` advertises the
-operator ops; `HELLO_ACK` advertises the module ops.
-
-| Op | Caller | Body fields | Reply fields |
-| --- | --- | --- | --- |
-| `policy_root.get` | Local operator client or registered module | none | `pin`, `generation` |
-| `policy_root.set` | Local operator client | `key_id`, `public_key_hex` | `digest`, `state: "pending"` |
-| `policy_root.rotate` | The vault only: principal `reserved:claustrum`, a module the daemon launched and verified by its launch nonce ([principal.md](principal.md)) | `statement_b64`, `signature_hex` | `digest`, `state: "pending"` |
-| `policy_root.recover` | Local operator client | `body_b64` | `digest`, `state: "pending"` |
-
-`pin` is either `null` or `{key_id, public_key_hex, retired_key_ids}`. `generation`
-is the approved configuration generation, or zero on an unstamped install. The
-pin is not a secret; an enforcer should re-read it when verifying a policy.
-
-Rotation signs `ck-policy-root-rotation/v1` followed by a zero byte and the body
-encoded using the JSON Canonicalization Scheme (RFC 8785). Recovery submits the vault's canonically encoded
-`ck-policy-root-recovery/v1` body without an old-root signature. Body encoding is
-standard padded Base64; signatures and public keys use lowercase hex. A pending
-move refuses a second with `policy_root_change_pending`. An already-used
-destination refuses with `policy_root_key_reused`.
-
-`policy_root.set` refuses a valid pin (`policy_root_pin_exists`), but may replace
-a malformed or null section. A missing ledger on an install with pin history,
-or one that no longer extends its stamped checkpoint, is refused with
-`policy_root_ledger_unavailable`.
-
-The digest is an ordinary configuration plan digest. Apply it with
-`ck config apply <digest>`. On stamped installs, follow the existing configuration
-review process. On unstamped installs, apply requires Verify it's you on the computer;
-the module-facing `operator.confirm` operation is unchanged. A pending reply
-means the pin has not changed: the vault keeps signing with the old key until
-`policy_root.get` reports the new pin. A direct `config.plan` edit targeting the
-daemon section is refused.
 
 ### `app.open` and `connection.describe`
 
@@ -3262,7 +3249,7 @@ informational: restart and reload reasons still classify as `MayReopen`.
 | Op | Kind | Purpose |
 | --- | --- | --- |
 | `route.bind` | Request | Bind a client route to a module channel. Carries `route_channel`, `epoch`, `target`, `identity`, the daemon-stamped `principal`, `consumer_capabilities`, `role_versions`, `admission_facts`, the scope stamp and the call mode. Success is an empty `route.bind` reply; a refusal is an `ERROR`, whose code and message reach the opener unchanged (test `route_open_module_rejection_uses_daemon_counter_key` (`crates/subc-daemon/src/control/control_tests.rs`)). |
-| `health.check` | Request | Ask the module for its health. Reply: `status` (`ok`, `degraded`, `failing`), optional `detail`, `metrics` and `summary` (one plain sentence for people; the daemon drops one that breaks the rule in [module-surface.md](module-surface.md#5-health)). Sent only to modules that declared the op in HELLO `control_ops`. |
+| `health.check` | Request | Ask the module for its health. Reply: `status` (`ok`, `degraded`, `failing`), optional `detail`, `metrics`, `summary` (one plain sentence for people) and `causes` (facts for translated readers), as described in [module-surface.md](module-surface.md#5-health). Sent only to modules that declared the op in HELLO `control_ops`. |
 | `config.review` | Request | Review a candidate settings tuple against its approved view. Return `refusals` for values the module can't accept; the daemon ignores the returned `fields`. |
 | `presence.request` | Request | Check operator presence on the paired phone or paired desktop that opened the route (`presence-request/v1`), or, with `any_device: true`, on any eligible paired device (`presence-request-any/v1`). Sent only to the ready `callosum` registration with that catalog capability. |
 | `projects.enumerate` | Request | Read Entorhinal's authoritative project/workspace registry for configuration planning and membership refresh. Requires the nonce-verified reserved `entorhinal` principal, readiness and HELLO `control_ops` opt-in. |
@@ -3900,8 +3887,6 @@ They do not count other replies or timeouts as failures.
 | `catalog.update` | Request | Replace the module's `provides` roles, optionally its capability declaration, and optionally its readiness, without re-registering. Test: `catalog_update_refreshes_catalog_without_disrupting_bound_routes` (`crates/subc-core/tests/catalog_update.rs`). |
 | `catalog.update_role_declarations` | Request | Replace the module's complete `role_declarations` map, or clear it with `{}`, without changing provider roles, capabilities or readiness. Served since daemon 0.44.9. |
  | `supervisor.live_roots` | Request | Count live and pending routes per canonical project root, also including the workdir of each bound scoped route. A route contributes once when both paths match. |
- | `policy_root.get` | Request | Read the current Fonso policy trust root and its generation. |
- | `policy_root.rotate` | Request | Propose a signed trust-root rotation from the launch-verified vault. |
  | `config.fleet_deliver` | Request | Deliver fleet setting records with the fleet's device keys; reserved key registry module only (section 5.2). |
  | `config.edit_note` | Request | Say who changed a settings file; Code Tools only ([Who changed a settings file](#who-changed-a-settings-file)). |
 | `trust.keys_get` | Request | Return the stored signed list of CortexKit signing keys, or refresh it first with `"refresh":true`. [Signing key list](#signing-key-list) has the request, the reply and when a daemon serves the operation. A daemon that is built with the `key-list` feature but has no source for the list refuses a module with `not_available`. |
@@ -4633,6 +4618,7 @@ only in `server.describe`.
 | `hub-commands/v1` | `server.describe` only, never `HELLO_ACK`. The `ck` installed with this daemon has `ck hub status`, `ck hub move` and `ck hub join`; `ck` and the daemon ship and are placed together. An app checks it before telling the person to run one of them. |
 | `operator-prompt-setup/v1` | `server.describe` only, never `HELLO_ACK`, on every system. The `ck` installed with this daemon has [`ck setup operator-prompt --stream`](ck-json.md#only-what-an-administrator-has-to-allow), with which an app sets up what only an administrator can allow, and on Windows PowerShell 7. An app checks it before it shows a button for that. |
 | `settings-protection/v1` | `server.describe` only, never `HELLO_ACK`, and only beside `config.settings/v1`. Turning Settings protection on leaves running modules alone where a new start would change nothing, and every module starts again after a restart. An app offers "Turn on" only with it. Services before 0.25.41 could keep modules off. |
+| `config-level-all/v1` | `server.describe` only, never `HELLO_ACK`. Supports `config.plan_level_all` so that choosing a safety level writes matching defaults too. |
 
 A client checks for a capability before sending a field or op that depends on
 it. Modules supporting older daemons must check `server.describe` when

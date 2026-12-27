@@ -479,9 +479,10 @@ pub struct UsageWindow {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Account {
-    /// The account's name: its email, else its account id (cut to eight
-    /// characters when it is a UUID), else its credential source, else
-    /// "account" (`ck_ui::quota::account_name`).
+    /// A stored key whose account nobody knows; never counted as an account or added up.
+    pub is_key: bool,
+    /// The row's name, chosen by `ck_ui::quota::account_name` from its email,
+    /// account id, stored-key label, or provider name.
     pub who: String,
     /// The name shown instead of `who` while account identifiers are hidden:
     /// the pseudonym `ck quota --redact` prints.
@@ -1519,6 +1520,7 @@ mod fixture {
                 accounts: arr(&q["accounts"])
                     .iter()
                     .map(|a| Account {
+                        is_key: false,
                         who: s(&a["who"]),
                         // The fixture names accounts only by email, so the
                         // pseudonym is the one `ck quota --redact` derives

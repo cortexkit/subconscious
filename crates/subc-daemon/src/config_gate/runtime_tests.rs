@@ -21,8 +21,8 @@ mod key_access;
 mod plan_member;
 #[path = "plan_rows_tests.rs"]
 mod plan_rows;
-#[path = "policy_root_tests.rs"]
-mod policy_root;
+#[path = "policy_root_compat_tests.rs"]
+mod policy_root_compat;
 #[path = "route_recovery_tests.rs"]
 mod route_recovery;
 #[path = "status_placement_tests.rs"]

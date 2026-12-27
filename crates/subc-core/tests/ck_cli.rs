@@ -61,8 +61,6 @@ mod key_list;
 mod key_list_off;
 #[path = "fixtures/message-bus.rs"]
 mod message_bus;
-#[path = "ck_cli/policy_root.rs"]
-mod policy_root;
 #[cfg(windows)]
 #[path = "common/redirected_terminal.rs"]
 mod redirected_terminal;
@@ -1775,6 +1773,47 @@ async fn ckni_json_empty_logs_are_arrays_and_unknown_modules_are_refused() {
 }
 
 #[test]
+fn retired_policy_root_is_refused_without_searching_path_or_listing_help() {
+    let data = TempDir::new("ck-removed-policy-root");
+    let bin = data.join("cortexkit/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let fixture = cortexkit_test_support::ckdev_binary(env!("CARGO_BIN_EXE_external-face-fixture"));
+    fs::copy(fixture, bin.join(platform_binary("ck-policy-root"))).unwrap();
+    let command = || {
+        let mut command = ck_command();
+        command
+            .env("XDG_DATA_HOME", data.path())
+            .env("LOCALAPPDATA", data.path())
+            .env("PATH", &bin);
+        command
+    };
+    for tail in [
+        vec!["policy-root"],
+        vec!["policy-root", "show"],
+        vec!["policy-root", "show", "--help"],
+        vec!["policy-root", "set", "--public-key", "00", "--key-id", "00"],
+    ] {
+        let output = command().args(&tail).output().unwrap();
+        assert_exit(&output, 2);
+        assert!(output.stdout.is_empty(), "{tail:?}: {output:?}");
+        assert!(
+            text(&output.stderr).contains("unknown command 'policy-root'"),
+            "{tail:?}: {output:?}"
+        );
+    }
+    let help = command().arg("--help").output().unwrap();
+    assert_exit(&help, 0);
+    assert!(!text(&help.stdout).contains("policy-root"), "{help:?}");
+
+    let topic = command().args(["help", "policy-root"]).output().unwrap();
+    assert_exit(&topic, 2);
+    assert!(
+        text(&topic.stderr).contains("unknown help topic"),
+        "{topic:?}"
+    );
+}
+
+#[test]
 fn hidden_cli_face_reserved_names_list_every_builtin_domain() {
     let output = ck_command()
         .arg("--ck-cli-face-reserved-names")
@@ -2586,7 +2625,16 @@ const FIRST_ANSWER: &str = "first:";
 fn serve_signed_index_observed(
     index_delay: Duration,
     build: impl FnOnce(&str) -> (FixtureRelease, Option<Value>),
+    observe: impl FnMut(&str) + Send + 'static,
+) -> SignedIndex {
+    serve_signed_index_switch(index_delay, build, observe, None)
+}
+
+fn serve_signed_index_switch(
+    index_delay: Duration,
+    build: impl FnOnce(&str) -> (FixtureRelease, Option<Value>),
     mut observe: impl FnMut(&str) + Send + 'static,
+    newer_after: Option<&'static str>,
 ) -> SignedIndex {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = listener.local_addr().unwrap();
@@ -2613,7 +2661,7 @@ fn serve_signed_index_observed(
     };
     let stopped = server.stopped.clone();
     std::thread::spawn(move || {
-        let mut served_index = false;
+        let mut newer = false;
         let mut assets = assets;
         for stream in listener.incoming() {
             if stopped.load(std::sync::atomic::Ordering::Acquire) {
@@ -2632,14 +2680,17 @@ fn serve_signed_index_observed(
                 .unwrap_or("/");
             served_requests.lock().unwrap().push(path.to_string());
             observe(path);
+            if newer_after == Some(path) {
+                newer = true;
+            }
             // What the first request for this file gets instead.
             let first = assets.remove(&format!("{FIRST_ANSWER}{path}"));
             let (response, signature_header) = if path == "/index.json" {
                 if !index_delay.is_zero() {
                     std::thread::sleep(index_delay);
                 }
-                let alternate = served_index.then_some(second.as_ref()).flatten();
-                served_index = true;
+                let alternate = newer.then_some(second.as_ref()).flatten();
+                newer |= newer_after.is_none();
                 let (body, signature) = alternate
                     .map_or((&served_body, &served_signature), |(body, signature)| {
                         (body, signature)
@@ -10788,7 +10839,7 @@ async fn quota_shows_unavailable_no_plan_rows_on_request() {
         let output = ck_with_subc(&server.connection_file_path, ["quota", arg]);
         assert_exit(&output, 0);
         let stdout = text(&output.stdout);
-        assert!(stdout.contains("Copilot — 1 account"), "stdout:\n{stdout}");
+        assert!(stdout.contains("Copilot — 1 key"), "stdout:\n{stdout}");
         assert!(stdout.contains(reason), "stdout:\n{stdout}");
     }
 
@@ -10818,7 +10869,7 @@ async fn quota_credit_dates_follow_local_days() {
     assert_exit(&output, 0);
     assert_eq!(
         text(&output.stdout),
-        "Claude Console — 1 account\n  ● account\n      Credit  5 USD left · resets 2026-07-01 · expires 2026-12-31\n"
+        "Claude Console — 1 key\n  ● Claude Console\n      Credit  5 USD left · resets 2026-07-01 · expires 2026-12-31\n"
     );
 
     module.stop().await.unwrap();
@@ -10985,7 +11036,8 @@ fn discovery_failure_without_a_service_suggests_setup_in_text_and_json() {
         &["stack", "restart"],
         &["safety"],
         &["safety", "set", "balanced"],
-        &["app", "open", "alfonso"],
+        // On macOS the system opens Alfonso itself, without the service.
+        &["app", "open", "another-app"],
     ] {
         let output = run(command);
         assert_exit(&output, 2);

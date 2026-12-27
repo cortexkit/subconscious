@@ -56,7 +56,7 @@ mod renewal;
 
 const HUB_FP: &str = "11111111111111111111111111111111";
 const PEER_FP: &str = "648aa5c579fb30f38af744d97d6ec840";
-const PEER_BOX: &str = "853ecdb6e1681c3dc8c1c578d14c23a2";
+const PEER_BOX: &str = "fedcba9876543210fedcba9876543210";
 const PHONE_FP: &str = "72cd6e8422c407fb6d098690f1130b7d";
 const OWN_BOX: &str = "0123456789abcdef0123456789abcdef";
 
@@ -586,6 +586,7 @@ async fn setup_writes_the_conf_and_record_then_listens_and_brings_the_instance_u
             HubStream::FleetRecordResults,
             HubStream::PlexusEvents,
             HubStream::PlexusWatches,
+            HubStream::EngramDeletions,
         ]
     );
     assert_eq!(fixture.metric("fed.hub_setup"), json!("ready"));

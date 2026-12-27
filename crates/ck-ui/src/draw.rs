@@ -396,19 +396,19 @@ pub fn heading_st(c: &mut Canvas, x: i32, y: i32, w: i32, title: &str, meta: &st
     c.hline(x, y + 1, w);
 }
 
-/// Columns one key hint takes, including the gap after it.
-fn hint_width(key: &str, label: &str) -> i32 {
-    width(key) as i32 + 2 + 1 + width(label) as i32 + 3
-}
+const KEY_GAP: i32 = 3;
 
 /// Key hints: a key cap, then its quiet label. Returns the column after the
 /// gap following the last hint.
 pub fn keys(c: &mut Canvas, x: i32, y: i32, items: &[(&str, &str)]) -> i32 {
-    let mut x = x;
+    keys_with_gap(c, x, y, items, KEY_GAP)
+}
+
+fn keys_with_gap(c: &mut Canvas, mut x: i32, y: i32, items: &[(&str, &str)], gap: i32) -> i32 {
     for (k, label) in items {
         x = c.put(x, y, &format!(" {k} "), St::bg(Bg::Key));
         x = c.put(x + 1, y, label, St::D);
-        x += 3;
+        x += gap;
     }
     x
 }
@@ -418,13 +418,17 @@ pub fn keys(c: &mut Canvas, x: i32, y: i32, items: &[(&str, &str)]) -> i32 {
 /// first, then hints drop whole from the end, so a narrow window never shows
 /// half a hint or a hint run into the status text.
 pub fn footer_fit(w: i32, items: &[(&str, &str)], right: &str) -> (usize, bool) {
+    footer_fit_with_gap(w, items, right, KEY_GAP)
+}
+
+fn footer_fit_with_gap(w: i32, items: &[(&str, &str)], right: &str, gap: i32) -> (usize, bool) {
     // A hint's label must end at least two columns before the status text.
     const GAP: i32 = 2;
     let ends: Vec<i32> = items
         .iter()
         .scan(1, |x, (k, l)| {
-            let end = *x + hint_width(k, l) - 3;
-            *x += hint_width(k, l);
+            let end = *x + width(k) as i32 + 2 + 1 + width(l) as i32;
+            *x = end + gap;
             Some(end)
         })
         .collect();
@@ -440,9 +444,13 @@ pub fn footer_fit(w: i32, items: &[(&str, &str)], right: &str) -> (usize, bool) 
 
 /// The footer row: key hints on the left, status text on the right.
 pub fn footer(c: &mut Canvas, items: &[(&str, &str)], right: &str, right_st: St) {
+    footer_with_gap(c, items, right, right_st, KEY_GAP);
+}
+
+fn footer_with_gap(c: &mut Canvas, items: &[(&str, &str)], right: &str, right_st: St, gap: i32) {
     let y = c.h - 1;
-    let (n, show_right) = footer_fit(c.w, items, right);
-    keys(c, 1, y, &items[..n]);
+    let (n, show_right) = footer_fit_with_gap(c.w, items, right, gap);
+    keys_with_gap(c, 1, y, &items[..n], gap);
     if show_right && !right.is_empty() {
         c.right(c.w - 1, y, right, right_st);
     }
@@ -453,6 +461,17 @@ pub fn frame_end(c: &mut Canvas, items: &[(&str, &str)], right: &str, right_st: 
     let y = c.h - 2;
     c.hline(0, y, c.w);
     footer(c, items, right, right_st);
+}
+
+/// Keeps the last key visible on narrow screens by tightening the gaps before
+/// dropping any of the hints. The status still uses the space left over.
+pub(crate) fn frame_end_tight(c: &mut Canvas, items: &[(&str, &str)], right: &str, right_st: St) {
+    let gap = (1..=KEY_GAP)
+        .rev()
+        .find(|&gap| footer_fit_with_gap(c.w, items, right, gap).0 == items.len())
+        .unwrap_or(1);
+    c.hline(0, c.h - 2, c.w);
+    footer_with_gap(c, items, right, right_st, gap);
 }
 
 /// The widest a usage bar or sparkline gets. Past it a bar would stretch

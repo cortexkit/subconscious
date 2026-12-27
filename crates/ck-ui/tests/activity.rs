@@ -644,7 +644,7 @@ fn long_values_wrap_under_the_value_column_and_are_never_cut() {
             "path",
             Some("~/Library/Application Support/cortexkit/modules/engram/bin"),
         ),
-        row_of("execution", Some("bg_d74d793677582c05d74d793677582c05d74d")),
+        row_of("execution", Some("bg_0123456789abcdefd74d793677582c05d74d")),
     ];
     let view = details_view(&rows, 37);
     assert_eq!(view.value_col, 11);
@@ -668,7 +668,7 @@ fn long_values_wrap_under_the_value_column_and_are_never_cut() {
                 ("", "engram/bin"),
             ],
             vec![
-                ("execution", "bg_d74d793677582c05d74d793"),
+                ("execution", "bg_0123456789abcdefd74d793"),
                 ("", "677582c05d74d"),
             ]
         ]
@@ -747,7 +747,7 @@ fn a_wrapped_value_breaks_after_its_last_separator_that_fits() {
     let mut r = entry(9, 60.0, "engram", "restarted", "subc.module_restarted");
     r.details = Some(
         json!({
-            "execution": "bg_d74d793677582c05",
+            "execution": "bg_0123456789abcdef",
             "model_route": "openai/gpt-6.1-sol",
             "project": "/Users/alex/Work/Projects/CortexKit/thalamus",
         })
@@ -761,7 +761,7 @@ fn a_wrapped_value_breaks_after_its_last_separator_that_fits() {
     assert_eq!(
         details_drawn(&buf, 36),
         [
-            "  execution    bg_d74d793677582c05",
+            "  execution    bg_0123456789abcdef",
             "  model_route  openai/gpt-6.1-sol",
             "  project      ~/Work/Projects/",
             "               CortexKit/thalamus",
@@ -1235,7 +1235,7 @@ fn the_wide_list_has_no_details_column_and_gives_its_room_to_the_summary() {
     r.who = Some("you".into());
     r.details = Some(
         json!({
-            "execution": "bg_d74d793677582c05",
+            "execution": "bg_0123456789abcdef",
             "model_route": "openai/gpt-6.1-sol",
             "project": "/Users/alex/Work/Projects/CortexKit/magic-context",
         })
@@ -1271,7 +1271,7 @@ fn the_wide_list_has_no_details_column_and_gives_its_room_to_the_summary() {
     assert_eq!(
         pane[at + 1..at + 4],
         [
-            "  execution    bg_d74d793677582c05",
+            "  execution    bg_0123456789abcdef",
             "  model_route  openai/gpt-6.1-sol",
             "  project      ~/Work/Projects/CortexKit/magic-context",
         ]

@@ -2003,6 +2003,10 @@ impl ControlHandler {
         match completion {
             ModuleControlRpcCompletion::Unknown => false,
             ModuleControlRpcCompletion::Settled => true,
+            ModuleControlRpcCompletion::HealthCausesDropped { module_id, counts } => {
+                counts.warn(&module_id);
+                true
+            }
             ModuleControlRpcCompletion::LateHealthAnswer { module_id, latency } => {
                 let latency_ms = latency.as_millis().min(u128::from(u64::MAX)) as u64;
                 info!(
@@ -2135,7 +2139,25 @@ impl ControlHandler {
                     }
                 }
                 Ok(probe) => {
-                    let outcome = if matches!(
+                    let outcome = if probe.op == MODULE_CONTROL_OP_HEALTH_CHECK {
+                        match crate::health_causes::decode(&frame.body) {
+                            Ok((answer, received)) => {
+                                let module_id = self
+                                    .forwarding
+                                    .module_id_for_connection(connection_id)
+                                    .map_err(RouterError::Forwarding)?;
+                                let (answer, dropped) = crate::health_causes::relay(
+                                    module_id.as_deref().unwrap_or(""),
+                                    answer,
+                                    received,
+                                );
+                                ModuleControlRpcOutcome::Health(answer, dropped)
+                            }
+                            Err(err) => ModuleControlRpcOutcome::MalformedResponse(format!(
+                                "malformed health.check response body: {err}"
+                            )),
+                        }
+                    } else if matches!(
                         probe.op.as_str(),
                         "config.review"
                             | "consent/v1"
@@ -2365,12 +2387,13 @@ fn is_module_to_subc_op(op: &str) -> bool {
     MODULE_TO_SUBC_CONTROL_OPS.contains(&op) || MODULE_TO_SUBC_UNADVERTISED_OPS.contains(&op)
 }
 
+#[allow(deprecated)]
 pub(super) fn module_control_request_op(request: &ModuleControlRequestFromModule) -> &'static str {
     match request {
-        ModuleControlRequestFromModule::PolicyRoot(_) => subc_protocol::policy_root::GET_OP,
-        ModuleControlRequestFromModule::PolicyRootRotate(_) => {
-            subc_protocol::policy_root::ROTATE_OP
-        }
+        // These variants stay in the wire enum so old bodies still decode, but the
+        // module operation lists no longer admit them here.
+        ModuleControlRequestFromModule::PolicyRoot(_) => "policy_root.get",
+        ModuleControlRequestFromModule::PolicyRootRotate(_) => "policy_root.rotate",
         ModuleControlRequestFromModule::CatalogUpdate { .. } => MODULE_TO_SUBC_OP_CATALOG_UPDATE,
         ModuleControlRequestFromModule::CatalogUpdateRoleDeclarations { .. } => {
             MODULE_TO_SUBC_OP_CATALOG_UPDATE_ROLE_DECLARATIONS

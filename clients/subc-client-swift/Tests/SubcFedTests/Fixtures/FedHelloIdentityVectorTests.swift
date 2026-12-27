@@ -4,17 +4,17 @@ import XCTest
 @testable import SubcFed
 
 final class FedHelloIdentityVectorTests: XCTestCase {
-    private static let publishedDigest = "ce4a780f534f063284365e3a03ba335bd8b568601d2f8f106c6b3b15c7c1c096"
+    private static let fixtureDigest = "0588fb313f65b6f4e40c68e9e382e543eb2b8b809cda5cada00fda293865d900"
     private static var vectorURL: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("fed-wire/hello-identity.jsonl")
     }
 
-    func testHelloIdentityVectorsAreThePublishedBytes() throws {
+    func testHelloIdentityVectorsMatchPinnedBytes() throws {
         let data = try Data(contentsOf: Self.vectorURL)
         let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        XCTAssertEqual(digest, Self.publishedDigest)
-        XCTAssertEqual(String(decoding: data, as: UTF8.self).split(separator: "\n").count, 32)
+        XCTAssertEqual(digest, Self.fixtureDigest)
+        XCTAssertEqual(String(decoding: data, as: UTF8.self).split(separator: "\n").count, 29)
     }
 
     func testMachineIDVectorsMatchCallosumAcceptanceAndRefusal() throws {
@@ -66,7 +66,7 @@ final class FedHelloIdentityVectorTests: XCTestCase {
                 XCTAssertTrue(gate.isComplete, name)
                 let session = try XCTUnwrap(gate.negotiation, name)
                 if header["machine_id"] != nil {
-                    XCTAssertEqual(session.peerMachineID, "853ecdb6e1681c3dc8c1c578d14c23a2", name)
+                    XCTAssertEqual(session.peerMachineID, "fedcba9876543210fedcba9876543210", name)
                 } else {
                     XCTAssertNil(session.peerMachineID, name)
                 }
@@ -75,6 +75,6 @@ final class FedHelloIdentityVectorTests: XCTestCase {
         print("hello-identity vectors: ran \(ran.count), skipped \(skipped) (key_record/key_record_seen outcomes)")
         XCTAssertEqual(Set(ran), ["hello_without_identity_fields", "hello_machine_id_only", "refuse_machine_id_uppercase"])
         XCTAssertEqual(ran.count, 3)
-        XCTAssertEqual(skipped, 24)
+        XCTAssertEqual(skipped, 26)
     }
 }

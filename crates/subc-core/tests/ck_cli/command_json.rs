@@ -109,6 +109,80 @@ async fn observed_health_is_visible_in_health_list_and_status_and_passes_through
     daemon.assert_complete().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ck_health_causes_are_json_only() {
+    let causes =
+        json!([{"code":"queue_growing","group":"wait","module":MODULE_ID,"values":{"queued":3}}]);
+    let health_step = |summary: Option<&str>, include_causes| {
+        let mut row = json!({"module_id":MODULE_ID,"status":"degraded","consecutive_failures":0});
+        if let Some(summary) = summary {
+            row["summary"] = json!(summary);
+        }
+        if include_causes {
+            row["causes"] = causes.clone();
+        }
+        ScriptedControlStep {
+            expected: ClientControlRequest::SupervisorHealth {},
+            action: ScriptedControlAction::ReplyHealthReports(
+                serde_json::from_value(json!({
+                    "op":"supervisor.health","generation":1,"modules":[row]
+                }))
+                .unwrap(),
+            ),
+        }
+    };
+    let reply = |expected, value| ScriptedControlStep {
+        expected,
+        action: ScriptedControlAction::Reply(Box::new(serde_json::from_value(value).unwrap())),
+    };
+    let summary = Some("Replies are slow.");
+    let mut daemon = ScriptedDaemon::start_sessions(
+        "health-causes",
+        vec![
+            vec![health_step(summary, true)],
+            vec![health_step(summary, false)],
+            vec![health_step(None, true)],
+            vec![health_step(None, false)],
+            vec![health_step(summary, true)],
+            vec![
+                list_reply(&[MODULE_ID]),
+                health_step(summary, true),
+                reply(
+                    ClientControlRequest::ServerDescribe {},
+                    json!({
+                        "op":"server.describe","protocol_ver":subc_protocol::PROTOCOL_VERSION,
+                        "subc_ops":[],"capabilities":[],"connected_clients":1
+                    }),
+                ),
+                reply(
+                    ClientControlRequest::CatalogList { module_id: None },
+                    json!({
+                        "op":"catalog.list","generation":1,"modules":[],"subc_ops":[]
+                    }),
+                ),
+            ],
+        ],
+    )
+    .await;
+    let path = &daemon.connection_file_path;
+    for expected in ["Replies are slow.", "Working, with a problem"] {
+        let with_causes = ck_with_subc(path, ["health"]);
+        assert_exit(&with_causes, 0);
+        let legacy = ck_with_subc(path, ["health"]);
+        assert_exit(&legacy, 0);
+        assert_eq!(with_causes.stdout, legacy.stdout);
+        assert!(text(&legacy.stdout).contains(expected), "{legacy:?}");
+    }
+    let health = assert_json_success(ck_with_subc(path, ["health", "--json"]));
+    assert_eq!(health["modules"][0]["causes"], causes);
+    let status = assert_json_success(ck_with_subc(
+        path,
+        ["module", "status", MODULE_ID, "--json"],
+    ));
+    assert_eq!(status["health"]["causes"], causes);
+    daemon.assert_complete().await;
+}
+
 fn list_step(action: ScriptedControlAction) -> ScriptedControlStep {
     ScriptedControlStep {
         expected: ClientControlRequest::SupervisorList {},

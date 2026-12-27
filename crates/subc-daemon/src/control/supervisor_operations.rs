@@ -1058,6 +1058,7 @@ impl ControlHandler {
                     last_action_ms: health.last_action_ms,
                     last_probe_ms: health.last_probe_ms,
                 }, observed)
+                .with_causes(status.health_causes)
                 .with_stopped(stopped)
                 .with_update_hold_until_ms(update_hold_until_ms))
             })
@@ -1638,41 +1639,36 @@ impl ControlHandler {
                             "health.check returned an unexpected config response",
                         )?])
                     }
-                    Ok(Ok(ModuleControlRpcOutcome::Response(response))) => {
+                    Ok(Ok(ModuleControlRpcOutcome::Response(_))) => {
                         guard.disarm();
-                        let Some(report) = response.health_report() else {
-                            return Ok(vec![control_error_frame(
-                                &frame,
-                                "invalid_control_body",
-                                "health.check RPC returned a non-health response",
-                            )?]);
-                        };
+                        Ok(vec![control_error_frame(
+                            &frame,
+                            "invalid_control_body",
+                            "health.check RPC returned a non-health response",
+                        )?])
+                    }
+                    Ok(Ok(ModuleControlRpcOutcome::Health(answer, _))) => {
+                        guard.disarm();
                         // Metrics go out whole here. The supervisor's cached snapshot
                         // caps this blob (see truncate_health_metrics), and this path
                         // exists precisely to answer without that cap -- so applying it
                         // here would leave no way to see what the cached view drops.
-                        let HealthReport {
-                            status,
-                            detail,
-                            metrics,
-                            summary,
-                        } = report;
-                        let summary =
-                            crate::health_summary::relayed_health_summary(&module_id, summary);
+                        let (mut report, causes) = answer.into_parts();
+                        report.summary = crate::health_summary::relayed_health_summary(
+                            &module_id,
+                            report.summary,
+                        );
                         let capability_detail = self
                             .capability_evaluator
                             .required_problem_detail(&module_id);
-                        let response = ClientControlResponse::SupervisorHealthProbe {
-                            module_id,
-                            status,
-                            detail: append_capability_problem_detail(detail, capability_detail),
-                            metrics,
-                            summary,
-                        };
+                        report.detail =
+                            append_capability_problem_detail(report.detail, capability_detail);
+                        let response =
+                            SupervisorHealthProbeReply::new(module_id, report).with_causes(causes);
                         Ok(vec![control_response_body_frame(
                             &frame,
                             &response,
-                            "ClientControlResponse::SupervisorHealthProbe",
+                            "SupervisorHealthProbeReply",
                         )?])
                     }
                     Ok(Ok(ModuleControlRpcOutcome::Rejected(body))) => {

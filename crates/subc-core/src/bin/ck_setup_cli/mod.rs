@@ -12,7 +12,7 @@ use subc_core::setup::text::human_blocking_outcome;
 use subc_core::setup::{self, CommandResult, CommandRunner, SystemCommandRunner};
 
 use super::{
-    ck_hub_setup, ck_startup, discover_connection_file, policy_root_cli,
+    ck_hub_setup, ck_startup, discover_connection_file, open_management,
     preview_rescan_restart_required, running_executable, safety_cli, setup_no_change_summary,
     setup_unavailable_message,
     vault_lock::{self, Vault},
@@ -22,6 +22,7 @@ use super::{
 mod app_offer;
 pub(super) mod interaction;
 mod invocation;
+mod newer_parts;
 mod operator_prompt;
 mod protection;
 pub(super) mod recovery;
@@ -698,13 +699,12 @@ async fn run_setup(
         if let Some(check) = synapse {
             synapse::offer(session, connection, may_offer_model, true, check).await?;
         }
-        let safety =
+        let mut safety =
             safety_cli::after_setup(connection, request, level, safety_interactive, session).await;
         well &= safety.well;
         operator_prompt::finish(session, operator_prompt, may_ask && !json).await;
-        if !request.dry_run {
-            protection::finish(connection, well);
-        }
+        let protected = !request.dry_run && protection::finish(connection, well);
+        safety.finish(connection, protected, session).await;
         app_offer::say_what_is_missing(session, connection, request, &app, safety.told).await;
         presentation::emit(SetupEvent::Summary { settings_path });
         return session
@@ -821,6 +821,12 @@ async fn run_setup(
     app.note_answer(&mut backend);
     let synapse = has_synapse.then(|| backend.synapse_backend_check());
     let mut well = backend.finished_everything();
+    let release_recheck =
+        if !request.uninstall && !json && (stdout_terminal || stream.is_some()) && well {
+            backend.release_recheck(&plan, &observed)
+        } else {
+            None
+        };
     // The install has committed. Do not hold its lock while asking about the model or the hub.
     drop(backend);
     let bus_installed = plan.configures_message_bus();
@@ -866,14 +872,14 @@ async fn run_setup(
     if let Some(check) = synapse {
         synapse::offer(session, connection, may_offer_model, true, check).await?;
     }
-    let safety =
+    let mut safety =
         safety_cli::after_setup(connection, request, level, safety_interactive, session).await;
     well &= safety.well;
     operator_prompt::finish(session, operator_prompt, may_ask && !json).await;
-    if !request.uninstall {
-        protection::finish(connection, well);
-    }
+    let protected = !request.uninstall && protection::finish(connection, well);
+    safety.finish(connection, protected, session).await;
     app_offer::say_what_is_missing(session, connection, request, &app, safety.told).await;
+    newer_parts::say_if_newer(release_recheck).await;
     presentation::emit(SetupEvent::Summary { settings_path });
     session
         .check()
@@ -1141,6 +1147,11 @@ async fn run_choice_setup(
             .contains(&setup::Component::Colliculus))
     .then(|| backend.synapse_backend_check());
     let well = backend.finished_everything();
+    let release_recheck = if well {
+        backend.release_recheck(&plan, &observed)
+    } else {
+        None
+    };
     // Install changes are committed. A model question must not hold the lock.
     drop(backend);
     if stopping() {
@@ -1163,6 +1174,7 @@ async fn run_choice_setup(
     }
     protection::finish(connection, well);
     app_offer::say_what_is_missing(session, connection, &request, &app, false).await;
+    newer_parts::say_if_newer(release_recheck).await;
     presentation::emit(SetupEvent::Summary { settings_path });
     session.check().map_err(CkError::Message)?;
     Ok((None, SetupCompletion::Completed))
@@ -1479,9 +1491,7 @@ impl CommandRunner for ShareRunner {
     fn callosum_devices(&mut self) -> Result<CommandResult, String> {
         let result: Result<_, CkError> = self.0.block_on(async {
             let mut client = CkClient::connect(discover_connection_file(None::<&Path>)?).await?;
-            let route =
-                policy_root_cli::open_management(&mut client, "callosum", "setup-share-keys")
-                    .await?;
+            let route = open_management(&mut client, "callosum", "setup-share-keys").await?;
             let reply = client
                 .route_request_value(
                     route,

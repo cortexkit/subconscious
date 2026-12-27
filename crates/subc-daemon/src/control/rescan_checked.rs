@@ -466,6 +466,7 @@ impl ControlHandler {
             .any(|capability| capability == subc_control::config::CONFIG_SETTINGS_CAPABILITY)
         {
             capabilities.push(super::server_describe::CAP_SETTINGS_PROTECTION.to_string());
+            capabilities.push(super::server_describe::CAP_CONFIG_LEVEL_ALL.to_string());
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self
@@ -1211,7 +1212,6 @@ impl ControlHandler {
             }
         };
         if !preview {
-            self.rescan_policy_root(config.agent_policy_root).await;
             if let Some(ledger) = &self.activity {
                 ledger.module_rescanned(&result.added, &result.removed, requester.clone());
                 ledger.config_changed(&result.added, &result.removed, &changed, requester);

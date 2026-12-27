@@ -62,6 +62,7 @@ pub(super) fn is_config_op(op: &str) -> bool {
             | "config.safety_asked"
             | "config.plan"
             | "config.plan_level"
+            | "config.plan_level_all"
             | "config.plan_get"
             | "config.plan_discard"
             | "config.revert"
@@ -84,6 +85,7 @@ pub(crate) fn is_config_plan_op(op: &str) -> bool {
         "config.plan"
             | "config.plan_program"
             | "config.plan_level"
+            | "config.plan_level_all"
             | "config.stamp"
             | "config.unstamp"
             | "config.rollback"
@@ -1006,6 +1008,7 @@ impl ControlHandler {
             // Stamped level plans contain at most one view. Unstamped views
             // need no approval receipt, even when the batch has one file.
             ConfigControlResponse::PlanLevel { mut plans }
+            | ConfigControlResponse::PlanLevelAll { mut plans }
                 if plans.len() == 1 && !plans[0].unstamped =>
             {
                 plans.pop()
@@ -1194,6 +1197,7 @@ impl ControlHandler {
             request,
             ConfigControlRequest::Plan { .. }
                 | ConfigControlRequest::PlanLevel { .. }
+                | ConfigControlRequest::PlanLevelAll { .. }
                 | ConfigControlRequest::Stamp {}
                 | ConfigControlRequest::Unstamp {}
                 | ConfigControlRequest::Rollback { .. }
@@ -1290,24 +1294,31 @@ impl ControlHandler {
                 })
                 .await
             }
-            ConfigControlRequest::PlanLevel { level } => {
+            ConfigControlRequest::PlanLevel { level }
+            | ConfigControlRequest::PlanLevelAll { level } => {
+                let write_all = matches!(request, ConfigControlRequest::PlanLevelAll { .. });
                 let prepared = runtime
-                    .prepare_level(level, self.settings_platform().into())
+                    .prepare_level(level, self.settings_platform().into(), write_all)
                     .await?;
-                if prepared.is_empty() {
-                    return Ok(ConfigControlResponse::PlanLevel { plans: Vec::new() });
-                }
                 let mut batch = Vec::with_capacity(prepared.len());
                 for mut plan in prepared {
                     let mut changes = subc_config::Changeset::new();
                     changes.fields = self.collect_config_review(&runtime, &mut plan).await?;
                     batch.push((plan, changes));
                 }
-                let plans = config_work(runtime, ConfigWake::Delivery, move |owner| {
-                    owner.finish_level_plans(batch)
-                })
-                .await?;
-                Ok(ConfigControlResponse::PlanLevel { plans })
+                let plans = if batch.is_empty() {
+                    Vec::new()
+                } else {
+                    config_work(runtime, ConfigWake::Delivery, move |owner| {
+                        owner.finish_level_plans(batch)
+                    })
+                    .await?
+                };
+                if write_all {
+                    Ok(ConfigControlResponse::PlanLevelAll { plans })
+                } else {
+                    Ok(ConfigControlResponse::PlanLevel { plans })
+                }
             }
             ConfigControlRequest::PlanDiscard { digest } => {
                 config_work(runtime, ConfigWake::Delivery, move |owner| {
@@ -1350,14 +1361,6 @@ impl ControlHandler {
                     ));
                 self.report_daemon_configuration(&snapshot.approved_daemon, &mut status)
                     .await?;
-                if let Some(problem) = runtime
-                    .on_blocking(move |owner| {
-                        Ok(owner.policy_root_problem(&snapshot.approved_daemon))
-                    })
-                    .await?
-                {
-                    status.warnings.push(problem);
-                }
                 Ok(ConfigControlResponse::Status { status })
             }
             ConfigControlRequest::FleetStatus { module_id } => {
@@ -1385,12 +1388,6 @@ impl ControlHandler {
                     || runtime.next_settings_request_order(),
                     |attempt| attempt.token,
                 );
-                if let Some(result) = self
-                    .apply_unstamped_policy_root(ctx, frame, &runtime, &digest)
-                    .await?
-                {
-                    return Ok(result);
-                }
                 let apply_digest = digest.clone();
                 // Applying removes the plan, so ask first.
                 let waits_for_starts = runtime

@@ -1,0 +1,24 @@
+ ◆  1  2 Modules  3  4  5  6  7                                           20:48 
+───────━━━━━━━━━────────────────────────────────────────────────────────────────
+                                                                                
+  ← broca · log        all levels   warnings   errors                 paused ○  
+  ────────────────────────────────────────────────────────────────────────────  
+  20:48:00.000  error  The service could not open the captured diagnostic       
+                       record after its most recent restart; see the full       
+                       path and details below.                                  
+  20:48:01.234  warn   Read                                                     
+                       /var/log/service/diagnostic-record-diagnostic-record-d   
+                       iagnostic-record-diagnostic-record-diagnostic-record-d   
+                       iagnostic-record-diagnostic-record-/output.txt before    
+                       restarting.                                              
+  20:48:02.468  info   Diagnostic labels: 東 京  大 阪  京 都  札 幌  横 浜  神 戸  福 岡     
+                       仙 台  名 古 屋  広 島  長 崎  那 覇 . stage 01 has more            
+                       diagnostic details to inspect; stage 02 has more         
+                       diagnostic details to inspect; stage 03 has more         
+                       diagnostic details to inspect; stage 04 has more         
+                       diagnostic details to inspect; stage 05 has more         
+                       diagnostic details to inspect; stage 06 has more         
+                       diagnostic details to inspect; stage 07 has more         
+                                                                                
+────────────────────────────────────────────────────────────────────────────────
+  f  follow  /  search  n  next match  m  module  esc  back  w  one row each    

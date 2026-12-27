@@ -1,4 +1,5 @@
 use super::*;
+use crate::config_gate::runtime::covered_by_a_card;
 use crate::config_gate::runtime::daemon_review;
 
 type Change = (String, Value, Value);
@@ -62,7 +63,7 @@ impl Rig {
 
     fn listed(&self, view: &ConfigPlanView) -> Option<String> {
         self.gate.plans[&view.digest]
-            .list_question(&CallerIdentity::default(), false)
+            .list_question(&CallerIdentity::default(), false, None)
             .map(|question| question.shown)
     }
 }
@@ -84,22 +85,121 @@ fn setting_list_names_every_change_with_both_values() {
         ],
         |_| {},
     );
-    let source = serde_json::to_value(view.plan.changeset.fields[0].old_source).unwrap();
-    let source = source.as_str().unwrap();
     assert_eq!(
         rig.listed(&view).unwrap(),
-        format!(
-            "Change these 3 settings of a:\n\
-             /limit from 1 ({source}) to 2 ({source}); live\n\
-             /name from \"old \\\"one\\\"\" ({source}) to \"new\" ({source}); live\n\
-             /on from false ({source}) to true ({source}); live\n\
-             Requested by: a program that CortexKit can't identify"
-        )
+        "Change these 3 settings of a:\n\
+         /limit from 1 to 2. It counts at once.\n\
+         /name from \"old \\\"one\\\"\" to \"new\". It counts at once.\n\
+         /on from false to true. It counts at once.\n\
+         Requested by: a program that CortexKit can't identify"
     );
     let view = rig.change_settings(&settings(10), |_| {});
     let text = rig.listed(&view).unwrap();
     assert_eq!(text.lines().count(), 12);
     assert!(text.contains("/limit9 from 9 "), "{text}");
+}
+
+#[test]
+fn settings_question_samples_keep_paths_for_unmarked_programs_and_details() {
+    let mut rig = stamped();
+    let mut view = rig.change_settings(
+        &[(
+            "/bash/foreground_wait_window_ms".into(),
+            json!(15000),
+            json!(20000),
+        )],
+        |_| {},
+    );
+    view.plan.changeset.fields[0].module_id = "aft".into();
+    view.field_texts = serde_json::from_value(json!([{
+        "module_id":"aft", "path":"/bash/foreground_wait_window_ms", "module_name":"Code Tools",
+        "title":"Foreground wait window", "from":"15 seconds", "to":"20 seconds"
+    }]))
+    .unwrap();
+    let sample: Value = serde_json::from_str(include_str!(
+        "../../../../vectors/config-settings-v1/presence-setting-questions.json"
+    ))
+    .unwrap();
+    for (key, module, details) in [
+        ("checked", Some("aft"), false),
+        ("checked_with_details", Some("aft"), true),
+        ("not_checked", None, false),
+    ] {
+        let question = super::super::setting_list::field_question(
+            &view,
+            &view.plan.changeset.fields[0],
+            &CallerIdentity::default(),
+            details,
+            module,
+        )
+        .unwrap();
+        assert_eq!(question.shown, sample[key].as_str().unwrap(), "{key}");
+    }
+
+    view.field_texts[0].title = "a".repeat(120);
+    let question = super::super::setting_list::field_question(
+        &view,
+        &view.plan.changeset.fields[0],
+        &CallerIdentity::default(),
+        false,
+        Some("aft"),
+    )
+    .unwrap();
+    assert_eq!(question.shown, sample["not_checked"].as_str().unwrap());
+
+    let mut field = view.plan.changeset.fields[0].clone();
+    field.old = RecordedValue::new(json!(20000));
+    field.old_source = subc_config::Layer::Default;
+    field.new_source = subc_config::Layer::User;
+    field.apply = ApplyKind::NewSessions;
+    assert_eq!(
+        super::super::setting_list::field_change(&field).unwrap(),
+        "from 20000 (default) to 20000 (user). It counts for new chats."
+    );
+}
+
+#[test]
+fn settings_question_labels_follow_the_mark_of_the_same_program() {
+    use crate::spawn_authority::SpawnAuthorityRecord;
+    use subc_protocol::peer::CallerOrigin;
+
+    let current = snapshot();
+    let base = super::super::program::approved_base(&current, "a");
+    let can_name = |snapshot: &GateSnapshot, record: &SpawnAuthorityRecord, base: &Digest| {
+        super::super::approval::marked_question_program(snapshot, "a", record, Some(base))
+    };
+    for (number, origin) in [(1, CallerOrigin::Release), (2, CallerOrigin::Development)] {
+        let record = SpawnAuthorityRecord::new("settings-question", number, "a");
+        record.set_origin_for_test(origin);
+        assert!(!can_name(&current, &record, &base));
+        assert!(record.activate(|_| Ok::<_, ()>(())).unwrap());
+        assert!(can_name(&current, &record, &base));
+        let mut exchanged = current.clone();
+        exchanged
+            .inputs
+            .insert(program("a"), captured(json!("another program")));
+        assert!(!can_name(&exchanged, &record, &base));
+    }
+    let foreign = SpawnAuthorityRecord::new("settings-question", 3, "a");
+    assert!(!can_name(&current, &foreign, &base));
+}
+
+/// The titles come from the module's own declaration, so only the module whose program
+/// was checked may put its words into the question.
+#[test]
+fn settings_question_takes_titles_only_from_the_checked_module() {
+    let mut rig = stamped();
+    let mut view = rig.change_settings(&settings(1), |_| {});
+    view.field_texts = serde_json::from_value(json!([{
+        "module_id":"a", "path":"/limit0", "module_name":"Part A", "title":"Limit",
+        "from":"0", "to":"100"
+    }]))
+    .unwrap();
+    let field = &view.plan.changeset.fields[0];
+    let labels = |checked| super::super::plan_texts::question_labels(&view, field, checked);
+    assert_eq!(labels(Some("a")), Some(("Part A", "Limit")));
+    assert_eq!(labels(Some("b")), None);
+    assert_eq!(labels(None), None);
 }
 
 #[test]
@@ -306,5 +406,42 @@ fn setting_list_is_asked_here_on_linux_and_the_refusal_says_what_helps() {
     assert!(
         refused.detail.ends_with("or change subc.jsonc back."),
         "{refused:?}"
+    );
+}
+
+#[test]
+fn who_checked_the_settings_after_an_update_keeps_no_question_away() {
+    let without_phone = ApprovalFacts {
+        phone: None,
+        ..facts(false)
+    };
+    // Each update leaves such a row in the next plan, one for every module with a newer program.
+    let updated = |changeset: &mut Changeset| {
+        changeset.policy_changes.extend(["a", "b"].map(|module| {
+            json!({"module_id": module, "path": "reviewed_program", "old": "one", "new": "two"})
+        }));
+    };
+    let mut rig = stamped();
+    let view = rig.change_settings(&settings(1), updated);
+    assert_eq!(rig.approve(&view, &without_phone).unwrap(), 2);
+
+    let mut rig = stamped();
+    let view = rig.change_settings(&settings(3), updated);
+    assert_eq!(rig.listed(&view).unwrap().lines().count(), 5);
+    assert!(covered_by_a_card(&rig.gate.plans[&view.digest]).is_some());
+
+    // Any other row is for a person to look at.
+    let mut rig = stamped();
+    let view = rig.change_settings(&settings(1), |changeset| {
+        updated(changeset);
+        changeset
+            .policy_changes
+            .push(json!({"module_id": "a", "path": "declaration", "old": "one", "new": "two"}));
+    });
+    assert_eq!(rig.listed(&view), None);
+    assert!(covered_by_a_card(&rig.gate.plans[&view.digest]).is_none());
+    assert_eq!(
+        rig.approve(&view, &without_phone).unwrap_err().code,
+        "approval_surface_unavailable"
     );
 }

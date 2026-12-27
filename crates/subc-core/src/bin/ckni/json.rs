@@ -37,7 +37,7 @@ pub(crate) enum JsonForm {
 
 pub(crate) fn json_form(command: &Command) -> JsonForm {
     match command {
-        Command::Config(_) | Command::PolicyRoot(_) | Command::App(_) => JsonForm::Exempt,
+        Command::Config(_) | Command::App(_) => JsonForm::Exempt,
         Command::Safety(safety_cli::Action::Show) => JsonForm::Schema("ck.safety.status/v1"),
         Command::Safety(safety_cli::Action::Set(_)) => JsonForm::Schema("ck.safety.set/v1"),
         Command::Stack(action) => match action {
@@ -275,9 +275,6 @@ mod tests {
                 PlainOutput::PipedText,
                 JsonForm::Schema("ck.safety.set/v1"),
             ),
-            // Policy-root replies are the daemon's own replies, printed as piped ck
-            // prints them, like the config replies above.
-            ("policy-root show", PlainOutput::PipedText, JsonForm::Exempt),
             ("app trusted", PlainOutput::PipedText, JsonForm::Exempt),
             (
                 "stack status",
@@ -613,6 +610,7 @@ mod tests {
             "SafetyQuestion",
             "SafetyAsked",
             "PlanLevel",
+            "PlanLevelAll",
             "ProgramCheck",
             "PlanProgram",
             "FleetStatus",

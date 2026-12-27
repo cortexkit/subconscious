@@ -141,6 +141,8 @@ pub enum ConfigControlRequest {
     PlanGet { digest: Digest },
     #[serde(rename = "config.plan_level")]
     PlanLevel { level: SafetyLevel },
+    #[serde(rename = "config.plan_level_all")]
+    PlanLevelAll { level: SafetyLevel },
     #[serde(rename = "config.plan_discard")]
     PlanDiscard { digest: Digest },
     /// Restore approved bytes only for unchanged files in the pending capture.
@@ -206,6 +208,7 @@ impl ConfigControlRequest {
             Self::Plan { .. } => "config.plan",
             Self::PlanGet { .. } => "config.plan_get",
             Self::PlanLevel { .. } => "config.plan_level",
+            Self::PlanLevelAll { .. } => "config.plan_level_all",
             Self::PlanDiscard { .. } => "config.plan_discard",
             Self::Revert { .. } => "config.revert",
             Self::Apply { .. } => "config.apply",
@@ -478,6 +481,12 @@ pub struct ConfigPlanView {
     /// protection on. Absent when they match none. For display only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub safety_level: Option<SafetyLevel>,
+    /// The level this plan writes down, including values already in effect.
+    /// Only returned for `config.plan_level_all`; not part of the approval digest.
+    /// `config.plan_get` returns the retained view, which may omit this when
+    /// `config.plan_level` produced the same plan first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level_written: Option<SafetyLevel>,
     /// Set when the plan only adds standard modules from CortexKit releases or
     /// brings entries back to the standard one, or only removes modules. Then
     /// one "Verify it's you" at this computer can approve it. Not part of the
@@ -633,6 +642,7 @@ impl ConfigPlanView {
             standard: None,
             not_standard: Vec::new(),
             safety_level: None,
+            level_written: None,
             module_set: None,
             waiting_modules: Vec::new(),
             nothing_to_approve: false,
@@ -988,6 +998,8 @@ pub enum ConfigControlResponse {
     PlanGet { view: ConfigPlanView },
     #[serde(rename = "config.plan_level")]
     PlanLevel { plans: Vec<ConfigPlanView> },
+    #[serde(rename = "config.plan_level_all")]
+    PlanLevelAll { plans: Vec<ConfigPlanView> },
     #[serde(rename = "config.plan_discard")]
     PlanDiscard {},
     #[serde(rename = "config.revert")]

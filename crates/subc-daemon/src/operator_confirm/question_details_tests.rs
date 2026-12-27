@@ -161,26 +161,3 @@ async fn the_log_without_a_prompt_keeps_checksum_and_process_number() {
         "{logs}"
     );
 }
-
-#[test]
-fn the_facts_that_a_person_compares_stay_without_the_setting() {
-    use crate::policy_root::{ledger::Ledger, Key, Move};
-    // The fingerprint of a trust root's key. The question about it takes no
-    // `question_details`, and the check code of a paired review is pinned by
-    // `operator_review_app_confirm_maps_provider_results_without_backoff`.
-    let public_key_hex = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
-    let raw = subc_protocol::policy_root::decode_public_key(public_key_hex).unwrap();
-    let change = Move::Set(Key {
-        key_id: subc_protocol::policy_root::key_id(&raw),
-        public_key_hex: public_key_hex.into(),
-    })
-    .check(None, &Ledger::default())
-    .unwrap();
-    assert_eq!(
-        change.review,
-        format!(
-            "Set the Fonso policy trust root: {}",
-            subc_protocol::policy_root::fingerprint(&raw)
-        )
-    );
-}

@@ -22,7 +22,7 @@ use std::{
 
 use super::{
     journal::{self, paths, Action, Liveness, Locked, Owner, Record, Snapshot, State},
-    undo::{require_installer_idle, Confirmed, UndoCandidate, CHANGED},
+    undo::{require_installer_idle, Confirmed, UndoCandidate, UndoStep, CHANGED},
     Windows,
 };
 use crate::{
@@ -46,6 +46,7 @@ impl Windows {
                 stack: Stack::current(self.connection.as_deref()),
                 in_place: RefCell::new(None),
                 confirmed: None,
+                progress: &|_| {},
             },
         )
     }
@@ -76,6 +77,7 @@ impl Windows {
         plan: &UndoCandidate,
         in_place: Option<Box<dyn InPlaceService>>,
         confirmed: Option<&Confirmed>,
+        progress: impl Fn(UndoStep),
         restored: &mut Vec<PathBuf>,
     ) -> RevertResult {
         self.undo_revert_with(
@@ -85,6 +87,7 @@ impl Windows {
                 stack: Stack::current(self.connection.as_deref()),
                 in_place: RefCell::new(in_place),
                 confirmed,
+                progress: &progress,
             },
             restored,
         )
@@ -105,6 +108,7 @@ impl Windows {
                 stack: Stack::current(self.connection.as_deref()),
                 in_place: RefCell::new(in_place),
                 confirmed: None,
+                progress: &|_| {},
             },
         )
         .inspect_err(|_| {
@@ -163,6 +167,7 @@ impl Windows {
                 // Nothing is handed over here, and no check asks for it.
                 in_place: RefCell::new(None),
                 confirmed: None,
+                progress: &|_| {},
             },
         )
     }
@@ -366,6 +371,7 @@ impl Windows {
                 let mut stop_failed = false;
                 let ready = (|| {
                     if stops {
+                        env.progress(UndoStep::Stopping);
                         let stopped = stack.stop(StopIntent::Restart);
                         stop_failed = stopped.exit != 0;
                         result.read_stack(stopped, true);
@@ -410,6 +416,16 @@ impl Windows {
                 if let Some(native) = &mut native {
                     native.restore(&mut locked, env, result)?;
                 } else {
+                    let total = placements.len()
+                        + current
+                            .steps
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, entry)| {
+                                !entry.undone && store_step(&dir, *i, &entry.step).is_some()
+                            })
+                            .count();
+                    let mut current_step = 0;
                     let mut placements = placements.into_iter().peekable();
                     for (i, entry) in current
                         .steps
@@ -418,9 +434,18 @@ impl Windows {
                         .rev()
                         .filter(|(_, entry)| !entry.undone)
                     {
-                        if let Some(undo) = placements.next_if(|undo| undo.index == i + 1) {
+                        let placement = placements.next_if(|undo| undo.index == i + 1);
+                        let store = store_step(&dir, i, &entry.step);
+                        if placement.is_some() || store.is_some() {
+                            current_step += 1;
+                            env.progress(UndoStep::Restoring {
+                                current: current_step,
+                                total,
+                            });
+                        }
+                        if let Some(undo) = placement {
                             undo.apply(&dir)?;
-                        } else if let Some(store) = store_step(&dir, i, &entry.step) {
+                        } else if let Some(store) = store {
                             store
                                 .undo(|path| env.integrity(path), |point| env.checkpoint(point))?;
                         } else {
@@ -460,6 +485,7 @@ impl Windows {
             result,
         )? {
             // The earlier service has taken over.
+            env.progress(UndoStep::WaitingForHealth);
             read_start(stack.running_health(), true, result)?;
         } else {
             // A retry can reuse a running daemon only after the restored
@@ -469,14 +495,15 @@ impl Windows {
             } else {
                 platform == RuntimePlatform::Linux
             };
-            self.restart_restored_stack(
+            let started = self.start_restored_stack(
                 &current.id,
-                update.is_some(),
                 reuse_running,
                 stack.as_ref(),
                 || check_restored(native.as_ref(), &current, &restored),
+                env,
                 result,
             )?;
+            read_start(started, update.is_some(), result)?;
         }
         env.checkpoint("after-start")?;
         for (i, entry) in current.steps.iter().enumerate().rev() {
@@ -552,6 +579,7 @@ impl Windows {
         let ended = match approved {
             Some(approved) => {
                 env.checkpoint("before-undo-hand-over")?;
+                env.progress(UndoStep::HandingBack);
                 env.hand_back(earlier, approved)
             }
             // An undo that was cut off before its hand-over left the newer
@@ -562,6 +590,7 @@ impl Windows {
         match ended {
             Ended::Done => Ok(true),
             Ended::Restart => {
+                env.progress(UndoStep::Stopping);
                 let stopped = stack.stop(StopIntent::Restart);
                 let failed = stopped.exit != 0;
                 result.read_stack(stopped, true);
@@ -575,24 +604,26 @@ impl Windows {
         }
     }
 
-    fn restart_restored_stack(
+    fn start_restored_stack(
         &self,
         id: &str,
-        upgrade: bool,
         reuse_running: bool,
         stack: &dyn StackOps,
         recheck_restored: impl FnOnce() -> Result<(), String>,
+        env: &impl Environment,
         result: &mut RevertResult,
-    ) -> Result<(), String> {
+    ) -> Result<StackResult, String> {
         let intent = StopIntent::Restart;
         let live = stack.daemon_live().map_err(|report| {
             result.read_stack(*report, false);
             result.stack_message("could not check the running service image")
         })?;
         let started = if live && reuse_running {
+            env.progress(UndoStep::WaitingForHealth);
             stack.running_health()
         } else {
             if live {
+                env.progress(UndoStep::Stopping);
                 let stopped = stack.stop(intent);
                 let failed = stopped.exit != 0;
                 result.read_stack(stopped, true);
@@ -601,9 +632,12 @@ impl Windows {
                 }
                 recheck_restored()?;
             }
-            stack.start(&|| self.stack_check(Some(id)))
+            env.progress(UndoStep::Starting);
+            stack.start_observing_health(&|| self.stack_check(Some(id)), &|| {
+                env.progress(UndoStep::WaitingForHealth);
+            })
         };
-        read_start(started, upgrade, result)
+        Ok(started)
     }
 }
 
@@ -864,6 +898,7 @@ trait Environment {
     fn checkpoint(&self, _point: &str) -> Result<(), String> {
         Ok(())
     }
+    fn progress(&self, _step: UndoStep) {}
 }
 
 trait StackOps {
@@ -871,6 +906,13 @@ trait StackOps {
     fn daemon_live(&self) -> Result<bool, Box<StackResult>>;
     fn running_health(&self) -> StackResult;
     fn start(&self, window: &dyn Fn() -> WindowCheck) -> StackResult;
+    fn start_observing_health(
+        &self,
+        window: &dyn Fn() -> WindowCheck,
+        _waiting: &dyn Fn(),
+    ) -> StackResult {
+        self.start(window)
+    }
 }
 
 struct System<'a> {
@@ -879,9 +921,14 @@ struct System<'a> {
     in_place: RefCell<Option<Box<dyn InPlaceService>>>,
     /// What the person said yes to in another process.
     confirmed: Option<&'a Confirmed>,
+    progress: &'a dyn Fn(UndoStep),
 }
 
 impl Environment for System<'_> {
+    fn progress(&self, step: UndoStep) {
+        (self.progress)(step);
+    }
+
     fn platform(&self) -> RuntimePlatform {
         RuntimePlatform::current()
     }
@@ -1043,6 +1090,18 @@ impl StackOps for LockedStack<'_> {
             stack::START_TIMEOUT,
             stack::LoginStartPolicy::Preserve,
             window,
+        )
+    }
+    fn start_observing_health(
+        &self,
+        window: &dyn Fn() -> WindowCheck,
+        waiting: &dyn Fn(),
+    ) -> StackResult {
+        self.start_observing_health(
+            stack::START_TIMEOUT,
+            stack::LoginStartPolicy::Preserve,
+            window,
+            waiting,
         )
     }
 }

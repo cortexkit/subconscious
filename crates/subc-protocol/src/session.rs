@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub use cortexkit_causes::Causes;
 use subc_config::Digest;
 
 use crate::{
@@ -496,6 +498,79 @@ pub struct HealthReport {
 /// The longest health `summary` the daemon relays, in Unicode scalar values.
 pub const HEALTH_SUMMARY_MAX_CHARS: usize = 200;
 
+/// Maximum JSON bytes for the `causes` array the daemon relays. It drops whole
+/// entries from the end to stay within this limit.
+pub const HEALTH_CAUSES_MAX_BYTES: usize = 4_096;
+
+/// A `health.check` reply, optionally carrying facts for translated readers.
+/// Send a `summary` in the report too, for readers that do not use causes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[non_exhaustive]
+pub struct HealthAnswer {
+    op: HealthAnswerOp,
+    #[serde(flatten)]
+    report: HealthReport,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_health_causes"
+    )]
+    causes: Option<Causes>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+enum HealthAnswerOp {
+    #[serde(rename = "health.check")]
+    Check,
+}
+
+fn read_health_causes<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<Option<Causes>, D::Error> {
+    let causes = Value::deserialize(decoder)?;
+    Ok(Causes::from_object(
+        &serde_json::json!({ "causes": causes }),
+    ))
+}
+
+impl HealthAnswer {
+    pub fn new(report: HealthReport) -> Self {
+        Self {
+            op: HealthAnswerOp::Check,
+            report,
+            causes: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_causes(mut self, causes: Option<Causes>) -> Self {
+        self.causes = causes;
+        self
+    }
+
+    pub fn report(&self) -> &HealthReport {
+        &self.report
+    }
+
+    pub fn report_mut(&mut self) -> &mut HealthReport {
+        &mut self.report
+    }
+
+    pub fn causes(&self) -> Option<&Causes> {
+        self.causes.as_ref()
+    }
+
+    pub fn into_parts(self) -> (HealthReport, Option<Causes>) {
+        (self.report, self.causes)
+    }
+}
+
+impl From<HealthReport> for HealthAnswer {
+    fn from(report: HealthReport) -> Self {
+        Self::new(report)
+    }
+}
+
 impl HealthReport {
     pub fn ok() -> Self {
         Self {
@@ -759,6 +834,7 @@ pub enum ModuleControlResponse {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "op")]
 #[non_exhaustive]
+#[allow(deprecated)]
 pub enum ModuleControlRequestFromModule {
     #[serde(rename = "app.launch_suspended")]
     AppLaunchSuspended(AppLaunchSuspended),
@@ -797,8 +873,14 @@ pub enum ModuleControlRequestFromModule {
     },
     #[serde(rename = "supervisor.live_roots")]
     LiveRoots {},
+    #[deprecated(
+        note = "The daemon no longer serves policy_root.get; permissions come from shared permission records now. Kept for wire compatibility."
+    )]
     #[serde(rename = "policy_root.get")]
     PolicyRoot(crate::policy_root::GetPolicyRoot),
+    #[deprecated(
+        note = "The daemon no longer serves policy_root.rotate; permissions come from shared permission records now. Kept for wire compatibility."
+    )]
     #[serde(rename = "policy_root.rotate")]
     PolicyRootRotate(crate::policy_root::RotatePolicyRoot),
     /// Attribute agent-requested command roots to the declaring module.
@@ -908,6 +990,7 @@ pub struct LiveRoot {
 // ScopeDescribe carries a complete stamp. Keep its public fields inline to
 // preserve the response construction API instead of boxing a single variant.
 #[allow(clippy::large_enum_variant)]
+#[allow(deprecated)]
 pub enum ModuleControlResponseToModule {
     #[serde(rename = "catalog.update")]
     CatalogUpdate {},
@@ -919,8 +1002,14 @@ pub enum ModuleControlResponseToModule {
         unknown_root_bindings: u64,
         total_bindings: u64,
     },
+    #[deprecated(
+        note = "The daemon no longer serves policy_root.get; permissions come from shared permission records now. Kept for wire compatibility."
+    )]
     #[serde(rename = "policy_root.get")]
     PolicyRoot(crate::policy_root::PolicyRoot),
+    #[deprecated(
+        note = "The daemon no longer serves policy_root.rotate; permissions come from shared permission records now. Kept for wire compatibility."
+    )]
     #[serde(rename = "policy_root.rotate")]
     PolicyRootRotate(crate::policy_root::PolicyRootChange),
     #[serde(rename = "scope.sync")]
@@ -1574,6 +1663,42 @@ mod tests {
             .unwrap();
         assert_eq!(report.status, HealthStatus::Ok);
         assert_eq!(report.summary.as_deref(), Some("Fine."));
+    }
+
+    #[test]
+    fn health_answer_without_causes_keeps_legacy_bytes() {
+        let legacy = br#"{"op":"health.check","status":"degraded","detail":"queue 3","metrics":{"queued":3},"summary":"Replies are slow."}"#;
+        let old = serde_json::from_slice::<ModuleControlResponse>(legacy).unwrap();
+        let answer = serde_json::from_slice::<HealthAnswer>(legacy).unwrap();
+        assert_eq!(answer.report(), &old.health_report().unwrap());
+        assert!(answer.causes().is_none());
+        assert_eq!(serde_json::to_vec(&answer).unwrap(), legacy);
+        assert_eq!(
+            serde_json::to_vec(&HealthAnswer::from(old.health_report().unwrap())).unwrap(),
+            legacy
+        );
+    }
+
+    #[test]
+    fn health_answer_decodes_leniently_and_legacy_reader_ignores_causes() {
+        let wire = br#"{"op":"health.check","status":"degraded","summary":"Replies are slow.","causes":[null,{"code":"Not valid","group":"wait"},{"code":"queue_growing","group":"wait","future":true}]}"#;
+        let answer: HealthAnswer = serde_json::from_slice(wire).unwrap();
+        let causes = answer.causes().unwrap();
+        assert_eq!(causes.len(), 1);
+        assert_eq!(causes.first().code, "queue_growing");
+        let reencoded = serde_json::to_vec(&answer).unwrap();
+        let old: ModuleControlResponse = serde_json::from_slice(&reencoded).unwrap();
+        assert_eq!(old.health_report().as_ref(), Some(answer.report()));
+        for field in ["null", "[]", "{}", "[false]"] {
+            let wire = format!(r#"{{"op":"health.check","status":"ok","causes":{field}}}"#);
+            assert!(serde_json::from_str::<HealthAnswer>(&wire)
+                .unwrap()
+                .causes()
+                .is_none());
+        }
+        assert!(
+            serde_json::from_str::<HealthAnswer>(r#"{"op":"route.bind","status":"ok"}"#).is_err()
+        );
     }
     #[test]
     fn catalog_update_role_declarations_wire_round_trip() {

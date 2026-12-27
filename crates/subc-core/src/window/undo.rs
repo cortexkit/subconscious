@@ -63,8 +63,19 @@ impl From<&UndoReport> for UndoAnswer {
 #[derive(Debug, Deserialize, Serialize)]
 pub(super) struct Confirmed {
     update: String,
-    /// The question. `None` if this computer needs none.
-    pub(super) question: Option<String>,
+    /// The question. It names all that the undo does and everything that gets lost.
+    pub(super) question: String,
+}
+
+impl Confirmed {
+    /// A yes to another question is none to this one.
+    pub(super) fn covers(&self, question: &str) -> Result<(), String> {
+        if self.question == question {
+            Ok(())
+        } else {
+            Err(CHANGED.into())
+        }
+    }
 }
 
 /// An undo that waits for the process that does the work.

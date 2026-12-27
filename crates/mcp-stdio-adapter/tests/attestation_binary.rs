@@ -44,6 +44,9 @@ fn manifest_is_emitted_offline_before_startup_attestation() {
         {
             let mut expected = serde_json::from_str::<serde_json::Value>(baseline).unwrap();
             expected["hosts_third_party_code"] = serde_json::json!(true);
+            expected["display_name"] = serde_json::json!("Local MCP Servers");
+            expected["icon"] = serde_json::json!("plug");
+            expected["module_name"] = serde_json::json!("ck-mcp-stdio-adapter");
             expected
         }
     );

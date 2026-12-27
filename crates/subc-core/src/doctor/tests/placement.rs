@@ -238,6 +238,12 @@ fn doctor_placement_developer_computer_names_the_record_script_in_json() {
             "severity": "warning",
             "owner": "insula",
             "summary": "Usage Limits runs a build without a matching placement record. Write one with scripts/fleet/write-dev-origin-record.sh before the next start.",
+            "causes": [{
+                "module": "ck",
+                "code": "module_unrecognized",
+                "group": "update",
+                "values": {"module": {"id": "insula"}},
+            }],
             "evidence": {
                 "remedy": null,
                 "module_version": "0.31.0",

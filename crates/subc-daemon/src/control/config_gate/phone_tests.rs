@@ -993,6 +993,10 @@ async fn config_phone_relay_cancel_disconnect_and_target_change_withdraw_without
 async fn config_phone_surface_requires_compiled_policy_and_current_program_binding() {
     let mut fixture = Fixture::new().await;
     assert!(fixture.handler.config_phone_surface().await.is_some());
+    // Cards for changed settings don't bring the question about a program that
+    // somebody built itself with them.
+    let development = fixture.handler.development_approval_facts(CALLER).await;
+    assert!(development.phone.is_none());
     Arc::get_mut(&mut fixture.handler)
         .unwrap()
         .operator_app_policy
@@ -1510,6 +1514,11 @@ async fn registration_declaration_phone_surface_belongs_only_to_current_channel(
 #[tokio::test]
 async fn origins_hello_files_one_phone_card_and_publishes_approved_entries() {
     let mut fixture = Fixture::build_with_development_module(false, true).await;
+    // Off in public versions.
+    Arc::get_mut(&mut fixture.handler)
+        .unwrap()
+        .operator_app_policy
+        .phone_enabled = true;
     let supervisor =
         Supervisor::new_for_test(fixture.handler.registry.clone(), RestartPolicy::default())
             .with_handle(fixture.handler.supervisor.clone())

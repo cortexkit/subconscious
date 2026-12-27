@@ -143,12 +143,13 @@ fn a_replacement_waits_for_another_installer_and_then_says_so() {
         .open(install_root(fixture.root.path()).join("installer.lock"))
         .unwrap();
     lock.lock().unwrap();
-    let output = fixture
+    let mut output = fixture
         .command(Path::new(env!("CARGO_BIN_EXE_ck-under-test")))
         .stdin(Stdio::null())
         .output()
         .unwrap();
     lock.unlock().unwrap();
+    output.stdout = after_download(&output.stdout);
     assert_stream_refusal(output, "setup_running", true, &[]);
     assert_eq!(
         fixture.manifest()["mutations"][0]["version"],
@@ -196,7 +197,7 @@ fn a_replacement_that_was_killed_is_continued() {
         let output = command().output().unwrap();
         assert_exit(&output, 0);
         assert_eq!(
-            text(&output.stdout),
+            text(&after_download(&output.stdout)),
             format!("{START}{}", end(0)),
             "{point}"
         );

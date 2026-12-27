@@ -35,6 +35,8 @@ pub(super) struct SetupRun {
     input: Option<ChildStdin>,
     lines: mpsc::Receiver<String>,
     captured: Vec<String>,
+    /// The lines about the first download, which come before `start`.
+    pub(super) downloads: Vec<Value>,
 }
 
 impl SetupRun {
@@ -67,6 +69,7 @@ impl SetupRun {
             input,
             lines,
             captured: Vec::new(),
+            downloads: Vec::new(),
         }
     }
 
@@ -90,8 +93,14 @@ impl SetupRun {
         assert!(line.ends_with('\n'));
         let event: Value =
             serde_json::from_str(&line).unwrap_or_else(|error| panic!("{error}: {line}"));
-        self.captured.push(line);
         assert_eq!(event["schema"], "ck.setup.event/v1");
+        // The small first program tells about its download before `start`.
+        if self.captured.is_empty() && event["type"] == "download" {
+            assert_eq!(event["seq"], 0);
+            self.downloads.push(event);
+            return self.next();
+        }
+        self.captured.push(line);
         assert_eq!(event["seq"], self.captured.len());
         if self.captured.len() == 1 {
             assert_eq!(event["type"], "start");

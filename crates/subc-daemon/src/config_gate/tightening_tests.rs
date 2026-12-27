@@ -726,7 +726,7 @@ async fn a_card_for_changed_settings_comes_from_the_service_alone() {
         active_registration: true,
         keeps_cards: false,
     });
-    let mut begin = |facts: &ApprovalFacts| {
+    let begin = |facts: &ApprovalFacts| {
         let order = owner.next_settings_request_order();
         let presence = crate::config_gate::ApplyPresence::Local;
         owner.begin_approval_inner(&view.digest, facts, None, Some((order, presence)))

@@ -162,6 +162,10 @@ fn same_release_reexecutes_the_real_installed_ck_with_one_setup_stream() {
     let fixture = RealChain::new(false);
     let mut run = fixture.run();
     let question = run.question("confirm_plan");
+    let (first, last) = (&run.downloads[0], run.downloads.last().unwrap());
+    assert_eq!(first["done_bytes"], 0);
+    assert!(last["done_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(last["done_bytes"], last["total_bytes"]);
     run.answer(&question, None);
     let events = run.finish(0, None);
     assert_eq!(events[0]["version"], VERSION);

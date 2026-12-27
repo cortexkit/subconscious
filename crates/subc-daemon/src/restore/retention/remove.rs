@@ -157,28 +157,32 @@ pub(super) fn known_folders(
     Ok(unknown)
 }
 
-/// A link or a mounted volume is a reparse point. It's never entered.
+/// Whether this is a folder, and whether it is a link or a mounted volume. A
+/// reparse point is never entered; only itself is removed.
 #[cfg(windows)]
-fn enters(metadata: &std::fs::Metadata) -> bool {
+fn kind(path: &Path) -> io::Result<(bool, bool)> {
     use std::os::windows::fs::MetadataExt as _;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-    metadata.is_dir() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+    let attributes = std::fs::symlink_metadata(path)?.file_attributes();
+    let is = |attribute| attributes & attribute != 0;
+    Ok((
+        is(FILE_ATTRIBUTE_DIRECTORY),
+        is(FILE_ATTRIBUTE_REPARSE_POINT),
+    ))
 }
 
 #[cfg(windows)]
 fn check(path: &Path, depth: u8) -> io::Result<()> {
-    use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt};
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     if depth >= MAX_DEPTH {
         return Err(refused());
     }
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    subc_os::windows_acl::verify_owner_only(&file)?;
-    if enters(&file.metadata()?) {
+    let (folder, link) = kind(path)?;
+    if link {
+        return Ok(());
+    }
+    subc_os::windows_acl::verify_current_owner(path, folder)?;
+    if folder {
         for entry in std::fs::read_dir(path)? {
             check(&entry?.path(), depth + 1)?;
         }
@@ -190,14 +194,14 @@ fn check(path: &Path, depth: u8) -> io::Result<()> {
 fn delete_contents(folder: &Path) -> io::Result<()> {
     for entry in std::fs::read_dir(folder)? {
         let path = entry?.path();
-        let metadata = std::fs::symlink_metadata(&path)?;
-        if metadata.is_dir() {
-            if enters(&metadata) {
-                delete_contents(&path)?;
+        match kind(&path)? {
+            (false, _) => std::fs::remove_file(path)?,
+            (true, link) => {
+                if !link {
+                    delete_contents(&path)?;
+                }
+                std::fs::remove_dir(path)?;
             }
-            std::fs::remove_dir(path)?;
-        } else {
-            std::fs::remove_file(path)?;
         }
     }
     Ok(())

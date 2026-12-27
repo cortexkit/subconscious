@@ -140,7 +140,19 @@ fn the_clean_up_deletes_only_the_folders_that_the_restore_used() {
     assert!(other.exists());
 }
 
-#[cfg(unix)]
+fn link(outside: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside, link).unwrap();
+    // A junction, because a symbolic link needs a right that few accounts have.
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd.exe")
+        .args(["/d", "/c", "mklink", "/j"])
+        .args([link, outside])
+        .status()
+        .unwrap()
+        .success());
+}
+
 #[test]
 fn the_clean_up_removes_a_link_and_not_what_it_names() {
     let folders = Folders::new();
@@ -149,12 +161,12 @@ fn the_clean_up_removes_a_link_and_not_what_it_names() {
     let outside = folders.root.join("outside");
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("keep"), b"not restore data").unwrap();
-    std::os::unix::fs::symlink(&outside, folder.join("link")).unwrap();
+    link(&outside, &folder.join("link"));
     assert_eq!(folders.clean(&known).unwrap(), 0);
     assert!(!folder.exists());
     assert!(outside.join("keep").exists());
     // A link in the folder's place isn't followed either.
-    std::os::unix::fs::symlink(&outside, &folder).unwrap();
+    link(&outside, &folder);
     let known = BTreeSet::from([folder_id(&outside).unwrap()]);
     assert_eq!(folders.clean(&known).unwrap(), 1);
     assert!(outside.join("keep").exists());

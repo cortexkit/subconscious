@@ -25,6 +25,8 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **A coding worker's setup commands run outside the sandbox.** Before a coding worker starts, CortexKit runs the project's own install and build commands in the worker's copy of the project, with your rights, as if you ran them yourself. That also happens when a Fonso starts a worker from another worker's changes that nobody has read yet. To run nothing there, set *Setup commands* under *Worker checkouts* in the project's settings to an empty list.
 
+**A Fonso changes a project's settings file.** With Settings protection on, the change waits for your yes, but no card asks you for it yet. That needs an Agent Foundational Toolkit newer than 0.77.0. Until then, `ck config status` names the file, `ck config plan` shows the change and `ck config apply <digest>` approves it. For your own settings files, the card comes.
+
 **Approving larger changes of settings on a server.** Without Alfonso and without a paired phone, the terminal can approve up to ten changed settings of one module at a time. `ck safety set` changes a whole safety level with one question. The terminal can't approve changed lists, or a change of which programs run. For those, run `ck config protect off`, make the change, and turn protection on again.
 
 **Removing a computer that you lost or sold.** A lost computer keeps every key and login that it had. So change the keys and passwords that were saved there, and use `ck auth login` to sign in again to the services whose sign-in was on it.

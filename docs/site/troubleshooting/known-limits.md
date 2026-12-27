@@ -104,7 +104,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 ## More than one computer
 
-**Moving to a new Mac with Migration Assistant.** It copies CortexKit with everything in it, so the new Mac takes itself for the old one, and the two must never run at the same time: sign-ins could end, and messages could get lost. Before you start the copy, run `ck setup --uninstall` on the old Mac. Your settings and data stay. Then run the install line on the new Mac. Don't use CortexKit on the old Mac again. If both have run already, `ck health` says that another computer uses this computer's identity.
+**Moving to a new Mac with Migration Assistant, from an older version.** Since core 0.25.55, CortexKit notices that it was copied and [asks which computer counts](../using-ck/new-mac-or-copy.md). It can't notice it if the old Mac never ran that version. So run `ck upgrade` on the old Mac before you start the copy. If you have copied an older version already, use CortexKit on one of the two Macs only: run `ck setup --uninstall` on the other one. Your settings and data stay there. If both have run already, `ck health` says that another computer uses this computer's identity.
 
 **Joining two computers that were each used on their own.** Joining keeps the plugins and personas of your main computer. Those that you had installed only on the other one go away, together with their connections and rules, even when Alfonso says that nothing is deleted. Before you join, install on your main computer what you want to keep.
 

@@ -244,10 +244,7 @@ fn assert_prompt(event: Event, record: &ChecksumAppBuild) {
         std::path::Path::new(&record.path),
         crate::privileged_prompt::home_folders(),
     );
-    assert!(text.ends_with(&format!(
-        "\nProgram: {}",
-        shown.to_string_lossy().escape_debug()
-    )));
+    assert!(text.ends_with(&format!("\nProgram: {}", shown.display())));
 }
 
 #[test]

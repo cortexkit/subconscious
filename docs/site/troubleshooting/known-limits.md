@@ -31,7 +31,7 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **A Fonso changes a project's settings file.** With Settings protection on, the change waits for your yes, but no card asks you for it yet. That needs an Agent Foundational Toolkit newer than 0.77.0. Until then, `ck config status` names the file, `ck config plan` shows the change and `ck config apply <digest>` approves it. For your own settings files, the card comes.
 
-**Approving larger changes of settings on a server.** Without Alfonso and without a paired phone, the terminal can approve up to ten changed settings of one module at a time. `ck safety set` changes a whole safety level with one question. The terminal can't approve changed lists, or a change of which programs run. For those, run `ck config protect off`, make the change, and turn protection on again.
+**Approving larger changes of settings on a server.** Without Alfonso and without a paired phone, the terminal can approve up to ten changed settings of one module at a time. `ck safety set` changes a whole safety level with one question. The terminal can't approve changed lists, or a change of which programs run. For those, run `ck config protect off`, make the change, and turn protection on again. With a module of your own, only Alfonso can turn it on again, so on a server without Alfonso it stays off.
 
 **Removing a computer that you lost or sold.** A lost computer keeps every key and login that it had. So change the keys and passwords that were saved there, and use `ck auth login` to sign in again to the services whose sign-in was on it.
 

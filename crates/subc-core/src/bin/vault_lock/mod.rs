@@ -109,13 +109,17 @@ pub(super) async fn look(subc: Option<&Path>) -> Vault {
 
 /// What the vault itself says now, or `None` if it doesn't run or gives no answer.
 pub(super) async fn answer(client: &mut CkClient) -> Option<Vault> {
+    answer_with_health(client).await.map(|(state, _)| state)
+}
+
+pub(super) async fn answer_with_health(client: &mut CkClient) -> Option<(Vault, Value)> {
     let report = client
         .rpc_value(ClientControlRequest::SupervisorHealthProbe {
             module_id: VAULT.into(),
         })
         .await
         .ok()?;
-    state_in(&report)
+    Some((state_in(&report)?, report))
 }
 
 /// What stands above a list of all modules' health while the vault is locked. Most

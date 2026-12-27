@@ -10,7 +10,7 @@ code followed by LF.
 | `status-running` | `ck stack status --json` | 0 | A running daemon reports `aft` and `claustrum` healthy. |
 | `status-offline` | `ck stack status --json` | 0 | The service is registered but stopped; the roster names stopped modules with unknown health, and the daemon version is unknown. |
 | `status-not-set-up` | `ck stack status --json` | 0 | The data directory is empty of setup state: no registered service, configuration or roster. |
-| `status-unfinished` | `ck stack status --json` | 0 | The service manager lists the service as running, but the service doesn't answer. Two things that setup does are missing: "Verify it's you", and the setting for saved keys. |
+| `status-unfinished` | `ck stack status --json` | 0 | The service manager lists the service as running, but the service doesn't answer. Two things that setup does are missing: "Verify it's you", and the setting for saved keys; each row includes its cause. |
 | `start-success` | `ck stack start --json --timeout 2` | 0 | Both modules are healthy; the stopped marker was removed. |
 | `start-refusal` | `ck stack start --json` | 2 | The daemon's service file is missing. |
 | `start-failure` | `ck stack start --json --timeout 2` | 1 | `claustrum` is running but unhealthy. |
@@ -36,8 +36,11 @@ Check or re-record from the repository root on Linux:
 
 ```sh
 cargo test -p subc-core --test ck_cli stack_vectors::
+cargo test -p subc-core --test ck_cli without_a_service_the_vaults_program_is_not_started
 CK_RECORD_STACK="$PWD/vectors/ck-stack-v1" \
   cargo test -p subc-core --test ck_cli stack_vectors::
+CK_RECORD_STACK="$PWD/vectors/ck-stack-v1" \
+  cargo test -p subc-core --test ck_cli without_a_service_the_vaults_program_is_not_started
 (cd vectors/ck-stack-v1 && LC_ALL=C shasum -a 256 *.exit *.json > SHA256SUMS)
 ```
 

@@ -206,28 +206,33 @@ async fn join_cancel_reports_success_in_text_and_json() {
 
 #[tokio::test]
 async fn join_cancel_explains_refusals_and_preserves_codes_in_json() {
-    for (code, reason) in [
+    for (code, reason, cause, started) in [
         (
             "no_join_pending",
             "No confirmed hub join is waiting, so there is nothing to cancel.",
+            "nothing_to_cancel", "no",
         ),
         (
             "join_not_cancellable",
             "The join has already started changing keys or records and can only finish now. Run `ck hub status` to follow it.",
+            "join_not_cancellable", "no",
         ),
-        ("operator_declined", "The join continues: it wasn't confirmed that it's you (the question was declined or closed, or the password was wrong)."),
+        ("operator_declined", "The join continues: it wasn't confirmed that it's you (the question was declined or closed, or the password was wrong).", "cancel_verify_declined", "no"),
         (
             "operator_presence_unavailable",
             "Nothing was cancelled. Verifying it's you didn't complete.",
+            "cancel_verify_unavailable", "no",
         ),
-        ("hub_unavailable", "The hub connection isn't ready yet; try again shortly."),
+        ("hub_unavailable", "The hub connection isn't ready yet; try again shortly.", "cancel_hub_unavailable", "no"),
         (
             "invalid_params",
             "Could not confirm the cancellation; check `ck hub status` before retrying.",
+            "cancel_unconfirmed", "unknown",
         ),
         (
             "unknown_refusal",
             "Could not confirm the cancellation; check `ck hub status` before retrying.",
+            "cancel_unconfirmed", "unknown",
         ),
     ] {
         let (result, out, err) = run_join_cancel(&["ck", "hub", "join", "--cancel"], Some(code)).await;
@@ -239,10 +244,13 @@ async fn join_cancel_explains_refusals_and_preserves_codes_in_json() {
         let (result, out, err) =
             run_join_cancel(&["ck", "hub", "join", "--cancel", "--json"], Some(code)).await;
         assert!(matches!(result, Err(CkError::RenderedExit { exit_code: 1 })));
-        assert_eq!(
-            serde_json::from_str::<Value>(&out).unwrap(),
-            json!({"code":code,"message":reason})
-        );
+        let mut report: Value = serde_json::from_str(&out).unwrap();
+        let detail = report.as_object_mut().unwrap().remove("detail").unwrap();
+        assert_eq!(report, json!({"code":code,"message":reason}));
+        let causes = cortexkit_causes::Causes::from_detail(&detail).unwrap();
+        assert_eq!(causes.len(), 1);
+        assert_eq!(causes.first().code, cause);
+        assert_eq!(causes.first().started.as_ref().unwrap().as_str(), started);
         assert!(err.is_empty(), "{code}");
     }
 }

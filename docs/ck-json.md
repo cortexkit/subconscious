@@ -232,6 +232,7 @@ it does not invent PID, uptime or build fields from other sources.
 
 `hub move <computer>` returns the same shape as [`hub status`](#ckhubstatusv1).
 `ckni --json` adds `schema:"ck.hub.move/v1"`; `ck --json` does not add a schema field.
+If the wait expires, `causes` on the snapshot says why it ended; a computer's `causes` stays on its row as in `hub status`.
 
 ### `ck.hub.status/v1`
 
@@ -244,6 +245,8 @@ it does not invent PID, uptime or build fields from other sources.
  new_hub_id:string|null, hub_fingerprint?:string,
  removed_computers?:[{name:string, fingerprint:string}]}
 ```
+
+A computer's `causes` is on its row beside `message`.
 
 `ckni --json` adds `schema:"ck.hub.status/v1"`; `ck --json` does not add a
 schema field. The local computer comes first, followed by peers in fingerprint
@@ -441,6 +444,8 @@ person has just confirmed the pairing and Connected Devices provides
 | `report_changed`, `report_of_another_hub`, `no_join_pending` | The report isn't valid any more. Start again. |
 | `join_residence_unknown`, `join_agent_retired_in_fleet`, `join_archived_agents_present`, `join_agent_archived_in_fleet`, `join_agent_conflict`, `join_agent_held_in_fleet`, `join_agent_name_unavailable`, `join_record_refused`, `join_hub_replaced`, `join_not_cancellable`, `join_member_removed` | Fonsos and Projects, which keeps the shared records, refused the join with this code. `sentence` says why. |
 
+`causes` is on a `failed` event and on each `staying` row of a `report` event.
+
 Recorded samples are in
 [`vectors/ck-hub-join-stream-v1/`](../vectors/ck-hub-join-stream-v1/README.md).
 
@@ -450,6 +455,7 @@ Recorded samples are in
 hub ID is 64 hexadecimal digits. If Entorhinal refuses cancellation, the command
 returns `{code:string, message:string}` and exits with status 1. `ckni --json` adds
 `schema:"ck.hub.join.cancel/v1"`; `ck --json` does not add a schema field.
+On a refusal, `detail.causes` accompanies the existing `code` and `message`.
 
 ### `ck.module.resources/v1`
 
@@ -1645,6 +1651,8 @@ and module health are `"unknown"`. Exit 0 means a report was rendered, not that
 the daemon, manager or roster was readable; exit 2 means no report could be
 rendered.
 
+`causes` is on the report for `manager_error`, inside `roster_error`, and on each `unfinished` row.
+
 `menu` is there only with `--quick`, and only when `source` is `"daemon"`. It is what the
 CortexKit menu shows of the modules, from the same reply of the service as `modules`.
 Each entry is `{module_id:string, display_name?:string, state:string, enabled:boolean,
@@ -1714,6 +1722,7 @@ Exit 2 is a refusal; a start refusal may still remove a stale stopped
 marker, reported in `marker_removed`. Exit 1 is a failure such as a survivor, an
 unreachable daemon after starting, or an unhealthy module. Start lists modules
 that were not health-checked at the deadline without failing on their account.
+`causes` is on the report for `refusal` and `manager_error`, inside `roster_error`, and on each survivor row with a `reason`.
 
 ### `ck.upgrade/v1`
 

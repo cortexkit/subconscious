@@ -56,12 +56,26 @@
   "stopped_marker": "absent",
   "unfinished": [
     {
+      "causes": [
+        {
+          "code": "unfinished_confirm_not_set_up",
+          "group": "settings",
+          "module": "ck"
+        }
+      ],
       "component": "operator_prompt",
       "in_setup": true,
       "name": "Verify it's you",
       "text": "CortexKit can't ask whether it's you on this computer, so nobody can confirm anything here."
     },
     {
+      "causes": [
+        {
+          "code": "unfinished_vault_protection",
+          "group": "permission",
+          "module": "ck"
+        }
+      ],
       "component": "operator_prompt",
       "in_setup": true,
       "name": "Saved keys",

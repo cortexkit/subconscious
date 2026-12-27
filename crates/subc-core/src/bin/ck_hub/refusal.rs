@@ -4,11 +4,13 @@
 //! it is, so no command, option or module ID belongs there. It says "main
 //! computer" for the hub.
 
+use cortexkit_causes::Cause;
 use subc_control::operator_prompt;
+use subc_core::causes::{self, hub};
 
 use super::super::ck_terminal_confirm::{reason_here, why_not_asked};
 use super::join::{Name, Stop};
-use super::{message, CallFailure, CkError, ErrorBody};
+use super::{callosum, message, CallFailure, CkError, ErrorBody, Value, REGISTRY};
 
 /// A refusal for the app.
 #[derive(Debug)]
@@ -19,6 +21,35 @@ pub(super) struct Refusal {
     pub(super) next: String,
     /// Whether the same command can succeed later.
     pub(super) retry: bool,
+    cause: Cause,
+    origin: Vec<Value>,
+    use_origin: bool,
+}
+
+impl Refusal {
+    pub(super) fn with_computer(mut self, name: &Name) -> Self {
+        if let Some(id) = &name.id {
+            self.cause = hub::thing(self.cause, "computer", id, name.given.as_deref());
+        }
+        self
+    }
+
+    pub(super) fn with_origin(mut self, origin: Vec<Value>) -> Self {
+        self.origin = origin;
+        self
+    }
+
+    pub(super) fn causes(&self, started: &str) -> Vec<Value> {
+        if self.use_origin {
+            if let Some(entry) = self.origin.iter().find(|entry| entry["module"] == REGISTRY) {
+                return vec![entry.clone()];
+            }
+        }
+        hub::preceded_by(
+            self.cause.clone().with_started(started),
+            self.origin.clone(),
+        )
+    }
 }
 
 const TRY_AGAIN: &str = "Wait a moment, then try again.";
@@ -32,11 +63,18 @@ pub(super) const PARTED: &str = "and your other computers changed their shared l
 const GOES_ON: &str = "Wait a moment, then try again. It goes on where it stopped.";
 
 fn later(code: &'static str, sentence: impl Into<String>, next: impl Into<String>) -> Refusal {
+    let definition = hub::DEFINITIONS
+        .iter()
+        .find(|definition| definition.code == code)
+        .expect("each join refusal has a cause definition");
     Refusal {
         code,
         sentence: sentence.into(),
         next: next.into(),
         retry: true,
+        cause: causes::new(*definition),
+        origin: Vec::new(),
+        use_origin: false,
     }
 }
 
@@ -142,8 +180,8 @@ pub(super) fn hub_changed(name: &str) -> Refusal {
     )
 }
 
-pub(super) fn pair_with_hub(name: Option<&str>) -> Refusal {
-    match name {
+pub(super) fn pair_with_hub(id: &str, name: Option<&str>) -> Refusal {
+    let mut app = match name {
         Some(name) => never(
             "pair_with_hub",
             format!("The main computer is {name}, and this computer isn't paired with it."),
@@ -154,7 +192,9 @@ pub(super) fn pair_with_hub(name: Option<&str>) -> Refusal {
             "This computer isn't paired with the main computer of your other computers.",
             "Pair with that one first, then join.",
         ),
-    }
+    };
+    app.cause = hub::computer(hub::PAIR_WITH_HUB, id, name);
+    app
 }
 
 pub(super) fn old_hub_unknown() -> Refusal {
@@ -166,10 +206,12 @@ pub(super) fn old_hub_unknown() -> Refusal {
 }
 
 /// Why Connected Devices didn't change the hub.
-pub(super) fn hub_change(error: &CallFailure, name: &str) -> Refusal {
+pub(super) fn hub_change(error: &CallFailure, name: &Name) -> Refusal {
     let refusal = match error {
         CallFailure::Refused(refusal) => refusal,
-        CallFailure::RouteUnavailable => return devices_unavailable(),
+        CallFailure::RouteRefused(_) => {
+            return devices_unavailable().with_origin(error.causes(callosum::MODULE))
+        }
         CallFailure::NoReply => {
             return later(
                 "hub_change_unconfirmed",
@@ -179,7 +221,7 @@ pub(super) fn hub_change(error: &CallFailure, name: &str) -> Refusal {
         }
     };
     let detail = refusal.detail.as_ref();
-    match refusal.code.as_str() {
+    let mut app = match refusal.code.as_str() {
         "fed_operator_confirmation_refused" => {
             match detail.and_then(|detail| detail["reason"].as_str()) {
                 None | Some("declined") => declined(),
@@ -199,15 +241,24 @@ pub(super) fn hub_change(error: &CallFailure, name: &str) -> Refusal {
         "fed_not_paired" => not_paired(),
         "fed_target_unavailable" => later(
             "computer_unavailable",
-            format!("{name} can't be reached right now."),
+            format!("{} can't be reached right now.", name.app),
             "Check that it's on and connected, then try again.",
-        ),
+        )
+        .with_computer(name),
         _ => later(
             "hub_change_refused",
             "Connected Devices didn't let this computer use the other main computer.",
             UP_TO_DATE,
         ),
+    };
+    if app.code == "asked_too_often" {
+        app.cause = hub::with_number(
+            app.cause,
+            "wait",
+            detail.and_then(|detail| detail["retry_after_ms"].as_u64()),
+        );
     }
+    app.with_origin(error.causes(callosum::MODULE))
 }
 
 /// Whether nobody was asked because another question is open on this computer.
@@ -239,42 +290,52 @@ fn app_only() -> Refusal {
 /// reason out and nothing on this computer explains it.
 fn cannot_verify(reason: Option<&str>) -> Refusal {
     let here = reason.is_none().then(reason_here).flatten();
-    let (sentence, next) = match reason.or(here.as_deref()) {
+    let (definition, sentence, next) = match reason.or(here.as_deref()) {
         Some("app_only") => return app_only(),
         Some("setup_required" | "operator_prompt_setup_required") => (
+            hub::VERIFY_NEEDS_SETUP,
             "This computer isn't set up yet to ask whether it's you.",
             "Go through setup once more and choose \"Do it now\" for \"Verify it's you\", then try again.",
         ),
         Some(operator_prompt::NO_POLKIT) => (
+            hub::VERIFY_NEEDS_SERVICE,
             "The part of Linux that asks whether it's you isn't running on this computer.",
             "Ask the administrator to install polkit, then try again.",
         ),
         Some(operator_prompt::ROOT_USER) => (
+            hub::VERIFY_ROOT_USER,
             "The CortexKit service runs as root here, and then nobody can be asked whether it's you.",
             "Let the service use your own account, then try again.",
         ),
         Some(operator_prompt::ACCOUNT_WITHOUT_PASSWORD) => (
+            hub::VERIFY_NEEDS_PASSWORD,
             "This account has no password, and \"Verify it's you\" needs one.",
             "Set a password for your account in the system's settings, then try again.",
         ),
         Some("no_presence") => (
+            hub::VERIFY_NO_PRESENCE,
             "This computer couldn't show the question whether it's you.",
             "Unlock its screen, then try again there.",
         ),
         Some("timeout" | "timed_out") => (
+            hub::VERIFY_TIMED_OUT,
             "Nobody answered the question whether it's you.",
             "Try again and answer it on this computer.",
         ),
         Some("busy") => (
+            hub::VERIFY_BUSY,
             "This computer is asking another question right now.",
             "Answer that one first, then try again.",
         ),
         _ => (
+            hub::CANNOT_VERIFY,
             "This computer couldn't verify that it's you.",
             "Try again when you're at this computer.",
         ),
     };
-    later("cannot_verify", sentence, next)
+    let mut app = later("cannot_verify", sentence, next);
+    app.cause = causes::new(definition);
+    app
 }
 
 pub(super) fn still_connecting(name: &str) -> Refusal {
@@ -353,9 +414,17 @@ pub(super) fn unconfirmed() -> Stop {
     )
 }
 
+pub(super) fn with_origin(mut stop: Stop, origin: Vec<Value>) -> Stop {
+    if let Stop::Refused { app, .. } = &mut stop {
+        app.origin = origin;
+    }
+    stop
+}
+
 pub(super) fn apply_failure(error: CallFailure, previous: Option<&Name>) -> Stop {
+    let origin = error.causes(REGISTRY);
     let CallFailure::Refused(refusal) = error else {
-        return unconfirmed();
+        return with_origin(unconfirmed(), origin);
     };
     let detail = refusal.detail.as_ref();
     let (terminal, app) = match refusal.code.as_str() {
@@ -390,16 +459,16 @@ pub(super) fn apply_failure(error: CallFailure, previous: Option<&Name>) -> Stop
         "operator_confirmation_busy" => {
             return refused(
                 message("Could not confirm the join. Check `ck hub status` before retrying."),
-                cannot_verify(Some("busy")),
+                cannot_verify(Some("busy")).with_origin(origin),
             )
         }
-        code => return join_refusal(code).unwrap_or_else(unconfirmed),
+        _ => return with_origin(join_refusal(&refusal).unwrap_or_else(unconfirmed), origin),
     };
-    refused(message(terminal), app)
+    refused(message(terminal), app.with_origin(origin))
 }
 
-pub(super) fn join_refusal(code: &str) -> Option<Stop> {
-    let (terminal, app) = match code {
+pub(super) fn join_refusal(refusal: &ErrorBody) -> Option<Stop> {
+    let (terminal, mut app) = match refusal.code.as_str() {
         "join_residence_unknown" => (
             "This computer hasn't confirmed where its Fonsos run yet, so run `ck hub join` again shortly.",
             later(
@@ -490,7 +559,11 @@ pub(super) fn join_refusal(code: &str) -> Option<Stop> {
         ),
         _ => return None,
     };
-    Some(refused(message(terminal), app))
+    app.use_origin = true;
+    Some(refused(
+        message(terminal),
+        app.with_origin(hub::relayed(refusal.detail.as_ref(), REGISTRY)),
+    ))
 }
 
 pub(super) fn pending_writes(refusal: &ErrorBody, previous: Option<&Name>) -> Stop {
@@ -529,12 +602,17 @@ pub(super) fn pending_writes(refusal: &ErrorBody, previous: Option<&Name>) -> St
         ),
         None => "Choose the computer again that was the main computer before, wait a moment, then join once more.".to_owned(),
     };
+    let mut app = later(
+        "pending_writes",
+        format!("This computer has {changes} saved yet with the main computer it used before."),
+        next,
+    );
+    app.cause = hub::with_number(app.cause, "count", count);
+    if let Some(previous) = previous {
+        app = app.with_computer(previous);
+    }
     refused(
         terminal,
-        later(
-            "pending_writes",
-            format!("This computer has {changes} saved yet with the main computer it used before."),
-            next,
-        ),
+        app.with_origin(hub::relayed(refusal.detail.as_ref(), REGISTRY)),
     )
 }

@@ -3,9 +3,241 @@
   "owner": "ck",
   "causes": [
     {
+      "code": "app_only",
+      "group": "permission",
+      "about": "This safety level does not allow the join from here. Use the app or review the safety level."
+    },
+    {
+      "code": "asked_too_often",
+      "group": "wait",
+      "about": "A recent decline paused the question. Wait for the pause to end.",
+      "values": [
+        {
+          "name": "wait",
+          "type": "duration",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "bad_args",
+      "group": "update",
+      "about": "This version does not understand the join request. Check for updates."
+    },
+    {
+      "code": "cancel_hub_unavailable",
+      "group": "connection",
+      "about": "The hub connection was not ready for cancellation. Wait a moment and try again."
+    },
+    {
+      "code": "cancel_unconfirmed",
+      "group": "connection",
+      "about": "The cancellation could not be confirmed. Check the hub status before retrying."
+    },
+    {
+      "code": "cancel_verify_declined",
+      "group": "permission",
+      "about": "Verification did not approve cancelling the join. Try again when you can verify."
+    },
+    {
+      "code": "cancel_verify_unavailable",
+      "group": "permission",
+      "about": "Verification could not be completed to cancel the join. Try again when you are at this computer."
+    },
+    {
+      "code": "cannot_verify",
+      "group": "permission",
+      "about": "Verification did not complete and the join was not approved. Try when you are at this computer."
+    },
+    {
+      "code": "ckni",
+      "group": "input",
+      "about": "The program for scripts cannot ask the questions needed to join. Join from the app instead."
+    },
+    {
+      "code": "computer_unavailable",
+      "group": "connection",
+      "about": "The chosen computer cannot be reached. Check that it is on and connected.",
+      "values": [
+        {
+          "name": "computer",
+          "type": "thing",
+          "of": "computer",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "contents_unread",
+      "group": "connection",
+      "about": "The records on this computer could not be read before joining. Wait a moment and try again."
+    },
+    {
+      "code": "declined",
+      "group": "permission",
+      "about": "The verification question did not approve joining. Try again when you can verify."
+    },
+    {
+      "code": "devices_unavailable",
+      "group": "connection",
+      "about": "Connected Devices did not answer or is not ready. Wait a moment and try again."
+    },
+    {
       "code": "download_damaged",
       "group": "connection",
       "about": "The download is damaged or differs from the release list. Download it again."
+    },
+    {
+      "code": "fonso_stays_behind",
+      "group": "other",
+      "about": "A Fonso stays behind because it runs on another computer. Review what will come along before joining.",
+      "values": [
+        {
+          "name": "fonso",
+          "type": "thing",
+          "of": "fonso",
+          "optional": true
+        },
+        {
+          "name": "name",
+          "type": "name",
+          "optional": true
+        },
+        {
+          "name": "computer",
+          "type": "thing",
+          "of": "computer",
+          "optional": true
+        },
+        {
+          "name": "computer_name",
+          "type": "name",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "hub_change_refused",
+      "group": "other",
+      "about": "Connected Devices refused to select the other main computer. Check for updates on all computers."
+    },
+    {
+      "code": "hub_change_unconfirmed",
+      "group": "connection",
+      "about": "The change of main computer could not be confirmed. Check hub status before trying again."
+    },
+    {
+      "code": "hub_changed",
+      "group": "settings",
+      "about": "The other computer changed its main computer while you were joining. Review the new choice before trying again.",
+      "values": [
+        {
+          "name": "computer",
+          "type": "thing",
+          "of": "computer",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "hub_not_named",
+      "group": "connection",
+      "about": "The other computer has not yet said which main computer it uses. Check that it is on and connected.",
+      "values": [
+        {
+          "name": "computer",
+          "type": "thing",
+          "of": "computer",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "hub_peer_away",
+      "group": "connection",
+      "about": "This computer cannot reach the main computer. Shared projects do not change here until it reconnects.",
+      "values": [
+        {
+          "name": "computer",
+          "type": "thing",
+          "of": "computer",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "hub_signed_out",
+      "group": "sign_in",
+      "about": "This computer is signed out and can only reach computers on the same network. Sign in on this computer.",
+      "values": [
+        {
+          "name": "computer",
+          "type": "thing",
+          "of": "computer",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "hub_unavailable",
+      "group": "connection",
+      "about": "The fleet's main computer did not answer. Check that it is on and connected.",
+      "values": [
+        {
+          "name": "computer",
+          "type": "thing",
+          "of": "computer",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "hub_unknown",
+      "group": "update",
+      "about": "The other computer did not say clearly which main computer it uses. Check for updates on all computers.",
+      "values": [
+        {
+          "name": "computer",
+          "type": "thing",
+          "of": "computer",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "hub_verify_busy",
+      "group": "wait",
+      "about": "A verification question is already open. Answer it before trying again."
+    },
+    {
+      "code": "hub_verify_needs_password",
+      "group": "sign_in",
+      "about": "The account on this computer has no password. Set a password to allow verification."
+    },
+    {
+      "code": "hub_verify_needs_service",
+      "group": "settings",
+      "about": "Linux is missing the part that asks for a password. Ask the administrator to install it."
+    },
+    {
+      "code": "hub_verify_needs_setup",
+      "group": "settings",
+      "about": "This computer is not set up to ask whether it is you. Finish verification setup."
+    },
+    {
+      "code": "hub_verify_no_presence",
+      "group": "permission",
+      "about": "The verification question could not be shown. Unlock the screen and try again there."
+    },
+    {
+      "code": "hub_verify_root_user",
+      "group": "permission",
+      "about": "The service is running as the administrator account and cannot verify you. Let it run under your own account."
+    },
+    {
+      "code": "hub_verify_timed_out",
+      "group": "permission",
+      "about": "Nobody answered the verification question. Try again and answer it at this computer."
     },
     {
       "code": "installer_too_new",
@@ -13,9 +245,401 @@
       "about": "The available release is older than this installer can use. Try again later."
     },
     {
+      "code": "join_agent_archived_in_fleet",
+      "group": "settings",
+      "about": "A Fonso is archived in the other fleet. Restore it there before joining."
+    },
+    {
+      "code": "join_agent_conflict",
+      "group": "other",
+      "about": "A Fonso's role or relationships disagree between the computers. Send a problem report."
+    },
+    {
+      "code": "join_agent_held_in_fleet",
+      "group": "other",
+      "about": "Another computer in the fleet already runs a Fonso that would come along. Send a problem report."
+    },
+    {
+      "code": "join_agent_name_unavailable",
+      "group": "input",
+      "about": "No free name was found for a Fonso joining the fleet. Rename it on this computer."
+    },
+    {
+      "code": "join_agent_retired_in_fleet",
+      "group": "settings",
+      "about": "A Fonso active here is retired in the other fleet. Retire it here before trying again."
+    },
+    {
+      "code": "join_archived_agents_present",
+      "group": "settings",
+      "about": "An archived Fonso on this computer cannot come along. Restore it before joining."
+    },
+    {
+      "code": "join_hub_replaced",
+      "group": "settings",
+      "about": "This join belongs to the main computer you used before. Select it again before retrying."
+    },
+    {
+      "code": "join_member_removed",
+      "group": "permission",
+      "about": "This computer was removed from the other fleet. Let it in again there before retrying."
+    },
+    {
+      "code": "join_not_cancellable",
+      "group": "wait",
+      "about": "The join has begun and can only finish. Check hub status for progress."
+    },
+    {
+      "code": "join_record_refused",
+      "group": "other",
+      "about": "The other fleet would not accept a record from this computer. Send a problem report."
+    },
+    {
+      "code": "join_residence_unknown",
+      "group": "wait",
+      "about": "This computer has not confirmed where its Fonsos run. Wait a moment and try again."
+    },
+    {
+      "code": "join_unconfirmed",
+      "group": "connection",
+      "about": "The join could not be confirmed. Check hub status before trying again."
+    },
+    {
+      "code": "lists_parted",
+      "group": "update",
+      "about": "The shared lists changed separately after a common beginning. Nothing is lost, but this version cannot join them.",
+      "values": [
+        {
+          "name": "computer",
+          "type": "thing",
+          "of": "computer",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "move_wait_expired",
+      "group": "wait",
+      "about": "The hub move is still going on after the wait ended. Check hub status for progress."
+    },
+    {
+      "code": "move_waits_for_join",
+      "group": "settings",
+      "about": "The move cannot finish because the new main computer does not know the computers belong together. You can move back.",
+      "values": [
+        {
+          "name": "computer",
+          "type": "thing",
+          "of": "computer",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "needs_pairing_again",
+      "group": "connection",
+      "about": "This computer was removed from the account and came back. Pair it again to reconnect.",
+      "values": [
+        {
+          "name": "computer",
+          "type": "thing",
+          "of": "computer",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "no_join_pending",
+      "group": "not_found",
+      "about": "No join is waiting for confirmation any more. Start a new join if needed."
+    },
+    {
+      "code": "not_installed",
+      "group": "not_found",
+      "about": "CortexKit is not set up on this computer. Finish setup before joining."
+    },
+    {
+      "code": "not_paired",
+      "group": "connection",
+      "about": "The chosen computer is not paired with this one. Pair the computers before joining."
+    },
+    {
+      "code": "nothing_to_cancel",
+      "group": "not_found",
+      "about": "No confirmed hub join is waiting to be cancelled."
+    },
+    {
+      "code": "old_hub_unknown",
+      "group": "connection",
+      "about": "This computer could not say which main computer it uses. Wait a moment and try again."
+    },
+    {
       "code": "other_installer_running",
       "group": "wait",
       "about": "Another installer is changing this installation. Wait for it to finish and try again."
+    },
+    {
+      "code": "pair_with_hub",
+      "group": "connection",
+      "about": "This computer is not paired with the fleet's main computer. Pair with it before joining.",
+      "values": [
+        {
+          "name": "computer",
+          "type": "thing",
+          "of": "computer",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "pending_writes",
+      "group": "wait",
+      "about": "The earlier main computer has not confirmed some changes. Select it again and let the changes reach it before joining.",
+      "values": [
+        {
+          "name": "computer",
+          "type": "thing",
+          "of": "computer",
+          "optional": true
+        },
+        {
+          "name": "count",
+          "type": "count",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "report_changed",
+      "group": "wait",
+      "about": "What comes along changed after the report was shown. Review the new list before trying again."
+    },
+    {
+      "code": "report_of_another_hub",
+      "group": "settings",
+      "about": "The report of what comes along is for another main computer. Check hub status before retrying."
+    },
+    {
+      "code": "report_timeout",
+      "group": "connection",
+      "about": "This computer uses the new main computer, but the other computers have not let it in. Check that the main computer is awake and connected.",
+      "values": [
+        {
+          "name": "computer",
+          "type": "thing",
+          "of": "computer",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "report_unreadable",
+      "group": "connection",
+      "about": "The report of what comes along could not be read. Wait a moment and try again."
+    },
+    {
+      "code": "service_not_running",
+      "group": "connection",
+      "about": "The CortexKit service is not running on this computer. Start it before trying again."
+    },
+    {
+      "code": "several_computers",
+      "group": "input",
+      "about": "Several paired computers have that name. Rename one and try again."
+    },
+    {
+      "code": "stack_container_unproven",
+      "group": "other",
+      "about": "A program was not stopped because CortexKit could not verify that it still runs inside this installation.",
+      "values": [
+        {
+          "name": "program",
+          "type": "thing",
+          "of": "program",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "stack_executable_changed",
+      "group": "other",
+      "about": "A program was not stopped because it no longer matches the one CortexKit started.",
+      "values": [
+        {
+          "name": "program",
+          "type": "thing",
+          "of": "program",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "stack_identity_unreadable",
+      "group": "other",
+      "about": "A program was not stopped because CortexKit could not read its identity.",
+      "values": [
+        {
+          "name": "program",
+          "type": "thing",
+          "of": "program",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "stack_manager_error",
+      "group": "other",
+      "about": "The system service manager did not report or perform what CortexKit asked. Check whether it is available."
+    },
+    {
+      "code": "stack_presence_declined",
+      "group": "permission",
+      "about": "Verification did not approve the request to start or stop CortexKit. Try again when you can verify."
+    },
+    {
+      "code": "stack_presence_unavailable",
+      "group": "permission",
+      "about": "The computer could not complete verification for the stack command. Try where you can verify."
+    },
+    {
+      "code": "stack_roster_malformed",
+      "group": "disk",
+      "about": "The record of processes CortexKit started is damaged. Let CortexKit check this installation."
+    },
+    {
+      "code": "stack_roster_unknown_version",
+      "group": "update",
+      "about": "This version does not understand the record of processes CortexKit started. Check whether CortexKit is up to date.",
+      "values": [
+        {
+          "name": "version",
+          "type": "count",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "stack_roster_unreadable",
+      "group": "disk",
+      "about": "The record of processes CortexKit started could not be read. Let CortexKit check this installation."
+    },
+    {
+      "code": "status_unread",
+      "group": "connection",
+      "about": "CortexKit could not check for a waiting join. Wait a moment and try again."
+    },
+    {
+      "code": "still_connecting",
+      "group": "wait",
+      "about": "This computer is still connecting to the main computer. Check that it is on and connected.",
+      "values": [
+        {
+          "name": "computer",
+          "type": "thing",
+          "of": "computer",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "code": "unfinished_app_protection",
+      "group": "permission",
+      "about": "System protection is off, so the app does not connect and commands cannot use saved keys. Finish setup to enable protection."
+    },
+    {
+      "code": "unfinished_command_limits",
+      "group": "permission",
+      "about": "A program needed to enforce command limits is missing. Finish setup to get that protection."
+    },
+    {
+      "code": "unfinished_confirm_needs_password",
+      "group": "sign_in",
+      "about": "This system account has no password to verify. Set a password on this computer."
+    },
+    {
+      "code": "unfinished_confirm_needs_service",
+      "group": "settings",
+      "about": "The part of Linux that asks for a password is not available. Ask the administrator to install it."
+    },
+    {
+      "code": "unfinished_confirm_not_set_up",
+      "group": "settings",
+      "about": "This computer cannot ask whether it is you yet. Finish verification setup."
+    },
+    {
+      "code": "unfinished_confirm_outdated",
+      "group": "settings",
+      "about": "You can confirm only at this computer's own screen until verification setup is updated. Finish setting it up."
+    },
+    {
+      "code": "unfinished_powershell",
+      "group": "not_found",
+      "about": "PowerShell 7 is missing, so Fonsos cannot run commands. Finish setup to install it."
+    },
+    {
+      "code": "unfinished_ranking_model",
+      "group": "not_found",
+      "about": "Search finds by meaning but cannot use its second model to sort results. Finish setup to download it."
+    },
+    {
+      "code": "unfinished_recovery_key_change",
+      "group": "wait",
+      "about": "A recovery key change is not finished yet. Review your recovery key."
+    },
+    {
+      "code": "unfinished_recovery_key_conflict",
+      "group": "settings",
+      "about": "Your computers keep different recovery keys. Review which keys are kept."
+    },
+    {
+      "code": "unfinished_recovery_key_elsewhere",
+      "group": "settings",
+      "about": "This computer has no recovery key, but another one does. Use the existing key here."
+    },
+    {
+      "code": "unfinished_recovery_key_missing",
+      "group": "not_found",
+      "about": "None of your computers has a recovery key. Make one to recover the vault if its saved key is lost."
+    },
+    {
+      "code": "unfinished_recovery_key_unheard",
+      "group": "connection",
+      "about": "This computer has no recovery key and another computer has not answered. Check your other computers before making a key."
+    },
+    {
+      "code": "unfinished_safety_level",
+      "group": "settings",
+      "about": "No safety level is chosen. Finish setup to choose what your Fonsos can do."
+    },
+    {
+      "code": "unfinished_search_models",
+      "group": "not_found",
+      "about": "Search works by exact words only because models for search by meaning are missing. Finish setup to download them."
+    },
+    {
+      "code": "unfinished_setup_cut_off",
+      "group": "settings",
+      "about": "Setup ended before it finished and parts may be missing. Finish setup."
+    },
+    {
+      "code": "unfinished_vault_closed",
+      "group": "vault_locked",
+      "about": "The vault is closed for a reason other than needing its password. Check what the vault reports."
+    },
+    {
+      "code": "unfinished_vault_locked",
+      "group": "vault_locked",
+      "about": "The vault has been locked since this computer started. Enter its password on this computer."
+    },
+    {
+      "code": "unfinished_vault_missing",
+      "group": "not_found",
+      "about": "The vault is not set up, so Fonsos cannot use saved keys here. Finish setup."
+    },
+    {
+      "code": "unfinished_vault_protection",
+      "group": "permission",
+      "about": "System protection is off, so commands cannot use saved keys. Finish setup to enable protection."
     }
   ]
 }

@@ -1,6 +1,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use cortexkit_causes::Started;
 use serde::{Deserialize, Serialize};
+use subc_core::causes::{self, hub};
 
 use super::super::ck_terminal_confirm::why_not_asked;
 use super::refusal::{
@@ -168,6 +170,8 @@ pub(super) struct Name {
     pub(super) terminal: String,
     pub(super) app: String,
     pub(super) this_computer: bool,
+    pub(super) id: Option<String>,
+    pub(super) given: Option<String>,
 }
 
 /// What begins now.
@@ -346,7 +350,10 @@ fn fleet_hub<'a>(roster: &'a status::Roster, computer: &str) -> Result<Option<&'
     let computer = target(roster, computer)?;
     let claimed = computer.conflicting_hub().map_err(|terminal| {
         let name = computer.name_for_output();
-        refused(terminal, refusal::hub_unknown(&name.app))
+        refused(
+            terminal,
+            refusal::hub_unknown(&name.app).with_computer(&name),
+        )
     })?;
     let unpaired = roster.unpaired_hub.as_ref();
     Ok(claimed
@@ -409,7 +416,7 @@ pub(super) async fn follow(
         let name = target(&roster, computer)?.name_for_output();
         return Err(refused(
             message("Not joined: the other computer hasn't named its hub yet. Check that it's on and connected, then try again."),
-            refusal::hub_not_named(&name.app),
+            refusal::hub_not_named(&name.app).with_computer(&name),
         ));
     };
     let hub = roster.computer_by_fingerprint(&fleet).ok_or_else(|| {
@@ -421,7 +428,7 @@ pub(super) async fn follow(
         let shown = terminal_safe_string(name.unwrap_or(&fleet));
         refused(
             message(format!("Pair with {shown} first.")),
-            refusal::pair_with_hub(name),
+            refusal::pair_with_hub(&fleet, name),
         )
     })?;
     let name = hub.name_for_output();
@@ -457,9 +464,11 @@ pub(super) async fn follow(
     }
     if front.ask(&name)? {
         // Nobody knows how long the question was open.
-        roster = status::read_roster(calls)
+        roster = status::read_roster_with_causes(calls)
             .await
-            .map_err(|terminal| refused(terminal, refusal::devices_unavailable()))?;
+            .map_err(|(terminal, origin)| {
+                refused(terminal, refusal::devices_unavailable().with_origin(origin))
+            })?;
         let current = current_hub(&roster)?;
         if current == Some(&fleet) {
             front.hub_changed(true);
@@ -482,6 +491,8 @@ pub(super) async fn follow(
                 terminal: fp.to_owned(),
                 app: status::UNNAMED.to_owned(),
                 this_computer: false,
+                id: Some(fp.to_owned()),
+                given: None,
             },
             |computer| Name {
                 terminal: computer.display_name_or_fingerprint(),
@@ -489,9 +500,11 @@ pub(super) async fn follow(
             },
         )
     });
-    let old = status::old_hub_id(calls, "Not joined")
+    let old = status::old_hub_id_with_causes(calls, "Not joined")
         .await
-        .map_err(|terminal| refused(terminal, refusal::old_hub_unknown()))?;
+        .map_err(|(terminal, origin)| {
+            refused(terminal, refusal::old_hub_unknown().with_origin(origin))
+        })?;
     front.hub_changed(true);
     let choice = json!({"fingerprint": fleet});
     let step = |asks| Step::ChoosingHub { name: &name, asks };
@@ -505,7 +518,7 @@ pub(super) async fn follow(
         front.hub_changed(matches!(error, CallFailure::NoReply));
         return Err(refused(
             switch_failure("Not joined", &error),
-            refusal::hub_change(&error, &name.app),
+            refusal::hub_change(&error, &name),
         ));
     }
     let snapshot = snapshot.insert(ResultSnapshot {
@@ -525,7 +538,7 @@ pub(super) async fn follow(
                 Ok(()) => Stop::Stays,
                 Err(error) => refused(
                     switch_failure("Not joined", &error),
-                    refusal::hub_change(&error, &name.app),
+                    refusal::hub_change(&error, &name),
                 ),
             });
         }
@@ -535,7 +548,7 @@ pub(super) async fn follow(
                 CkError::RenderedExit {
                     exit_code: TIMEOUT_EXIT_CODE,
                 },
-                still_connecting(&name.app),
+                still_connecting(&name.app).with_computer(&name),
             ));
         }
     };
@@ -547,7 +560,7 @@ pub(super) async fn follow(
 fn hub_changed(name: &Name) -> Stop {
     refused(
         message("Not joined: the other computer uses another hub now."),
-        refusal::hub_changed(&name.app),
+        refusal::hub_changed(&name.app).with_computer(name),
     )
 }
 
@@ -583,7 +596,7 @@ async fn wait_for_first_claim(
         let name = computer.name_for_output();
         return Err(refused(
             message("Not joined: the other computer isn't connected."),
-            refusal::hub_not_named(&name.app),
+            refusal::hub_not_named(&name.app).with_computer(&name),
         ));
     }
     Ok(())
@@ -670,7 +683,7 @@ pub(super) async fn follow_running(
     // A computer that is its own hub, or has none, isn't on its way to another
     // one. It can still have a join to finish.
     if hub.is_none_or(|hub| hub.this_computer) {
-        let status = read_join_status(calls).await.map_err(|_| status_unread())?;
+        let status = read_join_status(calls).await.map_err(status_unread)?;
         if !matches!(status.state, JoinState::JoinPending | JoinState::Applying) {
             return Err(Stop::AlreadyJoined);
         }
@@ -680,6 +693,8 @@ pub(super) async fn follow_running(
             terminal: status::UNNAMED.to_owned(),
             app: status::UNNAMED.to_owned(),
             this_computer: false,
+            id: None,
+            given: None,
         },
         status::Computer::name_for_output,
     );
@@ -713,9 +728,22 @@ pub(super) async fn cancel(
                 _ => UNCONFIRMED,
             };
             if output.json_output.enabled {
+                let (definition, started) = match code {
+                    "no_join_pending" => (hub::NOTHING_TO_CANCEL, Started::NO),
+                    "join_not_cancellable" => (hub::JOIN_NOT_CANCELLABLE, Started::NO),
+                    "operator_declined" => (hub::CANCEL_VERIFY_DECLINED, Started::NO),
+                    "operator_presence_unavailable" => {
+                        (hub::CANCEL_VERIFY_UNAVAILABLE, Started::NO)
+                    }
+                    "hub_unavailable" => (hub::CANCEL_HUB_UNAVAILABLE, Started::NO),
+                    _ => (hub::CANCEL_UNCONFIRMED, Started::UNKNOWN),
+                };
+                let cause = causes::new(definition).with_started(started);
+                let causes =
+                    hub::preceded_by(cause, hub::relayed(refusal.detail.as_ref(), REGISTRY));
                 let value = output
                     .json_output
-                    .value(&json!({"code": code, "message": reason}));
+                    .value(&json!({"code": code, "message": reason, "detail": {"causes": causes}}));
                 output_line(output.out, format_args!("{}", format_json_output(&value)?))?;
             } else if verbose {
                 output_line(output.err, format_args!("{reason}"))?;
@@ -767,7 +795,7 @@ async fn resume(
     }
     Err(refused(
         message(STILL_CONNECTING),
-        still_connecting(&name.app),
+        still_connecting(&name.app).with_computer(name),
     ))
 }
 
@@ -779,7 +807,7 @@ async fn resume_now(calls: &mut impl ModuleCalls) -> Result<Option<(String, Join
     let Some(id) = bus.linked_id() else {
         return Ok(None);
     };
-    let status = read_join_status(calls).await.map_err(|_| status_unread())?;
+    let status = read_join_status(calls).await.map_err(status_unread)?;
     match status.state {
         JoinState::None | JoinState::Done => {
             if status::has_records_of(calls, id).await {
@@ -795,10 +823,10 @@ async fn resume_now(calls: &mut impl ModuleCalls) -> Result<Option<(String, Join
     }
 }
 
-fn status_unread() -> Stop {
+fn status_unread(error: CallFailure) -> Stop {
     refused(
         message("Could not check whether a join is waiting. Try again shortly."),
-        refusal::status_unread(),
+        refusal::status_unread().with_origin(error.causes(REGISTRY)),
     )
 }
 
@@ -934,12 +962,21 @@ async fn await_report(
                 "hub_unavailable" => {
                     return Err(refused(
                         message("The fleet's hub did not answer. Try again when it reconnects."),
-                        refusal::hub_unavailable(&name.app),
+                        refusal::hub_unavailable(&name.app)
+                            .with_computer(name)
+                            .with_origin(hub::relayed(refusal.detail.as_ref(), REGISTRY)),
                     ))
                 }
-                code => return Err(join_refusal(code).unwrap_or_else(unreadable)),
+                _ => {
+                    return Err(join_refusal(&refusal).unwrap_or_else(|| {
+                        refusal::with_origin(
+                            unreadable(),
+                            hub::relayed(refusal.detail.as_ref(), REGISTRY),
+                        )
+                    }))
+                }
             },
-            Err(_) => return Err(unreadable()),
+            Err(error) => return Err(refusal::with_origin(unreadable(), error.causes(REGISTRY))),
         }
         let records = time::timeout_at(poll.deadline, status::records_on(calls, hub_id)).await;
         match records {
@@ -978,7 +1015,7 @@ async fn join(
                     CkError::RenderedExit {
                         exit_code: TIMEOUT_EXIT_CODE,
                     },
-                    refusal::report_timeout(&name.app),
+                    refusal::report_timeout(&name.app).with_computer(name),
                 ));
             }
         };

@@ -1,8 +1,14 @@
-use serde::Serialize;
-use subc_control::{SupervisorEntry, SupervisorHealthStatus};
+use cortexkit_causes::Started;
+use serde::{Serialize, Serializer};
+use serde_json::{json, Value};
+use subc_control::{
+    operator_prompt::{OperatorPromptState, NO_POLKIT},
+    SupervisorEntry, SupervisorHealthStatus,
+};
 use subc_daemon::{ExecutableIdentity, RecordReadError};
 
-use crate::setup::left_over::{terminal_block, LeftOver};
+use crate::causes::{self, hub};
+use crate::setup::left_over::{terminal_block, LeftOver, RecoveryKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -72,6 +78,7 @@ pub enum SurvivorReason {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(remote = "Self")]
 pub struct Survivor {
     pub name: String,
     pub pid: u32,
@@ -79,6 +86,23 @@ pub struct Survivor {
     pub executable: Option<ExecutableIdentity>,
     pub state: SurvivorState,
     pub reason: Option<SurvivorReason>,
+}
+
+impl Serialize for Survivor {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut row = Self::serialize(self, serde_json::value::Serializer)
+            .map_err(serde::ser::Error::custom)?;
+        if let Some(reason) = self.reason {
+            let definition = match reason {
+                SurvivorReason::IdentityUnreadable => hub::STACK_IDENTITY_UNREADABLE,
+                SurvivorReason::ExecutableChanged => hub::STACK_EXECUTABLE_CHANGED,
+                SurvivorReason::ContainerUnproven => hub::STACK_CONTAINER_UNPROVEN,
+            };
+            let cause = hub::thing(causes::new(definition), "program", &self.name, None);
+            row["causes"] = json!([cause]);
+        }
+        row.serialize(serializer)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -90,10 +114,30 @@ pub enum RosterErrorKind {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(remote = "Self")]
 pub struct RosterError {
     pub kind: RosterErrorKind,
     pub version: Option<u32>,
     pub message: String,
+}
+
+impl Serialize for RosterError {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut row = Self::serialize(self, serde_json::value::Serializer)
+            .map_err(serde::ser::Error::custom)?;
+        let definition = match self.kind {
+            RosterErrorKind::Unreadable => hub::STACK_ROSTER_UNREADABLE,
+            RosterErrorKind::Malformed => hub::STACK_ROSTER_MALFORMED,
+            RosterErrorKind::UnknownVersion => hub::STACK_ROSTER_UNKNOWN_VERSION,
+        };
+        let cause = hub::with_number(
+            causes::new(definition),
+            "version",
+            self.version.map(u64::from),
+        );
+        row["causes"] = json!([cause]);
+        row.serialize(serializer)
+    }
 }
 
 impl From<RecordReadError> for RosterError {
@@ -157,6 +201,7 @@ impl From<&SupervisorEntry> for MenuModule {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(remote = "Self")]
 pub struct StackStatus {
     schema: &'static str,
     pub source: Source,
@@ -181,6 +226,67 @@ pub struct StackStatus {
     /// `ck` fills it in, because it asks more than the service manager and the
     /// service.
     pub unfinished: Option<Vec<LeftOver>>,
+    #[serde(skip)]
+    vault_causes: Vec<Value>,
+}
+
+impl Serialize for StackStatus {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut report = Self::serialize(self, serde_json::value::Serializer)
+            .map_err(serde::ser::Error::custom)?;
+        if self.manager_error.is_some() {
+            report["causes"] = json!([causes::new(hub::STACK_MANAGER_ERROR)]);
+        }
+        if let (Some(items), Some(rows)) = (&self.unfinished, report["unfinished"].as_array_mut()) {
+            for (item, row) in items.iter().zip(rows) {
+                row["causes"] = json!(unfinished_causes(item, &self.vault_causes));
+            }
+        }
+        report.serialize(serializer)
+    }
+}
+
+fn unfinished_causes(item: &LeftOver, vault_causes: &[Value]) -> Vec<Value> {
+    let definition = match item {
+        LeftOver::CutOff => hub::UNFINISHED_SETUP_CUT_OFF,
+        LeftOver::NoVault => hub::UNFINISHED_VAULT_MISSING,
+        LeftOver::VaultLocked => hub::UNFINISHED_VAULT_LOCKED,
+        LeftOver::VaultClosed(_) => hub::UNFINISHED_VAULT_CLOSED,
+        LeftOver::Confirm(missing) if missing.rule && missing.outdated => {
+            hub::UNFINISHED_CONFIRM_OUTDATED
+        }
+        LeftOver::Confirm(missing)
+            if !missing.rule && missing.prompt.state == OperatorPromptState::PasswordMissing =>
+        {
+            hub::UNFINISHED_CONFIRM_NEEDS_PASSWORD
+        }
+        LeftOver::Confirm(missing)
+            if !missing.rule && missing.prompt.reason.as_deref() == Some(NO_POLKIT) =>
+        {
+            hub::UNFINISHED_CONFIRM_NEEDS_SERVICE
+        }
+        LeftOver::Confirm(_) => hub::UNFINISHED_CONFIRM_NOT_SET_UP,
+        LeftOver::Protection { app: true } => hub::UNFINISHED_APP_PROTECTION,
+        LeftOver::Protection { app: false } => hub::UNFINISHED_VAULT_PROTECTION,
+        LeftOver::Limits => hub::UNFINISHED_COMMAND_LIMITS,
+        LeftOver::PowerShell => hub::UNFINISHED_POWERSHELL,
+        LeftOver::SafetyLevel => hub::UNFINISHED_SAFETY_LEVEL,
+        LeftOver::RecoveryKey(reason) => match reason {
+            RecoveryKey::Nowhere => hub::UNFINISHED_RECOVERY_KEY_MISSING,
+            RecoveryKey::Elsewhere(_) => hub::UNFINISHED_RECOVERY_KEY_ELSEWHERE,
+            RecoveryKey::Unheard => hub::UNFINISHED_RECOVERY_KEY_UNHEARD,
+            RecoveryKey::ChangePending => hub::UNFINISHED_RECOVERY_KEY_CHANGE,
+            RecoveryKey::Conflict => hub::UNFINISHED_RECOVERY_KEY_CONFLICT,
+        },
+        LeftOver::SearchModels => hub::UNFINISHED_SEARCH_MODELS,
+        LeftOver::RankingModel => hub::UNFINISHED_RANKING_MODEL,
+    };
+    let origin = if matches!(item, LeftOver::VaultLocked | LeftOver::VaultClosed(_)) {
+        vault_causes.to_vec()
+    } else {
+        Vec::new()
+    };
+    hub::preceded_by(causes::new(definition), origin)
 }
 
 impl StackStatus {
@@ -205,7 +311,12 @@ impl StackStatus {
             modules: Vec::new(),
             menu: None,
             unfinished: None,
+            vault_causes: Vec::new(),
         }
+    }
+
+    pub fn set_unfinished_vault_health(&mut self, health: Option<&Value>) {
+        self.vault_causes = hub::relayed(health, "claustrum");
     }
 
     pub fn human(&self) -> String {
@@ -293,6 +404,7 @@ pub enum StackRefusal {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(remote = "Self")]
 pub struct StackResult {
     pub(super) schema: &'static str,
     pub exit: u8,
@@ -313,6 +425,28 @@ pub struct StackResult {
     /// The wait ended because the service manager gave up, not at the deadline.
     #[serde(skip)]
     pub(super) start_failed: bool,
+}
+
+impl Serialize for StackResult {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut report = Self::serialize(self, serde_json::value::Serializer)
+            .map_err(serde::ser::Error::custom)?;
+        let mut entries = Vec::new();
+        if let Some(refusal) = self.refusal {
+            let definition = match refusal {
+                StackRefusal::PresenceDeclined => hub::STACK_PRESENCE_DECLINED,
+                StackRefusal::PresenceUnavailable => hub::STACK_PRESENCE_UNAVAILABLE,
+            };
+            entries.push(causes::new(definition).with_started(Started::NO));
+        }
+        if self.manager_error.is_some() {
+            entries.push(causes::new(hub::STACK_MANAGER_ERROR));
+        }
+        if !entries.is_empty() {
+            report["causes"] = json!(entries);
+        }
+        report.serialize(serializer)
+    }
 }
 
 impl Default for StackResult {
@@ -487,6 +621,81 @@ mod tests {
     use LoginStartState::{Off, On};
     use ManagerState::{Loaded, NotLoaded, Running};
     use MarkerState::{Absent, Present, Stale};
+
+    #[test]
+    fn stack_causes_keep_existing_fields_and_use_the_correct_objects() {
+        let report = StackResult {
+            refusal: Some(StackRefusal::PresenceDeclined),
+            manager_error: Some("/example/manager: no answer".into()),
+            roster_error: Some(RosterError {
+                kind: RosterErrorKind::UnknownVersion,
+                version: Some(12),
+                message: "unknown roster version 12".into(),
+            }),
+            survivors: vec![Survivor {
+                name: "example".into(),
+                pid: 70,
+                start_time: None,
+                executable: None,
+                state: SurvivorState::Indeterminate,
+                reason: Some(SurvivorReason::ExecutableChanged),
+            }],
+            ..StackResult::refused("Please verify it is you")
+        };
+        let value = serde_json::to_value(report).unwrap();
+        assert_eq!(value["refusal"], "presence_declined");
+        assert_eq!(value["manager_error"], "/example/manager: no answer");
+        assert_eq!(
+            value["causes"],
+            json!([
+                {"code":"stack_presence_declined","group":"permission","module":"ck","started":"no"},
+                {"code":"stack_manager_error","group":"other","module":"ck"}
+            ])
+        );
+        assert_eq!(
+            value["roster_error"]["causes"],
+            json!([
+                {"code":"stack_roster_unknown_version","group":"update","module":"ck","values":{"version":12}}
+            ])
+        );
+        assert_eq!(
+            value["survivors"][0]["causes"],
+            json!([
+                {"code":"stack_executable_changed","group":"other","module":"ck","values":{"program":{"id":"example"}}}
+            ])
+        );
+        let clean = serde_json::to_value(StackResult::default()).unwrap();
+        assert!(clean.get("causes").is_none());
+    }
+
+    #[test]
+    fn stack_causes_attach_health_only_to_the_unfinished_vault_row() {
+        let mut status = StackStatus::new(Running, Absent, On);
+        status.manager_error = Some("no reply".into());
+        status.unfinished = Some(vec![
+            LeftOver::VaultClosed("The vault cannot open.".into()),
+            LeftOver::Protection { app: false },
+        ]);
+        status.set_unfinished_vault_health(Some(&json!({"causes":[
+            {"code":"key_lost","group":"disk","future":42}
+        ]})));
+        let value = serde_json::to_value(status).unwrap();
+        assert_eq!(value["causes"][0]["code"], "stack_manager_error");
+        assert_eq!(value["unfinished"][0]["text"], "The vault cannot open.");
+        assert_eq!(
+            value["unfinished"][0]["causes"],
+            json!([
+                {"code":"unfinished_vault_closed","group":"vault_locked","module":"ck"},
+                {"code":"key_lost","group":"disk","module":"claustrum","future":42}
+            ])
+        );
+        assert_eq!(
+            value["unfinished"][1]["causes"],
+            json!([
+                {"code":"unfinished_vault_protection","group":"permission","module":"ck"}
+            ])
+        );
+    }
 
     /// Any further problem means that the service may still run, or that nobody
     /// could tell: then a restart must not start a second one.

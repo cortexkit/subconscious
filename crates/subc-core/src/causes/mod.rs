@@ -1,5 +1,6 @@
 use cortexkit_causes::{Cause, StaticCauseDefinition as Definition};
 
+pub mod hub;
 #[cfg(test)]
 mod setup;
 
@@ -19,7 +20,11 @@ mod tests {
 
     #[test]
     fn ck_causes_catalog_matches_definitions() {
-        let compiled = StaticCauseList::new(OWNER, setup::DEFINITIONS).to_list();
+        let mut definitions = setup::DEFINITIONS.to_vec();
+        definitions.extend_from_slice(hub::DEFINITIONS);
+        definitions.sort_by_key(|definition| definition.code);
+        let mut compiled = StaticCauseList::new(OWNER, &[]).to_list();
+        compiled.causes = definitions.iter().map(Into::into).collect();
         compiled.check().unwrap();
         let published = CauseList::parse(CAUSES_JSON).unwrap();
         assert_eq!(published, compiled);

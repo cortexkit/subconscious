@@ -18,20 +18,25 @@ pub(super) struct Before {
 
 /// `None` if the registry's answer is missing or can't be understood.
 pub(super) async fn read(calls: &mut impl ModuleCalls) -> Option<Before> {
+    read_with_causes(calls).await.ok()
+}
+
+pub(super) async fn read_with_causes(calls: &mut impl ModuleCalls) -> Result<Before, Vec<Value>> {
     let snapshot = super::join::registry_call(calls, "agent.snapshot", json!({}))
         .await
-        .ok()?;
+        .map_err(|error| error.causes(super::REGISTRY))?;
     let listing = super::join::registry_call(calls, "enumerate", json!({}))
         .await
-        .ok()?;
-    let fonsos = snapshot["agents"].as_array()?;
+        .map_err(|error| error.causes(super::REGISTRY))?;
+    let fonsos = snapshot["agents"].as_array().ok_or_else(Vec::new)?;
     // The listing also has references to projects of other computers.
     let projects: Vec<_> = listing["projects"]
-        .as_array()?
+        .as_array()
+        .ok_or_else(Vec::new)?
         .iter()
         .filter(|project| project["refKind"] != "remote")
         .collect();
-    let workspaces = listing["workspaces"].as_array()?;
+    let workspaces = listing["workspaces"].as_array().ok_or_else(Vec::new)?;
 
     // Retired Fonsos come along as history. People don't count them, but they
     // are something that this computer has.
@@ -43,7 +48,7 @@ pub(super) async fn read(calls: &mut impl ModuleCalls) -> Option<Before> {
     ];
     items.extend(workspace_memories(calls, workspaces).await);
     items.extend(permissions(calls).await);
-    Some(Before {
+    Ok(Before {
         empty: fonsos.is_empty() && projects.is_empty() && workspaces.is_empty(),
         items,
     })

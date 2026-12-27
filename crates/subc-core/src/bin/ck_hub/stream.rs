@@ -9,6 +9,8 @@ use std::{
 };
 
 use ck_ui::setup::Question;
+use cortexkit_causes::Started;
+use subc_core::causes::{self, hub};
 use subc_core::setup::presentation::{plain, SetupStream, StreamQuestion};
 
 use super::{
@@ -68,7 +70,7 @@ pub(in super::super) async fn invocation(argv: &[OsString], ckni: bool) -> Optio
         .and_then(|request| request.computer.clone());
     let stream = SetupStream::for_command(io::stdout(), SCHEMA, start(named.as_deref()));
     let refuse = |refusal| {
-        failed(&stream, &refusal, false);
+        failed(&stream, &refusal, false, Started::NO);
         Some(stream.finish(REFUSED))
     };
     if ckni {
@@ -92,6 +94,11 @@ pub(in super::super) async fn invocation(argv: &[OsString], ckni: bool) -> Optio
                     _ => refusal::service_not_running(),
                 },
                 request.computer.is_none(),
+                if request.computer.is_none() {
+                    Started::UNKNOWN
+                } else {
+                    Started::NO
+                },
             );
             FAILED
         }
@@ -142,12 +149,13 @@ fn start(computer: Option<&str>) -> Value {
 
 /// `changed` is false only when it is certain that this computer still uses the
 /// hub it used before.
-fn failed(stream: &SetupStream, refusal: &Refusal, changed: bool) {
+fn failed(stream: &SetupStream, refusal: &Refusal, changed: bool, started: &str) {
     stream.send(
         "failed",
         json!({
             "code": refusal.code, "sentence": plain(&refusal.sentence, TEXT),
             "next": plain(&refusal.next, TEXT), "retry": refusal.retry, "changed": changed,
+            "causes": refusal.causes(started),
         }),
     );
 }
@@ -167,11 +175,20 @@ pub(super) async fn run(
     };
     // A join that waits or runs has changed the hub already.
     front.hub_changed(request.computer.is_none());
-    let roster = match status::read_roster(calls).await {
+    let roster = match status::read_roster_with_causes(calls).await {
         Ok(roster) => roster,
-        Err(_) => {
+        Err((_, origin)) => {
             stream.start(None);
-            failed(stream, &refusal::devices_unavailable(), front.changed);
+            failed(
+                stream,
+                &refusal::devices_unavailable().with_origin(origin),
+                front.changed,
+                if request.computer.is_none() {
+                    Started::UNKNOWN
+                } else {
+                    Started::NO
+                },
+            );
             return FAILED;
         }
     };
@@ -192,8 +209,8 @@ pub(super) async fn run(
 
     let mut snapshot = None;
     let result = match &request.computer {
-        Some(computer) => match before::read(calls).await {
-            Some(before) => {
+        Some(computer) => match before::read_with_causes(calls).await {
+            Ok(before) => {
                 front.has_nothing = before.empty;
                 stream.send(
                     "before",
@@ -201,14 +218,19 @@ pub(super) async fn run(
                 );
                 join::follow(calls, roster, computer, &mut front, &mut snapshot).await
             }
-            None => {
-                failed(stream, &refusal::contents_unread(), false);
+            Err(origin) => {
+                failed(
+                    stream,
+                    &refusal::contents_unread().with_origin(origin),
+                    false,
+                    Started::NO,
+                );
                 return FAILED;
             }
         },
         None => join::follow_running(calls, &roster, &mut front, &mut snapshot).await,
     };
-    front.outcome(result, request.computer.is_none())
+    front.outcome(result, request.computer.is_none(), snapshot.is_some())
 }
 
 struct Events<'a> {
@@ -227,7 +249,7 @@ impl Events<'_> {
     }
 
     /// The line that says how it ended. Returns the exit code.
-    fn outcome(&self, result: Result<(), Stop>, resumed: bool) -> i32 {
+    fn outcome(&self, result: Result<(), Stop>, resumed: bool, confirmed: bool) -> i32 {
         match result {
             Ok(()) => return 0,
             Err(Stop::AlreadyJoined) if resumed => {
@@ -252,12 +274,19 @@ impl Events<'_> {
                     .send("not_now", json!({"text": text, "changed": self.changed}));
             }
             Err(Stop::Refused { app, .. }) => {
-                failed(self.stream, &app, self.changed);
+                let started = if !self.changed {
+                    Started::NO
+                } else if confirmed || (!resumed && app.code != "hub_change_unconfirmed") {
+                    Started::YES
+                } else {
+                    Started::UNKNOWN
+                };
+                failed(self.stream, &app, self.changed, started);
                 return FAILED;
             }
             // Only a terminal is written to directly.
             Err(Stop::Output(_)) => {
-                failed(self.stream, &refusal::join_unconfirmed(), self.changed);
+                failed(self.stream, &refusal::join_unconfirmed(), self.changed, Started::UNKNOWN);
                 return FAILED;
             }
         }
@@ -486,7 +515,20 @@ fn report_event(main_computer: &str, report: &Value) -> Value {
         .collect();
     let staying: Vec<_> = rows(report, "staying")
         .iter()
-        .map(|fonso| json!({"name": fonso["name"], "runs_on": fonso["holder_name"]}))
+        .map(|fonso| {
+            let cause = causes::new(hub::FONSO_STAYS_BEHIND);
+            let name = text(&fonso["name"]);
+            let cause = match text(&fonso["agent_id"]) {
+                Some(id) => hub::thing(cause, "fonso", id, name),
+                None => hub::with_name(cause, "name", name),
+            };
+            let name = text(&fonso["holder_name"]);
+            let cause = match text(&fonso["holder"]) {
+                Some(id) => hub::thing(cause, "computer", id, name),
+                None => hub::with_name(cause, "computer_name", name),
+            };
+            json!({"name": fonso["name"], "runs_on": fonso["holder_name"], "causes": [cause]})
+        })
         .collect();
     let projects = rows(report, "projects");
     let changing: Vec<_> = projects

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.36
+
+- Built with `subc-os` 0.1.96. No change of its own.
+
 ## 0.52.35
 
 - `SubcConsumer::config_plan_level_all` prepares plans to save a safety preset, including values that already match their defaults.

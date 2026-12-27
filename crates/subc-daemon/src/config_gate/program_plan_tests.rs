@@ -70,13 +70,33 @@ struct LocalProgram {
     computer: Computer,
     owner: RuntimeOwner,
     path: PathBuf,
-    _files: cortexkit_test_support::ScratchDir,
+    _files: ShortDir,
+}
+
+/// A folder with a short path. The question shows a program's whole path and
+/// holds 200 characters, which the path of a `ScratchDir` alone can use up.
+struct ShortDir(PathBuf);
+
+impl ShortDir {
+    fn new() -> Self {
+        // Each test here has a process of its own.
+        let name = format!("u{}", std::process::id());
+        let path = cortexkit_test_support::shared_scratch_root().join(name);
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for ShortDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 impl LocalProgram {
     fn new(computer: Computer, module: &str, filename: &str) -> Self {
-        let files = cortexkit_test_support::ScratchDir::new("p");
-        let path = files.path().join(filename);
+        let files = ShortDir::new();
+        let path = files.0.join(filename);
         let rig = &computer.rig;
         std::fs::copy(rig.path.join(BINARY), &path).unwrap();
         std::fs::write(
@@ -135,7 +155,9 @@ impl LocalProgram {
     }
 }
 
-#[tokio::test]
+// On macOS a plan asks about signatures on threads of its own and waits for them,
+// so the runtime needs a second thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn config_program_question_names_the_id_and_lets_the_approved_program_start() {
     let computer =
         computer!(config_program_question_names_the_id_and_lets_the_approved_program_start);

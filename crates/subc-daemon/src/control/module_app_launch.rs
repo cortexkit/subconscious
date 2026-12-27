@@ -57,7 +57,7 @@ impl ControlHandler {
 
     pub(super) fn module_hello_capabilities(&self, advertise_app_launch: bool) -> Vec<String> {
         let mut capabilities = self.capabilities_with_settings();
-        if self.config_runtime.is_some() {
+        if self.offers_restores() {
             capabilities.push(subc_protocol::restore::RESTORE_RUN_CAPABILITY.into());
         }
         if self.supervisor.machine_copy.is_some() {

@@ -31,7 +31,7 @@ impl ControlHandler {
     /// The operations that this service lists to its clients.
     pub(super) fn client_ops(&self) -> Vec<String> {
         let mut ops = subc_ops();
-        if self.config_runtime.is_some() {
+        if self.offers_restores() {
             ops.extend(super::restore::CLIENT_OPS.iter().map(|op| (*op).to_owned()));
         }
         if self.supervisor.machine_copy.is_some() {

@@ -27,12 +27,9 @@ enum Action {
     Run(run_cli::Action),
 }
 
-/// Released programs refuse `ck restore` for now. Nothing asks for the recovery
-/// key yet, so the vault couldn't open a backup, and a person who has just lost
-/// a computer would end in a restore that can't go on. The tests run it as it
-/// will be. Remove this together with `hidden` in the help when `ck` asks for
-/// the key.
-const OFFERED: bool = cfg!(any(test, feature = "test-support"));
+/// Released programs refuse `ck restore` as long as the service doesn't offer it.
+/// The tests run it as it will be. It goes together with `hidden` in the help.
+const OFFERED: bool = cfg!(test) || subc_daemon::RESTORES_OFFERED;
 
 struct Args {
     connection: Option<PathBuf>,

@@ -9,6 +9,11 @@
 /// Version of the daemon library linked into the executable.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Whether the service and `ck` offer to bring a computer's backup back. Released
+/// programs don't yet: the service would ask the person and stop modules for a
+/// restore that no released `ck` carries out. The tests run it as it will be.
+pub const RESTORES_OFFERED: bool = cfg!(any(test, feature = "test-support"));
+
 #[cfg(target_os = "linux")]
 mod accept_fence;
 /// Only Linux numbers the connections it accepts.

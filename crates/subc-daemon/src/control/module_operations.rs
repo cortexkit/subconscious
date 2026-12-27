@@ -2324,10 +2324,10 @@ impl ControlHandler {
                     .flat_map(|_| advertised_ops::MACHINE_MODULE_OPS),
             )
             .chain(
-                self.config_runtime
-                    .as_ref()
+                self.offers_restores()
+                    .then_some(super::restore::MODULE_OPS)
                     .into_iter()
-                    .flat_map(|_| super::restore::MODULE_OPS),
+                    .flatten(),
             )
             .chain(advertised_ops::SUBC_HELLO_CAPABILITIES.iter());
         let ops = ops.filter(|&&op| {

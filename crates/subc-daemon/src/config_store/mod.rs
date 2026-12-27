@@ -1023,7 +1023,7 @@ impl ConfigStore {
             let mut body = store.envelope.body.clone();
             body.restores = restores;
             // An older service would drop the record on its next settings write.
-            body.raise_version_floor("0.77.2");
+            body.raise_version_floor("0.79.0");
             store.publish(
                 body,
                 previous_mode != store.envelope.integrity,

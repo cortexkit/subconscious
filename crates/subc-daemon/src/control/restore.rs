@@ -81,7 +81,7 @@ pub(super) const MODULE_OPS: &[&str] = &[
 ];
 
 pub(super) fn is_op(op: &str) -> bool {
-    CLIENT_OPS.contains(&op) || MODULE_OPS.contains(&op)
+    crate::RESTORES_OFFERED && (CLIENT_OPS.contains(&op) || MODULE_OPS.contains(&op))
 }
 
 /// What a person is asked, on this computer and on a device that shows a review.
@@ -103,6 +103,11 @@ impl Drop for WorkerStarter {
 }
 
 impl ControlHandler {
+    /// Whether this service offers restores to its callers.
+    pub(super) fn offers_restores(&self) -> bool {
+        crate::RESTORES_OFFERED && self.config_runtime.is_some()
+    }
+
     pub(crate) fn start_checks(
         &self,
         connection_file: PathBuf,
@@ -110,6 +115,7 @@ impl ControlHandler {
         let restore = self
             .config_runtime
             .as_ref()
+            .filter(|_| self.offers_restores())
             .zip(crate::waiting_app::install_root())
             .map(|(owner, root)| {
                 self.updates

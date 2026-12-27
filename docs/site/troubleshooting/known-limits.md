@@ -62,6 +62,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Credit on a ChatGPT or Claude account.** If you bought credit there, or allowed extra usage, CortexKit can go on with it once your plan's quota is used up. The Spending Tracker doesn't count that as money spent yet, and a spending limit doesn't stop it. If you don't want CortexKit to use that credit, open its file `~/.config/cortexkit/striatum.jsonc` in a text editor (on Windows `%APPDATA%\cortexkit\striatum.jsonc`) and add `"accounts": { "paid_credits": false }`. Then no new run starts on it, but a run that's already under way can still use it. To rule that out as well, switch the credit or extra usage off at the provider.
 
+**An image or a video that waits for your approval while the Spending Tracker is off.** The order goes on waiting and doesn't say so. Switch the Spending Tracker on again, or remove it.
+
 **Pictures, speech and short voice messages.** If CortexKit restarts or updates at the very moment when a provider sends its answer, the job can fail, and the provider can charge for it all the same. Look at the provider's page before you order it again. Videos and long transcripts go on after a restart.
 
 **Voice messages in another language.** With a speech model installed, a voice message in a language that the model doesn't know can fail, and **Try again** can pick the same model. Choose **Online first** in the settings of Voice and Media, under **Voice messages**.

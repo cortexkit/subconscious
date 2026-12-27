@@ -226,3 +226,10 @@ update a test-arbitrary string would churn the byte-parity artifacts for
 zero wire value. A rename sweep will match this directory without there
 being anything to change. If the goldens are ever regenerated for a real
 contract reason, use the module's current name in the new bytes.
+
+## Proof of an account's signing key
+
+`account-key-v1/` is the account service's own sample set: two replies as its
+routes sent them, and the replies that a device must refuse. Its key list is
+signed by a public test root, which no app may trust. Copied byte for byte;
+`SHA256SUMS` lies beside it.

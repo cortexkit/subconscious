@@ -1,0 +1,222 @@
+{
+  "format": "account-key-samples-v1",
+  "generated_from": "rendezvous routes (src/dev.ts) with the real account service; workers/rendezvous/test/enroll-flow.integration.ts",
+  "test_only": "Every key, token and MAC secret here is public test material, never a production secret.",
+  "root": "The key list is signed by the public test root fleet-test-root-1 with the public key b75f0987501925fdea108243c41869549772979c69bc2a37daf310a7f95d1899. Never build this root into a release.",
+  "clock_ms": 1930000000000,
+  "trust": {
+    "key_id": "fleet-test-root-1",
+    "public_key": "b75f0987501925fdea108243c41869549772979c69bc2a37daf310a7f95d1899"
+  },
+  "list": "{\"document\":\"{\\\"format\\\":\\\"cortexkit-keys/v1\\\",\\\"seq\\\":1,\\\"issued_at\\\":\\\"2026-12-01T00:00:00Z\\\",\\\"keys\\\":[{\\\"purpose\\\":\\\"account-key\\\",\\\"key_id\\\":\\\"account-key-test-1\\\",\\\"public_key\\\":\\\"f681314f4b2f29201f3464df4f20aff6f523f957c008e29d6bc1176808388ce7\\\",\\\"state\\\":\\\"active\\\"},{\\\"purpose\\\":\\\"account-key\\\",\\\"key_id\\\":\\\"account-key-test-0\\\",\\\"public_key\\\":\\\"33fd16e67ae09d6dcf85ffd6efdddb6497d6e9770743bf88055b0e73f21aba79\\\",\\\"state\\\":\\\"retired\\\"},{\\\"purpose\\\":\\\"device-record\\\",\\\"key_id\\\":\\\"fed-cloud-v1\\\",\\\"public_key\\\":\\\"d2ee3fbc479b308bf4b07506a4eff2e8b7b904bf86039d504a6bdba4671ab289\\\",\\\"state\\\":\\\"active\\\"}]}\",\"key_id\":\"fleet-test-root-1\",\"signature\":\"43906a3fc537b4fa099d45690c803f3525bd84bbb86a85331ad139ad6b17027ac9bbf6c85e9c2fc5656d264a54d9cd9d0a9629a7ee5e1f1cd3e5cc8edd2a5c08\"}",
+  "cases": [
+    {
+      "name": "a phone joins an account without device approval; the reply has no status",
+      "account_id": "01K00000000000000000000E06",
+      "reply": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "cache-control": "no-store"
+        },
+        "body": "{\"device_token\":\"eyJhY2NvdW50X2lkIjoiMDFLMDAwMDAwMDAwMDAwMDAwMDAwMDBFMDYiLCJleHBpcmVzX2F0X21zIjoiMTkzNzc3NjAwMDAwMCIsInRva2VuX2lkIjoiMDFSNUVGRFMwMDhYS0hFWjc0UTlKWjZNUlIiLCJ0b2tlbl92ZXJzaW9uIjoiMSIsIngyNTUxOV9wdWJrZXlfaGV4IjoiMTMyYzQ0MmJlMDEwZmJkNTdlNzI2MDMzMjhhYTc2ZTcxZmNjYzE1MDNhYWUyMTkzMjdkMTRkOWM5OTkzZjQ3MiJ9.Fut0YbRVrYWrOLlsa1GAkxLhLtLfWSOnNp-CgbnZJrw\",\"token_expires_at_ms\":\"1937776000000\",\"account_signing_key\":{\"key_id\":\"040ef8cc986390d2\",\"ed25519_pubkey_hex\":\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\"},\"registry_snapshot\":{\"type\":\"signed\",\"key_id\":\"040ef8cc986390d2\",\"payload\":{\"type\":\"registry_snapshot\",\"devices\":[{\"x25519_pubkey_hex\":\"132c442be010fbd57e72603328aa76e71fccc1503aae219327d14d9c9993f472\",\"ed25519_pubkey_hex\":\"db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d\",\"name\":\"Vector iPhone (off)\",\"platform\":\"ios\",\"candidates\":[{\"kind\":\"relay\",\"provenance\":\"observed\",\"generation\":\"1\",\"observed_at_ms\":\"1930000000000\",\"expires_at_ms\":\"1930086400000\"}],\"last_seen_ms\":\"1930000000000\",\"online\":false,\"reenrolled_after_tombstone\":false,\"enrollment_id\":\"01R5EFDS008XKHEZ74Q9JZ6MRQ\",\"supersession_generation\":\"1\"}]},\"sig_hex\":\"d86ecdd60994efffd9dab113c9959468706f10156a09b26c09cdfaccd7f33a5dbb5503a306c29c57e79b59a737982a4003ad3f811da0b3c3edf03bb9a2750d0d\"},\"account_key_certificate\":{\"document\":\"{\\\"account_id\\\":\\\"01K00000000000000000000E06\\\",\\\"format\\\":\\\"ck-account-key/v1\\\",\\\"key_id\\\":\\\"040ef8cc986390d2\\\",\\\"public_key\\\":\\\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\\\"}\",\"key_id\":\"account-key-test-1\",\"signature\":\"7c3a2431aa4bfaad4656fbc4e11485200579cd0fb5c5480a5229c0fddcd65a9cd4f262e422cca6e94e0b801cf54d66f7cde2710fe4e8ed8724f03996eafccc07\"}}"
+      },
+      "expected": "accept"
+    },
+    {
+      "name": "a phone collects its approved enrollment; the status is active",
+      "account_id": "01K00000000000000000000E07",
+      "reply": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "cache-control": "no-store"
+        },
+        "body": "{\"status\":\"active\",\"enrollment_id\":\"01R5EFDS008XKHEZ74Q9JZ6MRZ\",\"device_token\":\"eyJhY2NvdW50X2lkIjoiMDFLMDAwMDAwMDAwMDAwMDAwMDAwMDBFMDciLCJleHBpcmVzX2F0X21zIjoiMTkzNzc3NjAwMDAwMCIsInRva2VuX2lkIjoiMDFSNUVGRFMwMDhYS0hFWjc0UTlKWjZNUzIiLCJ0b2tlbl92ZXJzaW9uIjoiMSIsIngyNTUxOV9wdWJrZXlfaGV4IjoiMGZhYTY4NGVkMjg4NjdiOTdmNGE2YTJkZWU1ZGY4Y2U5NzRlNzZiNzAxOGUzZjIyYTFjNGNmMjY3ODU3MGYyMCJ9.FvY7jwYfJW4PCNuusPDMF-IijqWcjN5aaYi2faAdcfI\",\"token_expires_at_ms\":\"1937776000000\",\"account_signing_key\":{\"key_id\":\"3fcc3e1aa55030ea\",\"ed25519_pubkey_hex\":\"cdb3ac80968dcb8db112a1256d4dc5b3b71fbb843d0a4b2fb88998dc5ed637d7\"},\"registry_snapshot\":{\"type\":\"signed\",\"key_id\":\"3fcc3e1aa55030ea\",\"payload\":{\"type\":\"registry_snapshot\",\"devices\":[{\"x25519_pubkey_hex\":\"052a50773ac8d91773f2dc9662e12f0defe915e415b8a1c8e20a5a3d6ab2b843\",\"ed25519_pubkey_hex\":\"d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737\",\"name\":\"Vector approver iPhone\",\"platform\":\"macos\",\"candidates\":[{\"kind\":\"relay\",\"provenance\":\"observed\",\"generation\":\"1\",\"observed_at_ms\":\"1930000000000\",\"expires_at_ms\":\"1930086400000\"}],\"last_seen_ms\":\"1930000000000\",\"online\":false,\"reenrolled_after_tombstone\":false,\"enrollment_id\":\"01R5EFDS008XKHEZ74Q9JZ6MRV\",\"supersession_generation\":\"1\"},{\"x25519_pubkey_hex\":\"0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20\",\"ed25519_pubkey_hex\":\"884b8857f4eaa1613c61504db34d4beaf346517a0e31de3cddd4d9b4201d9d0b\",\"name\":\"Vector iPhone\",\"platform\":\"ios\",\"candidates\":[{\"kind\":\"relay\",\"provenance\":\"observed\",\"generation\":\"1\",\"observed_at_ms\":\"1930000000000\",\"expires_at_ms\":\"1930086400000\"}],\"last_seen_ms\":\"1930000000000\",\"online\":false,\"reenrolled_after_tombstone\":false,\"enrollment_id\":\"01R5EFDS008XKHEZ74Q9JZ6MRZ\",\"supersession_generation\":\"1\"}]},\"sig_hex\":\"5c01030ae4bd886af27d5967eb3896fd17db465d17aa87f3fd000db2a497a5a4a2b647eb58827ebe5622e4b38d675828b305af1bd99db5c7da96682926f9a805\"},\"account_key_certificate\":{\"document\":\"{\\\"account_id\\\":\\\"01K00000000000000000000E07\\\",\\\"format\\\":\\\"ck-account-key/v1\\\",\\\"key_id\\\":\\\"3fcc3e1aa55030ea\\\",\\\"public_key\\\":\\\"cdb3ac80968dcb8db112a1256d4dc5b3b71fbb843d0a4b2fb88998dc5ed637d7\\\"}\",\"key_id\":\"account-key-test-1\",\"signature\":\"20484316fd41b5c288fb92520bcce69b4ff1304f0c3e52dd17f3ff74b70189c05a01228519919a3755573cf05b72771325454b25020db9cfd7f42616f6196609\"}}"
+      },
+      "expected": "accept"
+    },
+    {
+      "name": "wrong account id",
+      "account_id": "01K00000000000000000000E06",
+      "reply": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "cache-control": "no-store"
+        },
+        "body": "{\"device_token\":\"eyJhY2NvdW50X2lkIjoiMDFLMDAwMDAwMDAwMDAwMDAwMDAwMDBFMDYiLCJleHBpcmVzX2F0X21zIjoiMTkzNzc3NjAwMDAwMCIsInRva2VuX2lkIjoiMDFSNUVGRFMwMDhYS0hFWjc0UTlKWjZNUlIiLCJ0b2tlbl92ZXJzaW9uIjoiMSIsIngyNTUxOV9wdWJrZXlfaGV4IjoiMTMyYzQ0MmJlMDEwZmJkNTdlNzI2MDMzMjhhYTc2ZTcxZmNjYzE1MDNhYWUyMTkzMjdkMTRkOWM5OTkzZjQ3MiJ9.Fut0YbRVrYWrOLlsa1GAkxLhLtLfWSOnNp-CgbnZJrw\",\"token_expires_at_ms\":\"1937776000000\",\"account_signing_key\":{\"key_id\":\"040ef8cc986390d2\",\"ed25519_pubkey_hex\":\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\"},\"registry_snapshot\":{\"type\":\"signed\",\"key_id\":\"040ef8cc986390d2\",\"payload\":{\"type\":\"registry_snapshot\",\"devices\":[{\"x25519_pubkey_hex\":\"132c442be010fbd57e72603328aa76e71fccc1503aae219327d14d9c9993f472\",\"ed25519_pubkey_hex\":\"db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d\",\"name\":\"Vector iPhone (off)\",\"platform\":\"ios\",\"candidates\":[{\"kind\":\"relay\",\"provenance\":\"observed\",\"generation\":\"1\",\"observed_at_ms\":\"1930000000000\",\"expires_at_ms\":\"1930086400000\"}],\"last_seen_ms\":\"1930000000000\",\"online\":false,\"reenrolled_after_tombstone\":false,\"enrollment_id\":\"01R5EFDS008XKHEZ74Q9JZ6MRQ\",\"supersession_generation\":\"1\"}]},\"sig_hex\":\"d86ecdd60994efffd9dab113c9959468706f10156a09b26c09cdfaccd7f33a5dbb5503a306c29c57e79b59a737982a4003ad3f811da0b3c3edf03bb9a2750d0d\"},\"account_key_certificate\":{\"document\":\"{\\\"account_id\\\":\\\"01K00000000000000000000E99\\\",\\\"format\\\":\\\"ck-account-key/v1\\\",\\\"key_id\\\":\\\"040ef8cc986390d2\\\",\\\"public_key\\\":\\\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\\\"}\",\"key_id\":\"account-key-test-1\",\"signature\":\"392eff46c06a908015f65bbd7365b3bd26bbcaea8957191956a9cfa36a7d80e47f430b3c6c0ce84ed7dfa2f34cbd4c98f6faa2a2f78ea80ab61ad95d1254e60f\"}}"
+      },
+      "expected": "account_key_unproven",
+      "reason": "the document names another account"
+    },
+    {
+      "name": "wrong key id in the document",
+      "account_id": "01K00000000000000000000E06",
+      "reply": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "cache-control": "no-store"
+        },
+        "body": "{\"device_token\":\"eyJhY2NvdW50X2lkIjoiMDFLMDAwMDAwMDAwMDAwMDAwMDAwMDBFMDYiLCJleHBpcmVzX2F0X21zIjoiMTkzNzc3NjAwMDAwMCIsInRva2VuX2lkIjoiMDFSNUVGRFMwMDhYS0hFWjc0UTlKWjZNUlIiLCJ0b2tlbl92ZXJzaW9uIjoiMSIsIngyNTUxOV9wdWJrZXlfaGV4IjoiMTMyYzQ0MmJlMDEwZmJkNTdlNzI2MDMzMjhhYTc2ZTcxZmNjYzE1MDNhYWUyMTkzMjdkMTRkOWM5OTkzZjQ3MiJ9.Fut0YbRVrYWrOLlsa1GAkxLhLtLfWSOnNp-CgbnZJrw\",\"token_expires_at_ms\":\"1937776000000\",\"account_signing_key\":{\"key_id\":\"040ef8cc986390d2\",\"ed25519_pubkey_hex\":\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\"},\"registry_snapshot\":{\"type\":\"signed\",\"key_id\":\"040ef8cc986390d2\",\"payload\":{\"type\":\"registry_snapshot\",\"devices\":[{\"x25519_pubkey_hex\":\"132c442be010fbd57e72603328aa76e71fccc1503aae219327d14d9c9993f472\",\"ed25519_pubkey_hex\":\"db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d\",\"name\":\"Vector iPhone (off)\",\"platform\":\"ios\",\"candidates\":[{\"kind\":\"relay\",\"provenance\":\"observed\",\"generation\":\"1\",\"observed_at_ms\":\"1930000000000\",\"expires_at_ms\":\"1930086400000\"}],\"last_seen_ms\":\"1930000000000\",\"online\":false,\"reenrolled_after_tombstone\":false,\"enrollment_id\":\"01R5EFDS008XKHEZ74Q9JZ6MRQ\",\"supersession_generation\":\"1\"}]},\"sig_hex\":\"d86ecdd60994efffd9dab113c9959468706f10156a09b26c09cdfaccd7f33a5dbb5503a306c29c57e79b59a737982a4003ad3f811da0b3c3edf03bb9a2750d0d\"},\"account_key_certificate\":{\"document\":\"{\\\"account_id\\\":\\\"01K00000000000000000000E06\\\",\\\"format\\\":\\\"ck-account-key/v1\\\",\\\"key_id\\\":\\\"0123456789abcdef\\\",\\\"public_key\\\":\\\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\\\"}\",\"key_id\":\"account-key-test-1\",\"signature\":\"81768ba7e8d275843875217f645f3b43801375490b5d119e82fdd5f80b6fe457e98f05d51e1aea710dafb8121de47962760879bf84d0ce8e1712bef28c8ad609\"}}"
+      },
+      "expected": "account_key_unproven",
+      "reason": "the document names another key id than the reply"
+    },
+    {
+      "name": "wrong public key in the document",
+      "account_id": "01K00000000000000000000E06",
+      "reply": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "cache-control": "no-store"
+        },
+        "body": "{\"device_token\":\"eyJhY2NvdW50X2lkIjoiMDFLMDAwMDAwMDAwMDAwMDAwMDAwMDBFMDYiLCJleHBpcmVzX2F0X21zIjoiMTkzNzc3NjAwMDAwMCIsInRva2VuX2lkIjoiMDFSNUVGRFMwMDhYS0hFWjc0UTlKWjZNUlIiLCJ0b2tlbl92ZXJzaW9uIjoiMSIsIngyNTUxOV9wdWJrZXlfaGV4IjoiMTMyYzQ0MmJlMDEwZmJkNTdlNzI2MDMzMjhhYTc2ZTcxZmNjYzE1MDNhYWUyMTkzMjdkMTRkOWM5OTkzZjQ3MiJ9.Fut0YbRVrYWrOLlsa1GAkxLhLtLfWSOnNp-CgbnZJrw\",\"token_expires_at_ms\":\"1937776000000\",\"account_signing_key\":{\"key_id\":\"040ef8cc986390d2\",\"ed25519_pubkey_hex\":\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\"},\"registry_snapshot\":{\"type\":\"signed\",\"key_id\":\"040ef8cc986390d2\",\"payload\":{\"type\":\"registry_snapshot\",\"devices\":[{\"x25519_pubkey_hex\":\"132c442be010fbd57e72603328aa76e71fccc1503aae219327d14d9c9993f472\",\"ed25519_pubkey_hex\":\"db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d\",\"name\":\"Vector iPhone (off)\",\"platform\":\"ios\",\"candidates\":[{\"kind\":\"relay\",\"provenance\":\"observed\",\"generation\":\"1\",\"observed_at_ms\":\"1930000000000\",\"expires_at_ms\":\"1930086400000\"}],\"last_seen_ms\":\"1930000000000\",\"online\":false,\"reenrolled_after_tombstone\":false,\"enrollment_id\":\"01R5EFDS008XKHEZ74Q9JZ6MRQ\",\"supersession_generation\":\"1\"}]},\"sig_hex\":\"d86ecdd60994efffd9dab113c9959468706f10156a09b26c09cdfaccd7f33a5dbb5503a306c29c57e79b59a737982a4003ad3f811da0b3c3edf03bb9a2750d0d\"},\"account_key_certificate\":{\"document\":\"{\\\"account_id\\\":\\\"01K00000000000000000000E06\\\",\\\"format\\\":\\\"ck-account-key/v1\\\",\\\"key_id\\\":\\\"040ef8cc986390d2\\\",\\\"public_key\\\":\\\"d432077ad370a777b026b69fd416d5706fecb607189436f348145d4993a92f21\\\"}\",\"key_id\":\"account-key-test-1\",\"signature\":\"1269376a05d7b26c371c8b0b69f222cbebcb73352a0ed4cfcf2fdce1287fd9d1ddc0938e3b53d210f09d496f55ade145f329ebf7bce35f85b78d1b81f517e00f\"}}"
+      },
+      "expected": "account_key_unproven",
+      "reason": "the document names another public key than the reply"
+    },
+    {
+      "name": "signed with an active key of another purpose",
+      "account_id": "01K00000000000000000000E06",
+      "reply": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "cache-control": "no-store"
+        },
+        "body": "{\"device_token\":\"eyJhY2NvdW50X2lkIjoiMDFLMDAwMDAwMDAwMDAwMDAwMDAwMDBFMDYiLCJleHBpcmVzX2F0X21zIjoiMTkzNzc3NjAwMDAwMCIsInRva2VuX2lkIjoiMDFSNUVGRFMwMDhYS0hFWjc0UTlKWjZNUlIiLCJ0b2tlbl92ZXJzaW9uIjoiMSIsIngyNTUxOV9wdWJrZXlfaGV4IjoiMTMyYzQ0MmJlMDEwZmJkNTdlNzI2MDMzMjhhYTc2ZTcxZmNjYzE1MDNhYWUyMTkzMjdkMTRkOWM5OTkzZjQ3MiJ9.Fut0YbRVrYWrOLlsa1GAkxLhLtLfWSOnNp-CgbnZJrw\",\"token_expires_at_ms\":\"1937776000000\",\"account_signing_key\":{\"key_id\":\"040ef8cc986390d2\",\"ed25519_pubkey_hex\":\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\"},\"registry_snapshot\":{\"type\":\"signed\",\"key_id\":\"040ef8cc986390d2\",\"payload\":{\"type\":\"registry_snapshot\",\"devices\":[{\"x25519_pubkey_hex\":\"132c442be010fbd57e72603328aa76e71fccc1503aae219327d14d9c9993f472\",\"ed25519_pubkey_hex\":\"db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d\",\"name\":\"Vector iPhone (off)\",\"platform\":\"ios\",\"candidates\":[{\"kind\":\"relay\",\"provenance\":\"observed\",\"generation\":\"1\",\"observed_at_ms\":\"1930000000000\",\"expires_at_ms\":\"1930086400000\"}],\"last_seen_ms\":\"1930000000000\",\"online\":false,\"reenrolled_after_tombstone\":false,\"enrollment_id\":\"01R5EFDS008XKHEZ74Q9JZ6MRQ\",\"supersession_generation\":\"1\"}]},\"sig_hex\":\"d86ecdd60994efffd9dab113c9959468706f10156a09b26c09cdfaccd7f33a5dbb5503a306c29c57e79b59a737982a4003ad3f811da0b3c3edf03bb9a2750d0d\"},\"account_key_certificate\":{\"document\":\"{\\\"account_id\\\":\\\"01K00000000000000000000E06\\\",\\\"format\\\":\\\"ck-account-key/v1\\\",\\\"key_id\\\":\\\"040ef8cc986390d2\\\",\\\"public_key\\\":\\\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\\\"}\",\"key_id\":\"fed-cloud-v1\",\"signature\":\"73d30eec4154e2b29658a3b6c3fc3d3c99f066c2a26a3fd81e489cd6c88dc8d64f13040d422a25a96a38e0b746dacef95136bfb8478d51c15779eb18f952b507\"}}"
+      },
+      "expected": "account_key_unproven",
+      "reason": "the list has no key with this id that may certify account keys"
+    },
+    {
+      "name": "signed with a retired account-key",
+      "account_id": "01K00000000000000000000E06",
+      "reply": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "cache-control": "no-store"
+        },
+        "body": "{\"device_token\":\"eyJhY2NvdW50X2lkIjoiMDFLMDAwMDAwMDAwMDAwMDAwMDAwMDBFMDYiLCJleHBpcmVzX2F0X21zIjoiMTkzNzc3NjAwMDAwMCIsInRva2VuX2lkIjoiMDFSNUVGRFMwMDhYS0hFWjc0UTlKWjZNUlIiLCJ0b2tlbl92ZXJzaW9uIjoiMSIsIngyNTUxOV9wdWJrZXlfaGV4IjoiMTMyYzQ0MmJlMDEwZmJkNTdlNzI2MDMzMjhhYTc2ZTcxZmNjYzE1MDNhYWUyMTkzMjdkMTRkOWM5OTkzZjQ3MiJ9.Fut0YbRVrYWrOLlsa1GAkxLhLtLfWSOnNp-CgbnZJrw\",\"token_expires_at_ms\":\"1937776000000\",\"account_signing_key\":{\"key_id\":\"040ef8cc986390d2\",\"ed25519_pubkey_hex\":\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\"},\"registry_snapshot\":{\"type\":\"signed\",\"key_id\":\"040ef8cc986390d2\",\"payload\":{\"type\":\"registry_snapshot\",\"devices\":[{\"x25519_pubkey_hex\":\"132c442be010fbd57e72603328aa76e71fccc1503aae219327d14d9c9993f472\",\"ed25519_pubkey_hex\":\"db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d\",\"name\":\"Vector iPhone (off)\",\"platform\":\"ios\",\"candidates\":[{\"kind\":\"relay\",\"provenance\":\"observed\",\"generation\":\"1\",\"observed_at_ms\":\"1930000000000\",\"expires_at_ms\":\"1930086400000\"}],\"last_seen_ms\":\"1930000000000\",\"online\":false,\"reenrolled_after_tombstone\":false,\"enrollment_id\":\"01R5EFDS008XKHEZ74Q9JZ6MRQ\",\"supersession_generation\":\"1\"}]},\"sig_hex\":\"d86ecdd60994efffd9dab113c9959468706f10156a09b26c09cdfaccd7f33a5dbb5503a306c29c57e79b59a737982a4003ad3f811da0b3c3edf03bb9a2750d0d\"},\"account_key_certificate\":{\"document\":\"{\\\"account_id\\\":\\\"01K00000000000000000000E06\\\",\\\"format\\\":\\\"ck-account-key/v1\\\",\\\"key_id\\\":\\\"040ef8cc986390d2\\\",\\\"public_key\\\":\\\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\\\"}\",\"key_id\":\"account-key-test-0\",\"signature\":\"20799544a9434e81b5b74e4c1c624e7d19b3f578a8ee0c9f046f136488ecf4b2911133fdc6fb6f474948889731bce7a7036e988b0996ca6c5c5fd1ca26270d0e\"}}"
+      },
+      "expected": "account_key_unproven",
+      "reason": "the certifying key is retired"
+    },
+    {
+      "name": "unknown certifying key id",
+      "account_id": "01K00000000000000000000E06",
+      "reply": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "cache-control": "no-store"
+        },
+        "body": "{\"device_token\":\"eyJhY2NvdW50X2lkIjoiMDFLMDAwMDAwMDAwMDAwMDAwMDAwMDBFMDYiLCJleHBpcmVzX2F0X21zIjoiMTkzNzc3NjAwMDAwMCIsInRva2VuX2lkIjoiMDFSNUVGRFMwMDhYS0hFWjc0UTlKWjZNUlIiLCJ0b2tlbl92ZXJzaW9uIjoiMSIsIngyNTUxOV9wdWJrZXlfaGV4IjoiMTMyYzQ0MmJlMDEwZmJkNTdlNzI2MDMzMjhhYTc2ZTcxZmNjYzE1MDNhYWUyMTkzMjdkMTRkOWM5OTkzZjQ3MiJ9.Fut0YbRVrYWrOLlsa1GAkxLhLtLfWSOnNp-CgbnZJrw\",\"token_expires_at_ms\":\"1937776000000\",\"account_signing_key\":{\"key_id\":\"040ef8cc986390d2\",\"ed25519_pubkey_hex\":\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\"},\"registry_snapshot\":{\"type\":\"signed\",\"key_id\":\"040ef8cc986390d2\",\"payload\":{\"type\":\"registry_snapshot\",\"devices\":[{\"x25519_pubkey_hex\":\"132c442be010fbd57e72603328aa76e71fccc1503aae219327d14d9c9993f472\",\"ed25519_pubkey_hex\":\"db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d\",\"name\":\"Vector iPhone (off)\",\"platform\":\"ios\",\"candidates\":[{\"kind\":\"relay\",\"provenance\":\"observed\",\"generation\":\"1\",\"observed_at_ms\":\"1930000000000\",\"expires_at_ms\":\"1930086400000\"}],\"last_seen_ms\":\"1930000000000\",\"online\":false,\"reenrolled_after_tombstone\":false,\"enrollment_id\":\"01R5EFDS008XKHEZ74Q9JZ6MRQ\",\"supersession_generation\":\"1\"}]},\"sig_hex\":\"d86ecdd60994efffd9dab113c9959468706f10156a09b26c09cdfaccd7f33a5dbb5503a306c29c57e79b59a737982a4003ad3f811da0b3c3edf03bb9a2750d0d\"},\"account_key_certificate\":{\"document\":\"{\\\"account_id\\\":\\\"01K00000000000000000000E06\\\",\\\"format\\\":\\\"ck-account-key/v1\\\",\\\"key_id\\\":\\\"040ef8cc986390d2\\\",\\\"public_key\\\":\\\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\\\"}\",\"key_id\":\"account-key-test-9\",\"signature\":\"7c3a2431aa4bfaad4656fbc4e11485200579cd0fb5c5480a5229c0fddcd65a9cd4f262e422cca6e94e0b801cf54d66f7cde2710fe4e8ed8724f03996eafccc07\"}}"
+      },
+      "expected": "account_key_unproven",
+      "reason": "the list has no key with this id that may certify account keys"
+    },
+    {
+      "name": "document altered by one character",
+      "account_id": "01K00000000000000000000E06",
+      "reply": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "cache-control": "no-store"
+        },
+        "body": "{\"device_token\":\"eyJhY2NvdW50X2lkIjoiMDFLMDAwMDAwMDAwMDAwMDAwMDAwMDBFMDYiLCJleHBpcmVzX2F0X21zIjoiMTkzNzc3NjAwMDAwMCIsInRva2VuX2lkIjoiMDFSNUVGRFMwMDhYS0hFWjc0UTlKWjZNUlIiLCJ0b2tlbl92ZXJzaW9uIjoiMSIsIngyNTUxOV9wdWJrZXlfaGV4IjoiMTMyYzQ0MmJlMDEwZmJkNTdlNzI2MDMzMjhhYTc2ZTcxZmNjYzE1MDNhYWUyMTkzMjdkMTRkOWM5OTkzZjQ3MiJ9.Fut0YbRVrYWrOLlsa1GAkxLhLtLfWSOnNp-CgbnZJrw\",\"token_expires_at_ms\":\"1937776000000\",\"account_signing_key\":{\"key_id\":\"040ef8cc986390d2\",\"ed25519_pubkey_hex\":\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\"},\"registry_snapshot\":{\"type\":\"signed\",\"key_id\":\"040ef8cc986390d2\",\"payload\":{\"type\":\"registry_snapshot\",\"devices\":[{\"x25519_pubkey_hex\":\"132c442be010fbd57e72603328aa76e71fccc1503aae219327d14d9c9993f472\",\"ed25519_pubkey_hex\":\"db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d\",\"name\":\"Vector iPhone (off)\",\"platform\":\"ios\",\"candidates\":[{\"kind\":\"relay\",\"provenance\":\"observed\",\"generation\":\"1\",\"observed_at_ms\":\"1930000000000\",\"expires_at_ms\":\"1930086400000\"}],\"last_seen_ms\":\"1930000000000\",\"online\":false,\"reenrolled_after_tombstone\":false,\"enrollment_id\":\"01R5EFDS008XKHEZ74Q9JZ6MRQ\",\"supersession_generation\":\"1\"}]},\"sig_hex\":\"d86ecdd60994efffd9dab113c9959468706f10156a09b26c09cdfaccd7f33a5dbb5503a306c29c57e79b59a737982a4003ad3f811da0b3c3edf03bb9a2750d0d\"},\"account_key_certificate\":{\"document\":\"{\\\"account_id\\\":\\\"01K00000000000000000000E06\\\",\\\"format\\\":\\\"ck-account-key/v1\\\",\\\"key_id\\\":\\\"040ef8cc986390d2\\\",\\\"public_key\\\":\\\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f0\\\"}\",\"key_id\":\"account-key-test-1\",\"signature\":\"7c3a2431aa4bfaad4656fbc4e11485200579cd0fb5c5480a5229c0fddcd65a9cd4f262e422cca6e94e0b801cf54d66f7cde2710fe4e8ed8724f03996eafccc07\"}}"
+      },
+      "expected": "account_key_unproven",
+      "reason": "the signature does not match the document"
+    },
+    {
+      "name": "false account key in the reply and in the document",
+      "account_id": "01K00000000000000000000E06",
+      "reply": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "cache-control": "no-store"
+        },
+        "body": "{\"device_token\":\"eyJhY2NvdW50X2lkIjoiMDFLMDAwMDAwMDAwMDAwMDAwMDAwMDBFMDYiLCJleHBpcmVzX2F0X21zIjoiMTkzNzc3NjAwMDAwMCIsInRva2VuX2lkIjoiMDFSNUVGRFMwMDhYS0hFWjc0UTlKWjZNUlIiLCJ0b2tlbl92ZXJzaW9uIjoiMSIsIngyNTUxOV9wdWJrZXlfaGV4IjoiMTMyYzQ0MmJlMDEwZmJkNTdlNzI2MDMzMjhhYTc2ZTcxZmNjYzE1MDNhYWUyMTkzMjdkMTRkOWM5OTkzZjQ3MiJ9.Fut0YbRVrYWrOLlsa1GAkxLhLtLfWSOnNp-CgbnZJrw\",\"token_expires_at_ms\":\"1937776000000\",\"account_signing_key\":{\"key_id\":\"040ef8cc986390d2\",\"ed25519_pubkey_hex\":\"d432077ad370a777b026b69fd416d5706fecb607189436f348145d4993a92f21\"},\"registry_snapshot\":{\"type\":\"signed\",\"key_id\":\"040ef8cc986390d2\",\"payload\":{\"type\":\"registry_snapshot\",\"devices\":[{\"x25519_pubkey_hex\":\"132c442be010fbd57e72603328aa76e71fccc1503aae219327d14d9c9993f472\",\"ed25519_pubkey_hex\":\"db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d\",\"name\":\"Vector iPhone (off)\",\"platform\":\"ios\",\"candidates\":[{\"kind\":\"relay\",\"provenance\":\"observed\",\"generation\":\"1\",\"observed_at_ms\":\"1930000000000\",\"expires_at_ms\":\"1930086400000\"}],\"last_seen_ms\":\"1930000000000\",\"online\":false,\"reenrolled_after_tombstone\":false,\"enrollment_id\":\"01R5EFDS008XKHEZ74Q9JZ6MRQ\",\"supersession_generation\":\"1\"}]},\"sig_hex\":\"d86ecdd60994efffd9dab113c9959468706f10156a09b26c09cdfaccd7f33a5dbb5503a306c29c57e79b59a737982a4003ad3f811da0b3c3edf03bb9a2750d0d\"},\"account_key_certificate\":{\"document\":\"{\\\"account_id\\\":\\\"01K00000000000000000000E06\\\",\\\"format\\\":\\\"ck-account-key/v1\\\",\\\"key_id\\\":\\\"040ef8cc986390d2\\\",\\\"public_key\\\":\\\"d432077ad370a777b026b69fd416d5706fecb607189436f348145d4993a92f21\\\"}\",\"key_id\":\"account-key-test-1\",\"signature\":\"7c3a2431aa4bfaad4656fbc4e11485200579cd0fb5c5480a5229c0fddcd65a9cd4f262e422cca6e94e0b801cf54d66f7cde2710fe4e8ed8724f03996eafccc07\"}}"
+      },
+      "expected": "account_key_unproven",
+      "reason": "the signature does not match the document"
+    },
+    {
+      "name": "certificate missing",
+      "account_id": "01K00000000000000000000E06",
+      "reply": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "cache-control": "no-store"
+        },
+        "body": "{\"device_token\":\"eyJhY2NvdW50X2lkIjoiMDFLMDAwMDAwMDAwMDAwMDAwMDAwMDBFMDYiLCJleHBpcmVzX2F0X21zIjoiMTkzNzc3NjAwMDAwMCIsInRva2VuX2lkIjoiMDFSNUVGRFMwMDhYS0hFWjc0UTlKWjZNUlIiLCJ0b2tlbl92ZXJzaW9uIjoiMSIsIngyNTUxOV9wdWJrZXlfaGV4IjoiMTMyYzQ0MmJlMDEwZmJkNTdlNzI2MDMzMjhhYTc2ZTcxZmNjYzE1MDNhYWUyMTkzMjdkMTRkOWM5OTkzZjQ3MiJ9.Fut0YbRVrYWrOLlsa1GAkxLhLtLfWSOnNp-CgbnZJrw\",\"token_expires_at_ms\":\"1937776000000\",\"account_signing_key\":{\"key_id\":\"040ef8cc986390d2\",\"ed25519_pubkey_hex\":\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\"},\"registry_snapshot\":{\"type\":\"signed\",\"key_id\":\"040ef8cc986390d2\",\"payload\":{\"type\":\"registry_snapshot\",\"devices\":[{\"x25519_pubkey_hex\":\"132c442be010fbd57e72603328aa76e71fccc1503aae219327d14d9c9993f472\",\"ed25519_pubkey_hex\":\"db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d\",\"name\":\"Vector iPhone (off)\",\"platform\":\"ios\",\"candidates\":[{\"kind\":\"relay\",\"provenance\":\"observed\",\"generation\":\"1\",\"observed_at_ms\":\"1930000000000\",\"expires_at_ms\":\"1930086400000\"}],\"last_seen_ms\":\"1930000000000\",\"online\":false,\"reenrolled_after_tombstone\":false,\"enrollment_id\":\"01R5EFDS008XKHEZ74Q9JZ6MRQ\",\"supersession_generation\":\"1\"}]},\"sig_hex\":\"d86ecdd60994efffd9dab113c9959468706f10156a09b26c09cdfaccd7f33a5dbb5503a306c29c57e79b59a737982a4003ad3f811da0b3c3edf03bb9a2750d0d\"}}"
+      },
+      "expected": "account_key_unproven",
+      "reason": "the certificate is missing"
+    },
+    {
+      "name": "extra member in the document",
+      "account_id": "01K00000000000000000000E06",
+      "reply": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "cache-control": "no-store"
+        },
+        "body": "{\"device_token\":\"eyJhY2NvdW50X2lkIjoiMDFLMDAwMDAwMDAwMDAwMDAwMDAwMDBFMDYiLCJleHBpcmVzX2F0X21zIjoiMTkzNzc3NjAwMDAwMCIsInRva2VuX2lkIjoiMDFSNUVGRFMwMDhYS0hFWjc0UTlKWjZNUlIiLCJ0b2tlbl92ZXJzaW9uIjoiMSIsIngyNTUxOV9wdWJrZXlfaGV4IjoiMTMyYzQ0MmJlMDEwZmJkNTdlNzI2MDMzMjhhYTc2ZTcxZmNjYzE1MDNhYWUyMTkzMjdkMTRkOWM5OTkzZjQ3MiJ9.Fut0YbRVrYWrOLlsa1GAkxLhLtLfWSOnNp-CgbnZJrw\",\"token_expires_at_ms\":\"1937776000000\",\"account_signing_key\":{\"key_id\":\"040ef8cc986390d2\",\"ed25519_pubkey_hex\":\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\"},\"registry_snapshot\":{\"type\":\"signed\",\"key_id\":\"040ef8cc986390d2\",\"payload\":{\"type\":\"registry_snapshot\",\"devices\":[{\"x25519_pubkey_hex\":\"132c442be010fbd57e72603328aa76e71fccc1503aae219327d14d9c9993f472\",\"ed25519_pubkey_hex\":\"db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d\",\"name\":\"Vector iPhone (off)\",\"platform\":\"ios\",\"candidates\":[{\"kind\":\"relay\",\"provenance\":\"observed\",\"generation\":\"1\",\"observed_at_ms\":\"1930000000000\",\"expires_at_ms\":\"1930086400000\"}],\"last_seen_ms\":\"1930000000000\",\"online\":false,\"reenrolled_after_tombstone\":false,\"enrollment_id\":\"01R5EFDS008XKHEZ74Q9JZ6MRQ\",\"supersession_generation\":\"1\"}]},\"sig_hex\":\"d86ecdd60994efffd9dab113c9959468706f10156a09b26c09cdfaccd7f33a5dbb5503a306c29c57e79b59a737982a4003ad3f811da0b3c3edf03bb9a2750d0d\"},\"account_key_certificate\":{\"document\":\"{\\\"account_id\\\":\\\"01K00000000000000000000E06\\\",\\\"format\\\":\\\"ck-account-key/v1\\\",\\\"key_id\\\":\\\"040ef8cc986390d2\\\",\\\"public_key\\\":\\\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\\\",\\\"version\\\":\\\"1\\\"}\",\"key_id\":\"account-key-test-1\",\"signature\":\"6a269d72aab828dd09525f486ce67bf6996a854321ae980ffd628e2fdec83c7c90ab28612ada381718d2dc3a61af6a61a27114fda8fb54f28576788e29394d01\"}}"
+      },
+      "expected": "account_key_unproven",
+      "reason": "the document has a member that does not belong there"
+    },
+    {
+      "name": "extra member in the certificate",
+      "account_id": "01K00000000000000000000E06",
+      "reply": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "cache-control": "no-store"
+        },
+        "body": "{\"device_token\":\"eyJhY2NvdW50X2lkIjoiMDFLMDAwMDAwMDAwMDAwMDAwMDAwMDBFMDYiLCJleHBpcmVzX2F0X21zIjoiMTkzNzc3NjAwMDAwMCIsInRva2VuX2lkIjoiMDFSNUVGRFMwMDhYS0hFWjc0UTlKWjZNUlIiLCJ0b2tlbl92ZXJzaW9uIjoiMSIsIngyNTUxOV9wdWJrZXlfaGV4IjoiMTMyYzQ0MmJlMDEwZmJkNTdlNzI2MDMzMjhhYTc2ZTcxZmNjYzE1MDNhYWUyMTkzMjdkMTRkOWM5OTkzZjQ3MiJ9.Fut0YbRVrYWrOLlsa1GAkxLhLtLfWSOnNp-CgbnZJrw\",\"token_expires_at_ms\":\"1937776000000\",\"account_signing_key\":{\"key_id\":\"040ef8cc986390d2\",\"ed25519_pubkey_hex\":\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\"},\"registry_snapshot\":{\"type\":\"signed\",\"key_id\":\"040ef8cc986390d2\",\"payload\":{\"type\":\"registry_snapshot\",\"devices\":[{\"x25519_pubkey_hex\":\"132c442be010fbd57e72603328aa76e71fccc1503aae219327d14d9c9993f472\",\"ed25519_pubkey_hex\":\"db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d\",\"name\":\"Vector iPhone (off)\",\"platform\":\"ios\",\"candidates\":[{\"kind\":\"relay\",\"provenance\":\"observed\",\"generation\":\"1\",\"observed_at_ms\":\"1930000000000\",\"expires_at_ms\":\"1930086400000\"}],\"last_seen_ms\":\"1930000000000\",\"online\":false,\"reenrolled_after_tombstone\":false,\"enrollment_id\":\"01R5EFDS008XKHEZ74Q9JZ6MRQ\",\"supersession_generation\":\"1\"}]},\"sig_hex\":\"d86ecdd60994efffd9dab113c9959468706f10156a09b26c09cdfaccd7f33a5dbb5503a306c29c57e79b59a737982a4003ad3f811da0b3c3edf03bb9a2750d0d\"},\"account_key_certificate\":{\"document\":\"{\\\"account_id\\\":\\\"01K00000000000000000000E06\\\",\\\"format\\\":\\\"ck-account-key/v1\\\",\\\"key_id\\\":\\\"040ef8cc986390d2\\\",\\\"public_key\\\":\\\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\\\"}\",\"key_id\":\"account-key-test-1\",\"signature\":\"7c3a2431aa4bfaad4656fbc4e11485200579cd0fb5c5480a5229c0fddcd65a9cd4f262e422cca6e94e0b801cf54d66f7cde2710fe4e8ed8724f03996eafccc07\",\"version\":\"1\"}}"
+      },
+      "expected": "account_key_unproven",
+      "reason": "the certificate has a member that does not belong there"
+    },
+    {
+      "name": "member twice in the document",
+      "account_id": "01K00000000000000000000E06",
+      "reply": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "cache-control": "no-store"
+        },
+        "body": "{\"device_token\":\"eyJhY2NvdW50X2lkIjoiMDFLMDAwMDAwMDAwMDAwMDAwMDAwMDBFMDYiLCJleHBpcmVzX2F0X21zIjoiMTkzNzc3NjAwMDAwMCIsInRva2VuX2lkIjoiMDFSNUVGRFMwMDhYS0hFWjc0UTlKWjZNUlIiLCJ0b2tlbl92ZXJzaW9uIjoiMSIsIngyNTUxOV9wdWJrZXlfaGV4IjoiMTMyYzQ0MmJlMDEwZmJkNTdlNzI2MDMzMjhhYTc2ZTcxZmNjYzE1MDNhYWUyMTkzMjdkMTRkOWM5OTkzZjQ3MiJ9.Fut0YbRVrYWrOLlsa1GAkxLhLtLfWSOnNp-CgbnZJrw\",\"token_expires_at_ms\":\"1937776000000\",\"account_signing_key\":{\"key_id\":\"040ef8cc986390d2\",\"ed25519_pubkey_hex\":\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\"},\"registry_snapshot\":{\"type\":\"signed\",\"key_id\":\"040ef8cc986390d2\",\"payload\":{\"type\":\"registry_snapshot\",\"devices\":[{\"x25519_pubkey_hex\":\"132c442be010fbd57e72603328aa76e71fccc1503aae219327d14d9c9993f472\",\"ed25519_pubkey_hex\":\"db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d\",\"name\":\"Vector iPhone (off)\",\"platform\":\"ios\",\"candidates\":[{\"kind\":\"relay\",\"provenance\":\"observed\",\"generation\":\"1\",\"observed_at_ms\":\"1930000000000\",\"expires_at_ms\":\"1930086400000\"}],\"last_seen_ms\":\"1930000000000\",\"online\":false,\"reenrolled_after_tombstone\":false,\"enrollment_id\":\"01R5EFDS008XKHEZ74Q9JZ6MRQ\",\"supersession_generation\":\"1\"}]},\"sig_hex\":\"d86ecdd60994efffd9dab113c9959468706f10156a09b26c09cdfaccd7f33a5dbb5503a306c29c57e79b59a737982a4003ad3f811da0b3c3edf03bb9a2750d0d\"},\"account_key_certificate\":{\"document\":\"{\\\"account_id\\\":\\\"01K00000000000000000000E06\\\",\\\"account_id\\\":\\\"01K00000000000000000000E06\\\",\\\"format\\\":\\\"ck-account-key/v1\\\",\\\"key_id\\\":\\\"040ef8cc986390d2\\\",\\\"public_key\\\":\\\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\\\"}\",\"key_id\":\"account-key-test-1\",\"signature\":\"8b606301a69b449c4d4b65270a3ab64de438295e65938216935dcb746674001b14d9f1c16713424e34d9004a9bccf137910d2071a31bd2836d4cc8bff98b5f03\"}}"
+      },
+      "expected": "account_key_unproven",
+      "reason": "the document has a member twice"
+    },
+    {
+      "name": "document not in canonical form",
+      "account_id": "01K00000000000000000000E06",
+      "reply": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/json",
+          "cache-control": "no-store"
+        },
+        "body": "{\"device_token\":\"eyJhY2NvdW50X2lkIjoiMDFLMDAwMDAwMDAwMDAwMDAwMDAwMDBFMDYiLCJleHBpcmVzX2F0X21zIjoiMTkzNzc3NjAwMDAwMCIsInRva2VuX2lkIjoiMDFSNUVGRFMwMDhYS0hFWjc0UTlKWjZNUlIiLCJ0b2tlbl92ZXJzaW9uIjoiMSIsIngyNTUxOV9wdWJrZXlfaGV4IjoiMTMyYzQ0MmJlMDEwZmJkNTdlNzI2MDMzMjhhYTc2ZTcxZmNjYzE1MDNhYWUyMTkzMjdkMTRkOWM5OTkzZjQ3MiJ9.Fut0YbRVrYWrOLlsa1GAkxLhLtLfWSOnNp-CgbnZJrw\",\"token_expires_at_ms\":\"1937776000000\",\"account_signing_key\":{\"key_id\":\"040ef8cc986390d2\",\"ed25519_pubkey_hex\":\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\"},\"registry_snapshot\":{\"type\":\"signed\",\"key_id\":\"040ef8cc986390d2\",\"payload\":{\"type\":\"registry_snapshot\",\"devices\":[{\"x25519_pubkey_hex\":\"132c442be010fbd57e72603328aa76e71fccc1503aae219327d14d9c9993f472\",\"ed25519_pubkey_hex\":\"db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d\",\"name\":\"Vector iPhone (off)\",\"platform\":\"ios\",\"candidates\":[{\"kind\":\"relay\",\"provenance\":\"observed\",\"generation\":\"1\",\"observed_at_ms\":\"1930000000000\",\"expires_at_ms\":\"1930086400000\"}],\"last_seen_ms\":\"1930000000000\",\"online\":false,\"reenrolled_after_tombstone\":false,\"enrollment_id\":\"01R5EFDS008XKHEZ74Q9JZ6MRQ\",\"supersession_generation\":\"1\"}]},\"sig_hex\":\"d86ecdd60994efffd9dab113c9959468706f10156a09b26c09cdfaccd7f33a5dbb5503a306c29c57e79b59a737982a4003ad3f811da0b3c3edf03bb9a2750d0d\"},\"account_key_certificate\":{\"document\":\"{\\\"account_id\\\": \\\"01K00000000000000000000E06\\\",\\\"format\\\":\\\"ck-account-key/v1\\\",\\\"key_id\\\":\\\"040ef8cc986390d2\\\",\\\"public_key\\\":\\\"beed9eb07618cff2ff5eca541f8561c4daee18eebfdb800743ce01cb83e515f1\\\"}\",\"key_id\":\"account-key-test-1\",\"signature\":\"becfc740ac7f031499cf390689351674ec9e11059aadaeba36464d7925d6b74b86d7bb2675ec5551404ce6defe3a0bca287396e0235019a6d63e577c67d6fc09\"}}"
+      },
+      "expected": "account_key_unproven",
+      "reason": "the document is not in canonical form"
+    }
+  ]
+}

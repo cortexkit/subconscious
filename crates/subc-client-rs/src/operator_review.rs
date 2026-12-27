@@ -81,6 +81,19 @@ impl ModuleHandle {
         caller_route: &RouteHandle,
         operation: Option<&str>,
     ) -> Result<OperatorReviewConfirmation, OperatorReviewError> {
+        self.confirm_operator_review_in_words(review, None, caller_route, operation)
+            .await
+    }
+
+    /// [`Self::confirm_operator_review`] with the title also as a phrase object of
+    /// `cortexkit-causes`, for the person's language; see [`OperatorQuestion::words`].
+    pub async fn confirm_operator_review_in_words(
+        &self,
+        review: OperatorReview,
+        words: Option<serde_json::Value>,
+        caller_route: &RouteHandle,
+        operation: Option<&str>,
+    ) -> Result<OperatorReviewConfirmation, OperatorReviewError> {
         let shared = self.shared();
         if !shared.supports_operator_review {
             return Err(OperatorConfirmError::Unsupported.into());
@@ -91,7 +104,7 @@ impl ModuleHandle {
         if operation == Some("") {
             return Err(OperatorConfirmError::OperationInvalid.into());
         }
-        let request = OperatorConfirmRequest::new(
+        let mut request = OperatorConfirmRequest::new(
             review.title.clone(),
             caller_route.channel,
             caller_route.epoch,
@@ -99,6 +112,7 @@ impl ModuleHandle {
         .with_kind(operation.map(|_| OperatorConfirmKind::Operation))
         .with_operation(operation.map(str::to_owned))
         .with_review(review);
+        request.words = words;
         decode_confirmation(
             shared
                 .send_operator_confirm(request, OPERATOR_CONFIRM_TIMEOUT)
@@ -214,9 +228,12 @@ fn structural_path(path: &str) -> bool {
 impl ModuleHandleShared {
     pub(super) async fn send_operator_confirm(
         self: &Arc<Self>,
-        request: OperatorConfirmRequest,
+        mut request: OperatorConfirmRequest,
         duration: Duration,
     ) -> Result<Frame, OperatorConfirmError> {
+        if !self.reads_question_words() {
+            request.words = None;
+        }
         // A slow writer must not extend the time a confirmation can remain live.
         let deadline = Instant::now() + duration;
         let lost = OperatorConfirmError::ConnectionLost;

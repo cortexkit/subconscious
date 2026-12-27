@@ -308,6 +308,48 @@ async fn confirm_at_this_computer_sends_the_member_and_returns_how_it_was_answer
 }
 
 #[tokio::test]
+async fn a_question_carries_its_phrase_only_to_a_service_that_reads_phrases() {
+    let words = serde_json::json!({"phrase":"identity.replace", "params":{"name":"cafe"}});
+    let ask = || OperatorQuestion::new("Replace identity").words(words.clone());
+    for (capability, reads) in [("operator-confirm-words/v1", true), ("another/v1", false)] {
+        for (question, member, value) in [
+            (ask(), "kind", serde_json::Value::Null),
+            (ask().enrollment(), "kind", "enrollment".into()),
+            (
+                ask().operation("identity.replace"),
+                "operation",
+                "identity.replace".into(),
+            ),
+            (
+                ask().at_this_computer(),
+                "answer_at",
+                "this_computer".into(),
+            ),
+        ] {
+            let (handle, mut rx) = handle_with(
+                tokio::runtime::Handle::current(),
+                &[OPERATOR_CONFIRM_OP],
+                &["operator-confirm-answer-at/v1", capability],
+            );
+            let route = handle.route_handle(7, 3);
+            let mut call = Box::pin(handle.ask_operator(question, &route));
+            still_pending(call.as_mut()).await;
+            let request = rx.recv().await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(body["summary"], "Replace identity");
+            assert_eq!(body.get("words"), reads.then_some(&words));
+            assert_eq!(body[member], value);
+            assert!(handle.handle_control_reply(reply(
+                FrameType::Response,
+                request.header.corr,
+                serde_json::json!({"op":"operator.confirm", "outcome":"confirmed"}),
+            )));
+            call.await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
 async fn confirm_at_this_computer_keeps_the_shared_refusals() {
     let (handle, mut rx) = handle_with_answer_at();
     let route = handle.route_handle(7, 3);

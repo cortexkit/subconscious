@@ -2,6 +2,7 @@
 
 ## 0.52.40
 
+- `ModuleHandle::ask_operator` with `OperatorQuestion`, and `confirm_operator_review_in_words`, ask the person's yes with a phrase beside the English sentence, so that the system's window and a paired device can ask in the person's language. A service that doesn't read phrases gets the sentence alone.
 - `SubcConsumer::find_provider` answers `NotOffered` although a module that never said what it offers has failed or was stopped. It answered `Unknown` as long as that module stood still. Only one that starts or restarts can still turn out to offer it.
 - Add typed calls to read and act on the computer hold. `ModuleHandle::system()` and `counts_since_ms()` read the optional computer facts beside `machine_id`.
 - `ModuleHandle::restore_own_todo` lets a module tick off what it asked the person to do, by the code that it gave.

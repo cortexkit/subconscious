@@ -4690,6 +4690,11 @@ if its JSON value exceeds 4,096 bytes. The paired review and its digest do not
 include `words` and do not change. See the
 [relay samples](../vectors/operator-confirm-words-v1/README.md).
 
+In Rust, a module asks with `ModuleHandle::ask_operator` and
+`OperatorQuestion::words`, or with `confirm_operator_review_in_words`. In
+TypeScript, `confirmOperator` and `confirmOperatorReview` take `words` as their
+last argument. Both leave the phrase out when the service doesn't read it.
+
 #### Operator review
 
 A module can attach the full list of changes for the person to review:

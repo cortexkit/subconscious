@@ -53,30 +53,16 @@ impl ModuleHandle {
         caller_route: &RouteHandle,
         operation: Option<&str>,
     ) -> Result<OperatorConfirmation, OperatorConfirmError> {
-        let shared = self.shared();
-        if !shared.supports_confirm_at_this_computer() {
-            return Err(OperatorConfirmError::Unsupported);
+        let mut question = OperatorQuestion::new(summary).at_this_computer();
+        if let Some(operation) = operation {
+            question = question.operation(operation);
         }
-        if operation == Some("") {
-            return Err(OperatorConfirmError::OperationInvalid);
-        }
-        let request =
-            OperatorConfirmRequest::new(summary, caller_route.channel, caller_route.epoch)
-                .with_kind(operation.map(|_| OperatorConfirmKind::Operation))
-                .with_operation(operation.map(str::to_owned))
-                .with_answer_at_this_computer();
-        let reply = self
-            .send_confirm(&shared, request, caller_route, OPERATOR_CONFIRM_TIMEOUT)
-            .await?;
-        Ok(OperatorConfirmation {
-            answered_at: reply.answered_at,
-            interactive: reply.interactive.unwrap_or(false),
-        })
+        self.ask_operator(question, caller_route).await
     }
 }
 
 impl ModuleHandleShared {
-    fn supports_confirm_at_this_computer(&self) -> bool {
+    pub(super) fn supports_confirm_at_this_computer(&self) -> bool {
         self.supports_operator_confirm
             && self
                 .daemon_capabilities

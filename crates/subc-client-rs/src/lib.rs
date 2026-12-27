@@ -24,6 +24,8 @@ pub use edit_note::{
     ConfigAuthorBy, ConfigAuthorRow, ConfigEditBy, ConfigEditNote, ConfigPlanAuthor,
 };
 mod operator_app;
+mod operator_question;
+pub use operator_question::OperatorQuestion;
 mod operator_review;
 mod permission_setup;
 pub use permission_setup::*;
@@ -1482,16 +1484,12 @@ impl ModuleHandle {
         caller_route: &RouteHandle,
         operation: &str,
     ) -> Result<(), OperatorConfirmError> {
-        if operation.is_empty() {
-            return Err(OperatorConfirmError::OperationInvalid);
-        }
-        self.confirm_operation_with_deadline(
-            summary,
+        self.ask_operator(
+            OperatorQuestion::new(summary).operation(operation),
             caller_route,
-            operation,
-            OPERATOR_CONFIRM_TIMEOUT,
         )
         .await
+        .map(|_| ())
     }
 
     /// Ask the operator to authorise pairing or enrolling a device or credential.
@@ -1516,14 +1514,9 @@ impl ModuleHandle {
         summary: &str,
         caller_route: &RouteHandle,
     ) -> Result<(), OperatorConfirmError> {
-        self.confirm_inner(
-            summary,
-            caller_route,
-            Some(OperatorConfirmKind::Enrollment),
-            None,
-            OPERATOR_CONFIRM_TIMEOUT,
-        )
-        .await
+        self.ask_operator(OperatorQuestion::new(summary).enrollment(), caller_route)
+            .await
+            .map(|_| ())
     }
 
     pub(crate) async fn confirm_operator_with_deadline(
@@ -1532,40 +1525,7 @@ impl ModuleHandle {
         caller_route: &RouteHandle,
         duration: Duration,
     ) -> Result<(), OperatorConfirmError> {
-        self.confirm_inner(summary, caller_route, None, None, duration)
-            .await
-    }
-
-    async fn confirm_operation_with_deadline(
-        &self,
-        summary: &str,
-        caller_route: &RouteHandle,
-        operation: &str,
-        duration: Duration,
-    ) -> Result<(), OperatorConfirmError> {
-        self.confirm_inner(
-            summary,
-            caller_route,
-            Some(OperatorConfirmKind::Operation),
-            Some(operation.to_owned()),
-            duration,
-        )
-        .await
-    }
-
-    async fn confirm_inner(
-        &self,
-        summary: &str,
-        caller_route: &RouteHandle,
-        kind: Option<OperatorConfirmKind>,
-        operation: Option<String>,
-        duration: Duration,
-    ) -> Result<(), OperatorConfirmError> {
-        let request =
-            OperatorConfirmRequest::new(summary, caller_route.channel, caller_route.epoch)
-                .with_kind(kind)
-                .with_operation(operation);
-        self.send_confirm(&self.shared(), request, caller_route, duration)
+        self.ask_operator_within(OperatorQuestion::new(summary), caller_route, duration)
             .await
             .map(|_| ())
     }

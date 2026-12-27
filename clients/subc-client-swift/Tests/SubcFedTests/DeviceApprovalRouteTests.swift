@@ -309,6 +309,39 @@ final class DeviceApprovalRouteTests: XCTestCase {
             }
         }
     }
+
+    func testCollectedAccountKeyCountsOnlyWithCortexKitsCertificate() async throws {
+        let item = try XCTUnwrap(routes().first { $0["route"] as? String == "collect" })
+        let request = try await signed(item)
+        let delivered = try pin()
+        let issuer = Curve25519.Signing.PrivateKey()
+        let publicKey = delivered.ed25519PublicKey.rawRepresentation.map { String(format: "%02x", $0) }.joined()
+        let account = "01K00000000000000000000E07"
+        let document = "{\"account_id\":\"\(account)\",\"format\":\"ck-account-key/v1\",\"key_id\":\"\(delivered.keyId)\",\"public_key\":\"\(publicKey)\"}"
+        let signature = try issuer.signature(for: Data("ck-account-key/v1".utf8) + [0] + SHA256.hash(data: Data(document.utf8)))
+        var success = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes(item, "success_body")) as? [String: Any])
+        let without = success
+        success["account_key_certificate"] = [
+            "document": document, "key_id": "account-key-test-1", "signature": signature.map { String(format: "%02x", $0) }.joined(),
+        ]
+        let issuerKey = issuer.publicKey.rawRepresentation
+        func check(_ account: String) -> FedAccountKeyCheck {
+            FedAccountKeyCheck(accountID: account) { $0 == "account-key-test-1" ? issuerKey : nil }
+        }
+        let collection = try request.decodeCollectReply(json(success), trust: .proven(check(account)))
+        XCTAssertEqual(collection.accountSigningKey, delivered)
+        let unproven = DeviceApprovalError(code: .accountKeyUnproven, field: "account_key_certificate")
+        XCTAssertThrowsError(try request.decodeCollectReply(json(success), trust: .proven(check("01K00000000000000000000E06")))) {
+            XCTAssertEqual($0 as? DeviceApprovalError, unproven)
+        }
+        XCTAssertThrowsError(try request.decodeCollectReply(json(without), trust: .proven(check(account)))) {
+            XCTAssertEqual($0 as? DeviceApprovalError, unproven)
+        }
+        // Nobody asked for a certificate here, so its place in the reply isn't known.
+        XCTAssertThrowsError(try request.decodeCollectReply(json(success), trust: .firstEnrollment)) {
+            XCTAssertEqual($0 as? DeviceApprovalError, DeviceApprovalError(code: .unknownMember, field: "account_key_certificate"))
+        }
+    }
 }
 
 private extension DeviceApprovalChallengeReply {

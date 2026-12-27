@@ -11,7 +11,7 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **The Agent Foundational Toolkit's plugin in OpenCode or Pi.** Update it after Setup: run `npx @cortexkit/aft@latest doctor --fix`. A plugin older than 0.65 refuses edits and commands as soon as CortexKit is installed, because both use the same data.
 
-**One wrong entry in `aft.jsonc`.** The Agent Foundational Toolkit then uses its standard settings with the strictest limits, not your own. Fonsos go on working, but their commands can do less than you allowed. This happens mostly with the plugin's file, which can hold old names. Run `ck doctor`: it names the entry. `ck doctor --fix` renames the old ones. Then restart it: `ck module restart aft`.
+**One wrong entry in `aft.jsonc`.** The Agent Foundational Toolkit leaves out this one entry and keeps your other settings. If the entry is about safety, the strictest value counts until you correct it. This happens mostly with the plugin's file, which can hold old names. Run `ck doctor`: it names the entry. `ck doctor --fix` renames the old ones. Then restart it: `ck module restart aft`.
 
 **The Magic Context plugin in OpenCode, Pi or Oh My Pi, on macOS and Linux.** CortexKit leaves the plugin's settings file as it is, and the plugin works as before. Until an update, CortexKit's own part, Context and Memory Manager, uses its standard settings there, and Alfonso shows no settings for it.
 
@@ -21,7 +21,7 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **Programs of your own account on a Mac.** The page of Browser and Computer Use says that macOS keeps other programs of your account out of the Fonso's own browser and out of the module. That isn't so. As on Windows and Linux, a program that runs as you can use the sign-ins in that browser and change permissions that you saved. This includes a Fonso's commands when no limits are set for them. Such a program can also start a CortexKit program by itself and use what you allowed it in System Settings, for example to see your screen. See [The security model](../how-it-works/security-model.md#what-it-does-not-protect).
 
-**Linux without bubblewrap.** A Fonso's command can then start programs outside its limits, so it can also reach your saved keys and passwords. Setup offers to install bubblewrap; see [Limits for commands](../getting-started/install-linux.md#limits-for-commands).
+**Linux without bubblewrap.** A Fonso's command can't use PostgreSQL, Docker or an SSH agent through their usual socket files then. A database on `localhost` works. Setup offers to install bubblewrap; see [Limits for commands](../getting-started/install-linux.md#limits-for-commands).
 
 **A coding worker's setup commands run outside the sandbox.** Before a coding worker starts, CortexKit runs the project's own install and build commands in the worker's copy of the project, with your rights, as if you ran them yourself. That also happens when a Fonso starts a worker from another worker's changes that nobody has read yet. To run nothing there, set *Setup commands* under *Worker checkouts* in the project's settings to an empty list.
 
@@ -64,11 +64,13 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Credit on a ChatGPT or Claude account.** If you bought credit there, or allowed extra usage, CortexKit can go on with it once your plan's quota is used up. The Spending Tracker doesn't count that as money spent yet, and a spending limit doesn't stop it. If you don't want CortexKit to use that credit, open its file `~/.config/cortexkit/striatum.jsonc` in a text editor (on Windows `%APPDATA%\cortexkit\striatum.jsonc`) and add `"accounts": { "paid_credits": false }`. Then no new run starts on it, but a run that's already under way can still use it. To rule that out as well, switch the credit or extra usage off at the provider.
 
-**Videos and long transcripts.** If CortexKit restarts or updates while one is being made, or your computer sleeps for a longer time, the job can fail. The provider may finish it and charge for it all the same, and the charge can be missing in CortexKit. Look at the provider's page before you order it again.
+**Pictures, speech and short voice messages.** If CortexKit restarts or updates at the very moment when a provider sends its answer, the job can fail, and the provider can charge for it all the same. Look at the provider's page before you order it again. Videos and long transcripts go on after a restart.
+
+**Voice messages in another language.** With a speech model installed, a voice message in a language that the model doesn't know can fail, and **Try again** can pick the same model. Choose **Online first** in the settings of Voice and Media, under **Voice messages**.
 
 ## Updates
 
-**Commands that run during an update on Linux.** An update of CortexKit ends the commands that a Fonso is running at that moment. Everything else in the chat goes on. The Fonso hears that the command was cut off. If it doesn't run it again by itself, ask it in the chat.
+**Commands that run during an update on Linux.** The commands of a Fonso go on during an update, and the Fonso gets their result afterwards. Two cases differ: commands that run outside the sandbox end, and without a systemd user session, as in many containers, every update ends all of them. The Fonso hears that the command was cut off. If it doesn't run it again by itself, ask it in the chat.
 
 **Work that runs during your first update on Windows.** The update from CortexKit 0.25.47 or older ends the tool calls that are running at that moment. The Fonso notices and can try again. Later updates and restarts let them finish first.
 
@@ -132,10 +134,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A change to another harness that stops.** The notice says only that it stopped before it finished, not why. The reason stands on the Fonso's page in Alfonso.
 
-**A Fonso says that it can't leave the sandbox, although the command is an ordinary one.** The Agent Foundational Toolkit refuses to ask you when a command first loads a script and then uses relative paths, for example `source .venv/bin/activate; python test.py`. Tell the Fonso to name the program and the file with their full paths, for example `/Users/you/project/.venv/bin/python /Users/you/project/test.py`. Then the question comes.
-
-**A Fonso whose account is used up.** It may miss that a command has finished: if a long command ends while no account is free, the Fonso doesn't hear of it. When it can work again, ask it to look at the command.
-
 **Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, with their summaries, memories and notes. The old chat stays as it was. Chats from Pi and Oh My Pi can't be brought in yet.
 
 **A chat from OpenCode that wasn't started in the project's own folder.** CortexKit can only bring in a chat that was started in the main folder of its project. If you started it in a subfolder or in a separate Git worktree, leave it out for now: it can't start yet, and the import says "Couldn't start it." The same goes for a chat whose folder was renamed or moved since. That one works if you put the folder back under its old name first.
@@ -193,9 +191,5 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **Installing a harness from Alfonso on Linux.** If installing OpenCode, Claude Code or Pi says "operator confirmation refused", run `ck setup operator-prompt` in a terminal once, and press **Try again**.
 
 **A recovery file made on Windows before Credential Vault 0.7.0.** If you typed its password in a terminal, some characters may be missing from it, and then the file doesn't open. An update doesn't repair the file. Make a new one while your vault still opens: `ck auth recovery-key create --to <file>`.
-
-**Commands on your build servers, on Windows.** The settings page of the Agent Foundational Toolkit says that this isn't for your system, but it works. To turn it on, add `"remote_exec": {"enabled": true}` to `aft.jsonc` in CortexKit's config folder.
-
-**Downloading the search models later.** If you download them while a project is open, the model that puts the best results first isn't used in that project until the Agent Foundational Toolkit starts again. Run `ck module restart aft` once after the download.
 
 **Transcribing on a slow graphics chip.** On a slow graphics chip, for example the one inside an older AMD laptop processor, the Local AI Engine may not be able to transcribe recordings on the computer itself. Every try then ends with an error. Search isn't affected.

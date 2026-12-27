@@ -35,13 +35,26 @@ final class FedHostRefusalHintTests: XCTestCase {
         XCTAssertNil(frame.terminalHostRefusal?.hostRefusal)
     }
 
-    func testHostReasonIsIgnoredWhenRefusalIsNotWarming() {
+    func testAHostReasonCountsOnlyBesideItsOwnRefusal() {
+        for refusal in FedHostRefusalHint.HostRefusal.allCases {
+            for reason in FedHostRefusalHint.HostReason.allCases {
+                let frame = errorFrame(#"""
+                {"code":"fed_target_unavailable",
+                 "detail":{"host_refusal":"\#(refusal.rawValue)","host_reason":"\#(reason.rawValue)"}}
+                """#)
+                XCTAssertEqual(frame.terminalHostRefusal?.hostRefusal, refusal)
+                XCTAssertEqual(frame.terminalHostRefusal?.hostReason, reason.refusal == refusal ? reason : nil)
+            }
+        }
+    }
+
+    /// The row `restoring_from_a_backup` of the producer's vectors.
+    func testAComputerThatIsBeingBroughtBackSaysSo() {
         let frame = errorFrame(#"""
-        {"code":"fed_target_unavailable",
-         "detail":{"host_refusal":"module_reloading","host_reason":"declared_not_ready"}}
+        {"code":"fed_target_unavailable","message":"target module is unavailable",
+         "detail":{"host_reason":"restoring","host_refusal":"target_unavailable"}}
         """#)
-        XCTAssertEqual(frame.terminalHostRefusal?.hostRefusal, .moduleReloading)
-        XCTAssertNil(frame.terminalHostRefusal?.hostReason)
+        XCTAssertEqual(frame.terminalHostRefusal, FedHostRefusalHint(hostRefusal: .targetUnavailable, hostReason: .restoring))
     }
 
     func testUnknownHostReasonIsDroppedButRefusalKept() {

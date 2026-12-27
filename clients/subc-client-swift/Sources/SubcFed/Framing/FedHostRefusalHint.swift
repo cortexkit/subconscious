@@ -16,9 +16,9 @@ import Foundation
 /// - `detail` absent, not an object, `host_refusal` absent, or `host_refusal`
 ///   outside `HostRefusal`: no hint (`nil`). The call's failure is reported as
 ///   it would be without the hint; an unknown value is never passed through.
-/// - `host_reason` is read only when `host_refusal` is `module_warming`. An
-///   unknown `host_reason` is dropped: the hint keeps its `hostRefusal` and
-///   `hostReason` is `nil`.
+/// - `host_reason` is read only beside the `host_refusal` that it belongs to
+///   (`HostReason.refusal`). An unknown or misplaced one is dropped: the hint
+///   keeps its `hostRefusal` and `hostReason` is `nil`.
 /// - Unknown extra fields in `detail` are ignored.
 ///
 /// The hint is informational only. It never changes how a call settles.
@@ -31,11 +31,21 @@ public struct FedHostRefusalHint: Sendable, Equatable, Codable {
         case moduleTimeout = "module_timeout"
     }
 
-    /// Why a warming module is not ready yet. Only meaningful with
-    /// `HostRefusal.moduleWarming`.
+    /// Why the module can't serve the call yet.
     public enum HostReason: String, Sendable, Equatable, Codable, CaseIterable {
         case declaredNotReady = "declared_not_ready"
         case requiredCapabilityUnprovided = "required_capability_unprovided"
+        /// The computer is being brought back from a backup, which can take
+        /// hours. The module answers again when that is done.
+        case restoring
+
+        /// The refusal that this reason explains.
+        public var refusal: HostRefusal {
+            switch self {
+            case .declaredNotReady, .requiredCapabilityUnprovided: .moduleWarming
+            case .restoring: .targetUnavailable
+            }
+        }
     }
 
     public var hostRefusal: HostRefusal

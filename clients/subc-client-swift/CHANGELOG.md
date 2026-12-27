@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `JSONKeyNormalizer.camelize` leaves everything below a member named `causes` as it came. A cause says why something went wrong, and its values have names such as `other_count` that the sentence for it looks up. Before, they were respelled, and the sentence couldn't find them.
 - `FedHostRefusalHint.HostReason.restoring` says that a call was refused because the computer is being brought back from a backup, beside `HostRefusal.targetUnavailable`. Before, the reason was dropped, and it looked as if the module had gone. `HostReason` has a new case, so a `switch` without `default` needs it.
 - When a connection ended while a request was being written, the client could take the write's own cancelling for the reason. Its state was then `disconnected(reason: .cancelled)`, and it didn't connect again by itself. It now counts as a lost connection.
 - An app hears at once that a computer has taken its access away while they were connected: the client's state is `disconnected(reason: .protocolViolation(byeCode: "fed_tombstoned"))`, and it doesn't try again by itself. Before, the state said only `disconnected`, as after any lost connection, although the computer says it just this once.

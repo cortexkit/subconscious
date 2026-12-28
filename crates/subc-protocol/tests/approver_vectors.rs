@@ -111,11 +111,14 @@ fn approver_samples_are_the_real_bodies() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/approver-v1");
     let samples = samples();
     for (name, body) in &samples {
-        let text = serde_json::to_string_pretty(body).unwrap() + "\n";
         if std::env::var_os("UPDATE_GOLDEN").is_some() {
+            let text = serde_json::to_string_pretty(body).unwrap() + "\n";
             fs::write(dir.join(name), &text).unwrap();
         }
-        assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), text, "{name}");
+        // As values, not as text: the order of the members depends on whether another crate
+        // in the same build turns serde_json's `preserve_order` on.
+        let kept: Value = serde_json::from_slice(&fs::read(dir.join(name)).unwrap()).unwrap();
+        assert_eq!(kept, *body, "{name}");
     }
     let files = fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap());
     let extra = files

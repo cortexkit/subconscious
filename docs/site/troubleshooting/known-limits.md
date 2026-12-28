@@ -29,7 +29,9 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **A command says "No such file or directory", although the file is there.** Fonsos' commands can't open closed places such as `~/.ssh`, and some programs then say this. `ssh` also doesn't know the short server names from your `~/.ssh/config` there. The Fonso can ask you to run such a command outside its sandbox.
 
-**A Fonso changes a project's settings file.** With Settings protection on, the change waits for your yes, but no card asks you for it yet. That needs an Agent Foundational Toolkit newer than 0.77.0. Until then, `ck config status` names the file, `ck config plan` shows the change and `ck config apply <digest>` approves it. For your own settings files, the card comes.
+**A Fonso changes a project's settings file.** With Settings protection on, the change waits for your yes, but no card asks you for it yet. That needs an Agent Foundational Toolkit newer than 0.77.0. Until then, `ck config status` names the file, `ck config plan` shows the change and `ck config apply <digest>` approves it. For your own settings files, the card comes on a paired phone or a paired computer.
+
+**A Fonso changes your settings, and you have no paired phone or second computer.** The change waits for your yes, but nothing tells you, and Alfonso doesn't show it yet. Ask the Fonso whether it changed a setting, or look with `ck config status`. `ck config plan` shows the change, and `ck config apply <digest>` approves it. The next version of CortexKit shows it in Alfonso.
 
 **Approving larger changes of settings on a server.** Without Alfonso and without a paired phone, the terminal can approve up to ten changed settings of one module at a time. `ck safety set` changes a whole safety level with one question. The terminal can't approve changed lists, or a change of which programs run. For those, run `ck config protect off`, make the change, and turn protection on again. With a module of your own, only Alfonso can turn it on again, so on a server without Alfonso it stays off.
 

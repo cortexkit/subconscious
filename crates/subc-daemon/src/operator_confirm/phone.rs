@@ -24,6 +24,7 @@ pub(super) fn unavailable() -> Outcome {
 
 pub(crate) struct PhoneContext {
     device: String,
+    kind: subc_protocol::approver::ApproverKind,
     asked_by: String,
     epoch: u32,
     forwarding: Weak<ForwardingTable>,
@@ -39,6 +40,11 @@ impl PhoneContext {
     ) -> Option<Self> {
         Some(Self {
             device: Self::fingerprint(binding)?.into(),
+            kind: if binding.harness.starts_with("fed-phone:") {
+                subc_protocol::approver::ApproverKind::Phone
+            } else {
+                subc_protocol::approver::ApproverKind::PairedDesktop
+            },
             asked_by: asked_by.into(),
             epoch: binding.module_epoch,
             forwarding: Arc::downgrade(forwarding),
@@ -73,7 +79,12 @@ impl PhoneContext {
                 || binding.harness.starts_with("fed-app:"))
     }
 
-    async fn exchange(&self, forwarding: &ForwardingTable, request: &Request) -> Option<Outcome> {
+    async fn exchange(
+        &self,
+        confirms: &OperatorConfirms,
+        forwarding: &ForwardingTable,
+        request: &Request,
+    ) -> Option<Outcome> {
         let connection = ready_presence_connection(&self.registry, PRESENCE_REQUEST_CAPABILITY)?;
         let mut body = PresenceRequest::new(
             presence_request_id()?,
@@ -91,7 +102,28 @@ impl PhoneContext {
                 match serde_json::from_slice::<PresenceReply>(&bytes) {
                     Ok(reply) => match reply.outcome {
                         PresenceOutcome::Verified => {
-                            Outcome::from_provider(ProviderResult::Approved)
+                            let summary = subc_config::raw_digest(body.summary.as_bytes());
+                            let question =
+                                cortexkit_approval_statement::presence::Question::Device {
+                                    summary_sha256: summary.as_str(),
+                                };
+                            if super::proof::check_presence(
+                                confirms,
+                                &self.registry,
+                                connection,
+                                reply.proof.as_ref(),
+                                super::proof::PresenceQuestion {
+                                    question,
+                                    device: Some(&self.device),
+                                    kind: Some(self.kind),
+                                    request_id: &body.request_id,
+                                    expires_at_ms: body.expires_at_ms,
+                                },
+                            ) {
+                                Outcome::from_provider(ProviderResult::Approved)
+                            } else {
+                                unavailable()
+                            }
                         }
                         PresenceOutcome::Declined => Outcome::declined(Reason::Person),
                         PresenceOutcome::Unavailable => reply
@@ -321,7 +353,7 @@ impl OperatorConfirms {
                     }
                 }
                 phone
-                    .exchange(&forwarding, &request)
+                    .exchange(&this, &forwarding, &request)
                     .await
                     .unwrap_or_else(unavailable)
             };

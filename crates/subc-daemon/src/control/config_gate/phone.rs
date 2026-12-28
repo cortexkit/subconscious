@@ -223,9 +223,13 @@ impl ControlHandler {
             )
             .map_err(|_| unavailable())?;
             let (yield_request, yielded) = tokio::sync::oneshot::channel();
+            let mut first_sent_ms = 0;
             let response = async {
                 module_sink
-                    .send_flushed_notifying_enqueue(frame, || card.enqueued = true)
+                    .send_flushed_notifying_enqueue(frame, || {
+                        card.enqueued = true;
+                        first_sent_ms = crate::config_store::wall_time_ms();
+                    })
                     .await
                     .map_err(|_| unavailable())?;
                 if let Some((feedback, cancel)) = automatic.zip(card.cancel()) {
@@ -314,6 +318,25 @@ impl ControlHandler {
                 }
             };
             if let Some(ended) = ended {
+                if let Ok(ApprovalReply::Phone {
+                    response: Some(response),
+                    ..
+                }) = &ended
+                {
+                    if response.decision.is_approved()
+                        && !runtime.check_phone_proof(
+                            request,
+                            response,
+                            first_sent_ms,
+                            crate::operator_confirm::proof::connected_devices_proves(
+                                &self.registry,
+                                connection,
+                            ),
+                        )
+                    {
+                        return Err(unavailable());
+                    }
+                }
                 return ended;
             }
             let digest = request.plan_digest.clone();

@@ -1314,7 +1314,19 @@ async fn apply_command(
             finish_run(&result, recorder, undo_refused);
             let said = run
                 .filter(|_| !json)
-                .and_then(|run| run.failure_for_terminal(&error));
+                .and_then(|run| run.failure_for_terminal(&error, verbose));
+            let said = said.or_else(|| {
+                if failure.stage != "download-and-verify" {
+                    return None;
+                }
+                let sentence = setup::upgrade_preview::clock_error_sentence(&error)?;
+                tracing::debug!(detail = %error, "update download failed");
+                Some(if verbose {
+                    format!("{sentence}\nReason: {error}")
+                } else {
+                    sentence
+                })
+            });
             Err(CkError::rejected(said.unwrap_or(error)))
         }
     }

@@ -65,6 +65,7 @@ fn configure(command: &mut Command, root: &Path, index: &SignedIndex) {
         .env("XDG_RUNTIME_DIR", root.join("runtime"))
         .env("LOCALAPPDATA", root.join("local"))
         .env("APPDATA", root.join("roaming"))
+        .env("CK_TEST_USER_PATH_FILE", root.join("user-path.json"))
         .env("TMPDIR", root)
         .env("TEMP", root)
         .env("TMP", root)

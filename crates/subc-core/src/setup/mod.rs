@@ -31,6 +31,7 @@ mod definition;
 mod desktop;
 mod desktop_computer;
 mod desktop_session;
+mod download_clock;
 mod download_watch;
 pub(crate) mod file_modes;
 #[doc(hidden)]
@@ -70,6 +71,7 @@ mod model;
 mod nats_migration;
 pub mod needs_approval;
 pub(crate) mod owner_control;
+mod path_entries;
 #[doc(hidden)]
 pub use owner_control::protection as settings_protection;
 mod planner;

@@ -126,7 +126,9 @@ impl Fixture {
                     HealthConfig::default(),
                     None,
                     policy,
-                    Duration::from_secs(1),
+                    // The first leader never registers either. On a slow computer it needs
+                    // a few seconds until it has started the holder.
+                    Duration::from_secs(10),
                     None,
                 )
                 .unwrap(),

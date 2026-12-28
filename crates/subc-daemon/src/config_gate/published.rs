@@ -13,6 +13,7 @@ pub(crate) struct Published {
     pub(super) projection: polled::Projection,
     pub(super) settings: Option<settings::SettingsVersion>,
     pub(super) settings_credentials: Option<Arc<ApprovedSettingsCredentials>>,
+    pub(super) approvers: Option<Arc<crate::config_store::Approvers>>,
 }
 
 pub(super) struct ApprovedSettingsCredentials {

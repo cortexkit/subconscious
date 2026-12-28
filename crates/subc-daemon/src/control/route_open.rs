@@ -2057,12 +2057,16 @@ impl ControlHandler {
         let relay_deadline = Instant::now() + route_bind_relay_timeout;
         let production_peer_build =
             build_class.as_deref() == Some(subc_protocol::BUILD_CLASS_PRODUCTION);
-        #[cfg(all(test, target_os = "macos"))]
+        #[cfg(test)]
         if let Some(hold) = &self.route_bind_before_reservation_hold {
             hold.wait().await;
             hold.wait().await;
         }
         timings.enter(RouteOpenPhase::EgressReservation);
+        let billing_tag = scope_stamp
+            .as_ref()
+            .filter(|stamp| stamp.billed_to_parent)
+            .and_then(|_| bound_scope.as_ref().map(|scope| scope.tag));
         let pending = match self
             .forwarding
             .begin_route_bind_relay_for(
@@ -2154,13 +2158,22 @@ impl ControlHandler {
             .await;
         if let Some(selector) = &scope {
             // Egress reservation may wait across a scope update. Recheck the
-            // proof against the current record before sending the captured bind.
-            if let Err(refusal) = self
-                .scopes
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .check_bind_proof(&principal, selector)
-            {
+            // proof and any captured billing attribution before relaying.
+            let recheck = {
+                let scopes = self
+                    .scopes
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                scopes
+                    .check_bind_proof(&principal, selector)
+                    .and_then(|()| {
+                        if let Some(tag) = billing_tag {
+                            scopes.check_billing_relay(selector, tag)?;
+                        }
+                        Ok(())
+                    })
+            };
+            if let Err(refusal) = recheck {
                 reservation.release_and_disarm();
                 return Ok(vec![self.route_open_refusal_frame(
                     ctx,
@@ -2258,6 +2271,15 @@ impl ControlHandler {
         {
             if let Some(stamp) = scope_stamp.as_mut() {
                 stamp.attributes.on_behalf_of_agent = None;
+            }
+        }
+        if !relay_capabilities.is_some_and(|caps| {
+            caps.provides
+                .iter()
+                .any(|cap| cap == subc_protocol::scope::SCOPE_BILLED_TO_PARENT_CAPABILITY)
+        }) {
+            if let Some(stamp) = scope_stamp.as_mut() {
+                stamp.billed_to_parent = false;
             }
         }
         if !relay_capabilities.is_some_and(|caps| {

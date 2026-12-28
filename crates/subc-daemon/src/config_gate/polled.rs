@@ -356,6 +356,8 @@ impl RuntimeOwner {
         }
         status.anchor_pending = store.anchor_pending;
         status.approval = status_inputs::approval(&state.store);
+        status.approvers = approvers::loaded(&state.store, state.recovery_exit_hold)
+            .map(crate::config_store::Approvers::counts);
         status.ungated_inputs = self.startup_overrides.clone();
         status.warnings = store.warnings;
         if state.recovery_exit_hold {

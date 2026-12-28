@@ -7,6 +7,7 @@ use std::{
 };
 use subc_config::{raw_digest, Changeset, Generation, InputVector, RecordedValue};
 
+mod approvers;
 #[path = "project_tests.rs"]
 mod project_tests;
 

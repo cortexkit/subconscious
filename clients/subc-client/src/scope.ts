@@ -1,5 +1,8 @@
 import type { Principal } from "./provider.js";
 
+/** Send billed_to_parent only to a service that advertises this capability. */
+export const SCOPE_BILLED_TO_PARENT_CAPABILITY = "scope-billed-to-parent/v1";
+
 /** Names are display-only, never identity. Invalid names are omitted on the wire. */
 export type RemoteClaim =
   | { kind: "agent"; agent_id: string; agent_name?: string }
@@ -76,6 +79,8 @@ export interface ScopeRecord {
   replace_only_if_idle?: boolean;
   expires_at_ms?: number | null;
   parent?: ScopeParent | null;
+  /** Derive billing attribution from the linked parent, never authority. */
+  billed_to_parent?: boolean;
   child_owners?: readonly Principal[];
   carriers?: readonly ScopeCarrier[];
   /** agent_id, delegates, flow and run attribution require scope_authority_owners. */
@@ -141,7 +146,8 @@ function principal(value: Principal): Principal {
 
 /** Build in Rust serde declaration order, with the same default omissions. */
 export function scopeRecordWire(record: ScopeRecord): object {
-  fields(record, ["scope_ref", "scope_epoch", "kind", "workdir", "project_id", "root_key", "bind_proof_sha256", "replace_only_if_idle", "expires_at_ms", "parent", "child_owners", "carriers", "attributes"]);
+  fields(record, ["scope_ref", "scope_epoch", "kind", "workdir", "project_id", "root_key", "bind_proof_sha256", "replace_only_if_idle", "expires_at_ms", "parent", "billed_to_parent", "child_owners", "carriers", "attributes"]);
+  if (record.billed_to_parent !== undefined && typeof record.billed_to_parent !== "boolean") throw new TypeError("billed_to_parent must be a boolean");
   if (record.root_key != null && record.project_id == null) throw new TypeError("root_key requires project_id");
   const attributes = record.attributes ?? {};
   fields(attributes, ["federated", "agent_id", "on_behalf_of_agent", "delegates", "flow_id", "flow_version", "flow_code_hash", "flow_install_id", "run_id"]);
@@ -169,6 +175,7 @@ export function scopeRecordWire(record: ScopeRecord): object {
     replace_only_if_idle: record.replace_only_if_idle || undefined,
     expires_at_ms: record.expires_at_ms == null ? undefined : scopeInteger(record.expires_at_ms),
     parent: parent ? { owner: principal(parent.owner), ref: parent.scope_ref, scope_epoch: scopeInteger(parent.scope_epoch) } : undefined,
+    billed_to_parent: record.billed_to_parent || undefined,
     child_owners: record.child_owners?.length ? record.child_owners.map(principal) : undefined,
     carriers: record.carriers?.length ? record.carriers.map((carrier) => {
       fields(carrier, ["principal", "targets"]);

@@ -237,6 +237,19 @@ fn index_unavailable(
         }
     }
     let (code, message) = index_failure(&error, refusal.as_ref());
+    if let Some(clock) =
+        super::download_clock::ClockWrong::from_downloader(&message).filter(|_| code == "offline")
+    {
+        tracing::debug!(detail = %message, "release list download failed");
+        report = unavailable(report, code, clock.sentence());
+        if let Some(reason) = &mut report.index.reason {
+            reason.extra.insert(
+                "causes".into(),
+                crate::causes::wire(&crate::causes::one(clock.cause())),
+            );
+        }
+        return report;
+    }
     unavailable(report, code, message)
 }
 

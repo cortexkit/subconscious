@@ -81,6 +81,7 @@ struct RegisteredModule {
     registration: ModuleRegistration,
     operation_kinds: CatalogOperationKinds,
     readiness_changed_at: Option<tokio::time::Instant>,
+    approver_take_over_answered: bool,
 }
 
 impl RegisteredModule {
@@ -89,6 +90,7 @@ impl RegisteredModule {
             operation_kinds: CatalogOperationKinds::from_roles(&registration.manifest.provides),
             registration,
             readiness_changed_at: None,
+            approver_take_over_answered: false,
         }
     }
 }
@@ -752,6 +754,30 @@ impl Registry {
             .get(module_id)
             .filter(|registration| registration.connection_id == connection_id)
             .map(|registration| registration.control_ops.iter().any(|granted| granted == op)))
+    }
+
+    pub(crate) fn approver_take_over_answered(
+        &self,
+        module: &str,
+        connection: ConnectionId,
+    ) -> bool {
+        self.lock_inner().is_ok_and(|inner| {
+            inner.modules.get(module).is_some_and(|registration| {
+                registration.connection_id == connection && registration.approver_take_over_answered
+            })
+        })
+    }
+
+    pub(crate) fn note_approver_take_over(&self, module: &str, connection: ConnectionId) {
+        if let Ok(mut inner) = self.lock_inner() {
+            if let Some(registration) = inner
+                .modules
+                .get_mut(module)
+                .filter(|registration| registration.connection_id == connection)
+            {
+                registration.approver_take_over_answered = true;
+            }
+        }
     }
 
     /// Unlike the published-only catalog view, admission sees staged active

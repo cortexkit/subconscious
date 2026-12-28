@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Condvar, Mutex},
 };
 
-use super::{OperatorProvider, OperatorWithdraw, ProviderResult};
+use super::{LocalProgram, OperatorProvider, OperatorWithdraw, ProviderAnswer, ProviderResult};
 
 #[cfg(test)]
 thread_local! {
@@ -101,6 +101,26 @@ impl OperatorProvider for ScriptProvider {
         text: &str,
         publish: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
     ) -> ProviderResult {
+        self.run_prompt(text, publish).result
+    }
+
+    fn ask(
+        &self,
+        text: &str,
+        _program: Option<&LocalProgram>,
+        _gate: bool,
+        publish: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+    ) -> ProviderAnswer {
+        self.run_prompt(text, publish)
+    }
+}
+
+impl ScriptProvider {
+    fn run_prompt(
+        &self,
+        text: &str,
+        publish: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+    ) -> ProviderAnswer {
         let line = self
             .lines
             .lock()
@@ -126,7 +146,7 @@ impl OperatorProvider for ScriptProvider {
             }
         }
         let (result, label) = match word {
-            "approve" => (ProviderResult::Approved, "approved"),
+            "approve" | "approve-interactively" => (ProviderResult::Approved, "approved"),
             "decline" => (ProviderResult::Declined, "declined"),
             "hang" if after.is_none() => {
                 let mut withdrawn = handle.withdrawn.lock().unwrap_or_else(|p| p.into_inner());
@@ -142,6 +162,10 @@ impl OperatorProvider for ScriptProvider {
         };
         self.events
             .append(serde_json::json!({"event":"provider_returned", "result":label}));
-        result
+        // Only an explicit fixture answer stands in for a person at the prompt.
+        ProviderAnswer {
+            result,
+            interactive: word == "approve-interactively",
+        }
     }
 }

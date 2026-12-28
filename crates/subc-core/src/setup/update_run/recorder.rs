@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ck_ui::upgrade::{StageEvent, StageStatus, UpgradeEvent};
-use cortexkit_causes::{Cause, Causes, StaticCauseDefinition, Value as CauseValue, MAX_NAMES};
+use cortexkit_causes::{Cause, Causes, Value as CauseValue, MAX_NAMES};
 use serde::Serialize;
 use subc_control::UpdateRunResult;
 
@@ -485,9 +485,16 @@ impl Recorder {
         app: Option<&AppState>,
         app_failure: Option<&str>,
     ) -> UpdateRunResult {
-        let app_failed = app_failure.map(|reason| match proxy::explained(reason) {
-            Some(proxy) => format!("The download failed. {proxy}"),
-            None => "The download failed. The next update tries again.".to_owned(),
+        let app_failed = app_failure.map(|reason| {
+            if let Some(clock) = super::super::download_clock::ClockWrong::from_downloader(reason) {
+                self.run.log(reason);
+                return (clock.sentence(), clock.cause());
+            }
+            let sentence = match proxy::explained(reason) {
+                Some(proxy) => format!("The download failed. {proxy}"),
+                None => "The download failed. The next update tries again.".to_owned(),
+            };
+            (sentence, causes::new(words::DOWNLOAD_FAILED))
         });
         self.leave_app();
         self.leave_out();
@@ -501,7 +508,7 @@ impl Recorder {
             }
             let row = &mut self.rows[part];
             let (text, progress) = match (app, &app_failed) {
-                (_, Some(text)) => (text.as_str(), Progress::Settled),
+                (_, Some((text, _))) => (text.as_str(), Progress::Settled),
                 (
                     Some(AppState {
                         state: "placed", ..
@@ -514,13 +521,9 @@ impl Recorder {
                 ),
             };
             row.progress = progress;
-            if app_failed.is_some() {
-                self.run.part_with_cause(
-                    &row.component,
-                    "failed",
-                    text,
-                    causes::new(words::DOWNLOAD_FAILED),
-                );
+            if let Some((_, cause)) = &app_failed {
+                self.run
+                    .part_with_cause(&row.component, "failed", text, cause.clone());
             } else {
                 self.run.done(&row.component, text);
             }
@@ -583,7 +586,7 @@ impl Recorder {
                 &sentence,
                 true,
                 Some(detail),
-                &causes::one(causes::new(cause).with_started("no")),
+                &causes::one(cause.with_started("no")),
             );
             return UpdateRunResult::Failed;
         }
@@ -695,15 +698,18 @@ impl Recorder {
 }
 
 /// The cause of a failed download, and what the person reads.
-pub(super) fn why_no_download(detail: &str) -> (StaticCauseDefinition, String) {
+pub(super) fn why_no_download(detail: &str) -> (Cause, String) {
+    if let Some(clock) = super::super::download_clock::ClockWrong::from_downloader(detail) {
+        return (clock.cause(), clock.sentence());
+    }
     if ran_out_of_room(detail) {
         let sentence = "There isn't enough room on the disk for the download, so nothing was changed. Free some space, then try again.";
-        return (words::DISK_TOO_FULL, sentence.to_owned());
+        return (causes::new(words::DISK_TOO_FULL), sentence.to_owned());
     }
     let advice = proxy::explained(detail)
         .unwrap_or_else(|| "Check the network connection, then try again.".to_owned());
     let sentence = format!("The download failed, so nothing was changed. {advice}");
-    (words::DOWNLOAD_FAILED, sentence)
+    (causes::new(words::DOWNLOAD_FAILED), sentence)
 }
 
 /// `curl` ends with 23 when it can't write what it receives. The others are the

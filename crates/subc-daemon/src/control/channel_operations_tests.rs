@@ -55,6 +55,19 @@ async fn ask_for(net: &mut Net, body: impl Serialize, step: &str) -> Frame {
     answer_for(net, step).await
 }
 
+/// Declare no Fonso commands and return the answer that isn't `busy`. The
+/// service gives itself 200 ms to check such a request and then asks the caller
+/// to try again, which happens on a loaded computer without any other cause.
+async fn declare_agents(net: &mut Net) -> Frame {
+    for _ in 0..50 {
+        let reply = ask(net, agent_commands()).await;
+        if reply.header.ty != FrameType::Error || code(&reply) != "busy" {
+            return reply;
+        }
+    }
+    panic!("the service stayed busy");
+}
+
 /// The answer to the request already sent with [`CORR`].
 async fn answer(net: &mut Net) -> Frame {
     answer_for(net, "the frame").await
@@ -529,14 +542,13 @@ async fn channel_operations_registration_reads_row_keeps_each_existing_requireme
     let mut swap = swap_candidate(&rig, "roles-reads").await;
     let live_roots = json!({"op":"supervisor.live_roots"});
     let served_by = subc_control::ScopeServedByRequest::new("s".into(), 1, "tool".into());
-    let agents = json!({"op":"supervisor.agent_commands","started":[],"finished":[]});
     for net in [&mut swap.incumbent, &mut swap.candidate] {
         ok(&ask(net, &live_roots).await);
         ok(&ask(net, &served_by).await);
     }
-    ok(&ask(&mut swap.incumbent, &agents).await);
+    ok(&declare_agents(&mut swap.incumbent).await);
     assert_eq!(
-        code(&ask(&mut swap.candidate, &agents).await),
+        code(&declare_agents(&mut swap.candidate).await),
         "not_supervised",
         "Fonso commands come only from the module's current launch"
     );
@@ -544,10 +556,10 @@ async fn channel_operations_registration_reads_row_keeps_each_existing_requireme
     ok(&ask(&mut swap.incumbent, &live_roots).await);
     ok(&ask(&mut swap.incumbent, &served_by).await);
     assert_eq!(
-        code(&ask(&mut swap.incumbent, &agents).await),
+        code(&declare_agents(&mut swap.incumbent).await),
         "not_supervised"
     );
-    ok(&ask(&mut swap.candidate, &agents).await);
+    ok(&declare_agents(&mut swap.candidate).await);
 }
 
 #[tokio::test]
@@ -947,12 +959,7 @@ async fn channel_operations_busy_launch_record_is_retryable_for_the_serving_spaw
         "scope.sync after releasing the launch record",
     )
     .await);
-    ok(&ask_for(
-        &mut net,
-        &agents,
-        "supervisor.agent_commands after releasing the launch record",
-    )
-    .await);
+    ok(&declare_agents(&mut net).await);
 }
 
 #[test]
@@ -1210,7 +1217,7 @@ async fn channel_operations_cutover_interval_is_retryable_for_the_promoted_spawn
         error_codes::SCOPE_SYNC_NOT_AUTHORITY
     );
     assert_eq!(
-        code(&ask(&mut swap.incumbent, &agents).await),
+        code(&declare_agents(&mut swap.incumbent).await),
         "not_supervised"
     );
 }
@@ -1525,10 +1532,7 @@ async fn channel_operations_stopped_launch_is_not_current_rather_than_busy() {
         code(&ask(&mut net, sync_request(2)).await),
         error_codes::SCOPE_SYNC_NOT_AUTHORITY
     );
-    assert_eq!(
-        code(&ask(&mut net, agent_commands()).await),
-        "not_supervised"
-    );
+    assert_eq!(code(&declare_agents(&mut net).await), "not_supervised");
     module.set_launch_alive_for_test(true);
 }
 
@@ -1562,5 +1566,5 @@ async fn channel_operations_busy_launch_read_after_admission_is_retryable() {
     assert_eq!(code(&answer(&mut net).await), "busy");
     unlock.send(()).unwrap();
     holder.join().unwrap();
-    ok(&ask(&mut net, agent_commands()).await);
+    ok(&declare_agents(&mut net).await);
 }

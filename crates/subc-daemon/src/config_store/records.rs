@@ -356,6 +356,8 @@ pub struct StoreBody {
     /// this member; a fleet generation raises the store's version floor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fleet_settings: Option<FleetSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approvers: Option<super::Approvers>,
     #[serde(default, skip_serializing_if = "super::ReleaseRecords::is_empty")]
     pub releases: super::ReleaseRecords,
     #[serde(default, skip_serializing_if = "crate::restore::Records::is_empty")]

@@ -286,6 +286,75 @@ pub(super) struct Attempt {
     native_question: Option<Question>,
 }
 
+#[derive(Default)]
+pub(super) struct PhoneProofHistory(
+    std::sync::Mutex<std::collections::BTreeMap<(u64, Digest), u64>>,
+);
+
+#[cfg(test)]
+#[path = "approval_proof_tests.rs"]
+mod proof_tests;
+
+impl PhoneProofHistory {
+    pub(super) fn check(
+        &self,
+        list: Option<&crate::config_store::Approvers>,
+        request: &ConsentRequest,
+        response: &ConsentResponse,
+        first_sent_ms: u64,
+        connected_devices_proves: bool,
+    ) -> bool {
+        use crate::operator_confirm::proof::{self, Card, Judgement};
+        let proof = response.proof.as_ref();
+        let judgement = match proof {
+            None => Judgement::NoProof,
+            Some(proof) => match request.plan.digest() {
+                Ok(digest) => self.judge(
+                    list,
+                    proof,
+                    &Card {
+                        plan_digest: &digest,
+                        base_revision: request.plan.base_revision,
+                        first_sent_ms,
+                        now_ms: crate::config_store::wall_time_ms(),
+                    },
+                    response.approves(request),
+                ),
+                Err(_) => {
+                    Judgement::Settings(cortexkit_approval_statement::settings::Refusal::Plan)
+                }
+            },
+        };
+        proof::log("settings_card", judgement, list, proof);
+        proof::counts(judgement, connected_devices_proves)
+    }
+
+    pub(super) fn judge(
+        &self,
+        list: Option<&crate::config_store::Approvers>,
+        proof: &subc_protocol::approver::ApprovalProof,
+        card: &crate::operator_confirm::proof::Card<'_>,
+        legacy_approves: bool,
+    ) -> crate::operator_confirm::proof::Judgement {
+        use crate::operator_confirm::proof::{self, Judgement};
+        let binding = (card.base_revision, card.plan_digest.clone());
+        let mut used = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        match proof::settings_yes(list, Some(proof), card, used.get(&binding).copied()) {
+            Ok(issued_ms) => {
+                if legacy_approves {
+                    // A renewed card may overlap the previous card's clock
+                    // allowance. Remember its last yes until the base changes;
+                    // after a restart only the verifier's time window remains.
+                    used.retain(|(base, _), _| *base >= card.base_revision);
+                    used.insert(binding, issued_ms);
+                }
+                Judgement::Fits
+            }
+            Err(judgement) => judgement,
+        }
+    }
+}
+
 fn unavailable() -> GateError {
     GateError::new(
         "approval_surface_unavailable",

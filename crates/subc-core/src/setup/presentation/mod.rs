@@ -296,7 +296,7 @@ fn with_test_sink<T>(sink: PresentationSink, run: impl FnOnce() -> T) -> T {
 }
 
 /// Hands the events of `run` to `listener`, on this thread only.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(super) fn with_test_listener<T>(listener: SetupEventSink, run: impl FnOnce() -> T) -> T {
     with_test_sink(Arc::new(move |event, _, _| listener(event)), run)
 }
@@ -473,12 +473,61 @@ pub fn limited(component: Component, reason: impl Into<String>) {
 /// Log the engine's exact reason, then show a short reader-facing failure.
 pub fn failed(component: Component, detail: &str) {
     log(detail);
-    let (terminal, app) = plain_failure(detail);
     let event = |reason| SetupEvent::Part {
         component,
         state: PartState::Failed { reason },
     };
+    if let Some(clock) = super::download_clock::ClockWrong::from_sentence(detail) {
+        emit_with_causes(event(clock.sentence()), crate::causes::one(clock.cause()));
+        return;
+    }
+    let (terminal, app) = plain_failure(detail);
     emit_with_stream(event(terminal), event(app));
+}
+
+/// A release list failure can stop Setup before it has any part to display.
+#[doc(hidden)]
+pub fn clock_failure_notice(detail: &str) -> bool {
+    let Some(clock) = super::download_clock::ClockWrong::from_sentence(detail) else {
+        return false;
+    };
+    emit_with_causes(
+        SetupEvent::Notice {
+            line: clock.sentence(),
+        },
+        crate::causes::one(clock.cause()),
+    );
+    true
+}
+
+#[cfg(test)]
+#[test]
+fn clock_failure_in_setup_keeps_the_specific_cause_for_the_app() {
+    let sentence = "This computer's clock may be wrong. It says 2026-01-02 12:34:56 +01:00. Set the clock, then try again.";
+    let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let sink = seen.clone();
+    with_test_sink(
+        Arc::new(move |event, _, causes| {
+            if let SetupEvent::Part {
+                state: PartState::Failed { reason },
+                ..
+            }
+            | SetupEvent::Notice { line: reason } = event
+            {
+                assert_eq!(reason, sentence);
+                let envelope = causes.unwrap().add_to_object(None);
+                crate::causes::tests::pin(&envelope, "network_clock_wrong");
+                sink.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }),
+        || {
+            assert!(clock_failure_notice(&format!(
+                "could not resolve the release: {sentence}"
+            )));
+            failed(Component::Core, sentence);
+        },
+    );
+    assert_eq!(seen.load(std::sync::atomic::Ordering::Relaxed), 2);
 }
 
 fn plain_failure(detail: &str) -> (String, String) {

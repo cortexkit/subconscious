@@ -277,18 +277,21 @@ pub(super) fn root_certs(certificates: &[CertificateDer<'_>]) -> RootCerts {
 /// Whether the certificate was refused only because nobody on the list signed
 /// it. A wrong name, or an expired or damaged certificate, is another error.
 pub(super) fn is_unknown_issuer(error: &ureq::Error) -> bool {
-    let error = match error {
-        ureq::Error::Rustls(error) => Some(error),
-        // rustls reports a failed handshake as an I/O error around its own.
-        ureq::Error::Io(error) => error.get_ref().and_then(|inner| inner.downcast_ref()),
-        _ => None,
-    };
     matches!(
-        error,
+        rustls_error(error),
         Some(rustls::Error::InvalidCertificate(
             CertificateError::UnknownIssuer
         ))
     )
+}
+
+pub(super) fn rustls_error(error: &ureq::Error) -> Option<&rustls::Error> {
+    match error {
+        ureq::Error::Rustls(error) => Some(error),
+        // rustls reports a failed handshake as an I/O error around its own.
+        ureq::Error::Io(error) => error.get_ref().and_then(|inner| inner.downcast_ref()),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

@@ -43,6 +43,12 @@ fn stream(mut command: Command) -> (i32, Vec<Value>) {
     (code, events)
 }
 
+/// The file that a failed setup sends its reader to.
+fn kept_log(events: &[Value]) -> String {
+    let path = events[0]["log_path"].as_str().unwrap_or_default();
+    fs::read_to_string(path).unwrap_or_else(|error| format!("no log at {path:?}: {error}"))
+}
+
 impl FirstInstall {
     fn root(&self) -> PathBuf {
         self.fixture.data_home.join("cortexkit")
@@ -64,7 +70,7 @@ impl FirstInstall {
     /// Continue the setup and check what an uninterrupted one would have left.
     fn continue_setup(&self) -> Vec<Value> {
         let (code, events) = stream(self.small_app());
-        assert_eq!(code, 0, "{events:?}");
+        assert_eq!(code, 0, "{events:?}\n{}", kept_log(&events));
         assert_eq!(
             events.last().unwrap()["installed_app"],
             json!({
@@ -117,7 +123,7 @@ impl FirstInstall {
     fn continue_beside_the_app(&self, note: &str) {
         let before = snapshot(&app_folder(&self.fixture));
         let (code, events) = stream(self.small_app());
-        assert_eq!(code, 0, "{events:?}");
+        assert_eq!(code, 0, "{events:?}\n{}", kept_log(&events));
         assert!(
             events.last().unwrap()["installed_app"].is_null(),
             "{events:?}"

@@ -128,6 +128,9 @@ impl Rig {
             .env("XDG_DATA_HOME", self.root.join("data"))
             .env("XDG_RUNTIME_DIR", self.root.join("run"))
             .env("PATH", self.root.join("bin"))
+            // Not Windows PowerShell itself, which `ck` finds without a `PATH`: its start
+            // alone can take longer than the times that these tests check.
+            .env("CK_TEST_POWERSHELL", "no-powershell-here.exe")
             .env("TERM", "xterm-256color")
             .args(args);
         #[cfg(windows)]

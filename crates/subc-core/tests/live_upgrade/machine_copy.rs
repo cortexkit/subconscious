@@ -781,7 +781,7 @@ async fn machine_copy_works_without_the_approved_settings_key_and_leaves_setting
         .unwrap_or_else(|| panic!("{plan}"));
     let (_, stamped) = control(&mut wire, &json!({"op":"config.apply", "digest":digest}))
         .await
-        .unwrap();
+        .expect("needs --features subc-daemon/dev-desktop-approval, which answers the question");
     assert!(stamped["generation"].is_u64(), "{stamped}");
     let dir = rig.root.join("authority");
     let key = dir.join("test-key");

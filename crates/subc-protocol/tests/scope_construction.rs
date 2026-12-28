@@ -5,7 +5,7 @@ use subc_protocol::{
         validate_run_id, ParentState, ScopeAttributes, ScopeCarrier, ScopeEnd, ScopeEndOutcome,
         ScopeEndResult, ScopeKind, ScopeParent, ScopeRecord, ScopeStamp,
         AGENT_RUN_SCOPES_CAPABILITY, MAX_SCOPE_EXPIRY_AHEAD_MS, SCOPE_APPLY_OP,
-        SCOPE_ON_BEHALF_OF_CAPABILITY, WORKER_RUNS_CAPABILITY,
+        SCOPE_BILLED_TO_PARENT_CAPABILITY, SCOPE_ON_BEHALF_OF_CAPABILITY, WORKER_RUNS_CAPABILITY,
     },
     session::{ModuleControlRequestFromModule, ModuleControlResponseToModule},
     tool_call::OpaqueFieldError,
@@ -63,6 +63,37 @@ fn scope_construction_api_sets_required_and_optional_fields_from_a_dependent_cra
     assert_eq!(SCOPE_ON_BEHALF_OF_CAPABILITY, "scope-on-behalf-of/v1");
     assert_eq!(WORKER_RUNS_CAPABILITY, "worker-runs/v1");
     assert_eq!(MAX_SCOPE_EXPIRY_AHEAD_MS, 86_400_000);
+}
+
+#[test]
+fn scope_billing_member_round_trips_and_defaults_to_absent() {
+    assert_eq!(
+        SCOPE_BILLED_TO_PARENT_CAPABILITY,
+        "scope-billed-to-parent/v1"
+    );
+    let parent = ScopeParent::new(Principal::Direct, "chat", 1);
+    let record =
+        ScopeRecord::new("summary", 1, ScopeKind::Ephemeral).with_parent(Some(parent.clone()));
+    let billed = record.clone().with_billed_to_parent(true);
+    let wire = serde_json::to_value(&billed).unwrap();
+    assert_eq!(wire["billed_to_parent"], true);
+    assert_eq!(serde_json::from_value::<ScopeRecord>(wire).unwrap(), billed);
+    assert!(serde_json::to_value(record)
+        .unwrap()
+        .get("billed_to_parent")
+        .is_none());
+
+    let stamp = ScopeStamp::new(Principal::Direct, "summary", 1, ScopeKind::Ephemeral)
+        .with_parent(Some(parent))
+        .with_parent_state(Some(ParentState::Pending));
+    let billed = stamp.clone().with_billed_to_parent(true);
+    let wire = serde_json::to_value(&billed).unwrap();
+    assert_eq!(wire["billed_to_parent"], true);
+    assert_eq!(serde_json::from_value::<ScopeStamp>(wire).unwrap(), billed);
+    assert!(serde_json::to_value(stamp)
+        .unwrap()
+        .get("billed_to_parent")
+        .is_none());
 }
 
 #[test]

@@ -199,6 +199,7 @@ mod scope_watch;
 mod usage;
 
 mod agent_commands;
+pub(crate) mod approver_ops;
 pub(crate) mod catalog;
 mod machine;
 mod rescan_checked;
@@ -271,6 +272,7 @@ pub struct ControlHandler {
     catalog_cache: Arc<Mutex<catalog::CatalogCache>>,
     catalog_readiness_revision: Arc<std::sync::atomic::AtomicU64>,
     config_runtime: Option<Arc<crate::config_gate::runtime::RuntimeOwner>>,
+    approver_own_keys: approver_ops::OwnKeys,
     config_review_admission: Arc<dyn crate::config_gate::ReviewAdmission>,
     config_review_admission_is_default: bool,
     activity: Option<crate::activity::ActivityLedger>,
@@ -442,7 +444,7 @@ pub struct ControlHandler {
     /// a client teardown) land exactly inside that window.
     #[cfg(test)]
     route_bind_relay_sent_hold: Option<Arc<tokio::sync::Barrier>>,
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(test)]
     route_bind_before_reservation_hold: Option<Arc<tokio::sync::Barrier>>,
     /// Holds a HELLO after its registry entry is reserved and before its
     /// forwarding endpoint is installed, so a test can read the catalog and
@@ -518,6 +520,7 @@ impl ControlHandler {
             agent_commands_pause: Arc::new(Mutex::new(None)),
             claims: Arc::new(claims::Claims::default()),
             config_runtime: None,
+            approver_own_keys: Default::default(),
             config_review_admission: Arc::new(crate::config_gate::MissingReviewAdmission),
             config_review_admission_is_default: true,
             activity: None,
@@ -555,6 +558,7 @@ impl ControlHandler {
                 subc_protocol::manifest::CAP_SCOPE_BIND_PROOF_V2.to_string(),
                 subc_protocol::manifest::CAP_SCOPE_REPLACE_IF_IDLE_V1.to_string(),
                 subc_protocol::scope::SCOPE_ON_BEHALF_OF_CAPABILITY.to_string(),
+                subc_protocol::scope::SCOPE_BILLED_TO_PARENT_CAPABILITY.to_string(),
                 subc_protocol::scope::WORKER_RUNS_CAPABILITY.to_string(),
                 subc_protocol::scope::SCOPE_WORKDIR_CAPABILITY.to_string(),
                 subc_protocol::scope::FLOW_IDENTITY_SCOPES_CAPABILITY.to_string(),
@@ -661,7 +665,7 @@ impl ControlHandler {
             control_dispatch_delay: None,
             #[cfg(test)]
             route_bind_relay_sent_hold: None,
-            #[cfg(all(test, target_os = "macos"))]
+            #[cfg(test)]
             route_bind_before_reservation_hold: None,
             #[cfg(test)]
             hello_registry_to_forwarding_hold: None,
@@ -1145,6 +1149,22 @@ impl ControlHandler {
         }
         #[cfg(test)]
         self.claims.record_dispatch(frame.header.corr);
+        if let Some(probe) = &request_op {
+            if advertised_ops::APPROVER_MODULE_OPS.contains(&probe.op.as_str()) {
+                self.record_control_usage(ctx.connection_id, &probe.op);
+                return Box::pin(self.handle_approver(ctx.connection_id, frame, &probe.op)).await;
+            }
+            if probe.op == "operator.confirm"
+                && approver_ops::names_approver(&frame.body)
+                && !self.approver_sender_allowed(ctx.connection_id)
+            {
+                return Ok(vec![control_error_frame(
+                    &frame,
+                    "invalid_control_body",
+                    "This connection can't ask for approval of a key or pairing.",
+                )?]);
+            }
+        }
         let claim_binding = self.claims.binding(ctx.connection_id);
         let mut prefix_attempt = (frame.header.ty == FrameType::Hello
             && claim_binding

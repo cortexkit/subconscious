@@ -356,6 +356,12 @@ pub mod error_codes {
     /// Installed flow identity cannot be added, changed or removed within an epoch.
     pub const SCOPE_FLOW_IDENTITY_CHANGED: &str = "scope_flow_identity_changed";
     pub const SCOPE_PROJECT_CHANGED: &str = "scope_project_changed";
+    /// The record would change billing mode or identity under a retained ref.
+    pub const SCOPE_BILLING_IDENTITY_CHANGED: &str = "scope_billing_identity_changed";
+    /// A scope billed to its parent is waiting for its parent link to settle.
+    pub const SCOPE_PARENT_PENDING: &str = "scope_parent_pending";
+    /// The parent link of a scope billed to its parent has ended.
+    pub const SCOPE_PARENT_ENDED: &str = "scope_parent_ended";
     /// The record sets authority-controlled attributes and its owner is not
     /// listed in `scope_authority_owners`, or combines `on_behalf_of_agent` with
     /// `agent_id`, `delegates`, `flow_id` or `run_id`, or supplies an incomplete
@@ -438,6 +444,7 @@ pub mod error_codes {
                 | TARGET_UNAVAILABLE
                 | MODULE_TIMEOUT
                 | SCOPE_NOT_SYNCED
+                | SCOPE_PARENT_PENDING
                 | SCOPE_CHANGED
                 | SESSION_ADDRESS_UNAVAILABLE
                 | BIND_BUSY

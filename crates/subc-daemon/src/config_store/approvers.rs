@@ -1,0 +1,367 @@
+use std::collections::BTreeMap;
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use cortexkit_approval_statement::{ApprovalKey, KeyKind};
+use serde::{Deserialize, Serialize};
+use subc_protocol::approver::{
+    self, ApproverAlg, ApproverKey, ApproverKind, ApproverPairing, EndWhat, ListedKey, ListedState,
+    TakeOverReply, TakeOverRequest, TakeOverResult, TakenOverNotice,
+};
+
+use super::{wall_time_ms, ConfigStore};
+
+const FIRST_KEY_WINDOW_MS: u64 = 24 * 60 * 60 * 1_000;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Approvers {
+    pub(crate) computer: String,
+    taken_over_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notice: Option<TakenOverNotice>,
+    pairings: BTreeMap<String, Pairing>,
+    pub(crate) keys: BTreeMap<String, Key>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Pairing {
+    confirmed_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_key_open_until_ms: Option<u64>,
+    may_add: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Key {
+    pub(crate) kind: ApproverKind,
+    alg: ApproverAlg,
+    public_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) device_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pairing_id: Option<String>,
+    since_ms: u64,
+    origin: Origin,
+    pub(crate) state: ListedState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Origin {
+    TakenOver,
+    Pairing,
+    Question,
+    Enrollment,
+}
+
+pub(crate) type Refusal = &'static str;
+
+pub(crate) fn valid_fingerprint(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub(crate) fn valid_label(value: &str) -> bool {
+    short_plain_text(value, approver::NAME_MAX_BYTES)
+}
+
+fn short_plain_text(value: &str, max_bytes: usize) -> bool {
+    !value.is_empty() && value.len() <= max_bytes && !value.chars().any(char::is_control)
+}
+
+fn short_name(name: &str) -> &str {
+    &name[..name.floor_char_boundary(approver::NAME_MAX_BYTES.min(name.len()))]
+}
+
+impl Key {
+    pub(crate) fn parse(&self) -> Option<ApprovalKey> {
+        let bytes = URL_SAFE_NO_PAD.decode(&self.public_key).ok()?;
+        let parsed = ApprovalKey::parse(&bytes)?;
+        match (self.alg, parsed.kind()) {
+            (ApproverAlg::P256, KeyKind::P256) => Some(parsed),
+            (ApproverAlg::Rsa2048, KeyKind::Rsa2048) if self.kind != ApproverKind::Phone => {
+                Some(parsed)
+            }
+            _ => None,
+        }
+    }
+
+    fn new(device: ApproverKey, since_ms: u64, origin: Origin) -> Result<(String, Self), Refusal> {
+        match device.kind {
+            ApproverKind::Phone | ApproverKind::PairedDesktop
+                if device.device_key.as_deref().is_some_and(valid_fingerprint)
+                    && device
+                        .pairing_id
+                        .as_deref()
+                        .is_some_and(|id| short_plain_text(id, approver::PAIRING_ID_MAX_BYTES)) => {
+            }
+            ApproverKind::Local | ApproverKind::Vault
+                if device.device_key.is_none() && device.pairing_id.is_none() => {}
+            _ => return Err(approver::KEY_INVALID),
+        }
+        let key = Self {
+            kind: device.kind,
+            alg: device.alg,
+            public_key: device.public_key,
+            device_key: device.device_key,
+            pairing_id: device.pairing_id,
+            since_ms,
+            origin,
+            state: if origin == Origin::TakenOver {
+                ListedState::Taken
+            } else {
+                ListedState::Waits
+            },
+        };
+        let parsed = key.parse().ok_or(approver::KEY_INVALID)?;
+        Ok((parsed.fingerprint(), key))
+    }
+
+    fn listed(&self, fingerprint: String) -> ListedKey {
+        let mut key = ListedKey::new(fingerprint, self.kind, self.state);
+        key.device_key.clone_from(&self.device_key);
+        key.pairing_id.clone_from(&self.pairing_id);
+        key
+    }
+}
+
+impl Approvers {
+    pub(crate) fn counts(&self) -> subc_control::config::ConfigApprovers {
+        let taken = self
+            .keys
+            .values()
+            .filter(|key| key.state == ListedState::Taken)
+            .count();
+        subc_control::config::ConfigApprovers::new(taken, self.keys.len() - taken)
+    }
+
+    fn new(request: TakeOverRequest, now_ms: u64) -> Result<Self, Refusal> {
+        if request.devices.len() > approver::KEYS_MAX {
+            return Err(approver::LIST_FULL);
+        }
+        let mut keys = BTreeMap::new();
+        let mut names = Vec::new();
+        for device in request.devices {
+            if let Some(name) = &device.name {
+                names.push(short_name(name).to_owned());
+            }
+            let (fingerprint, key) = Key::new(device, now_ms, Origin::TakenOver)?;
+            if keys.insert(fingerprint, key).is_some() {
+                return Err(approver::KEY_INVALID);
+            }
+        }
+        let notice = if names.is_empty() {
+            None
+        } else {
+            let mut id = [0; 16];
+            getrandom::getrandom(&mut id).map_err(|_| approver::STORE_UNAVAILABLE)?;
+            Some(TakenOverNotice::new(URL_SAFE_NO_PAD.encode(id), names))
+        };
+        Ok(Self {
+            computer: request.computer,
+            taken_over_ms: now_ms,
+            notice,
+            pairings: BTreeMap::new(),
+            keys,
+        })
+    }
+
+    fn reply(&self, result: TakeOverResult, now_ms: u64) -> TakeOverReply {
+        TakeOverReply::new(
+            result,
+            self.keys
+                .iter()
+                .map(|(id, key)| key.listed(id.clone()))
+                .collect(),
+            self.pairings
+                .iter()
+                .filter(|(_, pairing)| pairing.is_open(now_ms))
+                .map(|(id, _)| id.clone())
+                .collect(),
+            self.notice.clone(),
+        )
+    }
+
+    fn confirm_pairing(&mut self, pairing: ApproverPairing, now_ms: u64) {
+        let device = pairing.device_key;
+        let is_first = !self
+            .keys
+            .values()
+            .any(|key| key.device_key.as_ref() == Some(&device));
+        self.pairings.insert(
+            device,
+            Pairing {
+                confirmed_ms: now_ms,
+                first_key_open_until_ms: is_first
+                    .then(|| now_ms.saturating_add(FIRST_KEY_WINDOW_MS)),
+                may_add: pairing.may_add,
+            },
+        );
+    }
+
+    fn offer(
+        &mut self,
+        device: ApproverKey,
+        own_key_confirmed: impl FnOnce(&str) -> bool,
+        now_ms: u64,
+    ) -> Result<ListedState, Refusal> {
+        let (fingerprint, mut key) = Key::new(device, now_ms, Origin::Enrollment)?;
+        if let Some(known) = self.keys.get(&fingerprint) {
+            return Ok(known.state);
+        }
+        if self.keys.len() >= approver::KEYS_MAX {
+            return Err(approver::LIST_FULL);
+        }
+        if key.kind == ApproverKind::Local && own_key_confirmed(&fingerprint) {
+            key.state = ListedState::Taken;
+            key.origin = Origin::Question;
+        } else if let Some(device) = &key.device_key {
+            if !self
+                .keys
+                .values()
+                .any(|key| key.device_key.as_ref() == Some(device))
+            {
+                if let Some(pairing) = self.pairings.get_mut(device) {
+                    if pairing.is_open(now_ms) {
+                        pairing.first_key_open_until_ms = None;
+                        key.state = ListedState::Taken;
+                        key.origin = Origin::Pairing;
+                    }
+                }
+            }
+        }
+        let state = key.state;
+        self.keys.insert(fingerprint, key);
+        Ok(state)
+    }
+
+    fn end(&mut self, what: EndWhat) -> Result<u32, Refusal> {
+        let before = self.keys.len();
+        match what {
+            EndWhat::DeviceKey(device) if valid_fingerprint(&device) => {
+                self.pairings.remove(&device);
+                self.keys
+                    .retain(|_, key| key.device_key.as_ref() != Some(&device));
+            }
+            EndWhat::Key(key) if valid_fingerprint(&key) => {
+                self.keys.remove(&key);
+            }
+            _ => return Err(approver::KEY_INVALID),
+        }
+        Ok(u32::try_from(before - self.keys.len()).expect("approver list is bounded"))
+    }
+}
+
+impl Pairing {
+    fn is_open(&self, now_ms: u64) -> bool {
+        now_ms >= self.confirmed_ms
+            && self
+                .first_key_open_until_ms
+                .is_some_and(|until| now_ms < until)
+    }
+}
+
+impl ConfigStore {
+    /// Edit the list independently of settings generations, and report the
+    /// result only after publication and any required anchor update.
+    fn edit_approvers<T>(
+        &mut self,
+        edit: impl FnOnce(&mut Option<Approvers>) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        self.delivery_ready()
+            .map_err(|_| approver::STORE_UNAVAILABLE)?;
+        let mut next = self.envelope.body.approvers.clone();
+        let result = edit(&mut next)?;
+        if next != self.envelope.body.approvers {
+            self.keep_mode_unless_published(|store| {
+                let previous_mode = store.envelope.integrity;
+                store.select_stamp_mode()?;
+                let mut body = store.envelope.body.clone();
+                body.approvers = next;
+                store.publish(
+                    body,
+                    previous_mode != store.envelope.integrity,
+                    wall_time_ms(),
+                )
+            })
+            .map_err(|_| approver::STORE_UNAVAILABLE)?;
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn take_over_approvers(
+        &mut self,
+        body: &[u8],
+        now_ms: u64,
+    ) -> Result<TakeOverReply, Refusal> {
+        #[derive(Deserialize)]
+        struct Computer {
+            computer: String,
+        }
+        let Computer { computer } =
+            serde_json::from_slice(body).map_err(|_| approver::KEY_INVALID)?;
+        if !valid_fingerprint(&computer) {
+            return Err(approver::KEY_INVALID);
+        }
+        self.edit_approvers(|list| {
+            if let Some(current) = list {
+                if current.computer != computer {
+                    return Err(approver::COMPUTER_CHANGED);
+                }
+                // The old device store is no longer an authority, even for
+                // deciding whether this request has valid device rows.
+                return Ok(current.reply(TakeOverResult::AlreadyTaken, now_ms));
+            }
+            let request = serde_json::from_slice(body).map_err(|_| approver::KEY_INVALID)?;
+            let current = Approvers::new(request, now_ms)?;
+            let reply = current.reply(TakeOverResult::Taken, now_ms);
+            *list = Some(current);
+            Ok(reply)
+        })
+    }
+
+    pub(crate) fn offer_approver(
+        &mut self,
+        device: ApproverKey,
+        own_key_confirmed: impl FnOnce(&str) -> bool,
+        now_ms: u64,
+    ) -> Result<ListedState, Refusal> {
+        self.edit_approvers(|list| {
+            list.as_mut()
+                .ok_or(approver::TAKE_OVER_FIRST)?
+                .offer(device, own_key_confirmed, now_ms)
+        })
+    }
+
+    pub(crate) fn end_approver(&mut self, what: EndWhat) -> Result<u32, Refusal> {
+        self.edit_approvers(|list| list.as_mut().ok_or(approver::TAKE_OVER_FIRST)?.end(what))
+    }
+
+    pub(crate) fn approver_notice_announced(&mut self, id: &str) -> Result<(), Refusal> {
+        if !valid_label(id) {
+            return Err(approver::KEY_INVALID);
+        }
+        self.edit_approvers(|list| {
+            if let Some(list) = list {
+                if list.notice.as_ref().is_some_and(|notice| notice.id == id) {
+                    list.notice = None;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn confirm_approver_pairing(
+        &mut self,
+        pairing: ApproverPairing,
+        now_ms: u64,
+    ) -> Result<(), Refusal> {
+        self.edit_approvers(|list| {
+            list.as_mut()
+                .ok_or(approver::STORE_UNAVAILABLE)?
+                .confirm_pairing(pairing, now_ms);
+            Ok(())
+        })
+    }
+}

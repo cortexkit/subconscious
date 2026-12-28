@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.25.60
+
+- `ck config status --json` counts the keys that can approve on this computer and those still waiting. The service logs missing or wrong signatures on approvals without refusing them yet.
+- Paid requests for chat summaries can count toward the same spending limits as the chat itself.
+- When `ck setup --uninstall` removes `ck`, it also removes the PATH entry CortexKit added. It leaves shell settings you changed alone and names the file.
+- With Settings protection on, the parts of an update are recorded together instead of one by one. A second Setup or a card that is open during an update has to start over less often.
+- When a download's certificate is out of date or not yet valid, Setup, `ck upgrade`, and the update check show this computer's time and ask you to check its clock.
+
 ## 0.25.59
 
 - For module authors: subc-protocol 0.40.24 and subc-client-rs 0.52.42 have the types and calls with which Connected Devices tells the service which phones and computers may sign an approval for this computer.

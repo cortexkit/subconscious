@@ -1322,6 +1322,18 @@
       "about": "The person needs to sign in to their CortexKit account."
     },
     {
+      "code": "network_clock_wrong",
+      "group": "connection",
+      "about": "This computer's clock may be wrong. Set the clock, then try again.",
+      "values": [
+        {
+          "name": "at",
+          "type": "time",
+          "optional": true
+        }
+      ]
+    },
+    {
       "code": "network_inspected",
       "group": "connection",
       "about": "The network inspects encrypted connections, but CortexKit can still connect using this computer's certificates."

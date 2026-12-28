@@ -34,6 +34,10 @@ macro_rules! computer {
 }
 
 // After the macro that it uses.
+#[path = "release_batch_tests.rs"]
+mod batch;
+#[path = "release_batch_measurement.rs"]
+mod batch_measurement;
 #[path = "program_app_tests.rs"]
 mod program_app;
 #[path = "program_check_tests.rs"]

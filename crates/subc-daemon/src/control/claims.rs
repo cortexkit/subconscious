@@ -1559,7 +1559,12 @@ pub(crate) mod tests {
             })
             .await
             .unwrap();
-        let spawn = handle.registration_for_test(module_id).unwrap();
+        let Some(spawn) = handle.registration_for_test(module_id) else {
+            panic!(
+                "the child ended before its channel was kept: {:?}",
+                module.status()
+            );
+        };
         tokio::time::timeout(Duration::from_secs(6), spawn.wait_launch())
             .await
             .expect("claim fixture launch must settle");
@@ -1692,7 +1697,12 @@ pub(crate) mod tests {
             })
             .await
             .unwrap();
-        let spawn = handle.registration_for_test(module_id).unwrap();
+        let Some(spawn) = handle.registration_for_test(module_id) else {
+            panic!(
+                "the child ended before its channel was kept: {:?}",
+                module.status()
+            );
+        };
         tokio::time::timeout(Duration::from_secs(6), spawn.wait_launch())
             .await
             .expect("network claim fixture launch must settle");

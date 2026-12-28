@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -57,6 +57,7 @@ type UserFileTestIdle =
 pub(crate) type SettingsProjectionHook = Box<dyn FnMut() -> Result<()> + Send>;
 
 pub struct RuntimeOwner {
+    phone_proofs: super::approval::PhoneProofHistory,
     pub(crate) restore: crate::restore::Service,
     #[cfg(test)]
     pub(crate) user_file_test_idle: Mutex<Option<UserFileTestIdle>>,
@@ -114,6 +115,7 @@ pub struct RuntimeOwner {
     running_declarations: Mutex<BTreeMap<String, (ConnectionId, Digest)>>,
     configured_modules: std::sync::RwLock<Option<admission::ConfiguredModuleSnapshot>>,
     inner: Mutex<OwnerState>,
+    program_releases: release_rule::WaitingReleases,
     capturer: ConfigCapturer,
     settings_recovery_data: std::path::PathBuf,
     settings_recovery_updates: std::sync::Arc<super::recovery_inventory::RecoveryLocks>,
@@ -1073,6 +1075,11 @@ impl<'a> OwnerGuard<'a> {
                 || projection.status.ungated_modules != cache.projection.status.ungated_modules;
             self.state.admission_holds.extend(holds);
             self.state.admission_releases.extend(releases);
+            let approvers = approvers::loaded(&self.state.store, self.state.recovery_exit_hold)
+                .map(|current| match cache.approvers.as_ref() {
+                    Some(previous) if previous.as_ref() == current => Arc::clone(previous),
+                    _ => Arc::new(current.clone()),
+                });
             *cache = std::sync::Arc::new(Published {
                 daemon_settings: super::daemon_settings::active_settings(
                     self.state.gate.daemon_view.as_ref(),
@@ -1092,6 +1099,7 @@ impl<'a> OwnerGuard<'a> {
                 projection,
                 settings: Some(settings),
                 settings_credentials,
+                approvers,
             });
             if settings_changed {
                 self.owner
@@ -1335,6 +1343,7 @@ pub(crate) mod settings_observation;
 #[path = "status_inputs.rs"]
 mod status_inputs;
 
+mod approvers;
 #[path = "runtime_capture.rs"]
 mod runtime_capture;
 #[path = "runtime_fleet.rs"]
@@ -1468,9 +1477,11 @@ impl RuntimeOwner {
             projection: polled::Projection::default(),
             settings: None,
             settings_credentials,
+            approvers: approvers::loaded(&store, false).cloned().map(Arc::new),
         }));
         let delivery_changed = std::sync::Arc::new(tokio::sync::Notify::new());
         let owner = Self {
+            phone_proofs: Default::default(),
             restore: crate::restore::Service::new(
                 store
                     .body()
@@ -1528,6 +1539,7 @@ impl RuntimeOwner {
             config_workers: Mutex::new(std::collections::HashSet::new()),
             running_declarations: Mutex::new(BTreeMap::new()),
             configured_modules: std::sync::RwLock::new(None),
+            program_releases: release_rule::WaitingReleases::default(),
             inner: Mutex::new(OwnerState {
                 daemon_declaration: super::daemon_settings::declaration(&capturer),
                 daemon_file_error: None,
@@ -3804,6 +3816,8 @@ impl RuntimeOwner {
         status.base_revision = store_status.base_revision;
         status.anchor_pending = store_status.anchor_pending;
         status.approval = status_inputs::approval(&state.store);
+        status.approvers = approvers::loaded(&state.store, state.recovery_exit_hold)
+            .map(crate::config_store::Approvers::counts);
         status.root_io = self.capturer.projects.root_io_health();
         status.ungated_inputs = self.startup_overrides.clone();
         #[cfg(feature = "test-support")]

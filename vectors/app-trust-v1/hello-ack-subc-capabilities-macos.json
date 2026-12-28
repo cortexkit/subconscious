@@ -15,6 +15,7 @@
   "scope-bind-proof/v2",
   "scope-replace-if-idle/v1",
   "scope-on-behalf-of/v1",
+  "scope-billed-to-parent/v1",
   "worker-runs/v1",
   "scope-workdir/v1",
   "flow-identity-scopes/v1",

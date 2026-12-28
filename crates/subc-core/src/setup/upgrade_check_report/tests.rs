@@ -8,6 +8,40 @@ use super::super::{
 use super::*;
 
 #[test]
+fn clock_failure_in_an_update_check_reports_the_clock_instead_of_raw_output() {
+    let report = UpgradeCheckReport {
+        schema: UpgradeCheckSchema::V1,
+        checked_at_ms: 0,
+        index: UpgradeCheckIndex {
+            state: UpgradeCheckIndexState::Ok,
+            signed_at_ms: None,
+            reason: None,
+            extra: BTreeMap::new(),
+        },
+        plan_digest: None,
+        updates: Vec::new(),
+        held: Vec::new(),
+        app: None,
+        unmanaged: Vec::new(),
+        extra: BTreeMap::new(),
+    };
+    let raw = "Invoke-WebRequest: The remote certificate is invalid because of errors in the certificate chain: NotTimeValid";
+    let report = index_unavailable(
+        report,
+        UpdateCheckError::IndexUnreachable { reason: raw.into() },
+        Some(IndexRefusal::Unreachable {
+            url: "https://example.test/".into(),
+            reason: raw.into(),
+        }),
+    );
+    let reason = serde_json::to_value(report.index.reason.unwrap()).unwrap();
+    crate::causes::tests::pin(&reason, "network_clock_wrong");
+    let message = reason["message"].as_str().unwrap();
+    assert!(message.starts_with("This computer's clock may be wrong. It says "));
+    assert!(!message.contains(raw));
+}
+
+#[test]
 fn release_notes_url_uses_the_repository_and_release_tag_verbatim() {
     assert_eq!(
         release_notes_url("cortexkit/Some_repo-v2.0", "V1.2.3-rc_1+build").as_deref(),

@@ -155,6 +155,7 @@ pub use request_pools::{RequestClass, RequestPool, RequestPoolSnapshot, RequestP
 /// Read before spawning children so they cannot inherit an unread Unix pipe
 /// containing the module's credential.
 pub use subc_os::launch_nonce;
+pub use subc_protocol::scope::SCOPE_BILLED_TO_PARENT_CAPABILITY;
 use subc_protocol::{
     call_mode::derive_call_mode,
     error_codes,
@@ -1002,6 +1003,8 @@ impl ModuleHandle {
     /// `daemon_supports(subc_protocol::manifest::CAP_SCOPE_BIND_PROOF_V1)`
     /// before setting `ScopeRecord.bind_proof_sha256` on records sent over
     /// this connection.
+    /// Likewise, check [`SCOPE_BILLED_TO_PARENT_CAPABILITY`] before sending
+    /// records built with [`ScopeRecord::with_billed_to_parent`].
     ///
     /// Daemons before 0.50.33 list `config.settings/v1` and
     /// `config.settings.projects/v1` only in `server.describe`. Modules that

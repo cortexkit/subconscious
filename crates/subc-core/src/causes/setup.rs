@@ -103,6 +103,12 @@ pub const DOWNLOAD_FAILED: Definition = Definition::new(
     "download_failed", Group::CONNECTION,
     "A release download did not finish. Check the connection and any more specific reason, then try again.",
 );
+pub const CLOCK_WRONG: Definition = Definition::new(
+    "network_clock_wrong",
+    Group::CONNECTION,
+    "This computer's clock may be wrong. Set the clock, then try again.",
+)
+.with_values(&[StaticValueSpec::new("at", ValueType::Time).optional()]);
 pub const LIST_NOT_USABLE: Definition = Definition::new(
     "list_not_usable", Group::PROVIDER,
     "The release list is missing, unverified, or unusable. Try again when a usable release is available.",
@@ -387,6 +393,7 @@ pub const DEFINITIONS: &[Definition] = &[
     SYSTEM_TOO_OLD,
     TOOK_TOO_LONG,
     DOWNLOAD_FAILED,
+    CLOCK_WRONG,
     LIST_NOT_USABLE,
     COMPUTER_NOT_SUPPORTED,
     DISK_TOO_FULL,

@@ -581,7 +581,7 @@ impl Inventory {
         }
     }
 
-    fn mutations(&self) -> impl Iterator<Item = &Value> {
+    pub(super) fn mutations(&self) -> impl Iterator<Item = &Value> {
         self.document
             .get("mutations")
             .and_then(Value::as_array)

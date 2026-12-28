@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.82.0
+
+- The service remembers which devices may approve on this computer and checks the signatures on their answers. A missing or wrong signature is logged; it does not yet change the answer.
+- Scopes that opt in can count toward their parent's spending limits. They cannot open routes until the parent is verified, and they close those routes when the link ends.
+- With Settings protection on, changed programs from verified releases that are waiting together are recorded in one settings generation. A part that still needs approval does not prevent the others from starting.
+
 ## 0.81.1
 
 - Asks for subc-protocol 0.40.24. The contract for the keys that may approve is in `docs/control-plane.md`; the service answers those operations from its next version on.

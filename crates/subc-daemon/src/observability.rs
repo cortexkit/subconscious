@@ -50,6 +50,8 @@ const ROUTE_OPEN_REFUSAL_COUNTER_CODES: &[&str] = &[
     "module_rejected",
     subc_protocol::error_codes::SCOPE_EPOCH_REQUIRED,
     subc_protocol::error_codes::SCOPE_NOT_SYNCED,
+    subc_protocol::error_codes::SCOPE_PARENT_PENDING,
+    subc_protocol::error_codes::SCOPE_PARENT_ENDED,
     subc_protocol::error_codes::SCOPE_NOT_LIVE,
     subc_protocol::error_codes::SCOPE_ENDED,
     subc_protocol::error_codes::SCOPE_NOT_CARRIER,

@@ -202,6 +202,18 @@ impl ConfigStore {
         module: &str,
         records: ReleaseRecords,
     ) -> Result<u64, StoreError> {
+        self.commit_release_batch(entry, approved, observed, &[module], records)
+    }
+
+    /// Publish all program replacements and their admission markers together.
+    pub(crate) fn commit_release_batch(
+        &mut self,
+        entry: super::HistoryEntry,
+        approved: impl Into<super::StoredSnapshot>,
+        observed: impl Into<super::StoredSnapshot>,
+        modules: &[&str],
+        records: ReleaseRecords,
+    ) -> Result<u64, StoreError> {
         debug_assert!(matches!(
             entry.generation.approval_channel,
             ApprovalChannel::Release | ApprovalChannel::DevelopmentPlacement
@@ -212,7 +224,7 @@ impl ConfigStore {
             observed.into(),
             super::ApprovedFiles::default(),
             super::wall_time_ms(),
-            Some((module, records)),
+            Some((modules, records)),
         )
     }
 }

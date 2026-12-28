@@ -1,0 +1,253 @@
+{
+  "bind_linked_agent_and_project": {
+    "call_mode": "classic",
+    "epoch": 1,
+    "identity": {
+      "harness": "unit",
+      "project_id": "project-1",
+      "project_root": "/",
+      "session": "session"
+    },
+    "op": "route.bind",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "summary-owner"
+    },
+    "route_channel": 1,
+    "scope": {
+      "attributes": {
+        "on_behalf_of_agent": "agent-1"
+      },
+      "billed_to_parent": true,
+      "kind": "ephemeral",
+      "owner": {
+        "kind": "reserved",
+        "module_id": "summary-owner"
+      },
+      "owner_authorized": false,
+      "parent": {
+        "owner": {
+          "kind": "reserved",
+          "module_id": "session-owner"
+        },
+        "ref": "chat",
+        "scope_epoch": 1
+      },
+      "parent_state": "linked",
+      "project_id": "project-1",
+      "ref": "summary",
+      "scope_epoch": 1
+    },
+    "target": {
+      "kind": "tool_provider",
+      "module_id": "provider"
+    }
+  },
+  "bind_linked_unnamed_parent": {
+    "call_mode": "classic",
+    "epoch": 1,
+    "identity": {
+      "harness": "unit",
+      "project_root": "/",
+      "session": "session"
+    },
+    "op": "route.bind",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "summary-owner"
+    },
+    "route_channel": 3,
+    "scope": {
+      "billed_to_parent": true,
+      "kind": "ephemeral",
+      "owner": {
+        "kind": "reserved",
+        "module_id": "summary-owner"
+      },
+      "owner_authorized": false,
+      "parent": {
+        "owner": {
+          "kind": "reserved",
+          "module_id": "session-owner"
+        },
+        "ref": "quick",
+        "scope_epoch": 1
+      },
+      "parent_state": "linked",
+      "ref": "quick-summary",
+      "scope_epoch": 1
+    },
+    "target": {
+      "kind": "tool_provider",
+      "module_id": "provider"
+    }
+  },
+  "bind_linked_worker_parent": {
+    "call_mode": "classic",
+    "epoch": 1,
+    "identity": {
+      "harness": "unit",
+      "project_root": "/",
+      "session": "session"
+    },
+    "op": "route.bind",
+    "principal": {
+      "kind": "reserved",
+      "module_id": "summary-owner"
+    },
+    "route_channel": 2,
+    "scope": {
+      "attributes": {
+        "on_behalf_of_agent": "agent-2"
+      },
+      "billed_to_parent": true,
+      "kind": "ephemeral",
+      "owner": {
+        "kind": "reserved",
+        "module_id": "summary-owner"
+      },
+      "owner_authorized": false,
+      "parent": {
+        "owner": {
+          "kind": "reserved",
+          "module_id": "session-owner"
+        },
+        "ref": "worker",
+        "scope_epoch": 1
+      },
+      "parent_state": "linked",
+      "ref": "worker-summary",
+      "scope_epoch": 1
+    },
+    "target": {
+      "kind": "tool_provider",
+      "module_id": "provider"
+    }
+  },
+  "open_parent_ended": {
+    "code": "scope_parent_ended",
+    "message": "the parent link for this scope's billing has ended"
+  },
+  "open_parent_pending": {
+    "code": "scope_parent_pending",
+    "message": "the parent link for this scope's billing is pending"
+  },
+  "refused_reparent": {
+    "request": {
+      "end": [],
+      "generation": 3,
+      "op": "scope.apply",
+      "upsert": [
+        {
+          "billed_to_parent": true,
+          "kind": "ephemeral",
+          "parent": {
+            "owner": {
+              "kind": "reserved",
+              "module_id": "session-owner"
+            },
+            "ref": "worker",
+            "scope_epoch": 1
+          },
+          "ref": "summary",
+          "scope_epoch": 1
+        }
+      ]
+    },
+    "response": {
+      "end_results": [],
+      "generation": 3,
+      "op": "scope.apply",
+      "results": [
+        {
+          "code": "scope_billing_identity_changed",
+          "message": "billing mode and identity are fixed for this scope ref; use a new ref",
+          "outcome": "refused",
+          "parent_state": "linked",
+          "ref": "summary",
+          "scope_epoch": 1,
+          "version": 12
+        }
+      ]
+    }
+  },
+  "upsert": {
+    "request": {
+      "end": [],
+      "generation": 2,
+      "op": "scope.apply",
+      "upsert": [
+        {
+          "billed_to_parent": true,
+          "kind": "ephemeral",
+          "parent": {
+            "owner": {
+              "kind": "reserved",
+              "module_id": "session-owner"
+            },
+            "ref": "chat",
+            "scope_epoch": 1
+          },
+          "ref": "summary",
+          "scope_epoch": 1
+        },
+        {
+          "billed_to_parent": true,
+          "kind": "ephemeral",
+          "parent": {
+            "owner": {
+              "kind": "reserved",
+              "module_id": "session-owner"
+            },
+            "ref": "worker",
+            "scope_epoch": 1
+          },
+          "ref": "worker-summary",
+          "scope_epoch": 1
+        },
+        {
+          "billed_to_parent": true,
+          "kind": "ephemeral",
+          "parent": {
+            "owner": {
+              "kind": "reserved",
+              "module_id": "session-owner"
+            },
+            "ref": "quick",
+            "scope_epoch": 1
+          },
+          "ref": "quick-summary",
+          "scope_epoch": 1
+        }
+      ]
+    },
+    "response": {
+      "end_results": [],
+      "generation": 2,
+      "op": "scope.apply",
+      "results": [
+        {
+          "outcome": "created",
+          "parent_state": "pending",
+          "ref": "summary",
+          "scope_epoch": 1,
+          "version": 2
+        },
+        {
+          "outcome": "created",
+          "parent_state": "pending",
+          "ref": "worker-summary",
+          "scope_epoch": 1,
+          "version": 3
+        },
+        {
+          "outcome": "created",
+          "parent_state": "pending",
+          "ref": "quick-summary",
+          "scope_epoch": 1,
+          "version": 1
+        }
+      ]
+    }
+  }
+}

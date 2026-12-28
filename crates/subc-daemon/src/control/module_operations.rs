@@ -2324,6 +2324,11 @@ impl ControlHandler {
                     .flat_map(|_| advertised_ops::MACHINE_MODULE_OPS),
             )
             .chain(
+                self.config_runtime
+                    .iter()
+                    .flat_map(|_| advertised_ops::APPROVER_MODULE_OPS),
+            )
+            .chain(
                 self.offers_restores()
                     .then_some(super::restore::MODULE_OPS)
                     .into_iter()

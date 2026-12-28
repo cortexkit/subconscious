@@ -225,6 +225,17 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
     let metadata = match setup::check_update_metadata(&cache, source, &targets).await {
         Ok(metadata) => metadata,
         Err(error) => {
+            let (code, detail) = list_failure(&error, source);
+            if code == "offline" {
+                if let Some(sentence) = setup::upgrade_preview::clock_error_sentence(&detail) {
+                    tracing::debug!(%detail, "release list download failed");
+                    return Err(Stopped {
+                        error: Box::new(CkError::Message(sentence)),
+                        code,
+                        detail,
+                    });
+                }
+            }
             match &error {
                 setup::UpdateCheckError::IndexStale { .. } => out.line(&error),
                 setup::UpdateCheckError::IndexUnreachable { .. } => {
@@ -232,7 +243,6 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
                 }
                 _ => {}
             }
-            let (code, detail) = list_failure(&error, source);
             return Err(Stopped {
                 error: Box::new(CkError::UpdateCheck(error)),
                 code,

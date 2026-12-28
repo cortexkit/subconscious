@@ -3288,6 +3288,7 @@ export function isRetryableRouteOpenCode(code: string | undefined): boolean {
     // scope changed between admission and commit: nothing was sent, and a
     // re-open can succeed.
     code === "scope_not_synced" ||
+    code === "scope_parent_pending" ||
     code === "scope_changed" ||
     code === "stale_authority_epoch" ||
     // A target module that can't yet resolve where the session's state lives

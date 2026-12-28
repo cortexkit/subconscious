@@ -1428,17 +1428,19 @@ fn setup_plan_refusal(
 
     let message =
         setup_unavailable_message(plan, observed).or_else(|| setup_blocking_notice(plan))?;
-    if session.stream().is_some() {
-        let app_plan = setup::plan_setup_for_stream(observed, request);
-        let app = setup_unavailable_message(&app_plan, observed)
-            .or_else(|| setup_blocking_notice(&app_plan))
-            .unwrap_or_else(|| message.clone());
-        presentation::emit_with_stream(
-            SetupEvent::Notice { line: message },
-            SetupEvent::Notice { line: app },
-        );
-    } else {
-        session.important(&message);
+    if !presentation::clock_failure_notice(&message) {
+        if session.stream().is_some() {
+            let app_plan = setup::plan_setup_for_stream(observed, request);
+            let app = setup_unavailable_message(&app_plan, observed)
+                .or_else(|| setup_blocking_notice(&app_plan))
+                .unwrap_or_else(|| message.clone());
+            presentation::emit_with_stream(
+                SetupEvent::Notice { line: message },
+                SetupEvent::Notice { line: app },
+            );
+        } else {
+            session.important(&message);
+        }
     }
     log_setup_outcomes(plan);
     Some(session.check().map_err(CkError::Message).and_then(|()| {

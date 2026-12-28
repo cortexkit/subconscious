@@ -661,6 +661,60 @@ fn installer_recovers_a_killed_uninstall_after_the_public_ck_was_removed() {
     assert!(fs::read(public).unwrap() == fs::read(extracted).unwrap());
 }
 
+#[cfg(unix)]
+#[test]
+fn setup_uninstall_cleans_the_profile_after_removing_the_public_ck() {
+    let fixture = SetupFixture::installed("uninstall-shell-path");
+    let root = fixture.data_home.join("cortexkit");
+    let public = root.join("cmd/ck");
+    fs::create_dir_all(public.parent().unwrap()).unwrap();
+    fs::write(&public, b"managed CLI").unwrap();
+    let profile = fixture._root.path().join(".bashrc");
+    fs::write(&profile, format!(
+        "# user's settings\n# cortexkit-managed PATH begin\nexport PATH=\"{}/cmd:$PATH\"\n# cortexkit-managed PATH end\n",
+        root.display()
+    )).unwrap();
+    let digest = format!(
+        "{:x}",
+        <sha2::Sha256 as sha2::Digest>::digest(b"managed CLI")
+    );
+    let manifest = root.join("installer-manifest.json");
+    fs::write(
+        &manifest,
+        serde_json::to_vec(&json!({
+            "schema_version": 1, "platform": host_target(),
+            "mutations": [
+                {"kind":"managed-binary", "path":public, "component":"core", "sha256":digest},
+                {"kind":"shell-profile-path", "path":profile}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let index = serve_signed_index(|base| setup_index(base, None));
+    let remove = || {
+        fixture
+            .command(&index, &["setup", "--uninstall", "--yes"])
+            .env("CK_TEST_SETUP_RUNTIME_MISSING", "1")
+            .output()
+            .unwrap()
+    };
+    let output = remove();
+    assert_exit(&output, 0);
+    assert!(!public.exists());
+    assert_eq!(fs::read(&profile).unwrap(), b"# user's settings\n");
+    assert_eq!(
+        text(&output.stdout)
+            .matches("Removed CortexKit's PATH entry.")
+            .count(),
+        1
+    );
+    let again = remove();
+    assert_exit(&again, 0);
+    assert!(!text(&again.stdout).contains("Removed CortexKit's PATH entry."));
+    assert_eq!(fs::read(profile).unwrap(), b"# user's settings\n");
+}
+
 #[test]
 fn installer_recovers_an_unrelated_open_journal_when_cmd_ck_is_missing() {
     let fixture = SetupFixture::installed("restart-with-missing-command");

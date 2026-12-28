@@ -2,6 +2,8 @@
 // The daemon only carries children across exec on Linux and macOS.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
+#[path = "live_upgrade/approvers.rs"]
+mod approvers;
 mod common;
 #[path = "fixtures/channel_module_rs/events.rs"]
 mod fixture_events;
@@ -67,6 +69,7 @@ struct Rig {
 
 enum UpgradeFixture {
     Standard,
+    Approvers,
     MachineCopy {
         copied: bool,
         settings: bool,
@@ -158,6 +161,10 @@ impl Rig {
             })
         };
         let modules = match &fixture {
+            UpgradeFixture::Approvers => {
+                machine_copy::prepare_settings(root.path());
+                json!({"callosum": module("approver-bridge", true, true)})
+            }
             UpgradeFixture::Standard => json!({
                 CARRY:module("e2e-carry", true, true),
                 AUTO:module("slow-stop", true, true),
@@ -241,7 +248,9 @@ impl Rig {
         )
         .unwrap();
         let approval = root.join("approvals");
-        let approvals = if matches!(
+        let approvals = if matches!(fixture, UpgradeFixture::Approvers) {
+            "approve\napprove-interactively\n".to_owned()
+        } else if matches!(
             fixture,
             UpgradeFixture::MachineCopy {
                 copied: true,
@@ -283,7 +292,8 @@ impl Rig {
                     .env("SUBC_TEST_RESUME_PAUSE_LOCAL_LISTENER", "1");
             } else if matches!(
                 fixture,
-                UpgradeFixture::MachineCopy { .. }
+                UpgradeFixture::Approvers
+                    | UpgradeFixture::MachineCopy { .. }
                     | UpgradeFixture::MachineCopyWithManualStart
                     | UpgradeFixture::HeldComputer { .. }
             ) {

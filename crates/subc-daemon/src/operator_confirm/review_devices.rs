@@ -2,7 +2,9 @@
 
 use super::{
     phone::{ready_presence_connection_with, PresenceRpc},
-    review::{FrozenReview, PairedReviewDecision, ReviewSurface, ReviewTarget},
+    review::{
+        FrozenReview, PairedProofQuestion, PairedReviewDecision, ReviewSurface, ReviewTarget,
+    },
     OperatorConfirms,
 };
 use crate::{forwarding::ModuleControlRpcOutcome, ConnectionId, ForwardingTable, Registry};
@@ -55,8 +57,10 @@ pub(super) fn start(
         };
 
         let mut attempt = None;
+        let mut question = None;
         if !confirms.offer_review(surface, &id, |data, serial| {
             attempt = serial;
+            question = Some(PairedProofQuestion::new(data));
             ready_connection(&registry, capability) == Some(connection)
                 && request_body(
                     &id,
@@ -84,11 +88,29 @@ pub(super) fn start(
             }
             _ => None,
         };
+        let answer = answer.as_ref().and_then(|answer| {
+            let decision = decision(answer)?;
+            if decision.approve
+                && !super::proof::check_presence(
+                    &confirms,
+                    &registry,
+                    connection,
+                    answer.proof.as_ref(),
+                    question
+                        .as_ref()
+                        .expect("delivered review has a question")
+                        .for_yes(&id, decision.device),
+                )
+            {
+                return None;
+            }
+            Some(decision)
+        });
         confirms.finish_paired_review(
             surface,
             &id,
             attempt.expect("delivered paired review has an attempt"),
-            answer.as_ref().and_then(decision),
+            answer,
         );
     });
     Some((surface, cancel))

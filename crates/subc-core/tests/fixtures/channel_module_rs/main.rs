@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod approvers;
 mod events;
 mod machine_copy;
 
@@ -150,6 +151,9 @@ fn copy_connection(current: &Path, retained: &Path) {
 #[async_trait]
 impl ModuleHandler for Module {
     async fn handle(&self, ctx: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
+        if self.upgrade_fixture.as_deref() == Some("approver-bridge") {
+            return approvers::question(&ctx, &body).await;
+        }
         if self.e2e_carried() && body == b"original-generation payload" {
             print!("upgrade output crosses ");
             io::stdout().flush().unwrap();
@@ -382,6 +386,9 @@ async fn run() {
         .unwrap();
     }
     let task = tokio::spawn(serving);
+    if upgrade_fixture.as_deref() == Some("approver-bridge") {
+        tokio::spawn(approvers::serve(root.clone(), handle.clone()));
+    }
     if machine_record.is_some() {
         module.event(json!({"event": "machine-ack", "system": handle.system(), "counts_since_ms": handle.counts_since_ms(), "counts_again_ms": handle.counts_again_ms()}));
         if id == "callosum" {

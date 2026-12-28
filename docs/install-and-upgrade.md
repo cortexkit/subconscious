@@ -472,8 +472,13 @@ ck setup --uninstall
 
 Uninstall removes only what the installer inventory
 (`<install home>/installer-manifest.json`) records: placed binaries,
-the PATH change and the service registration. Your configuration and every
-module's store stay on disk, including the bus entries, NATS data and bus
+the PATH change and the service registration. If `ck` stays, its PATH entry
+stays too. If you changed the block that CortexKit added to a shell file,
+uninstall leaves it alone and names the file. On Windows, uninstall removes
+the CortexKit entry from your user PATH and leaves the other entries in order.
+
+Your configuration and every module's store stay on disk, including the bus
+entries, NATS data and bus
 ownership record; the command lists what it kept. Delete
 `<config home>/cortexkit/` and `<data home>/cortexkit/` yourself to remove
 them too.

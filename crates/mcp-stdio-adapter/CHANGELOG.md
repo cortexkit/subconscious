@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.10
+
+- Asks for subc-daemon 0.82.0.
+
 ## 0.12.9
 
 - Asks for subc-protocol 0.40.24.

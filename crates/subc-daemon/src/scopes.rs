@@ -47,6 +47,9 @@ use subc_protocol::{
 use crate::registry::ConnectionId;
 
 pub(crate) mod admission;
+mod billing;
+
+use billing::{BillingIdentity, BillingLink, EndedBilling};
 
 /// The code a malformed sync body is refused with, the same one the control
 /// plane uses for any body that does not parse.
@@ -345,6 +348,7 @@ struct ScopeBindLease {
     /// clock the scope table judges expiry by. Bind commit and live request
     /// admission both check these without taking the scope lock again.
     expires_at_ms: Option<u64>,
+    billing_parent_deadline: Option<u64>,
     wall_clock: LeaseWallClock,
     expiry_requested: std::sync::atomic::AtomicBool,
 }
@@ -428,6 +432,16 @@ impl BoundScope {
     /// the scope table's wall clock, even if no expiry sweep has published
     /// that yet. It is the refusal an open gets when it arrives after expiry.
     pub(crate) fn deadline_refusal(&self) -> Option<subc_protocol::ErrorBody> {
+        if self
+            ._lease
+            .billing_parent_deadline
+            .is_some_and(|deadline| deadline <= (self._lease.wall_clock.0)())
+        {
+            return Some(subc_protocol::ErrorBody::new(
+                error_codes::SCOPE_PARENT_ENDED,
+                "the parent link for this scope's billing has ended",
+            ));
+        }
         let (deadline, _) = self.observed_expiry()?;
         Some(subc_protocol::ErrorBody::new(
             error_codes::SCOPE_NOT_LIVE,
@@ -694,6 +708,8 @@ struct LiveScope {
     version: u64,
     /// `None` exactly when the record has no parent.
     parent_state: Option<ParentState>,
+    billing_link: BillingLink,
+    billing_identity: Option<BillingIdentity>,
     binds: Arc<std::sync::atomic::AtomicUsize>,
     presence: HashMap<ConnectionId, Arc<std::sync::atomic::AtomicBool>>,
     // Route-bind acknowledgement handling records history through this shared
@@ -794,6 +810,7 @@ struct OwnerScopes {
     synced: bool,
     live: BTreeMap<String, LiveScope>,
     tombstones: Tombstones,
+    ended_billing: EndedBilling,
 }
 
 /// All scopes, per owner, for one daemon incarnation.
@@ -1018,6 +1035,7 @@ impl ScopeTable {
             state
                 .tombstones
                 .insert(scope_ref, scope.record.scope_epoch, EndCause::Expired);
+            state.ended_billing.remember(scope_ref, scope);
             expired.push(ScopeExpired {
                 owner: owner.to_string(),
                 scope_ref: scope_ref.clone(),
@@ -1078,6 +1096,9 @@ impl ScopeTable {
         }
         for owner in changed_owners {
             self.refresh_links_to(&owner, &mut swept.tag_changes);
+        }
+        if !swept.expired.is_empty() {
+            self.refresh_billing_links(&mut swept.tag_changes, now);
         }
         self.notify_scope_watches(&swept.tag_changes);
         swept
@@ -1194,6 +1215,8 @@ impl ScopeTable {
         );
         let mut applied = outcome?;
         self.refresh_links_to(owner, &mut applied.tag_changes);
+        let now = (self.wall_clock)();
+        self.refresh_billing_links(&mut applied.tag_changes, now);
         // The refresh can change parent states and versions, so the reply is
         // read from the table after it rather than before.
         let state = &self.owners[owner];
@@ -1206,7 +1229,7 @@ impl ScopeTable {
         for result in &mut applied.results {
             let live = state.live.get(&result.scope_ref);
             result.version = live.map(|scope| scope.version);
-            result.parent_state = live.and_then(|scope| scope.parent_state);
+            result.parent_state = live.and_then(|scope| scope.effective_parent_state(now));
             // A record re-sent unchanged can still change here, when the same
             // sync ended the parent its link names.
             let tag_moved = moved.contains(result.scope_ref.as_str());
@@ -1311,6 +1334,7 @@ impl ScopeTable {
             let held = state.live.get(&record.scope_ref);
             let refusal = refusals
                 .remove(&index)
+                .or_else(|| state.billing_record_refusal(record))
                 .or_else(|| self.federated_refusal(owner, record, held))
                 .or_else(|| {
                     Self::record_refusal(
@@ -1400,7 +1424,8 @@ impl ScopeTable {
                         new_link_states.insert(record.scope_ref.clone(), link_state);
                     }
                     Err(message) => {
-                        rejected = Some((index, message));
+                        rejected =
+                            Some((index, (error_codes::SCOPE_PARENT_NOT_PERMITTED, message)));
                         break;
                     }
                 }
@@ -1420,16 +1445,24 @@ impl ScopeTable {
                             &mut cache,
                         )
                     {
-                        rejected = Some((index, "the parent link would close a cycle".to_string()));
+                        rejected = Some((
+                            index,
+                            (
+                                error_codes::SCOPE_PARENT_NOT_PERMITTED,
+                                "the parent link would close a cycle".to_string(),
+                            ),
+                        ));
                         break;
                     }
                 }
             }
-            let Some((index, message)) = rejected else {
+            let Some((index, refusal)) = rejected.or_else(|| {
+                self.staged_billing_refusal(owner, state, &next, &new_link_states, &scopes, now)
+            }) else {
                 break;
             };
             let record = &scopes[index];
-            refusals.insert(index, (error_codes::SCOPE_PARENT_NOT_PERMITTED, message));
+            refusals.insert(index, refusal);
             new_link_states.remove(&record.scope_ref);
             match state.live.get(&record.scope_ref) {
                 Some(held) => {
@@ -1463,12 +1496,24 @@ impl ScopeTable {
 
         // Commit the staged owner's state only after every whole-call check.
         let old = std::mem::take(&mut state.live);
+        let mut billing_identities: HashMap<_, _> = next
+            .values()
+            .filter(|record| record.billed_to_parent)
+            .filter_map(|record| {
+                state
+                    .take_billing_identity(&record.scope_ref, &old)
+                    .map(|identity| (record.scope_ref.clone(), identity))
+            })
+            .collect();
         let mut owner_ended = Vec::new();
         for (scope_ref, held) in &old {
             let replaced = next
                 .get(scope_ref)
                 .is_none_or(|record| record.scope_epoch != held.record.scope_epoch);
             if replaced {
+                if !next.contains_key(scope_ref) {
+                    state.ended_billing.remember(scope_ref, held);
+                }
                 let cause = if next.contains_key(scope_ref) {
                     EndCause::NewEpoch
                 } else if end.is_some() {
@@ -1488,6 +1533,7 @@ impl ScopeTable {
             }
         }
         for (scope_ref, record) in next {
+            let billing_identity = billing_identities.remove(&scope_ref);
             let record_owner_authorized =
                 owner_authorized || (flow_scope_owner && Self::has_gated_attributes(&record));
             let held = old
@@ -1513,6 +1559,12 @@ impl ScopeTable {
                 }
                 _ => self.next_version(),
             };
+            let billing_link = held
+                .filter(|held| {
+                    held.record.parent == record.parent
+                        || held.billing_link.state() == ParentState::Linked
+                })
+                .map_or(BillingLink::Pending, |held| held.billing_link.clone());
             state.live.insert(
                 scope_ref,
                 LiveScope {
@@ -1520,6 +1572,8 @@ impl ScopeTable {
                     owner_authorized: record_owner_authorized,
                     version,
                     parent_state,
+                    billing_link,
+                    billing_identity,
                     binds: held.map(|held| Arc::clone(&held.binds)).unwrap_or_default(),
                     presence: held.map(|held| held.presence.clone()).unwrap_or_default(),
                     served_modules: held
@@ -2400,9 +2454,12 @@ impl ScopeTable {
         selector: &ScopeSelector,
         owner_configured: bool,
     ) -> Result<ScopeAdmission, ScopeAdmissionRefusal> {
-        let admission = self.attribute(opener, target_module, selector, owner_configured)?;
+        let (owner, scope) = self.resolve(selector, owner_configured)?;
+        self.check_carrier(scope, owner, opener, target_module)?;
         self.check_bind_proof(opener, selector)?;
-        Ok(admission)
+        let now = (self.wall_clock)();
+        scope.check_billing_link(now)?;
+        Ok(Self::admission_stamp(owner, scope, selector, now))
     }
 
     /// Reserve usage while the caller still holds the scope write lock used for
@@ -2456,6 +2513,7 @@ impl ScopeTable {
                 presence,
                 served_modules: Arc::clone(&held.served_modules),
                 expires_at_ms: held.record.expires_at_ms,
+                billing_parent_deadline: held.billing_parent_deadline(),
                 wall_clock: LeaseWallClock(Arc::clone(&self.wall_clock)),
                 expiry_requested: std::sync::atomic::AtomicBool::new(false),
             }),
@@ -2513,7 +2571,12 @@ impl ScopeTable {
     ) -> Result<ScopeAdmission, ScopeAdmissionRefusal> {
         let (owner, scope) = self.resolve(selector, owner_configured)?;
         self.check_carrier(scope, owner, opener, target_module)?;
-        Ok(Self::admission_stamp(owner, scope, selector))
+        Ok(Self::admission_stamp(
+            owner,
+            scope,
+            selector,
+            (self.wall_clock)(),
+        ))
     }
 
     fn resolve<'a>(
@@ -2604,7 +2667,12 @@ impl ScopeTable {
         Ok(())
     }
 
-    fn admission_stamp(owner: &str, scope: &LiveScope, selector: &ScopeSelector) -> ScopeAdmission {
+    fn admission_stamp(
+        owner: &str,
+        scope: &LiveScope,
+        selector: &ScopeSelector,
+        now: u64,
+    ) -> ScopeAdmission {
         let mut attributes = scope.record.attributes.clone();
         let stamp_required = attributes.federated.as_mut().is_some_and(|facts| {
             let required = facts.stamp_required;
@@ -2614,20 +2682,22 @@ impl ScopeTable {
         ScopeAdmission {
             owner: owner.to_string(),
             stamp_required,
-            stamp: ScopeStamp::new(
-                selector.owner.clone(),
-                selector.scope_ref.clone(),
-                scope.record.scope_epoch,
-                scope.record.kind,
-            )
-            .with_workdir(scope.record.workdir.clone())
-            .with_project_id(scope.record.project_id.clone())
-            .with_root_key(scope.record.root_key.clone())
-            .with_parent(scope.record.parent.clone())
-            .with_parent_state(scope.parent_state)
-            .with_attributes(attributes)
-            .with_owner_authorized(scope.owner_authorized)
-            .with_expires_at_ms(scope.record.expires_at_ms),
+            stamp: scope.stamp_billing(
+                ScopeStamp::new(
+                    selector.owner.clone(),
+                    selector.scope_ref.clone(),
+                    scope.record.scope_epoch,
+                    scope.record.kind,
+                )
+                .with_workdir(scope.record.workdir.clone())
+                .with_project_id(scope.record.project_id.clone())
+                .with_root_key(scope.record.root_key.clone())
+                .with_parent(scope.record.parent.clone())
+                .with_attributes(attributes)
+                .with_owner_authorized(scope.owner_authorized)
+                .with_expires_at_ms(scope.record.expires_at_ms),
+                now,
+            ),
             tag: scope.tag(),
         }
     }
@@ -2692,13 +2762,14 @@ impl ScopeTable {
             return not_live;
         };
         if let Some(scope) = state.live.get(scope_ref) {
+            let now = (self.wall_clock)();
             // Wall time decides expiry, as at route admission: a row whose
             // deadline has passed is already ended, even before the sweep
             // moves it to the tombstones.
             if scope
                 .record
                 .expires_at_ms
-                .is_some_and(|deadline| deadline <= (self.wall_clock)())
+                .is_some_and(|deadline| deadline <= now)
             {
                 return ScopeDescription {
                     status: ScopeStatus::Ended,
@@ -2712,20 +2783,22 @@ impl ScopeTable {
                 scope_epoch: Some(scope.record.scope_epoch),
                 owner_synced: state.synced,
                 stamp: Some(
-                    ScopeStamp::new(
-                        owner.clone(),
-                        scope_ref,
-                        scope.record.scope_epoch,
-                        scope.record.kind,
-                    )
-                    .with_workdir(scope.record.workdir.clone())
-                    .with_project_id(scope.record.project_id.clone())
-                    .with_root_key(scope.record.root_key.clone())
-                    .with_parent(scope.record.parent.clone())
-                    .with_parent_state(scope.parent_state)
-                    .with_attributes(scope.record.attributes.clone())
-                    .with_owner_authorized(scope.owner_authorized)
-                    .with_expires_at_ms(scope.record.expires_at_ms),
+                    scope.stamp_billing(
+                        ScopeStamp::new(
+                            owner.clone(),
+                            scope_ref,
+                            scope.record.scope_epoch,
+                            scope.record.kind,
+                        )
+                        .with_workdir(scope.record.workdir.clone())
+                        .with_project_id(scope.record.project_id.clone())
+                        .with_root_key(scope.record.root_key.clone())
+                        .with_parent(scope.record.parent.clone())
+                        .with_attributes(scope.record.attributes.clone())
+                        .with_owner_authorized(scope.owner_authorized)
+                        .with_expires_at_ms(scope.record.expires_at_ms),
+                        now,
+                    ),
                 ),
             };
         }

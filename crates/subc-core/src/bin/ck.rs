@@ -4471,8 +4471,7 @@ fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<CkArgs, CkErro
         && !matches!(
             domain.as_str(),
             "doctor" | "window" | "policy-root" | "uninstall"
-        )
-    {
+        ) {
         let mut positionals = Vec::new();
         let mut iter = raw_tail.into_iter();
         while let Some(arg) = iter.next() {

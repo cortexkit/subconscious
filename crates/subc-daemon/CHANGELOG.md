@@ -3,6 +3,7 @@
 ## 0.82.0
 
 - The service remembers which devices may approve on this computer and checks the signatures on their answers. A missing or wrong signature is logged; it does not yet change the answer.
+- Scopes that opt in can count toward their parent's spending limits. They cannot open routes until the parent is verified, and they close those routes when the link ends.
 
 ## 0.81.1
 

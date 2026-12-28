@@ -10278,6 +10278,10 @@ mod swap_admission {
 /// may sync is decided by the registration and launch nonce of the module
 /// connection, never by the request body.
 mod scopes {
+    mod billing {
+        use super::*;
+        include!("../scope_billing_control_tests.rs");
+    }
     mod close_reasons {
         include!("../route_close_reason_tests.rs");
     }
@@ -10753,6 +10757,8 @@ mod scopes {
     /// `scopes/v1` in HELLO_ACK and `server.describe`.
     #[tokio::test]
     async fn scope_ops_and_the_scopes_capability_are_advertised() {
+        use subc_protocol::scope::SCOPE_BILLED_TO_PARENT_CAPABILITY;
+
         let handler = ControlHandler::new(Arc::new(Registry::default()));
         let (ctx, mut rx) = route_ctx(ConnectionId::new(1));
         let ack = hello_via_sink(
@@ -10766,7 +10772,9 @@ mod scopes {
         for op in [SCOPE_SYNC_OP, SCOPE_DESCRIBE_OP] {
             assert!(ack.subc_ops.iter().any(|o| o == op), "{:?}", ack.subc_ops);
         }
-        assert!(ack.subc_capabilities.iter().any(|c| c == CAP_SCOPES_V1));
+        for cap in [CAP_SCOPES_V1, SCOPE_BILLED_TO_PARENT_CAPABILITY] {
+            assert!(ack.subc_capabilities.iter().any(|c| c == cap));
+        }
 
         let (client, _client_rx) = route_ctx(ConnectionId::new(2));
         let body = serde_json::to_vec(&ClientControlRequest::ServerDescribe {}).unwrap();
@@ -10782,10 +10790,9 @@ mod scopes {
         else {
             panic!("not a server.describe reply");
         };
-        assert!(
-            capabilities.iter().any(|c| c == CAP_SCOPES_V1),
-            "{capabilities:?}"
-        );
+        for cap in [CAP_SCOPES_V1, SCOPE_BILLED_TO_PARENT_CAPABILITY] {
+            assert!(capabilities.iter().any(|c| c == cap), "{capabilities:?}");
+        }
     }
 
     // ---- route admission, stamps, commit re-check and drains ----------

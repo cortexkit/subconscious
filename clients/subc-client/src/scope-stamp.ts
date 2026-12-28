@@ -48,6 +48,8 @@ export interface ScopeStamp {
   parent?: ScopeStampParent;
   /** `pending` is an unverified link, and like `ended` it grants nothing. */
   parent_state?: "linked" | "pending" | "ended";
+  /** Billing is taken from the linked parent; this grants no authority. */
+  billed_to_parent?: boolean;
   /** Empty when the daemon sent none. A missing `delegates` means false. */
   attributes: ScopeAttributes;
   /** Whether the daemon's configuration lets this owner set agent, flow and run attributes. */
@@ -241,6 +243,7 @@ export function readScopeStamp(value: unknown): ScopeStamp | undefined {
   optional(from, stamp, "root_key", "scope", rootKey);
   optional(from, stamp, "parent", "scope", parent);
   optional(from, stamp, "parent_state", "scope", (state, field) => oneOf(state, field, ["linked", "pending", "ended"]));
+  if (from.billed_to_parent !== undefined) stamp.billed_to_parent = flag(from.billed_to_parent, "scope.billed_to_parent");
   optional(from, stamp, "expires_at_ms", "scope", integer);
   return stamp;
 }

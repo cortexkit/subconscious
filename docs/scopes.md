@@ -83,7 +83,11 @@ Fields:
   epoch), `pending` (the parent's owner has not synced in this incarnation yet, so the link is
   unverified and grants nothing), or `ended` (the parent's live epoch differs, the parent is gone,
   or the link was refused when verified). A new session under the parent's ref never adopts the old
-  session's children or their asks.
+  session's children or their asks. For billed children, `parent_state` follows the billing chain
+  through parents that are themselves billed to a parent: an unresolved ancestor makes the link
+  `pending`, and an ended link or changed billing identity makes it `ended`.
+- `billed_to_parent`: optional boolean, default false. With `true`, the service takes the billing
+  identity from the verified parent instead of the owner supplying it. See [Billing to a parent](#billing-to-a-parent).
 - `child_owners`: the principals, other than this scope's owner, allowed to register child scopes
   under it (for example Magic Context's historian under a head). Parenting is a separate right from
   carrying: a carrier gets none by being listed.
@@ -127,7 +131,7 @@ Fields:
 `flow_version`, `flow_code_hash`, `flow_install_id` and `run_id` may be set only by
 the scope-authority owner, listed in the daemon config key `scope_authority_owners`,
 except for the narrow flow authority below. A non-federated scope from any other
-owner may carry `kind`, `parent`, `child_owners`, `carriers`, `expires_at_ms`,
+owner may carry `kind`, `parent`, `billed_to_parent`, `child_owners`, `carriers`, `expires_at_ms`,
 `workdir` and `project_id`, with empty attributes; a sync or apply that sets a
 gated attribute from an unlisted owner is refused per record by name
 (`scope_attribute_not_permitted`). `expires_at_ms` is not gated by either list.
@@ -149,6 +153,41 @@ Both authority lists are restart-required: a rescan reports a change but does no
 A change takes effect only on a daemon restart, which closes every route, so no live route
 keeps an `owner_authorized` stamp its owner has lost. Providers rely on the stamp's
 `owner_authorized` alone and keep no copy of either list (section 7).
+
+### Billing to a parent
+
+Any owner that may set a `parent` link may set `billed_to_parent: true` on the child.
+The record must name a parent and cannot supply its own `agent_id`, `on_behalf_of_agent`,
+`delegates: true`, `flow_id`, `flow_version`, `flow_code_hash`, `flow_install_id`, `run_id`,
+or `project_id`, or have kind `federated` (`scope_attribute_not_permitted`, naming the conflict).
+The member grants nothing and does not change
+`owner_authorized`, the child's call mode, or the owner, carrier and bind-proof checks.
+
+When the link is `linked`, the stamp's `attributes.on_behalf_of_agent` is the parent's
+`agent_id`, otherwise its `on_behalf_of_agent` (including a worker's attribution or its own
+derived billing attribution), otherwise absent. `project_id` comes from the parent's scope,
+including any derived project. A verified parent can name neither: that is a known, unnamed
+billing identity, not a pending link. No authority or other scope fields are inherited.
+
+After the first `linked` result, the agent and project together are fixed for the child's
+`(owner, ref)`, not merely its epoch. A re-point to a verified parent with the same identity
+at the same child epoch keeps existing routes. A re-point or higher epoch with a different
+identity is refused `scope_billing_identity_changed`; use a new ref. The same code refuses
+adding the member to a live ordinary ref or removing it from a retained billed ref. A higher
+epoch with the same identity is allowed and closes the old epoch as usual. A previously ended
+ordinary ref may opt in. If a pending link resolves to a different identity, or a live parent's
+identity changes in place, the billed link becomes `ended` instead of adopting the change.
+
+The service remembers billing mode and the first verified identity for every live billed ref
+and the latest 10,000 ended billed refs per owner (including omitted and expired refs). It
+forgets the earliest ended ref when that cache fills, never refusing a new ref because of the
+cache. A service restart also forgets the memory. Runners compare the billing identity against
+their own binding before reusing a stored session or grant; a `billed_to_parent` marker without an eligible
+matching identity is not a continuation of an earlier unnamed grant.
+
+Owners send `billed_to_parent` only to a service advertising `scope-billed-to-parent/v1` in
+HELLO_ACK or `server.describe`. Older daemons reject this unknown record member with
+`invalid_control_body` for the whole sync or apply.
 
 ### Federated identity
 
@@ -636,6 +675,15 @@ connected to advertises `scope-bind-proof/v2` in HELLO_ACK or `server.describe`.
 The daemon also advertises v1 for compatibility; v1 alone does not promise the
 reserved-opener exemption. Older daemons may reject records carrying the hash.
 
+A scope that bills to its parent can bind only while its effective parent link is `linked`.
+The daemon reads the link, derived billing identity and scope tag together. It refuses
+`scope_parent_pending` (retryable) or `scope_parent_ended` (terminal) before relaying a bind;
+a parent ending during an open also changes the tag, so an earlier admission cannot commit.
+The bind carries `billed_to_parent: true` only if the target provides `scope-billed-to-parent/v1`.
+The derived `attributes.on_behalf_of_agent` and `project_id` use the existing bind gates,
+`scope-on-behalf-of/v1` and `scope-workdir/v1`, respectively. A child without this member
+continues to admit binds even when its `parent_state` is `ended`.
+
 ### Idle-only rotation and connection-held presence
 
 An owner may set `replace_only_if_idle: true` on a record in `scope.sync` or
@@ -935,6 +983,11 @@ a Fonso named in the arguments never replaces the stamp's `agent_id`; and a rout
 - `owner_configured`: whether the owner is a module in the supervisor's roster;
 - for `live`, the same fields as the stamp.
 
+For a live billed child, describe includes `billed_to_parent: true` and the effective
+`parent_state`: `linked` includes derived billing values when present and supported by the
+reader; `pending` and `ended` include neither a Fonso nor a project. `status` still describes
+the child itself, not the parent link.
+
 Describe does not sweep, but it checks the deadline: a past-deadline scope reads `ended` with
 its epoch before the next sweep records the tombstone. Its live stamp includes `expires_at_ms` when set. There is no reader
 capability gate for the deadline or `attributes.run_id`. Rust stamp readers ignore unknown
@@ -1086,6 +1139,8 @@ caller may re-open within its own deadline.
 | `scope_changed` | `route.open` commit | the record changed between admission and commit | yes |
 | `scope_not_live` | `route.open` | the owner synced and the ref is not in its set, the owner is not configured, or the live epoch's deadline has passed | no |
 | `scope_ended` | `route.open`, admission or commit | the named epoch is not the live one, or the scope ended | no |
+| `scope_parent_pending` | `route.open` | a billed scope's parent link is not verified yet | yes |
+| `scope_parent_ended` | `route.open` | a billed scope's effective parent link has ended | no |
 | `scope_epoch_required` | `route.open` | the open named no epoch | no |
 | `scope_bind_proof_required` | `route.open`, admission and relay re-check | the record has a hash but no proof was supplied | no |
 | `scope_bind_proof_mismatch` | `route.open`, admission and relay re-check | proof malformed or digest differs from the stored hash | no |
@@ -1113,7 +1168,8 @@ caller may re-open within its own deadline.
 | `scope_run_id_without_agent` | per upsert in sync or apply | `run_id` with neither `agent_id` nor `on_behalf_of_agent` | no |
 | `scope_run_id_with_flow_id` | per upsert in sync or apply | both `run_id` and `flow_id` | no |
 | `scope_run_id_delegates` | older peers' record validation only | legacy refusal for `run_id` with `delegates: true`; retained as a stable code, no longer emitted by this daemon's validation | no |
-| `scope_parent_not_permitted` | per upsert in sync or apply | the parent's owner has synced, and the syncing owner is not the parent's owner or in its `child_owners`, or the parent epoch is not live; also any `parent` or `child_owners` link crossing the federated owner boundary, even while pending | no |
+| `scope_parent_not_permitted` | per upsert in sync or apply | `billed_to_parent` without a parent; the parent's owner has synced and the child owner lacks permission or the parent epoch is not live; a cycle; or a `parent` or `child_owners` link crossing the federated owner boundary | no |
+| `scope_billing_identity_changed` | per upsert in sync or apply | the record tries to change the billing mode or verified billing identity for a retained ref | no |
 | `scope_kind_changed` | per upsert in sync or apply | `kind` differs from the held record at the same epoch | no |
 | `scope_epoch_ended` | per upsert in sync or apply | the ref@epoch has an owner-ended tombstone | no |
 | `scope_expired` | per upsert in sync or apply | the ref@epoch has an expiry tombstone, or a new epoch's deadline is at or before wall now | no |
@@ -1141,6 +1197,7 @@ Which live routes a record change drains:
 | `run_id` changed (including added or removed) | every route under it | `scope_delegation_changed` |
 | any other flow field, kind or `owner_authorized` changes in-place | every route under it | `scope_delegation_changed` |
 | `parent_state` becomes `ended` | every route under it | `scope_parent_ended` |
+| a billed link goes from `linked` to `pending` while resolving a new parent | every route under it | `scope_parent_ended` |
 | anything else (`child_owners`, a carrier or target added, `parent_state` from `pending` to `linked`, an unchanged record) | none | |
 
 A route whose stamp names an older `version` but is not in a drained row stays up: its stamp
@@ -1290,7 +1347,7 @@ scopes without installed identity serialize byte-identically to before.
 
 A provider requiring scope identity refuses a bind without the daemon's scope stamp (§5). Scope owners and their authorized carriers—the modules allowed to open routes for an owner—use scopes only when the daemon advertises `scopes/v1`; failure to open a stamped route returns `scope_unsupported`, never an unscoped fallback.
 
-A caller may retry route-open refusals `scope_changed` and `scope_not_synced`. Older SDKs have a closed retry-code set, so an unrecognized code terminates the call rather than retrying without its scope stamp. Before watching lifetime changes, check the exact `scope.watch` op in HELLO_ACK; the older `scopes/v1` capability alone does not advertise it.
+A caller may retry route-open refusals `scope_changed`, `scope_not_synced`, and `scope_parent_pending`. Older SDKs have a closed retry-code set, so an unrecognized code terminates the call rather than retrying without its scope stamp. Before watching lifetime changes, check the exact `scope.watch` op in HELLO_ACK; the older `scopes/v1` capability alone does not advertise it.
 
 Before sending expiry, deltas or run identity, owners check HELLO_ACK's advertised module ops for `scope.apply` (§11). That operation shipped with `expires_at_ms` and `run_id` in subc-protocol 0.30.0, so its presence is their support check; older full-sync bodies without deadline or run ID still decode unchanged.
 
@@ -1313,6 +1370,25 @@ Each fails by name when its rule is removed:
   when the parent's owner syncs, and is never refused for the order; every restart ordering of
   parent and child owners is tested;
 - a parent ending drains its children's live routes with `scope_parent_ended`;
+- billed children admit no bind until the parent is verified, then stamp only the derived billing
+  identity; same-identity re-points do not drain, and an ended link refuses further opens:
+  `billed_scope_wire_samples_from_daemon` (`crates/subc-daemon/src/scope_billing_control_tests.rs`);
+- billed scopes cannot supply their own attribution, flow or run identity, or skip the parent gate;
+  ref identity and mode survive a higher epoch and an ended record, and pending or changed
+  parent identities settle without minting new attribution:
+  `billed_scope_refuses_each_incompatible_member_even_for_an_authority_owner` (`crates/subc-daemon/src/scopes/billing_tests.rs`),
+  `billed_scope_identity_and_mode_stay_fixed_across_epochs_and_ends` (`crates/subc-daemon/src/scopes/billing_tests.rs`),
+  `billed_scope_chain_waits_for_upstream_sync_and_drains_on_in_place_change` (`crates/subc-daemon/src/scopes/billing_tests.rs`), and
+  `billed_scope_pending_repoint_rechecks_identity_when_the_new_owner_syncs` (`crates/subc-daemon/src/scopes/billing_tests.rs`);
+- bind capability gates, a stale parent epoch with either restart sync order, and a parent ending
+  between admission and relay are guarded by
+  `billed_scope_bind_members_follow_each_targets_capabilities` (`crates/subc-daemon/src/scope_billing_control_tests.rs`),
+  `billed_scope_resync_with_an_ended_parent_epoch_never_reaches_a_target` (`crates/subc-daemon/src/scope_billing_control_tests.rs`), and
+  `billed_scope_parent_ending_after_capture_refuses_before_relay` (`crates/subc-daemon/src/scope_billing_control_tests.rs`);
+- a parent ending after relay still fences the commit:
+  `billed_scope_parent_ending_after_relay_refuses_at_commit` (`crates/subc-daemon/src/scope_billing_control_tests.rs`);
+- ended billing identities are evicted oldest first without discarding live ones:
+  `billed_scope_remembers_live_refs_and_evicts_the_oldest_ended_ref` (`crates/subc-daemon/src/scopes/billing_tests.rs`);
 - a parent ending never ends its children: a live child whose `parent_state` is `ended` still
   admits binds, stamped `parent_state: ended`, and its routes drain with `scope_parent_ended`:
   `a_parent_ending_never_ends_a_child_which_still_admits_binds_stamped_ended` (`crates/subc-daemon/src/scopes.rs`);

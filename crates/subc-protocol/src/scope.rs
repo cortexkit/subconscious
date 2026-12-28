@@ -218,6 +218,10 @@ pub const AGENT_RUN_SCOPES_CAPABILITY: &str = "agent-run-scopes/v1";
 /// The daemon also advertises this capability to scope-authority owners.
 pub const SCOPE_ON_BEHALF_OF_CAPABILITY: &str = "scope-on-behalf-of/v1";
 
+/// The service accepts `billed_to_parent` records. Providers declaring this
+/// capability receive the billing marker on their scope stamps.
+pub const SCOPE_BILLED_TO_PARENT_CAPABILITY: &str = "scope-billed-to-parent/v1";
+
 /// A *worker run* is a codemode run scope with `run_id` and
 /// `on_behalf_of_agent` but no `agent_id`: it works for an agent without that
 /// agent's authority. Declaring this in a manifest's `capabilities.provides`
@@ -540,6 +544,10 @@ pub struct ScopeRecord {
     pub expires_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<ScopeParent>,
+    /// Derive billing attribution from the linked parent, without granting authority.
+    /// Send only to a service advertising [`SCOPE_BILLED_TO_PARENT_CAPABILITY`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub billed_to_parent: bool,
     /// Principals, other than the owner, allowed to register child scopes under
     /// this one. Listing a principal here grants it nothing else.
     #[serde(
@@ -567,6 +575,7 @@ impl ScopeRecord {
             replace_only_if_idle: false,
             expires_at_ms: None,
             parent: None,
+            billed_to_parent: false,
             child_owners: Vec::new(),
             carriers: Vec::new(),
             attributes: ScopeAttributes::default(),
@@ -612,6 +621,12 @@ impl ScopeRecord {
     #[must_use]
     pub fn with_parent(mut self, parent: Option<ScopeParent>) -> Self {
         self.parent = parent;
+        self
+    }
+
+    #[must_use]
+    pub fn with_billed_to_parent(mut self, billed_to_parent: bool) -> Self {
+        self.billed_to_parent = billed_to_parent;
         self
     }
 
@@ -860,6 +875,9 @@ pub struct ScopeStamp {
     pub parent: Option<ScopeParent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_state: Option<ParentState>,
+    /// On binds, only sent to a provider declaring [`SCOPE_BILLED_TO_PARENT_CAPABILITY`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub billed_to_parent: bool,
     #[serde(default, skip_serializing_if = "ScopeAttributes::is_empty")]
     pub attributes: ScopeAttributes,
     /// Whether the owner is listed in the daemon's `scope_authority_owners`.
@@ -892,6 +910,7 @@ impl ScopeStamp {
             root_key: None,
             parent: None,
             parent_state: None,
+            billed_to_parent: false,
             attributes: ScopeAttributes::new(),
             owner_authorized: false,
             expires_at_ms: None,
@@ -925,6 +944,12 @@ impl ScopeStamp {
     #[must_use]
     pub fn with_parent_state(mut self, parent_state: Option<ParentState>) -> Self {
         self.parent_state = parent_state;
+        self
+    }
+
+    #[must_use]
+    pub fn with_billed_to_parent(mut self, billed_to_parent: bool) -> Self {
+        self.billed_to_parent = billed_to_parent;
         self
     }
 

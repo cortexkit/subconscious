@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.43
+
+- Scope owners can check for `scope-billed-to-parent/v1` before asking the service to bill a scope to its parent.
+
 ## 0.52.42
 
 - **For Connected Devices:** `ModuleHandle::approver_take_over`, `approver_offer`, `approver_end` and `approver_announced` tell the service which keys may approve on this computer, and `supports_approver_keys` says whether it keeps that list. `OperatorQuestion::approver_pairing` and `approver_key` go with the question of a pairing or an enrollment. `ModuleHandler::presence_review_request_with_proof` can add what the device signed; the answers to `presence.request` and to a settings card have the member `proof`.

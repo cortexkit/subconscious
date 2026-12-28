@@ -201,7 +201,8 @@ pub(crate) fn admit_route(
                 .into());
             }
             let (owner, scope) = scopes.resolve(selector, owner_configured)?;
-            match scope.parent_state {
+            let now = (scopes.wall_clock)();
+            match scope.effective_parent_state(now) {
                 Some(ParentState::Pending) => {
                     return Err(Refusal::only(
                         Outcome::Indeterminate,
@@ -235,7 +236,7 @@ pub(crate) fn admit_route(
             let registration = target_registration(registry, target)?;
             check_target_published(registry, registration)?;
             check_deny_edge(registry, principal, registration)?;
-            let admission = ScopeTable::admission_stamp(owner, scope, selector);
+            let admission = ScopeTable::admission_stamp(owner, scope, selector, now);
             check_stamp_support(&admission, None, registration)?;
             Ok(RouteAdmission {
                 scope: Some(admission),

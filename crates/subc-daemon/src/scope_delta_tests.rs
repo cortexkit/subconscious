@@ -1194,8 +1194,12 @@ fn scope_root_key_is_copied_to_admission_and_describe_stamps() {
             .with_root_key(root_key.clone());
         sync(&mut table, OWNER, 1, vec![scope]);
         let selector = ScopeSelector::new(reserved(OWNER), "s", Some(1));
-        let admission =
-            ScopeTable::admission_stamp(OWNER, &table.owners[OWNER].live["s"], &selector);
+        let admission = ScopeTable::admission_stamp(
+            OWNER,
+            &table.owners[OWNER].live["s"],
+            &selector,
+            (table.wall_clock)(),
+        );
         assert_eq!(admission.stamp.root_key, root_key);
         assert_eq!(
             table

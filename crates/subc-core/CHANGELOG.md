@@ -3,6 +3,7 @@
 ## 0.25.60
 
 - `ck config status --json` counts the keys that can approve on this computer and those still waiting. The service logs missing or wrong signatures on approvals without refusing them yet.
+- Paid requests for chat summaries can count toward the same spending limits as the chat itself.
 
 ## 0.25.59
 

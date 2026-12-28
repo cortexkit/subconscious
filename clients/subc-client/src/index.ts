@@ -17,6 +17,7 @@ export type {
   ScopeRecordResult, ScopeEndResult, ScopeEnded, ScopeSyncReply, ScopeApplyReply,
 } from "./scope.js";
 export type { CallMode, ScopeStamp, ScopeStampParent } from "./scope-stamp.js";
+export { SCOPE_BILLED_TO_PARENT_CAPABILITY } from "./scope.js";
 export {
   SubcProvider,
   SubcProviderError,

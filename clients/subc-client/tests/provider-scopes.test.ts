@@ -8,6 +8,7 @@ import {
 
 import { rejectionOf, throwerOf } from "./settle.js";
 import { scopeRecordWire } from "../src/scope.js";
+import { readScopeStamp } from "../src/scope-stamp.js";
 
 const FLAGS = buildFlags(false, Priority.Passive, false);
 
@@ -98,6 +99,24 @@ async function sent(writes: Frame[], count = 1) {
 }
 
 describe("provider scope control", () => {
+  test("parent billing is opt-in on records and survives bind decoding", () => {
+    const record = {
+      ...minimal,
+      parent: { owner: { kind: "reserved" as const, module_id: "session-owner" }, scope_ref: "chat", scope_epoch: 1 },
+    };
+    const encode = (input: ScopeRecord) => JSON.parse(JSON.stringify(scopeRecordWire(input)));
+    expect(encode(record)).not.toHaveProperty("billed_to_parent");
+    expect(encode({ ...record, billed_to_parent: false })).toEqual(encode(record));
+    expect(encode({ ...record, billed_to_parent: true })).toMatchObject({ billed_to_parent: true, parent: { ref: "chat" } });
+    const stamp = {
+      owner: { kind: "reserved", module_id: "summary-owner" }, ref: record.scope_ref,
+      scope_epoch: record.scope_epoch, kind: "head", owner_authorized: false,
+      parent_state: "linked", project_id: "project", attributes: { on_behalf_of_agent: "agent" },
+    } as const;
+    expect(readScopeStamp(stamp)).not.toHaveProperty("billed_to_parent");
+    expect(readScopeStamp({ ...stamp, billed_to_parent: true })).toEqual({ ...stamp, billed_to_parent: true });
+    expect(() => readScopeStamp({ ...stamp, billed_to_parent: "yes" })).toThrow("scope.billed_to_parent");
+  });
   test("local root keys are optional typed attribution requiring a project", () => {
     const encode = (patch: object) => JSON.parse(JSON.stringify(scopeRecordWire({ ...minimal, ...patch } as ScopeRecord)));
     const old = encode({});

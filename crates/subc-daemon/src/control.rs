@@ -444,7 +444,7 @@ pub struct ControlHandler {
     /// a client teardown) land exactly inside that window.
     #[cfg(test)]
     route_bind_relay_sent_hold: Option<Arc<tokio::sync::Barrier>>,
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(test)]
     route_bind_before_reservation_hold: Option<Arc<tokio::sync::Barrier>>,
     /// Holds a HELLO after its registry entry is reserved and before its
     /// forwarding endpoint is installed, so a test can read the catalog and
@@ -558,6 +558,7 @@ impl ControlHandler {
                 subc_protocol::manifest::CAP_SCOPE_BIND_PROOF_V2.to_string(),
                 subc_protocol::manifest::CAP_SCOPE_REPLACE_IF_IDLE_V1.to_string(),
                 subc_protocol::scope::SCOPE_ON_BEHALF_OF_CAPABILITY.to_string(),
+                subc_protocol::scope::SCOPE_BILLED_TO_PARENT_CAPABILITY.to_string(),
                 subc_protocol::scope::WORKER_RUNS_CAPABILITY.to_string(),
                 subc_protocol::scope::SCOPE_WORKDIR_CAPABILITY.to_string(),
                 subc_protocol::scope::FLOW_IDENTITY_SCOPES_CAPABILITY.to_string(),
@@ -664,7 +665,7 @@ impl ControlHandler {
             control_dispatch_delay: None,
             #[cfg(test)]
             route_bind_relay_sent_hold: None,
-            #[cfg(all(test, target_os = "macos"))]
+            #[cfg(test)]
             route_bind_before_reservation_hold: None,
             #[cfg(test)]
             hello_registry_to_forwarding_hold: None,

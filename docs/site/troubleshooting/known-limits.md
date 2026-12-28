@@ -104,6 +104,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **macOS asks whether "Connected Devices" or "ck-callosum" may find devices on local networks.** That's Connected Devices, the part of CortexKit that links your computers and phones, and at home it needs an "Allow" to find them directly. Other parts can ask, too, for example when your internet connection uses a proxy in your own network. The question shows their readable names. If you were asked with a name that begins with `ck-`, your answer still counts.
 
+**macOS asks whether "Alfonso Setup" may find devices on local networks.** If you installed with the Alfonso Setup app, macOS can show that name in the question for Alfonso itself, and in **System Settings → Privacy & Security → Local Network**. It is Alfonso, and it wants to reach your other computers directly. Your answer counts for Alfonso either way.
+
 ## Vault, keys and sign-ins
 
 **Creating your account with an emailed code.** If you'll use CortexKit on more than one computer, choose GitHub, Google, Apple or a passkey when you create your account. With an emailed code you can add your first computer, but a further one only once your account has another way to sign in. Add one on the first computer: `ck account link --primary email --secondary github`, or `google` or `apple`. If your account already has a device, it takes effect after up to 48 hours.

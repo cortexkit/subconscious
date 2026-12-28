@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const HEAD: &str = "session-owner";
 const CHILD: &str = "summary-owner";
@@ -284,6 +285,34 @@ fn billed_scope_pending_repoint_rechecks_identity_when_the_new_owner_syncs() {
     let ended = stamp(&table, CHILD, "child");
     assert_eq!(ended.parent_state, Some(ParentState::Ended));
     assert_eq!(ended.attributes.on_behalf_of_agent, None);
+}
+
+#[test]
+fn billed_scope_ends_with_its_parents_deadline_before_any_sweep() {
+    let mut table = table();
+    let now = Arc::new(AtomicU64::new(1_000));
+    let clock = Arc::clone(&now);
+    table.set_wall_clock(Arc::new(move || clock.load(Ordering::Relaxed)));
+    let timed = parent("parent", "agent", "project").with_expires_at_ms(Some(2_000));
+    sync(&mut table, HEAD, 1, vec![timed]);
+    sync(
+        &mut table,
+        CHILD,
+        1,
+        vec![child("child", 1, HEAD, "parent")],
+    );
+    let live = stamp(&table, CHILD, "child");
+    assert_eq!(live.parent_state, Some(ParentState::Linked));
+    assert_eq!(live.attributes.on_behalf_of_agent.as_deref(), Some("agent"));
+
+    now.store(2_000, Ordering::Relaxed);
+    let ended = stamp(&table, CHILD, "child");
+    assert_eq!(ended.parent_state, Some(ParentState::Ended));
+    assert_eq!(ended.attributes.on_behalf_of_agent, None);
+    assert_eq!(ended.project_id, None);
+    let scope = &table.owners[CHILD].live["child"];
+    let refusal = scope.check_billing_link(2_000).unwrap_err();
+    assert_eq!(refusal.code, error_codes::SCOPE_PARENT_ENDED);
 }
 
 #[test]

@@ -26,6 +26,8 @@ After that, CortexKit asks on the clone which computer counts, as below.
 
 Every `ck` command says in its first line that this CortexKit was copied. No Fonso works, no automation runs, and no sign-in is renewed. The old computer goes on as before. There is no hurry.
 
+Alfonso doesn't say it yet: its window stays empty. So open a terminal.
+
 `ck machine` shows what you can do.
 
 ### This computer replaces the old one
@@ -39,6 +41,15 @@ ck machine replaces-old
 1. It asks whether it's you.
 2. It checks that your saved keys open here. The key of the vault stays in the old Mac's keychain unless the keychain was copied, too. If the keys don't open, it asks for your recovery key or for the vault's password. On a Linux computer that signs you in without a password, unlock the login keyring first.
 3. It starts CortexKit's parts.
+
+The second step needs Credential Vault 0.8.1 or later. If the command ends with "Update CortexKit first", run `ck upgrade` and then the command again. See [Known limits](../troubleshooting/known-limits.md#more-than-one-computer).
+
+If you ran `ck upgrade` on the copy with a core older than 0.25.58, it ends with an error about Local MCP Servers, and two parts stay stopped after your choice: the command waits two minutes and then names them as unhealthy. The choice counts all the same. Start the two once:
+
+```sh
+ck module start mcp-stdio-adapter
+ck module start cerebellum
+```
 
 If it was cut off, run it again. To take back a choice that isn't finished, run `ck machine undecide`.
 

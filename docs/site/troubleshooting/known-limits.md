@@ -29,9 +29,7 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **A command says "No such file or directory", although the file is there.** Fonsos' commands can't open closed places such as `~/.ssh`, and some programs then say this. `ssh` also doesn't know the short server names from your `~/.ssh/config` there. The Fonso can ask you to run such a command outside its sandbox.
 
-**A Fonso changes a project's settings file.** With Settings protection on, the change waits for your yes, but no card asks you for it yet. That needs an Agent Foundational Toolkit newer than 0.77.0. Until then, `ck config status` names the file, `ck config plan` shows the change and `ck config apply <digest>` approves it. For your own settings files, the card comes on a paired phone or a paired computer.
-
-**A Fonso changes your settings, and you have no paired phone or second computer.** The change waits for your yes, but nothing tells you, and Alfonso doesn't show it yet. Ask the Fonso whether it changed a setting, or look with `ck config status`. `ck config plan` shows the change, and `ck config apply <digest>` approves it. The next version of CortexKit shows it in Alfonso.
+**A Fonso changes your settings, and you have no paired phone or second computer.** The change waits for your yes. With core 0.25.57 or later, Alfonso shows it. On a server without Alfonso nothing tells you: look with `ck config status`. `ck config plan` shows the change, and `ck config apply <digest>` approves it.
 
 **Approving larger changes of settings on a server.** Without Alfonso and without a paired phone, the terminal can approve up to ten changed settings of one module at a time. `ck safety set` changes a whole safety level with one question. The terminal can't approve changed lists, or a change of which programs run. For those, run `ck config protect off`, make the change, and turn protection on again. With a module of your own, only Alfonso can turn it on again, so on a server without Alfonso it stays off.
 
@@ -72,8 +70,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Credit on a ChatGPT or Claude account.** If you bought credit there, or allowed extra usage, CortexKit can go on with it once your plan's quota is used up. The Spending Tracker doesn't count that as money spent yet, and a spending limit doesn't stop it. If you don't want CortexKit to use that credit, open its file `~/.config/cortexkit/striatum.jsonc` in a text editor (on Windows `%APPDATA%\cortexkit\striatum.jsonc`) and add `"accounts": { "paid_credits": false }`. Then no new run starts on it, but a run that's already under way can still use it. To rule that out as well, switch the credit or extra usage off at the provider.
 
-**An image or a video that waits for your approval while the Spending Tracker is off.** The order goes on waiting and doesn't say so. Switch the Spending Tracker on again, or remove it.
-
 **Pictures, speech and short voice messages.** If CortexKit restarts or updates at the very moment when a provider sends its answer, the job can fail, and the provider can charge for it all the same. Look at the provider's page before you order it again. Videos and long transcripts go on after a restart.
 
 **Voice messages in another language.** With a speech model installed, a voice message in a language that the model doesn't know can fail, and **Try again** can pick the same model. Choose **Online first** in the settings of Voice and Media, under **Voice messages**.
@@ -82,13 +78,15 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Commands that run during an update on Linux.** The commands of a Fonso go on during an update, and the Fonso gets their result afterwards. Two cases differ: commands that run outside the sandbox end, and without a systemd user session, as in many containers, every update ends all of them. The Fonso hears that the command was cut off. If it doesn't run it again by itself, ask it in the chat.
 
+**Updating from Alfonso on Windows, up to CortexKit 0.25.57.** When CortexKit opened Alfonso, the update ends at once with "The list of updates couldn't be downloaded. Check the network connection, then try again." The network is fine: the update doesn't find a program of Windows that it needs. Open a terminal and run `ck upgrade` once. From CortexKit 0.25.58 on, the button in Alfonso works.
+
 **Work that runs during your first update on Windows.** The update from CortexKit 0.25.47 or older ends the tool calls that are running at that moment. The Fonso notices and can try again. Later updates and restarts let them finish first.
 
 **Going back from Third-Party Harnesses 0.1.1 to 0.1.0.** `ck upgrade --undo` works. A message or an answer that waits for your plan's reset ends with it, and you send it again.
 
 **Linux before 6.5.** When the CortexKit service updates itself there, its modules start again instead of going on without a pause. On newer kernels they keep running.
 
-**Large updates on Linux with 4 GB of memory.** Where `/tmp` is in memory, as on Ubuntu 26.04 and Fedora, a large update can stop with "The download failed, so nothing was changed". Your network is fine. Run `TMPDIR=/var/tmp ck upgrade --backup` instead. The next version keeps its downloads on the disk.
+**Large updates on Linux with 4 GB of memory.** Where `/tmp` is in memory, as on Ubuntu 26.04 and Fedora, a large update from core 0.25.53 or older can stop with "The download failed, so nothing was changed". Your network is fine. Run `TMPDIR=/var/tmp ck upgrade --backup` instead. Later versions keep their downloads on the disk.
 
 ## Networks
 
@@ -111,6 +109,10 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **Moving your home folder on a Linux server.** The vault's key opens only while CortexKit's folder keeps its path. In another place, it doesn't open, although the password is right. Before you move your home folder, make a recovery key, or mount the new disk at the old path. If you've moved it already, put the folder back under its old path. Your vault is still there.
 
 ## More than one computer
+
+**After a move, `ck machine replaces-old` says "Update CortexKit first".** It needs Credential Vault 0.8.1 or later. Run `ck upgrade` on the new computer, then `ck machine replaces-old` again. If `ck upgrade` finds no newer vault, it isn't public yet: go on working on the old computer and try again later. Your choice is kept and nothing is lost.
+
+**Alfonso doesn't say that the computer was copied.** On a copied computer, its window stays empty and shows "Checking modules" for good. Open a terminal and type `ck machine`: that shows what to do.
 
 **Moving to a new Mac with Migration Assistant, from an older version.** Since core 0.25.55, CortexKit notices that it was copied and [asks which computer counts](../using-ck/new-mac-or-copy.md). It can't notice it if the old Mac never ran that version. So run `ck upgrade` on the old Mac before you start the copy. If you have copied an older version already, use CortexKit on one of the two Macs only: run `ck setup --uninstall` on the other one. Your settings and data stay there. If both have run already, `ck health` says that another computer uses this computer's identity.
 
@@ -159,8 +161,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **An approval that a Claude Code chat waits for.** It ends after about 28 hours, and the chat goes on without it. In the other programs it waits.
 
 ## Archiving and retiring a Fonso
-
-**A Fonso on Model Runner that you brought back from the archive can stay on "Working" after you approve something on a card.** What you allowed may already have run, but the Fonso doesn't hear about it. Press **Stop**, and look at what it did, or have the Fonso look, before you ask for it again. Fonsos that were never archived aren't affected.
 
 **A Fonso whose project has no folder.** This version can't move it to another computer. Leave it where it is until the next version.
 

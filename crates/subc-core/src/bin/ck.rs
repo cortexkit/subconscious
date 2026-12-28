@@ -4550,6 +4550,10 @@ fn parse_command(domain: &str, tail: &[OsString]) -> Result<Command, CkError> {
         "window" => Err(CkError::Usage(
             "unknown command 'window'. Run ck --help.".into(),
         )),
+        // The word that people try first.
+        "uninstall" => Err(CkError::Usage(
+            "There is no ck uninstall. To remove CortexKit, run `ck setup --uninstall`. See what goes with `ck setup --uninstall --dry-run`.".into(),
+        )),
         "setup" => ck_setup_cli::parse(tail),
         "safety" => safety_cli::parse(tail),
         "upgrade"

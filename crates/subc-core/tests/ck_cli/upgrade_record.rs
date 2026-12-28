@@ -34,6 +34,13 @@ fn upgrade_record_removes_window_even_with_an_external_face_on_path() {
 }
 
 #[test]
+fn uninstall_names_the_command_that_removes_cortexkit() {
+    let output = ck_command().arg("uninstall").output().unwrap();
+    assert_exit(&output, 2);
+    assert!(text(&output.stderr).contains("run `ck setup --uninstall`"));
+}
+
+#[test]
 fn upgrade_record_hidden_help_and_usage_errors() {
     let output = ck_command().args(["upgrade", "--help"]).output().unwrap();
     assert_exit(&output, 0);

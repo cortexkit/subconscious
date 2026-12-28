@@ -10,6 +10,7 @@
 - When you run `ck setup` again, the first page says what's still open and what will be updated. The summary still reminds you if you need to unlock your vault after a restart, and counts the same parts as the first Setup.
 - In a terminal, Setup says at its end when nobody is signed in to a CortexKit account, which a phone and other computers need.
 - After you install from the downloaded Alfonso Setup app, new terminal windows can find `ck`.
+- `ck uninstall` says which command removes CortexKit: `ck setup --uninstall`.
 
 ## 0.25.57
 

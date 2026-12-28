@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.32.1
+
+- `@cortexkit/subc-client/consumer` is an entry for programs that only call the service. It leaves out `SubcProvider` and
+  the native helper, which put about 7 MB into every bundle.
+- `confirmOperator` and `confirmOperatorReview` take the question also as a phrase, for the person's language.
+- `findProvider` answers `not_offered` although a module that never said what it offers has failed or was stopped. It answered `unknown` as long as that module stood still.
+- Add typed restore operations and whole restore status snapshots on channel zero.
+
 ## 0.32.0
 
 - `findProvider` answers `{ status: "older_service" }` when an older service can't list modules that don't run. It

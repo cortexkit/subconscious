@@ -1649,7 +1649,11 @@ impl ControlHandler {
                 .map(|cfg| cfg.descriptor_for(module_id)),
             machine_id: self.machine_id.as_ref().map(|id| id.as_str().to_owned()),
         };
-        let body = serde_json::to_vec(&ack).map_err(|err| {
+        let body = serde_json::to_vec(&subc_control::machine::MachineHelloAck {
+            ack,
+            machine: self.machine_facts(),
+        })
+        .map_err(|err| {
             RouterError::backend(
                 0,
                 frame.header.corr,
@@ -1674,7 +1678,6 @@ impl ControlHandler {
     /// `trust.keys_get` from a connection that isn't a module's. The stored list
     /// is public and signed, so every client may read it. Only the desktop app
     /// may make the service ask the internet for a newer one.
-    #[cfg(feature = "key-list")]
     pub(super) async fn handle_client_trust_keys_get(
         &self,
         connection: ConnectionId,
@@ -1701,7 +1704,6 @@ impl ControlHandler {
         self.handle_trust_keys_get(frame).await
     }
 
-    #[cfg(feature = "key-list")]
     pub(super) async fn handle_trust_keys_get(
         &self,
         frame: Frame,
@@ -2315,8 +2317,19 @@ impl ControlHandler {
             .iter()
             .chain(advertised_ops::setup_advertisement())
             .chain(MODULE_TO_SUBC_CONTROL_OPS.iter())
+            .chain(
+                self.supervisor
+                    .machine_copy
+                    .iter()
+                    .flat_map(|_| advertised_ops::MACHINE_MODULE_OPS),
+            )
+            .chain(
+                self.offers_restores()
+                    .then_some(super::restore::MODULE_OPS)
+                    .into_iter()
+                    .flatten(),
+            )
             .chain(advertised_ops::SUBC_HELLO_CAPABILITIES.iter());
-        #[cfg(feature = "key-list")]
         let ops = ops.filter(|&&op| {
             op != subc_protocol::session::TRUST_KEYS_GET_OP || self.key_list_source.is_some()
         });

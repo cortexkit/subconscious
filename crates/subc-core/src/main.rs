@@ -272,9 +272,9 @@ fn startup(args: &[OsString], resume_requested: bool) {
             None => config,
         };
         let config = config.with_privacy_trampoline(privacy_trampoline);
-        #[cfg(all(feature = "key-list", feature = "test-support"))]
         let config = match subc_core::setup::daemon_key_list_source() {
-            Ok(source) => config.with_key_list_source(source),
+            Ok(Some(source)) => config.with_key_list_source(source),
+            Ok(None) => config,
             Err(error) => {
                 tracing::warn!(%error, "could not configure the CortexKit signing key list");
                 config

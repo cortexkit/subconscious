@@ -44,12 +44,19 @@ machine-id = { max-threads = 1 }
 daemon-shutdown = { max-threads = 1 }
 ck-activity = { max-threads = 1 }
 durable-terminals = { max-threads = 1 }
+restore-run = { max-threads = 1 }
 
 [[profile.default.overrides]]
 # The acceptance gates and federation rig lock limit the number of real
 # brokers and daemons competing with the tests' latency bounds on one host.
 filter = 'package(ck-bus) & binary(/^(account_identity|census|credential_delivery|dead_letter|grant_conformance|hub_module_issuance|install_bootstrap|live_upgrade|membership|module_declaration|module_health|nats_federation_rig|revocation|sentinel|signer_outage|signer_shape|spawn_reconcile|spawn_stream|startup_retry|stream_upgrade|supervised_server|supervised_server_argv|user_jwt|vault_authorization)$/) or package(cortexkit-bus-testkit) & binary(=rig)'
 test-group = "bus-fixtures"
+
+[[profile.default.overrides]]
+# Each test runs several restores side by side, each with a daemon and four parts.
+# Two of these tests at once use up the time that a cut restore has to end in.
+filter = 'package(subc-core) & binary(=restore_run)'
+test-group = "restore-run"
 
 [[profile.default.overrides]]
 # Keep the operator harness's serial limit for its six-module daemon fixture.
@@ -93,3 +100,10 @@ test-group = "ck-activity"
 # tests. Limit them here because the libtest permit is process-local.
 filter = 'package(subc-core) & binary(=durable_terminals)'
 test-group = "durable-terminals"
+
+[[profile.ci.overrides]]
+# Each of these restores a whole computer more than a hundred times, with the
+# worker or the service ended at another point each time, on all processors.
+filter = 'package(subc-core) & binary(=restore_run) & test(/^cuts::/)'
+threads-required = "num-test-threads"
+slow-timeout = { period = "60s", terminate-after = 25 }

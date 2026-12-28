@@ -1,0 +1,14 @@
+{
+  "can": [
+    "replaces_old",
+    "use_again"
+  ],
+  "choices": [
+    "replaces_old",
+    "keep_both"
+  ],
+  "machine_id": "0123456789abcdef0123456789abcdef",
+  "op": "machine.status",
+  "state": "copied",
+  "system": "ed25d17f2ce1d27dcacfc7dbd6e13d4e1619910094572f315aea4c269ba52351"
+}

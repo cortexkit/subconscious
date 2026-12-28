@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.108
+
+- Takes subc-daemon 0.79 for its tests. The program is the same.
+
 ## 0.13.107
 
 - Tests use the service library 0.78.0. Nothing else changed.

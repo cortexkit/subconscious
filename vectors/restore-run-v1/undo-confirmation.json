@@ -1,0 +1,30 @@
+{
+  "no": {
+    "error": {
+      "code": "operator_declined",
+      "detail": {
+        "causes": [
+          {
+            "code": "verify_declined",
+            "group": "permission",
+            "module": "subc"
+          }
+        ],
+        "reason": "person"
+      },
+      "message": "operator confirmation refused"
+    }
+  },
+  "question": {
+    "title": "Take back a restore"
+  },
+  "request": {
+    "op": "restore.undo",
+    "run": "rr_0123456789abcdef0123456789abcdef"
+  },
+  "yes": {
+    "response": {
+      "op": "restore.undo"
+    }
+  }
+}

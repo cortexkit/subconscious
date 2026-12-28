@@ -604,6 +604,15 @@ pub(super) type PlannedStarts = Vec<(String, Option<RegisteredConfiguredModule>,
 type Preparations = BTreeMap<String, Preparation>;
 
 impl AdoptionPlan {
+    /// A computer hold is already in force. Let startup's orphan sweep end
+    /// the carried children using the durable identities instead of preparing
+    /// their registration or reviving their runtime state.
+    pub(super) fn leave_carried_children_for_the_sweep(&mut self) {
+        self.protected = AdoptedPids::none();
+        self.children
+            .retain(|_, (child, _)| !matches!(child, ReconciledChild::Adopt(_)));
+    }
+
     fn modules(&self) -> impl Iterator<Item = &String> {
         self.cohort
             .carried

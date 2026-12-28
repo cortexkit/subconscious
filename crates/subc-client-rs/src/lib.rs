@@ -24,12 +24,12 @@ pub use edit_note::{
     ConfigAuthorBy, ConfigAuthorRow, ConfigEditBy, ConfigEditNote, ConfigPlanAuthor,
 };
 mod operator_app;
+mod operator_question;
+pub use operator_question::OperatorQuestion;
 mod operator_review;
 mod permission_setup;
 pub use permission_setup::*;
-#[cfg(feature = "key-list")]
 mod trust_keys;
-#[cfg(feature = "key-list")]
 pub use trust_keys::{
     TrustKeysError, TrustKeysRefresh, TrustKeysReply, TrustKeysResult, TrustKeysSource,
 };
@@ -84,6 +84,10 @@ pub use policy_cache::{
     PolicyResolveError, PolicyResolver, PolicyResolverConfig, PolicyResolverFootprint,
     PolicyVerdict, ProjectRef, Subject, DEFAULT_POLICY_RESOLVER_MODULE_ID,
 };
+pub use subc_control::machine::{
+    MachineBeginReply, MachineDecision, MachineFacts, MachinePending, MachineReplacement,
+    MachineState, MachineStatusReply, MachineStep,
+};
 pub use subc_control::{
     AppBuildEntry, AppConfirmAction, AppConfirmTargets, AppLaunchCheck, AppOpenReply,
     AppOpenStatus, CatalogOrigin, CatalogWatchResponse, ChecksumAppBuild, ConnectionDevBuild,
@@ -100,6 +104,7 @@ pub use subc_control::{
 };
 pub use subc_control::{UpdatesRefresh, UpdatesStatus, UpdatesStatusReply, UPDATES_WATCH_LAGGED};
 
+mod module_machine;
 mod module_restore;
 mod module_subscription;
 pub use module_restore::RestoreSubscription;
@@ -769,7 +774,6 @@ struct ModuleHandleState {
     pending_drain_ready: HashMap<u64, oneshot::Sender<Frame>>,
     pending_restart_self: HashMap<u64, oneshot::Sender<Frame>>,
     pending_permission_setup: HashMap<u64, oneshot::Sender<Frame>>,
-    #[cfg(feature = "key-list")]
     pending_trust_keys: HashMap<u64, oneshot::Sender<Frame>>,
     current_provides: Option<Vec<ProviderRole>>,
     catalog_changes: VecDeque<CatalogChange>,
@@ -811,8 +815,27 @@ impl Drop for CatalogUpdateGuard {
 }
 
 impl ModuleHandle {
+    #[cfg(any(test, feature = "test-support"))]
     fn new(
         ack: &ModuleHelloAckBody,
+        writer: mpsc::Sender<Frame>,
+        connection_token: u64,
+        close_token: CancellationToken,
+        connection_runtime: tokio::runtime::Handle,
+    ) -> Self {
+        Self::new_with_machine(
+            ack,
+            Default::default(),
+            writer,
+            connection_token,
+            close_token,
+            connection_runtime,
+        )
+    }
+
+    fn new_with_machine(
+        ack: &ModuleHelloAckBody,
+        machine: subc_control::machine::MachineFacts,
         writer: mpsc::Sender<Frame>,
         connection_token: u64,
         close_token: CancellationToken,
@@ -821,6 +844,7 @@ impl ModuleHandle {
         Self {
             generations: Arc::new(live_upgrade::Generations::new(
                 ack,
+                machine,
                 Arc::new(ModuleHandleShared::new(
                     ack,
                     writer,
@@ -914,7 +938,6 @@ impl ModuleHandleShared {
                 pending_drain_ready: HashMap::new(),
                 pending_restart_self: HashMap::new(),
                 pending_permission_setup: HashMap::new(),
-                #[cfg(feature = "key-list")]
                 pending_trust_keys: HashMap::new(),
                 current_provides: None,
                 catalog_changes: VecDeque::new(),
@@ -995,7 +1018,6 @@ impl ModuleHandle {
     /// nothing is sent if this connection's HELLO_ACK does not list
     /// `trust.keys_get`, as on every released daemon and on a module registered
     /// under another module's ID prefix.
-    #[cfg(feature = "key-list")]
     pub async fn trust_keys_get(&self, refresh: bool) -> Result<TrustKeysReply, TrustKeysError> {
         trust_keys::get(self, refresh).await
     }
@@ -1462,16 +1484,12 @@ impl ModuleHandle {
         caller_route: &RouteHandle,
         operation: &str,
     ) -> Result<(), OperatorConfirmError> {
-        if operation.is_empty() {
-            return Err(OperatorConfirmError::OperationInvalid);
-        }
-        self.confirm_operation_with_deadline(
-            summary,
+        self.ask_operator(
+            OperatorQuestion::new(summary).operation(operation),
             caller_route,
-            operation,
-            OPERATOR_CONFIRM_TIMEOUT,
         )
         .await
+        .map(|_| ())
     }
 
     /// Ask the operator to authorise pairing or enrolling a device or credential.
@@ -1496,14 +1514,9 @@ impl ModuleHandle {
         summary: &str,
         caller_route: &RouteHandle,
     ) -> Result<(), OperatorConfirmError> {
-        self.confirm_inner(
-            summary,
-            caller_route,
-            Some(OperatorConfirmKind::Enrollment),
-            None,
-            OPERATOR_CONFIRM_TIMEOUT,
-        )
-        .await
+        self.ask_operator(OperatorQuestion::new(summary).enrollment(), caller_route)
+            .await
+            .map(|_| ())
     }
 
     pub(crate) async fn confirm_operator_with_deadline(
@@ -1512,40 +1525,7 @@ impl ModuleHandle {
         caller_route: &RouteHandle,
         duration: Duration,
     ) -> Result<(), OperatorConfirmError> {
-        self.confirm_inner(summary, caller_route, None, None, duration)
-            .await
-    }
-
-    async fn confirm_operation_with_deadline(
-        &self,
-        summary: &str,
-        caller_route: &RouteHandle,
-        operation: &str,
-        duration: Duration,
-    ) -> Result<(), OperatorConfirmError> {
-        self.confirm_inner(
-            summary,
-            caller_route,
-            Some(OperatorConfirmKind::Operation),
-            Some(operation.to_owned()),
-            duration,
-        )
-        .await
-    }
-
-    async fn confirm_inner(
-        &self,
-        summary: &str,
-        caller_route: &RouteHandle,
-        kind: Option<OperatorConfirmKind>,
-        operation: Option<String>,
-        duration: Duration,
-    ) -> Result<(), OperatorConfirmError> {
-        let request =
-            OperatorConfirmRequest::new(summary, caller_route.channel, caller_route.epoch)
-                .with_kind(kind)
-                .with_operation(operation);
-        self.send_confirm(&self.shared(), request, caller_route, duration)
+        self.ask_operator_within(OperatorQuestion::new(summary), caller_route, duration)
             .await
             .map(|_| ())
     }
@@ -1702,7 +1682,6 @@ impl ModuleHandle {
             let _ = reply.send(frame);
             return true;
         }
-        #[cfg(feature = "key-list")]
         if let Some(reply) = shared
             .lock_inner()
             .pending_trust_keys
@@ -1962,7 +1941,6 @@ impl ModuleHandleShared {
             inner.pending_drain_ready.clear();
             inner.pending_restart_self.clear();
             inner.pending_permission_setup.clear();
-            #[cfg(feature = "key-list")]
             inner.pending_trust_keys.clear();
             inner.pending_config_calls.clear();
             inner.pending_agent_commands.clear();
@@ -4210,7 +4188,9 @@ where
     Ok(())
 }
 
-async fn expect_hello_ack<R>(reader: &mut R) -> Result<ModuleHelloAckBody, SubcModuleError>
+async fn expect_hello_ack<R>(
+    reader: &mut R,
+) -> Result<subc_control::machine::MachineHelloAck, SubcModuleError>
 where
     R: AsyncRead + Unpin,
 {

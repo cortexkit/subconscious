@@ -26,6 +26,7 @@ use subc_daemon::{LiveChild, LiveChildrenRoster};
 use subc_os::OpenRegularError;
 use subc_presence::{LocalAuthenticationFailure, Outcome};
 
+use crate::machine::Held;
 use crate::setup::{
     self,
     install_lock::{open_lock_file, read_regular, write_holder, InstallLock},
@@ -245,6 +246,26 @@ impl Stack {
             &mut self.engine()?,
             &mut SystemCommandRunner,
         ))
+    }
+
+    /// Wait until the modules of a running service are up, with the same view as
+    /// [`start`](Self::start). `seen` hears after each look which ones aren't yet.
+    pub fn wait_for_modules(
+        &self,
+        timeout: Duration,
+        seen: &mut dyn FnMut(&StackResult),
+    ) -> StackResult {
+        let clock = RealClock::new();
+        match self.engine() {
+            Ok(mut host) => self.wait_for_health(
+                Budget::new(&clock, timeout),
+                &mut host,
+                None,
+                StackResult::default(),
+                seen,
+            ),
+            Err(error) => StackResult::refused(error),
+        }
     }
 
     /// Revert uses this after confirming its own plan. Standalone mutations
@@ -533,7 +554,8 @@ impl LockedStack<'_> {
         };
         let mut result = StackResult::default();
         remove_marker(self.stack, &mut result);
-        self.wait_for_health(budget, &mut host, None, result)
+        self.stack
+            .wait_for_health(budget, &mut host, None, result, &mut |_| ())
     }
 
     fn stop_with_budget(
@@ -1043,15 +1065,24 @@ impl LockedStack<'_> {
         }
 
         waiting();
-        self.wait_for_health(budget, host, Some((&mut manager, started_after)), result)
+        self.stack.wait_for_health(
+            budget,
+            host,
+            Some((&mut manager, started_after)),
+            result,
+            &mut |_| (),
+        )
     }
+}
 
+impl Stack {
     fn wait_for_health(
         &self,
         budget: Budget<'_>,
         host: &mut impl Host,
         mut start: Option<(&mut BoundedRunner<'_>, SystemTime)>,
         mut result: StackResult,
+        seen: &mut dyn FnMut(&StackResult),
     ) -> StackResult {
         let config = host.configured();
         let mut read = false;
@@ -1093,7 +1124,14 @@ impl LockedStack<'_> {
                     && result.not_health_checked.is_empty()
                     && result.degraded.is_empty()
                 {
+                    seen(&result);
                     return result;
+                }
+                seen(&result);
+                if let Some(held) = Held::in_entries(&list.modules) {
+                    // Nothing comes up before the person has answered.
+                    result.note(held.line());
+                    break;
                 }
                 let limit = budget.remaining().min(DAEMON_REQUEST_BOUND);
                 if !result.degraded.is_empty() && degraded_notes.is_none() && !limit.is_zero() {
@@ -1167,13 +1205,13 @@ impl LockedStack<'_> {
         started_after: SystemTime,
         manager: &mut BoundedRunner<'_>,
     ) -> Option<String> {
-        let platform = self.stack.platform;
+        let platform = self.platform;
         if !start_failure::gave_up(platform, manager) {
             return None;
         }
         let error = start_failure::explain(
             platform,
-            &self.stack.paths,
+            &self.paths,
             manager,
             started_after,
             "The CortexKit service couldn't start. Run ck doctor to see more.".into(),
@@ -1443,6 +1481,7 @@ impl Stack {
         report.roster_error = error;
         if let Some(list) = list {
             report.source = Source::Daemon;
+            report.held = Held::in_entries(&list.modules);
             if let Some(daemon) = list.daemon.filter(|daemon| daemon.pid > 0) {
                 report.daemon_pid = Some(daemon.pid);
                 report.daemon_start_time = Some(daemon.start_time_ms);

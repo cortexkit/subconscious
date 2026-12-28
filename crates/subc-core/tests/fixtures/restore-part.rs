@@ -1,0 +1,540 @@
+#![forbid(unsafe_code)]
+
+//! Every program that a restore in `tests/restore_run.rs` deals with, except the
+//! service and `ck` themselves. The name of its file says which one it is:
+//!
+//! - `copier`, `keeper`, `bystander`: `ck` copies their files. They only take
+//!   the restored data over at their start.
+//! - `mover`: its own program exchanges the store while the module is stopped.
+//!   The running module answers `restore.here`, and its manifest says so.
+//! - `talker`: its own program adds the data while the module runs. Only the
+//!   program can say what is here.
+//! - `engram`: stands in for Backup and Restore. It answers what `ck` asks and
+//!   tells the service that the backup and each folder are ready.
+//! - `callosum`: answers with the account's list of computers.
+//!
+//! For the real parts of `restore_run/real_parts.rs`, `engram` hands over what
+//! lies in `<root>/fixture/prepared/<module>`.
+//!
+//! `<root>/fixture` steers it, where `<root>` is the folder above
+//! `XDG_DATA_HOME`: a file `refuse-<phase>-<module>` makes that phase refuse,
+//! `slow-<phase>-<module>` makes it take longer, and `backup` holds what the
+//! backup has. `lost-in-account` keeps the lost computer in the account. Everything it does is appended to `log`, so the test can see
+//! whether two programs ever wrote at once.
+
+use std::{
+    ffi::OsString,
+    fs,
+    io::Write as _,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use cortexkit_restore::{
+    answer::{Answer, AnswerResult, HereNow},
+    call::Call,
+    folder::{restore_json_sha256, FolderEntry, Handoff, Restored},
+};
+use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256};
+use subc_client_rs::{
+    async_trait, ConsumerOptions, HandlerOutcome, HealthReport, ModuleHandle, ModuleHandler,
+    RequestCtx, ServeOptions, SubcConsumer,
+};
+use subc_control::restore::{RestoreBackupReadyRequest, RestorePreparedRequest, RestoreRunReply};
+use subc_protocol::manifest::{
+    Concurrency, ManagementOperation, ManagementOperationKind, ModuleManifest, ProviderRole,
+};
+
+fn root() -> PathBuf {
+    let data = PathBuf::from(std::env::var_os("XDG_DATA_HOME").expect("XDG_DATA_HOME"));
+    data.parent().unwrap().to_owned()
+}
+
+fn flag(kind: &str, phase: &str, module: &str) -> Option<String> {
+    fs::read_to_string(
+        root()
+            .join("fixture")
+            .join(format!("{kind}-{phase}-{module}")),
+    )
+    .ok()
+}
+
+fn log(module: &str, what: &str, at: &str) {
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let line =
+        json!({"module": module, "what": what, "at": at, "pid": std::process::id(), "ms": ms});
+    // One short write to a file opened for appending can't mix with another's.
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root().join("fixture/log"))
+        .unwrap()
+        .write_all(format!("{line}\n").as_bytes())
+        .unwrap();
+}
+
+fn data(module: &str) -> PathBuf {
+    root().join("data/cortexkit").join(module)
+}
+
+fn main() {
+    let program = std::env::current_exe().unwrap();
+    let name = program.file_stem().unwrap().to_str().unwrap().to_owned();
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    match args.first().and_then(|word| word.to_str()) {
+        Some("restore") => std::process::exit(runtime.block_on(restore(&name, &args[1..]))),
+        Some("--version") => println!("{name} 1.0.0"),
+        _ if flag("dead", "program", &name).is_some() => std::process::exit(1),
+        _ => runtime.block_on(serve(&name)),
+    }
+}
+
+/// What a module's own program does when `ck` calls it.
+async fn restore(module: &str, args: &[OsString]) -> i32 {
+    let Ok(call) = Call::parse(args) else {
+        return 2;
+    };
+    let words: Vec<_> = args.iter().map(|arg| arg.to_string_lossy()).collect();
+    let phase = match words[0].as_ref() {
+        "--here" => "here",
+        "--undo" => "undo",
+        _ if words.iter().any(|word| word == "--check") => "check",
+        _ => "place",
+    };
+    let run = words
+        .iter()
+        .position(|word| word == "--run")
+        .map(|at| words[at + 1].to_string());
+    log(module, phase, "begin");
+    let answer = answer(module, phase, run.as_deref(), Path::new(&args[0]), args).await;
+    log(module, phase, "end");
+    let _ = call;
+    answer.write_to(&mut std::io::stdout()).unwrap()
+}
+
+async fn answer(
+    module: &str,
+    phase: &str,
+    run: Option<&str>,
+    folder: &Path,
+    args: &[OsString],
+) -> Answer {
+    let unknown = || Answer::refused("run_unknown", "The service doesn't know this restore.");
+    if let Some(run) = run {
+        // As a real one does: the service says which step it is and which
+        // folders count, not the caller.
+        let Ok(service) = SubcConsumer::connect_default_local(ConsumerOptions::default()).await
+        else {
+            return unknown();
+        };
+        let Ok(reply) = service.restore_run(run, Duration::from_secs(10)).await else {
+            return unknown();
+        };
+        let reply: RestoreRunReply = serde_json::from_value(reply).unwrap();
+        let Some(step) = reply.step.filter(|_| reply.plan.is_some()) else {
+            return unknown();
+        };
+        let named = match phase {
+            "undo" => step.undo.as_deref() == Some(Path::new(&args[1])),
+            "here" => true,
+            _ => step.folder.as_deref() == Some(folder),
+        };
+        if step.module != module || step.phase.as_str() != phase || !named {
+            return unknown();
+        }
+    }
+    let data = data(module);
+    let here_now = flag("here", "now", module).map_or_else(Vec::new, |rows| {
+        serde_json::from_str::<Vec<HereNow>>(&rows).unwrap()
+    });
+    if let Some(ms) = flag("slow", phase, module) {
+        tokio::time::sleep(Duration::from_millis(ms.trim().parse().unwrap())).await;
+    }
+    // Without a run it's the question before the plan, where a refusal means that
+    // there is no restore at all.
+    let phase_or_plan = if run.is_some() { phase } else { "plan" };
+    if flag("refuse", phase_or_plan, module).is_some() {
+        return Answer::refused("fixture_refused", "The test asked for this refusal.");
+    }
+    match phase {
+        "here" => {
+            let mut answer = Answer::new(AnswerResult::Nothing, "Nothing changes.");
+            answer.here_now = here_now;
+            answer
+        }
+        "check" => Answer::new(AnswerResult::WouldPlace, "It would work."),
+        "undo" => {
+            take_back(module, &data, Path::new(&args[1]));
+            // The contract lets a program name where it put what it took back.
+            let mut answer = Answer::new(AnswerResult::Undone, "What was here is back.");
+            answer.undo = Some(Path::new(&args[1]).join("taken-back"));
+            answer
+        }
+        _ => {
+            let handoff = Handoff::open(folder, module).unwrap();
+            handoff.verify().unwrap();
+            if module == "mover" {
+                exchange(&handoff, folder, &data);
+            } else {
+                // A module that runs keeps what it has and adds what is missing.
+                fs::create_dir_all(data.join("keys")).unwrap();
+                for entry in &handoff.entries {
+                    let from = handoff.entry(&entry.id).unwrap().join("source");
+                    let key = data.join("keys").join(entry.id.replace('/', "-"));
+                    fs::copy(from, key).unwrap();
+                }
+            }
+            let mut answer = Answer::new(AnswerResult::Placed, "The data came back.");
+            answer.todo = vec![serde_json::from_value(
+                json!({"code": "switch_on", "group": "settings", "values": {"count": 3}}),
+            )
+            .unwrap()];
+            answer
+        }
+    }
+}
+
+fn exchange(handoff: &Handoff, folder: &Path, data: &Path) {
+    let undo = PathBuf::from(handoff.undo.as_deref().unwrap());
+    assert_eq!(
+        fs::read_dir(&undo).unwrap().count(),
+        0,
+        "every try to place starts with an empty undo folder"
+    );
+    if data.join("store.db").exists() {
+        fs::rename(data.join("store.db"), undo.join("store.db")).unwrap();
+    }
+    let source = handoff
+        .entry(&handoff.entries[0].id)
+        .unwrap()
+        .join("source");
+    let bytes = fs::read(source).unwrap();
+    // Half of it first: whoever is cut off here has a store that nobody can use.
+    fs::write(data.join("store.db"), &bytes[..bytes.len() / 2]).unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+    fs::write(data.join("store.db"), bytes).unwrap();
+    // The module itself takes the store over, at its first start.
+    let document = fs::read(folder.join("restore.json")).unwrap();
+    let mut document: Value = serde_json::from_slice(&document).unwrap();
+    document["restored_at_ms"] = 1.into();
+    fs::write(data.join("restored.json"), document.to_string()).unwrap();
+}
+
+fn take_back(module: &str, data: &Path, undo: &Path) {
+    assert_eq!(module, "mover", "only a stopped module is taken back");
+    let old = undo.join("store.db");
+    if !old.exists() {
+        return;
+    }
+    let taken = undo.join("taken-back");
+    if data.join("store.db").exists() {
+        fs::create_dir_all(&taken).unwrap();
+        fs::rename(data.join("store.db"), taken.join("store.db")).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(30));
+    fs::rename(old, data.join("store.db")).unwrap();
+}
+
+struct Module {
+    name: String,
+    service: OnceLock<ModuleHandle>,
+}
+
+#[async_trait]
+impl ModuleHandler for Module {
+    async fn handle(&self, _: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
+        let request: Value = serde_json::from_slice(&body).unwrap_or_default();
+        let reply = match self.name.as_str() {
+            "engram" => self.backup(&request).await,
+            "callosum" => {
+                let mut devices = vec![json!({"account_device": "1".repeat(64), "name": "Here",
+                    "kind": "computer", "this_computer": true})];
+                if flag("lost", "in", "account").is_some() {
+                    devices.push(json!({"account_device": "2".repeat(64), "name": "Study",
+                        "kind": "computer", "this_computer": false}));
+                }
+                Some(
+                    json!({"account_id": "01JTESTACCT00000000000000N", "live": true,
+                    "devices": devices}),
+                )
+            }
+            "mover" if request["method"] == "restore.here" => Some(json!({"here_now": []})),
+            _ => None,
+        };
+        match reply {
+            Some(reply) => HandlerOutcome::Response(reply.to_string().into_bytes()),
+            None => HandlerOutcome::Error {
+                code: "unknown_operation".into(),
+                message: "unknown operation".into(),
+            },
+        }
+    }
+
+    async fn health(&self) -> HealthReport {
+        HealthReport::ok()
+    }
+}
+
+impl Module {
+    async fn backup(&self, request: &Value) -> Option<Value> {
+        let service = self.service.get()?;
+        let backup: Value =
+            serde_json::from_slice(&fs::read(root().join("fixture/backup")).unwrap()).unwrap();
+        let params = &request["params"];
+        let run = params["restore_run"].as_str().unwrap_or_default();
+        let op = request["method"].as_str()?;
+        let phase = op.strip_prefix("engram.restore_")?;
+        if flag(
+            "refuse",
+            phase,
+            params["module"].as_str().unwrap_or("engram"),
+        )
+        .is_some()
+        {
+            return Some(
+                json!({"error": {"code": "fixture_refused", "detail": {"causes": [
+                {"module": "engram", "code": "fixture_refused", "group": "connection"}]}}}),
+            );
+        }
+        Some(match phase {
+            "sources" => json!({"computers": [backup["source"]], "more": false}),
+            "inventory" => {
+                let mut reply = backup["inventory"].clone();
+                reply["more"] = false.into();
+                reply
+            }
+            "ready" => {
+                let id = &backup["source"]["newest"];
+                service
+                    .restore_backup_ready(&RestoreBackupReadyRequest::new(
+                        run.into(),
+                        id["manifest_id"].as_str()?.into(),
+                        id["commit_hash"].as_str()?.into(),
+                    ))
+                    .await
+                    .unwrap();
+                json!({"ready": true})
+            }
+            "prepare" => self.prepare(service, run, params["module"].as_str()?).await,
+            "finish" => json!({"released": true}),
+            _ => return None,
+        })
+    }
+
+    async fn prepare(&self, service: &ModuleHandle, run: &str, module: &str) -> Value {
+        if flag("stuck", "prepare", module).is_some() {
+            return json!({"phase": "preparing", "bytes_done": 1, "bytes_total": 9});
+        }
+        if let Some(ms) = flag("slow", "prepare", module) {
+            tokio::time::sleep(Duration::from_millis(ms.trim().parse().unwrap())).await;
+        }
+        let reply = service.restore_run(run).await.unwrap();
+        let step = &reply["step"];
+        assert_eq!(
+            (step["module"].as_str(), step["phase"].as_str()),
+            (Some(module), Some("prepare"))
+        );
+        let folder = PathBuf::from(step["folder"].as_str().unwrap());
+        if !folder.exists() {
+            let making = folder.with_file_name(format!(".making-{module}"));
+            let _ = fs::remove_dir_all(&making);
+            hand_over(&making, module, run, step["undo"].as_str().unwrap());
+            fs::rename(making, &folder).unwrap();
+        }
+        let digest = restore_json_sha256(&folder).unwrap();
+        service
+            .restore_prepared(&RestorePreparedRequest::new(
+                run.into(),
+                module.into(),
+                folder,
+                digest.clone(),
+            ))
+            .await
+            .unwrap();
+        json!({"phase": "prepared", "bytes_done": 3, "bytes_total": 3, "document_sha256": digest})
+    }
+}
+
+/// What the owner of a real part made for `real_parts`, with what only this
+/// restore knows filled in.
+fn hand_over_ready(ready: &Path, folder: &Path, run: &str, undo: &str) {
+    copy_private(ready, folder);
+    let document = folder.join("restore.json");
+    let here = fs::read_to_string(root().join("fixture/machine-id")).unwrap();
+    let text = fs::read_to_string(&document).unwrap();
+    let mut value: Value =
+        serde_json::from_str(&text.replace("HERE_MACHINE_ID", here.trim())).unwrap();
+    value["run"] = "2".repeat(32).into();
+    value["restore_run"] = run.into();
+    value["undo"] = undo.into();
+    for entry in value["entries"].as_array_mut().unwrap() {
+        if entry["digest"].is_null() {
+            let mut lines = Vec::new();
+            let start = folder.join(entry["path"].as_str().unwrap());
+            files(&start, &start, &mut lines);
+            lines.sort();
+            let lines: String = lines
+                .into_iter()
+                .map(|(path, sha256)| format!("{sha256}  {path}\n"))
+                .collect();
+            entry["digest"] = format!("{:x}", Sha256::digest(lines)).into();
+        }
+    }
+    fs::write(document, value.to_string()).unwrap();
+}
+
+fn files(start: &Path, folder: &Path, lines: &mut Vec<(String, String)>) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files(start, &path, lines);
+        } else {
+            let name = path.strip_prefix(start).unwrap().to_str().unwrap();
+            let sha256 = format!("{:x}", Sha256::digest(fs::read(&path).unwrap()));
+            lines.push((name.replace('\\', "/"), sha256));
+        }
+    }
+}
+
+fn copy_private(from: &Path, to: &Path) {
+    private(to);
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let to = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_private(&entry.path(), &to);
+        } else {
+            // The copy keeps the mode, which is the owner's alone already.
+            fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+
+/// Every entry's folder holds one file, `source`, or for a folder entry two.
+fn hand_over(folder: &Path, module: &str, run: &str, undo: &str) {
+    let ready = root().join("fixture/prepared").join(module);
+    if ready.is_dir() {
+        return hand_over_ready(&ready, folder, run, undo);
+    }
+    private(folder);
+    let mut entries = vec![entry(folder, module, "store", "file", &["source"])];
+    if module == "keeper" {
+        entries.push(entry(folder, module, "notes", "folder", &["one", "two"]));
+    }
+    if flag("bare", "digest", module).is_some() {
+        entries[0].digest = None;
+    }
+    Handoff::new(module, entries)
+        .with_run("2".repeat(32))
+        .with_restore_run(run)
+        .with_undo(undo)
+        .write(folder)
+        .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(
+            folder.join("restore.json"),
+            fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+    }
+}
+
+fn entry(folder: &Path, module: &str, name: &str, to_is: &str, files: &[&str]) -> FolderEntry {
+    private(&folder.join(name));
+    let mut lines = String::new();
+    for file in files {
+        let bytes = format!("{module} {name} {file} from the backup");
+        fs::write(folder.join(name).join(file), &bytes).unwrap();
+        lines.push_str(&format!("{:x}  {file}\n", Sha256::digest(&bytes)));
+    }
+    let mut entry = FolderEntry::new(format!("{module}/{name}"), name);
+    entry.to = Some(if to_is == "file" { "store.db" } else { name }.into());
+    entry.to_is = Some(to_is.into());
+    if to_is == "file" {
+        entry.formats.insert("store.db".into(), 2);
+    }
+    entry.digest = Some(format!("{:x}", Sha256::digest(lines)));
+    entry
+}
+
+fn private(folder: &Path) {
+    subc_os::create_private_directory_exclusive(folder).unwrap();
+}
+
+async fn serve(name: &str) {
+    let id = std::env::var("SUBC_MODULE_ID").unwrap();
+    assert_eq!(id, name);
+    log(name, "run", "begin");
+    let manifest = ModuleManifest::builder(&id, "1.0.0")
+        .hosts_third_party_code(false)
+        // As the real ones: a call on any other role wouldn't reach them.
+        .provides(vec![ProviderRole::ManagementSurface {
+            operations: (name == "mover")
+                .then(|| ManagementOperation {
+                    name: "restore.here".into(),
+                    kind: ManagementOperationKind::Query,
+                    description: None,
+                })
+                .into_iter()
+                .collect(),
+            config_schema: json!({}),
+            observability: vec![],
+            identity_scope: vec![],
+            concurrency: Concurrency::ModuleManaged,
+        }])
+        .build();
+    // The handler answers on the connection that serving opens.
+    let module = std::sync::Arc::new(Module {
+        name: name.into(),
+        service: OnceLock::new(),
+    });
+    let (handle, serving) = ServeOptions::default()
+        .serve_from_env_with_handle(manifest, Shared(module.clone()))
+        .await
+        .unwrap()
+        .expect("started by the service");
+    let _ = module.service.set(handle);
+    let serving = tokio::spawn(serving);
+    take_over(name);
+    let _ = serving.await;
+}
+
+struct Shared(std::sync::Arc<Module>);
+
+#[async_trait]
+impl ModuleHandler for Shared {
+    async fn handle(&self, ctx: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
+        self.0.handle(ctx, body).await
+    }
+
+    async fn health(&self) -> HealthReport {
+        HealthReport::ok()
+    }
+}
+
+fn take_over(module: &str) {
+    let Ok(Some(restored)) = Restored::take(data(module)) else {
+        return;
+    };
+    let refused = data(module).join(cortexkit_restore::folder::REFUSED_NAME);
+    if refused.exists() || flag("stuck", "start", module).is_some() {
+        return;
+    }
+    if flag("refuse", "start", module).is_some() {
+        restored.refuse("fixture_refused").unwrap();
+        return;
+    }
+    if let Some(ms) = flag("slow", "start", module) {
+        std::thread::sleep(Duration::from_millis(ms.trim().parse().unwrap()));
+    }
+    restored.done().unwrap();
+    log(module, "taken-over", "end");
+}

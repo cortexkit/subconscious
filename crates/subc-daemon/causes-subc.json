@@ -3,9 +3,36 @@
   "owner": "subc",
   "causes": [
     {
+      "code": "continue_no_progress",
+      "group": "defect",
+      "about": "A restore was started again three times and finished no step. Continue it, or take it back."
+    },
+    {
+      "code": "copied_computer",
+      "group": "other",
+      "about": "This CortexKit was copied from another computer. Say which one counts: ck machine"
+    },
+    {
+      "code": "module_not_stopped",
+      "group": "defect",
+      "about": "A part of CortexKit didn't stop, so its data could not be exchanged. Continue the restore to try again."
+    },
+    {
       "code": "part_busy",
       "group": "wait",
       "about": "The part cannot take this request while other work or recovery is in progress. Try again shortly.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module"
+        }
+      ]
+    },
+    {
+      "code": "part_coming_back",
+      "group": "wait",
+      "about": "A backup is being brought back on this computer, and the part starts again when its data is back. Requests to it are refused until then.",
       "values": [
         {
           "name": "module",
@@ -97,6 +124,11 @@
           "of": "module"
         }
       ]
+    },
+    {
+      "code": "replaced_computer",
+      "group": "other",
+      "about": "Another computer took this one's place. Say what should happen here: ck machine"
     },
     {
       "code": "update_cut_off",

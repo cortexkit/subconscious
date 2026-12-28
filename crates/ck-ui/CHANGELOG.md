@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.59
+
+- Setup's last page listens for Enter from the moment that it shows. An Enter in its first instant was ignored.
+- After CortexKit was copied to another computer, or when another computer took this one's place, Home says so and names `ck machine`. It counted every stopped module as a problem of its own.
+
 ## 0.9.58
 
 - In the log view, `w` shows long lines in full or switches back to one row per line. This also works for the service log when the service is down.

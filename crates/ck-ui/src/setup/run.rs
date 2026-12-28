@@ -537,7 +537,12 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
     }
 
     fn draw(&mut self) -> (u16, u16) {
-        let view = lock(&self.view).clone();
+        let mut view = lock(&self.view).clone();
+        if self.closing.is_none() {
+            // The summary asks for Enter, and until the request to close is here,
+            // an Enter would be thrown away.
+            view.summary = None;
+        }
         let theme = self.theme;
         self.terminal
             .draw(|frame| crate::screens::setup::render(frame.buffer_mut(), &view, theme))
@@ -619,6 +624,37 @@ mod tests {
             fresh.load(Ordering::Relaxed),
             "the queued Enter closed the summary before a new Enter arrived"
         );
+    }
+
+    #[test]
+    fn the_summary_shows_only_once_enter_can_close_it() {
+        let (_commands, receiver) = mpsc::channel();
+        let (closed, _waiting) = mpsc::channel();
+        let mut screen = Loop {
+            terminal: Terminal::new(TestBackend::new(80, 24)).unwrap(),
+            guard: TerminalGuard::enter(io::sink(), Raw).unwrap(),
+            input: NoKeyboard,
+            theme: Theme::test(),
+            view: Arc::new(Mutex::new(SetupView {
+                summary: Some(vec![("All is well.".into(), Tone::Plain)]),
+                ..SetupView::default()
+            })),
+            commands: receiver,
+            interrupt: None,
+            asked: None,
+            password: None,
+            closing: None,
+            unreadable: 0,
+        };
+        let mut shows = |closing| {
+            screen.closing = closing;
+            screen.draw();
+            let cells = screen.terminal.backend().buffer().content();
+            let text: String = cells.iter().map(|cell| cell.symbol()).collect();
+            text.contains("All is well.")
+        };
+        assert!(!shows(None));
+        assert!(shows(Some(closed)));
     }
 
     /// Keys that were waiting before the question, then keys typed after it.

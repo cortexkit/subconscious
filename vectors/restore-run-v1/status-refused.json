@@ -1,0 +1,42 @@
+{
+  "op": "restore.status",
+  "recent": [],
+  "run": {
+    "alive": false,
+    "can": [
+      "try_again",
+      "dismiss"
+    ],
+    "causes": [],
+    "changed": false,
+    "confirmed_at_ms": 1798290000000,
+    "ended_at_ms": 1798290001000,
+    "expires_at_ms": 1798894800000,
+    "lost": {
+      "name": "Fern Study",
+      "this_computer": false
+    },
+    "lost_removed": false,
+    "modules": [
+      {
+        "module": "example",
+        "state": "as_before"
+      },
+      {
+        "causes": [
+          {
+            "code": "spending_history_here",
+            "group": "limit",
+            "module": "astrocyte"
+          }
+        ],
+        "module": "astrocyte",
+        "state": "left_out"
+      }
+    ],
+    "run": "rr_9da95001c17845e88500869270afb3aa",
+    "started_at_ms": 1798289999000,
+    "state": "stopped",
+    "summary": "The restore stopped before it finished."
+  }
+}

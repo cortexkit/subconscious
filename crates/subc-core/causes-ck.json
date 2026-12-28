@@ -15,9 +15,19 @@
       ]
     },
     {
+      "code": "account_entry_changed",
+      "group": "sign_in",
+      "about": "The chosen computer does not match an entry in the account's list."
+    },
+    {
       "code": "account_has_no_password",
       "group": "sign_in",
       "about": "The local account has no password that can be used to confirm changes. Set one before trying again."
+    },
+    {
+      "code": "account_list_unreadable",
+      "group": "sign_in",
+      "about": "CortexKit could not read the account's list of computers."
     },
     {
       "code": "administrator_needed",
@@ -158,9 +168,29 @@
       ]
     },
     {
+      "code": "backup_changed",
+      "group": "other",
+      "about": "The selected backup is no longer available and must be chosen again."
+    },
+    {
+      "code": "backup_needed",
+      "group": "other",
+      "about": "The person has not selected a backup to bring back."
+    },
+    {
       "code": "backup_not_possible",
       "group": "disk",
       "about": "The update could not make a backup. Check the reason before choosing whether to update without a backup."
+    },
+    {
+      "code": "backup_not_ready",
+      "group": "connection",
+      "about": "Backup and Restore could not verify and pin the selected backup."
+    },
+    {
+      "code": "backup_unreadable",
+      "group": "other",
+      "about": "Backup and Restore did not provide a complete list or inventory."
     },
     {
       "code": "bad_args",
@@ -303,9 +333,38 @@
       "about": "The service selected for the check did not answer. Check the selected connection."
     },
     {
+      "code": "data_on_other_disk",
+      "group": "disk",
+      "about": "A module's data is on a different disk and cannot be moved to its undo folder.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module"
+        }
+      ]
+    },
+    {
       "code": "declined",
       "group": "permission",
       "about": "The verification question did not approve joining. Try again when you can verify."
+    },
+    {
+      "code": "delete_last_backup",
+      "group": "settings",
+      "about": "The person can delete the lost computer's last backup when they no longer need it.",
+      "values": [
+        {
+          "name": "computer",
+          "type": "thing",
+          "of": "computer"
+        }
+      ]
+    },
+    {
+      "code": "destination_unreadable",
+      "group": "disk",
+      "about": "CortexKit could not check the destination data folder."
     },
     {
       "code": "devices_unavailable",
@@ -337,6 +396,11 @@
       ]
     },
     {
+      "code": "dismiss_not_allowed",
+      "group": "other",
+      "about": "The restore is running or still holds data that needs a decision, so it cannot be put away."
+    },
+    {
       "code": "doctor_context_refused",
       "group": "input",
       "about": "The doctor could not use the diagnostic context supplied to it. Try again without that context."
@@ -365,6 +429,16 @@
       "code": "download_missing",
       "group": "not_found",
       "about": "The installer no longer has the download to check the app against. Open the installed app yourself."
+    },
+    {
+      "code": "download_models",
+      "group": "settings",
+      "about": "A local model for enabled search or speech is not on this computer."
+    },
+    {
+      "code": "download_timed_out",
+      "group": "connection",
+      "about": "The backup's download did not move for five minutes."
     },
     {
       "code": "files_not_saved",
@@ -454,6 +528,11 @@
       "about": "A file or folder CortexKit uses does not have private permissions. Restrict its permissions."
     },
     {
+      "code": "folder_unreadable",
+      "group": "disk",
+      "about": "CortexKit could not verify the prepared backup files or their destination."
+    },
+    {
       "code": "fonso_stays_behind",
       "group": "other",
       "about": "A Fonso stays behind because it runs on another computer. Review what will come along before joining.",
@@ -481,6 +560,11 @@
           "optional": true
         }
       ]
+    },
+    {
+      "code": "here_unreadable",
+      "group": "defect",
+      "about": "CortexKit could not check which data would be lost on this computer."
     },
     {
       "code": "hub_change_refused",
@@ -621,9 +705,19 @@
       "about": "This installation needs repair before Setup can change it. Repair it and try again."
     },
     {
+      "code": "installer_busy",
+      "group": "wait",
+      "about": "Another installer or restore operation holds the installation lock."
+    },
+    {
       "code": "installer_too_new",
       "group": "wait",
       "about": "The available release is older than this installer can use. Try again later."
+    },
+    {
+      "code": "interrupted",
+      "group": "other",
+      "about": "The worker ended while placing a module's data."
     },
     {
       "code": "issue_no_targets",
@@ -722,6 +816,71 @@
           "optional": true
         }
       ]
+    },
+    {
+      "code": "look_at_permissions",
+      "group": "permission",
+      "about": "The person needs to review permissions on the new computer."
+    },
+    {
+      "code": "loss_changed",
+      "group": "permission",
+      "about": "The set of data that would be deleted no longer matches the plan."
+    },
+    {
+      "code": "machine_bad_args",
+      "group": "input",
+      "about": "This version does not understand the request about which computer counts. Check for updates."
+    },
+    {
+      "code": "machine_keep_both_not_yet",
+      "group": "update",
+      "about": "This version cannot keep both computers yet. Nothing runs on the copied one until then."
+    },
+    {
+      "code": "machine_needs_person",
+      "group": "input",
+      "about": "The saved keys need a recovery key or a password, and nobody could be asked for it here."
+    },
+    {
+      "code": "machine_not_waiting",
+      "group": "other",
+      "about": "This computer is not waiting for a decision about which computer counts."
+    },
+    {
+      "code": "machine_service_too_old",
+      "group": "update",
+      "about": "The running service is too old to ask which computer counts. Install the update."
+    },
+    {
+      "code": "machine_service_unreadable",
+      "group": "connection",
+      "about": "The service did not say whether this computer was copied. Check that it runs, then try again."
+    },
+    {
+      "code": "machine_state_changed",
+      "group": "other",
+      "about": "This computer's state has changed since the person was asked. Show the question again."
+    },
+    {
+      "code": "machine_vault_closed",
+      "group": "vault_locked",
+      "about": "The saved keys do not open on this computer. Use the recovery key or the password."
+    },
+    {
+      "code": "machine_vault_not_opened",
+      "group": "vault_locked",
+      "about": "The saved keys could not be opened from here. Use the terminal on this computer."
+    },
+    {
+      "code": "machine_vault_too_old",
+      "group": "update",
+      "about": "The Credential Vault is too old to say whether the saved keys open here. Install the update."
+    },
+    {
+      "code": "machine_vault_unsure",
+      "group": "other",
+      "about": "The Credential Vault could not say whether the saved keys open here. Try again."
     },
     {
       "code": "message_hub_missing",
@@ -932,6 +1091,11 @@
       ]
     },
     {
+      "code": "module_restore_failed",
+      "group": "defect",
+      "about": "A module's restore program did not return a valid answer."
+    },
+    {
       "code": "module_setting_invalid",
       "group": "settings",
       "about": "The module refuses the value of a saved setting. Correct or remove the value.",
@@ -1015,6 +1179,11 @@
           "optional": true
         }
       ]
+    },
+    {
+      "code": "module_start_failed",
+      "group": "defect",
+      "about": "A module failed when starting with the backup's data."
     },
     {
       "code": "module_starting",
@@ -1153,6 +1322,16 @@
       "about": "CortexKit cannot connect because it does not recognize the certificate from network inspection. Ask the network administrator for help."
     },
     {
+      "code": "new_plan_needed",
+      "group": "permission",
+      "about": "This stopped restore needs a fresh plan before the person can approve it again."
+    },
+    {
+      "code": "new_recovery_key",
+      "group": "settings",
+      "about": "The person needs to set a new recovery key."
+    },
+    {
       "code": "new_version_not_proved",
       "group": "update",
       "about": "The updater could not confirm that the new version works. Start the update again to check it.",
@@ -1197,6 +1376,11 @@
       ]
     },
     {
+      "code": "no_device_list",
+      "group": "connection",
+      "about": "Connected Devices has not read the account's list of computers yet."
+    },
+    {
       "code": "no_join_pending",
       "group": "not_found",
       "about": "No join is waiting for confirmation any more. Start a new join if needed."
@@ -1215,9 +1399,29 @@
       ]
     },
     {
+      "code": "no_room",
+      "group": "disk",
+      "about": "The disk does not have enough room for the planned data.",
+      "values": [
+        {
+          "name": "free_bytes",
+          "type": "size"
+        },
+        {
+          "name": "needed_bytes",
+          "type": "size"
+        }
+      ]
+    },
+    {
       "code": "not_approved",
       "group": "permission",
       "about": "A change did not have approval. Review the change before trying to apply it."
+    },
+    {
+      "code": "not_in_account",
+      "group": "sign_in",
+      "about": "This computer has not joined the account."
     },
     {
       "code": "not_installed",
@@ -1245,9 +1449,19 @@
       "about": "The update left this part at its old version. Check why the update stopped before trying again."
     },
     {
+      "code": "operator_declined",
+      "group": "permission",
+      "about": "The person did not approve the restore or take-back."
+    },
+    {
       "code": "operator_install_timed_out",
       "group": "wait",
       "about": "Setup stopped installing a required program after waiting too long. Wait a little and try again."
+    },
+    {
+      "code": "operator_presence_unavailable",
+      "group": "permission",
+      "about": "The service could not get confirmation from the person."
     },
     {
       "code": "operator_setup_left_for_later",
@@ -1283,6 +1497,16 @@
       "code": "other_installer_running",
       "group": "wait",
       "about": "Another installer is changing this installation. Wait for it to finish and try again."
+    },
+    {
+      "code": "output_unavailable",
+      "group": "other",
+      "about": "CortexKit could not print the restore details."
+    },
+    {
+      "code": "pair_phone",
+      "group": "sign_in",
+      "about": "The person needs to pair a phone with this computer."
     },
     {
       "code": "pair_with_hub",
@@ -1381,6 +1605,11 @@
       ]
     },
     {
+      "code": "plan_invalid",
+      "group": "defect",
+      "about": "CortexKit could not encode a valid plan for this backup."
+    },
+    {
       "code": "program_changed",
       "group": "update",
       "about": "An installed program differs from the original installation. Reinstall it.",
@@ -1418,6 +1647,11 @@
           "optional": true
         }
       ]
+    },
+    {
+      "code": "programs_changed",
+      "group": "update",
+      "about": "An installed program no longer matches the one verified when this restore began."
     },
     {
       "code": "programs_emulated",
@@ -1615,6 +1849,11 @@
       "about": "The waiting version is no longer offered. The next update brings the current release."
     },
     {
+      "code": "remove_lost_unavailable",
+      "group": "sign_in",
+      "about": "The lost computer must be removed under Computers before this version can restore its backup."
+    },
+    {
       "code": "report_changed",
       "group": "wait",
       "about": "What comes along changed after the report was shown. Review the new list before trying again."
@@ -1641,6 +1880,41 @@
       "code": "report_unreadable",
       "group": "connection",
       "about": "The report of what comes along could not be read. Wait a moment and try again."
+    },
+    {
+      "code": "restore_interrupted",
+      "group": "other",
+      "about": "The restore worker is no longer running and did not report an outcome."
+    },
+    {
+      "code": "restore_open",
+      "group": "wait",
+      "about": "The account already has an open restore on this computer."
+    },
+    {
+      "code": "restore_record_unreadable",
+      "group": "disk",
+      "about": "CortexKit could not record or verify a local folder operation."
+    },
+    {
+      "code": "restore_running",
+      "group": "wait",
+      "about": "Another worker already has the restore record locked."
+    },
+    {
+      "code": "resume_not_allowed",
+      "group": "other",
+      "about": "The restore cannot go on from its current state."
+    },
+    {
+      "code": "review_too_long",
+      "group": "permission",
+      "about": "The restore would delete more things than one question can show."
+    },
+    {
+      "code": "run_unknown",
+      "group": "defect",
+      "about": "The service could not verify the selected restore run."
     },
     {
       "code": "safety_level_failed",
@@ -1709,6 +1983,11 @@
       "about": "Someone stopped the service deliberately. Start it when it is needed again."
     },
     {
+      "code": "service_unavailable",
+      "group": "other",
+      "about": "The CortexKit service could not be reached or did not confirm an operation."
+    },
+    {
       "code": "settings_change_refused",
       "group": "permission",
       "about": "The service did not recognize the caller as allowed to change settings. Use the account that runs the service."
@@ -1717,6 +1996,11 @@
       "code": "settings_protection_off",
       "group": "settings",
       "about": "Settings protection is off. Review whether you want to turn it on."
+    },
+    {
+      "code": "settings_unavailable",
+      "group": "settings",
+      "about": "This CortexKit cannot apply settings from the confirmed restore plan."
     },
     {
       "code": "settings_waiting",
@@ -1759,6 +2043,11 @@
       "code": "signature_not_accepted",
       "group": "other",
       "about": "The installed app did not pass its signature or identity check. Repair the installation before opening the app."
+    },
+    {
+      "code": "space_unknown",
+      "group": "disk",
+      "about": "CortexKit could not measure or represent the disk space needed for a restore."
     },
     {
       "code": "stack_container_unproven",
@@ -1837,6 +2126,11 @@
       "about": "The record of processes CortexKit started could not be read. Let CortexKit check this installation."
     },
     {
+      "code": "start_timed_out",
+      "group": "wait",
+      "about": "The module did not finish starting with the restored data."
+    },
+    {
       "code": "status_unread",
       "group": "connection",
       "about": "CortexKit could not check for a waiting join. Wait a moment and try again."
@@ -1853,6 +2147,11 @@
           "optional": true
         }
       ]
+    },
+    {
+      "code": "still_writing",
+      "group": "wait",
+      "about": "A module's program from an earlier attempt still changes its data."
     },
     {
       "code": "system_too_old",
@@ -1880,9 +2179,19 @@
       ]
     },
     {
+      "code": "too_many_fonsos",
+      "group": "permission",
+      "about": "The restore would delete more Fonsos than the person can review by name."
+    },
+    {
       "code": "took_too_long",
       "group": "wait",
       "about": "Checking the app took too long, so it was not opened. Try again."
+    },
+    {
+      "code": "undo_not_allowed",
+      "group": "other",
+      "about": "The restore has nothing that can be taken back now."
     },
     {
       "code": "unfinished_app_protection",
@@ -2041,6 +2350,11 @@
       "about": "No part kept its updated version. Check the reason and try again later."
     },
     {
+      "code": "update_first",
+      "group": "update",
+      "about": "An installed program or service needs an update before the restore can proceed."
+    },
+    {
       "code": "update_interrupted",
       "group": "update",
       "about": "An update stopped before it finished. Review the update and undo it if offered.",
@@ -2126,6 +2440,11 @@
       "code": "update_recovery_failed",
       "group": "update",
       "about": "The updater could not finish recovering an earlier update. Try again and check the log if it still fails."
+    },
+    {
+      "code": "update_required",
+      "group": "update",
+      "about": "An installed module is too old for a format in the backup."
     },
     {
       "code": "update_run_not_found",
@@ -2249,6 +2568,11 @@
       "code": "verify_unavailable",
       "group": "permission",
       "about": "Verification could not be completed on this computer. Check verification setup or use another paired device."
+    },
+    {
+      "code": "wrong_account",
+      "group": "sign_in",
+      "about": "The selected backup belongs to a different account."
     }
   ]
 }

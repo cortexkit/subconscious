@@ -197,6 +197,31 @@ async fn linux_module_question_names_alfonso_for_a_route_that_it_opened() {
     }
 }
 
+/// Alfonso starts `ck` to add a computer, and the question comes from that `ck`.
+#[tokio::test]
+async fn linux_module_question_names_alfonso_for_a_program_that_it_started() {
+    for (alfonso_connected, asker) in [(true, "Alfonso"), (false, "a local program")] {
+        let (provider, mut events) =
+            Controlled::new(ProviderResult::Approved, false, false, Duration::ZERO);
+        let (f, app) = opened(Build::Release, Arc::new(provider.clone())).await;
+        provider.release();
+        if alfonso_connected {
+            let (own, _rx) = ctx_fn(101);
+            app.connect(&f.handler, own.connection_id);
+        }
+        let mut module = f.module("records", 1, "nonce").await;
+        let _child = app
+            .connect_child(&f.handler, module.client.connection_id)
+            .await;
+        assert!(f.request(&module, 4, "write a record").await.is_empty());
+        let question =
+            format!("approve a request from records: write a record (requested by {asker})");
+        assert_eq!(event(&mut events).await, Event::Shown(question));
+        assert_eq!(event(&mut events).await, Event::Returned);
+        assert_eq!(receive(&mut module.rx).await.header.ty, FrameType::Response);
+    }
+}
+
 /// Alfonso's own declared and routine actions need no question, on a route and
 /// on its connection, as long as nobody can look into it.
 #[tokio::test]

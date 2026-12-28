@@ -18,7 +18,7 @@ const review: OperatorReview = {
   sections: [{ heading: "Access", entries: [{ label: "Read sample calendar" }] }],
 };
 
-async function withProvider(ops: string[], run: (fixture: {
+async function withProvider(ops: string[] | { ops: string[]; capabilities: string[] }, run: (fixture: {
   provider: SubcProvider;
   peer: UpgradePeer;
   socket: SubcSocket;
@@ -28,10 +28,11 @@ async function withProvider(ops: string[], run: (fixture: {
   const peer = await UpgradePeer.start(false);
   let bound = deferred<RouteHandle>();
   let provider: SubcProvider | undefined;
-  async function accept(nextOps: string[]) {
+  async function accept(next: string[] | { ops: string[]; capabilities: string[] }) {
     const socket = await peer.nextTcp();
     await readHello(socket);
-    await peer.write(socket, peer.ack(1n, { subc_ops: nextOps }));
+    const said = Array.isArray(next) ? { subc_ops: next } : { subc_ops: next.ops, subc_capabilities: next.capabilities };
+    await peer.write(socket, peer.ack(1n, said));
     return socket;
   }
   async function bind(socket: SubcSocket) {
@@ -98,6 +99,30 @@ test("legacy operator confirmation keeps its request and reply shapes", async ()
       expect(await result).toBeUndefined();
     }
   });
+});
+
+test("a question goes out with its phrase only to a service that reads phrases", async () => {
+  const words = { phrase: "sample.save", params: { name: "café" } };
+  for (const capabilities of [["operator-confirm-words/v1"], ["another/v1"]]) {
+    await withProvider({ ops: reviewOps, capabilities }, async ({ provider, peer, socket, route }) => {
+      const sent = capabilities[0] === "another/v1" ? {} : { words };
+      const plain = provider.confirmOperator(review.title, route, undefined, words);
+      const first = await receiveConfirm(peer, socket);
+      expect(json(first)).toEqual({
+        op: "operator.confirm", summary: review.title, route_channel: 3, route_epoch: 1, ...sent,
+      });
+      await peer.write(socket, frame(FrameType.Response, first.header.corr, legacyConfirmed));
+      await plain;
+      const full = provider.confirmOperatorReview(review, route, "sample.save", words);
+      const second = await receiveConfirm(peer, socket);
+      expect(json(second)).toEqual({
+        op: "operator.confirm", summary: review.title, route_channel: 3, route_epoch: 1, review,
+        kind: "operation", operation: "sample.save", ...sent,
+      });
+      await peer.write(socket, frame(FrameType.Response, second.header.corr, confirmed));
+      expect(await full).toEqual(confirmed);
+    });
+  }
 });
 
 test("operator review re-reads support on reconnect without retrying an in-flight review", async () => {

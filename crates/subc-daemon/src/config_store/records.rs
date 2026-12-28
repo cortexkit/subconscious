@@ -353,6 +353,17 @@ pub struct StoreBody {
     pub fleet_settings: Option<FleetSettings>,
     #[serde(default, skip_serializing_if = "super::ReleaseRecords::is_empty")]
     pub releases: super::ReleaseRecords,
+    #[serde(default, skip_serializing_if = "crate::restore::Records::is_empty")]
+    pub(crate) restores: crate::restore::Records,
+}
+
+impl StoreBody {
+    pub(super) fn requires_anchor(&self) -> bool {
+        // A confirmed run is authority even on an installation that uses its
+        // ordinary settings files. Clearing the keychain anchor would let an older file
+        // make the service forget which modules it must keep stopped.
+        self.stamped || !self.restores.is_empty()
+    }
 }
 
 /// Some field of this generation only takes effect when the daemon restarts:

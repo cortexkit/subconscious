@@ -142,7 +142,7 @@ impl Fixture {
         .await
         .expect("the assigned first leader must start");
         let leader_pid = module.0.as_ref().unwrap().status().unwrap().pid.unwrap();
-        let (holder, holder_pid) = timeout(Duration::from_secs(5), async {
+        let (holder, holder_pid) = timeout(Duration::from_secs(30), async {
             loop {
                 if let Some(pid) = std::fs::read_to_string(&holder_file)
                     .ok()

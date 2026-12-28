@@ -16,7 +16,7 @@ use super::{
 use crate::{
     apart::{self, Progress, Request, Seen},
     setup::{
-        self,
+        self, callosum,
         install_journal::Journal,
         path_for_people,
         runtime::RuntimePlatform,
@@ -36,13 +36,11 @@ pub(super) const CHANGED: &str =
 
 const MUST_VERIFY_NOW: &str = "Nothing was undone: since you answered, undoing an update needs \"Verify it's you\". Run `ck upgrade --undo` again.";
 
-/// Pairings and permissions are in the databases too, so an older copy brings
-/// back what the person has taken away since. This one is for an undo of which
-/// nobody knows that permissions go back.
-const CHANGES_UNDONE: &str = "Changes you made since the update are undone, too. If you unpaired a device or took a permission away, do it again.";
-/// This one has a sentence of its own about permissions behind it.
-const CHANGES_UNDONE_BESIDE_PERMISSIONS: &str =
-    "Changes you made since the update are undone, too. If you unpaired a device, do it again.";
+/// The parts whose data goes back are listed before this sentence.
+const CHANGES_UNDONE: &str = "Changes you made in these parts since the update are undone, too.";
+/// Pairings are in the database of Connected Devices, so an older copy pairs a
+/// device again that the person has unpaired since.
+const PAIR_AGAIN: &str = "If you unpaired a device, do it again.";
 
 /// What an undo came to, ready to print.
 #[derive(Debug, Deserialize, Serialize)]
@@ -246,8 +244,7 @@ impl SavedStore {
 pub(super) struct UndoCandidate {
     pub snapshot: Snapshot,
     pub metadata: Option<UpdateMetadata>,
-    /// The modules that keep permissions.
-    pub holders: BTreeSet<String>,
+    pub holders: permissions::Holders,
 }
 
 impl UndoCandidate {
@@ -351,12 +348,13 @@ impl UndoCandidate {
         let back = || stores.iter().filter(|store| store.goes_back());
         back().next()?;
         let modules = back().filter_map(|store| store.module.as_deref());
-        let permissions = permissions::sentences(modules, &self.holders);
-        if permissions.is_empty() {
-            return Some(CHANGES_UNDONE.into());
+        let mut changes = CHANGES_UNDONE.to_owned();
+        if modules.clone().any(|module| module == callosum::MODULE) {
+            changes.push(' ');
+            changes.push_str(PAIR_AGAIN);
         }
-        let mut lines = vec![CHANGES_UNDONE_BESIDE_PERMISSIONS];
-        lines.extend(permissions);
+        let mut lines = vec![changes.as_str()];
+        lines.extend(permissions::sentences(modules, &self.holders));
         Some(lines.join("\n"))
     }
 
@@ -588,6 +586,10 @@ impl UndoReport {
         in_place: Option<Box<dyn setup::in_place::InPlaceService>>,
     ) -> Result<UndoRequest, UndoAnswer> {
         let mut report = Self::new(UndoAction::Undo);
+        if let Some(held) = crate::machine::look_blocking(connection) {
+            report.refuse("refused", held.line().into());
+            return Err(UndoAnswer::from(&report));
+        }
         let requested = report
             .execute(connection, in_place, Part::Ask)
             .and_then(|confirmed| {

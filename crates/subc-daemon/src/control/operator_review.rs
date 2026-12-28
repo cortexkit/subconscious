@@ -199,7 +199,6 @@ impl ControlHandler {
     /// Whether the service recognises this connection as the desktop app's now.
     /// macOS and Windows keep the answer per connection. An app that hasn't sent
     /// `connection.describe` or opened a route has none yet, so look first.
-    #[cfg(feature = "key-list")]
     pub(super) async fn is_desktop_connection(
         &self,
         connection: ConnectionId,

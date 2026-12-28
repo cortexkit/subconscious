@@ -4,8 +4,8 @@ use serde_json::Value;
 use subc_daemon::cortexkit_modules::display_name;
 
 use super::{
-    modules_array, next_step, print_help_footer, print_module_table, supervisor_list, CkClient,
-    CkError, JsonOutput,
+    machine_cli, modules_array, next_step, print_help_footer, print_module_table, supervisor_list,
+    CkClient, CkError, JsonOutput,
 };
 
 pub(super) async fn module_list(
@@ -33,6 +33,7 @@ pub(super) async fn module_list(
         json_output.print(&value)?;
     } else {
         let modules = modules_array(&value);
+        machine_cli::say_first(modules);
         if modules.is_empty() {
             println!("no supervised modules");
             let footer = [next_step(

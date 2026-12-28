@@ -126,7 +126,10 @@ pub use app_ops::{
 use {app_ops::ControlRequestKind, catalog::decode_route_open_response};
 mod config_ops;
 mod connection_facts;
+mod control_calls;
 pub use connection_facts::ConnectionFacts;
+mod machine_ops;
+mod restore;
 mod restore_ops;
 mod supervisor_ops;
 mod updates;
@@ -4196,32 +4199,6 @@ impl Shared {
             () = self.close_token.cancelled() => Err(CallError::not_sent("consumer closed")),
             () = sleep(bounded) => Ok(()),
         }
-    }
-
-    async fn control_call(
-        self: &Arc<Self>,
-        body: Vec<u8>,
-        deadline: Instant,
-    ) -> Result<TerminalFrame, CallError> {
-        self.ensure_connected_for_call(deadline).await?;
-        self.send_request(RequestSend::control(body, deadline))
-            .await
-    }
-
-    async fn activity_read_call(
-        self: &Arc<Self>,
-        body: Vec<u8>,
-        deadline: Instant,
-    ) -> Result<TerminalFrame, CallError> {
-        self.ensure_connected_for_call(deadline).await?;
-        self.send_request_with_slot_and_identity(
-            RequestSend::control(body, deadline),
-            None,
-            None,
-            ControlRequestKind::ActivityRead,
-            None,
-        )
-        .await
     }
 
     async fn send_request(

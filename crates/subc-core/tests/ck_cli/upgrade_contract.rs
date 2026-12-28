@@ -624,7 +624,7 @@ async fn upgrade_after(
     (output, daemon)
 }
 
-const CHANGES_UNDONE: &str = "Changes you made since the update are undone, too. If you unpaired a device or took a permission away, do it again.";
+const CHANGES_UNDONE: &str = "Changes you made in these parts since the update are undone, too.\nPermissions you removed since then may count again, and new ones may be gone. Look at Permissions.";
 
 const GOES_AWAY: &str =
     "What was saved after these copies were made won't be in CortexKit any more:";

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.79.0
+
+- The question of a module names Alfonso also when Alfonso started the program that asked, such as `ck` for adding a computer. It said "a local program".
+- A copy of the data folder on another computer stops before starting any module. The service stays available so the person can choose which computer counts. An account notification that another computer took its place also holds the old computer's modules. `server.describe` and a module's hello answer name this `machine-copy/v1`.
+- A replaced computer stays stopped even when its system id can't be read. Another notification retries any stops that didn't finish. An unfinished choice only resumes on the computer where it was made.
+- Not in released services yet, only in builds with the tests' features (`RESTORES_OFFERED`): bringing a computer's backup back. The service keeps a confirmed restore in the settings authority's sealed store, decides each step, holds and starts the modules, starts the worker of `ck`, and can take a finished restore back for 30 days.
+- Every build serves `trust.keys_get`: the signed list of CortexKit's signing keys, for modules and clients. Each update check asks for a newer one. The feature `key-list` is gone.
+
 ## 0.78.1
 
 - **A changed settings file comes as a card, on this computer, on your phone and on your other computers.** With Settings protection on, the service held the change back and told nobody: the cards were switched off in every public version. Letting a phone skip "Verify it's you" stays switched off, and has a switch of its own.
@@ -928,7 +936,6 @@
 - A module's operator confirmation on a route a production phone opened asks that phone,
   through Connected Devices (`presence.request`), instead of the computer. An
   unavailable phone path fails closed without prompting on the computer.
-
 
 - A module's operator confirmation on a route a production phone opened asks that phone,
   through Connected Devices (`presence.request`), instead of the computer. An

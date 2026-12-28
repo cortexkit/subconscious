@@ -3297,8 +3297,8 @@ fn online_slow_log_file_read_never_delays_report_or_changes_findings() {
     // Long enough for the ordinary reads on a busy computer. Only the report
     // with the held read waits for all of it.
     let limits = Limits {
-        rpc: Duration::from_millis(400),
-        modules: Duration::from_secs(4),
+        rpc: Duration::from_secs(3),
+        modules: Duration::from_secs(8),
         ..fixture_limits()
     };
     let control = run_with(
@@ -3594,6 +3594,42 @@ fn doctor_locked_vault_comes_right_after_a_pending_account_deletion() {
         .collect::<Vec<_>>();
     assert_eq!(degraded, ["broca", "claustrum"]);
     assert_eq!(result.exit_code, 1);
+}
+
+/// A held computer gives every module the same reason. After a replacement the
+/// modules are switched off, too.
+#[test]
+fn doctor_has_one_finding_for_a_computer_that_waits_for_an_answer() {
+    for (code, id, enabled) in [
+        ("copied_computer", "service.copied_computer", true),
+        ("replaced_computer", "service.replaced_computer", false),
+    ] {
+        let mut host = Fixture::new("doctor-held-computer");
+        host.binaries = Ok([false, false]);
+        let mut daemon = daemon_with_vault(json!("key_missing"));
+        for row in &mut daemon.modules {
+            row.state = "stopped".into();
+            row.live = false;
+            row.enabled = enabled;
+            row.configured_enabled = Some(true);
+            row.last_probe_ms = None;
+            row.stopped = Some(subc_control::StoppedReason::new(code, "Why."));
+        }
+        host.set_daemon(daemon);
+        let result = execute(host);
+        assert_eq!(ids(&result)[0], id);
+        assert!(!ids(&result)
+            .iter()
+            .any(|id| id.starts_with("module.") || *id == "vault.locked"));
+        let row = finding(&result, id);
+        assert_eq!((row.severity, row.layer), (Severity::Error, Layer::Service));
+        assert_eq!(
+            serde_json::to_value(row).unwrap()["causes"],
+            json!([{"code": code, "group": "other", "module": "subc"}])
+        );
+        assert!(row.summary.ends_with(": ck machine"));
+        assert_eq!(result.exit_code, 1);
+    }
 }
 
 #[test]

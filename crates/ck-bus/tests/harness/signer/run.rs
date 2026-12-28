@@ -141,6 +141,9 @@ impl SignerRun {
         if let Some(machine_id) = &options.machine_id {
             let path = cortexkit_bus_testkit::write_machine_id(&Self::data_home(&root), machine_id)
                 .expect("fixture machine id must write");
+            // Remove the record of the previous machine id. With it, the service would
+            // take this computer for a copy and start nothing.
+            let _ = fs::remove_file(path.with_file_name("machine-id.system"));
             bootstrap = bootstrap.with_machine_id_path(path);
         }
         let bootstrap = bootstrap

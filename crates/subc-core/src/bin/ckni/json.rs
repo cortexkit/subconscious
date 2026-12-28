@@ -72,8 +72,7 @@ pub(crate) fn json_form(command: &Command) -> JsonForm {
         Command::DaemonTriage => JsonForm::Schema("ck.daemon.triage/v1"),
         Command::Doctor(options) if options.agent => JsonForm::None("doctor --agent"),
         Command::Doctor(_) => JsonForm::Schema("ck.doctor.report/v1"),
-        Command::MachineShow => JsonForm::Schema("ck.machine.show/v1"),
-        Command::MachineAdopt { .. } => JsonForm::Schema("ck.machine.adopt/v1"),
+        Command::Machine(action) => action.json_form(),
         Command::Hub(action) => match action {
             ck_hub::Action::Status => JsonForm::Schema("ck.hub.status/v1"),
             ck_hub::Action::Move { .. } => JsonForm::Schema("ck.hub.move/v1"),
@@ -427,6 +426,16 @@ mod tests {
                 JsonForm::None("doctor --agent"),
             ),
             (
+                "machine",
+                PlainOutput::PipedText,
+                JsonForm::Schema("ck.machine.status/v1"),
+            ),
+            (
+                "machine use-again",
+                PlainOutput::PipedText,
+                JsonForm::None("machine use-again"),
+            ),
+            (
                 "machine show",
                 PlainOutput::PipedText,
                 JsonForm::Schema("ck.machine.show/v1"),
@@ -632,8 +641,9 @@ mod tests {
         // the report but are not `ck --json` forms: apps read them from
         // `ck doctor --json --stream` and its modes, so no command case above
         // names them. The upgrade schemas apply to `ck --json upgrade`, not ckni.
-        // The setup stream is read the same way, from `ck setup --stream`, and the
-        // guided join from `ck hub join --stream`.
+        // The setup stream is read the same way, from `ck setup --stream`, the
+        // restore of a computer from `ck restore --stream`, and the guided join
+        // from `ck hub join --stream`.
         // `ck app open --after-setup` and `ck app place-waiting` are commands of
         // `ck app`, not of ckni.
         for schema in [
@@ -644,7 +654,9 @@ mod tests {
             "ck.upgrade.check/v1",
             "ck.upgrade.undo/v1",
             "ck.setup.event/v1",
+            "ck.restore.event/v1",
             "ck.hub.join.event/v1",
+            "ck.machine.event/v1",
             "ck.app.open_after_setup/v1",
             "ck.app.place/v1",
         ] {

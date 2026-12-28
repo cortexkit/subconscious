@@ -1,0 +1,295 @@
+{
+  "account-stale": {
+    "error": {
+      "code": "machine_state_changed",
+      "message": "This CortexKit's computer decision has changed."
+    },
+    "request": {
+      "counts_since_ms": 1798390999999,
+      "op": "machine.account_told"
+    }
+  },
+  "account-told": {
+    "request": {
+      "counts_since_ms": 1798391000000,
+      "op": "machine.account_told"
+    },
+    "response": {
+      "op": "machine.account_told"
+    }
+  },
+  "begin-again": {
+    "request": {
+      "decision": "replaces_old",
+      "op": "machine.begin"
+    },
+    "response": {
+      "op": "machine.begin",
+      "pending": {
+        "at_ms": 1798390999999,
+        "decision": "replaces_old",
+        "step": "vault"
+      }
+    }
+  },
+  "begin-no": {
+    "error": {
+      "code": "operator_declined",
+      "detail": {
+        "causes": [
+          {
+            "code": "verify_declined",
+            "group": "permission",
+            "module": "subc"
+          }
+        ],
+        "reason": "person"
+      },
+      "message": "operator confirmation refused"
+    },
+    "request": {
+      "decision": "replaces_old",
+      "op": "machine.begin"
+    }
+  },
+  "begin-no-answer": {
+    "error": {
+      "code": "operator_presence_unavailable",
+      "detail": {
+        "causes": [
+          {
+            "code": "verify_failed",
+            "group": "defect",
+            "module": "subc"
+          }
+        ],
+        "reason": "provider_error"
+      },
+      "message": "operator confirmation refused"
+    },
+    "request": {
+      "decision": "replaces_old",
+      "op": "machine.begin"
+    }
+  },
+  "begin-yes": {
+    "request": {
+      "decision": "replaces_old",
+      "op": "machine.begin"
+    },
+    "response": {
+      "op": "machine.begin",
+      "pending": {
+        "at_ms": 1798390999999,
+        "decision": "replaces_old",
+        "step": "vault"
+      }
+    }
+  },
+  "competing-decision": {
+    "error": {
+      "code": "machine_state_changed",
+      "message": "This CortexKit's computer decision has changed."
+    },
+    "request": {
+      "decision": "keep_both",
+      "op": "machine.begin"
+    }
+  },
+  "copied": {
+    "request": {
+      "op": "machine.status"
+    },
+    "response": {
+      "machine_id": "0123456789abcdef0123456789abcdef",
+      "op": "machine.status",
+      "state": "copied",
+      "system": "ed25d17f2ce1d27dcacfc7dbd6e13d4e1619910094572f315aea4c269ba52351"
+    }
+  },
+  "drop": {
+    "request": {
+      "op": "machine.drop"
+    },
+    "response": {
+      "op": "machine.drop"
+    }
+  },
+  "finish": {
+    "request": {
+      "op": "machine.finish"
+    },
+    "response": {
+      "op": "machine.finish"
+    }
+  },
+  "finish-replaced": {
+    "request": {
+      "op": "machine.finish"
+    },
+    "response": {
+      "op": "machine.finish"
+    }
+  },
+  "finish-unavailable": {
+    "error": {
+      "code": "machine_unavailable",
+      "message": "The service can't read or keep the computer fingerprint record right now."
+    },
+    "request": {
+      "op": "machine.finish"
+    }
+  },
+  "finish-without-begin": {
+    "error": {
+      "code": "machine_state_changed",
+      "message": "This CortexKit's computer decision has changed."
+    },
+    "request": {
+      "op": "machine.finish"
+    }
+  },
+  "invalid-control-body": {
+    "error": {
+      "code": "invalid_control_body",
+      "message": "This machine request is not valid."
+    },
+    "request": {
+      "op": "machine.begin"
+    }
+  },
+  "keep-both": {
+    "request": {
+      "decision": "keep_both",
+      "op": "machine.begin"
+    },
+    "response": {
+      "op": "machine.begin"
+    }
+  },
+  "not-copied": {
+    "error": {
+      "code": "machine_not_copied",
+      "message": "This CortexKit is not waiting for a computer decision."
+    },
+    "request": {
+      "decision": "replaces_old",
+      "op": "machine.begin"
+    }
+  },
+  "ok": {
+    "request": {
+      "op": "machine.status"
+    },
+    "response": {
+      "counts_since_ms": 1798391000000,
+      "machine_id": "0123456789abcdef0123456789abcdef",
+      "op": "machine.status",
+      "pending": {
+        "at_ms": 1798390999999,
+        "decision": "replaces_old",
+        "step": "account"
+      },
+      "state": "ok",
+      "system": "243900b36d5d7f0e6576e6db78b6860d85ff4b4ff9b6276a50966895f9ad86cd"
+    }
+  },
+  "replaced": {
+    "request": {
+      "op": "machine.status"
+    },
+    "response": {
+      "counts_since_ms": 1798391000000,
+      "machine_id": "0123456789abcdef0123456789abcdef",
+      "op": "machine.status",
+      "replaced": {
+        "at_ms": 1798391000000,
+        "same_key": false
+      },
+      "state": "replaced",
+      "system": "243900b36d5d7f0e6576e6db78b6860d85ff4b4ff9b6276a50966895f9ad86cd"
+    }
+  },
+  "replacement": {
+    "request": {
+      "at_ms": 1798391000000,
+      "op": "machine.replaced",
+      "same_key": false
+    },
+    "response": {
+      "op": "machine.replaced"
+    }
+  },
+  "replacement-stale": {
+    "error": {
+      "code": "machine_state_changed",
+      "message": "This CortexKit's computer decision has changed."
+    },
+    "request": {
+      "at_ms": 1798390999999,
+      "op": "machine.replaced",
+      "same_key": false
+    }
+  },
+  "sender-not-allowed": {
+    "error": {
+      "code": "machine_sender_not_allowed",
+      "message": "This connection can't make that machine request."
+    },
+    "request": {
+      "op": "machine.drop"
+    }
+  },
+  "server-describe": {
+    "request": {
+      "op": "server.describe"
+    },
+    "response": {
+      "counts_again_ms": 1798391000001,
+      "counts_since_ms": 1798391000001,
+      "machine_id": "0123456789abcdef0123456789abcdef",
+      "op": "server.describe",
+      "system": "243900b36d5d7f0e6576e6db78b6860d85ff4b4ff9b6276a50966895f9ad86cd"
+    }
+  },
+  "take-its-place-back": {
+    "request": {
+      "decision": "replaces_old",
+      "op": "machine.begin"
+    },
+    "response": {
+      "op": "machine.begin",
+      "pending": {
+        "at_ms": 1798391000001,
+        "decision": "replaces_old",
+        "step": "vault"
+      }
+    }
+  },
+  "unknown": {
+    "request": {
+      "op": "machine.status"
+    },
+    "response": {
+      "counts_again_ms": 1798391000001,
+      "counts_since_ms": 1798391000001,
+      "machine_id": "0123456789abcdef0123456789abcdef",
+      "op": "machine.status",
+      "state": "unknown"
+    }
+  },
+  "vault-step": {
+    "request": {
+      "decision": "replaces_old",
+      "op": "machine.begin"
+    },
+    "response": {
+      "op": "machine.begin",
+      "pending": {
+        "at_ms": 1798390999999,
+        "decision": "replaces_old",
+        "step": "vault"
+      }
+    }
+  }
+}

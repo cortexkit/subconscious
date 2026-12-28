@@ -1996,6 +1996,12 @@ pub(super) fn prepare_child_in_slot(
     alternate_slot: bool,
     asynchronous: bool,
 ) -> Result<PreparedChild, SuperviseError> {
+    if let Some(handle) = handle {
+        handle.check_module_start(
+            &spec.module_id,
+            handle.machine_copy.as_ref().and_then(|copy| copy.hold()),
+        )?;
+    }
     #[cfg(windows)]
     update_nonce_pipe_refusal(handle, spec, role, None);
     require_program_search_path(spec)?;
@@ -2794,6 +2800,16 @@ pub(super) fn launch_child_in_slot(
     }
     #[cfg(all(test, unix))]
     containment_tests::record_spawn_attempt(spec, &mut command);
+    let launch_hold = registration_handle
+        .as_ref()
+        .and_then(|handle| handle.machine_copy.as_ref())
+        .map(|copy| copy.launch_hold());
+    if let Some(handle) = &registration_handle {
+        handle.check_module_start(
+            &spec.module_id,
+            launch_hold.as_ref().and_then(|(_, hold)| *hold),
+        )?;
+    }
     #[cfg(unix)]
     let spawned = match admission_gate {
         Some(gate) => gate
@@ -2845,6 +2861,7 @@ pub(super) fn launch_child_in_slot(
             )
         })
     };
+    drop(launch_hold);
     let spawned = match spawned {
         Ok(child) => child,
         Err(source) => {

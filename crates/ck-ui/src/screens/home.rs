@@ -74,9 +74,33 @@ fn attention_line(n: usize) -> String {
     }
 }
 
+/// Why nothing runs here, if the person has to say first which of two computers
+/// counts. The service gives every module that same reason.
+fn held<'a>(v: &'a View) -> Option<&'a str> {
+    use subc_control::machine::{COPIED_COMPUTER_SENTENCE, REPLACED_COMPUTER_SENTENCE};
+    let mut lines = v
+        .snap
+        .modules
+        .data
+        .iter()
+        .map(|module| &*module.health_line);
+    lines.find(|line| [COPIED_COMPUTER_SENTENCE, REPLACED_COMPUTER_SENTENCE].contains(line))
+}
+
 /// The answer line at row 3. When something needs attention, returns the
 /// column after the bold part so the caller can add counts; otherwise None.
 fn answer(c: &mut Canvas, v: &View) -> Option<i32> {
+    if let Some(line) = held(v) {
+        c.put(2, 3, "▲", St::W.bold());
+        let room = (c.w - 6).max(1) as usize;
+        // On a narrow screen, what to do matters more than why.
+        let line = match line.split_once(". ") {
+            Some((_, what_to_do)) if width(line) > room => what_to_do,
+            _ => line,
+        };
+        c.put(4, 3, &trunc(line, room), St::B);
+        return None;
+    }
     let n = v.snap.attention().len();
     if n == 0 {
         c.put(2, 3, "●", St::O);

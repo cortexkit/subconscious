@@ -14,6 +14,13 @@ View statuses other than `active`, `pending` or `unstamped` are reported through
 
 Rust module serving and consumer APIs for the Subconscious daemon.
 
+On a registered `ModuleHandle`, `restore_status`, `restore_todo`, `restore_run`
+and `restore_watch` give the service's JSON with every member, for forwarding.
+Dropping the watch sends `CANCEL`.
+The service checks the module's identity for each operation. Only the local
+process orchestrating the restore
+may report a step's outcome with `restore.done`.
+
 ## Custom module loops and registration-channel identity
 
 `serve` and `serve_with_handle` adopt the daemon's private registration channel

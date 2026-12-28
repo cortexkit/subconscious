@@ -93,6 +93,7 @@ pub mod code_signature;
 pub mod config_keychain;
 #[cfg(target_os = "macos")]
 mod fork_state;
+pub mod system_id;
 #[cfg(target_os = "macos")]
 pub use fork_state::settle_before_forks;
 #[cfg(any(unix, windows))]

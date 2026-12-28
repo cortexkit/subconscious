@@ -46,7 +46,6 @@ pub(crate) fn owner_of_claims_during_upgrade(window: Duration) -> ModuleHandle {
     handle
 }
 
-#[cfg(feature = "key-list")]
 #[tokio::test]
 async fn an_announced_upgrade_refuses_trust_keys_get_before_sending() {
     // The next daemon may serve an operation this one doesn't, so the caller is

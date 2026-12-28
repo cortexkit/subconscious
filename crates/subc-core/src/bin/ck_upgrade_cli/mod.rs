@@ -280,6 +280,10 @@ pub(super) async fn upgrade_command(
         }
         return result;
     }
+    if let Some(held) = subc_core::machine::look(subc).await {
+        // An update can be what repairs this, so it stays possible.
+        out(options).line(held.line());
+    }
     let mut report = Report::default();
     let mut running = None;
     let result = if let Some(old) = setup::macos_too_old() {

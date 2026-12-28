@@ -32,6 +32,38 @@ fn frame(corr: u64, ty: FrameType, body: Value) -> Frame {
     .unwrap()
 }
 
+#[tokio::test]
+async fn restore_run_preserves_reported_step_history() {
+    use subc_control::restore::{finished_steps, RestoreFinishedResult, RestoreRunReply};
+
+    let (consumer, mut wire) = fixture();
+    let recorded: Value =
+        serde_json::from_str(include_str!("../../../../vectors/restore-run-v1/run.json")).unwrap();
+    let run = recorded["request"]["run"].as_str().unwrap().to_owned();
+    let call = tokio::spawn({
+        let consumer = consumer.clone();
+        async move { consumer.restore_run(&run, Duration::from_secs(5)).await }
+    });
+    let queued = wire.recv().await.unwrap().frame;
+    assert_eq!((queued.header.channel, queued.header.epoch), (0, 0));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&queued.body).unwrap(),
+        recorded["request"]
+    );
+    reply(&consumer, queued.header.corr, recorded["response"].clone()).await;
+    let run: RestoreRunReply = serde_json::from_value(call.await.unwrap().unwrap()).unwrap();
+    let finished = finished_steps(&run).unwrap();
+    assert_eq!(finished.len(), 5);
+    assert!(!finished[2].counts);
+    assert!(finished[3].counts);
+    assert_eq!(
+        finished[2].result,
+        RestoreFinishedResult::Refused {
+            code: "example_folder_unavailable".into()
+        }
+    );
+}
+
 pub(super) async fn reply(consumer: &SubcConsumer, corr: u64, body: Value) {
     let generation = consumer.shared.lock_inner().generation;
     assert!(

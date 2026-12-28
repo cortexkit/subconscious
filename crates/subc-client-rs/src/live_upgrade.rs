@@ -37,6 +37,7 @@ pub(super) struct Generations {
 
 pub(super) struct AckMetadata {
     pub(super) machine_id: Option<MachineId>,
+    pub(super) machine: subc_control::machine::MachineFacts,
     pub(super) capabilities: Vec<String>,
     pub(super) ops: Vec<String>,
     pub(super) storage: Option<serde_json::Value>,
@@ -44,12 +45,13 @@ pub(super) struct AckMetadata {
 }
 
 impl AckMetadata {
-    fn new(ack: &ModuleHelloAckBody) -> Self {
+    fn new(ack: &ModuleHelloAckBody, machine: subc_control::machine::MachineFacts) -> Self {
         Self {
             machine_id: ack
                 .machine_id
                 .as_deref()
                 .and_then(|id| MachineId::parse(id).ok()),
+            machine,
             capabilities: ack.subc_capabilities.clone(),
             ops: ack.subc_ops.clone(),
             storage: ack.storage.clone(),
@@ -67,10 +69,14 @@ impl AckMetadata {
 }
 
 impl Generations {
-    pub(super) fn new(ack: &ModuleHelloAckBody, current: Arc<ModuleHandleShared>) -> Self {
+    pub(super) fn new(
+        ack: &ModuleHelloAckBody,
+        machine: subc_control::machine::MachineFacts,
+        current: Arc<ModuleHandleShared>,
+    ) -> Self {
         Self {
             current: Mutex::new(current),
-            metadata: AckMetadata::new(ack),
+            metadata: AckMetadata::new(ack, machine),
         }
     }
 
@@ -90,13 +96,23 @@ impl Generations {
         f(&current, self.metadata.latest())
     }
 
+    #[cfg(test)]
     pub(super) fn install(&self, ack: &ModuleHelloAckBody, connection: ModuleHandleShared) {
+        self.install_with_machine(ack, Default::default(), connection);
+    }
+
+    fn install_with_machine(
+        &self,
+        ack: &ModuleHelloAckBody,
+        machine: subc_control::machine::MachineFacts,
+        connection: ModuleHandleShared,
+    ) {
         let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
         let installed = self
             .metadata
             .latest()
             .next
-            .set(Box::new(AckMetadata::new(ack)));
+            .set(Box::new(AckMetadata::new(ack, machine)));
         assert!(installed.is_ok(), "serialized ACK metadata installation");
         *current = Arc::new(connection);
     }
@@ -251,7 +267,7 @@ where
         // module's callback is pending. Keep that boundary when the writer wins.
         hello_ack = Some(expect_hello_ack(&mut read_half).await?);
         handler
-            .on_hello_ack(hello_ack.as_ref().expect("validated HELLO_ACK"))
+            .on_hello_ack(&hello_ack.as_ref().expect("validated HELLO_ACK").ack)
             .await;
         Ok::<_, SubcModuleError>(())
     };
@@ -295,7 +311,7 @@ where
             return Err(result);
         }
     }
-    let mut ack = match hello_ack {
+    let subc_control::machine::MachineHelloAck { mut ack, machine } = match hello_ack {
         Some(ack) => ack,
         None => {
             return Err(writer_ended(
@@ -326,8 +342,9 @@ where
         return Err(SubcModuleError::ConnectionTokenExhausted);
     };
     let close_token = CancellationToken::new();
-    let handle = ModuleHandle::new(
+    let handle = ModuleHandle::new_with_machine(
         &ack,
+        machine,
         tx.clone(),
         connection_token,
         close_token,
@@ -894,7 +911,11 @@ async fn reconnect(
     deadline: Instant,
     old: &ModuleHandleShared,
     options: &ServeOptions,
-) -> Option<(Box<dyn ModuleStream>, ModuleHelloAckBody, ModuleManifest)> {
+) -> Option<(
+    Box<dyn ModuleStream>,
+    subc_control::machine::MachineHelloAck,
+    ModuleManifest,
+)> {
     let (manifest, token) = {
         let old = old.lock_inner();
         (
@@ -958,7 +979,13 @@ fn retry_resume(error: &SubcModuleError) -> bool {
 async fn resume_attempt(
     path: &Path,
     hello: &Frame,
-) -> Result<(Box<dyn ModuleStream>, ModuleHelloAckBody), SubcModuleError> {
+) -> Result<
+    (
+        Box<dyn ModuleStream>,
+        subc_control::machine::MachineHelloAck,
+    ),
+    SubcModuleError,
+> {
     // The resumed connection keeps this reader, with whatever it read ahead.
     let mut stream = BufReader::new(connect_resume_local(path).await?);
     write_frame(&mut stream, hello)
@@ -1009,7 +1036,7 @@ async fn connect_resume_local(path: &Path) -> Result<Box<dyn ModuleStream>, Subc
 
 async fn install_resumed<H: ModuleHandler>(
     stream: Box<dyn ModuleStream>,
-    ack: ModuleHelloAckBody,
+    subc_control::machine::MachineHelloAck { ack, machine }: subc_control::machine::MachineHelloAck,
     manifest: ModuleManifest,
     old: &ModuleHandleShared,
     handle: &ModuleHandle,
@@ -1051,7 +1078,9 @@ async fn install_resumed<H: ModuleHandler>(
             deadline: None,
         };
     }
-    handle.generations.install(&ack, connection);
+    handle
+        .generations
+        .install_with_machine(&ack, machine, connection);
     let shared = handle.shared();
     let checked = tokio::select! {
         biased;

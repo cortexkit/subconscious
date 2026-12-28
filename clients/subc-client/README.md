@@ -621,6 +621,16 @@ matching the Node process's architecture. Run `bun run typecheck` and
 verification, build the addon in the same job that runs these tests. Artifacts
 are not committed.
 
+### Bundling a program that only calls the service
+
+Import from `@cortexkit/subc-client/consumer` when your app, plugin or script opens routes but
+isn't a module of its own. It has the same `SubcClient` and everything around it, without
+`SubcProvider`. A bundler then finds no reference to the native helper, which the main entry
+brings for modules: about 7 MB for all six systems.
+
+A program that the service or a module starts with a registration channel or a helper claim needs
+the main entry. From the client-only one it gets `registration_helper_unavailable`.
+
 ### Bundling for the script runner
 
 Use `bun build --target=bun --format=esm --conditions=ck-script-runner --outfile=example.js entry.ts`

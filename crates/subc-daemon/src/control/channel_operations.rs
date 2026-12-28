@@ -79,7 +79,6 @@ pub(super) const REGISTRATION_OPERATIONS: &[&str] = &[
     subc_protocol::session::MODULE_RESTART_SELF_OP,
     subc_protocol::fleet_settings::FLEET_DELIVER_OP,
     subc_protocol::session::CONFIG_EDIT_NOTE_OP,
-    #[cfg(feature = "key-list")]
     subc_protocol::session::TRUST_KEYS_GET_OP,
 ];
 
@@ -137,7 +136,6 @@ impl ControlHandler {
                 return Ok(None);
             }
             // Any client may read the signing key list, so this one may, too.
-            #[cfg(feature = "key-list")]
             if op == Some(subc_protocol::session::TRUST_KEYS_GET_OP) {
                 return Ok(None);
             }

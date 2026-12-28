@@ -27,6 +27,26 @@ async fn a_restore_question_gets_one_answer_with_every_member() {
     let shown = json!({"recent": [], "from_later": {"a": 1}});
     assert_eq!(call.await.unwrap(), Ok(shown));
 
+    for (reply, stands) in [
+        (json!({"op": "restore.todo"}), true),
+        (json!({"code": "run_unknown", "message": "It is gone."}), false),
+    ] {
+        let caller = handle.clone();
+        let call = tokio::spawn(async move { caller.restore_own_todo("run-1", "look_through", true).await });
+        let (request, body) = sent(&mut rx).await;
+        assert_eq!(
+            body,
+            json!({"op": "restore.todo", "run": "run-1", "code": "look_through", "done": true})
+        );
+        let kind = if stands {
+            FrameType::Response
+        } else {
+            FrameType::Error
+        };
+        answer(&handle, kind, request.header.corr, reply);
+        assert_eq!(call.await.unwrap(), Ok(stands));
+    }
+
     let caller = handle.clone();
     let call = tokio::spawn(async move { caller.restore_todo("row-1", true).await });
     let (request, body) = sent(&mut rx).await;

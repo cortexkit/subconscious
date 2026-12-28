@@ -36,17 +36,23 @@ impl CommandRunner for Runner {
         let row = |id: &str| {
             let state = fs::read_to_string(self.0.join(id)).unwrap();
             let state = state.trim();
-            json!({
+            let held = matches!(state, "copied_computer" | "replaced_computer");
+            let mut row = json!({
                 "module_id": id,
                 "state": match state {
                     "late" | "reject" | "new" | "again" => "running",
                     "broken" | "repairable" => "failed",
+                    "copied_computer" | "replaced_computer" => "stopped",
                     other => other,
                 },
                 "enabled": !matches!(state, "stopped" | "disabled"),
                 "configured_enabled": state != "disabled",
-                "live": !matches!(state, "stopped" | "disabled" | "failed" | "restarting" | "broken" | "repairable"),
-            })
+                "live": !matches!(state, "stopped" | "disabled" | "failed" | "restarting" | "broken" | "repairable") && !held,
+            });
+            if held {
+                row["stopped"] = json!({"code": state, "message": "Why."});
+            }
+            row
         };
         // A test can write the module's entry in the catalog to these files. The
         // first one counts until the second module has started again.
@@ -281,6 +287,15 @@ fn switched_off_stopped_and_running_modules_are_both_upgraded() {
 #[test]
 fn switched_off_configured_disabled_and_running_modules_are_both_upgraded() {
     Fixture::new("disabled").assert_off_upgrade(false);
+}
+
+/// Nothing may run on such a computer, before the update and after it. The new
+/// version can be what repairs that, so it stays.
+#[test]
+fn switched_off_by_a_copied_or_replaced_computer_is_no_failure_of_the_update() {
+    for held in ["copied_computer", "replaced_computer"] {
+        Fixture::new(held).assert_off_upgrade(false);
+    }
 }
 
 #[test]

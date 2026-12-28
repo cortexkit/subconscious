@@ -594,6 +594,14 @@ fn masked(run: &Run, kit_root: &str) -> (String, Vec<&'static str>) {
                 serde_json::from_value::<subc_control::operator_prompt::OperatorPrompt>(prompt)
                     .expect("the daemon's answer about confirmations must retain its wire shape");
             }
+            // The fingerprint of the computer, which some computers in the cloud don't have.
+            if let Some(system) = value.as_object_mut().unwrap().remove("system") {
+                let system = system.as_str().unwrap();
+                assert!(
+                    system.len() == 64 && system.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                    "{system}"
+                );
+            }
         }
         for rule in RULES.iter().filter(|rule| applies(rule, run.pin)) {
             if mask_json(&mut value, rule) {

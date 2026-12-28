@@ -1393,6 +1393,16 @@ impl ControlHandler {
             )?]);
         }
 
+        if let Some(hold) = self.supervisor.module_hold(&target_module_id) {
+            // Neither bringing back a backup nor waiting for the person's
+            // decision is an outage that a caller should keep retrying.
+            let mut error = ErrorBody::new(error_codes::TARGET_UNAVAILABLE, hold.message());
+            error.detail = causes::with_cause(
+                Some(serde_json::json!({"reason": hold.code(), "expected_back": false})),
+                hold.cause(&target_module_id),
+            );
+            return Ok(vec![control_error_body_frame(&frame, error)?]);
+        }
         if self.forwarding.upgrade_admission.phase().fenced()
             || self.supervisor.adoption_blocks(&target_module_id)
         {

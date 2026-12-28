@@ -72,6 +72,22 @@ fn nobody_offers_it_only_when_the_service_can_say_so() {
             json!([other, undeclared]),
             CapabilityProvider::Unknown,
         ),
+        (
+            json!(true),
+            json!([other, module("new", "restarting", Value::Null, None)]),
+            CapabilityProvider::Unknown,
+        ),
+        // Waiting for these would last for good.
+        (
+            json!(true),
+            json!([
+                other,
+                module("broken", "failed", json!(true), None),
+                module("resting", "stopped", json!(true), None),
+                module("odd", "a-future-state", json!(true), None),
+            ]),
+            CapabilityProvider::NotOffered,
+        ),
         // It came between the two readings.
         (
             json!(true),

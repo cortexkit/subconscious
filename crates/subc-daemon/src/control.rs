@@ -200,7 +200,9 @@ mod usage;
 
 mod agent_commands;
 pub(crate) mod catalog;
+mod machine;
 mod rescan_checked;
+mod restore;
 mod self_restart;
 pub(crate) mod staged_upgrade;
 mod updates;
@@ -277,7 +279,6 @@ pub struct ControlHandler {
     activity_reservations: activity_reservations::ActivityReservations,
     catalog_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
     pub(crate) updates: Arc<crate::updates::Updates>,
-    #[cfg(feature = "key-list")]
     pub(crate) key_list_source: Option<Arc<dyn crate::bootstrap::KeyListSource>>,
     updates_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
     config_settings_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
@@ -525,7 +526,6 @@ impl ControlHandler {
             activity_reservations: Default::default(),
             catalog_streams: Arc::new(Mutex::new(HashMap::new())),
             updates: crate::updates::Updates::new(None, None, crate::clock::wall_now_ms),
-            #[cfg(feature = "key-list")]
             key_list_source: None,
             updates_streams: Arc::default(),
             config_settings_streams: Arc::new(Mutex::new(HashMap::new())),
@@ -1047,7 +1047,6 @@ impl ControlHandler {
         // A key-list refresh can wait 30 seconds for the network. The other
         // frames of the module or app that asked, health replies included, must
         // not wait behind it.
-        #[cfg(feature = "key-list")]
         if frame.header.channel == 0
             && frame.header.ty == FrameType::Request
             && serde_json::from_slice::<ControlOpProbe>(&frame.body)
@@ -1067,7 +1066,8 @@ impl ControlHandler {
                     .is_ok()
                 // A standalone body, outside the client control enum, that
                 // stops a module and so needs approval like the enum's stops.
-                || serde_json::from_slice::<SupervisorStopForUpdateRequest>(&frame.body).is_ok())
+                || serde_json::from_slice::<SupervisorStopForUpdateRequest>(&frame.body).is_ok()
+                || serde_json::from_slice::<ControlOpProbe>(&frame.body).is_ok_and(|probe| probe.op == ops::RESTORE_BEGIN))
     }
 
     pub(crate) async fn handle_control_frame_timed(
@@ -1200,6 +1200,10 @@ impl ControlHandler {
                             | "activity.record"
                             | ops::OPERATOR_REVIEW_WATCH
                             | ops::OPERATOR_REVIEW_ANSWER
+                            | ops::RESTORE_RUN
+                            | ops::RESTORE_ACTIVE
+                            | ops::RESTORE_FORMATS
+                            | ops::RESTORE_TODO
                     )
                 });
                 if !allowed {
@@ -1407,6 +1411,19 @@ impl ControlHandler {
                     }
                     _ => {}
                 }
+                if op.as_ref().is_some_and(|probe| {
+                    matches!(
+                        probe.op.as_str(),
+                        ops::DAEMON_SHUTDOWN_INTENT
+                            | ops::DAEMON_UPGRADE_IN_PLACE
+                            | ops::DAEMON_PREPARE_UPGRADE
+                            | ops::DAEMON_COMMIT_UPGRADE
+                    )
+                }) {
+                    if let Some(error) = self.restore_restart_refusal() {
+                        return Ok(vec![control_error_body_frame(&frame, error)?]);
+                    }
+                }
                 let claim_present = op.as_ref().is_some_and(|probe| probe.op == "claim.present");
                 let module_app_launch = op
                     .as_ref()
@@ -1447,6 +1464,12 @@ impl ControlHandler {
                     return self
                         .handle_module_app_launch(ctx.connection_id, frame)
                         .await;
+                }
+                if let Some(probe) = op.as_ref().filter(|probe| restore::is_op(&probe.op)) {
+                    return Box::pin(self.handle_restore(ctx, frame, &probe.op)).await;
+                }
+                if let Some(probe) = op.as_ref().filter(|probe| machine::is_op(&probe.op)) {
+                    return Box::pin(self.handle_machine(ctx, frame, &probe.op)).await;
                 }
                 if op.as_ref().is_some_and(|probe| {
                     probe.op == subc_protocol::fleet_settings::FLEET_DELIVER_OP
@@ -1596,7 +1619,6 @@ impl ControlHandler {
                     }) {
                         return self.handle_module_drain_ready(ctx.connection_id, frame);
                     }
-                    #[cfg(feature = "key-list")]
                     if op
                         .as_ref()
                         .is_some_and(|probe| probe.op == subc_protocol::session::TRUST_KEYS_GET_OP)
@@ -1655,7 +1677,6 @@ impl ControlHandler {
                     return result;
                 }
 
-                #[cfg(feature = "key-list")]
                 if op
                     .as_ref()
                     .is_some_and(|probe| probe.op == subc_protocol::session::TRUST_KEYS_GET_OP)
@@ -1881,6 +1902,9 @@ impl ControlHandler {
         self.forwarding
             .operator_confirms()
             .connection_closed(connection_id);
+        if let Some(owner) = &self.config_runtime {
+            owner.restore.connection_closed(connection_id);
+        }
         let cleanup = self.cleanup_connection_with_end_reason(
             connection_id,
             RegistrationEndReason::ConnectionClosed,
@@ -2361,21 +2385,32 @@ impl ControlHandler {
         request: ClientControlRequest,
         route_open_timings: &mut Option<RouteOpenTimings>,
     ) -> Result<Vec<Frame>, RouterError> {
+        let starting_module = match &request {
+            ClientControlRequest::SupervisorRestart { module_id, .. }
+            | ClientControlRequest::SupervisorReload { module_id }
+            | ClientControlRequest::SupervisorSwap { module_id, .. }
+            | ClientControlRequest::SupervisorSetEnabled {
+                module_id,
+                enabled: true,
+            } => Some(module_id.as_str()),
+            _ => None,
+        };
+        if let Some(hold) =
+            starting_module.and_then(|module_id| self.supervisor.module_hold(module_id))
+        {
+            return Ok(vec![control_error_frame(
+                &frame,
+                hold.code(),
+                hold.message(),
+            )?]);
+        }
         if let Some(owner) = &self.config_runtime {
-            let module = match &request {
-                ClientControlRequest::SupervisorRestart { module_id, .. }
-                | ClientControlRequest::SupervisorReload { module_id }
-                | ClientControlRequest::SupervisorSwap { module_id, .. } => {
-                    Some(module_id.as_str())
-                }
-                // A module that runs already stays as it is, whatever file
-                // lies on the disk now.
-                ClientControlRequest::SupervisorSetEnabled {
-                    module_id,
-                    enabled: true,
-                } if !self.module_runs(module_id) => Some(module_id.as_str()),
-                _ => None,
-            };
+            // Enabling an already running module need not read approved
+            // settings; none of its launch inputs are going to change.
+            let module = starting_module.filter(|module_id| {
+                !matches!(&request, ClientControlRequest::SupervisorSetEnabled { .. })
+                    || !self.module_runs(module_id)
+            });
             let rescan = matches!(
                 &request,
                 ClientControlRequest::SupervisorRescan { preview: false }
@@ -3232,7 +3267,7 @@ mod scope_outcome_count_tests;
 #[path = "control/control_tests.rs"]
 mod tests;
 
-#[cfg(all(test, feature = "key-list"))]
+#[cfg(test)]
 #[path = "control/key_list_tests.rs"]
 mod key_list_tests;
 

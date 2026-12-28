@@ -942,6 +942,9 @@ fn pass(
             .map(|(id, subject)| (*id, subject.as_str())),
     );
     findings.extend(service_findings);
+    // Nothing runs before the person has answered, and no undo changes that.
+    let held = findings.iter().any(module_checks::is_held_computer);
+    let offer = offer.filter(|_| !held);
     window_checks::settle_older_updates(&mut findings, offer.as_ref());
     // The service answers the checks above, which costs it processor time. If it
     // was busy meanwhile, measure again now that they have ended.
@@ -1088,6 +1091,7 @@ fn online(
             Vec::new()
         }
     };
+    module_findings.extend(module_checks::held_computer(&modules));
     module_findings.extend(module_checks::locked_vault(&modules, &health));
     let mut module = reads.findings(&modules, &health, now_ms());
     // Findings and their stderr previews above never read log_file tails; only

@@ -29,6 +29,7 @@ const STARTUP_BEHAVIOR_ENV: &[&str] = &[
     "SUBC_TEST_OPERATOR_TIMEOUT_MS",
     "SUBC_TEST_OPERATOR_STUCK_MS",
     "SUBC_TEST_SHUTDOWN_INTENT_WINDOW_MS",
+    "SUBC_TEST_SYSTEM_ID",
 ];
 
 pub(super) fn present_overrides(mut present: impl FnMut(&str) -> bool) -> Vec<String> {
@@ -171,8 +172,9 @@ mod tests {
             ("app_open.rs", 2),
             // Resource-accounting helper inputs, never daemon startup overrides.
             ("bin/ckdev-resource-helper.rs", 2),
-            // The named operator-app harness is read only by a ckdev test daemon.
-            ("bootstrap.rs", 12),
+            // The named operator-app harness and the system id of a copied computer
+            // (`SUBC_TEST_SYSTEM_ID`) are read only by a ckdev test daemon.
+            ("bootstrap.rs", 13),
             // Only the daemon fixture can pause an adoption during resume.
             ("bootstrap/resume.rs", 1),
             // The isolated process CPU/memory reader fixture is test-only.
@@ -227,6 +229,8 @@ mod tests {
             ("program_origin/unstamped.rs", 1),
             // Ignored benchmark inputs, not startup overrides.
             ("resource_totals/latency_bench.rs", 2),
+            // `CK_TEST_RESTORE_CUTS`, compiled only with `test-support`.
+            ("restore_cut.rs", 1),
             ("run_dir_lock.rs", 2),
             // The stale-PID adoption probe reads its sibling PID only in tests.
             ("supervise/live_upgrade.rs", 1),

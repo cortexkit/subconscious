@@ -3,6 +3,8 @@ use cortexkit_causes::{Cause, Causes, StaticCauseDefinition as Definition};
 #[doc(hidden)]
 pub mod doctor;
 pub mod hub;
+pub mod machine;
+pub mod restore;
 pub mod setup;
 
 const OWNER: &str = "ck";
@@ -29,11 +31,17 @@ pub(crate) mod tests {
 
     /// All of `ck`'s causes in the order of their codes.
     fn compiled() -> CauseList {
-        let mut definitions: Vec<_> = [setup::DEFINITIONS, doctor::DEFINITIONS, hub::DEFINITIONS]
-            .concat()
-            .iter()
-            .map(CauseDefinition::from)
-            .collect();
+        let mut definitions: Vec<_> = [
+            setup::DEFINITIONS,
+            doctor::DEFINITIONS,
+            hub::DEFINITIONS,
+            restore::DEFINITIONS,
+            machine::DEFINITIONS,
+        ]
+        .concat()
+        .iter()
+        .map(CauseDefinition::from)
+        .collect();
         definitions.sort_by(|a, b| a.code.cmp(&b.code));
         let list = CauseList::new(OWNER).with_causes(definitions);
         list.check().unwrap();

@@ -1,5 +1,18 @@
 use super::*;
 
+pub(super) const MACHINE_CLIENT_OPS: &[&str] = &[
+    subc_control::machine::STATUS,
+    subc_control::machine::BEGIN,
+    subc_control::machine::FINISH,
+    subc_control::machine::DROP,
+];
+
+pub(super) const MACHINE_MODULE_OPS: &[&str] = &[
+    subc_control::machine::STATUS,
+    subc_control::machine::ACCOUNT_TOLD,
+    subc_control::machine::REPLACED,
+];
+
 pub(super) const SUBC_CONTROL_OPS: &[&str] = &[
     "claim.mint",
     "claim.present",
@@ -124,7 +137,6 @@ pub(super) const MODULE_TO_SUBC_CONTROL_OPS: &[&str] = &[
     subc_protocol::session::APP_LAUNCH_SETTLED_OP,
     subc_protocol::fleet_settings::FLEET_DELIVER_OP,
     subc_protocol::session::CONFIG_EDIT_NOTE_OP,
-    #[cfg(feature = "key-list")]
     subc_protocol::session::TRUST_KEYS_GET_OP,
 ];
 

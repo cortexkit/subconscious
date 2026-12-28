@@ -54,6 +54,7 @@ pub mod operator_review;
 pub mod peer;
 pub mod policy_root;
 pub mod provider_declarations;
+pub mod restore;
 pub mod scope;
 pub mod session;
 pub mod tool_call;

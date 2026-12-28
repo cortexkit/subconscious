@@ -76,3 +76,10 @@ fn configuration_cannot_change_operator_app_policy() {
     .unwrap();
     assert_eq!(plain, attempted);
 }
+
+/// Only a build without the tests' features says what a released service does.
+#[cfg(not(feature = "test-support"))]
+#[test]
+fn a_released_service_offers_no_restores() {
+    assert_eq!([subc_daemon::RESTORES_OFFERED], [false]);
+}

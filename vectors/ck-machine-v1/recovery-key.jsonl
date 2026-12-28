@@ -1,0 +1,11 @@
+{"can":["replaces_old","use_again"],"choice":"replaces_old","choices":["replaces_old","keep_both"],"schema":"ck.machine.event/v1","seq":1,"status":{"machine_id":"0123456789abcdef0123456789abcdef","op":"machine.status","pending":{"at_ms":1798391000000,"decision":"replaces_old","step":"vault"},"state":"copied","system":"ed25d17f2ce1d27dcacfc7dbd6e13d4e1619910094572f315aea4c269ba52351"},"type":"start","version":"0.25.53"}
+{"phase":"checking_vault","schema":"ck.machine.event/v1","seq":2,"text":"CortexKit checks whether your saved keys open on this computer.","type":"phase"}
+{"again":null,"id":1,"kind":"open_vault","reason":"key_missing","schema":"ck.machine.event/v1","seq":3,"text":"The saved keys don't open on this computer, because their own key didn't come along.","type":"question","ways":["recovery_key"]}
+{"phase":"opening_vault","schema":"ck.machine.event/v1","seq":4,"text":"CortexKit opens your saved keys.","type":"phase"}
+{"again":"wrong_recovery_key","id":2,"kind":"open_vault","reason":"key_missing","schema":"ck.machine.event/v1","seq":5,"text":"That's not this vault's recovery key. Check the 24 words and try again.","type":"question","ways":["recovery_key"]}
+{"phase":"opening_vault","schema":"ck.machine.event/v1","seq":6,"text":"CortexKit opens your saved keys.","type":"phase"}
+{"phase":"checking_vault","schema":"ck.machine.event/v1","seq":7,"text":"CortexKit checks whether your saved keys open on this computer.","type":"phase"}
+{"phase":"finishing","schema":"ck.machine.event/v1","seq":8,"text":"This computer takes its place.","type":"phase"}
+{"phase":"starting_modules","schema":"ck.machine.event/v1","seq":9,"text":"CortexKit's parts start.","type":"phase"}
+{"schema":"ck.machine.event/v1","seq":10,"type":"progress","waiting_for":[]}
+{"exit_code":0,"modules":{"daemon_past_bound":false,"daemon_unreachable":false,"degraded":[],"exit":0,"login_start":"unknown","manager_error":null,"marker_removed":false,"message":null,"not_health_checked":[],"refusal":null,"relaunched_pid":null,"restored":[],"roster_error":null,"schema":"ck.stack.result/v1","survivors":[],"unhealthy":[]},"outcome":"counts","schema":"ck.machine.event/v1","seq":11,"text":"This computer counts now.","type":"ended"}

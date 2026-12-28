@@ -120,6 +120,7 @@ its id and a title when the service knows it from the release catalog.
 | Route-opening cause | Group | When it is sent |
 |---|---|---|
 | `part_busy` | `wait` | The part is reloading, updating, recovering from a daemon handover, or temporarily cannot accept new routes. |
+| `part_coming_back` | `wait` | A backup is being brought back, and the part starts again when its data is back. |
 | `part_needs_update` | `update` | The target or a required capability is not provided. While an installed, enabled module that provides the capability isn't registered yet, it's `part_starting`. |
 | `part_not_installed` | `not_found` | The part is unknown here or was removed. |
 | `part_settings_unreadable` | `settings` | The service can't read its record of approved settings, so it starts no part. |
@@ -128,8 +129,10 @@ its id and a title when the service knows it from the release catalog.
 | `part_switched_off` | `settings` | The part is disabled. |
 | `part_waits_for_settings` | `permission` | Settings protection holds the part until a change of its settings or program is approved. |
 
-Only a refusal that still permits retrying in place can report a `wait` cause.
-In particular, `detail.expected_back: false` remains terminal.
+Only a refusal that still permits retrying in place can report a `wait` cause,
+with one exception: `part_coming_back` stands beside `detail.expected_back: false`.
+The person has to wait, and a program must not retry, because a restore can take
+hours. A program decides by `expected_back`, never by the cause.
 
 ## 2. Client requests
 
@@ -154,7 +157,7 @@ so over a second, client connection. Test:
 | `catalog.watch` | Follow catalog generations on channel 0. | Registrations, lifecycle state changes and changes of `catalog_complete` advance the generation. The first `STREAM_DATA` reports the captured generation; later advances may coalesce behind backpressure. Cancel by correlation id and refresh the catalog after reconnect. |
 | `updates.status` | Read the latest update check, optionally requesting a fresh one. | Unprivileged; see [Update checks](#update-checks). |
 | `updates.watch` | Read a complete update snapshot and follow changes on channel 0. | Unprivileged; see [Update checks](#update-checks). |
-| `trust.keys_get` | Read the signed list of CortexKit signing keys. With `"refresh":true` the daemon asks the internet for a newer list first. | Any client may read the stored list; only the desktop app may refresh it. Listed and known only on a daemon that serves it. See [Signing key list](#signing-key-list). |
+| `trust.keys_get` | Read the signed list of CortexKit signing keys. With `"refresh":true` the daemon asks the internet for a newer list first. | Any client may read the stored list; only the desktop app may refresh it. Listed and known only on a daemon that keeps a list. See [Signing key list](#signing-key-list). |
 | `route.open` | Open a route to a target (section 2.1). | Reply: `route_channel`, `route_epoch`, optional `target`. A spawn-bound `target` of kind `spawn` carries `effective_declarations_digest` alongside the unchanged `approved_declarations_digest`. |
 | `route.poll` | Read a bound route's last status (`kind: "status"`) or whether its module process is live (`kind: "liveness"`). | Answered from the daemon's own state; the module is never asked. |
 | `supervisor.list` | Supervised modules with state, health, restart counts and policy. | `health` includes the optional [daemon observation](#observed-module-health). `configured_enabled` is from the approved generation when stamped, otherwise the daemon's loaded configuration. Runtime `enabled`, health and launch observations remain in-force supervisor state, not an assertion that approval activated it. Optional [`subtree`](module-subtree-memory.md) reports memory including child processes beside the unchanged per-process `resources`, with an explicit source and process count or unavailability reason. |
@@ -341,10 +344,273 @@ unknown subscription gets `unknown_subscription`. Malformed requests get
 See the recorded [update vectors](../vectors/updates-v1/README.md) for reply
 and watch-frame samples.
 
+### A copied computer
+
+`server.describe` and a module's hello answer advertise `machine-copy/v1`. The service remembers the
+computer in `machine-id.system` beside `machine-id`. It keeps a SHA-256
+fingerprint scoped to the installation's machine id, never the raw system id.
+`server.describe` can report this fingerprint as `system` and both decision
+times (Unix milliseconds): `counts_since_ms` advances with every `finish`,
+even if the clock went back; `counts_again_ms` is the time of the last `finish`
+decided while this computer was `replaced`. The latter stays unchanged on a
+later `copied` decision. Both are absent before anyone decides; `counts_again_ms`
+is absent until a replaced computer takes its place back. None of these facts
+is an authority for trusting a caller. The machine operations do not
+depend on the approved settings store.
+
+`machine.status` reports one of these open words; readers must allow new ones:
+
+| `state` | Meaning |
+| --- | --- |
+| `ok` | No computer hold, either because the saved computer matches or because there is no usable saved fingerprint. |
+| `copied` | The current fingerprint differs from the saved one. All modules are held. |
+| `replaced` | The account said another computer took this computer's place. All modules are held. |
+| `unknown` | No usable system identity: in a container, or on a Linux computer whose machine id lasts only until the next start. No computer hold. |
+
+All six operations are requests on channel 0. A reply repeats `op`.
+
+| Operation | Who can call it | Reply and effect |
+| --- | --- | --- |
+| `machine.status` | Any authenticated local client or module | `state`, `machine_id`, and optional `system`, `counts_since_ms`, `counts_again_ms`, `pending` and `replaced`. `replaced` contains `at_ms` and `same_key`. |
+| `machine.begin {decision}` | A direct caller on the same-user local endpoint, outside any module's processes | In `copied` or `replaced`, asks "Verify it's you" on this computer at every safety level. On yes, `replaces_old` records and returns `pending: {decision, at_ms, step: "vault"}`. The same pending vault decision can be read again without another question. `keep_both` writes nothing and its reply has no `pending`. |
+| `machine.finish` | Same as `machine.begin` | With a pending vault step, stores this computer's fingerprint and the new decision times, changes the step to `account`, and removes `replaced` in one write. Only then does the service release the computer hold and begin starting enabled modules. Settings recovery and restore holds still apply. |
+| `machine.drop` | Same as `machine.begin` | Removes a pending vault step, if present. Does not release the hold. |
+| `machine.account_told {counts_since_ms}` | The reserved Connected Devices module's registered connection (`reserved:callosum`) | Removes the pending account step when the timestamp matches. |
+| `machine.replaced {at_ms, same_key}` | Same as `machine.account_told` | Records the replacement, holds all modules and drains them, answering the calling module before draining it last. `same_key` says whether the other installation uses the same key. The same or an older already-recorded replacement is acknowledged without change. |
+
+No or no answer to the question uses the usual operator confirmation refusals
+and changes nothing. `machine_not_copied` means this installation did not need
+the `begin` decision. `machine_state_changed` means a different vault decision
+is already pending, `finish` had no vault step, the account timestamp does not
+match, or this computer's `counts_since_ms` is newer than `replaced.at_ms`.
+`machine_sender_not_allowed` names an unauthorized caller;
+`invalid_control_body` names a malformed request. `machine_unavailable` means
+the service could not use the fingerprint record or could not stop every
+module after a replacement was recorded.
+
+A decision after replacement advances `counts_since_ms` past the reported
+`replaced.at_ms`, even when that is ahead of the local clock. The person can
+take back the computer with either value of `same_key`; with a different key,
+the question warns them to remove the replacement from their account first.
+
+The computer hold comes before a restore hold: `supervisor.list` reports
+`stopped.code` of `copied_computer` or `replaced_computer`; `catalog.list`
+reports `stopped` and not ready. `route.open` answers `target_unavailable`,
+the same hold code in `detail.reason`, a cause, and `expected_back: false`.
+The service itself remains available and does not drop the hold on restart
+or a service update. An app lets [`ck`](ck-json.md#ckmachineeventv1) make the choice
+instead of calling `machine.begin` and `machine.finish` itself, because the vault has
+to open here between the two. See [the recorded samples](../vectors/machine-copy-v1/README.md).
+
+### Restore runs
+
+Released versions don't offer restores yet: the service neither lists nor answers
+these calls, and `ck` refuses `ck restore`. This section says how they work in a
+build that has them. There, `server.describe` advertises `restore-run/v1`. A restore plan is one
+`cortexkit.restore-plan/v1` document, at most 256 KiB of RFC 8785 canonical JSON.
+`restore.begin {plan}` checks the plan against the installed programs and the
+signed release index, then asks the person. The service builds the question
+itself. On a yes it commits the plan, then replies `{run, plan_sha256}`. The
+digest names the exact canonical plan bytes. The `what` in both `comes_back`
+and `lost_here` is an open word; readers keep those they don't recognize.
+A no is `operator_declined` and
+leaves no run. `plan_not_genuine` means the plan and the signed release differ;
+`update_first` lists modules that are not at the release in the signed index.
+
+When the person has said yes, the service starts the worker of `ck` and tells it
+each step. Nothing but the service knows the order: the worker does what
+`restore.next` says and reports it with `restore.done`. It's started after a
+begin, a resume and an undo, after a restart of the service, and again when a
+worker ended without finishing. Three workers in a row that finish no step stop
+the run with `continue_no_progress`.
+
+| Call | Who | What |
+|---|---|---|
+| `restore.begin {plan}` | operator | asks the person, keeps the plan, starts the worker |
+| `restore.resume {run}` | operator | goes on with the same plan after a stop or a partial end |
+| `restore.undo {run}` | operator | asks the person, then takes the restored data back |
+| `restore.stop {run}` | operator | stops after the part that is being worked on |
+| `restore.dismiss {run}` | operator | puts a run and its to-do list away |
+| `restore.drive {run}` | worker | takes the run for this connection |
+| `restore.next {run}` | driver | says what to do now |
+| `restore.progress {run, opening, done?, total?, what?}` | driver | says that work goes on; replies `{stop}` |
+| `restore.done {run, opening, result}` | driver | closes an opening |
+| `restore.todo_add {run, rows}` | driver | adds rows to the to-do list |
+
+An operator is a direct local client that isn't a module, such as `ck` or an app.
+
+`restore.drive` replies `{run, plan, plan_sha256, undoing, installed_check}`.
+One connection drives a run. Another one gets `restore_running` until that
+connection ends, and the other driver calls without it get `not_the_driver`.
+This keeps two workers, or a stray program, from mixing their steps. It is no
+border against the person's own programs: they can do everything that `ck` can.
+
+`restore.next` replies one of these, and the same one again until its opening is
+closed:
+
+- `{"do":"step","step":{opening, module, phase, attempt, how?, folder?, undo?,
+  undo_exists?, document_sha256?, storage?}}`
+- `{"do":"ready","opening":N}`: ask Backup and Restore to get the backup ready.
+  It comes before the first `remove_lost` or `prepare` of each driver, and never
+  when nothing is left to download. A module sees no step meanwhile. A refusal
+  stops the run.
+- `{"do":"wait","ms":250,"why":"stopping"}`: the service is still stopping modules.
+- `{"do":"end","outcome":"done"|"partial"|"stopped"|"undone"}`: the run has ended.
+
+Each opening has a number that counts up in the run. `result` is
+`{"status":"done"}` or `{"status":"refused","code":"…","values":{…},"causes":[…]}`.
+`values` are optional facts of at most 4 KiB. `causes` say why; without them the
+code is the module's own. Repeating the last `done` with the same result changes
+nothing. Another result, or an older opening, is `step_finished`.
+
+The order is `here` for each module, `remove_lost` if the plan requires it,
+`prepare` for each module, `settings` if the plan requires it, then `check`,
+`place` and `start` for one module after the other. `remove_lost` and `settings`
+use those words as `module` and `place` as `phase`, with no folders. Before the
+first `here` the service stops every module whose data is exchanged while it is
+stopped, also those that the backup has nothing for. Opening `start` lets a
+module go and starts it. A module that was switched off before gets no `start`:
+it stays off and takes its data over when the person switches it on. A module
+with `how: "running"` has nothing after `place`, and `how: "nothing"` no steps.
+
+What follows a refusal or a lost driver:
+
+- A refused `place` or `start` of a stopped module gives `undo` for it next. It's
+  then left out, with every module that comes `after` it, and stays held.
+- A refused `here` or a refused `ready` stops the run.
+- When a new driver takes the run over, the service closes an open step with
+  `interrupted`. The same phase comes again. A `place` of a stopped module is
+  undone first and tried once more; the second time counts as a refusal. A
+  resume starts that count again.
+
+`restore.stop` lets the step that is open finish, or end by itself with the code
+`stopped`. Without a driver the run stops at once. Modules that hold half a
+restore stay held, and the others start again. `here`, `prepare` and `check`
+change nothing, so a stop before the first `place` lets every module go.
+
+`restore.undo` is offered for a stopped, partial, expired or finished run that
+has something to take back. The question names the computer and the time of the
+restore, and says that what was done with the restored data since is taken back,
+too. A yes is kept before any module stops, so nobody is asked twice, also after
+a restart of the service. The settings come first, then the modules in reverse
+order. An undo that is refused stops the run, and it can be asked for again. A
+module with `how: "running"` keeps its data, and `lost_removed` stays true.
+
+Only one run at a time runs or holds modules. `restore.begin`, `restore.resume`
+and `restore.undo` refuse with `restore_open` otherwise, before the question and
+again when the yes is kept. The same answer comes while another question is open.
+When a run places its first data, the runs before it can't be taken back any more.
+
+What a restore replaced is kept for 30 days from its end, and a finished run can
+be taken back that long. Dismissing a finished run ends that, and its folders go
+after a day, unless the question had named a store that nobody could read. The
+service remembers these folders by volume and file id. The clean-up deletes only
+those, follows no link and enters no other mount. It leaves everything else and
+writes a line to the log.
+
+Direct clients and registered modules (also on an inherited connection) can
+send `restore.active`, `restore.run {run}` and `restore.formats` on channel 0.
+`restore.active` returns `{op, run?}`. `restore.run` returns
+`{op, run, state, confirmed_at_ms?, plan_sha256?, plan?, step?, finished}`, with `step`
+in the form `{module, phase, folder?, undo?, document_sha256?, storage?}`.
+When present, `storage` is the module's `HELLO_ACK` descriptor:
+`{module_id, storage_namespace:"default", isolation:{kind:"module"}, backend:{backend:"sqlite",path}}`.
+It is omitted for `settings` and `remove_lost`, or when central storage is not
+configured. Only `running`
+has an open step. `finished` lists closed steps in closure order as
+`{module, phase, status, code?, counts}` with `status` either `done` or `refused`.
+`counts` is always present. At most one result for a module and phase counts.
+Opening a step again, taking its data back, or a resume after a refusal sets
+`counts: false` on the results that no longer hold. No row is removed.
+If the service exits after committing a result but before the caller gets its
+reply, the result stays in this list. Only `running`
+allows a module to act, and only in its own step: the other states are
+`finished`, `stopped` and `expired`. A registered module not named in the plan
+gets `not_in_plan`, subject to the exceptions below. The registered Backup and Restore module reads
+the whole reply, including the step for any module, so it can fill that
+module's private folder with its backup entries and restore document.
+The registered Credential Vault (`claustrum`) can read the confirmed plan of
+a running restore even without a row, including before the first step. It
+uses the plan and its hash to supply the key for that backup. The Credential
+Vault sees only its own `step` and `finished` rows.
+`restore.formats` returns `{op, modules}`, with rows
+`{module, version, stores, formats}` from the installed releases.
+While the `remove_lost` step is open, `callosum`, `entorhinal`, `account` and
+`engram` can read that step and the confirmed plan even without a row, so
+each can identify the account entry it is allowed to remove.
+
+Only the registered Backup and Restore module can send
+`restore.backup_ready {run, manifest_id, commit_hash}` or
+`restore.prepared {run, module, folder, document_sha256}`. Until the former
+matches the confirmed backup, the driver's `done` for `ready` is refused with
+`backup_not_ready`. The latter ties a prepared folder to the
+document it contains. Folders are private and inside `restores/<run>/`.
+
+`restore.status` returns `{op, run?, recent, todo?}`:
+
+- `run` is the running restore, or the newest one that still needs a decision.
+  It carries `run`, `state`, `lost: {name, this_computer}`, `started_at_ms`,
+  `confirmed_at_ms`, `ended_at_ms?`, `expires_at_ms`, `step?: {phase, module?}`,
+  `changed`, `lost_removed`, `alive`, `can`, `modules`, `causes` and `summary?`.
+  Its display state is `running`, `stopped`, `partial`, `done`, `undone` or
+  `expired`. `changed` and `lost_removed` are facts from the service's record;
+  use them to say what has changed. `alive` says that a driver is
+  connected. A running restore without one was cut off and can continue.
+  Offer only the actions named in `can`: `stop` calls `restore.stop`,
+  `try_again` calls `restore.resume`, `undo` calls `restore.undo` and
+  `dismiss` calls `restore.dismiss`. The last one releases any remaining held
+  modules, leaves a short row in `recent`, and puts away the to-do list.
+  A finished run with a to-do list can also be dismissed.
+- `modules` has rows `{module, state, done_bytes?, total_bytes?, causes?}` in
+  plan order. States are `waiting`, `held`, `preparing`, `prepared`, `placing`,
+  `back`, `left_out` and `as_before`. Bytes are the numbers of the
+  last `restore.progress` of this driver. `causes` of a module are those of its
+  refusal; `causes` of the run concern the run as a whole. A cause has `code`,
+  `group`, and optionally `module`, `values` and `started`. `summary` is a
+  plain sentence for readers that don't use causes.
+- `recent` is the newest ten ended runs, newest first. Each row has `run`,
+  `state`, `lost: {name}`, `started_at_ms`, `ended_at_ms`, `changed` and
+  `lost_removed`. No row in status or watch includes a plan or the raw log.
+- `todo` is `{run, rows}` with rows `{id, module, code, group, values, done}`.
+  Confirming a new restore puts the list of the earlier one away.
+  The code, group and typed values follow the same rules as causes; a row
+  belongs to a module of the plan or to `ck`. Each row must carry a valid group. A client can
+  mark a row with `restore.todo {id, done}`. The registered Connected Devices
+  module can call `restore.status`, `restore.watch` and `restore.todo` for
+  paired phones, including marking any row. Every other registered module can
+  call only `restore.todo {run, code, done}`: it marks its own rows of that run with that
+  code, for example
+  when the person has done there what the row asks for. Without such a row the
+  answer is `run_unknown`, also after the list was put away. Then there is nothing
+  left to mark.
+
+`restore.watch` sends a channel-0 `STREAM_DATA` snapshot
+`{"kind":"status","status":{…}}` immediately, with the same fields as
+`restore.status` except `op`. A change of the record and new
+progress wake the watch; it never polls. Cancel with channel-0 `CANCEL` as for update
+watches. Readers skip unknown members and preserve unknown display words.
+
+Other successful mutations reply `{op}`. Refusals use the standard error
+body with `code`, `message` and, where useful, facts in `detail`. A route to a
+held module is refused with `target_unavailable` and
+`detail: {"reason":"restoring","expected_back":false}`; the catalog and
+`supervisor.list` report `restoring`.
+
+See the recorded [restore samples](../vectors/restore-run-v1/README.md).
+
 ### Signing key list
 
-`trust.keys_get` returns CortexKit's signed list of signing keys. The daemon only
-delivers it: the caller verifies the signature itself before it uses a key. It
+CortexKit signs what a program accepts from its servers, such as the model
+catalog, the versions of other harnesses and the key of an account. A signed list
+names the keys that count for each purpose, so a key can be replaced or withdrawn
+without a new version of every program. `cortexkit.io` serves it at
+`/.well-known/cortexkit-keys.json`. The daemon keeps the newest one that it has
+seen in `<data folder>/trust/fleet-root-1/` and asks for a newer one after each
+[update check](#update-checks).
+
+`trust.keys_get` returns that list. The daemon only
+delivers it: the caller verifies the signature itself before it uses a key, with
+the root key that it has built in (`cortexkit-trust`). It
 serves clients and [modules](#5-module-requests-to-the-daemon) with the same
 request and the same reply:
 
@@ -356,6 +622,10 @@ request and the same reply:
 ```
 
 `envelope` holds the exact text of the signed list, or `null` if none is stored.
+Then go by the keys that you have built in. No list is stored while Third-Party
+Harnesses 0.1.0 is installed: once the list's folder exists, that version accepts
+no list of harness versions any more. The first list comes when the module has
+been updated.
 A reply without a refresh has `source: "local"`. A reply to a refresh has the
 outcome in `refresh`:
 
@@ -379,16 +649,19 @@ that time returns the stored list with `unchanged`, or `failed` if the last
 request failed. A refresh can take 30 seconds and doesn't hold up other requests.
 
 `busy` means that another program holds the store at the moment; try again.
-`local_state_damaged` means that the stored list can't be verified.
+`local_state_damaged` means that the stored list can't be verified. The next
+refresh replaces it with the server's, unless that one is older than what the
+damaged files still say.
 
-Only a daemon that is built with the `key-list` feature and has a source for the
-list serves the operation and names it in `subc_ops`. Released daemons have
-neither. Every other daemon answers a client with `unknown_control_op`, as for any
-operation that it doesn't know. Samples are in
+Daemons serve the operation from core 0.25.55 on. An older one, and one that keeps
+no list, doesn't name it to a client in `subc_ops` and answers `unknown_control_op`,
+as for any operation that it doesn't know. Samples are in
 [`trust-keys-get-v1`](../vectors/trust-keys-get-v1/README.md). Tests:
 `key_list_refresh_is_only_for_the_desktop_app` (`crates/subc-daemon/src/control/key_list_tests.rs`),
-`key_list_answers_clients_with_the_modules_bytes` (`crates/subc-daemon/src/control/key_list_tests.rs`) and
-`concurrent_refreshes_share_one_advance_and_immediate_repeats_are_throttled` (`crates/subc-core/src/setup/key_list/tests.rs`).
+`key_list_answers_clients_with_the_modules_bytes` (`crates/subc-daemon/src/control/key_list_tests.rs`),
+`concurrent_refreshes_share_one_advance_and_immediate_repeats_are_throttled` (`crates/subc-core/src/setup/key_list/tests.rs`),
+`a_first_list_waits_until_third_party_harnesses_can_read_it` (`crates/subc-core/src/setup/key_list/tests.rs`) and
+`every_check_asks_for_newer_signing_keys_whatever_it_found` (`crates/subc-daemon/src/updates/tests/process.rs`).
 
 ### Module-control approval
 
@@ -3991,7 +4264,7 @@ They do not count other replies or timeouts as failures.
  | `supervisor.live_roots` | Request | Count live and pending routes per canonical project root, also including the workdir of each bound scoped route. A route contributes once when both paths match. |
  | `config.fleet_deliver` | Request | Deliver fleet setting records with the fleet's device keys; reserved key registry module only (section 5.2). |
  | `config.edit_note` | Request | Say who changed a settings file; the Agent Foundational Toolkit only ([Who changed a settings file](#who-changed-a-settings-file)). |
-| `trust.keys_get` | Request | Return the stored signed list of CortexKit signing keys, or refresh it first with `"refresh":true`. [Signing key list](#signing-key-list) has the request, the reply and when a daemon serves the operation. A daemon that is built with the `key-list` feature but has no source for the list refuses a module with `not_available`. |
+| `trust.keys_get` | Request | Return the stored signed list of CortexKit signing keys, or refresh it first with `"refresh":true`. [Signing key list](#signing-key-list) has the request, the reply and when a daemon serves the operation. A daemon that keeps no list refuses a module with `not_available`. |
 | `scope.sync`, `scope.apply`, `scope.describe` | Request | Register, change and read scopes. See [`scopes.md`](scopes.md). |
 | `scope.watch` | Subscription | Snapshot and follow the lifetime of selected scope epochs (below). |
 | `config.declare`, `config.get`, `config.applied` | Request | Declare a settings schema, fetch an approved or live view, and acknowledge a delivered attempt. |
@@ -4418,6 +4691,11 @@ phrase owner (`subc` or the asking module's registered ID) and omits the member
 if its JSON value exceeds 4,096 bytes. The paired review and its digest do not
 include `words` and do not change. See the
 [relay samples](../vectors/operator-confirm-words-v1/README.md).
+
+In Rust, a module asks with `ModuleHandle::ask_operator` and
+`OperatorQuestion::words`, or with `confirm_operator_review_in_words`. In
+TypeScript, `confirmOperator` and `confirmOperatorReview` take `words` as their
+last argument. Both leave the phrase out when the service doesn't read it.
 
 #### Operator review
 

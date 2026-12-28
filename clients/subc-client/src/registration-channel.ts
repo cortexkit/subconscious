@@ -1,4 +1,4 @@
-import { native, type Native, type NativeChannel } from "@cortexkit/subc-client/registration-native";
+import { native, type Native, type NativeChannel } from "./registration-loader.js";
 import { Duplex } from "node:stream";
 import { ClaimBroker, ClaimError, readClaimRefusal, readClaimPresentReply } from "./claim.js";
 import { SubcSocket } from "./socket.js";

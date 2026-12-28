@@ -57,6 +57,12 @@ impl ControlHandler {
 
     pub(super) fn module_hello_capabilities(&self, advertise_app_launch: bool) -> Vec<String> {
         let mut capabilities = self.capabilities_with_settings();
+        if self.offers_restores() {
+            capabilities.push(subc_protocol::restore::RESTORE_RUN_CAPABILITY.into());
+        }
+        if self.supervisor.machine_copy.is_some() {
+            capabilities.push(subc_control::machine::CAPABILITY.into());
+        }
         // Only a module can send this request, so clients aren't told about it.
         capabilities.push(subc_protocol::session::OPERATOR_CONFIRM_ANSWER_AT_CAPABILITY.to_owned());
         capabilities.push(subc_protocol::session::OPERATOR_CONFIRM_WORDS_CAPABILITY.to_owned());

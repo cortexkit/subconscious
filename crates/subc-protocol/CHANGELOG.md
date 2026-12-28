@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.40.23
+
+- Add the module-facing `restore-run/v1` control bodies and re-export the shared restore plan and run shapes.
+- `TrustKeysGet`, `TrustKeysReply` and their types no longer need the feature `key-list`, which has no effect any more.
+
 ## 0.40.22
 
 - `consent::CONSENT_STRICT_V1` (`consent.strict/v1`): the control op name by which an approval surface says that a yes counts only for what the person could see. The service sends settings cards to no other surface.

@@ -13,6 +13,7 @@ use subc_control::{
     SupervisorHealthStatus, TerminalDisposition, TerminalEntry, TerminalExitKind, TerminalHistory,
 };
 
+use crate::machine::Held;
 use crate::setup::{
     callosum::{self, Hub},
     Component,
@@ -226,6 +227,26 @@ pub(super) fn locked_vault(
         )
         .with_origin(health.causes(), vault),
     )
+}
+
+pub(super) const COMPUTER_COPIED: &str = "service.copied_computer";
+pub(super) const COMPUTER_REPLACED: &str = "service.replaced_computer";
+
+/// Nothing runs until the person says which of two computers counts. That is one
+/// problem of this computer, and every stopped module follows from it.
+pub(super) fn held_computer(modules: &[SupervisorEntry]) -> Option<Finding> {
+    let held = Held::in_entries(modules)?;
+    let id = match held {
+        Held::Copied => COMPUTER_COPIED,
+        Held::Replaced => COMPUTER_REPLACED,
+    };
+    let evidence = json!({"code": held.code(), "command": "ck machine"});
+    let finding = Finding::new(id, Layer::Service, Severity::Error, held.line(), evidence);
+    Some(finding.because(held.cause()))
+}
+
+pub(super) fn is_held_computer(finding: &Finding) -> bool {
+    [COMPUTER_COPIED, COMPUTER_REPLACED].contains(&finding.id.as_str())
 }
 
 pub(super) fn missing_hub(
@@ -455,6 +476,10 @@ pub(super) fn classify(
         Finding::new(key, Layer::Module, severity, one_line(&summary), evidence).for_module(id)
     };
 
+    if Held::of_entry(module).is_some() {
+        // One finding speaks for all of them.
+        return Vec::new();
+    }
     if !module.enabled {
         return if stopped_by_operator(module) {
             vec![finding(

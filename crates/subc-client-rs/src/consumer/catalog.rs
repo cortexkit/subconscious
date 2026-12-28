@@ -235,9 +235,10 @@ pub enum CapabilityProvider {
     /// No installed module offers it, or the ones that do are switched off in the settings.
     NotOffered,
     /// The service can't say at the moment: it is still adding or removing
-    /// modules, or it doesn't know yet what a new one offers. Ask again, for
-    /// example after the next event of [`SubcConsumer::catalog_watch`]. Don't
-    /// take this for [`Self::NotOffered`].
+    /// modules, or one that starts now hasn't said yet what it offers. Ask again,
+    /// for example after the next event of [`SubcConsumer::catalog_watch`]. Don't
+    /// take this for [`Self::NotOffered`]. A module that never said it and has
+    /// failed or was stopped doesn't count.
     Unknown,
     /// Nobody who runs offers it, and this older service lists only what runs. It
     /// never says more, so waiting for its answer doesn't help. Until 0.52.37
@@ -291,9 +292,13 @@ fn provider_when_none_is_listed(
     if !away.is_empty() {
         return Ok(CapabilityProvider::Away(away));
     }
+    // Only a module that is on its way up can still turn out to offer it. One that
+    // failed or stands still would keep the question open for good.
     let undeclared = all.modules.iter().any(|module| {
-        !module.is_running()
-            && module.configured_enabled != Some(false)
+        matches!(
+            module.state,
+            Some(CatalogState::Starting | CatalogState::Restarting)
+        ) && module.configured_enabled != Some(false)
             && module.capabilities.is_none()
     });
     Ok(match all.catalog_complete {

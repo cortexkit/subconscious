@@ -10,15 +10,45 @@ const OWNER: &str = "subc";
 const MODULE: &[StaticValueSpec] = &[StaticValueSpec::thing("module", ThingOf::MODULE)];
 const UNTIL: &[StaticValueSpec] = &[StaticValueSpec::new("until", ValueType::Time)];
 
+pub(crate) const COPIED_COMPUTER_MESSAGE: &str =
+    "This CortexKit was copied from another computer. Say which one counts: ck machine";
+pub(crate) const REPLACED_COMPUTER_MESSAGE: &str =
+    "Another computer took this one's place. Say what should happen here: ck machine";
+pub(crate) const COPIED_COMPUTER: Definition = Definition::new(
+    subc_control::machine::COPIED_COMPUTER,
+    Group::OTHER,
+    COPIED_COMPUTER_MESSAGE,
+);
+pub(crate) const REPLACED_COMPUTER: Definition = Definition::new(
+    subc_control::machine::REPLACED_COMPUTER,
+    Group::OTHER,
+    REPLACED_COMPUTER_MESSAGE,
+);
+
 pub(crate) const UPDATE_CUT_OFF: Definition = Definition::new(
     "update_cut_off",
     Group::OTHER,
     "The updater stopped without reporting an outcome. Start the update again to finish or undo what was left.",
 );
 
+pub(crate) const CONTINUE_NO_PROGRESS: Definition = Definition::new(
+    "continue_no_progress",
+    Group::DEFECT,
+    "A restore was started again three times and finished no step. Continue it, or take it back.",
+);
+pub(crate) const MODULE_NOT_STOPPED: Definition = Definition::new(
+    "module_not_stopped",
+    Group::DEFECT,
+    "A part of CortexKit didn't stop, so its data could not be exchanged. Continue the restore to try again.",
+);
+
 pub(crate) const PART_BUSY: Definition = Definition::new(
     "part_busy", Group::WAIT,
     "The part cannot take this request while other work or recovery is in progress. Try again shortly.",
+).with_values(MODULE);
+pub(crate) const PART_COMING_BACK: Definition = Definition::new(
+    "part_coming_back", Group::WAIT,
+    "A backup is being brought back on this computer, and the part starts again when its data is back. Requests to it are refused until then.",
 ).with_values(MODULE);
 pub(crate) const PART_NEEDS_UPDATE: Definition = Definition::new(
     "part_needs_update", Group::UPDATE,
@@ -190,7 +220,11 @@ pub(crate) mod tests {
         const LIST: StaticCauseList = StaticCauseList::new(
             OWNER,
             &[
+                CONTINUE_NO_PROGRESS,
+                COPIED_COMPUTER,
+                MODULE_NOT_STOPPED,
                 PART_BUSY,
+                PART_COMING_BACK,
                 PART_NEEDS_UPDATE,
                 PART_NOT_INSTALLED,
                 PART_SETTINGS_UNREADABLE,
@@ -198,6 +232,7 @@ pub(crate) mod tests {
                 PART_STOPPED,
                 PART_SWITCHED_OFF,
                 PART_WAITS_FOR_SETTINGS,
+                REPLACED_COMPUTER,
                 UPDATE_CUT_OFF,
                 VERIFY_ANOTHER_OPEN,
                 VERIFY_DECLINED,

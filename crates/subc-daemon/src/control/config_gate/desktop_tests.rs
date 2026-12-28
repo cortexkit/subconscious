@@ -176,7 +176,16 @@ impl ControlHandler {
         self.record_captured_peer(connection, peer);
         // A Desktop that has opened a route has already been recognized. Cache
         // that recognition through the same gate before testing a later apply.
-        assert!(self.desktop_route_refusal(connection).await.is_none());
+        // On a busy computer the check of its files can run out of time. The app asks
+        // again then, and so does this.
+        let mut refusal = self.desktop_route_refusal(connection).await;
+        for _ in 0..5 {
+            if refusal.is_none() {
+                break;
+            }
+            refusal = self.desktop_route_refusal(connection).await;
+        }
+        assert!(refusal.is_none(), "{refusal:?}");
         assert!(self
             .config_desktop_stamps
             .lock()

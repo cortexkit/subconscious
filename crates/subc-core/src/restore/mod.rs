@@ -1,0 +1,189 @@
+//! Plans and drives a restore without granting any authority to a backup folder.
+
+mod account;
+mod backup;
+mod backup_run;
+mod cli;
+mod control;
+mod copy;
+mod cut;
+mod drive;
+mod host;
+mod journal;
+mod plan;
+pub(crate) mod program;
+mod run_cli;
+#[cfg(test)]
+mod tests;
+mod wait;
+
+pub use cli::dispatch;
+
+use std::{borrow::Cow, collections::BTreeMap, fmt, sync::LazyLock};
+
+use cortexkit_causes::CauseList;
+use serde_json::Value;
+use subc_protocol::session::Causes;
+
+const CAUSE_OWNER: &str = "ck";
+const CAUSE_LIST: &str = include_str!("../../causes-ck.json");
+/// The refusals that every part shares, with a sentence for each.
+static SHARED_REFUSALS: LazyLock<CauseList> = LazyLock::new(|| {
+    CauseList::parse(cortexkit_restore::causes::CAUSE_LIST_JSON).expect("valid restore causes")
+});
+static CAUSE_CATALOG: LazyLock<CauseList> =
+    LazyLock::new(|| CauseList::parse(CAUSE_LIST).expect("valid ck cause catalog"));
+
+#[derive(Debug)]
+struct Refusal {
+    code: String,
+    message: Box<str>,
+    /// Whether `message` is the part's own sentence, not one that stands in for it.
+    in_its_words: bool,
+    module: Option<String>,
+    module_owns_cause: bool,
+    values: BTreeMap<String, Value>,
+    causes: Vec<subc_control::restore::Cause>,
+}
+
+impl Refusal {
+    fn new(code: &str, message: &'static str) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            in_its_words: false,
+            module: None,
+            module_owns_cause: false,
+            values: BTreeMap::new(),
+            causes: Vec::new(),
+        }
+    }
+
+    fn in_module(mut self, module: &str) -> Self {
+        self.module = Some(module.into());
+        self
+    }
+
+    fn from_module(code: &str, message: &'static str, module: &str) -> Self {
+        let mut refusal = Self::new(code, message).in_module(module);
+        refusal.module_owns_cause = true;
+        refusal
+    }
+
+    fn with_causes_from(mut self, object: Option<&Value>) -> Self {
+        if let Some(causes) = object.and_then(Causes::from_object) {
+            self.causes = causes.into_vec();
+        }
+        self
+    }
+
+    fn fallback_cause(&self) -> subc_control::restore::Cause {
+        use subc_control::restore::Cause;
+        let (owner, group) = if self.module_owns_cause {
+            (self.module.as_deref().unwrap_or(CAUSE_OWNER), "other")
+        } else {
+            let group = CAUSE_CATALOG
+                .causes
+                .iter()
+                .find(|row| row.code == self.code)
+                .map_or("other", |row| row.group.as_str());
+            (CAUSE_OWNER, group)
+        };
+        let mut cause = Cause::new(self.code.clone(), group).with_module(owner);
+        if self.code == "data_on_other_disk" && !self.module_owns_cause {
+            if let Some(module) = &self.module {
+                cause.values.insert(
+                    "module".into(),
+                    subc_control::restore::CauseValue::thing(module),
+                );
+            }
+        }
+        for (name, value) in &self.values {
+            if let Ok(value) = serde_json::from_value(value.clone()) {
+                let value = match name.as_str() {
+                    "needed_bytes" | "free_bytes" => self.values[name]
+                        .as_u64()
+                        .map_or(value, subc_control::restore::CauseValue::size),
+                    _ => value,
+                };
+                cause.values.insert(name.clone(), value);
+                if cause.check().is_err() {
+                    cause.values.remove(name);
+                }
+            }
+        }
+        cause
+    }
+
+    fn into_causes(self) -> Vec<subc_control::restore::Cause> {
+        if self.causes.is_empty() {
+            return vec![self.fallback_cause()];
+        }
+        self.causes
+    }
+
+    fn cause_rows(&self) -> Cow<'_, [subc_control::restore::Cause]> {
+        if self.causes.is_empty() {
+            Cow::Owned(vec![self.fallback_cause()])
+        } else {
+            Cow::Borrowed(&self.causes)
+        }
+    }
+}
+
+fn part_name(module: &str) -> String {
+    subc_daemon::cortexkit_modules::display_name(module)
+        .map_or_else(|| one_line(module), str::to_owned)
+}
+
+fn one_line(text: &str) -> String {
+    text.chars().flat_map(|ch| {
+        if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            ch.escape_default().collect::<Vec<_>>()
+        } else {
+            vec![ch]
+        }
+    }).collect()
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use crate::setup::presentation::rough_size;
+        let part = self.module.as_deref().map(part_name);
+        match (self.in_its_words, &part) {
+            (true, Some(part)) => write!(out, "{part}: {}", one_line(&self.message))?,
+            (_, Some(part)) => write!(out, "{} ({part})", self.message)?,
+            (_, None) => out.write_str(&self.message)?,
+        }
+        if self.module_owns_cause && !self.in_its_words {
+            let mut shared = SHARED_REFUSALS.causes.iter();
+            match shared.find(|cause| cause.code == self.code) {
+                Some(cause) => write!(out, " {}", cause.about)?,
+                None => write!(out, " Reason: {}.", one_line(&self.code))?,
+            }
+        }
+        let bytes = |name: &str| self.values.get(name).and_then(Value::as_u64);
+        let room = bytes("needed_bytes").zip(bytes("free_bytes"));
+        if let Some((needed, free)) = room {
+            let (needed, free) = (rough_size(needed), rough_size(free));
+            write!(out, " It needs {needed}, and {free} are free.")?;
+        }
+        for (name, value) in &self.values {
+            match (name.as_str(), value) {
+                ("needed_bytes" | "free_bytes", _) if room.is_some() => {}
+                ("modules", Value::Array(modules)) => {
+                    let parts: Vec<_> = modules
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(part_name)
+                        .collect();
+                    write!(out, " Parts: {}.", parts.join(", "))?;
+                }
+                // The part's sentence has said it already.
+                _ if self.in_its_words => {}
+                _ => write!(out, " {}: {}", one_line(name), one_line(&value.to_string()))?,
+            }
+        }
+        Ok(())
+    }
+}

@@ -6,7 +6,7 @@ use std::process;
 use super::super::ck_external::dispatch_external;
 use super::super::{
     ck_hub, ck_setup_cli, ck_terminal_confirm, ck_upgrade_cli, ck_upgrade_in_place::staged,
-    doctor_cli, inline_actions, setup,
+    doctor_cli, inline_actions, machine_cli, setup,
 };
 use super::schema::{CommandSpec, OptionSpec, COMMANDS, GLOBALS, HELP, ROOT, VERSION};
 use super::{discover_external_domains, is_builtin_domain, topic_help};
@@ -404,6 +404,20 @@ pub(in super::super) async fn dispatch_early(argv: &[OsString], ckni: bool) {
     }
     if let Some(code) = ck_hub::stream::invocation(argv, ckni).await {
         process::exit(code);
+    }
+    if let Some(code) = machine_cli::stream::invocation(argv, ckni).await {
+        process::exit(code);
+    }
+    if !ckni {
+        if let Some(code) = subc_core::restore::dispatch(
+            argv.get(1..).unwrap_or_default(),
+            ck_terminal_confirm::prepare_for_request,
+        )
+        .await
+        {
+            ck_terminal_confirm::finish();
+            process::exit(code);
+        }
     }
     let early = if ckni {
         Early::Run

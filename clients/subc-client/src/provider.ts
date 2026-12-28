@@ -1031,13 +1031,22 @@ export class SubcProvider {
     return recorded;
   }
 
-  /** Confirm one unchanged write on this route using only the legacy summary. Never retried. */
-  async confirmOperator(summary: string, route: RouteHandle, operation?: string): Promise<void> {
-    await this.confirmOperatorRequest(route, operation, { summary });
+  /**
+   * Confirm one unchanged write on this route using only the legacy summary. Never retried.
+   * `words` is the same question as a phrase object of `cortexkit-causes`, for the person's language.
+   * Its English text must be exactly the summary. A service that doesn't read phrases isn't sent any.
+   */
+  async confirmOperator(summary: string, route: RouteHandle, operation?: string, words?: unknown): Promise<void> {
+    await this.confirmOperatorRequest(route, operation, { summary }, words);
   }
 
-  /** Confirm one unchanged review on this route. Never retried or downgraded to a summary. */
-  async confirmOperatorReview(review: OperatorReview, route: RouteHandle, operation?: string): Promise<OperatorReviewConfirmation> {
+  /**
+   * Confirm one unchanged review on this route. Never retried or downgraded to a summary.
+   * `words` is the review's title as a phrase object, as for `confirmOperator`.
+   */
+  async confirmOperatorReview(
+    review: OperatorReview, route: RouteHandle, operation?: string, words?: unknown,
+  ): Promise<OperatorReviewConfirmation> {
     this.checkControlSendAllowed();
     if (!this.supportsOperatorReview()) {
       throw new SubcProviderError("operator review is not supported by the daemon", "not_supported", "not_sent");
@@ -1052,7 +1061,7 @@ export class SubcProvider {
       throw new SubcProviderError("invalid operator review document", "invalid_control_body", "not_sent");
     }
 
-    const reply = await this.confirmOperatorRequest(route, operation, { summary: snapshot.title, review: snapshot });
+    const reply = await this.confirmOperatorRequest(route, operation, { summary: snapshot.title, review: snapshot }, words);
     const confirmed = readOperatorReviewConfirmation(reply);
     if (!confirmed) throw new SubcProviderError("invalid operator review confirmation", "protocol_error");
     return confirmed;
@@ -1062,6 +1071,7 @@ export class SubcProvider {
     route: RouteHandle,
     operation: string | undefined,
     content: { summary: string; review?: OperatorReview },
+    words: unknown,
   ): Promise<unknown> {
     this.checkControlSendAllowed();
     this.assertLiveHandle(route);
@@ -1076,6 +1086,7 @@ export class SubcProvider {
     const bytes = encodeJson({
       op, route_channel: route.channel, route_epoch: route.epoch, ...content,
       ...(operation === undefined ? {} : { kind: "operation", operation }),
+      ...(words !== undefined && this.subcCapabilities.includes("operator-confirm-words/v1") ? { words } : {}),
     });
     const response = await this.sendControlRequest(op, bytes, {
       timeoutMs: OPERATOR_CONFIRM_TIMEOUT_MS, withdrawOnTimeout: true, privateRefusal: isReview,

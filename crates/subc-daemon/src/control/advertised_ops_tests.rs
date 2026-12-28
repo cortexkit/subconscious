@@ -98,46 +98,6 @@ async fn staged_upgrade_capabilities_follow_the_platform_not_the_runtime() {
         .unwrap();
 }
 
-#[cfg(not(feature = "key-list"))]
-#[tokio::test]
-async fn a_default_build_neither_advertises_nor_answers_the_key_list_operation() {
-    use super::super::tests::{hello_frame, hello_via_sink, route_ctx};
-    use subc_protocol::{ModuleHelloAckBody, PROTOCOL_VERSION};
-
-    const OP: &str = "trust.keys_get";
-    let handler = ControlHandler::default();
-    let (module, mut rx) = route_ctx(crate::ConnectionId::new(1));
-    let ack = hello_via_sink(
-        &handler,
-        &module,
-        &mut rx,
-        hello_frame("fixture", PROTOCOL_VERSION, 1),
-    )
-    .await;
-    let ack: ModuleHelloAckBody = serde_json::from_slice(&ack.body).unwrap();
-    assert!(!ack.subc_ops.is_empty());
-    assert!(!ack.subc_ops.iter().any(|op| op == OP));
-    let body = serde_json::to_vec(&json!({ "op": OP })).unwrap();
-    let frame = Frame::build(FrameType::Request, control_flags(), 0, 0, 2, body).unwrap();
-    let replies = handler.handle_control_frame(&module, frame).await.unwrap();
-    assert_eq!(replies.len(), 1);
-    assert_eq!(replies[0].header.ty, FrameType::Error);
-    let error: ErrorBody = serde_json::from_slice(&replies[0].body).unwrap();
-    assert_eq!(error.code, "unsupported_control_frame");
-
-    let (client, _rx) = route_ctx(crate::ConnectionId::new(2));
-    let ask = |op: &str| {
-        let body = serde_json::to_vec(&json!({ "op": op })).unwrap();
-        let frame = Frame::build(FrameType::Request, control_flags(), 0, 0, 3, body).unwrap();
-        let replies = handler.handle_control_frame(&client, frame);
-        async move { serde_json::from_slice::<Value>(&replies.await.unwrap()[0].body).unwrap() }
-    };
-    let described = ask(ops::SERVER_DESCRIBE).await;
-    let listed = described["subc_ops"].as_array().unwrap();
-    assert!(!listed.is_empty() && !listed.contains(&json!(OP)));
-    assert_eq!(ask(OP).await["code"], "unknown_control_op");
-}
-
 #[tokio::test]
 async fn retired_policy_root_operations_are_not_advertised_or_served() {
     use super::super::tests::{hello_frame, hello_via_sink, route_ctx};

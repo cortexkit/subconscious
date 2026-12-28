@@ -1,0 +1,1 @@
+{"causes":[{"code":"remove_lost_unavailable","group":"sign_in","module":"ck"}],"changed":false,"outcome":"stopped","schema":"ck.restore.event/v1","seq":1,"type":"ended"}

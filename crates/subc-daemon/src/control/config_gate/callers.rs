@@ -15,7 +15,7 @@ impl ControlHandler {
     /// Whether the caller belongs to one of the supervised modules, or can't be
     /// placed. The Alfonso app never does, whoever started it, and neither does a
     /// program that it started for the person.
-    pub(super) async fn caller_is_a_modules(&self, connection: ConnectionId) -> bool {
+    pub(in crate::control) async fn caller_is_a_modules(&self, connection: ConnectionId) -> bool {
         if self
             .forwarding
             .module_endpoint_for_connection(connection)

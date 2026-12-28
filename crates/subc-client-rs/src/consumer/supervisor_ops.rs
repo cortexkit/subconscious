@@ -60,6 +60,12 @@ pub struct ServerDescription {
     pub capability_requirements: Vec<CapabilityRequirementStatus>,
     /// Absent from daemons that predate the field.
     pub machine_id: Option<String>,
+    /// The installation's salted system fingerprint, when known.
+    pub system: Option<String>,
+    /// When this computer most recently took the old one's place.
+    pub counts_since_ms: Option<u64>,
+    /// When this computer most recently took back its place after being replaced.
+    pub counts_again_ms: Option<u64>,
     /// The configuration file the daemon reads, as the daemon names it (never
     /// canonicalized). Absent when the daemon predates the field, was started
     /// without a reloadable config file, or reads a relative path.
@@ -565,6 +571,9 @@ impl SubcConsumer {
                 build_lock_digest,
                 capability_requirements,
                 machine_id,
+                system: reply.machine.system,
+                counts_since_ms: reply.machine.counts_since_ms,
+                counts_again_ms: reply.machine.counts_again_ms,
                 config_path,
                 disk: disk.map(|disk| *disk),
                 operator_prompt: reply.operator_prompt,

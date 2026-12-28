@@ -867,6 +867,9 @@ describe("SubcClient capability resolution", () => {
       [[other], false, { status: "unknown" }],
       [[other], undefined, { status: "older_service" }],
       [[other, undeclared], true, { status: "unknown" }],
+      [[other, { ...undeclared, state: "restarting" }], true, { status: "unknown" }],
+      // Waiting for these would last for good.
+      [[other, { ...undeclared, state: "failed" }, { ...undeclared, module_id: "resting", state: "stopped" }], true, { status: "not_offered" }],
     ] as const) {
       const { connFile } = tempConnectionFile();
       const daemon = await startFakeDaemon({

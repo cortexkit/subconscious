@@ -1,0 +1,121 @@
+//! One question to the person before a write, with everything that may go with it.
+
+use super::*;
+
+use subc_protocol::session::OPERATOR_CONFIRM_WORDS_CAPABILITY;
+
+/// What [`ModuleHandle::ask_operator`] asks.
+#[derive(Debug, Clone)]
+pub struct OperatorQuestion {
+    summary: String,
+    words: Option<serde_json::Value>,
+    kind: Option<OperatorConfirmKind>,
+    operation: Option<String>,
+    pub(super) at_this_computer: bool,
+}
+
+impl OperatorQuestion {
+    /// The question as one English sentence. Every service can show it.
+    pub fn new(summary: impl Into<String>) -> Self {
+        Self {
+            summary: summary.into(),
+            words: None,
+            kind: None,
+            operation: None,
+            at_this_computer: false,
+        }
+    }
+
+    /// The same question as a phrase object of `cortexkit-causes`, so that it can be
+    /// shown in the person's language. Its English text must be exactly the summary;
+    /// otherwise the summary is shown. A service that doesn't read phrases isn't sent any.
+    #[must_use]
+    pub fn words(mut self, words: serde_json::Value) -> Self {
+        self.words = Some(words);
+        self
+    }
+
+    /// Name the management operation, as [`ModuleHandle::confirm_operation`] does.
+    #[must_use]
+    pub fn operation(mut self, operation: impl Into<String>) -> Self {
+        self.kind = Some(OperatorConfirmKind::Operation);
+        self.operation = Some(operation.into());
+        self
+    }
+
+    /// Ask about pairing or enrolling, as [`ModuleHandle::confirm_enrollment`] does.
+    #[must_use]
+    pub fn enrollment(mut self) -> Self {
+        self.kind = Some(OperatorConfirmKind::Enrollment);
+        self.operation = None;
+        self
+    }
+
+    /// Only a person at this computer may answer, as with
+    /// [`ModuleHandle::confirm_at_this_computer`].
+    #[must_use]
+    pub fn at_this_computer(mut self) -> Self {
+        self.at_this_computer = true;
+        self
+    }
+
+    fn request(self, route: &RouteHandle) -> OperatorConfirmRequest {
+        let mut request = OperatorConfirmRequest::new(self.summary, route.channel, route.epoch)
+            .with_kind(self.kind)
+            .with_operation(self.operation);
+        request.words = self.words;
+        if self.at_this_computer {
+            request = request.with_answer_at_this_computer();
+        }
+        request
+    }
+}
+
+impl ModuleHandle {
+    /// Ask the person to authorise one in-flight, unchanged write.
+    ///
+    /// This does what [`Self::confirm_operator`], [`Self::confirm_operation`],
+    /// [`Self::confirm_enrollment`] and [`Self::confirm_at_this_computer`] do, depending on
+    /// what the question names, and can carry phrases for the person's language. The
+    /// deadline, the withdrawal on drop and the errors are the same.
+    pub async fn ask_operator(
+        &self,
+        question: OperatorQuestion,
+        caller_route: &RouteHandle,
+    ) -> Result<OperatorConfirmation, OperatorConfirmError> {
+        self.ask_operator_within(question, caller_route, OPERATOR_CONFIRM_TIMEOUT)
+            .await
+    }
+
+    pub(super) async fn ask_operator_within(
+        &self,
+        question: OperatorQuestion,
+        caller_route: &RouteHandle,
+        duration: Duration,
+    ) -> Result<OperatorConfirmation, OperatorConfirmError> {
+        let shared = self.shared();
+        if question.at_this_computer && !shared.supports_confirm_at_this_computer() {
+            return Err(OperatorConfirmError::Unsupported);
+        }
+        if question.operation.as_deref() == Some("") {
+            return Err(OperatorConfirmError::OperationInvalid);
+        }
+        let request = question.request(caller_route);
+        let reply = self
+            .send_confirm(&shared, request, caller_route, duration)
+            .await?;
+        Ok(OperatorConfirmation {
+            answered_at: reply.answered_at,
+            interactive: reply.interactive.unwrap_or(false),
+        })
+    }
+}
+
+impl ModuleHandleShared {
+    /// Whether this connection's service reads phrases beside the summary.
+    pub(super) fn reads_question_words(&self) -> bool {
+        self.daemon_capabilities
+            .iter()
+            .any(|capability| capability == OPERATOR_CONFIRM_WORDS_CAPABILITY)
+    }
+}

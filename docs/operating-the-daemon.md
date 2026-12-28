@@ -795,6 +795,7 @@ Filters are exact matches and combine: `--agent`, `--project`, `--module`,
 ## 8. This machine's id
 
 ```sh
+ck machine                      # after CortexKit was copied: which computer counts
 ck machine show
 ck machine adopt <32-hex-id>    # restore a previous id; applies at next daemon start
 ```

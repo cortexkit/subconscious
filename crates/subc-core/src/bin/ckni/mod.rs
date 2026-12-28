@@ -1,7 +1,7 @@
 //! Script-facing output for built-in commands.
 
 mod json;
-pub(super) use json::JsonOutput;
+pub(super) use json::{JsonForm, JsonOutput};
 
 use serde_json::Value;
 use subc_control::ClientControlRequest;
@@ -61,8 +61,7 @@ pub(super) fn plain_output(command: &Command) -> PlainOutput {
         | Command::DaemonTriage
         | Command::DaemonUpgradeInPlace
         | Command::Doctor(_)
-        | Command::MachineShow
-        | Command::MachineAdopt { .. }
+        | Command::Machine(_)
         | Command::Quota { .. }
         | Command::FleetLint { .. }
         | Command::Help(_) => PlainOutput::PipedText,
@@ -84,11 +83,13 @@ pub(super) async fn run_table(
     match table {
         Table::Health => {
             let value = super::supervisor_health(client).await?;
+            super::machine_cli::say_beside_health(client, super::modules_array(&value)).await;
             let (headers, rows) = health_table(super::modules_array(&value), verbose);
             super::print_table(&headers, rows);
         }
         Table::Modules => {
             let roster = super::supervisor_list(client).await?;
+            super::machine_cli::say_beside_table(super::modules_array(&roster));
             let spawns = client
                 .rpc_value(ClientControlRequest::SupervisorSpawnSnapshot {})
                 .await?;

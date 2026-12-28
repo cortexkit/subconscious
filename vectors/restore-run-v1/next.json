@@ -1,0 +1,97 @@
+{
+  "closed": {
+    "error": {
+      "code": "step_finished",
+      "detail": {
+        "opening": 1
+      },
+      "message": "This opening has already closed."
+    },
+    "request": {
+      "op": "restore.done",
+      "opening": 1,
+      "result": {
+        "status": "done"
+      },
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    }
+  },
+  "end": {
+    "request": {
+      "op": "restore.next",
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "do": "end",
+      "outcome": "partial"
+    }
+  },
+  "progress": {
+    "request": {
+      "done": 262144,
+      "op": "restore.progress",
+      "opening": 3,
+      "run": "rr_9da95001c17845e88500869270afb3aa",
+      "total": 1048576,
+      "what": "bytes"
+    },
+    "response": {
+      "stop": false
+    }
+  },
+  "ready": {
+    "request": {
+      "op": "restore.next",
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "do": "ready",
+      "opening": 2
+    }
+  },
+  "refused": {
+    "request": {
+      "op": "restore.done",
+      "opening": 3,
+      "result": {
+        "causes": [
+          {
+            "code": "no_room",
+            "group": "disk",
+            "module": "ck"
+          }
+        ],
+        "code": "no_room",
+        "status": "refused",
+        "values": {
+          "free_bytes": 1024
+        }
+      },
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "op": "restore.done"
+    }
+  },
+  "stop_wanted": {
+    "request": {
+      "op": "restore.progress",
+      "opening": 3,
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "stop": true
+    }
+  },
+  "wait": {
+    "request": {
+      "op": "restore.next",
+      "run": "rr_9da95001c17845e88500869270afb3aa"
+    },
+    "response": {
+      "do": "wait",
+      "ms": 250,
+      "why": "stopping"
+    }
+  }
+}

@@ -18,7 +18,8 @@ fn recovery_allows_request(op: Option<&str>, running_module: bool) -> bool {
                 | "activity.subscribe"
                 | "connection.describe"
         )
-    ) || (running_module && matches!(op, Some("activity.record" | "config.get")))
+    ) || op.is_some_and(crate::control::machine::is_op)
+        || (running_module && matches!(op, Some("activity.record" | "config.get")))
 }
 
 fn recovery_refusal_frame(frame: &Frame) -> Result<Frame, RouterError> {
@@ -95,6 +96,20 @@ impl ControlHandler {
         // List is allowed even in recovery and is polled continuously. Its
         // cached view must not wait for authority verification or publication.
         if matches!(op, Some("supervisor.list" | "config.status")) {
+            return Ok(None);
+        }
+        // The computer decision does not use approved settings. While it
+        // holds the installation, show the hold to route callers and keep
+        // the daemon's own update information reachable.
+        if matches!(
+            op,
+            Some(ops::CATALOG_LIST | ops::ROUTE_OPEN | ops::UPDATES_STATUS | ops::UPDATES_WATCH)
+        ) && self
+            .supervisor
+            .machine_copy
+            .as_ref()
+            .is_some_and(|copy| copy.hold().is_some())
+        {
             return Ok(None);
         }
         let Some(owner) = self.config_runtime.as_ref() else {

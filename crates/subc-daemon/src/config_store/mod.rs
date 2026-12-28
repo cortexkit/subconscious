@@ -637,7 +637,7 @@ impl ConfigStore {
             if let Some(bytes) = &bytes {
                 if let Ok(envelope) = serde_json::from_slice::<Envelope>(bytes) {
                     if envelope.format_version == STORE_FORMAT_VERSION
-                        && !envelope.body.stamped
+                        && !envelope.body.requires_anchor()
                         && envelope.revision == key.as_ref().unwrap().anchor.high_water
                         && envelope.valid_mac(&key.as_ref().unwrap().key, bytes)
                     {
@@ -755,7 +755,7 @@ impl ConfigStore {
                 revision: self.envelope.revision,
                 sha256: self.expected_digest.expect("the store was just read"),
             },
-            self.envelope.body.stamped,
+            self.envelope.body.requires_anchor(),
         ));
         if let Err(error) = self.retry_anchor() {
             tracing::warn!(%error, "the approved settings aren't anchored yet; the service tries again");
@@ -776,6 +776,7 @@ impl ConfigStore {
                 record.format_version == STORE_FORMAT_VERSION
                     && record.revision > 0
                     && !record.body.stamped
+                    && !record.body.restores.protects_modules()
             }) {
                 return Err(error);
             }
@@ -953,7 +954,7 @@ impl ConfigStore {
                     revision: self.envelope.revision,
                     sha256: self.expected_digest.unwrap_or([0; 32]),
                 };
-                let covered = if self.envelope.body.stamped {
+                let covered = if self.envelope.body.requires_anchor() {
                     key.anchor.current == Some(current)
                 } else {
                     key.anchor.current.is_none() && key.anchor.high_water == current.revision
@@ -976,7 +977,10 @@ impl ConfigStore {
     }
 
     fn check_loaded_bytes(&self) -> Result<(), StoreError> {
-        if self.state == StoreState::Unstamped && self.pending_anchor.is_none() {
+        if self.state == StoreState::Unstamped
+            && self.pending_anchor.is_none()
+            && self.envelope.body.restores.is_empty()
+        {
             return Ok(());
         }
         #[cfg(test)]
@@ -1001,6 +1005,31 @@ impl ConfigStore {
             .as_ref()
             .or(self.unanchored_ack.as_ref().map(|ack| &ack.visible))
             .unwrap_or(&self.envelope.body))
+    }
+
+    pub(crate) fn publish_restores(
+        &mut self,
+        restores: crate::restore::Records,
+    ) -> Result<(), StoreError> {
+        self.delivery_ready()?;
+        if self.envelope.body.restores == restores {
+            return Ok(());
+        }
+        self.keep_mode_unless_published(|store| {
+            // Use the keychain to authenticate the restore record when available,
+            // without turning on approval requirements for ordinary settings edits.
+            let previous_mode = store.envelope.integrity;
+            store.select_stamp_mode()?;
+            let mut body = store.envelope.body.clone();
+            body.restores = restores;
+            // An older service would drop the record on its next settings write.
+            body.raise_version_floor("0.79.0");
+            store.publish(
+                body,
+                previous_mode != store.envelope.integrity,
+                wall_time_ms(),
+            )
+        })
     }
 
     /// Check loaded history before planning or publishing. Reads remain available.
@@ -1167,7 +1196,7 @@ impl ConfigStore {
                     }
                 }
             }
-            self.state = if stamped {
+            self.state = if self.envelope.body.stamped {
                 StoreState::Stamped
             } else {
                 StoreState::Unstamped
@@ -1197,7 +1226,7 @@ fn stamped_before_anchor(key: &KeychainState, bytes: &[u8]) -> Option<Envelope> 
     let follows = key.anchor.high_water.checked_add(1) == Some(envelope.revision);
     if envelope.format_version != STORE_FORMAT_VERSION
         || envelope.integrity != IntegrityMode::Sealed
-        || !envelope.body.stamped
+        || !envelope.body.requires_anchor()
         || !follows
         || !envelope.valid_mac(&key.key, bytes)
     {
@@ -1289,6 +1318,11 @@ impl ConfigStore {
                 body.min_daemon_version = Some(floor.clone());
             }
         }
+        // Settings recovery can rebuild the settings body. It does not undo a
+        // confirmed restore or decide that stopped modules can start.
+        if body.restores.is_empty() && !self.envelope.body.restores.is_empty() {
+            body.restores = self.envelope.body.restores.clone();
+        }
         let sealed = self.envelope.integrity == IntegrityMode::Sealed;
         let revision = self.next_revision(sealed, fresh)?;
         let mut envelope = Envelope {
@@ -1367,7 +1401,7 @@ impl ConfigStore {
                     revision,
                     sha256: hash(&bytes),
                 },
-                self.envelope.body.stamped,
+                self.envelope.body.requires_anchor(),
             ));
             #[cfg(feature = "test-support")]
             if let Some(hooks) = &self.hooks {

@@ -274,6 +274,7 @@ test("adopt fails closed when a named registration channel cannot load its helpe
     const file = join(dir, "src/registration-channel.ts");
     for (const named of [false, true]) {
       const script = `
+        await import(${JSON.stringify(join(dir, "src/registration-helper.ts"))});
         const {registrationOwner}=await import(${JSON.stringify(file)});
         const {ClaimError}=await import(${JSON.stringify(join(dir, "src/claim.ts"))});
         const o=registrationOwner();
@@ -313,6 +314,7 @@ test("import neither loads the native helper nor validates inherited registratio
 test("adopt returns quietly when the loaded helper rejects a named channel as not ours", async () => {
   const file = fileURLToPath(new URL("../src/registration-channel.ts", import.meta.url));
   const script = `
+    await import(${JSON.stringify(fileURLToPath(new URL("../src/registration-helper.ts", import.meta.url)))});
     const {registrationOwner}=await import(${JSON.stringify(file)});
     const owner=registrationOwner();
     owner.adopt(); owner.adopt();

@@ -7,7 +7,10 @@ use crate::{
     FrameSink,
 };
 use rustix::process::{kill_process, test_kill_process, Pid, Signal};
-use std::os::unix::fs::PermissionsExt;
+use std::{
+    os::unix::fs::PermissionsExt,
+    sync::atomic::{AtomicBool, AtomicUsize},
+};
 use subc_control::{UpdatesStatusReply, UpdatesStatusRequest, UpdatesWatchRequest};
 use subc_protocol::{Frame, FrameType};
 
@@ -343,6 +346,56 @@ async fn every_check_is_followed_by_a_clean_up_whatever_it_found() {
     time::advance(CHECK_INTERVAL).await;
     ready(|| (fixture.clean_ups() == 4).then_some(())).await;
     checks.shutdown().await;
+}
+
+/// Counts how often a check asks for a newer list of signing keys.
+#[derive(Debug, Default)]
+struct KeyList {
+    refreshes: AtomicUsize,
+    hangs: AtomicBool,
+}
+
+impl KeyListSource for KeyList {
+    fn local(&self) -> Result<Option<String>, crate::bootstrap::KeyListReadError> {
+        unreachable!("a check only asks for a newer list")
+    }
+
+    fn refresh(&self) -> (Option<String>, subc_protocol::session::TrustKeysRefresh) {
+        self.refreshes.fetch_add(1, Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        while self.hangs.load(Ordering::SeqCst) && started.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        (None, subc_protocol::session::TrustKeysRefresh::Failed)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_check_asks_for_newer_signing_keys_whatever_it_found() {
+    let _time = ManualTime::new();
+    let fixture = Fixture::new();
+    fixture.source(&future_report(false));
+    fixture.ck(r#"/bin/cat "$home/source""#);
+    let keys = Arc::new(KeyList::default());
+    fixture.updates.refresh_key_list_of(keys.clone());
+    let (_, mut watch) = fixture.updates.subscribe();
+    let checks = fixture.publish();
+    next(&mut watch).await;
+    ready(|| (fixture.clean_ups() == 1).then_some(())).await;
+    assert_eq!(keys.refreshes.load(Ordering::SeqCst), 1);
+
+    fixture.ck("exit 9");
+    time::advance(CHECK_INTERVAL).await;
+    ready(|| (fixture.clean_ups() == 2).then_some(())).await;
+    assert_eq!(keys.refreshes.load(Ordering::SeqCst), 2);
+
+    // A download that hangs doesn't hold up a service that stops.
+    keys.hangs.store(true, Ordering::SeqCst);
+    time::advance(CHECK_INTERVAL).await;
+    ready(|| (keys.refreshes.load(Ordering::SeqCst) == 3).then_some(())).await;
+    checks.shutdown().await;
+    assert_eq!(fixture.clean_ups(), 2);
+    keys.hangs.store(false, Ordering::SeqCst);
 }
 
 // Only this fixture writes the pid of the descendant it started. The runner

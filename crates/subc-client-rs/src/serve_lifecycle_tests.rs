@@ -70,6 +70,54 @@ fn ack() -> ModuleHelloAckBody {
     }
 }
 
+#[tokio::test]
+async fn machine_copy_facts_reach_the_module_over_registration() {
+    let system = "ef".repeat(32);
+    for (facts, expected) in [
+        (serde_json::json!({}), None),
+        (
+            serde_json::json!({"system": system, "counts_since_ms": 19, "counts_again_ms": 18}),
+            Some(system.as_str()),
+        ),
+    ] {
+        let (client, mut daemon) = tokio::io::duplex(8192);
+        let serving = tokio::spawn(register_connection(
+            client,
+            ModuleManifest::builder("test", "0.1.0").build(),
+            Echo,
+            ServeOptions::default(),
+        ));
+        let hello = read_frame(&mut daemon).await.unwrap().unwrap();
+        assert_eq!(hello.header.ty, FrameType::Hello);
+        let mut reply = serde_json::to_value(ack()).unwrap();
+        reply
+            .as_object_mut()
+            .unwrap()
+            .extend(facts.as_object().unwrap().clone());
+        reply["machine_id"] = serde_json::json!("0123456789abcdef0123456789abcdef");
+        let frame = Frame::build(
+            FrameType::HelloAck,
+            control_flags(),
+            0,
+            0,
+            hello.header.corr,
+            serde_json::to_vec(&reply).unwrap(),
+        )
+        .unwrap();
+        write_frame(&mut daemon, &frame).await.unwrap();
+        let (handle, serve) = serving.await.unwrap().unwrap().unwrap();
+        assert_eq!(
+            handle.machine_id().map(MachineId::as_str),
+            Some("0123456789abcdef0123456789abcdef")
+        );
+        assert_eq!(handle.system(), expected);
+        assert_eq!(handle.counts_since_ms(), expected.map(|_| 19));
+        assert_eq!(handle.counts_again_ms(), expected.map(|_| 18));
+        drop(daemon);
+        serve.await.unwrap();
+    }
+}
+
 fn start<R, W, H>(
     reader: R,
     writer: W,

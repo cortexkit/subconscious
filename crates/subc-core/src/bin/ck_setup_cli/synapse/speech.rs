@@ -111,7 +111,7 @@ async fn available(connection: Option<&Path>) -> Result<(CkClient, Offers), CkEr
 }
 
 struct Setting<'a> {
-    ids: &'a [Value],
+    ids: Vec<&'a str>,
     default: Option<&'a str>,
 }
 
@@ -123,10 +123,16 @@ impl<'a> Setting<'a> {
                 "Voice and Media has no local speech model setting with choices".into(),
             )
         };
-        let ids = setting["enum"]
-            .as_array()
-            .filter(|_| setting["type"] == "string")
-            .ok_or_else(missing)?;
+        // The two forms of a choice: plain values, or `oneOf` with a title for each.
+        let values: Vec<_> = match (setting["enum"].as_array(), setting["oneOf"].as_array()) {
+            (Some(plain), _) => plain.iter().collect(),
+            (None, Some(titled)) => titled.iter().map(|choice| &choice["const"]).collect(),
+            (None, None) => return Err(missing()),
+        };
+        let ids: Vec<_> = values.iter().filter_map(|value| value.as_str()).collect();
+        if setting["type"] != "string" || ids.is_empty() {
+            return Err(missing());
+        }
         Ok(Self {
             ids,
             default: setting["default"].as_str(),
@@ -160,7 +166,7 @@ impl Offers {
             let Some(id) = row["id"].as_str().filter(|id| !id.is_empty()) else {
                 continue;
             };
-            if row["task"] != "transcribe" || !setting.ids.iter().any(|allowed| allowed == id) {
+            if row["task"] != "transcribe" || !setting.ids.contains(&id) {
                 continue;
             }
             if let Some(name) = model_text(&row["name"]) {

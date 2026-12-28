@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,12 +36,30 @@ test("publish build keeps JavaScript, declarations and package exports at their 
     const probe = `
       import { SubcClient } from "@cortexkit/subc-client";
       import { native } from "@cortexkit/subc-client/registration-native";
+      import * as consumer from "@cortexkit/subc-client/consumer";
       if (typeof SubcClient !== "function" || typeof native !== "function") throw new Error("published exports missing");
+      if (consumer.SubcClient !== SubcClient || "SubcProvider" in consumer) throw new Error("the client-only entry is another library");
       console.log("PUBLISHED_EXPORTS_RESOLVE");
     `;
+    // A bundle that only calls the service stays free of the native helper; the full entry names it.
+    mkdirSync(join(dir, "native"));
+    for (const platform of ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"]) {
+      writeFileSync(join(dir, `native/subc-registration-${platform}.node`), "not a real addon");
+    }
+    for (const [entry, addons] of [["@cortexkit/subc-client/consumer", 0], ["@cortexkit/subc-client", 6]] as const) {
+      const file = join(dir, "entry.ts");
+      writeFileSync(file, `import { SubcClient } from "${entry}"; console.log(typeof SubcClient);`);
+      const bundle = await Bun.build({ entrypoints: [file], target: "node", outdir: join(dir, `bundle-${addons}`) });
+      expect(bundle.logs).toEqual([]);
+      expect(bundle.outputs.filter((output) => output.path.endsWith(".node")).length).toBe(addons);
+      const script = bundle.outputs.find((output) => output.kind === "entry-point")!.path;
+      const ran = spawnSync("node", [script], { cwd: dir, encoding: "utf8" });
+      expect({ code: ran.status, out: ran.stdout, err: ran.stderr }).toEqual({ code: 0, out: "function\n", err: "" });
+    }
+
     for (const conditions of [[], ["--conditions=ck-script-runner"]]) {
       const imported = spawnSync("node", [...conditions, "--input-type=module", "-e", probe], { cwd: dir, encoding: "utf8" });
       expect({ code: imported.status, out: imported.stdout, err: imported.stderr }).toEqual({ code: 0, out: "PUBLISHED_EXPORTS_RESOLVE\n", err: "" });
     }
   } finally { await removeScratch(dir); }
-}, 30000);
+}, 120000);

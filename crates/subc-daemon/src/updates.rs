@@ -24,7 +24,7 @@ use tracing::warn;
 pub(crate) use child::{ck_places, run_ck};
 use child::{run_check, run_clean_up, CheckFailure};
 
-use crate::{update_runs, waiting_app};
+use crate::{bootstrap::KeyListSource, update_runs, waiting_app};
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
@@ -39,6 +39,10 @@ pub(crate) struct Updates {
     wake: Notify,
     /// Where `ck` keeps its records about its runs and a waiting app version.
     install: OnceLock<PathBuf>,
+    restore_cleanup: OnceLock<Arc<crate::restore::UndoCleanup>>,
+    /// CortexKit's signing keys come from the same server as the releases, so
+    /// each check asks for a newer list of them, too.
+    key_list: OnceLock<Arc<dyn KeyListSource>>,
 }
 
 struct State {
@@ -106,12 +110,23 @@ impl Updates {
             }),
             wake: Notify::new(),
             install: OnceLock::new(),
+            restore_cleanup: OnceLock::new(),
+            key_list: OnceLock::new(),
         })
     }
 
     /// Set where `ck` keeps its records. Only the first call counts.
     pub(crate) fn read_app_records_in(&self, install: PathBuf) {
         let _ = self.install.set(install);
+    }
+
+    /// Set whose list of signing keys each check refreshes. Only the first call counts.
+    pub(crate) fn refresh_key_list_of(&self, source: Arc<dyn KeyListSource>) {
+        let _ = self.key_list.set(source);
+    }
+
+    pub(crate) fn set_restore_cleanup(&self, cleanup: crate::restore::UndoCleanup) {
+        let _ = self.restore_cleanup.set(Arc::new(cleanup));
     }
 
     /// Whether `ck upgrade` or `ck setup` is changing this install right now,
@@ -201,7 +216,20 @@ impl Updates {
             let mut state = self.state.lock().unwrap();
             state.phase = Phase::Disabled;
             state.publish(UpdatesStatus::new(None, false));
-            return None;
+            let cleanup = self.restore_cleanup.get()?.clone();
+            let wall_now_ms = self.wall_now_ms;
+            let (stop, mut stopped) = oneshot::channel();
+            let task = tokio::spawn(async move {
+                let mut tick = time::interval(CHECK_INTERVAL);
+                tick.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+                loop {
+                    tokio::select! {
+                        _ = &mut stopped => break,
+                        _ = tick.tick() => cleanup.run(wall_now_ms()).await,
+                    }
+                }
+            });
+            return Some(RunningChecks { stop, task });
         };
         let report_file = run_dir.join(REPORT_FILE);
         let service = Arc::clone(self);
@@ -277,6 +305,17 @@ impl Updates {
                 state.publish(UpdatesStatus::new(Some(report), false))
             };
             save_report(status, &report_file).await;
+            if let Some(source) = self.key_list.get().cloned() {
+                // A list that doesn't come is asked for again after the next check;
+                // until then the stored one counts. The source says so in the log.
+                let refresh = tokio::task::spawn_blocking(move || {
+                    source.refresh();
+                });
+                tokio::select! {
+                    _ = &mut stopped => return,
+                    _ = refresh => {},
+                }
+            }
             // Right after an update nothing is old enough to go, and a clean-up
             // would only stand in the way of `ck upgrade --undo`.
             if follows_update {
@@ -285,6 +324,9 @@ impl Updates {
             // Whatever the check found, and also when it failed.
             if run_clean_up(self.ck(), &mut stopped).await.is_none() {
                 return;
+            }
+            if let Some(cleanup) = self.restore_cleanup.get() {
+                cleanup.run((self.wall_now_ms)()).await;
             }
         }
     }

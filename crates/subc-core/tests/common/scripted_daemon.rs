@@ -116,38 +116,26 @@ impl ScriptedDaemon {
 
         let task = tokio::spawn(async move {
             let mut tasks = tokio::task::JoinSet::new();
+            let mut greetings = tokio::task::JoinSet::new();
             for steps in sessions {
-                // `ck` may first open a bare TCP connection to check that
-                // something listens (connection-file discovery does this when
-                // more than one candidate file exists, as on a shared CI
-                // runner). Such a probe closes before its ClientHello; it is
-                // not one of the scripted sessions, so accept the next one.
-                let mut first = None;
-                let mut stream = loop {
-                    let (mut stream, _) = listener.accept().await.expect("ck connects");
-                    match authenticate_server(
-                        &mut stream,
-                        &connection.key,
-                        &connection.daemon_id,
-                        &connection.daemon_ver,
-                        Duration::from_secs(2),
-                    )
-                    .await
-                    {
-                        Ok(_) if refuse_update_checks => {
-                            first = read_frame(&mut stream).await.expect("a valid first frame");
-                            let Some(frame) = first.take_if(|frame| asks_for_updates(frame)) else {
-                                break stream;
-                            };
-                            refuse_unknown(&mut stream, &frame).await;
+                let (mut stream, mut first) = loop {
+                    tokio::select! {
+                        accepted = listener.accept() => {
+                            let (stream, _) = accepted.expect("ck connects");
+                            let greeting = greet(stream, connection.clone(), refuse_update_checks);
+                            if concurrent {
+                                // One connection can wait before its first request
+                                // while `ck` already opens the next one.
+                                greetings.spawn(greeting);
+                            } else if let Some(session) = greeting.await {
+                                break session;
+                            }
                         }
-                        Ok(_) => break stream,
-                        Err(AuthError::UnexpectedEof {
-                            stage: AuthStage::ClientHello,
-                            actual: 0,
-                            ..
-                        }) => continue,
-                        Err(error) => panic!("ck authenticates: {error:?}"),
+                        Some(greeted) = greetings.join_next() => {
+                            if let Some(session) = greeted.expect("a scripted greeting") {
+                                break session;
+                            }
+                        }
                     }
                 };
                 let session = async move {
@@ -293,6 +281,58 @@ impl Drop for ScriptedDaemon {
 fn asks_for_updates(frame: &Frame) -> bool {
     serde_json::from_slice::<serde_json::Value>(&frame.body)
         .is_ok_and(|request| request["op"] == subc_control::ops::UPDATES_STATUS)
+}
+
+/// Authenticate a connection and read its first request. `None` when it isn't one
+/// of the scripted sessions.
+async fn greet(
+    mut stream: TcpStream,
+    connection: ConnectionInfo,
+    refuse_update_checks: bool,
+) -> Option<(TcpStream, Option<Frame>)> {
+    match authenticate_server(
+        &mut stream,
+        &connection.key,
+        &connection.daemon_id,
+        &connection.daemon_ver,
+        Duration::from_secs(2),
+    )
+    .await
+    {
+        Ok(_) => {}
+        // `ck` may first open a bare TCP connection to check that something
+        // listens (connection-file discovery does this when more than one
+        // candidate file exists, as on a shared CI runner). Such a probe closes
+        // before its ClientHello.
+        Err(AuthError::UnexpectedEof {
+            stage: AuthStage::ClientHello,
+            actual: 0,
+            ..
+        }) => return None,
+        Err(error) => panic!("ck authenticates: {error:?}"),
+    }
+    let first = read_frame(&mut stream).await.expect("a valid first frame");
+    match first {
+        Some(frame)
+            if asks_whether_held(&frame) || (refuse_update_checks && asks_for_updates(&frame)) =>
+        {
+            refuse_unknown(&mut stream, &frame).await;
+            if asks_whether_held(&frame) {
+                // The client that asks this connects again when it loses the
+                // connection, so `ck` has to be the one that closes it.
+                while let Ok(Some(_)) = read_frame(&mut stream).await {}
+            }
+            None
+        }
+        first => Some((stream, first)),
+    }
+}
+
+/// Many commands ask this on a connection of its own before their work. The
+/// scripted service is like one from before that question.
+fn asks_whether_held(frame: &Frame) -> bool {
+    serde_json::from_slice::<serde_json::Value>(&frame.body)
+        .is_ok_and(|request| request["op"] == subc_control::machine::STATUS)
 }
 
 async fn refuse_unknown(stream: &mut TcpStream, request: &Frame) {

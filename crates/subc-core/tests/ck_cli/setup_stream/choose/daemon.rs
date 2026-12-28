@@ -149,6 +149,11 @@ async fn serve(
                 }
                 json!({"op":"supervisor.set_enabled","applied":true})
             }
+            // Setup asks whether anything may run on this computer.
+            "machine.status" => {
+                let id = "0123456789abcdef0123456789abcdef";
+                json!({"op":"machine.status","state":"ok","machine_id":id})
+            }
             // Setup asks whether the vault is locked before it changes anything.
             "supervisor.health_probe" => {
                 assert_eq!(module, "claustrum");

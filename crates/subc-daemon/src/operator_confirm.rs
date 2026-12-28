@@ -1834,6 +1834,52 @@ impl OperatorConfirms {
         .await
     }
 
+    pub(crate) async fn approve_restore(
+        self: &Arc<Self>,
+        ctx: &RouteCtx,
+        frame: &Frame,
+        operation: &str,
+        question: Question,
+        caller: &CallerIdentity,
+        review: review::ServiceReview,
+    ) -> Outcome {
+        self.approve_client(
+            ctx,
+            frame,
+            operation,
+            question,
+            caller.description(),
+            DeclineKey::for_caller(caller, ctx.connection_id),
+            None,
+            ClientPrompt::Presence,
+            Some(review),
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn approve_machine_copy(
+        self: &Arc<Self>,
+        ctx: &RouteCtx,
+        frame: &Frame,
+        text: &str,
+        caller: &CallerIdentity,
+    ) -> Outcome {
+        self.approve_client(
+            ctx,
+            frame,
+            subc_control::machine::BEGIN,
+            text.into(),
+            caller.description(),
+            DeclineKey::for_caller(caller, ctx.connection_id),
+            None,
+            ClientPrompt::Presence,
+            None,
+            None,
+        )
+        .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn approve_client(
         self: &Arc<Self>,

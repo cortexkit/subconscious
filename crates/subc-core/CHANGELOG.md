@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.25.55
+
+- **After Migration Assistant or a clone, CortexKit asks which computer counts.** Nothing runs on the new computer until you have said so. `ck machine` shows the choices, and every command says so in its first line. `ck machine replaces-old` lets this computer replace the old one: it asks whether it's you, checks that your saved keys open here, helps with your recovery key or the vault's password if they don't, and only then starts CortexKit's parts. If it is cut off, run it again. `ck machine undecide` takes back a choice that isn't finished. Don't use CortexKit on the old computer again after that. A copy is noticed only if CortexKit ran on the old computer in this version or a later one.
+- When another computer took this one's place, `ck machine use-again` takes it back.
+- Keeping both computers comes with a later version. Until then, a copied computer can wait: nothing runs on it, and the old one goes on as before.
+- `ck doctor` reports a copied or replaced computer as one finding, no longer each stopped part. `ck setup` and `ck upgrade --undo` change nothing there. Updates, `ck setup --uninstall` and the setup of "Verify it's you" stay possible.
+- **Setup offers a speech model for voice messages.** It should have done so since 0.25.49, but it didn't recognise the setting of Voice and Media 0.1.1 and later, and never asked.
+- `ck config plan` names a changed setting once, no longer again for every project that only takes the new value over.
+- `ck upgrade --undo` tells you to unpair a device again only when the data of Connected Devices goes back, and speaks of permissions only for parts that keep some, or that it knows nothing about.
+- `ck machine adopt` no longer makes this computer look like a copy at the next start. Even with CortexKit stopped, it won't change the id on a copied or replaced computer. Uninstall won't tell you to remove the other computer from your account.
+- For apps: `ck machine replaces-old --json --stream` goes through the same steps and takes the recovery key or the password on its standard input. `ck --json machine` says which choices there are and which ones this version can carry out.
+- **CortexKit can withdraw a signing key without a new version of every program.** The service keeps the signed list of the keys that count, asks `cortexkit.io` for a newer one with every check for updates, and gives it to the programs that check signatures. While Third-Party Harnesses 0.1.0 is installed, it waits with that: update the module with `ck upgrade`.
+
 ## 0.25.54
 
 - **When a Fonso or another program changes a settings file, you get a card:** in Alfonso on this computer, on your phone, and on your other computers. One card holds everything that waits, about half a minute after the last change. The change never had an effect without your yes, but until now nobody told you that it waits.

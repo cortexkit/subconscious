@@ -23,6 +23,25 @@ const NEW: OptionSpec = value("--new", "path", "record the replacement path");
 const MODULE: OptionSpec = value("--module", "id", "associate the step with a module ID");
 
 pub(super) const COMMANDS: &[CommandSpec] = &[
+    CommandSpec {
+        path: "restore",
+        arguments: "",
+        summary: "bring a computer's CortexKit back from its cloud backup",
+        options: &[
+            value("--backup", "id", "restore this backup, or show its plan, instead of choosing from the list"),
+            flag("--list", "list computers with backups"),
+            flag("--plan", "show what would come back without changing anything (needs --backup)"),
+            value("--entry", "account_device", "with --plan: the computer's entry in your account"),
+            flag("--stream", "with --plan: write JSON lines for an app"),
+            value("--continue", "run", "go on with a restore that stopped"),
+            value("--stop", "run", "stop a restore where it can be continued or undone"),
+            value("--undo", "run", "take a restore back"),
+            value("--dismiss", "run", "stop showing a restore that ended"),
+        ],
+        json: true,
+        hidden: true,
+        detail: "Without an option, choose a computer from the list and restore it here. You confirm it on this computer or on one of your devices.\n\nTaking a restore back also takes back work done with the restored data. An undo already underway continues without asking again.",
+    },
     command!("setup", "[<component>]", "plan and apply the managed CortexKit installation", false, [
         value("--with", "component,...", "choose components by name instead of a positional component"),
         flag("--choose", "choose which modules to add or remove"),

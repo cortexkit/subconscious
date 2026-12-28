@@ -12,7 +12,7 @@ use subc_core::setup::text::human_blocking_outcome;
 use subc_core::setup::{self, CommandResult, CommandRunner, SystemCommandRunner};
 
 use super::{
-    ck_hub_setup, ck_startup, discover_connection_file, open_management,
+    ck_hub_setup, ck_startup, discover_connection_file, machine_cli, open_management,
     preview_rescan_restart_required, running_executable, safety_cli, setup_no_change_summary,
     setup_unavailable_message,
     vault_lock::{self, Vault},
@@ -145,6 +145,9 @@ async fn setup_command_inner(
     // Before setup opens its screen and its log.
     if let Some(old) = unsupported_macos(request) {
         return Err(CkError::rejected(old.for_setup()));
+    }
+    if installs(request) {
+        machine_cli::refuse_if_held(connection).await?;
     }
     let stdin_terminal = io::stdin().is_terminal();
     let stdout_terminal = io::stdout().is_terminal();
@@ -302,6 +305,33 @@ fn ask_on_terminal(
         setup::presentation::log(format!("could not ask: {error}"));
         None
     })
+}
+
+/// Whether the run puts something on this computer. Removing CortexKit and a look
+/// at the plan also work where nothing may run.
+fn installs(request: &setup::SetupRequest) -> bool {
+    !request.uninstall && !request.dry_run
+}
+
+/// What the person should know before CortexKit goes. A copy shares the entry in
+/// the account with the computer that it came from, so removing that entry would
+/// hit the good one.
+fn before_removal(held: bool) -> &'static str {
+    if held {
+        "Your account and the other computer aren't changed."
+    } else {
+        setup::BEFORE_REMOVAL
+    }
+}
+
+/// The entry in the account belongs to the good computer, too.
+#[cfg(test)]
+#[test]
+fn removing_a_copy_doesnt_send_anybody_to_the_account() {
+    let copy = before_removal(true);
+    assert_eq!(copy, "Your account and the other computer aren't changed.");
+    assert!(!copy.contains("devices remove"));
+    assert!(before_removal(false).contains("devices remove"));
 }
 
 /// Why setup can't run on this Mac. Removing CortexKit works on every macOS.
@@ -589,7 +619,11 @@ async fn run_setup(
         backend.show_plan(started);
     }
     if request.uninstall {
-        session.important(setup::BEFORE_REMOVAL);
+        let line = match subc_core::machine::look_checked(connection).await {
+            Ok(held) => before_removal(held.is_some()),
+            Err(_) => subc_core::machine::UNKNOWN_COMPUTER,
+        };
+        session.important(line);
     }
     log_setup_outcomes(&plan);
     if stream.is_some() {
@@ -1423,6 +1457,10 @@ pub(super) async fn run(
     ckni: bool,
     json: bool,
 ) -> Result<(), CkError> {
+    // Setting up "Verify it's you" stays possible: the answer itself needs it.
+    if !matches!(action, Extra::OperatorPrompt { .. }) {
+        machine_cli::refuse_if_held(subc.as_deref()).await?;
+    }
     match action {
         Extra::Join { yes } => {
             join_command(&running_executable()?, subc.as_deref(), ckni, json, yes).await

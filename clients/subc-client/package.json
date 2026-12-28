@@ -1,12 +1,16 @@
 {
   "name": "@cortexkit/subc-client",
-  "version": "0.32.0",
+  "version": "0.32.1",
   "description": "TypeScript client for the subc daemon. Wire-compatible (byte-for-byte) with the Rust subc-transport handshake and subc-protocol envelope.",
   "type": "module",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./consumer": {
+      "types": "./dist/consumer.d.ts",
+      "import": "./dist/consumer.js"
     },
     "./registration-native": {
       "ck-script-runner": {

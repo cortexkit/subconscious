@@ -1,0 +1,150 @@
+use std::collections::BTreeMap;
+
+use subc_control::restore::{
+    manifest::How, Phase, RestoreLostComputer, RestoreModuleState, RestoreModuleStatus,
+    RestoreRecentComputer, RestoreRecentRun, RestoreRunStatus, RestoreStatus, RestoreStatusState,
+    RestoreStatusStep, STEP_REMOVE_LOST, STEP_SETTINGS,
+};
+use subc_protocol::session::Causes;
+
+use super::{
+    lifecycle::lost_name,
+    record::{Records, Run, RECENT_LIMIT},
+    Result,
+};
+
+/// What the driver says while it works. It's never kept.
+#[derive(Clone, Default)]
+pub(crate) struct Live {
+    pub(super) driven: bool,
+    /// Done and total bytes of a module's download.
+    pub(super) bytes: BTreeMap<String, (Option<u64>, Option<u64>)>,
+}
+
+impl Records {
+    pub(crate) fn status(&self, live: &Live) -> Result<RestoreStatus> {
+        // First the one that needs somebody: it runs, or it holds modules.
+        let chosen = self.runs.values().max_by_key(|run| {
+            let waits = !run.holds.is_empty();
+            (run.running(), waits, run.confirmed_at_ms, &run.id)
+        });
+        let run = chosen.map(|run| run.status(live)).transpose()?;
+        let mut recent = self.recent.clone();
+        for run in self.runs.values() {
+            if let Some(ended_at_ms) = run.ended_at_ms {
+                recent.push(RestoreRecentRun {
+                    run: run.id.clone(),
+                    state: run.state.clone(),
+                    lost: RestoreRecentComputer {
+                        name: lost_name(&run.plan()?),
+                    },
+                    started_at_ms: run.started_at_ms,
+                    ended_at_ms,
+                    changed: run.changed(),
+                    lost_removed: run.lost_removed,
+                });
+            }
+        }
+        recent.sort_by(|a, b| {
+            b.ended_at_ms
+                .cmp(&a.ended_at_ms)
+                .then_with(|| b.run.cmp(&a.run))
+        });
+        recent.truncate(RECENT_LIMIT);
+        let todo = self
+            .todo
+            .as_ref()
+            .filter(|list| list.rows.iter().any(|row| !row.done))
+            .cloned();
+        Ok(RestoreStatus { run, recent, todo })
+    }
+}
+
+impl Run {
+    fn status(&self, live: &Live) -> Result<RestoreRunStatus> {
+        let plan = self.plan()?;
+        let live = if self.running() {
+            live.clone()
+        } else {
+            Live::default()
+        };
+        let left_out = self.left_out(&plan);
+        let step = self.step().filter(|_| self.running());
+        let modules = plan
+            .modules
+            .iter()
+            .map(|row| {
+                let id = row.module.as_str();
+                let part = &self.parts[id];
+                let phase = step.filter(|step| step.module == id).map(|step| step.phase);
+                let held = self.holds.contains(id);
+                let out = left_out.contains(id);
+                let state = match phase {
+                    Some(Phase::Prepare) => RestoreModuleState::Preparing,
+                    Some(Phase::Place | Phase::Start) => RestoreModuleState::Placing,
+                    _ if held && (out || !self.running()) => RestoreModuleState::Held,
+                    _ if part.back => RestoreModuleState::Back,
+                    _ if part.undone => RestoreModuleState::AsBefore,
+                    _ if out || row.how == How::Nothing => RestoreModuleState::LeftOut,
+                    _ if !self.running() => RestoreModuleState::AsBefore,
+                    _ if part.prepared => RestoreModuleState::Prepared,
+                    _ if held => RestoreModuleState::Held,
+                    _ => RestoreModuleState::Waiting,
+                };
+                let (done_bytes, total_bytes) = live.bytes.get(id).copied().unwrap_or_default();
+                RestoreModuleStatus {
+                    module: id.into(),
+                    state,
+                    done_bytes,
+                    total_bytes,
+                    causes: self
+                        .failed
+                        .get(id)
+                        .and_then(|causes| Causes::new(causes.clone()).ok()),
+                }
+            })
+            .collect();
+        let step = step.map(|step| {
+            let special = matches!(step.module.as_str(), STEP_REMOVE_LOST | STEP_SETTINGS)
+                && step.phase != Phase::Undo;
+            RestoreStatusStep {
+                phase: if special {
+                    step.module.clone()
+                } else {
+                    step.phase.as_str().into()
+                },
+                module: (!special).then(|| step.module.clone()),
+            }
+        });
+        let summary = match self.state {
+            RestoreStatusState::Expired => Some("The restore expired.".into()),
+            RestoreStatusState::Partial => Some("Some modules weren't brought back.".into()),
+            RestoreStatusState::Stopped if self.lost_removed => {
+                Some("The restore stopped after removing the old computer.".into())
+            }
+            RestoreStatusState::Stopped => Some("The restore stopped before it finished.".into()),
+            _ => None,
+        };
+        Ok(RestoreRunStatus {
+            run: self.id.clone(),
+            state: self.state.clone(),
+            lost: RestoreLostComputer {
+                name: lost_name(&plan),
+                this_computer: plan.this_computer,
+            },
+            started_at_ms: self.started_at_ms,
+            confirmed_at_ms: self.confirmed_at_ms,
+            ended_at_ms: self.ended_at_ms,
+            expires_at_ms: self.expires_at_ms(),
+            step,
+            changed: self.changed(),
+            lost_removed: self.lost_removed,
+            alive: live.driven,
+            undoing: self.undoing,
+            can: self.actions(),
+            modules,
+            causes: self.causes.clone(),
+            summary,
+        })
+    }
+}

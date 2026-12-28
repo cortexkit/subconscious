@@ -1,0 +1,61 @@
+{
+  "op": "restore.status",
+  "recent": [
+    {
+      "changed": true,
+      "ended_at_ms": 1798290180000,
+      "lost": {
+        "name": "Fern Study"
+      },
+      "lost_removed": true,
+      "run": "rr_9da95001c17845e88500869270afb3aa",
+      "started_at_ms": 1798289999000,
+      "state": "done"
+    }
+  ],
+  "run": {
+    "alive": false,
+    "can": [
+      "undo",
+      "dismiss"
+    ],
+    "causes": [],
+    "changed": true,
+    "confirmed_at_ms": 1798290000000,
+    "ended_at_ms": 1798290180000,
+    "expires_at_ms": 1798894800000,
+    "lost": {
+      "name": "Fern Study",
+      "this_computer": false
+    },
+    "lost_removed": true,
+    "modules": [
+      {
+        "module": "example",
+        "state": "back"
+      },
+      {
+        "module": "astrocyte",
+        "state": "back"
+      }
+    ],
+    "run": "rr_9da95001c17845e88500869270afb3aa",
+    "started_at_ms": 1798289999000,
+    "state": "done"
+  },
+  "todo": {
+    "rows": [
+      {
+        "code": "switch_on",
+        "done": false,
+        "group": "settings",
+        "id": "todo_1",
+        "module": "example",
+        "values": {
+          "count": 3
+        }
+      }
+    ],
+    "run": "rr_9da95001c17845e88500869270afb3aa"
+  }
+}

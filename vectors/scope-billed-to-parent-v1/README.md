@@ -1,4 +1,4 @@
-# Billing to a parent scope: channel-0 samples
+# Billing to a parent scope: samples of the control requests and answers
 
 `control.json` captures [billing scope](../../docs/scopes.md#billing-to-a-parent)
 traffic from the daemon's in-process routing test service. It contains a

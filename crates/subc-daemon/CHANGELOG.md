@@ -2,6 +2,7 @@
 
 ## 0.81.0
 
+- When Settings protection can't go on because entries of CortexKit's own parts are old, the refusal names the parts for people and says that `ck upgrade` writes what is missing. It told the person to edit a file.
 - When a copied or replaced computer counts again, the parts that an update had stopped in the meantime start, too.
 - On Windows, an app that the service opens finds Windows PowerShell in its `PATH`. An update started in Alfonso needs it.
 - **With Settings protection on, the service needs less than half the memory.** In a trial with 25 modules it held 294 MB instead of 725 MB a short while after an update, and 377 MB instead of 883 MB at most. It keeps one copy of what many saved versions have in common, and checks the saved record's file without holding all of it in memory. The record itself and the checks are the same.

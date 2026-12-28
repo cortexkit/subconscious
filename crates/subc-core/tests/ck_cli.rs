@@ -2016,20 +2016,12 @@ fn bare_ck_takes_a_downloader_that_is_still_starting_with_it() {
         r#"{"format_version":3,"checked_at_unix_secs":0,"targets":{}}"#,
     )
     .unwrap();
-    // Windows looks for a program beside the one that starts it first.
-    let ck = temp.path().join("ck.exe");
-    fs::copy(env!("CARGO_BIN_EXE_ck-under-test"), &ck).unwrap();
-    fs::copy(
-        env!("CARGO_BIN_EXE_parked-app-fixture"),
-        temp.path().join("powershell.exe"),
-    )
-    .unwrap();
     // The stand-in notes its start in the home folder, so the test knows it ran.
     let home = temp.path().join("home");
     fs::create_dir(&home).unwrap();
     fs::write(home.join("count-app-starts"), "").unwrap();
 
-    let mut command = Command::new(&ck);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ck-under-test"));
     isolate_ck_command(&mut command);
     let started = std::time::Instant::now();
     let output = command
@@ -2039,6 +2031,10 @@ fn bare_ck_takes_a_downloader_that_is_still_starting_with_it() {
         .env("USERPROFILE", &home)
         .env("CK_UPDATE_CACHE_PATH", &cache_path)
         .env("CK_RELEASE_INDEX_URL", "http://127.0.0.1:9/index.json")
+        .env(
+            "CK_TEST_POWERSHELL",
+            env!("CARGO_BIN_EXE_parked-app-fixture"),
+        )
         // Long enough for the stand-in to start on a busy runner.
         .env("CK_TEST_BARE_REFRESH_BUDGET_MS", "15000")
         .output()

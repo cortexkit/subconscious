@@ -287,6 +287,10 @@ pub struct SystemCommandRunner;
 /// without its folder, and a folder earlier in `PATH` can have another program of
 /// this name.
 fn powershell_program() -> PathBuf {
+    #[cfg(feature = "test-support")]
+    if let Some(stand_in) = std::env::var_os("CK_TEST_POWERSHELL") {
+        return stand_in.into();
+    }
     #[cfg(windows)]
     if let Ok(windows) = subc_os::windows_spawn::windows_folder() {
         let program = subc_os::windows_spawn::powershell_folder(&windows).join("powershell.exe");

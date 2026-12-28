@@ -276,7 +276,9 @@ impl SwitchRig {
 
     fn entry(&self, generation: u64) -> HistoryEntry {
         let state = self.capture.owner.lock().unwrap();
-        state.store.loaded_admission_state().1.generations[&generation].clone()
+        state.store.loaded_admission_state().1.generations[&generation]
+            .as_ref()
+            .clone()
     }
 
     fn last_generation(&self) -> u64 {

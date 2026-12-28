@@ -58,6 +58,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **"Ask me first" at a spending limit.** "Allow once" lets the Fonso take exactly one more step, which is one reply of the model. For the next step it asks again. If it should finish a longer piece of work, raise the limit on the Budgets page instead.
 
+**A limit for one Fonso or one project doesn't stop everything.** Some work that a Fonso causes doesn't name the Fonso when CortexKit checks your limits: the summaries of its chats, lookups that its coding workers start, comment reviews and Athena's reviews. Nightly tasks and summaries can miss a project's limit, too. Paid work can then go ahead after the limit is reached. In our test, the summary still counted toward the Fonso's spending. The overall limit stopped a new summary while the Spending Tracker was running, but not when it was stopped. So if you set limits, set an overall one, too, and keep the Spending Tracker running.
+
 **When your own spending limit stops the history summary, in Model Runner.** If the model for summaries costs money and your limit is reached, a chat in Model Runner says "Summarizing history" for up to 20 minutes and then pauses, again and again. It doesn't try another model, and doesn't name the limit as the reason. Raising the limit helps. No message is lost.
 
 **Leave "Read local app usage" on if you use spending limits.** That switch in the Spending Tracker's settings doesn't only cover apps such as Claude Code or Codex, but also what CortexKit itself spends. Switched off, your limits count nothing and never stop anything. To leave out one app, add it under "Skip usage sources" instead.

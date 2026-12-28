@@ -2457,6 +2457,7 @@ impl SetupFixture {
             .env("USERPROFILE", &self.home)
             .env("LOCALAPPDATA", &self.data_home)
             .env("APPDATA", self.home.join("AppData").join("Roaming"))
+            .env("CK_TEST_USER_PATH_FILE", self.home.join("user-path.json"))
             // Test bundles are signed without a certificate.
             .env(
                 "CK_TEST_MACOS_APP_REQUIREMENT",
@@ -11315,6 +11316,7 @@ fn isolate_ck_command(command: &mut Command) {
         .env("LOCALAPPDATA", kept_temp_dir("ck-local-app-data"))
         .env("APPDATA", kept_temp_dir("ck-roaming-app-data"))
         .env("CK_PROFILE_PATH", home.join(".profile"))
+        .env("CK_TEST_USER_PATH_FILE", home.join("user-path.json"))
         .env("CK_TEST_NO_DESKTOP_SESSION", "1")
         .env("CK_RELEASE_INDEX_URL", "http://127.0.0.1:0/index.json")
         .env("PATH", system_path_only());

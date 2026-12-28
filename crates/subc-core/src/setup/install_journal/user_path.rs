@@ -21,7 +21,20 @@ impl From<UserPathValue> for UserPath {
     }
 }
 
+/// A file that stands for the registry value in tests. The value belongs to the
+/// whole account, and tests that install side by side would change it under each
+/// other between two steps.
+#[cfg(feature = "test-support")]
+fn stand_in() -> Option<PathBuf> {
+    std::env::var_os("CK_TEST_USER_PATH_FILE").map(PathBuf::from)
+}
+
 fn set(value: Option<&UserPath>) -> Result<(), String> {
+    #[cfg(feature = "test-support")]
+    if let Some(file) = stand_in() {
+        let text = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
+        return std::fs::write(file, text).map_err(|error| error.to_string());
+    }
     let value = value.map(|value| {
         let text = OsString::from_wide(&value.units);
         if value.expandable {
@@ -37,6 +50,14 @@ fn set(value: Option<&UserPath>) -> Result<(), String> {
 }
 
 fn read() -> Result<Option<UserPath>, String> {
+    #[cfg(feature = "test-support")]
+    if let Some(file) = stand_in() {
+        return match std::fs::read(file) {
+            Ok(text) => serde_json::from_slice(&text).map_err(|error| error.to_string()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.to_string()),
+        };
+    }
     read_user_path()
         .map(|value| value.map(Into::into))
         .map_err(|error| format!("could not read {TARGET}: {error}"))

@@ -4,6 +4,8 @@
 
 - After `ck machine use-again` on a computer that shares the other computer's key, ask for account sign-in before the rest of CortexKit runs. `ck hub join` waits for the message bus to come up after sign-in.
 - Updates can still repair a computer that needs sign-in. They leave the held parts stopped and do not try to set up the message bus.
+- When two of your computers have the same name, Setup puts the start of the fingerprint beside it wherever it names one of them.
+- When several parts ask the service for a newer list of signing keys at the same moment, each gets the answer. On a slow disk, some heard that the refresh had failed.
 
 ## 0.25.57
 

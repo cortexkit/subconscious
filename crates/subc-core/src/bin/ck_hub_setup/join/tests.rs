@@ -394,15 +394,14 @@ async fn join_names_computers_with_the_same_name_by_their_fingerprint() {
         "{}",
         body[0]
     );
+    assert!(body[1].starts_with("On Build box (84126d0d…), "));
     // This computer's own name is there only once.
     assert!(body[1].contains("`ck callosum pair --computer \"New Mac\"`"));
     assert_eq!(
         flow.notices,
-        [format!(
-            "Not paired with Build box ({PC}). Run `ck setup join` to try again."
-        )]
+        ["Not paired with Build box (84126d0d…). Run `ck setup join` to try again."]
     );
-    assert!(line.contains(&format!("pair with Build box ({PC})")));
+    assert!(line.contains("pair with Build box (84126d0d…)"));
     assert!(!line.contains(BOX), "{line}");
 
     // An old entry of this computer itself: the command names it by fingerprint.
@@ -412,6 +411,19 @@ async fn join_names_computers_with_the_same_name_by_their_fingerprint() {
     let body = &flow.questions[0].body;
     assert!(body[0].contains(BOX), "{}", body[0]);
     assert!(body[1].contains("`ck callosum pair --computer fedcba9876543210fedcba9876543210`"));
+
+    // Two servers with one name: the hub question and the end name the other one's key, too.
+    let mut flow = Fake::new("connected", 1, &[0, 0], &[0, 0]);
+    flow.candidates["devices"][0]["name"] = json!("New Mac");
+    let line = join(&mut flow).await;
+    assert_eq!(
+        flow.questions[1].body,
+        ["Use New Mac (02d449a3…)'s message hub for this computer?"]
+    );
+    assert!(
+        line.ends_with("This computer is on New Mac (02d449a3…)'s message hub."),
+        "{line}"
+    );
 }
 
 #[tokio::test]

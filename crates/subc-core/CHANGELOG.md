@@ -11,6 +11,8 @@
 - In a terminal, Setup says at its end when nobody is signed in to a CortexKit account, which a phone and other computers need.
 - After you install from the downloaded Alfonso Setup app, new terminal windows can find `ck`.
 - `ck uninstall` says which command removes CortexKit: `ck setup --uninstall`.
+- When CortexKit's settings change while `ck setup` is running, Setup tries the same change again. If it can't go on, it says to run `ck setup` again instead of saying the plan is stale or counting parts it hasn't checked.
+- `ck doctor` gives the installation more time to answer. If checking it or the disk still takes too long, Doctor says to try again, without counting it as a problem.
 
 ## 0.25.57
 

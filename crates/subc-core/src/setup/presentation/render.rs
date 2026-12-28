@@ -122,6 +122,7 @@ pub struct TerminalRenderer<W: Write> {
     epilogue: Vec<String>,
     summary_notes: Vec<String>,
     unfinished: bool,
+    health_unknown: bool,
     details_shown: bool,
     last_prompt: Option<String>,
     error: Option<(io::ErrorKind, String)>,
@@ -151,6 +152,7 @@ impl<W: Write> TerminalRenderer<W> {
             epilogue: Vec::new(),
             summary_notes: Vec::new(),
             unfinished: false,
+            health_unknown: false,
             details_shown: false,
             last_prompt: None,
             error: None,
@@ -255,6 +257,10 @@ impl<W: Write> TerminalRenderer<W> {
             }
             SetupEvent::Unfinished => {
                 self.unfinished = true;
+                Ok(())
+            }
+            SetupEvent::HealthUnknown => {
+                self.health_unknown = true;
                 Ok(())
             }
             SetupEvent::Log { line } => self.log_line(&line),
@@ -400,15 +406,18 @@ impl<W: Write> TerminalRenderer<W> {
             return self.nothing_changed();
         }
         self.freeze();
-        let line = summary_done_line(
-            summary_count(&self.parts, &self.states, self.choosing),
-            self.unfinished || any_failed(self.states.values()),
-            self.removing,
-            self.choosing,
-        );
-        write!(self.out, "\n{line}\n")?;
+        writeln!(self.out)?;
         self.epilogue.push(String::new());
-        self.epilogue.push(line);
+        if !self.health_unknown {
+            let line = summary_done_line(
+                summary_count(&self.parts, &self.states, self.choosing),
+                self.unfinished || any_failed(self.states.values()),
+                self.removing,
+                self.choosing,
+            );
+            writeln!(self.out, "{line}")?;
+            self.epilogue.push(line);
+        }
         for part in &self.parts {
             let state = self.states.get(&part.component);
             if matches!(

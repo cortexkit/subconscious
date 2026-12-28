@@ -806,6 +806,33 @@ mod tests {
     }
 
     #[test]
+    fn unfinished_install_and_disk_checks_show_their_notes_without_verbose() {
+        use subc_core::doctor::{Finding, Layer, Severity};
+
+        let mut report = diagnostic(0).document;
+        report.findings = [
+            ("install.timed_out", Layer::Install),
+            ("disk.timed_out", Layer::Disk),
+        ]
+        .map(|(id, layer)| {
+            Finding::sample_observation(id, layer, Severity::Info, "ck", "", serde_json::json!({}))
+        })
+        .into();
+        let mut out = Vec::new();
+        plain::write_summary(&mut out, &report, plain::Options::default(), &"09:00").unwrap();
+        let out = String::from_utf8(out).unwrap();
+        for subject in ["the installation", "the disk"] {
+            assert!(
+                out.contains(&format!(
+                    "  Couldn't finish checking {subject} in time. Run ck doctor again."
+                )),
+                "{out}"
+            );
+        }
+        assert!(!out.contains("needs attention"), "{out}");
+    }
+
+    #[test]
     fn doctor_problem_report_outputs_omit_account_deletion_but_live_outputs_keep_it() {
         use subc_core::doctor::{Finding, Layer, Severity};
 

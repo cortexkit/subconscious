@@ -146,6 +146,8 @@ pub enum SetupEvent {
     /// A step that is no part of the plan failed. The summary notes say which; the
     /// closing line must not say "Done.".
     Unfinished,
+    /// Setup restored the staged files before checking which parts are healthy.
+    HealthUnknown,
     /// A follow-up that the stream reader can offer as an action.
     StreamNote {
         kind: &'static str,

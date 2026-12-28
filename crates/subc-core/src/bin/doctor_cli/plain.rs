@@ -87,6 +87,8 @@ pub(super) fn write_summary(
             || matches!(
                 note.id.as_str(),
                 "network.inspected"
+                    | "install.timed_out"
+                    | "disk.timed_out"
                     | "window.closed_low_space"
                     | "window.low_space_blocked"
                     // Otherwise nobody learns why a project's setting does nothing.
@@ -618,6 +620,8 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
         (Layer::ModuleProgram, "module_program.timed_out") => P::say(format!("{owner}'s check took too long to finish")).run("ck doctor --full"),
         (Layer::ModuleProgram, "module_program.not_started") => P::say(format!("{owner}'s check didn't get a chance to start")).run("ck doctor --full"),
         (Layer::ModuleProgram, "module_program.restart_failed") => P::say(format!("Couldn't start {owner} again after its check or repair")).run(format!("ck module start {id}")),
+        (Layer::Install, "install.timed_out") => P::say("Couldn't finish checking the installation in time. Run ck doctor again."),
+        (Layer::Disk, "disk.timed_out") => P::say("Couldn't finish checking the disk in time. Run ck doctor again."),
         (_, id) if id.ends_with(".check_failed") || id.ends_with(".timed_out") => {
             let subject = match text("check") {
                 Some("runtime_paths" | "binary_metadata") => "the installed programs".into(),

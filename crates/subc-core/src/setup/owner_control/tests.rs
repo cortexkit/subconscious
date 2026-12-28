@@ -135,14 +135,28 @@ pub(in crate::setup) async fn exchange(
     exchange_before_reply(stream, expected, ty, reply, || {}).await;
 }
 
-async fn exchange_before_reply(
+pub(in crate::setup) async fn exchange_before_reply(
     stream: &mut tokio::net::UnixStream,
     expected: Value,
     ty: FrameType,
     reply: Value,
     before_reply: impl FnOnce(),
 ) {
-    let request = read_frame(stream).await.unwrap().expect("request");
+    let asked = exchange_unless_closed(stream, expected, ty, reply, before_reply).await;
+    assert!(asked, "no request");
+}
+
+/// Answers the next request, or says `false` when the caller has hung up.
+pub(in crate::setup) async fn exchange_unless_closed(
+    stream: &mut tokio::net::UnixStream,
+    expected: Value,
+    ty: FrameType,
+    reply: Value,
+    before_reply: impl FnOnce(),
+) -> bool {
+    let Some(request) = read_frame(stream).await.unwrap() else {
+        return false;
+    };
     assert_eq!(
         (request.header.ty, request.header.channel),
         (FrameType::Request, 0)
@@ -163,6 +177,7 @@ async fn exchange_before_reply(
     )
     .unwrap();
     write_frame(stream, &response).await.unwrap();
+    true
 }
 
 fn authorize() -> Value {

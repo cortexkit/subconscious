@@ -17,12 +17,18 @@ const SETTLE: Duration = Duration::from_secs(20);
 const PAUSE: Duration = Duration::from_millis(500);
 /// How often a plan is made again because a file changed before its approval.
 const PLANS: usize = 5;
+/// Right after protection went on, the service records the release of each part
+/// one after the other, and each record makes a plan stale. On a slow Mac that
+/// took half a minute.
+const FILES_SETTLE: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 60 });
 
 /// What a person is told after a program under one of CortexKit's modules, such
 /// as a Fonso's command, asked for a change.
 pub(in crate::setup) const WAITS: &str =
     "The person has to approve this. They get a card; run the same command again afterwards.";
 const ELSEWHERE: &str = "Other changes to CortexKit's settings are waiting, too. Look at them with ck config plan. Then run the same command again.";
+pub(in crate::setup) const SETTINGS_MOVED: &str =
+    "CortexKit's settings changed while Setup was running.";
 
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +53,17 @@ pub(in crate::setup) enum Approval {
     /// The person gets a card. The files have to stay as they are until then,
     /// because the card is about their lines.
     Waits,
+    SettingsMoved,
+    Refused(String),
+}
+
+struct FilesPlan {
+    digest: Value,
+    changeset: Value,
+}
+
+enum PlanFilesError {
+    Stale,
     Refused(String),
 }
 
@@ -337,7 +354,7 @@ impl Client {
         &mut self,
         modules: &[&str],
         own: &[&str],
-    ) -> Result<Option<Value>, String> {
+    ) -> Result<Option<FilesPlan>, PlanFilesError> {
         let started = Instant::now();
         loop {
             let request = ConfigControlRequest::Plan {
@@ -349,7 +366,7 @@ impl Client {
                     let view = &reply["view"];
                     if let Some(why) = own_settings_wait(view, own) {
                         self.discard(&view["digest"].clone()).await;
-                        return Err(why);
+                        return Err(PlanFilesError::Refused(why));
                     }
                     let entries = &view["plan"]["changeset"]["launch_manifests"];
                     if !modules.is_empty()
@@ -359,14 +376,18 @@ impl Client {
                         return Ok(None);
                     }
                     if let Some(message) = view["refusals"][0]["message"].as_str() {
-                        return Err(message.to_owned());
+                        return Err(PlanFilesError::Refused(message.to_owned()));
                     }
-                    return Ok(changes_something(view).then(|| view["digest"].clone()));
+                    return Ok(changes_something(view).then(|| FilesPlan {
+                        digest: view["digest"].clone(),
+                        changeset: view["plan"]["changeset"].clone(),
+                    }));
                 }
                 Err(error) if not_yet(code(&error)) && started.elapsed() < SETTLE => {
                     time::sleep(PAUSE).await;
                 }
-                Err(error) => return Err(error.text()),
+                Err(error) if stale(code(&error)) => return Err(PlanFilesError::Stale),
+                Err(error) => return Err(PlanFilesError::Refused(error.text())),
             }
         }
     }
@@ -377,18 +398,32 @@ impl Client {
         own: &[&str],
         asking: &mut impl FnMut(),
     ) -> Approval {
-        let mut plans = 0;
-        loop {
-            let digest = match self.plan_files(modules, own).await {
-                Ok(Some(digest)) => digest,
-                Ok(None) => return Approval::Nothing,
-                Err(error) => return Approval::Refused(error),
-            };
-            if plans == 0 {
-                asking();
+        let mut reviewed = None;
+        let started = Instant::now();
+        let mut again = false;
+        while started.elapsed() < FILES_SETTLE {
+            if again {
+                time::sleep(PAUSE).await;
             }
-            plans += 1;
-            match self.apply(&digest).await {
+            again = true;
+            let plan = match self.plan_files(modules, own).await {
+                Ok(Some(plan)) => plan,
+                Ok(None) => return Approval::Nothing,
+                Err(PlanFilesError::Stale) => continue,
+                Err(PlanFilesError::Refused(error)) => return Approval::Refused(error),
+            };
+            if let Some(reviewed) = &reviewed {
+                // The plan can include changes that aren't shown as rows.
+                // Retry only if the complete set of changes is unchanged.
+                if reviewed != &plan.changeset {
+                    self.discard(&plan.digest).await;
+                    return Approval::SettingsMoved;
+                }
+            } else {
+                asking();
+                reviewed = Some(plan.changeset);
+            }
+            match self.apply(&plan.digest).await {
                 Ok(reply) if waits_for_approval(None, &reply) => return Approval::Waits,
                 Ok(reply) => {
                     return Approval::Approved {
@@ -398,10 +433,11 @@ impl Client {
                 Err(error) if waits_for_approval(code(&error), &Value::Null) => {
                     return Approval::Waits
                 }
-                Err(error) if stale(code(&error)) && plans < PLANS => {}
+                Err(error) if stale(code(&error)) => {}
                 Err(error) => return Approval::Refused(refusal(error)),
             }
         }
+        Approval::SettingsMoved
     }
 }
 
@@ -481,8 +517,8 @@ impl ModuleControl {
                 return false;
             };
             match client.plan_files(&[], &[]).await {
-                Ok(Some(digest)) => {
-                    client.discard(&digest).await;
+                Ok(Some(plan)) => {
+                    client.discard(&plan.digest).await;
                     true
                 }
                 Ok(None) => false,
@@ -510,6 +546,9 @@ impl ModuleControl {
                 }))
             }
             Approval::Waits => WAITS.into(),
+            Approval::SettingsMoved => {
+                "CortexKit's settings changed while they were being approved. Run the same command again.".into()
+            }
             Approval::Refused(reason) => reason,
         };
         Err(StepError {

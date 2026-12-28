@@ -194,6 +194,7 @@ pub struct ScreenRenderer {
     /// See [`SetupEvent::SummaryCommand`].
     summary_command: Option<(String, String)>,
     unfinished: bool,
+    health_unknown: bool,
     /// Lines only the screen shows, such as an error the caller prints
     /// itself once the screen is gone.
     screen_only: Vec<String>,
@@ -223,6 +224,7 @@ impl ScreenRenderer {
             summary_notes: Vec::new(),
             summary_command: None,
             unfinished: false,
+            health_unknown: false,
             screen_only: Vec::new(),
             prompt: None,
             details: Vec::new(),
@@ -342,6 +344,10 @@ impl ScreenRenderer {
             }
             SetupEvent::Unfinished => {
                 self.unfinished = true;
+                Ok(())
+            }
+            SetupEvent::HealthUnknown => {
+                self.health_unknown = true;
                 Ok(())
             }
             SetupEvent::SettingsProtection { line, .. } => {
@@ -471,19 +477,22 @@ impl ScreenRenderer {
             Finished::NothingChanged => vec![(NOTHING_CHANGED.to_string(), Tone::Plain), details],
             Finished::Stopped => vec![details],
             Finished::Summary { settings_path } => {
-                let (healthy, total) = self.summary_count();
-                let failed = self.unfinished || any_failed(self.states.values());
-                let tone = if failed {
-                    Tone::Bad
-                } else if healthy == total {
-                    Tone::Good
-                } else {
-                    Tone::Plain
-                };
-                let mut lines = vec![(
-                    summary_done_line((healthy, total), failed, self.removing, self.choosing),
-                    tone,
-                )];
+                let mut lines = Vec::new();
+                if !self.health_unknown {
+                    let (healthy, total) = self.summary_count();
+                    let failed = self.unfinished || any_failed(self.states.values());
+                    let tone = if failed {
+                        Tone::Bad
+                    } else if healthy == total {
+                        Tone::Good
+                    } else {
+                        Tone::Plain
+                    };
+                    lines.push((
+                        summary_done_line((healthy, total), failed, self.removing, self.choosing),
+                        tone,
+                    ));
+                }
                 for part in &self.parts {
                     match self.states.get(&part.component) {
                         Some(PartState::Skipped { reason, .. }) => {
@@ -530,12 +539,15 @@ impl ScreenRenderer {
         let summary = match &self.finished {
             Some(Finished::NothingChanged) => vec![NOTHING_CHANGED.to_string()],
             Some(Finished::Summary { settings_path }) => {
-                let mut summary = vec![summary_done_line(
-                    self.summary_count(),
-                    self.unfinished || any_failed(self.states.values()),
-                    self.removing,
-                    self.choosing,
-                )];
+                let mut summary = Vec::new();
+                if !self.health_unknown {
+                    summary.push(summary_done_line(
+                        self.summary_count(),
+                        self.unfinished || any_failed(self.states.values()),
+                        self.removing,
+                        self.choosing,
+                    ));
+                }
                 for part in &self.parts {
                     if matches!(
                         self.states.get(&part.component),

@@ -740,10 +740,13 @@ fn pass(
 ) -> Pass {
     let start = Instant::now();
     let local_deadline = start + limits.local;
+    // macOS may still be checking newly installed programs. Other checks
+    // already use the modules budget, so this need not extend the pass.
+    let install_deadline = start + limits.modules;
     let probes = SignatureProbes::default();
-    let install = launch(local_deadline, {
+    let install = launch(install_deadline, {
         let (host, probes) = (host.clone(), probes.clone());
-        move || stack_checks::install(host.as_ref(), local_deadline, probes)
+        move || stack_checks::install(host.as_ref(), install_deadline, probes)
     });
     let disk = launch(local_deadline, {
         let host = host.clone();
@@ -1297,9 +1300,13 @@ fn window_stage<T>(
 }
 
 fn timeout(layer: Layer, name: &'static str) -> Finding {
+    let severity = match layer {
+        Layer::Install | Layer::Disk => Severity::Info,
+        _ => Severity::Error,
+    };
     Finding::check(
         layer,
-        Severity::Error,
+        severity,
         true,
         name,
         None,

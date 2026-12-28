@@ -928,8 +928,10 @@ impl State {
             }
             SetupEvent::StreamNote { kind, line, lines } => self.note(kind, &line, &lines, causes),
             // The terminal's own. The app has `command` in the part's line.
-            SetupEvent::SummaryCommand { .. } | SetupEvent::Log { .. } | SetupEvent::Unfinished => {
-            }
+            SetupEvent::SummaryCommand { .. }
+            | SetupEvent::Log { .. }
+            | SetupEvent::Unfinished
+            | SetupEvent::HealthUnknown => {}
             SetupEvent::NothingChanged => self.event("nothing_changed", json!({})),
             SetupEvent::SettingsProtection { on, reason, .. } => {
                 let mut member = json!({"state": if on { "on" } else { "off" }});

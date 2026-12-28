@@ -107,6 +107,10 @@ use route_open_refusal::{OpenRefusal, RouteOpenRefusals, RouteOpenRefused};
 mod slots;
 use slots::*;
 mod pinned;
+use pinned::PinnedRequestMode;
+mod progress;
+pub use progress::CallProgress;
+use progress::ProgressSender;
 mod reservation;
 mod reverse_requests;
 mod service_wait;
@@ -875,14 +879,6 @@ pub struct PushEvent {
     pub handle: RouteHandle,
     /// Opaque payload bytes sent by the provider.
     pub body: Vec<u8>,
-}
-
-/// Disposition of one provider push at delivery time, so the two drop causes
-/// land on their own counters (issue #40): the remedies differ.
-enum DroppedPush {
-    Delivered,
-    NoReceiver,
-    ReceiverFull,
 }
 
 /// A parsed daemon-originated channel-0 control push.
@@ -1955,9 +1951,16 @@ impl SubcConsumer {
         body: Vec<u8>,
         opts: CallOptions,
     ) -> Result<Vec<u8>, CallError> {
-        self.request_inner(handle, body, false, opts, None, true)
-            .await
-            .map(CallReply::into_body)
+        self.request_inner(
+            handle,
+            body,
+            false,
+            opts,
+            None,
+            PinnedRequestMode::RetryBusy,
+        )
+        .await
+        .map(CallReply::into_body)
     }
 
     /// Like [`Self::request`], with explicit cancellation of the in-flight request.
@@ -1996,7 +1999,8 @@ impl SubcConsumer {
         CancelHandle,
         impl Future<Output = Result<Vec<u8>, CallError>> + Send + '_,
     ) {
-        let (cancel, reply) = self.request_cancellable_inner(handle, body, false, opts, true);
+        let (cancel, reply) =
+            self.request_cancellable_inner(handle, body, false, opts, PinnedRequestMode::RetryBusy);
         (cancel, async move { reply.await.map(CallReply::into_body) })
     }
 
@@ -2022,7 +2026,7 @@ impl SubcConsumer {
         CancelHandle,
         impl Future<Output = Result<CallReply, CallError>> + Send + '_,
     ) {
-        self.request_cancellable_inner(handle, body, binary, opts, false)
+        self.request_cancellable_inner(handle, body, binary, opts, PinnedRequestMode::Once)
     }
 
     /// Start a held-open request using an already-opened route handle.
@@ -2127,6 +2131,9 @@ impl SubcConsumer {
     }
 
     /// Register a receiver for provider-originated Push frames on exactly one live route.
+    ///
+    /// Pushes for a pending [`Self::request_cancellable_with_progress`] go only
+    /// to that call's progress stream.
     ///
     /// Registering another receiver for the same route replaces and closes the prior receiver.
     /// The receiver closes when its route closes or the connection drops. A FULL buffer drops
@@ -2529,6 +2536,7 @@ impl SubcConsumer {
                     },
                     cancel.clone(),
                     Some(Arc::clone(&permit)),
+                    None,
                 )
                 .await;
 
@@ -4272,7 +4280,8 @@ impl Shared {
         request: RequestSend,
         cancel: Option<Arc<UnaryCancel>>,
     ) -> Result<TerminalFrame, CallError> {
-        self.send_request_with_slot(request, cancel, None).await
+        self.send_request_with_slot(request, cancel, None, None)
+            .await
     }
 
     async fn send_request_with_slot(
@@ -4280,13 +4289,15 @@ impl Shared {
         request: RequestSend,
         cancel: Option<Arc<UnaryCancel>>,
         slot: Option<Arc<RoutePermit>>,
+        progress: Option<ProgressSender>,
     ) -> Result<TerminalFrame, CallError> {
-        self.send_request_with_slot_and_identity(
+        self.send_request_inner(
             request,
             cancel,
             slot,
             ControlRequestKind::Ordinary,
             None,
+            progress,
         )
         .await
     }
@@ -4298,6 +4309,19 @@ impl Shared {
         slot: Option<Arc<RoutePermit>>,
         control_kind: ControlRequestKind,
         expect_target: Option<&RouteTargetPin>,
+    ) -> Result<TerminalFrame, CallError> {
+        self.send_request_inner(request, cancel, slot, control_kind, expect_target, None)
+            .await
+    }
+
+    async fn send_request_inner(
+        self: &Arc<Self>,
+        request: RequestSend,
+        cancel: Option<Arc<UnaryCancel>>,
+        slot: Option<Arc<RoutePermit>>,
+        control_kind: ControlRequestKind,
+        expect_target: Option<&RouteTargetPin>,
+        progress: Option<ProgressSender>,
     ) -> Result<TerminalFrame, CallError> {
         let RequestSend {
             expected_handle,
@@ -4399,6 +4423,7 @@ impl Shared {
                 route_open_reverse_requests,
             );
             entry.route_open_module = route_open_module;
+            entry.progress = progress;
             inner.pending.insert(key, entry);
             if let ControlRequestKind::ManagedRouteOpen(request) = &control_kind {
                 *request.lock().unwrap_or_else(|p| p.into_inner()) = Some(key);
@@ -4780,52 +4805,6 @@ impl Shared {
         }
         inner.push_event_receivers.insert(handle, events_tx);
         Ok(events_rx)
-    }
-
-    fn route_push(&self, handle: RouteHandle, body: Vec<u8>) {
-        let should_count_drop = {
-            let mut inner = self.lock_inner();
-            if inner.closed
-                || inner.generation != handle.connection_token()
-                || inner.route_epochs.get(&handle.channel) != Some(&handle)
-            {
-                // Deliberately uncounted: a push against a stale epoch or dead
-                // generation has no live subscriber by definition, and the
-                // counters below claim delivery loss on LIVE routes only.
-                return;
-            }
-            match inner.push_event_receivers.get(&handle) {
-                None => DroppedPush::NoReceiver,
-                Some(events) => match events.try_send(PushEvent { handle, body }) {
-                    Ok(()) => DroppedPush::Delivered,
-                    Err(mpsc::error::TrySendError::Closed(_)) => {
-                        inner.push_event_receivers.remove(&handle);
-                        DroppedPush::NoReceiver
-                    }
-                    // A burst KEEPS the subscription (issue #40). This used to
-                    // remove the receiver -- documented as loss-signaling via
-                    // recv()->None -- but the fleet's real push consumers are
-                    // idempotent wake nudges, where one missed event costs a
-                    // poll cycle and a lost subscription costs every later wake
-                    // until a re-register path that history says is where bugs
-                    // live. Matches control_push below; the drop is counted on
-                    // its own counter so a too-slow consumer is diagnosable as
-                    // such rather than filed under "never subscribed".
-                    Err(mpsc::error::TrySendError::Full(_)) => DroppedPush::ReceiverFull,
-                },
-            }
-        };
-        match should_count_drop {
-            DroppedPush::Delivered => {}
-            DroppedPush::NoReceiver => {
-                self.pushes_dropped_no_receiver
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-            DroppedPush::ReceiverFull => {
-                self.pushes_dropped_receiver_full
-                    .fetch_add(1, Ordering::Relaxed);
-            }
-        }
     }
 
     /// Deliver a daemon-originated channel-0 control push to the registered
@@ -5979,6 +5958,7 @@ struct PendingEntry {
     /// reads the connection's frames, where a later Ping waits for it. Set for
     /// every request that isn't known to be harmless. Unused outside channel 0.
     may_hold_reader: bool,
+    progress: Option<ProgressSender>,
     completion: PendingCompletion,
 }
 
@@ -6017,6 +5997,7 @@ impl PendingEntry {
             control_watch: false,
             // The service opens routes in tasks of their own.
             may_hold_reader: !retain_late_route_open,
+            progress: None,
             completion: PendingCompletion::Unary(tx),
         }
     }
@@ -6038,6 +6019,7 @@ impl PendingEntry {
             retry: None,
             control_watch: false,
             may_hold_reader: true,
+            progress: None,
             completion: PendingCompletion::Subscription {
                 events,
                 closed,
@@ -6574,10 +6556,7 @@ async fn dispatch_frame(shared: &Arc<Shared>, generation: u64, frame: Frame) -> 
         FrameType::StreamEnd => shared.settle_pending(key, PendingTerminal::StreamEnd),
         FrameType::StreamData => shared.route_stream_data(key, frame.body),
         FrameType::Push if frame.header.channel == 0 => shared.route_control_push(key, frame.body),
-        FrameType::Push => shared.route_push(
-            RouteHandle::new(frame.header.channel, frame.header.epoch, generation),
-            frame.body,
-        ),
+        FrameType::Push => shared.route_push(key, frame.body),
         FrameType::Goodbye if frame.header.channel == 0 => {
             shared.handle_generation_drop(generation, "subc sent GOODBYE".to_string());
             return false;
@@ -7219,6 +7198,7 @@ mod tests {
     }
 
     mod busy_refusals_tests;
+    mod call_progress_tests;
     mod not_sent_tests;
     mod reader_buffer_tests;
     mod reverse_handler_tests;
@@ -10049,7 +10029,15 @@ mod tests {
             inner.route_end_reasons.clear();
             inner.legacy_channel_reasons.clear();
         }
-        shared.route_push(old_handle, b"stale".to_vec());
+        shared.route_push(
+            PendingKey {
+                generation: old_handle.connection_token(),
+                channel: old_handle.channel,
+                epoch: old_handle.epoch,
+                corr: 0,
+            },
+            b"stale".to_vec(),
+        );
 
         assert!(
             pushes.recv().await.is_none(),

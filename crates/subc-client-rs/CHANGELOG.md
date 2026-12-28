@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.44
+
+- Rust callers can read progress for one request and cancel it if the provider stops sending updates, without changing the call's deadline.
+
 ## 0.52.43
 
 - Scope owners can check for `scope-billed-to-parent/v1` before asking the service to bill a scope to its parent.

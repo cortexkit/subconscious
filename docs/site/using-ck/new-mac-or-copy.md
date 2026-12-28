@@ -37,7 +37,7 @@ ck machine replaces-old
 ```
 
 1. It asks whether it's you.
-2. It checks that your saved keys open here. The key of the vault stays in the old Mac's keychain unless the keychain was copied, too. If the keys don't open, it asks for your recovery key or for the vault's password.
+2. It checks that your saved keys open here. The key of the vault stays in the old Mac's keychain unless the keychain was copied, too. If the keys don't open, it asks for your recovery key or for the vault's password. On a Linux computer that signs you in without a password, unlock the login keyring first.
 3. It starts CortexKit's parts.
 
 If it was cut off, run it again. To take back a choice that isn't finished, run `ck machine undecide`.

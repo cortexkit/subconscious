@@ -14,6 +14,7 @@ and `use-again`.
 | `not-verified.jsonl` | The person says no to "Verify it's you". |
 | `no-key.jsonl` | The saved keys don't open, and the person has no recovery key. The app answered `{"type":"answer","id":1,"way":null,"secret":""}`. |
 | `cannot-tell.jsonl` | The vault couldn't say whether the saved keys open. The choice stays. |
+| `store-locked.jsonl` | The system's password store is locked. The choice stays. |
 | `recovery-key.jsonl` | The same command goes on with that choice. The first words are wrong, the second ones open the vault. |
 | `use-again.jsonl` | A replaced computer counts again, and Connected Devices needs a new sign-in. |
 

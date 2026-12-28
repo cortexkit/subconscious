@@ -15,7 +15,7 @@ use subc_core::{
 use super::{
     decide::{
         decide, Again, Choice, CopiedVault, Key, KeysOpen, Outcome, Person, Reply, Secret, Seen,
-        Service, Step, Tried,
+        Service, Step, Tried, STORE_UNAVAILABLE, UNLOCK_THE_STORE,
     },
     problem::Problem,
     stream::{self, App},
@@ -368,6 +368,36 @@ async fn without_a_key_the_choice_is_taken_back_and_never_finished() {
         assert_eq!(person.questions.len(), questions);
         assert!(!stand.waits());
         assert_eq!(stand.state(), "copied");
+    }
+}
+
+/// A Linux computer that signs in by itself leaves its keyring locked. The person unlocks
+/// it, and the same command goes on.
+#[tokio::test]
+async fn a_locked_password_store_leaves_the_choice_as_it_is() {
+    for (ways, reply) in [
+        (Vec::new(), None),
+        (vec![Way::RecoveryKey], Some(Reply::Neither)),
+        (vec![Way::RecoveryKey], Some(Reply::Nobody)),
+    ] {
+        let stand = Stand::new(
+            "copied",
+            &[Check::Closed {
+                reason: STORE_UNAVAILABLE.into(),
+                ways,
+            }],
+        );
+        let mut person = Answers::with(reply);
+        let questions = person.replies.len();
+        let Outcome::Waits(problem) = go(&stand, &mut person).await else {
+            panic!("the choice has to wait");
+        };
+        assert_eq!(problem.code, "vault_key_store_unavailable");
+        assert!(problem.sentence.contains(UNLOCK_THE_STORE), "{problem:?}");
+        assert_eq!(problem.next, Some("ck machine replaces-old"));
+        assert_eq!(person.questions.len(), questions);
+        assert_eq!(stand.asked(), ["status", "begin", "check"]);
+        assert!(stand.waits());
     }
 }
 

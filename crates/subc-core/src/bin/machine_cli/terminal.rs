@@ -9,7 +9,9 @@ use tokio::task::block_in_place;
 
 use super::{
     super::{ck_setup_cli::recovery::read_import_path, ck_terminal_confirm},
-    decide::{closed_because, Again, Key, Person, Reply, Step},
+    decide::{
+        closed_because, Again, Key, Person, Reply, Step, STORE_UNAVAILABLE, UNLOCK_THE_STORE,
+    },
 };
 
 pub(super) struct Terminal {
@@ -54,13 +56,15 @@ impl Person for Terminal {
             Some(Again::StillClosed) => "The saved keys still don't open.",
             None => closed_because(reason),
         };
-        block_in_place(|| ask(said, ways)).unwrap_or(Reply::Gone)
+        let unlock = (reason == STORE_UNAVAILABLE).then_some(UNLOCK_THE_STORE);
+        block_in_place(|| ask(said, unlock, ways)).unwrap_or(Reply::Gone)
     }
 
     fn waits_for(&mut self, _: &StackResult) {}
 }
 
-fn ask(said: &str, ways: &[Way]) -> io::Result<Reply> {
+/// `unlock` is what the person can do instead of giving a key.
+fn ask(said: &str, unlock: Option<&str>, ways: &[Way]) -> io::Result<Reply> {
     let mut picks = Vec::new();
     for way in ways {
         match way {
@@ -72,13 +76,15 @@ fn ask(said: &str, ways: &[Way]) -> io::Result<Reply> {
         }
     }
     let nothing = match ways {
+        _ if unlock.is_some() => "I unlock it first",
         [Way::Password] => "I don't have it",
         [Way::RecoveryKey] => "I don't have my recovery key",
         _ => "I have neither",
     };
     picks.push((Pick::Neither, nothing));
     let labels: Vec<_> = picks.iter().map(|(_, label)| *label).collect();
-    let question = Question::paragraphs("Your saved keys", &[said], &labels);
+    let paragraphs: Vec<_> = [said].into_iter().chain(unlock).collect();
+    let question = Question::paragraphs("Your saved keys", &paragraphs, &labels);
     let columns = terminal_size::terminal_size().map_or(80, |(width, _)| width.0);
     let picked = presentation::ask_paragraph_question(
         &question,
@@ -92,7 +98,7 @@ fn ask(said: &str, ways: &[Way]) -> io::Result<Reply> {
         Pick::Words => Reply::Use(Key::AskedByTheVault(None)),
         Pick::File => match read_import_path(&mut io::stdin().lock(), &mut io::stdout().lock())? {
             Some(file) => Reply::Use(Key::AskedByTheVault(Some(file))),
-            None => return ask(said, ways),
+            None => return ask(said, unlock, ways),
         },
         Pick::Password => {
             let form = PasswordForm::unlock_vault();

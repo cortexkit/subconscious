@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use ck_ui::computer::Rendezvous;
 use serde::Serialize;
 use serde_json::{json, Value};
 use subc_control::ClientControlRequest;
@@ -12,6 +13,7 @@ use subc_core::setup::{
     callosum::{self, Hub},
     presentation, Component, SetupComputer,
 };
+use subc_core::stack::STATUS_TIMEOUT;
 use subc_protocol::ErrorBody;
 use tokio::time::{self, Instant};
 
@@ -512,6 +514,17 @@ async fn still_to_join(calls: &mut impl ModuleCalls) -> bool {
     };
     !matches!(callosum::hub(&body), Ok(Hub::ThisComputer | Hub::Other))
         && callosum::has_other_computer(&body) != Ok(true)
+}
+
+/// Whether Connected Devices says that this computer belongs to no account.
+pub(super) async fn nobody_is_signed_in(subc: Option<&Path>) -> bool {
+    let look = async {
+        let mut calls = connect(subc).await.ok()?;
+        let devices = calls.call(callosum::MODULE, callosum::DEVICES_READ, json!({}));
+        Some(Rendezvous::from_devices(&devices.await.ok()?))
+    };
+    let answer = tokio::time::timeout(STATUS_TIMEOUT, look).await;
+    matches!(answer, Ok(Some(Rendezvous::NotEnrolled)))
 }
 
 async fn connect(subc: Option<&Path>) -> Result<CkClient, CkError> {

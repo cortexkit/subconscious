@@ -504,6 +504,43 @@ async fn an_up_to_date_setup_opens_without_an_install_or_a_confirmation() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_says_at_its_end_that_nobody_is_signed_in() {
+    const SIGN_IN: &str = "Nobody is signed in to a CortexKit account here. Your phone and your other computers need one: `ck account login --pair`";
+    let computer = Computer::with_index("setup-signed-out", |_| {
+        serve_signed_index(|base| setup_index(base, None))
+    });
+    // One that can't say it gets no advice.
+    for (state, says) in [
+        ("not_enrolled", true),
+        ("connected", false),
+        ("offline", false),
+    ] {
+        let good = answers(GOOD);
+        let service = Service::start(
+            "setup-account",
+            Arc::new(move |name, body| match name {
+                "callosum.devices_read" => Some(json!({
+                    "hub": "self", "devices": [],
+                    "self": {"fingerprint": "local", "rendezvous": state},
+                })),
+                _ => good(name, body),
+            }),
+        )
+        .await;
+        let args = ["setup", "--yes", "--first-computer"];
+        let output = computer
+            .command("ready", Some(&service), &args)
+            .output()
+            .unwrap();
+        let shown = text(&output.stdout)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(shown.contains(SIGN_IN), says, "{state}: {shown}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_reports_a_permission_that_its_checks_restore() {
     let computer = Computer::with_index("setup-open-restored", |_| {
         serve_signed_index(|base| setup_index(base, None))

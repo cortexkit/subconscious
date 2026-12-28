@@ -10,7 +10,9 @@ use subc_core::setup::{
     AppOffer, Component, SetupBackend, SetupObserved, SetupRequest,
 };
 
-use super::{ask_on_terminal, safety_cli, setup_preflight_error, CkError};
+use super::{ask_on_terminal, ck_hub_setup, safety_cli, setup_preflight_error, CkError};
+
+const SIGN_IN: &str = "Nobody is signed in to a CortexKit account here. Your phone and your other computers need one: `ck account login --pair`";
 
 pub(super) struct App {
     look: AppOffer,
@@ -94,14 +96,22 @@ pub(super) fn missing(look: &AppOffer, request: &SetupRequest) -> Option<LeftOve
     .then_some(LeftOver::NoAlfonso)
 }
 
+/// What this run has said already.
+#[derive(Default)]
+pub(super) struct Told {
+    /// What became of the safety level.
+    pub(super) safety: bool,
+    /// How to sign in to the account.
+    pub(super) sign_in: bool,
+}
+
 /// Say at the end of a finished run what a person may think is there.
-/// `safety_was_told`: this run has already said what became of the safety level.
 pub(super) async fn say_what_is_missing(
     session: &SetupSession,
     connection: Option<&Path>,
     request: &SetupRequest,
     app: &App,
-    safety_was_told: bool,
+    told: Told,
 ) {
     if session.stream().is_some() || request.dry_run || request.uninstall {
         return;
@@ -113,7 +123,10 @@ pub(super) async fn say_what_is_missing(
             item.problem()
         ));
     }
-    if !safety_was_told && safety_cli::nobody_was_asked(connection).await {
+    if !told.sign_in && ck_hub_setup::nobody_is_signed_in(connection).await {
+        say(SIGN_IN);
+    }
+    if !told.safety && safety_cli::nobody_was_asked(connection).await {
         say(&format!(
             "{} `ck safety set balanced` sets the recommended level.",
             LeftOver::SafetyLevel.problem()

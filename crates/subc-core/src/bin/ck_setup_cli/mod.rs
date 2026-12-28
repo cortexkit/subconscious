@@ -777,7 +777,14 @@ async fn run_setup(
                 drop(backend);
                 protection::finish(connection, true);
             }
-            app_offer::say_what_is_missing(session, connection, request, &app, false).await;
+            app_offer::say_what_is_missing(
+                session,
+                connection,
+                request,
+                &app,
+                app_offer::Told::default(),
+            )
+            .await;
             presentation::emit(SetupEvent::Summary { settings_path });
             return session
                 .check()
@@ -864,7 +871,11 @@ async fn run_setup(
         operator_prompt::finish(session, operator_prompt, may_ask && !json).await;
         let protected = !request.dry_run && protection::finish(connection, well);
         safety.finish(connection, protected, session).await;
-        app_offer::say_what_is_missing(session, connection, request, &app, safety.told).await;
+        let told = app_offer::Told {
+            safety: safety.told,
+            ..app_offer::Told::default()
+        };
+        app_offer::say_what_is_missing(session, connection, request, &app, told).await;
         presentation::emit(SetupEvent::Summary { settings_path });
         return session
             .check()
@@ -974,7 +985,14 @@ async fn run_setup(
     if checks_program_files {
         drop(backend);
         protection::finish(connection, true);
-        app_offer::say_what_is_missing(session, connection, request, &app, false).await;
+        app_offer::say_what_is_missing(
+            session,
+            connection,
+            request,
+            &app,
+            app_offer::Told::default(),
+        )
+        .await;
         presentation::emit(SetupEvent::Summary { settings_path });
         return session
             .check()
@@ -1047,7 +1065,12 @@ async fn run_setup(
     operator_prompt::finish(session, operator_prompt, may_ask && !json).await;
     let protected = !request.uninstall && protection::finish(connection, well);
     safety.finish(connection, protected, session).await;
-    app_offer::say_what_is_missing(session, connection, request, &app, safety.told).await;
+    let told = app_offer::Told {
+        safety: safety.told,
+        // The summary of the join names every step that is left.
+        sign_in: computer == Some(setup::SetupComputer::Additional),
+    };
+    app_offer::say_what_is_missing(session, connection, request, &app, told).await;
     newer_parts::say_if_newer(release_recheck).await;
     presentation::emit(SetupEvent::Summary { settings_path });
     session
@@ -1346,7 +1369,14 @@ async fn run_choice_setup(
         return Err(stopped());
     }
     protection::finish(connection, well);
-    app_offer::say_what_is_missing(session, connection, &request, &app, false).await;
+    app_offer::say_what_is_missing(
+        session,
+        connection,
+        &request,
+        &app,
+        app_offer::Told::default(),
+    )
+    .await;
     newer_parts::say_if_newer(release_recheck).await;
     presentation::emit(SetupEvent::Summary { settings_path });
     session.check().map_err(CkError::Message)?;

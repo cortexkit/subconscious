@@ -399,14 +399,13 @@ fn the_message_bus_waits_for_a_vault_that_did_not_run_before() {
     assert_eq!(down[0].name, "Credential Vault");
 }
 
-/// The service of a computer that was copied: it lists its modules and starts none.
-struct CopiedComputer;
+/// The service of a computer that is held: it lists its modules and starts none that is.
+struct HeldComputer(Value);
 
-impl CommandRunner for CopiedComputer {
+impl CommandRunner for HeldComputer {
     fn run(&mut self, _: &str, args: &[String]) -> Result<CommandResult, String> {
         let stdout = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-            ["--json", "module", "list"] => json!({"modules": [{"module_id": "claustrum",
-                "state": "stopped", "stopped": {"code": "copied_computer", "message": "Why."}}]}),
+            ["--json", "module", "list"] => json!({"modules": self.0}),
             ["--json", "catalog"] => json!([]),
             _ => panic!("nothing else is asked or done: {args:?}"),
         };
@@ -418,25 +417,41 @@ impl CommandRunner for CopiedComputer {
     }
 }
 
-/// The vault is stopped there on purpose, and `ck setup` or `ck doctor` wouldn't start it.
+/// On a copied computer the vault is stopped on purpose, and `ck setup` or `ck doctor`
+/// wouldn't start it. Before the sign-in the vault runs, and the message bus doesn't.
 #[test]
-fn an_update_of_a_copied_computer_gives_no_advice_about_the_vault() {
-    let mut update = begun(&[(0, Some(HEALTHY))]);
-    update.backend.health_before = Default::default();
-    update.backend.runner = Box::new(CopiedComputer);
-    let printed = update.backend.lines.printed.len();
-    let target = update.target;
-    for done in [
-        update.backend.grant_message_keys(target),
-        update.backend.configure_message_bus(target),
+fn an_update_of_a_held_computer_leaves_the_message_bus_alone() {
+    use crate::machine::Held;
+    let stopped = |module, code| json!({"module_id": module, "state": "stopped", "live": false, "stopped": {"code": code}});
+    let runs = |module| json!({"module_id": module, "state": "running", "live": true});
+    for (held, modules) in [
+        (
+            Held::Copied,
+            json!([stopped("claustrum", "copied_computer")]),
+        ),
+        (
+            Held::NeedsSignIn,
+            json!([
+                runs("claustrum"),
+                runs("callosum"),
+                stopped("ckbus", "computer_needs_sign_in")
+            ]),
+        ),
     ] {
-        assert_eq!(
-            done.unwrap(),
-            (false, crate::machine::Held::Copied.line().to_owned())
-        );
+        let mut update = begun(&[(0, Some(HEALTHY))]);
+        update.backend.health_before = Default::default();
+        update.backend.runner = Box::new(HeldComputer(modules));
+        let printed = update.backend.lines.printed.len();
+        let target = update.target;
+        for done in [
+            update.backend.grant_message_keys(target),
+            update.backend.configure_message_bus(target),
+        ] {
+            assert_eq!(done.unwrap(), (false, held.line().to_owned()));
+        }
+        assert_eq!(update.backend.lines.printed.len(), printed);
+        assert!(update.backend.still_down().is_empty());
     }
-    assert_eq!(update.backend.lines.printed.len(), printed);
-    assert!(update.backend.still_down().is_empty());
 }
 
 struct Bus(Service);

@@ -3,6 +3,11 @@
   "owner": "subc",
   "causes": [
     {
+      "code": "computer_needs_sign_in",
+      "group": "other",
+      "about": "One step is left before CortexKit runs here: sign in with ck account login --pair"
+    },
+    {
       "code": "continue_no_progress",
       "group": "defect",
       "about": "A restore was started again three times and finished no step. Continue it, or take it back."

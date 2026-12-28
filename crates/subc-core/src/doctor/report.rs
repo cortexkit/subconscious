@@ -409,9 +409,9 @@ impl Finding {
             // vault come next, because other problems follow from them.
             match self.id.as_str() {
                 super::account_checks::FINDING_ID => 0,
-                super::module_checks::COMPUTER_COPIED | super::module_checks::COMPUTER_REPLACED => {
-                    1
-                }
+                super::module_checks::COMPUTER_COPIED
+                | super::module_checks::COMPUTER_REPLACED
+                | super::module_checks::COMPUTER_NEEDS_SIGN_IN => 1,
                 super::module_checks::VAULT_LOCKED => 2,
                 _ => 3,
             },

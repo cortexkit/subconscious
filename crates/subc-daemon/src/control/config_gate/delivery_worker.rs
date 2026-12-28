@@ -192,7 +192,13 @@ impl ControlHandler {
                         }
                     }
                     for module in releases.into_iter().collect::<HashSet<_>>() {
-                        if owner.check_module_hold(&module).is_err() {
+                        if owner.check_module_hold(&module).is_err()
+                            || control
+                                .supervisor
+                                .machine_copy
+                                .as_ref()
+                                .is_some_and(|copy| copy.module_hold(&module).is_some())
+                        {
                             continue;
                         }
                         if let Some(supervised) =
@@ -517,6 +523,14 @@ async fn send_live_project_hint(
     else {
         return;
     };
+    if control
+        .supervisor
+        .machine_copy
+        .as_ref()
+        .is_some_and(|copy| copy.module_hold(&hint.module).is_some())
+    {
+        return;
+    }
     let Ok(Some((sink, version))) = control
         .forwarding
         .live_project_hint_target(&hint.module, hint.connection)
@@ -556,6 +570,27 @@ async fn module_worker(
             };
             let module = &registration.module_id;
             let connection = registration.connection_id;
+            if control
+                .supervisor
+                .machine_copy
+                .as_ref()
+                .is_some_and(|copy| copy.module_hold(module).is_some())
+            {
+                // A computer decision can be published before the child drains.
+                // Don't deliver settings to the child in that interval.
+                drop(control);
+                poll_timer = wait_for_next_pass(
+                    &handler,
+                    &registration,
+                    &wake,
+                    Some(
+                        Instant::now()
+                            + crate::config_gate::runtime::unstamped::USER_FILE_POLL_INTERVAL,
+                    ),
+                )
+                .await;
+                continue;
+            }
             let watched_module = module.clone();
             let (watch, poll) = owner
                 .on_blocking(move |owner| {

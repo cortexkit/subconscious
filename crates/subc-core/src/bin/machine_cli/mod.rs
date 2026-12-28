@@ -217,6 +217,9 @@ fn status_json(status: &MachineStatusReply) -> Result<Value, CkError> {
     let mut value = serde_json::to_value(status)?;
     value["choices"] = json!(view::choices(&status.state));
     value["can"] = json!(view::CAN);
+    if status.state.needs_sign_in() {
+        value["next"] = json!(["sign_in", "undecide"]);
+    }
     Ok(value)
 }
 
@@ -249,18 +252,21 @@ fn keep_both_not_yet() -> Problem {
 /// What the person reads at the end.
 fn tell(outcome: Outcome) -> Result<(), CkError> {
     match outcome {
-        Outcome::Counts { modules, sign_in } => {
+        Outcome::Counts { modules } => {
             println!("{}\n", view::COUNTS);
             println!("{}", modules.human(false));
-            if sign_in {
-                println!("\n{}", view::SIGN_IN_AGAIN);
-            }
             match modules.exit {
                 0 => Ok(()),
                 exit => Err(CkError::RenderedExit {
                     exit_code: exit.into(),
                 }),
             }
+        }
+        Outcome::SignIn { modules } => {
+            println!("{}\n", view::READY_FOR_SIGN_IN);
+            println!("{}", modules.human(false));
+            println!("\n{}", view::FINISH_SIGN_IN);
+            Ok(())
         }
         Outcome::Refused(problem) | Outcome::Waits(problem) => Err(problem.into()),
         Outcome::TakenBack { reason } => Err(CkError::Message(format!(

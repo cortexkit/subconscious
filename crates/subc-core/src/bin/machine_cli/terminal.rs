@@ -41,8 +41,11 @@ impl Person for Terminal {
                     println!("{KEYCHAIN}");
                 }
             }
-            Step::StartingModules => println!("CortexKit starts here now."),
-            Step::Verifying | Step::OpeningVault | Step::Finishing => {}
+            Step::StartingModules { sign_in: false } => println!("CortexKit starts here now."),
+            Step::Verifying
+            | Step::OpeningVault
+            | Step::Finishing
+            | Step::StartingModules { sign_in: true } => {}
         }
     }
 

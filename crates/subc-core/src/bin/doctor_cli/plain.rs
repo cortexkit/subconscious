@@ -533,6 +533,7 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
             let message = finding.summary.trim_end_matches(": ck machine");
             P::say(message).run(text("command").unwrap_or("ck machine"))
         }
+        (Layer::Service, "service.computer_needs_sign_in") => P::say(&finding.summary),
         (Layer::Service, "service.no_safety_level") => {
             P::say(&finding.summary).run(text("command").unwrap_or("ck safety"))
         }

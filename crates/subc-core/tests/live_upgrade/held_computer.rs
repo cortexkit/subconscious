@@ -1,6 +1,6 @@
-//! `ck` on a computer whose CortexKit was copied, with the real service. Only the
-//! vault's programs are stand-ins. They write down what they were asked, and
-//! whether a module ran by then.
+//! `ck` on a computer whose CortexKit was copied, with the real service and
+//! stand-ins for the vault and account programs. The vault records what it was
+//! asked and whether any module had run by then.
 
 use super::*;
 
@@ -13,6 +13,8 @@ const COPIED: &str =
     "This CortexKit was copied from another computer. Say which one counts: ck machine";
 const REPLACED: &str =
     "Another computer took this one's place. Say what should happen here: ck machine";
+const SIGN_IN: &str =
+    "One step is left before CortexKit runs here: sign in with ck account login --pair";
 
 pub(super) fn configure(root: &Path, replaced: bool) -> Value {
     let data = root.join("data/cortexkit");
@@ -46,10 +48,17 @@ echo '{{"opens":false,"reason":"key_missing","ways":["recovery_key"]}}'; fi"#
         "ck-auth",
         &format!(
             r#"echo "$*" >> '{at}/asked'
+if [ "$1" = --ck-domain ]; then echo 'Credential Vault'; exit; fi
+if [ "$*" = status ]; then echo 'Vault is reachable'; exit; fi
 {started}
 [ "$(cat)" = '{WORDS}' ] || exit 13
 touch '{at}/opens'"#
         ),
+    );
+    script(
+        root,
+        "ck-account",
+        r#"if [ "$1" = --ck-domain ]; then echo 'CortexKit Account'; else echo "Account command: $*"; fi"#,
     );
     json!({MODULE: {
         "program": "/bin/sh", "protocol": "none", "enabled": true,
@@ -188,20 +197,81 @@ async fn a_copied_computers_module_starts_only_after_the_answer() {
 }
 
 #[tokio::test]
-async fn a_replaced_computer_is_used_again_and_signs_in_again() {
+async fn use_again_repeats_the_sign_in_instruction_without_verifying_again() {
     let rig = Rig::held(true).await;
     let said = rig.say("machine use-again", "").await;
     assert!(said.err.contains("You said no"), "{}", said.err);
     fs::write(rig.root.join("opens"), "").unwrap();
     let said = rig.say("machine use-again", "").await;
     assert_eq!(said.code, 0, "{}\n{}", said.out, said.err);
+    let done = said
+        .out
+        .split_once("This computer is ready for your sign-in.\n\n")
+        .unwrap()
+        .1;
     assert!(
         said.out
-            .ends_with("Then sign in again with `ck account login --pair`.\n"),
+            .ends_with("One step is left: sign in with ck account login --pair. Until then nothing else runs here, and your other computer goes on.\n"),
         "{}",
         said.out
     );
-    rig.module_has_started().await;
+    assert_eq!(rig.asked(), [CHECK]);
+    assert!(rig.state().await.needs_sign_in());
+    let operator_events = rig.root.join("operator-events");
+    let verified = fs::read(&operator_events).unwrap();
+    let again = rig.say("machine use-again", "").await;
+    assert_eq!(again.code, 0, "{}", again.err);
+    assert_eq!(
+        again.out,
+        format!("This computer is ready for your sign-in.\n\n{done}")
+    );
+    assert_eq!(fs::read(operator_events).unwrap(), verified);
+    assert_eq!(rig.asked(), Vec::<String>::new());
+    for (args, answer) in [
+        ("account login --pair", "Account command: login --pair"),
+        ("auth status", "Vault is reachable"),
+    ] {
+        let command = rig.say(args, "").await;
+        assert_eq!(command.code, 0, "ck {args}: {}", command.err);
+        assert_eq!(command.out.trim(), answer);
+    }
+    rig.never_started();
+}
+
+#[tokio::test]
+async fn commands_explain_why_the_computer_needs_sign_in() {
+    let rig = Rig::held(true).await;
+    rig.say("machine use-again", "").await;
+    fs::write(rig.root.join("opens"), "").unwrap();
+    let said = rig.say("machine use-again", "").await;
+    assert_eq!(said.code, 0, "{}", said.err);
+    assert!(rig.state().await.needs_sign_in());
+    for args in ["upgrade --undo", "setup --yes", "restore --list"] {
+        let said = rig.say(args, "").await;
+        assert_ne!(said.code, 0, "ck {args}");
+        assert_eq!(
+            said.err.lines().next(),
+            Some(SIGN_IN),
+            "ck {args}: {}",
+            said.err
+        );
+    }
+    for args in [
+        "upgrade --check",
+        "stack status --quick",
+        "doctor",
+        "health",
+        "module list",
+    ] {
+        let said = rig.say(args, "").await;
+        assert_eq!(
+            said.out.lines().next(),
+            Some(SIGN_IN),
+            "ck {args}: {}",
+            said.out
+        );
+    }
+    rig.never_started();
 }
 
 #[tokio::test]
@@ -394,6 +464,11 @@ async fn ck_machine_samples_come_from_the_command() {
         )
         .await;
     samples.add("use-again", said);
+    samples.add("status-needs-sign-in", rig.say("--json machine", "").await);
+    samples.add(
+        "use-again-resumed",
+        rig.say("machine use-again --json --stream", "").await,
+    );
     samples.check();
 }
 

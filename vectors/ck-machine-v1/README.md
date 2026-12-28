@@ -16,7 +16,9 @@ and `use-again`.
 | `cannot-tell.jsonl` | The vault couldn't say whether the saved keys open. The choice stays. |
 | `store-locked.jsonl` | The system's password store is locked. The choice stays. |
 | `recovery-key.jsonl` | The same command goes on with that choice. The first words are wrong, the second ones open the vault. |
-| `use-again.jsonl` | A replaced computer counts again, and Connected Devices needs a new sign-in. |
+| `use-again.jsonl` | A replaced computer is ready for sign-in. Only the vault and Connected Devices may run. |
+| `status-needs-sign-in.json` | The new choice is saved, and the person can sign in or take it back. |
+| `use-again-resumed.jsonl` | Running `use-again` again leaves the choice as it is and asks no new question. |
 
 They come from the real `ck` and the real service on Linux, with an injected computer
 id and scripted answers to "Verify it's you". The vault's two programs are stand-ins.

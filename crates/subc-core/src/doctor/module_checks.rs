@@ -231,22 +231,23 @@ pub(super) fn locked_vault(
 
 pub(super) const COMPUTER_COPIED: &str = "service.copied_computer";
 pub(super) const COMPUTER_REPLACED: &str = "service.replaced_computer";
+pub(super) const COMPUTER_NEEDS_SIGN_IN: &str = "service.computer_needs_sign_in";
 
-/// Nothing runs until the person says which of two computers counts. That is one
-/// problem of this computer, and every stopped module follows from it.
+/// A computer decision or sign-in can stop multiple modules for one reason.
 pub(super) fn held_computer(modules: &[SupervisorEntry]) -> Option<Finding> {
     let held = Held::in_entries(modules)?;
     let id = match held {
         Held::Copied => COMPUTER_COPIED,
         Held::Replaced => COMPUTER_REPLACED,
+        Held::NeedsSignIn => COMPUTER_NEEDS_SIGN_IN,
     };
-    let evidence = json!({"code": held.code(), "command": "ck machine"});
+    let evidence = json!({"code": held.code(), "command": held.command()});
     let finding = Finding::new(id, Layer::Service, Severity::Error, held.line(), evidence);
     Some(finding.because(held.cause()))
 }
 
 pub(super) fn is_held_computer(finding: &Finding) -> bool {
-    [COMPUTER_COPIED, COMPUTER_REPLACED].contains(&finding.id.as_str())
+    [COMPUTER_COPIED, COMPUTER_REPLACED, COMPUTER_NEEDS_SIGN_IN].contains(&finding.id.as_str())
 }
 
 pub(super) fn missing_hub(

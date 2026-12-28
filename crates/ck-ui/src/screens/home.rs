@@ -74,17 +74,25 @@ fn attention_line(n: usize) -> String {
     }
 }
 
-/// Why nothing runs here, if the person has to say first which of two computers
-/// counts. The service gives every module that same reason.
+/// A stopped part can say what is still needed before the computer can run.
 fn held<'a>(v: &'a View) -> Option<&'a str> {
-    use subc_control::machine::{COPIED_COMPUTER_SENTENCE, REPLACED_COMPUTER_SENTENCE};
+    use subc_control::machine::{
+        COMPUTER_NEEDS_SIGN_IN_SENTENCE, COPIED_COMPUTER_SENTENCE, REPLACED_COMPUTER_SENTENCE,
+    };
     let mut lines = v
         .snap
         .modules
         .data
         .iter()
         .map(|module| &*module.health_line);
-    lines.find(|line| [COPIED_COMPUTER_SENTENCE, REPLACED_COMPUTER_SENTENCE].contains(line))
+    lines.find(|line| {
+        [
+            COPIED_COMPUTER_SENTENCE,
+            REPLACED_COMPUTER_SENTENCE,
+            COMPUTER_NEEDS_SIGN_IN_SENTENCE,
+        ]
+        .contains(line)
+    })
 }
 
 /// The answer line at row 3. When something needs attention, returns the
@@ -95,6 +103,11 @@ fn answer(c: &mut Canvas, v: &View) -> Option<i32> {
         let room = (c.w - 6).max(1) as usize;
         // On a narrow screen, what to do matters more than why.
         let line = match line.split_once(". ") {
+            _ if line.len() > room
+                && line == subc_control::machine::COMPUTER_NEEDS_SIGN_IN_SENTENCE =>
+            {
+                "Sign in with ck account login --pair"
+            }
             Some((_, what_to_do)) if width(line) > room => what_to_do,
             _ => line,
         };

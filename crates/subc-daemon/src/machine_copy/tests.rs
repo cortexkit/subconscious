@@ -85,6 +85,46 @@ fn a_replaced_machine_stays_held_without_its_system_id() {
 }
 
 #[test]
+fn the_account_can_repeat_its_number_even_without_a_current_system_id() {
+    let f = Fixture::new();
+    assert!(matches!(
+        f.load(None).account_told(1),
+        Err(Refusal::Changed)
+    ));
+    let original = f.load(Some(HERE));
+    original.replaced(1, false).unwrap();
+    original.begin(MachineDecision::ReplacesOld, 2).unwrap();
+    original.finish(3).unwrap();
+    assert!(!original.account_told(3).unwrap());
+    let record = f.disk();
+    for system in [None, Some(HERE), Some(ELSEWHERE)] {
+        let copy = f.load(system);
+        assert!(matches!(copy.account_told(2), Err(Refusal::Changed)));
+        assert!(!copy.account_told(3).unwrap());
+        assert_eq!(f.disk(), record);
+    }
+}
+
+#[test]
+fn an_old_account_step_is_not_a_decision_to_take_the_computer_back() {
+    let f = Fixture::new();
+    let system = fingerprint(&f.id, HERE);
+    f.put(json!({"v":1, "system":system, "counts_since_ms":1,
+        "pending":{"system":system,"decision":"replaces_old","at_ms":1,"step":"account"},
+        "replaced":{"at_ms":2,"same_key":true}}));
+    let copy = f.load(Some(HERE));
+    assert_eq!(copy.status().state, MachineState::Replaced);
+    for module in ["claustrum", "callosum", "another-part"] {
+        assert_eq!(
+            copy.module_hold(module),
+            Some(crate::supervise::HoldReason::ReplacedComputer)
+        );
+    }
+    assert!(copy.replaced(3, true).unwrap());
+    assert_eq!(copy.status().pending, None);
+}
+
+#[test]
 fn a_third_machine_does_not_resume_a_decision_made_on_the_copy() {
     let f = Fixture::new();
     f.load(Some(HERE));
@@ -221,6 +261,13 @@ fn the_original_discards_a_copy_pending_unless_it_was_replaced() {
     assert_eq!(original.status().pending.unwrap().step, MachineStep::Vault);
     original.finish(4).unwrap();
     assert_eq!(original.status().machine.counts_since_ms, Some(4));
+    assert_eq!(f.disk()["replaced"]["same_key"], true);
+    assert!(original.status().state.needs_sign_in());
+    assert_eq!(
+        original.status().pending.unwrap().step,
+        MachineStep::Account
+    );
+    assert!(original.account_told(4).unwrap());
     assert_eq!(f.disk().get("replaced"), None);
 }
 
@@ -238,6 +285,8 @@ fn a_later_copy_keeps_the_replacement_timestamp_and_finish_advances_a_rewound_cl
     assert!(!original.status().replaced.unwrap().same_key);
     original.begin(MachineDecision::ReplacesOld, 2).unwrap();
     original.finish(3).unwrap();
+    assert_eq!(original.status().state, MachineState::Ok);
+    assert!(original.hold().is_none());
     assert_eq!(original.facts().counts_since_ms, Some(20));
     assert_eq!(original.facts().counts_again_ms, Some(20));
     drop(original);
@@ -245,6 +294,8 @@ fn a_later_copy_keeps_the_replacement_timestamp_and_finish_advances_a_rewound_cl
     assert_eq!(copy.status().state, MachineState::Copied);
     copy.begin(MachineDecision::ReplacesOld, 3).unwrap();
     copy.finish(4).unwrap();
+    assert_eq!(copy.status().state, MachineState::Ok);
+    assert!(copy.hold().is_none());
     assert_eq!(copy.facts().counts_since_ms, Some(21));
     assert_eq!(copy.facts().counts_again_ms, Some(20));
     assert_eq!(f.disk()["counts_since_ms"], 21);

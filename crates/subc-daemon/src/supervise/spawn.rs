@@ -1999,7 +1999,10 @@ pub(super) fn prepare_child_in_slot(
     if let Some(handle) = handle {
         handle.check_module_start(
             &spec.module_id,
-            handle.machine_copy.as_ref().and_then(|copy| copy.hold()),
+            handle
+                .machine_copy
+                .as_ref()
+                .and_then(|copy| copy.module_hold(&spec.module_id)),
         )?;
     }
     #[cfg(windows)]
@@ -2803,7 +2806,7 @@ pub(super) fn launch_child_in_slot(
     let launch_hold = registration_handle
         .as_ref()
         .and_then(|handle| handle.machine_copy.as_ref())
-        .map(|copy| copy.launch_hold());
+        .map(|copy| copy.launch_hold(&spec.module_id));
     if let Some(handle) = &registration_handle {
         handle.check_module_start(
             &spec.module_id,

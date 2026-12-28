@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.58
+
+- After `ck machine use-again` on a computer that shares the other computer's key, ask for account sign-in before the rest of CortexKit runs. `ck hub join` waits for the message bus to come up after sign-in.
+- Updates can still repair a computer that needs sign-in. They leave the held parts stopped and do not try to set up the message bus.
+
 ## 0.25.57
 
 - `ck machine replaces-old` keeps your choice when the computer's password store is locked, as it is on a Linux computer that signs you in without a password. It says how to unlock it. It gave up and asked for the recovery key.

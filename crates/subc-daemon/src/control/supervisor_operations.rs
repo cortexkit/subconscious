@@ -483,7 +483,11 @@ impl ControlHandler {
                 .map_or(reported, |entry| entry.effective_status(reported));
             let update_hold_until_ms = module.update_hold_until_ms();
             let hold = self.supervisor.module_hold(&status.module_id);
-            let stopped = if let Some(stopped) = self.lost_restore_reason(&status.module_id) {
+            let lost_restore = hold
+                .is_none_or(|hold| hold == crate::supervise::HoldReason::RestoreRecordLost)
+                .then(|| self.lost_restore_reason(&status.module_id))
+                .flatten();
+            let stopped = if let Some(stopped) = lost_restore {
                 Some(stopped)
             } else if let Some(hold) = hold {
                 Some(subc_control::StoppedReason::new(

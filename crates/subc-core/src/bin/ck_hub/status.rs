@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use subc_control::HubUnreachableReason;
 use subc_core::causes::hub;
+use tokio::time::{self, Instant};
 
 use super::{
     callosum, format_json_output, join::Name, message, output_line, refusal, terminal_safe_string,
@@ -14,6 +15,9 @@ use super::{
 const BUS: &str = "ckbus";
 const HUB_STATUS: &str = "ckbus.hub_status";
 const MOVE_STATUS: &str = "hub.move_status";
+// After sign-in is acknowledged, the bus can still look switched off before
+// its queued start runs. Wait briefly here, not for the full join limit.
+const BUS_SWITCHED_OFF_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Debug, PartialEq, Eq)]
 enum Hub {
@@ -596,7 +600,70 @@ pub(super) async fn old_hub_id_with_causes(
     calls: &mut impl ModuleCalls,
     action: &str,
 ) -> Result<Option<String>, (CkError, Vec<Value>)> {
-    let status = read_bus(calls, None).await.map_err(|error| {
+    old_hub_id_from(read_bus(calls, None).await, action)
+}
+
+/// A join after pairing may arrive before the account acknowledgement starts
+/// the bus, or while the bus is still registering. Neither is a failed join.
+pub(super) async fn old_hub_id_for_join(
+    calls: &mut impl ModuleCalls,
+    limit: std::time::Duration,
+) -> Result<Option<String>, (CkError, Vec<Value>)> {
+    let deadline = Instant::now() + limit;
+    let mut switched_off_until = None;
+    let mut read_by = deadline;
+    let mut last = CallFailure::NoReply;
+    let result = loop {
+        match time::timeout_at(read_by, read_bus(calls, None)).await {
+            Ok(Err(CallFailure::RouteRefused(Some(refusal)))) if bus_is_switched_off(&refusal) => {
+                last = CallFailure::RouteRefused(Some(refusal));
+                read_by = deadline.min(
+                    *switched_off_until
+                        .get_or_insert_with(|| Instant::now() + BUS_SWITCHED_OFF_WAIT),
+                );
+            }
+            Ok(Err(CallFailure::RouteRefused(Some(refusal)))) if bus_may_start(&refusal) => {
+                last = CallFailure::RouteRefused(Some(refusal));
+                read_by = deadline;
+            }
+            Ok(result) => break result,
+            Err(_) => break Err(last),
+        }
+        time::sleep_until(read_by.min(Instant::now() + super::POLL_INTERVAL)).await;
+        if Instant::now() >= read_by {
+            break Err(last);
+        }
+    };
+    old_hub_id_from(result, "Not joined")
+}
+
+fn bus_may_start(refusal: &subc_protocol::ErrorBody) -> bool {
+    let detail = refusal.detail.as_ref();
+    detail.is_some_and(|body| {
+        body["reason"] == subc_control::machine::COMPUTER_NEEDS_SIGN_IN
+            || body["expected_back"] == true
+    }) || (refusal.code == subc_protocol::error_codes::MODULE_WARMING
+        && subc_protocol::error_codes::is_retryable_route_open_refusal(refusal))
+}
+
+fn bus_is_switched_off(refusal: &subc_protocol::ErrorBody) -> bool {
+    refusal.code == subc_protocol::error_codes::TARGET_UNAVAILABLE
+        && refusal
+            .detail
+            .as_ref()
+            .and_then(|detail| detail["causes"].as_array())
+            .is_some_and(|causes| {
+                causes
+                    .iter()
+                    .any(|cause| cause["code"] == "part_switched_off")
+            })
+}
+
+fn old_hub_id_from(
+    status: Result<BusStatus, CallFailure>,
+    action: &str,
+) -> Result<Option<String>, (CkError, Vec<Value>)> {
+    let status = status.map_err(|error| {
         (
             message(format!(
                 "{action}: ck-bus did not report the old hub ID. Try again shortly."

@@ -1666,14 +1666,14 @@ for stable sample bytes.
 ### `ck.machine.status/v1`
 
 `machine` and `machine undecide` print the reply of
-[`machine.status`](control-plane.md#a-copied-computer) with two more members:
+[`machine.status`](control-plane.md#a-copied-computer) with these extra members:
 
 ```text
 {op:"machine.status", state:string, machine_id:string, system?:string,
  counts_since_ms?:number, counts_again_ms?:number,
  pending?:{decision:string, at_ms:number, step:string},
  replaced?:{at_ms:number, same_key:boolean},
- choices:[string], can:[string]}
+ choices:[string], can:[string], next?:[string]}
 ```
 
 `ckni --json` adds `schema:"ck.machine.status/v1"`; `ck --json` does not add a schema
@@ -1681,11 +1681,13 @@ field. `choices` is what the person can decide in this state: `replaces_old` and
 `keep_both` for `copied`, `use_again` and `keep_both` for `replaced`, otherwise
 nothing. `can` is what this version of `ck` can carry out on this computer. Offer what
 is in both, and don't compare versions. `keep_both` isn't in `can` yet.
+In `needs_sign_in` there is no new choice, and `next` lists `sign_in` and
+`undecide`. In other states, `next` is absent.
 
 A status that can't be read is an error on stderr, never a state. The state `unknown`
 is only what the service itself says. `machine undecide` takes back a choice whose
-`pending.step` is `vault` and prints the status after that. It changes nothing when
-there is no such choice.
+`pending.step` is `vault` or whose state is `needs_sign_in`, and prints the status
+after that. It changes nothing when there is no such choice.
 
 ### `ck.machine.event/v1`
 
@@ -1714,7 +1716,7 @@ codes that you don't know. The first event is `start` and the last is `ended`. I
 
 | Type | Fields and meaning |
 | --- | --- |
-| `start` | `version` (of `ck`), `choice` (`replaces_old` or `use_again`; null for arguments that `ck` doesn't know), `status` (the service's reply as `ck` read it, or null when it couldn't be read), `choices` and `can` as in [the status](#ckmachinestatusv1). |
+| `start` | `version` (of `ck`), `choice` (`replaces_old` or `use_again`; null for arguments that `ck` doesn't know), `status` (the service's reply as `ck` read it, with `next` when applicable, or null when it couldn't be read), `choices` and `can` as in [the status](#ckmachinestatusv1). |
 | `phase` | `phase` and `text`, when a step begins: `verifying` (the service asks "Verify it's you" on this computer; left out when the choice was made before), `checking_vault` (on a Mac, the system may ask for the login keychain, and the check waits up to ten minutes for that), `opening_vault`, `finishing`, `starting_modules`. A phase can repeat. |
 | `question` | `id`, `kind:"open_vault"`, `reason` (the vault's word, such as `key_missing`, `password_needed` or `key_store_unavailable`), `ways` (which keys help, in the order to offer them: `recovery_key`, `password`), `again` and `text`. `again` is null for the first question, otherwise `wrong_recovery_key`, `wrong_password`, or `still_closed` when the key was taken and the saved keys don't open all the same. |
 | `progress` | `waiting_for`: the ids of the modules that aren't up yet, whenever that changes. |
@@ -1738,7 +1740,8 @@ stays as it is. A closed stdin or stdout ends nothing else: once the keys have o
 
 | `outcome` | `exit_code` | Meaning |
 | --- | --- | --- |
-| `counts` | 0, or 1 when a module isn't healthy | This computer counts. `text`, `modules` (a [`ck.stack.result/v1`](#ckstackresultv1) of the wait for the modules, at most 120 seconds), and `sign_in` when Connected Devices needs a new sign-in: the command for it. |
+| `counts` | 0, or 1 when a module isn't healthy | This computer counts. `text` and `modules` (a [`ck.stack.result/v1`](#ckstackresultv1) of the wait for the modules, at most 120 seconds). Older versions could also report `sign_in` with the command to sign in again. |
+| `sign_in` | 0 | This computer is ready for sign-in, but the other computer still counts. `text`, `modules` (the wait result for the parts that may run), and `sign_in: "ck account login --pair"`. Running `use-again` again in this state doesn't ask for verification again. |
 | `taken_back` | 1 | Nobody could open the saved keys. The choice was taken back, and nothing else was changed. `text` and `causes`. |
 | `waits` | 1 | The choice stays, and nothing runs until it's finished. The same command goes on from there, and `ck machine undecide` takes it back. An `error` stands before it, unless stdin ended. |
 | `refused` | 2 | Nothing was changed. An `error` stands before it. |

@@ -10,8 +10,8 @@ use cortexkit_causes::{Cause, Group};
 use serde_json::Value;
 use subc_client_rs::{ConsumerOptions, SubcConsumer};
 use subc_control::machine::{
-    MachineState, COPIED_COMPUTER, COPIED_COMPUTER_SENTENCE, REPLACED_COMPUTER,
-    REPLACED_COMPUTER_SENTENCE,
+    MachineState, COMPUTER_NEEDS_SIGN_IN, COMPUTER_NEEDS_SIGN_IN_SENTENCE, COPIED_COMPUTER,
+    COPIED_COMPUTER_SENTENCE, REPLACED_COMPUTER, REPLACED_COMPUTER_SENTENCE,
 };
 
 /// How long a command waits to hear whether this computer is held.
@@ -23,6 +23,7 @@ pub const UNKNOWN_COMPUTER: &str =
 pub enum Held {
     Copied,
     Replaced,
+    NeedsSignIn,
 }
 
 impl Held {
@@ -30,6 +31,7 @@ impl Held {
         match state {
             MachineState::Copied => Some(Self::Copied),
             MachineState::Replaced => Some(Self::Replaced),
+            state if state.needs_sign_in() => Some(Self::NeedsSignIn),
             _ => None,
         }
     }
@@ -38,12 +40,12 @@ impl Held {
         match code {
             COPIED_COMPUTER => Some(Self::Copied),
             REPLACED_COMPUTER => Some(Self::Replaced),
+            COMPUTER_NEEDS_SIGN_IN => Some(Self::NeedsSignIn),
             _ => None,
         }
     }
 
-    /// Reads it from the module list as `ck` got it: a held computer names the
-    /// same reason at every module.
+    /// Reads the computer hold from any module it stops.
     pub fn in_list(modules: &[Value]) -> Option<Self> {
         modules
             .iter()
@@ -68,14 +70,23 @@ impl Held {
         match self {
             Self::Copied => COPIED_COMPUTER,
             Self::Replaced => REPLACED_COMPUTER,
+            Self::NeedsSignIn => COMPUTER_NEEDS_SIGN_IN,
         }
     }
 
-    /// The one line that says it and names `ck machine`.
+    /// The one line that says what the person needs to do next.
     pub fn line(self) -> &'static str {
         match self {
             Self::Copied => COPIED_COMPUTER_SENTENCE,
             Self::Replaced => REPLACED_COMPUTER_SENTENCE,
+            Self::NeedsSignIn => COMPUTER_NEEDS_SIGN_IN_SENTENCE,
+        }
+    }
+
+    pub fn command(self) -> &'static str {
+        match self {
+            Self::Copied | Self::Replaced => "ck machine",
+            Self::NeedsSignIn => "ck account login --pair",
         }
     }
 
@@ -134,12 +145,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// The service has its own copy of both sentences.
+    /// The service publishes the same sentences in its cause list.
     #[test]
     fn the_line_is_the_services_own() {
         let causes: Value =
             serde_json::from_str(include_str!("../../../subc-daemon/causes-subc.json")).unwrap();
-        for held in [Held::Copied, Held::Replaced] {
+        for held in [Held::Copied, Held::Replaced, Held::NeedsSignIn] {
             let row = causes["causes"]
                 .as_array()
                 .unwrap()
@@ -148,7 +159,7 @@ mod tests {
                 .unwrap();
             assert_eq!(row["about"], held.line());
             assert_eq!(row["group"], held.cause().group.as_str());
-            assert!(held.line().contains("ck machine"));
+            assert!(held.line().contains(held.command()));
         }
     }
 
@@ -172,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_two_holds_count_in_a_list() {
+    fn only_computer_holds_count_in_a_list() {
         let list = |code: &str| [json!({"module_id":"a"}), json!({"stopped":{"code":code}})];
         assert_eq!(Held::in_list(&list("copied_computer")), Some(Held::Copied));
         assert_eq!(
@@ -180,5 +191,9 @@ mod tests {
             Some(Held::Replaced)
         );
         assert_eq!(Held::in_list(&list("restoring")), None);
+        assert_eq!(
+            Held::in_list(&list("computer_needs_sign_in")),
+            Some(Held::NeedsSignIn)
+        );
     }
 }

@@ -65,7 +65,11 @@ pub(super) trait Service {
     async fn drop_decision(&mut self) -> Result<(), Problem>;
     /// Waits as `ck stack start` does. `seen` hears after each look which modules
     /// aren't up yet.
-    fn wait_for_modules(&mut self, seen: &mut dyn FnMut(&StackResult)) -> StackResult;
+    fn wait_for_modules(
+        &mut self,
+        sign_in: bool,
+        seen: &mut dyn FnMut(&StackResult),
+    ) -> StackResult;
 }
 
 /// The vault of this installation, which doesn't run meanwhile.
@@ -121,7 +125,7 @@ pub(super) enum Step {
     CheckingVault,
     OpeningVault,
     Finishing,
-    StartingModules,
+    StartingModules { sign_in: bool },
 }
 
 /// Who hears how it goes and gives the keys.
@@ -136,12 +140,9 @@ pub(super) trait Person {
 #[derive(Debug)]
 pub(super) enum Outcome {
     /// This computer counts.
-    Counts {
-        modules: Box<StackResult>,
-        /// Connected Devices threw its sign-in away when it heard of the other
-        /// computer.
-        sign_in: bool,
-    },
+    Counts { modules: Box<StackResult> },
+    /// Only the vault and Connected Devices may run until sign-in.
+    SignIn { modules: Box<StackResult> },
     /// Nothing was changed.
     Refused(Problem),
     /// The person had no key, and the choice was taken back.
@@ -169,15 +170,15 @@ pub(super) async fn decide(
     if !seen.is_still_so(&before) {
         return Outcome::Refused(state_changed(&before));
     }
-    let sign_in = match before.state {
-        MachineState::Copied => false,
-        MachineState::Replaced => before.replaced.is_some_and(|replaced| replaced.same_key),
+    match before.state {
+        MachineState::Copied | MachineState::Replaced => {}
+        _ if before.state.needs_sign_in() => return wait(service, person, true),
         // An earlier run was ended after the decision and before the modules ran.
         MachineState::Ok if before.machine.counts_since_ms.is_some() => {
             return wait(service, person, false);
         }
         _ => return Outcome::Refused(not_waiting()),
-    };
+    }
 
     if !before
         .pending
@@ -196,15 +197,22 @@ pub(super) async fn decide(
     if let Err(problem) = service.finish(keys).await {
         return Outcome::Waits(problem);
     }
-    wait(service, person, sign_in)
+    match service.status().await {
+        Ok(after) if after.state.needs_sign_in() => wait(service, person, true),
+        Ok(after) if after.state == MachineState::Ok => wait(service, person, false),
+        Ok(after) => Outcome::Refused(state_changed(&after)),
+        Err(problem) => Outcome::Waits(problem),
+    }
 }
 
 fn wait(service: &mut impl Service, person: &mut impl Person, sign_in: bool) -> Outcome {
-    person.step(Step::StartingModules);
-    let modules = service.wait_for_modules(&mut |modules| person.waits_for(modules));
-    Outcome::Counts {
-        modules: Box::new(modules),
-        sign_in,
+    person.step(Step::StartingModules { sign_in });
+    let modules =
+        Box::new(service.wait_for_modules(sign_in, &mut |modules| person.waits_for(modules)));
+    if sign_in {
+        Outcome::SignIn { modules }
+    } else {
+        Outcome::Counts { modules }
     }
 }
 

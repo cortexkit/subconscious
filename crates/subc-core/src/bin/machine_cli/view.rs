@@ -17,7 +17,9 @@ const NOT_YET: &str = "This CortexKit can't do that yet.";
 pub(super) const COUNTS: &str = "This computer counts now.";
 pub(super) const ACCOUNT_PENDING: &str =
     "This computer counts. Your account hears it as soon as Connected Devices is signed in.";
-pub(super) const SIGN_IN_AGAIN: &str = "Then sign in again with `ck account login --pair`.";
+pub(super) const READY_FOR_SIGN_IN: &str = "This computer is ready for your sign-in.";
+pub(super) const SIGN_IN: &str = "ck account login --pair";
+pub(super) const FINISH_SIGN_IN: &str = "One step is left: sign in with ck account login --pair. Until then nothing else runs here, and your other computer goes on.";
 
 /// What the person can decide in this state, and what this `ck` can carry out.
 pub(super) fn choices(state: &MachineState) -> &'static [&'static str] {
@@ -84,16 +86,25 @@ pub(super) fn text(status: &MachineStatusReply) -> String {
         MachineState::Ok if account => {
             format!("{ACCOUNT_PENDING}\nmachine id: {}", status.machine_id)
         }
+        _ if status.state.needs_sign_in() => [
+            "One step is left before CortexKit runs here.".to_owned(),
+            command(SIGN_IN, "Your other computer goes on until you have signed in here. Then it stops, and everything starts here.", &[]),
+            choice("undecide", "Leave it as it was: the other computer counts.", &[]),
+        ].join("\n\n"),
         _ => format!("machine id: {}", status.machine_id),
     }
 }
 
 fn choice(verb: &str, sentences: &str, more: &[&str]) -> String {
+    command(&format!("ck machine {verb}"), sentences, more)
+}
+
+fn command(command: &str, sentences: &str, more: &[&str]) -> String {
     let text = std::iter::once(sentences)
         .chain(more.iter().copied())
         .collect::<Vec<_>>()
         .join(" ");
-    let mut lines = vec![format!("  ck machine {verb}")];
+    let mut lines = vec![format!("  {command}")];
     let columns = terminal_size::terminal_size().map_or(80, |(width, _)| usize::from(width.0));
     lines.extend(wrapped(&text, columns.clamp(40, 100) - 6).map(|line| format!("      {line}")));
     lines.join("\n")
@@ -126,6 +137,9 @@ pub(super) fn state_line(status: &MachineStatusReply) -> String {
         MachineState::Ok => "this computer counts".to_owned(),
         MachineState::Copied => "copied from another computer; run ck machine".to_owned(),
         MachineState::Replaced => "another computer took its place; run ck machine".to_owned(),
+        state if state.needs_sign_in() => {
+            subc_control::machine::COMPUTER_NEEDS_SIGN_IN_SENTENCE.into()
+        }
         MachineState::NoSystemId => {
             "this computer has no lasting id of its own, so a copy can't be noticed".to_owned()
         }

@@ -75,6 +75,21 @@ impl Record {
             .filter(|pending| pending.step == MachineStep::Vault)
     }
 
+    pub(super) fn needs_sign_in(&self) -> bool {
+        self.replaced.as_ref().is_some_and(|replaced| {
+            // An older service could leave an account step from before the
+            // replacement. Only a newer decision lets the sign-in parts run.
+            replaced.same_key
+                && self
+                    .counts_since_ms
+                    .is_some_and(|since| since > replaced.at_ms)
+        }) && self.pending.as_ref().is_some_and(|pending| {
+            pending.system == self.system
+                && pending.decision == MachineDecision::ReplacesOld
+                && pending.step == MachineStep::Account
+        })
+    }
+
     pub(super) fn pending_on_another_system(&self, current: Option<&str>) -> bool {
         self.pending
             .as_ref()
@@ -115,17 +130,23 @@ impl Record {
     pub(super) fn finish(&mut self, system: &str, counts_since_ms: u64, was_replaced: bool) {
         self.system = system.to_owned();
         self.counts_since_ms = Some(counts_since_ms);
-        if self
+        let asked_while_replaced = self
             .pending
             .as_ref()
             .and_then(|pending| pending.asked_while_replaced)
-            .unwrap_or(was_replaced)
-        {
+            .unwrap_or(was_replaced);
+        if asked_while_replaced {
             self.counts_again_ms = Some(counts_since_ms);
         }
         if let Some(pending) = &mut self.pending {
             pending.step = MachineStep::Account;
         }
+        if !asked_while_replaced || !self.needs_sign_in() {
+            self.clear_replaced();
+        }
+    }
+
+    pub(super) fn clear_replaced(&mut self) {
         self.replaced = None;
     }
 

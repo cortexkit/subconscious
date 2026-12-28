@@ -20,11 +20,13 @@ async fn control(
 pub(super) const MACHINE: &str = "0123456789abcdef0123456789abcdef";
 pub(super) const HERE: &str = "fedcba9876543210fedcba9876543210";
 const OLD: &str = "abcdef0123456789abcdef0123456789";
+const SIGN_IN_PARTS: &[&str] = &["claustrum", "callosum"];
 const PARTS: &[&str] = &[
     CARRY,
     "ckbus",
     "nats-hub",
     "callosum",
+    "claustrum",
     "plain-exitless",
     "fixture-a",
     "fixture-b",
@@ -72,6 +74,11 @@ pub(super) fn configure(
         .map(|&id| {
             let mut entry = module(if id == CARRY { "carry" } else { "plain" }, true, true);
             entry["env"]["CHANNEL_MODULE_MACHINE_RECORD"] = json!(record(root));
+            if SIGN_IN_PARTS.contains(&id) {
+                let program = root.join(format!("program-{id}"));
+                fs::copy(entry["program"].as_str().unwrap(), &program).unwrap();
+                entry["program"] = json!(program);
+            }
             if id == "plain-exitless" {
                 entry["program"] = json!("/bin/sh");
                 entry["protocol"] = json!("none");
@@ -165,8 +172,12 @@ impl Rig {
     }
 
     async fn wait_for_starts(&self, count: usize) {
+        self.wait_for_parts(PARTS, count).await;
+    }
+
+    async fn wait_for_parts(&self, parts: &[&str], count: usize) {
         timeout(WAIT, async {
-            while PARTS.iter().any(|id| self.starts(id).len() < count) {
+            while parts.iter().any(|id| self.starts(id).len() < count) {
                 sleep(Duration::from_millis(25)).await;
             }
         })
@@ -198,12 +209,16 @@ impl Rig {
     }
 
     async fn report_machine(&self, op: &str, at_ms: u64) -> String {
+        self.report_machine_with_key(op, at_ms, false).await
+    }
+
+    async fn report_machine_with_key(&self, op: &str, at_ms: u64, same_key: bool) -> String {
         let answer = self.root.join("machine-account-result");
         let _ = fs::remove_file(&answer);
         let temp = self.root.join("machine-account-new-command");
         fs::write(
             &temp,
-            json!({"op": op, "at_ms": at_ms, "same_key": false}).to_string(),
+            json!({"op": op, "at_ms": at_ms, "same_key": same_key}).to_string(),
         )
         .unwrap();
         fs::rename(temp, self.root.join("machine-account-command")).unwrap();
@@ -231,7 +246,11 @@ impl Rig {
     }
 
     fn machine_processes(&self) -> Vec<(u32, subc_os::process_identity::ProcessStart)> {
-        PARTS
+        self.processes_of(PARTS)
+    }
+
+    fn processes_of(&self, parts: &[&str]) -> Vec<(u32, subc_os::process_identity::ProcessStart)> {
+        parts
             .iter()
             .map(|&id| {
                 let starts = self.starts(id);
@@ -246,6 +265,41 @@ impl Rig {
                 (pid, subc_os::process_identity::process_start(pid).unwrap())
             })
             .collect()
+    }
+
+    async fn sign_in_parts_only(&self, sign_in_starts: usize, other_starts: usize) {
+        self.wait_for_parts(SIGN_IN_PARTS, sign_in_starts).await;
+        // Check real child entry points as well as the supervisor's view.
+        let (_, list) = control(
+            &mut self.machine_wire().await,
+            &json!({"op":"supervisor.list"}),
+        )
+        .await
+        .unwrap();
+        for id in PARTS {
+            let module = list["modules"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["module_id"] == *id)
+                .unwrap();
+            if SIGN_IN_PARTS.contains(id) {
+                assert_ne!(
+                    module["stopped"]["code"], "computer_needs_sign_in",
+                    "{module}"
+                );
+            } else {
+                assert_eq!(
+                    module["stopped"]["code"], "computer_needs_sign_in",
+                    "{module}"
+                );
+                assert_eq!(
+                    self.starts(id).len(),
+                    other_starts,
+                    "{id} ran before the account was told"
+                );
+            }
+        }
     }
 }
 
@@ -521,6 +575,67 @@ async fn machine_copy_admission_rejects_carried_processes_before_the_updated_dae
 }
 
 #[tokio::test]
+async fn machine_copy_sign_in_hold_survives_an_in_place_upgrade() {
+    let rig = Rig::start_with(UpgradeFixture::MachineCopy {
+        copied: false,
+        settings: false,
+    })
+    .await;
+    rig.wait_for_starts(1).await;
+    let all = rig.machine_processes();
+    assert_eq!(
+        rig.report_machine_with_key("machine.replaced", 1, true)
+            .await,
+        "ok"
+    );
+    stopped_processes(all).await;
+    let local = rig.machine_local().await;
+    local
+        .machine_begin(MachineDecision::ReplacesOld)
+        .await
+        .unwrap();
+    local.machine_finish().await.unwrap();
+    let pending = local.machine_status().await.unwrap();
+    assert!(pending.state.needs_sign_in());
+    rig.sign_in_parts_only(2, 1).await;
+    let before = rig.processes_of(SIGN_IN_PARTS);
+    // Stage new executable files while both children still use the old ones.
+    for id in SIGN_IN_PARTS {
+        use std::io::Write as _;
+        let program = rig.root.join(format!("program-{id}"));
+        let candidate = program.with_extension("candidate");
+        fs::copy(&program, &candidate).unwrap();
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&candidate)
+            .unwrap()
+            .write_all(b"updated fixture\n")
+            .unwrap();
+        fs::rename(candidate, program).unwrap();
+    }
+    rig.stage().await;
+    let upgraded = report(rig.upgrade_when_idle().await, 0);
+    assert_eq!(upgraded["daemon_pid"], rig.process.id().unwrap());
+    assert_eq!(
+        rig.machine_local().await.machine_status().await.unwrap(),
+        pending
+    );
+    stopped_processes(before).await;
+    rig.sign_in_parts_only(3, 1).await;
+    #[cfg(target_os = "linux")]
+    for (id, (pid, _)) in SIGN_IN_PARTS.iter().zip(rig.processes_of(SIGN_IN_PARTS)) {
+        use std::os::unix::fs::MetadataExt as _;
+        let running = fs::metadata(format!("/proc/{pid}/exe")).unwrap();
+        let staged = fs::metadata(rig.root.join(format!("program-{id}"))).unwrap();
+        assert_eq!(
+            (running.dev(), running.ino()),
+            (staged.dev(), staged.ino()),
+            "{id} did not run its new program"
+        );
+    }
+}
+
+#[tokio::test]
 async fn machine_copy_replacement_drains_the_running_modules_and_stays_held_on_restart() {
     let mut rig = Rig::start_with(UpgradeFixture::MachineCopy {
         copied: false,
@@ -563,7 +678,11 @@ async fn machine_copy_replacement_drains_the_running_modules_and_stays_held_on_r
         );
     }
     let processes = rig.machine_processes();
-    assert_eq!(rig.report_machine("machine.replaced", 1).await, "ok");
+    assert_eq!(
+        rig.report_machine_with_key("machine.replaced", 1, true)
+            .await,
+        "ok"
+    );
     stopped_processes(processes).await;
     assert_eq!(
         local.machine_status().await.unwrap().state,
@@ -591,13 +710,45 @@ async fn machine_copy_replacement_drains_the_running_modules_and_stays_held_on_r
     let counts = status.machine.counts_since_ms.unwrap();
     assert!(counts > 1);
     assert_eq!(status.machine.counts_again_ms, Some(counts));
+    assert!(status.state.needs_sign_in());
+    rig.sign_in_parts_only(2, 1).await;
+    assert_eq!(
+        refusal(
+            local
+                .machine_begin(MachineDecision::ReplacesOld)
+                .await
+                .unwrap_err()
+        ),
+        "machine_not_copied"
+    );
+    drop(local);
+    rig.restart_machine(HERE).await;
+    local = rig.machine_local().await;
+    assert_eq!(local.machine_status().await.unwrap(), status);
+    rig.sign_in_parts_only(3, 1).await;
+    for (op, at) in [
+        ("machine.account_told", counts - 1),
+        ("machine.replaced", counts - 1),
+        ("machine.replaced", counts),
+    ] {
+        assert_eq!(rig.report_machine(op, at).await, "machine_state_changed");
+    }
+    assert_eq!(local.machine_status().await.unwrap(), status);
+    assert!(rig.processes_of(SIGN_IN_PARTS).iter().all(|(pid, start)| {
+        subc_os::process_identity::liveness(*pid, Some(start))
+            == subc_os::process_identity::Liveness::Alive
+    }));
+    assert_eq!(
+        rig.report_machine("machine.account_told", counts).await,
+        "ok"
+    );
+    assert_eq!(
+        rig.report_machine("machine.account_told", counts).await,
+        "ok"
+    );
     rig.wait_for_starts(2).await;
     rig.first_acks_have(&fingerprint(HERE), counts, Some(counts))
         .await;
-    assert_eq!(
-        rig.report_machine("machine.replaced", counts - 1).await,
-        "machine_state_changed"
-    );
     assert_eq!(
         local.machine_status().await.unwrap().state,
         MachineState::Ok
@@ -695,7 +846,11 @@ async fn machine_copy_finish_restores_a_manual_enable_after_the_replacement_drai
     // Its first life has to reach its acknowledgement, or the second one counts as the first.
     rig.wait_for_event("fixture-e", "machine-ack", 1).await;
     let processes = rig.machine_processes();
-    assert_eq!(rig.report_machine("machine.replaced", 1).await, "ok");
+    assert_eq!(
+        rig.report_machine_with_key("machine.replaced", 1, true)
+            .await,
+        "ok"
+    );
     stopped_processes(processes).await;
     let local = rig.machine_local().await;
     local
@@ -703,8 +858,107 @@ async fn machine_copy_finish_restores_a_manual_enable_after_the_replacement_drai
         .await
         .unwrap();
     local.machine_finish().await.unwrap();
+    let status = local.machine_status().await.unwrap();
+    assert!(status.state.needs_sign_in());
+    assert_eq!(rig.starts("fixture-e").len(), 1);
+    let (kind, body) = control(
+        &mut rig.machine_wire().await,
+        &json!({"op":"supervisor.set_enabled","module_id":"fixture-d","enabled":false}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(kind, FrameType::Response, "{body}");
+    assert_eq!(
+        rig.report_machine(
+            "machine.account_told",
+            status.machine.counts_since_ms.unwrap()
+        )
+        .await,
+        "ok"
+    );
     rig.wait_for_event("fixture-e", "machine-ack", 2).await;
+    assert_eq!(
+        rig.report_machine(
+            "machine.account_told",
+            status.machine.counts_since_ms.unwrap()
+        )
+        .await,
+        "ok"
+    );
     assert_eq!(rig.starts("fixture-e").len(), 2);
+    assert_eq!(rig.starts("fixture-d").len(), 1);
+}
+
+#[tokio::test]
+async fn machine_copy_cancel_or_new_replacement_stops_both_sign_in_parts() {
+    let rig = Rig::start_with(UpgradeFixture::MachineCopy {
+        copied: false,
+        settings: false,
+    })
+    .await;
+    rig.wait_for_starts(1).await;
+    let all = rig.machine_processes();
+    assert_eq!(
+        rig.report_machine_with_key("machine.replaced", 1, true)
+            .await,
+        "ok"
+    );
+    stopped_processes(all).await;
+    let local = rig.machine_local().await;
+    let mut previous = 1;
+    for (starts, replace_again) in [(2, true), (3, false)] {
+        local
+            .machine_begin(MachineDecision::ReplacesOld)
+            .await
+            .unwrap();
+        local.machine_finish().await.unwrap();
+        let status = local.machine_status().await.unwrap();
+        assert!(status.state.needs_sign_in());
+        let counts = status.machine.counts_since_ms.unwrap();
+        assert!(counts > previous);
+        rig.sign_in_parts_only(starts, 1).await;
+        let sign_in = rig.processes_of(SIGN_IN_PARTS);
+        if replace_again {
+            previous = counts + 1;
+            assert_eq!(
+                rig.report_machine_with_key("machine.replaced", previous, true)
+                    .await,
+                "ok"
+            );
+        } else {
+            local.machine_drop().await.unwrap();
+        }
+        stopped_processes(sign_in).await;
+        let status = local.machine_status().await.unwrap();
+        assert_eq!(status.state, MachineState::Replaced);
+        assert_eq!(status.machine.counts_since_ms, Some(counts));
+        assert_eq!(status.replaced.unwrap().at_ms, previous);
+        assert_eq!(status.pending, None);
+    }
+}
+
+#[tokio::test]
+async fn machine_copy_finish_with_a_different_key_starts_all_parts() {
+    let rig = Rig::start_with(UpgradeFixture::MachineCopy {
+        copied: false,
+        settings: false,
+    })
+    .await;
+    rig.wait_for_starts(1).await;
+    let all = rig.machine_processes();
+    assert_eq!(rig.report_machine("machine.replaced", 1).await, "ok");
+    stopped_processes(all).await;
+    let local = rig.machine_local().await;
+    local
+        .machine_begin(MachineDecision::ReplacesOld)
+        .await
+        .unwrap();
+    local.machine_finish().await.unwrap();
+    assert_eq!(
+        local.machine_status().await.unwrap().state,
+        MachineState::Ok
+    );
+    rig.wait_for_starts(2).await;
 }
 
 #[tokio::test]
@@ -808,12 +1062,16 @@ async fn machine_copy_control_samples_from_daemon() {
         ),
         ("replacement", "machine.replaced", epoch, "ok"),
     ] {
-        assert_eq!(rig.report_machine(op, at_ms).await, expected);
+        let same_key = name == "replacement";
+        assert_eq!(
+            rig.report_machine_with_key(op, at_ms, same_key).await,
+            expected
+        );
         let response: Value =
             serde_json::from_slice(&fs::read(rig.root.join("machine-account-wire")).unwrap())
                 .unwrap();
         let request = if op == "machine.replaced" {
-            json!({"op":op,"at_ms":at_ms,"same_key":false})
+            json!({"op":op,"at_ms":at_ms,"same_key":same_key})
         } else {
             json!({"op":op,"counts_since_ms":at_ms})
         };
@@ -834,6 +1092,28 @@ async fn machine_copy_control_samples_from_daemon() {
     samples.insert(
         "finish-replaced".into(),
         rpc_example(&mut local, json!({"op":"machine.finish"})).await,
+    );
+    let needs_sign_in = rpc_example(&mut local, json!({"op":"machine.status"})).await;
+    assert_eq!(needs_sign_in["response"]["state"], "needs_sign_in");
+    let since = needs_sign_in["response"]["counts_since_ms"]
+        .as_u64()
+        .unwrap();
+    samples.insert("needs-sign-in".into(), needs_sign_in);
+    assert_eq!(
+        rig.report_machine("machine.account_told", since).await,
+        "ok"
+    );
+    samples.insert(
+        "sign-in-account-told".into(),
+        example(
+            json!({"op":"machine.account_told", "counts_since_ms":since}),
+            serde_json::from_slice(&fs::read(rig.root.join("machine-account-wire")).unwrap())
+                .unwrap(),
+        ),
+    );
+    samples.insert(
+        "after-sign-in".into(),
+        rpc_example(&mut local, json!({"op":"machine.status"})).await,
     );
     let description = rig.describe().await.unwrap();
     let relevant = [
@@ -864,7 +1144,10 @@ async fn machine_copy_control_samples_from_daemon() {
         normalize_sample_times(
             sample,
             epoch,
-            matches!(name.as_str(), "take-its-place-back" | "unknown"),
+            matches!(
+                name.as_str(),
+                "take-its-place-back" | "needs-sign-in" | "unknown"
+            ),
         );
     }
     let body = Value::Object(samples);

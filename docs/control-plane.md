@@ -365,6 +365,7 @@ depend on the approved settings store.
 | `ok` | No computer hold, either because the saved computer matches or because there is no usable saved fingerprint. |
 | `copied` | The current fingerprint differs from the saved one. All modules are held. |
 | `replaced` | The account said another computer took this computer's place. All modules are held. |
+| `needs_sign_in` | The person chose to use this computer again after a same-key replacement. Only the Credential Vault and Connected Devices may run until the account hears that choice. |
 | `unknown` | No usable system identity: in a container, or on a Linux computer whose machine id lasts only until the next start. No computer hold. |
 
 All six operations are requests on channel 0. A reply repeats `op`.
@@ -373,10 +374,10 @@ All six operations are requests on channel 0. A reply repeats `op`.
 | --- | --- | --- |
 | `machine.status` | Any authenticated local client or module | `state`, `machine_id`, and optional `system`, `counts_since_ms`, `counts_again_ms`, `pending` and `replaced`. `replaced` contains `at_ms` and `same_key`. |
 | `machine.begin {decision}` | A direct caller on the same-user local endpoint, outside any module's processes | In `copied` or `replaced`, asks "Verify it's you" on this computer at every safety level. On yes, `replaces_old` records and returns `pending: {decision, at_ms, step: "vault"}`. The same pending vault decision can be read again without another question. `keep_both` writes nothing and its reply has no `pending`. |
-| `machine.finish` | Same as `machine.begin` | With a pending vault step, stores this computer's fingerprint and the new decision times, changes the step to `account`, and removes `replaced` in one write. Only then does the service release the computer hold and begin starting enabled modules. Settings recovery and restore holds still apply. |
-| `machine.drop` | Same as `machine.begin` | Removes a pending vault step, if present. Does not release the hold. |
-| `machine.account_told {counts_since_ms}` | The reserved Connected Devices module's registered connection (`reserved:callosum`) | Removes the pending account step when the timestamp matches. |
-| `machine.replaced {at_ms, same_key}` | Same as `machine.account_told` | Records the replacement, holds all modules and drains them, answering the calling module before draining it last. `same_key` says whether the other installation uses the same key. The same or an older already-recorded replacement is acknowledged without change. |
+| `machine.finish` | Same as `machine.begin` | With a pending vault step, stores this computer's fingerprint and the new decision times and changes the step to `account` in one write. After a decision made in `replaced` with `same_key: true`, it keeps `replaced` and starts only the enabled parts needed for sign-in. Otherwise it removes `replaced` and starts all enabled parts. Settings recovery and restore holds still apply. |
+| `machine.drop` | Same as `machine.begin` | Removes a pending vault step, if present, without releasing the hold. In `needs_sign_in`, removes the account step and stops the sign-in parts, returning to `replaced` without changing the decision times. |
+| `machine.account_told {counts_since_ms}` | The reserved Connected Devices module's registered connection (`reserved:callosum`) | Removes the pending account step when the timestamp matches. In `needs_sign_in`, it also removes `replaced` in the same write, answers, and then starts the rest of the enabled modules. A repeat with the same timestamp after the release starts nothing. |
+| `machine.replaced {at_ms, same_key}` | Same as `machine.account_told` | Records the replacement, holds all modules and drains them, answering the calling module before draining it last. `same_key` says whether the other installation uses the same key. In `needs_sign_in`, a notice at or before `counts_since_ms` is refused without stopping anything; a newer one also drops the pending account step. Otherwise the same or an older already-recorded replacement is acknowledged without change. |
 
 No or no answer to the question uses the usual operator confirmation refusals
 and changes nothing. `machine_not_copied` means this installation did not need
@@ -394,11 +395,13 @@ take back the computer with either value of `same_key`; with a different key,
 the question warns them to remove the replacement from their account first.
 
 The computer hold comes before a restore hold: `supervisor.list` reports
-`stopped.code` of `copied_computer` or `replaced_computer`; `catalog.list`
-reports `stopped` and not ready. `route.open` answers `target_unavailable`,
+`stopped.code` of `copied_computer`, `replaced_computer` or `computer_needs_sign_in`
+for the parts that are held; `catalog.list` reports `stopped` and not ready.
+`route.open` answers `target_unavailable`,
 the same hold code in `detail.reason`, a cause, and `expected_back: false`.
 The service itself remains available and does not drop the hold on restart
-or a service update. An app lets [`ck`](ck-json.md#ckmachineeventv1) make the choice
+or a service update. In `needs_sign_in`, a service update brings back the two
+sign-in parts without starting the rest. An app lets [`ck`](ck-json.md#ckmachineeventv1) make the choice
 instead of calling `machine.begin` and `machine.finish` itself, because the vault has
 to open here between the two. See [the recorded samples](../vectors/machine-copy-v1/README.md).
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.80.1
+
+- After taking back a computer with the same account key, start only the Credential Vault and Connected Devices until the account hears the decision. Keep this hold across a restart.
+
 ## 0.80.0
 
 - With Settings protection on, "Verify it's you" can ask about a personal setting that restarts its part or counts only after a restart. The plan carried a second table of these settings in its `review`, and with anything in there the question was refused. The table is gone. The list of the parts that the plan restarts (`module_transitions`) and each field's `apply` say the same. Making such a setting stricter still needs a yes.

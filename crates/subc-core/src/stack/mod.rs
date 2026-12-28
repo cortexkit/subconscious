@@ -255,6 +255,25 @@ impl Stack {
         timeout: Duration,
         seen: &mut dyn FnMut(&StackResult),
     ) -> StackResult {
+        self.wait_for_running_modules(timeout, false, seen)
+    }
+
+    /// Like [`wait_for_modules`](Self::wait_for_modules), without the parts
+    /// that must wait for account sign-in.
+    pub fn wait_for_sign_in_modules(
+        &self,
+        timeout: Duration,
+        seen: &mut dyn FnMut(&StackResult),
+    ) -> StackResult {
+        self.wait_for_running_modules(timeout, true, seen)
+    }
+
+    fn wait_for_running_modules(
+        &self,
+        timeout: Duration,
+        sign_in: bool,
+        seen: &mut dyn FnMut(&StackResult),
+    ) -> StackResult {
         let clock = RealClock::new();
         match self.engine() {
             Ok(mut host) => self.wait_for_health(
@@ -262,6 +281,7 @@ impl Stack {
                 &mut host,
                 None,
                 StackResult::default(),
+                sign_in,
                 seen,
             ),
             Err(error) => StackResult::refused(error),
@@ -555,7 +575,7 @@ impl LockedStack<'_> {
         let mut result = StackResult::default();
         remove_marker(self.stack, &mut result);
         self.stack
-            .wait_for_health(budget, &mut host, None, result, &mut |_| ())
+            .wait_for_health(budget, &mut host, None, result, false, &mut |_| ())
     }
 
     fn stop_with_budget(
@@ -1070,6 +1090,7 @@ impl LockedStack<'_> {
             host,
             Some((&mut manager, started_after)),
             result,
+            false,
             &mut |_| (),
         )
     }
@@ -1082,6 +1103,7 @@ impl Stack {
         host: &mut impl Host,
         mut start: Option<(&mut BoundedRunner<'_>, SystemTime)>,
         mut result: StackResult,
+        sign_in: bool,
         seen: &mut dyn FnMut(&StackResult),
     ) -> StackResult {
         let config = host.configured();
@@ -1102,6 +1124,7 @@ impl Stack {
                     .modules
                     .iter()
                     .filter(|module| module.configured_enabled.unwrap_or(module.enabled))
+                    .filter(|module| !sign_in || Held::of_entry(module) != Some(Held::NeedsSignIn))
                 {
                     let (state, detail) =
                         combined_state(module, &roster, result.roster_error.as_ref());
@@ -1128,8 +1151,10 @@ impl Stack {
                     return result;
                 }
                 seen(&result);
-                if let Some(held) = Held::in_entries(&list.modules) {
-                    // Nothing comes up before the person has answered.
+                if let Some(held) = Held::in_entries(&list.modules)
+                    .filter(|held| !sign_in || *held != Held::NeedsSignIn)
+                {
+                    // This command cannot release a computer hold.
                     result.note(held.line());
                     break;
                 }

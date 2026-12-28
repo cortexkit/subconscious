@@ -75,7 +75,9 @@ fn every_state_says_what_the_person_can_do() {
         assert!(!text.contains("keep-both"), "{text}");
     }
 
-    let replaced = unwrapped(&view::text(&status("replaced")));
+    let mut different_key = status("replaced");
+    different_key.replaced.as_mut().unwrap().same_key = false;
+    let replaced = unwrapped(&view::text(&different_key));
     // The recorded time is 27 December 2026, at some hour of this computer.
     assert!(
         replaced.starts_with("Another computer took this one's place on 2"),
@@ -87,6 +89,11 @@ fn every_state_says_what_the_person_can_do() {
         replaced.contains("only if you've removed the other one from your account"),
         "{replaced}"
     );
+    let same_key = view::text(&status("replaced"));
+    assert!(!same_key.contains("only if you've removed"), "{same_key}");
+
+    let sign_in = unwrapped(&view::text(&status("needs-sign-in")));
+    assert_eq!(sign_in, "One step is left before CortexKit runs here. ck account login --pair Your other computer goes on until you have signed in here. Then it stops, and everything starts here. ck machine undecide Leave it as it was: the other computer counts.");
 
     assert_eq!(
         view::text(&status("ok")),
@@ -94,11 +101,7 @@ fn every_state_says_what_the_person_can_do() {
     );
     let mut settled = sample("ok")["response"].clone();
     settled.as_object_mut().unwrap().remove("pending");
-    for ordinary in [
-        serde_json::from_value(settled).unwrap(),
-        // The sample has a pending account step, which nobody can carry out.
-        status("unknown"),
-    ] {
+    for ordinary in [serde_json::from_value(settled).unwrap(), status("unknown")] {
         assert_eq!(
             view::text(&ordinary),
             "machine id: 0123456789abcdef0123456789abcdef"
@@ -113,10 +116,14 @@ fn json_adds_what_the_person_and_this_program_can_do() {
         ("replaced", json!(["use_again", "keep_both"])),
         ("ok", json!([])),
         ("unknown", json!([])),
+        ("needs-sign-in", json!([])),
     ] {
         let mut expected = sample(name)["response"].clone();
         expected["choices"] = choices;
         expected["can"] = json!(["replaces_old", "use_again"]);
+        if name == "needs-sign-in" {
+            expected["next"] = json!(["sign_in", "undecide"]);
+        }
         assert_eq!(super::status_json(&status(name)).unwrap(), expected);
     }
 }
@@ -195,7 +202,12 @@ impl Service for Stand {
     async fn finish(&mut self, _: KeysOpen) -> Result<(), Problem> {
         self.call("finish", |world| {
             assert_eq!(world.status["pending"]["step"], "vault");
+            let replaced = world.status["replaced"].clone();
             world.status = sample("ok")["response"].clone();
+            if replaced["same_key"] == true {
+                world.status["replaced"] = replaced;
+                world.status["state"] = json!("needs_sign_in");
+            }
             Ok(())
         })
     }
@@ -207,8 +219,13 @@ impl Service for Stand {
         })
     }
 
-    fn wait_for_modules(&mut self, seen: &mut dyn FnMut(&StackResult)) -> StackResult {
-        self.call("wait", |_| {
+    fn wait_for_modules(
+        &mut self,
+        sign_in: bool,
+        seen: &mut dyn FnMut(&StackResult),
+    ) -> StackResult {
+        self.call("wait", |world| {
+            assert_eq!(sign_in, world.status["state"] == "needs_sign_in");
             let mut result = StackResult::default();
             result.unhealthy.push("aft".into());
             seen(&result);
@@ -291,16 +308,16 @@ async fn go(stand: &Stand, person: &mut Answers) -> Outcome {
 
 #[tokio::test]
 async fn the_decision_is_finished_only_after_this_runs_check_said_that_the_keys_open() {
-    for (name, sign_in) in [("copied", false), ("replaced", false)] {
+    for name in ["copied", "replaced"] {
         let stand = Stand::new(name, &[Check::Opens]);
+        if name == "replaced" {
+            stand.set(|world| world.status["replaced"]["same_key"] = json!(false));
+        }
         let outcome = go(&stand, &mut Answers::default()).await;
-        assert!(
-            matches!(&outcome, Outcome::Counts { sign_in: again, .. } if *again == sign_in),
-            "{outcome:?}"
-        );
+        assert!(matches!(&outcome, Outcome::Counts { .. }), "{outcome:?}");
         assert_eq!(
             stand.asked(),
-            ["status", "begin", "check", "finish", "wait"]
+            ["status", "begin", "check", "finish", "status", "wait"]
         );
     }
     // Nothing to open counts as open.
@@ -314,10 +331,9 @@ async fn the_decision_is_finished_only_after_this_runs_check_said_that_the_keys_
 #[tokio::test]
 async fn a_replacement_with_the_same_key_needs_a_new_sign_in() {
     let stand = Stand::new("replaced", &[]);
-    stand.set(|world| world.status["replaced"]["same_key"] = json!(true));
     assert!(matches!(
         go(&stand, &mut Answers::default()).await,
-        Outcome::Counts { sign_in: true, .. }
+        Outcome::SignIn { .. }
     ));
 }
 
@@ -334,7 +350,7 @@ async fn the_recovery_key_opens_the_vault_and_the_vault_is_asked_again() {
         stand.asked(),
         [
             "status", "begin", "check", "recover", "recover", "check", "recover", "check",
-            "finish", "wait"
+            "finish", "status", "wait"
         ],
         "a recovery that says it worked isn't enough"
     );
@@ -496,7 +512,7 @@ async fn an_ended_run_goes_on_and_asks_the_vault_again() {
         } else {
             assert_eq!(
                 asked,
-                ["status", "begin", "check", "finish", "wait"],
+                ["status", "begin", "check", "finish", "status", "wait"],
                 "after {before:?}"
             );
         }
@@ -522,7 +538,13 @@ async fn a_page_that_is_out_of_date_changes_and_asks_nothing() {
         let mut person = Answers::default();
         let outcome = decide(&seen, &mut service, &mut vault, &mut person).await;
         if fits {
-            assert!(matches!(outcome, Outcome::Counts { .. }), "{outcome:?}");
+            assert!(
+                matches!(
+                    (now, &outcome),
+                    ("copied", Outcome::Counts { .. }) | ("replaced", Outcome::SignIn { .. })
+                ),
+                "{outcome:?}"
+            );
             continue;
         }
         let Outcome::Refused(problem) = outcome else {
@@ -663,7 +685,7 @@ async fn the_stream_takes_the_keys_and_never_repeats_them() {
         stand.asked(),
         [
             "status", "begin", "check", "recover", "recover", "check", "unlock", "check", "finish",
-            "wait"
+            "status", "wait"
         ]
     );
 }

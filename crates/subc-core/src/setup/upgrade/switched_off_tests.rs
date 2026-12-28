@@ -36,13 +36,16 @@ impl CommandRunner for Runner {
         let row = |id: &str| {
             let state = fs::read_to_string(self.0.join(id)).unwrap();
             let state = state.trim();
-            let held = matches!(state, "copied_computer" | "replaced_computer");
+            let held = matches!(
+                state,
+                "copied_computer" | "replaced_computer" | "computer_needs_sign_in"
+            );
             let mut row = json!({
                 "module_id": id,
                 "state": match state {
                     "late" | "reject" | "new" | "again" => "running",
                     "broken" | "repairable" => "failed",
-                    "copied_computer" | "replaced_computer" => "stopped",
+                    _ if held => "stopped",
                     other => other,
                 },
                 "enabled": !matches!(state, "stopped" | "disabled"),
@@ -289,11 +292,15 @@ fn switched_off_configured_disabled_and_running_modules_are_both_upgraded() {
     Fixture::new("disabled").assert_off_upgrade(false);
 }
 
-/// Nothing may run on such a computer, before the update and after it. The new
-/// version can be what repairs that, so it stays.
+/// A part on computer hold stays stopped, but can get a new program. Other
+/// parts that are allowed to run get their usual restart and health check.
 #[test]
-fn switched_off_by_a_copied_or_replaced_computer_is_no_failure_of_the_update() {
-    for held in ["copied_computer", "replaced_computer"] {
+fn switched_off_by_a_computer_hold_is_no_failure_of_the_update() {
+    for held in [
+        "copied_computer",
+        "replaced_computer",
+        "computer_needs_sign_in",
+    ] {
         Fixture::new(held).assert_off_upgrade(false);
     }
 }

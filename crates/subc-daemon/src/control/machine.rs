@@ -3,11 +3,11 @@ use subc_control::machine::*;
 
 use super::*;
 use crate::machine_copy::{MachineCopy, Refusal};
+use crate::supervise::ACCOUNT_BRIDGE;
 
 #[cfg(all(test, unix))]
 mod tests;
 
-const ACCOUNT_BRIDGE: &str = "callosum";
 const REPLACES_QUESTION: &str =
     "Let this computer take the old one's place? Don't use CortexKit on the old one again.";
 const REPLACED_QUESTION: &str = "Use this computer again, in place of the one that replaced it? Don't use CortexKit on that one again.";
@@ -167,17 +167,64 @@ impl ControlHandler {
                 if let Err(error) = read::<MachineDropRequest>(frame) {
                     return refused(frame, error);
                 }
-                let result = write(copy, MachineCopy::drop_decision).await;
-                reply(frame, result.map(|()| MachineDropReply::new()))
+                let _lifecycle = self.supervisor.operation_lock().lock_owned().await;
+                let held = match write(copy, MachineCopy::drop_decision).await {
+                    Ok(held) => held,
+                    Err(error) => return refused(frame, error),
+                };
+                if held {
+                    self.machine_availability_changed();
+                    let mut stops = tokio::task::JoinSet::new();
+                    for module in self.supervisor.list() {
+                        if module
+                            .status()
+                            .is_ok_and(|status| !status.enabled && !status.process_alive)
+                        {
+                            continue;
+                        }
+                        stops.spawn(stop_module(module));
+                    }
+                    let mut all_stopped = true;
+                    while let Some(stopped) = stops.join_next().await {
+                        all_stopped &= matches!(stopped, Ok(true));
+                    }
+                    if !all_stopped {
+                        return refused(frame, modules_not_stopped());
+                    }
+                }
+                reply(frame, Ok(MachineDropReply::new()))
             }
             ACCOUNT_TOLD => {
                 let request = match read::<MachineAccountToldRequest>(frame) {
                     Ok(request) => request,
                     Err(error) => return refused(frame, error),
                 };
-                let result =
-                    write(copy, move |copy| copy.account_told(request.counts_since_ms)).await;
-                reply(frame, result.map(|()| MachineAccountToldReply::new()))
+                let lifecycle = self.supervisor.operation_lock().lock_owned().await;
+                match write(copy, move |copy| copy.account_told(request.counts_since_ms)).await {
+                    Ok(false) => reply(frame, Ok(MachineAccountToldReply::new())),
+                    Ok(true) => {
+                        let answer = control_response_body_frame(
+                            frame,
+                            &MachineAccountToldReply::new(),
+                            ACCOUNT_TOLD,
+                        )?;
+                        // Connected Devices must finish telling the account without
+                        // waiting for another module to register or serve a route.
+                        let sent = tokio::time::timeout(
+                            Duration::from_secs(2),
+                            ctx.egress.send_flushed(answer),
+                        )
+                        .await;
+                        let handler = self.clone();
+                        let copy = copy.clone();
+                        tokio::spawn(async move {
+                            let _lifecycle = lifecycle;
+                            handler.start_after_machine_finish(&copy).await;
+                        });
+                        sent.map_or(Ok(Vec::new()), |result| result.map(|()| Vec::new()))
+                    }
+                    Err(error) => refused(frame, error),
+                }
             }
             REPLACED => {
                 let request = match read::<MachineReplacedRequest>(frame) {
@@ -202,11 +249,19 @@ impl ControlHandler {
     }
 
     async fn start_after_machine_finish(&self, copy: &MachineCopy) {
-        let resume = copy
-            .enabled_before_replacement
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take();
+        let resume = {
+            let mut enabled = copy
+                .enabled_before_replacement
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            // The first starts only bring up sign-in. Keep the rest of the
+            // remembered enables until the account has been told.
+            if copy.status().state.needs_sign_in() {
+                enabled.clone()
+            } else {
+                enabled.take()
+            }
+        };
         let mut starts = tokio::task::JoinSet::new();
         for module in self.supervisor.list() {
             let id = module.module_id();
@@ -279,13 +334,7 @@ impl ControlHandler {
         let answer = if all_stopped {
             control_response_body_frame(frame, &MachineReplacedReply::new(), REPLACED)?
         } else {
-            control_error_body_frame(
-                frame,
-                ErrorBody::new(
-                    "machine_unavailable",
-                    "The computer is held, but not every module stopped.",
-                ),
-            )?
+            control_error_body_frame(frame, modules_not_stopped())?
         };
         // Flush the answer before draining the caller: a child with no
         // outstanding routes can be ended as soon as its drain starts.
@@ -305,6 +354,13 @@ impl ControlHandler {
         self.capability_evaluator.wake_deadline_loop();
         self.refresh_capability_requirements();
     }
+}
+
+fn modules_not_stopped() -> ErrorBody {
+    ErrorBody::new(
+        "machine_unavailable",
+        "The computer is held, but not every module stopped.",
+    )
 }
 
 async fn stop_module(module: crate::supervise::SupervisedModule) -> bool {

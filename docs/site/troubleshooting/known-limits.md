@@ -126,6 +126,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Undoing an update of Connected Devices.** `ck upgrade --undo` also brings back its data from before the update. A permission that you took away since then counts again, and a device that you paired since then is gone. Look at your devices after an undo.
 
+**Your second computer doesn't show in Alfonso.** On its Computers page, Alfonso, up to 0.2.2, tells you to run `ck account login` on it. That signs the computer in to your account, but your other computers don't see it yet. Run `ck account login --pair` there instead, or after it. The computer then shows within a minute, and you can [pair the two](../getting-started/second-computer.md).
+
 **Bringing back a computer that you removed.** If you took a computer out under Connected Devices and want it back, run `ck account login --pair` on that computer and follow what it says. Then pair the computer with your other computers again. Your other computers may show the Fonsos that live there as "Another computer", and can't open their chats: run `ck agents take <Fonso>` for each of them on the computer that came back.
 
 **A permission for a saved key that you gave from another computer.** It can be missing from the list on the computer where you look, also when both are up to date. To take it away, open *Permissions* in Alfonso on the computer whose Fonso uses it.

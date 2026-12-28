@@ -152,7 +152,8 @@ verify_cli_resolution() {
       # Terminal opens a login shell on macOS, so .zlogin can also change the result.
       local mode=-ic
       if [[ "$os" == darwin ]]; then mode=-lic; fi
-      winner=$("$login_shell" "$mode" 'printf "\nfound-ck:%s\n" "$(whence -p ck)"' </dev/null 9>&- |
+      # Without TERM_PROGRAM, Terminal's own script neither saves nor prints anything.
+      winner=$(TERM_PROGRAM='' "$login_shell" "$mode" 'printf "\nfound-ck:%s\n" "$(whence -p ck)"' </dev/null 9>&- |
         sed -n 's/^found-ck://p' | tail -n 1) || winner=''
       [[ -n "$winner" ]] || winner='<not found>'
     fi

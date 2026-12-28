@@ -9,13 +9,21 @@ use std::{
 const LIMIT: Duration = Duration::from_secs(5 * 60);
 
 pub(super) fn limit() -> Duration {
+    test_limit().unwrap_or(LIMIT)
+}
+
+pub(super) fn command_limit() -> Duration {
+    test_limit().unwrap_or(Duration::from_secs(30 * 60))
+}
+
+fn test_limit() -> Option<Duration> {
     #[cfg(feature = "test-support")]
     if let Some(ms) = std::env::var_os("CK_TEST_RESTORE_WAIT_MS") {
         if let Some(ms) = ms.to_str().and_then(|ms| ms.parse().ok()) {
-            return Duration::from_millis(ms);
+            return Some(Duration::from_millis(ms));
         }
     }
-    LIMIT
+    None
 }
 
 /// The time since the last sign of work. Only something that wasn't seen before

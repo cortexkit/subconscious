@@ -409,6 +409,26 @@ struct PendingPlan {
     changed_files: plan_authors::ChangedFiles,
 }
 
+impl PendingPlan {
+    /// Whether this is the plan of changed files and can still be approved. After any
+    /// approval the plans from before it are kept for a while, and those that turn
+    /// protection on or off name every module.
+    fn waits_as_a_change(&self, base_revision: u64) -> bool {
+        self.kind == PlanKind::Change
+            && self.edits.is_none()
+            && self.program_module.is_none()
+            && self.view.base_revision == base_revision
+    }
+
+    /// Which of several such plans the rows name: the service's own, which says what
+    /// changed in which file and stays as long as the change does. Only without one,
+    /// the plan that somebody asked for last, for example `ck config plan`.
+    fn shown_before(&self) -> (bool, u64) {
+        let own = self.settings_attempt_owner.is_some();
+        (own, self.creation_sequence)
+    }
+}
+
 /// The row that says which of a module's programs has checked the settings.
 const REVIEWED_PROGRAM: &str = "reviewed_program";
 
@@ -477,12 +497,11 @@ pub struct ConfigGate {
 }
 
 impl ConfigGate {
-    fn pending_file_plan(&self, module: &str) -> Option<Digest> {
+    fn pending_file_plan(&self, module: &str, base_revision: u64) -> Option<Digest> {
         self.plans
             .values()
             .filter(|plan| {
-                plan.edits.is_none()
-                    && plan.program_module.is_none()
+                plan.waits_as_a_change(base_revision)
                     && plan.modules.contains(module)
                     && plan.targets().is_ok_and(|targets| {
                         targets
@@ -491,7 +510,7 @@ impl ConfigGate {
                             || !targets.iter().any(|tuple| tuple.module == module)
                     })
             })
-            .max_by_key(|plan| plan.creation_sequence)
+            .max_by_key(|plan| plan.shown_before())
             .map(|plan| plan.view.digest.clone())
     }
 

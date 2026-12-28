@@ -2074,7 +2074,7 @@ pub(super) fn format_mebibytes(bytes: u64) -> String {
     format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
 }
 
-pub(super) fn display_home_path(path: &Path) -> String {
+pub(crate) fn display_home_path(path: &Path) -> String {
     // Windows sets USERPROFILE; HOME exists there only in shells such as Git Bash.
     let home = std::env::var_os("HOME")
         .or_else(|| {

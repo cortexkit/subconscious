@@ -7,7 +7,7 @@ use std::{
 
 use cortexkit_release_index::{
     current_target,
-    kept::{self, ReadError, SettledError, VerifiedPair},
+    kept::{ReadError, SettledError, VerifiedPair},
     ReleaseIndex,
 };
 
@@ -120,19 +120,18 @@ fn read_current(_policy: &OperatorAppPolicy, root: &Path) -> Result<VerifiedPair
     if let Some(key) = &_policy.release_index_test_key {
         // The default-feature unit fixtures inject a key without changing the
         // process environment. The raw Linux wrapper uses the portable reader.
-        use cortexkit_release_index::{linux, verify_and_parse_with_key};
-        let pair = linux::read_kept_pair(root).map_err(|error| map_read_error(error.into()))?;
-        let generation = kept::current_generation(root).map_err(map_read_error)?;
-        let index = verify_and_parse_with_key(&pair.bytes, &pair.signature, key)
-            .map_err(|_| IndexSignatureInvalid)?;
+        let (generation, pair) =
+            cortexkit_release_index::kept::read_current_with_next(root).map_err(map_read_error)?;
+        let index =
+            crate::release_trust::verify_kept(&pair, &[*key]).map_err(|_| IndexSignatureInvalid)?;
         return Ok(VerifiedPair {
             generation,
-            bytes: pair.bytes,
-            signature: pair.signature,
+            bytes: pair.primary.bytes,
+            signature: pair.primary.signature,
             index,
         });
     }
-    kept::read_kept_pair(root).map_err(map_read_error)
+    crate::release_trust::read_current(root).map_err(map_read_error)
 }
 
 fn map_read_error(error: ReadError) -> ImageRefusal {

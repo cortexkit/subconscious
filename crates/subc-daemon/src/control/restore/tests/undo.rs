@@ -47,9 +47,9 @@ impl OperatorProvider for Prompt {
     }
 }
 
-type Prompts = mpsc::UnboundedReceiver<(String, blocking::Sender<ProviderResult>)>;
+pub(super) type Prompts = mpsc::UnboundedReceiver<(String, blocking::Sender<ProviderResult>)>;
 
-fn prompts(handler: &ControlHandler) -> Prompts {
+pub(super) fn prompts(handler: &ControlHandler) -> Prompts {
     let (send, receive) = mpsc::unbounded_channel();
     handler
         .forwarding
@@ -58,7 +58,7 @@ fn prompts(handler: &ControlHandler) -> Prompts {
     receive
 }
 
-async fn asked(prompts: &mut Prompts) -> (String, blocking::Sender<ProviderResult>) {
+pub(super) async fn asked(prompts: &mut Prompts) -> (String, blocking::Sender<ProviderResult>) {
     tokio::time::timeout(Duration::from_secs(4), prompts.recv())
         .await
         .unwrap()
@@ -82,7 +82,7 @@ fn placed_and_stopped(f: &Fixture) {
     f.owner
         .edit_restore(|records| {
             records.confirm(&placement_plan(), RUN.into(), CONFIRMED_AT, CONFIRMED_AT)?;
-            records.drive(RUN, &root)?;
+            records.drive(RUN, 0)?;
             loop {
                 let step = match records.next(RUN, &root, |_| None, CONFIRMED_AT)? {
                     restore::Next::Hold => {
@@ -99,7 +99,7 @@ fn placed_and_stopped(f: &Fixture) {
                         opening
                     }
                     restore::Next::Step { step, .. } if step.step.phase == Phase::Start => {
-                        records.stop(RUN, &root, false, CONFIRMED_AT)?;
+                        records.stop(RUN, false, CONFIRMED_AT)?;
                         return Ok(());
                     }
                     restore::Next::Step { step, .. } => {
@@ -112,7 +112,7 @@ fn placed_and_stopped(f: &Fixture) {
                     restore::Next::End(..) => unreachable!("the module has to start first"),
                 };
                 let done = RestoreDoneRequest::new(RUN.into(), step, RestoreDoneResult::Done);
-                records.done(done, &root, CONFIRMED_AT)?;
+                records.done(done, CONFIRMED_AT)?;
             }
         })
         .unwrap();
@@ -145,7 +145,7 @@ fn live_module(f: &Fixture) -> crate::supervise::SupervisedModule {
     .unwrap()
 }
 
-fn status(f: &Fixture) -> RestoreStatus {
+fn status(f: &Fixture) -> RestoreStatusNow {
     let live = f.owner.restore.live();
     f.owner
         .read_restore(|records| records.status(&live))
@@ -197,7 +197,7 @@ async fn taking_a_restore_back_asks_before_any_module_stops() {
         handler,
         owner,
     };
-    let run = status(&restarted).run.unwrap();
+    let run = status(&restarted).status.run.unwrap();
     assert!(run.undoing && run.step.is_none());
     let mut after_restart = self::prompts(&restarted.handler);
     let (connection, _rx) = restarted.connection(1, None, false);
@@ -211,9 +211,14 @@ async fn taking_a_restore_back_asks_before_any_module_stops() {
         restarted.restore(&connection, next.clone()).await,
         "not_the_driver",
     );
-    let drive = json!(RestoreDriveRequest::new(RUN.into()));
+    restarted
+        .owner
+        .restore
+        .new_worker(RUN.into(), SECRET.into());
+    let drive = json!(RestoreDriveRequest::new(RUN.into()).with_worker(SECRET.into(), 0));
     let reply = restarted.restore(&connection, drive).await;
-    let reply: RestoreDriveReply = serde_json::from_slice(&reply[0].body).unwrap();
+    let reply: RestoreDriveAnswer = serde_json::from_slice(&reply[0].body).unwrap();
+    let reply = reply.drive;
     assert!(reply.undoing && !reply.installed_check);
     assert_eq!(reply.plan.canonical_digest().unwrap(), reply.plan_sha256);
     let step = loop {
@@ -239,7 +244,8 @@ async fn one_connection_drives_a_restore_until_it_ends() {
     let (first, _rx) = f.connection(1, None, false);
     let (second, _rx) = f.connection(2, None, false);
     let (module, _rx) = f.connection(3, Some("another-module"), true);
-    let drive = json!(RestoreDriveRequest::new(RUN.into()));
+    f.owner.restore.new_worker(RUN.into(), SECRET.into());
+    let drive = json!(RestoreDriveRequest::new(RUN.into()).with_worker(SECRET.into(), 0));
     code(
         f.restore(&module, drive.clone()).await,
         "restore_sender_not_allowed",
@@ -248,7 +254,7 @@ async fn one_connection_drives_a_restore_until_it_ends() {
         let reply = f.restore(&first, drive.clone()).await;
         assert_eq!(reply[0].header.ty, FrameType::Response);
     }
-    assert!(status(&f).run.unwrap().alive);
+    assert!(status(&f).status.run.unwrap().alive);
     code(f.restore(&second, drive.clone()).await, "restore_running");
     for request in [
         json!(RestoreNextRequest::new(RUN.into())),
@@ -263,7 +269,7 @@ async fn one_connection_drives_a_restore_until_it_ends() {
         code(f.restore(&second, request).await, "not_the_driver");
     }
     f.owner.restore.connection_closed(first.connection_id);
-    assert!(!status(&f).run.unwrap().alive);
+    assert!(!status(&f).status.run.unwrap().alive);
     let reply = f.restore(&second, drive).await;
     assert_eq!(reply[0].header.ty, FrameType::Response);
     // A stop reaches the driver. Without one the service stops the run itself.
@@ -271,8 +277,238 @@ async fn one_connection_drives_a_restore_until_it_ends() {
     f.restore(&first, stop.clone()).await;
     assert!(f.owner.restore.running());
     f.owner.restore.connection_closed(second.connection_id);
+    f.owner.restore.worker_ended();
     f.restore(&first, stop).await;
-    assert_eq!(status(&f).run.unwrap().state, RestoreStatusState::Stopped);
+    assert_eq!(
+        status(&f).status.run.unwrap().state,
+        RestoreStatusState::Stopped
+    );
+}
+
+#[tokio::test]
+async fn only_the_current_child_secret_can_bind_or_rebind_a_restore() {
+    let f = Fixture::new();
+    f.confirm();
+    let (stray, _stray_rx) = f.connection(1, None, false);
+    let (worker, _worker_rx) = f.connection(2, None, false);
+    let request = json!(RestoreDriveRequest::new(RUN.into()).with_worker(SECRET.into(), 0));
+    code(
+        f.restore(&stray, request.clone()).await,
+        "restore_sender_not_allowed",
+    );
+    f.owner.restore.new_worker(RUN.into(), SECRET.into());
+    code(
+        f.restore(
+            &stray,
+            json!({"op":RESTORE_DRIVE, "run":RUN, "journal_rows":0}),
+        )
+        .await,
+        "restore_sender_not_allowed",
+    );
+    let incorrect = json!(RestoreDriveRequest::new(RUN.into()).with_worker("ab".repeat(32), 0));
+    code(
+        f.restore(&stray, incorrect).await,
+        "restore_sender_not_allowed",
+    );
+    assert!(!status(&f).status.run.unwrap().alive);
+    assert_eq!(
+        f.restore(&worker, request.clone()).await[0].header.ty,
+        FrameType::Response
+    );
+    f.owner.restore.connection_closed(worker.connection_id);
+    let (again, _again_rx) = f.connection(3, None, false);
+    assert_eq!(
+        f.restore(&again, request.clone()).await[0].header.ty,
+        FrameType::Response
+    );
+    f.owner.restore.worker_ended();
+    code(
+        f.restore(&again, request.clone()).await,
+        "restore_sender_not_allowed",
+    );
+    f.owner.restore.new_worker(RUN.into(), "56".repeat(32));
+    code(
+        f.restore(&stray, request).await,
+        "restore_sender_not_allowed",
+    );
+}
+
+#[tokio::test]
+async fn binding_the_driver_wakes_status_watchers_without_a_record_edit() {
+    let f = Fixture::new();
+    f.confirm();
+    let (worker, _rx) = f.connection(1, None, false);
+    let mut changes = f.owner.restore.changes();
+    f.owner.restore.new_worker(RUN.into(), SECRET.into());
+    assert!(!status(&f).status.run.unwrap().alive);
+    let request = json!(RestoreDriveRequest::new(RUN.into()).with_worker(SECRET.into(), 0));
+    assert_eq!(
+        f.restore(&worker, request).await[0].header.ty,
+        FrameType::Response
+    );
+    tokio::time::timeout(Duration::from_secs(1), changes.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(status(&f).status.run.unwrap().alive);
+}
+
+#[tokio::test]
+async fn an_unreadable_record_says_whether_programs_may_change() {
+    let root = cortexkit_test_support::ScratchDir::new("restore-unreadable-status");
+    let key = crate::config_store::TestStoreKey::default();
+    let store = ConfigStore::open_sealed_for_tests(
+        StoreRoot::from_service_definition(root.join("settings")).unwrap(),
+        key.clone(),
+    );
+    let (handler, owner) = Fixture::open_store(&root, store);
+    let f = Fixture {
+        root,
+        handler,
+        owner,
+    };
+    f.confirm();
+    key.fail_anchor(true);
+    let kept = f.owner.edit_restore(|records| {
+        records.hold(RUN, &installed(MODULE), &BTreeSet::from([MODULE.into()]))
+    });
+    assert_eq!(kept.unwrap_err().body().code, "restore_unavailable");
+
+    let (direct, _frames) = f.connection(1, None, false);
+    let refused = f.restore(&direct, json!({"op":RESTORE_STATUS})).await;
+    let body: ErrorBody = serde_json::from_slice(&refused[0].body).unwrap();
+    assert_eq!(body.code, "restore_unavailable");
+    // No part is half restored, so an update may repair this service.
+    assert_eq!(body.detail, Some(json!({"blocks_update": false})));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_delayed_seal_replays_the_start_of_a_released_module() {
+    let root = cortexkit_test_support::ScratchDir::new("restore-delayed-seal");
+    let key = crate::config_store::TestStoreKey::default();
+    let store = ConfigStore::open_sealed_for_tests(
+        StoreRoot::from_service_definition(root.join("settings")).unwrap(),
+        key.clone(),
+    );
+    let (handler, owner) = Fixture::open_store(&root, store);
+    let f = Fixture {
+        root,
+        handler,
+        owner,
+    };
+    let module = live_module(&f);
+    f.confirm();
+    f.owner
+        .edit_restore(|records| {
+            records.hold(RUN, &installed(MODULE), &BTreeSet::from([MODULE.into()]))
+        })
+        .unwrap();
+    module.stop_for_restore().await.unwrap();
+    assert!(!module.status().unwrap().enabled);
+    key.fail_anchor(true);
+    let stop = f
+        .owner
+        .edit_restore(|records| records.stop(RUN, false, CONFIRMED_AT + 1));
+    assert_eq!(stop.unwrap_err().body().code, "restore_unavailable");
+    assert!(f.owner.restore.held(MODULE));
+    key.fail_anchor(false);
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while f.owner.restore.held(MODULE) {
+            f.owner.poll_anchor_retry().unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    f.handler.replay_restore_starts(&f.owner).await;
+    assert!(module.status().unwrap().process_alive);
+    assert!(f
+        .owner
+        .read_restore(|records| Ok(records.modules_to_start().is_empty()))
+        .unwrap());
+}
+
+#[tokio::test]
+async fn an_unfinished_placement_stays_held_when_the_settings_record_is_replaced() {
+    let f = Fixture::new();
+    restore::begin_folder(f.root.path()).unwrap();
+    f.owner
+        .edit_restore(|records| {
+            records.confirm(&placement_plan(), RUN.into(), CONFIRMED_AT, CONFIRMED_AT)
+        })
+        .unwrap();
+    f.owner
+        .edit_restore(|records| records.hold(RUN, &installed(MODULE), &BTreeSet::new()))
+        .unwrap();
+    f.owner
+        .edit_restore(|records| records.modules_stopped(RUN, true))
+        .unwrap();
+    let mut place = None;
+    for _ in 0..5 {
+        let next = f
+            .owner
+            .edit_restore(|records| records.next(RUN, f.root.path(), |_| None, CONFIRMED_AT))
+            .unwrap();
+        let opening = match next {
+            restore::Next::Ready(opening) => {
+                f.owner
+                    .edit_restore(|records| {
+                        records.backup_ready(RUN, "sample-backup", &"a".repeat(64))
+                    })
+                    .unwrap();
+                opening
+            }
+            restore::Next::Step { step, .. } => {
+                if step.step.phase == Phase::Place {
+                    place = step.step.undo;
+                    break;
+                }
+                if step.step.phase == Phase::Prepare {
+                    let folder = step.step.folder.unwrap();
+                    f.owner
+                        .edit_restore(|records| {
+                            records.prepared(RUN, MODULE, &folder, "c".repeat(64))
+                        })
+                        .unwrap();
+                }
+                step.opening
+            }
+            _ => panic!("expected a step"),
+        };
+        f.owner
+            .edit_restore(|records| {
+                records.done(
+                    RestoreDoneRequest::new(RUN.into(), opening, RestoreDoneResult::Done),
+                    CONFIRMED_AT,
+                )
+            })
+            .unwrap();
+    }
+    let path = place.expect("a place was opened");
+    std::fs::write(path.join("the-old-data"), b"kept").unwrap();
+    assert!(f.owner.restore.orphan(MODULE).is_none());
+    let replaced = || {
+        ConfigStore::open_digest_only_for_tests(
+            StoreRoot::from_service_definition(f.root.join("recovered-settings")).unwrap(),
+        )
+    };
+    f.owner.replace_restore_settings_for_test(replaced());
+    assert_eq!(
+        f.handler.supervisor.module_hold(MODULE),
+        Some(crate::supervise::HoldReason::RestoreRecordLost)
+    );
+    let (handler, owner) = Fixture::open_store(&f.root, replaced());
+    assert_eq!(
+        handler.supervisor.module_hold(MODULE),
+        Some(crate::supervise::HoldReason::RestoreRecordLost)
+    );
+    let (marker, message) = owner.restore.orphan(MODULE).unwrap();
+    assert_eq!(message, format!("A restore of {MODULE} was cut off, and CortexKit has lost its record. Its data here may be half from the backup. The data from before lies in {}.", path.display()));
+    assert!(!owner.restore.held(MODULE));
+    owner.restore.release_orphan(MODULE, &marker).unwrap();
+    assert_eq!(handler.supervisor.module_hold(MODULE), None);
+    assert_eq!(std::fs::read(path.join("the-old-data")).unwrap(), b"kept");
 }
 
 #[tokio::test]

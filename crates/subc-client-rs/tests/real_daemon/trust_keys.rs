@@ -3,7 +3,7 @@ use std::io::{Read, Write};
 use subc_client_rs::{TrustKeysError, TrustKeysRefresh, TrustKeysResult, TrustKeysSource};
 
 /// The list a daemon built for tests starts with.
-const BUILT_IN: &str = include_str!("../../../subc-core/src/setup/key_list/test-bundle.json");
+const BUILT_IN: &str = include_str!("../../../subc-daemon/src/release_trust/test-bundle.json");
 
 /// Answer every request with "not modified", the server's reply when the
 /// stored list is already the newest, and record the request. The answer takes

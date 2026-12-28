@@ -1,14 +1,18 @@
 use std::{
+    collections::HashMap,
     ffi::OsString,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStderr, Command, Stdio},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
 
-use super::wait::Quiet;
+use crate::secret::Secret;
 use cortexkit_restore::{
     answer::{self, Answer, MAX_LINE_BYTES},
     call::Call,
@@ -27,25 +31,49 @@ pub(super) struct BadAnswer {
     exit_code: Option<i32>,
     answer: String,
     errors: String,
+    pub stopped: bool,
 }
 
 /// Call a module's program. It inherits what is open and not closed at an exec,
 /// so a lock that the caller holds lasts until the last of its processes ends.
 pub(super) async fn invoke(program: PathBuf, args: Vec<OsString>) -> Result<Answer, BadAnswer> {
-    tokio::task::spawn_blocking(move || run(&program, &args, super::wait::limit()))
-        .await
-        .unwrap_or_else(|error| {
-            Err(BadAnswer {
-                why: error.to_string(),
-                ..BadAnswer::default()
-            })
-        })
+    invoke_until(program, args, std::future::pending()).await
 }
 
-fn run(program: &Path, args: &[OsString], quiet: Duration) -> Result<Answer, BadAnswer> {
+pub(super) async fn invoke_until(
+    program: PathBuf,
+    args: Vec<OsString>,
+    stop: impl std::future::Future<Output = ()>,
+) -> Result<Answer, BadAnswer> {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let worker_stop = cancelled.clone();
+    let mut work = tokio::task::spawn_blocking(move || {
+        run_until(&program, &args, super::wait::command_limit(), &worker_stop)
+    });
+    let result = tokio::select! {
+        result = &mut work => result,
+        () = stop => {
+            cancelled.store(true, Ordering::Relaxed);
+            work.await
+        }
+    };
+    result.unwrap_or_else(|error| {
+        Err(BadAnswer {
+            why: error.to_string(),
+            ..BadAnswer::default()
+        })
+    })
+}
+
+fn run_until(
+    program: &Path,
+    args: &[OsString],
+    quiet: Duration,
+    stop: &AtomicBool,
+) -> Result<Answer, BadAnswer> {
     let mut bad = BadAnswer::default();
     let mut errors = None;
-    match answer(program, args, quiet, &mut bad, &mut errors) {
+    match answer(program, args, quiet, stop, &mut bad, &mut errors) {
         Ok(answer) => Ok(answer),
         Err(why) => {
             bad.why = why;
@@ -112,11 +140,14 @@ fn text(error: &dyn std::fmt::Display) -> String {
 
 /// Start a module's program with nothing but [`PASSED_ON`] in its environment,
 /// and `settings`, which never replace one of those.
-fn start(
+fn spawn(
     program: &Path,
     args: &[OsString],
     settings: &[(String, String)],
-) -> Result<Started, String> {
+    stdin: Stdio,
+    stderr: Stdio,
+    restore: bool,
+) -> Result<Contained, String> {
     if !program.is_absolute() {
         return Err("the program's path is not absolute".into());
     }
@@ -135,11 +166,12 @@ fn start(
     if let Some(parent) = program.parent() {
         command.current_dir(parent);
     }
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = Contained::spawn(&mut command).map_err(|error| text(&error))?;
+    command.stdin(stdin).stdout(Stdio::piped()).stderr(stderr);
+    Contained::spawn(&mut command, restore).map_err(|error| text(&error))
+}
+
+fn start(program: &Path, args: &[OsString]) -> Result<Started, String> {
+    let mut child = spawn(program, args, &[], Stdio::null(), Stdio::piped(), true)?;
     let stdout = child.child.stdout.take().ok_or("no standard output")?;
     let errors = child.child.stderr.take().map(keep_errors);
     let (writer, lines) = mpsc::sync_channel(1);
@@ -201,20 +233,43 @@ pub(crate) fn output(
     args: &[OsString],
     settings: &[(String, String)],
     limit: Duration,
-) -> Option<(Vec<u8>, i32)> {
+    input: Option<Secret>,
+    max_bytes: usize,
+) -> Option<(Secret, i32)> {
     let deadline = Instant::now() + limit;
     let left = || deadline.saturating_duration_since(Instant::now());
-    let mut started = start(program, args, settings).ok()?;
-    let mut said = Vec::new();
-    loop {
-        match started.lines.recv_timeout(left()) {
-            Ok(Ok(line)) if said.len() + line.len() <= MAX_LINE_BYTES => said.extend(line),
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            _ => return None,
-        }
+    let stdin = if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    let mut child = spawn(program, args, settings, stdin, Stdio::null(), false).ok()?;
+    let mut stdout = child.child.stdout.take()?;
+    let (sent, received) = mpsc::channel();
+    if let Some(input) = input {
+        let mut stdin = child.child.stdin.take()?;
+        let sent = sent.clone();
+        // A program might write before reading. Neither pipe may block the deadline.
+        std::thread::spawn(move || {
+            let result = stdin.write_all(input.as_bytes());
+            drop(input);
+            drop(stdin);
+            let _ = sent.send(result);
+        });
+    } else {
+        sent.send(Ok(())).ok()?;
     }
-    started.output.join().ok()?;
-    let status = ended(&mut started.child, left).ok()?;
+    drop(sent);
+    let (send_output, receive_output) = mpsc::channel();
+    std::thread::spawn(move || {
+        // Even a helper that mistakenly echoes the input must not leave it in memory.
+        let said = Secret::read_bounded(&mut stdout, max_bytes);
+        let _ = send_output.send(said);
+    });
+    let said = receive_output.recv_timeout(left()).ok()?.ok()?;
+    // Even an accepted answer doesn't count if sending the input failed.
+    received.recv_timeout(left()).ok()?.ok()?;
+    let status = ended(&mut child, left).ok()?;
     Some((said, status.code()?))
 }
 
@@ -224,7 +279,7 @@ fn ended(
     left: impl Fn() -> Duration,
 ) -> Result<std::process::ExitStatus, String> {
     loop {
-        if let Some(status) = child.child.try_wait().map_err(|error| text(&error))? {
+        if let Some(status) = child.finished().map_err(|error| text(&error))? {
             return Ok(status);
         }
         let left = left();
@@ -239,6 +294,7 @@ fn answer(
     program: &Path,
     args: &[OsString],
     quiet: Duration,
+    stop: &AtomicBool,
     said: &mut BadAnswer,
     errors: &mut Option<JoinHandle<Vec<u8>>>,
 ) -> Result<Answer, String> {
@@ -252,12 +308,20 @@ fn answer(
         lines: reader,
         errors: said_errors,
         output,
-    } = start(program, &args, &[])?;
+    } = start(program, &args)?;
     *errors = said_errors;
-    let mut work = Quiet::new(quiet);
+    let mut work = CommandProgress::new(quiet);
     let mut answer = None;
     loop {
-        match reader.recv_timeout(work.left()) {
+        if stop.load(Ordering::Relaxed) {
+            said.stopped = true;
+            child.stop();
+            return Err("the restore was asked to stop".into());
+        }
+        if work.left().is_zero() {
+            return Err(too_quiet());
+        }
+        match reader.recv_timeout(work.left().min(Duration::from_millis(100))) {
             Ok(Ok(line)) => {
                 if answer.is_some() {
                     return Err("more than one answer".into());
@@ -275,7 +339,7 @@ fn answer(
                     if progress.what.as_str().is_empty() {
                         return Err("progress doesn't say of what".into());
                     }
-                    work.saw((progress.done, progress.what.as_str().to_owned()));
+                    work.saw(progress.what.as_str(), progress.done);
                 } else {
                     answer = Some(line);
                 }
@@ -285,11 +349,24 @@ fn answer(
             }
             Ok(Err(why)) => return Err(why),
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => return Err(too_quiet()),
+            Err(mpsc::RecvTimeoutError::Timeout) => (),
         }
     }
     let _ = output.join();
-    let status = ended(&mut child, || work.left())?;
+    let status = loop {
+        if stop.load(Ordering::Relaxed) {
+            said.stopped = true;
+            child.stop();
+            return Err("the restore was asked to stop".into());
+        }
+        if let Some(status) = child.finished().map_err(|error| text(&error))? {
+            break status;
+        }
+        if work.left().is_zero() {
+            return Err(too_quiet());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
     said.exit_code = status.code();
     let exit_code = status.code().ok_or_else(|| status.to_string())?;
     let answer = answer.ok_or("it ended without an answer")?;
@@ -298,39 +375,144 @@ fn answer(
         .map_err(|error| text(&error))
 }
 
+struct CommandProgress {
+    limit: Duration,
+    last: Instant,
+    counters: HashMap<String, u64>,
+}
+
+impl CommandProgress {
+    fn new(limit: Duration) -> Self {
+        Self {
+            limit,
+            last: Instant::now(),
+            counters: HashMap::new(),
+        }
+    }
+
+    fn saw(&mut self, what: &str, done: u64) {
+        if let Some(previous) = self.counters.get_mut(what) {
+            if done <= *previous {
+                return;
+            }
+            *previous = done;
+        } else if self.counters.len() < 200 {
+            self.counters.insert(what.to_owned(), done);
+        } else {
+            return;
+        }
+        self.last = Instant::now();
+    }
+
+    fn left(&self) -> Duration {
+        self.limit.saturating_sub(self.last.elapsed())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn restore_progress_needs_increasing_counts_and_limits_new_labels() {
+    let mut progress = CommandProgress::new(Duration::from_secs(30));
+    progress.saw("files", 100);
+    for label in 1..200 {
+        progress.saw(&format!("work {label}"), 1);
+    }
+    let last = progress.last;
+    progress.saw("files", 99);
+    progress.saw("files", 100);
+    progress.saw("another label", 1);
+    assert_eq!(progress.last, last);
+    assert_eq!(progress.counters.len(), 200);
+    progress.saw("files", 101);
+    assert_eq!(progress.counters["files"], 101);
+}
+
 struct Contained {
     child: Child,
     #[cfg(windows)]
-    _job: subc_jobobject::JobObject,
+    job: subc_jobobject::JobObject,
     #[cfg(unix)]
-    group: rustix::process::Pid,
+    group: Option<rustix::process::Pid>,
 }
 
 impl Contained {
-    fn spawn(command: &mut Command) -> std::io::Result<Self> {
+    fn spawn(command: &mut Command, _restore: bool) -> std::io::Result<Self> {
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
             let child = command.process_group(0).spawn()?;
             let group = rustix::process::Pid::from_child(&child);
-            Ok(Self { child, group })
+            Ok(Self {
+                child,
+                group: Some(group),
+            })
         }
         #[cfg(windows)]
         {
-            let contained = subc_jobobject::spawn_contained(command)?;
+            use std::os::windows::process::CommandExt;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            const CREATE_SUSPENDED: u32 = 0x0000_0004;
+            let contained = if _restore {
+                command.creation_flags(CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP);
+                let job = subc_jobobject::JobObject::new()?;
+                let child = command.spawn()?;
+                let pid = child.id();
+                subc_jobobject::ContainedChild::contain(child, job, pid)?
+            } else {
+                subc_jobobject::spawn_contained(command)?
+            };
             Ok(Self {
                 child: contained.child,
-                _job: contained.job,
+                job: contained.job,
             })
         }
+    }
+
+    fn finished(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        #[cfg(unix)]
+        {
+            if subc_os::child_exit::observe(self.child.id())?.is_some() {
+                self.kill_group();
+                return self.child.wait().map(Some);
+            }
+            Ok(None)
+        }
+        #[cfg(windows)]
+        self.child.try_wait()
+    }
+
+    fn stop(&mut self) {
+        #[cfg(unix)]
+        if let Some(group) = self.group {
+            if subc_os::child_exit::observe(self.child.id()).is_ok() {
+                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::TERM);
+            }
+        }
+        #[cfg(windows)]
+        let _ = subc_os::windows_console::break_child_group(&self.child);
+        // Descendants may still be closing their files even if the group leader
+        // exits first. Do not reap it before the last signal to its group.
+        std::thread::sleep(Duration::from_secs(10));
+        self.kill_group();
+        let _ = self.child.wait();
+    }
+
+    fn kill_group(&mut self) {
+        #[cfg(unix)]
+        if let Some(group) = self.group.take() {
+            if subc_os::child_exit::observe(self.child.id()).is_ok() {
+                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+            }
+        }
+        #[cfg(windows)]
+        let _ = self.job.terminate();
     }
 }
 
 impl Drop for Contained {
     fn drop(&mut self) {
         // Descendants can outlive the main process or keep its output open.
-        #[cfg(unix)]
-        let _ = rustix::process::kill_process_group(self.group, rustix::process::Signal::KILL);
+        self.kill_group();
         if self.child.try_wait().ok().flatten().is_none() {
             let _ = self.child.kill();
             let _ = self.child.wait();
@@ -343,6 +525,10 @@ mod tests {
     use super::*;
     use std::time::Instant;
     use std::{fs, os::unix::fs::PermissionsExt};
+
+    fn run(program: &Path, args: &[OsString], quiet: Duration) -> Result<Answer, BadAnswer> {
+        run_until(program, args, quiet, &AtomicBool::new(false))
+    }
 
     fn module(root: &Path, script: &str) -> PathBuf {
         let program = root.join("fixture");
@@ -378,6 +564,26 @@ mod tests {
         let args = ["--here".into(), "--json".into()];
         assert!(run(&fixture, &args, Duration::from_millis(100)).is_err());
         assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[tokio::test]
+    async fn restore_stop_gives_the_owned_program_a_chance_to_close() {
+        let root = tempfile::tempdir().unwrap();
+        let fixture = module(root.path(), "trap 'printf closed > stopped; exit 0' TERM\nprintf ready > ready\nwhile :; do /bin/sleep 1; done");
+        let ready = root.path().join("ready");
+        let stop = async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !ready.exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+        };
+        let args = vec!["--here".into(), "--json".into()];
+        let answer = invoke_until(fixture, args, stop).await.unwrap_err();
+        assert!(answer.stopped);
+        assert_eq!(fs::read(root.path().join("stopped")).unwrap(), b"closed");
     }
 
     /// The module's authors have nothing else to find out why its program failed.

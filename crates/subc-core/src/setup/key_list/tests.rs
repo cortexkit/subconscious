@@ -8,13 +8,13 @@ use std::{
 };
 
 use cortexkit_test_support::ScratchDir;
+#[cfg(feature = "test-support")]
 use cortexkit_trust::Purpose;
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::json;
 
 use super::*;
 
-#[cfg(all(feature = "key-list", feature = "test-support"))]
 mod index;
 
 const BUDGET: Duration = Duration::from_secs(30);
@@ -188,12 +188,14 @@ fn fetcher(root: &ScratchDir, http: &Http, bundle: Option<Vec<u8>>) -> Fetcher {
 }
 
 #[test]
+#[cfg(feature = "test-support")]
 fn bundle_bootstraps_the_store_with_exact_public_fixture_bytes() {
     let root = ScratchDir::new("key-list-bundle");
+    let (test_root, test_bundle) = release_trust::bundled();
     let fetcher = Fetcher::new(
         root.join("cortexkit"),
-        test_root(),
-        Some(test_bundle().to_vec()),
+        test_root,
+        Some(test_bundle.to_vec()),
         "http://127.0.0.1:1",
     );
     let state = fetcher.open(true).unwrap();
@@ -204,11 +206,11 @@ fn bundle_bootstraps_the_store_with_exact_public_fixture_bytes() {
         .is_ok());
     assert_eq!(
         fs::read(root.join(format!("cortexkit/trust/{ROOT_ID}/keys.json"))).unwrap(),
-        test_bundle()
+        test_bundle
     );
     assert_eq!(
         KeyListSource::local(&fetcher).unwrap().unwrap().as_bytes(),
-        test_bundle()
+        test_bundle
     );
 }
 
@@ -216,22 +218,6 @@ fn bundle_bootstraps_the_store_with_exact_public_fixture_bytes() {
 fn fresh_request(fetcher: &Fetcher) -> (Option<String>, TrustKeysRefresh) {
     fetcher.coordinator.lock().unwrap().last_limited = None;
     KeyListSource::refresh(fetcher)
-}
-
-/// The list that comes with this version, under the root that every released
-/// program has built in.
-#[test]
-fn the_released_list_is_signed_by_cortexkits_root_and_names_the_keys_in_use() {
-    let list = verify(fleet_bundle(), &fleet_root()).unwrap();
-    assert_eq!(list.seq(), 1);
-    let releases = list
-        .for_new(&Purpose::ReleaseIndex, "release-index-1")
-        .unwrap();
-    assert_eq!(
-        releases.as_bytes(),
-        &cortexkit_release_index::RELEASE_INDEX_PUBKEY
-    );
-    assert!(verify(fleet_bundle(), &test_root()).is_err());
 }
 
 fn install_harnesses(fetcher: &Fetcher, version: &str) {

@@ -4,7 +4,10 @@
 
 use super::*;
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Instant,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -107,7 +110,7 @@ async fn serve(
             Some(answer) => (FrameType::Response, answer),
             None => (
                 FrameType::Error,
-                json!({"code": "unknown_op", "message": "not in this test"}),
+                json!({"code": "unknown_control_op", "message": "not in this test"}),
             ),
         };
         let frame = Frame::build_with_version(
@@ -151,6 +154,7 @@ fn answers(state: State) -> Answers {
     Arc::new(move |name, body| {
         Some(match name {
             "supervisor.list" => json!({"op": name, "generation": 1, "modules": []}),
+            "restore.status" => json!({"op": name, "recent": []}),
             "supervisor.authorize_module_control" => json!({"op": name, "required": false}),
             "supervisor.health_probe" => {
                 let mut report =
@@ -174,6 +178,7 @@ fn answers(state: State) -> Answers {
             }),
             "config.safety_question" => json!({"op": name, "asked": state.asked, "texts": {}}),
             "config.safety_asked" => json!({"op": name, "asked": true}),
+            "config.status" => protection_status(true, Some(1)),
             "callosum.devices_read" => {
                 json!({"hub": null, "self": {"fingerprint": "local"}, "devices": []})
             }
@@ -188,16 +193,61 @@ fn answers(state: State) -> Answers {
     })
 }
 
+fn protection_status(on: bool, since_ms: Option<u64>) -> Value {
+    json!({"op": "config.status", "status": {
+        "state": if on { "stamped" } else { "unstamped" },
+        "approval": {"on": on, "since_ms": since_ms},
+    }})
+}
+
+fn protection_answers(turned_off: bool, standard: bool) -> Answers {
+    const DIGEST: &str = "sha256:0a139b1c92dc2f20e91d7bc0dcc2db023c72729474779ca63472774518e6e3a1";
+    let on = AtomicBool::new(false);
+    let other = answers(GOOD);
+    Arc::new(move |name, body| {
+        Some(match name {
+            "config.status" => {
+                let on = on.load(Ordering::Relaxed);
+                protection_status(on, (on || turned_off).then_some(1))
+            }
+            "config.stamp" => json!({"op": name, "view": {
+                "digest": DIGEST,
+                "standard": standard,
+                "not_standard": if standard { json!([]) } else { json!([{
+                    "code": "entry_differs", "message": "A settings file differs from what setup writes."
+                }]) },
+            }}),
+            "config.plan_discard" => {
+                assert_eq!(body["digest"], DIGEST);
+                json!({"op": name})
+            }
+            "config.apply" => {
+                assert_eq!(body["digest"], DIGEST);
+                assert!(standard && !turned_off);
+                on.store(true, Ordering::Relaxed);
+                json!({"op": name, "generation": 1})
+            }
+            _ => return other(name, body),
+        })
+    })
+}
+
 struct Computer {
     fixture: SetupFixture,
     index: SignedIndex,
 }
 
 impl Computer {
-    /// Everything is set up here.
+    /// An installed computer where setup can add Local AI Engine.
     fn new(name: &str) -> Self {
+        Self::with_index(name, |fixture| {
+            serve_signed_index(|base| synapse_index(base, fixture, true))
+        })
+    }
+
+    fn with_index(name: &str, index: impl FnOnce(&SetupFixture) -> SignedIndex) -> Self {
         let fixture = installed(name);
-        let index = serve_signed_index(|base| synapse_index(base, &fixture, true));
+        let index = index(&fixture);
         let computer = Self { fixture, index };
         computer.write(
             "etc/os-release",
@@ -296,8 +346,11 @@ impl Computer {
     /// Another run, as the app starts it, in which nobody answers anything but
     /// "Install".
     fn stream(&self, prompt: &str, service: Option<&Service>) -> Vec<Value> {
-        let args = ["setup", "--stream", "--first-computer"];
-        let mut run = SetupRun::new(&mut self.command(prompt, service, &args));
+        self.stream_with(prompt, service, &["setup", "--stream", "--first-computer"])
+    }
+
+    fn stream_with(&self, prompt: &str, service: Option<&Service>, args: &[&str]) -> Vec<Value> {
+        let mut run = SetupRun::new(&mut self.command(prompt, service, args));
         loop {
             let event = run.next();
             match (event["type"].as_str().unwrap(), event["kind"].as_str()) {
@@ -404,10 +457,81 @@ async fn another_run_takes_up_everything_that_has_in_setup() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unfinished_settings_protection_is_reported_and_setup_stream_turns_it_on() {
+    let computer = Computer::with_index("unfinished-settings-protection", |_| {
+        serve_signed_index(|base| setup_index(base, None))
+    });
+    let service = Service::start("unf-protection", protection_answers(false, true)).await;
+    let left = computer.status("ready", Some(&service));
+    assert_eq!(
+        rows(&left),
+        [("settings_protection", "Settings protection", true)]
+    );
+    assert_eq!(left[0]["text"], "Settings protection isn't on yet.");
+    assert_eq!(
+        left[0]["causes"][0]["code"],
+        "unfinished_settings_protection"
+    );
+    let asked = service.asked();
+    assert!(
+        asked.iter().any(|op| op == "config.plan_discard"),
+        "{asked:?}"
+    );
+    assert!(!asked.iter().any(|op| op == "config.apply"), "{asked:?}");
+
+    let again = computer.stream_with("ready", Some(&service), &["setup", "--stream"]);
+    let summary = again.iter().find(|line| line["type"] == "summary").unwrap();
+    assert_eq!(
+        summary["settings_protection"],
+        json!({"state": "on"}),
+        "requests: {:?}\n{}",
+        service.asked(),
+        summary["log_path"]
+            .as_str()
+            .and_then(|path| fs::read_to_string(path).ok())
+            .unwrap_or_default(),
+    );
+    assert!(computer.status("ready", Some(&service)).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unfinished_settings_protection_does_not_report_when_somebody_turned_it_off() {
+    let computer = Computer::new("unfinished-protection-off");
+    let service = Service::start("unf-prot-off", protection_answers(true, true)).await;
+    assert!(computer.status("ready", Some(&service)).is_empty());
+    let asked = service.asked();
+    assert!(asked.iter().any(|op| op == "config.status"), "{asked:?}");
+    assert!(!asked.iter().any(|op| op == "config.stamp"), "{asked:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unfinished_settings_protection_does_not_report_a_nonstandard_installation() {
+    let computer = Computer::new("unfinished-protection-nonstandard");
+    let service = Service::start("unf-prot-custom", protection_answers(false, false)).await;
+    assert!(computer.status("ready", Some(&service)).is_empty());
+    let asked = service.asked();
+    assert!(asked.iter().any(|op| op == "config.stamp"), "{asked:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unfinished_settings_protection_does_not_report_when_nobody_can_be_asked() {
+    let computer = Computer::new("unfinished-protection-no-prompt");
+    let service = Service::start("unf-prot-prompt", protection_answers(false, true)).await;
+    let left = computer.status("password", Some(&service));
+    assert_eq!(rows(&left), [("operator_prompt", "Verify it's you", false)]);
+    let asked = service.asked();
+    assert!(asked.iter().any(|op| op == "config.status"), "{asked:?}");
+    assert!(!asked.iter().any(|op| op == "config.stamp"), "{asked:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_is_left_where_everything_is_set_up_or_was_declined() {
     let computer = Computer::new("unfinished-none");
     let service = Service::start("unf-none", answers(GOOD)).await;
     assert_eq!(computer.status("ready", Some(&service)), [] as [Value; 0]);
+    let asked = service.asked();
+    assert!(asked.iter().any(|op| op == "config.status"), "{asked:?}");
+    assert!(!asked.iter().any(|op| op == "config.stamp"), "{asked:?}");
     // Somebody was asked for a level and chose none.
     let declined = State {
         level: None,
@@ -600,6 +724,7 @@ async fn the_look_ends_in_time_and_writes_nothing() {
                 "supervisor.list",
                 "supervisor.health_probe",
                 "config.safety_levels",
+                "config.status",
             ]
             .contains(&name.as_str()),
             "{name}"

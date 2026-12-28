@@ -94,10 +94,10 @@ fn speech_models_cap_name_and_note_length_and_escape_terminal_text() {
     let offers = offers(vec![long_name, long_note, escaped]).unwrap();
     let question = question(&offers.models);
     assert_eq!(question.choices, [r"Large\x1b — about 1.2 GB", "Not now"]);
-    assert_eq!(question.body[1], r"Large\x1b: Runs\x0ahere.");
+    assert_eq!(question.body[1], r"Large\x1b: Runs\nhere.");
     assert_eq!(
         question.body[2],
-        r"From huggingface.co, published by Publisher\x0d. 2 languages."
+        r"From huggingface.co, published by Publisher\r. 2 languages."
     );
 }
 

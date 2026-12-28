@@ -176,13 +176,12 @@ impl ControlHandler {
         self.record_captured_peer(connection, peer);
         // A Desktop that has opened a route has already been recognized. Cache
         // that recognition through the same gate before testing a later apply.
-        // On a busy computer the check of its files can run out of time. The app asks
-        // again then, and so does this.
+        // On a busy computer the check of its files runs out of time, more than once if the
+        // app is large. The app asks again then, and so does this, for a minute.
+        let started = std::time::Instant::now();
         let mut refusal = self.desktop_route_refusal(connection).await;
-        for _ in 0..5 {
-            if refusal.is_none() {
-                break;
-            }
+        while refusal.is_some() && started.elapsed() < std::time::Duration::from_secs(60) {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             refusal = self.desktop_route_refusal(connection).await;
         }
         assert!(refusal.is_none(), "{refusal:?}");

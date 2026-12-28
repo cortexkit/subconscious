@@ -30,7 +30,7 @@ fn project_question_refused(rig: &CaptureRig, plan: &ConfigPlanView) {
     assert_eq!(error.code, "approval_surface_unavailable");
     assert_eq!(
         error.detail,
-        "This computer can't ask you about this change. You can make the change on the part's page in Alfonso, approve it on a paired phone, change fewer settings at a time, or take it back with ck config revert."
+        "This computer can't ask you about this change. You can make the change on the part's page in Alfonso with the project selected, change fewer settings at a time, or take it back with ck config revert."
     );
 }
 

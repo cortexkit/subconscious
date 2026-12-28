@@ -11,7 +11,9 @@ use crate::{
     CATALOG_UPDATE_TIMEOUT,
 };
 use subc_control::restore::{
-    RestoreBackupReadyRequest, RestoreFormatsReply, RestoreOwnTodoRequest, RestorePreparedRequest,
+    RestoreBackupReadyRequest, RestoreBackupSeenRequest, RestoreComputersSeenRequest,
+    RestoreFormatsReply, RestoreOwnTodoRequest, RestorePreparedRequest, RestoreSeenBackup,
+    RestoreSeenComputer,
 };
 use subc_protocol::FrameType;
 
@@ -73,7 +75,7 @@ impl ModuleHandle {
     /// (`restore.active`), or `None`.
     pub async fn restore_active(&self) -> Result<Option<String>, ScopeCallError> {
         let reply = self.restore_call(&json!({"op": "restore.active"})).await?;
-        Ok(reply["run"].as_str().map(str::to_owned))
+        active_run(&reply).map_err(ScopeCallError::Protocol)
     }
 
     /// Which data formats the installed modules read (`restore.formats`), for
@@ -100,14 +102,43 @@ impl ModuleHandle {
         self.restore_call(request).await.map(drop)
     }
 
+    /// Tell the service about the backup that the next answer to `ck` is about
+    /// (`restore.backup_seen`). Only Backup and Restore may. An older service
+    /// refuses with `unknown_control_op` and doesn't need it. After any other
+    /// error, refuse `ck`'s question too: the service would refuse the plan.
+    pub async fn restore_backup_seen(
+        &self,
+        backup: RestoreSeenBackup,
+    ) -> Result<(), ScopeCallError> {
+        let request = RestoreBackupSeenRequest::new(backup);
+        self.restore_call(&request).await.map(drop)
+    }
+
+    /// Tell the service which computers the account has (`restore.computers_seen`):
+    /// after each registration and whenever the signed list changes. Only Connected
+    /// Devices may. Signed out, pass no account and no computers. An older service
+    /// refuses with `unknown_control_op` and doesn't need it.
+    pub async fn restore_computers_seen(
+        &self,
+        account_id: Option<String>,
+        computers: Vec<RestoreSeenComputer>,
+    ) -> Result<(), ScopeCallError> {
+        let request = RestoreComputersSeenRequest::new(account_id, computers);
+        self.restore_call(&request).await.map(drop)
+    }
+
     async fn restore_call(&self, request: &impl Serialize) -> Result<Value, ScopeCallError> {
-        let mut answer = self.restore_request(request, None).await?;
+        let request = serde_json::to_value(request)
+            .map_err(|err| ScopeCallError::Protocol(err.to_string()))?;
+        let mut answer = self.restore_request(&request, None).await?;
         let frame = timeout(CATALOG_UPDATE_TIMEOUT, answer.next())
             .await
             .map_err(|_| ScopeCallError::Timeout)??
             .ok_or(ScopeCallError::ConnectionClosed)?;
-        serde_json::from_slice(&frame.body)
-            .map_err(|err| ScopeCallError::Protocol(format!("invalid restore answer: {err}")))
+        let reply = serde_json::from_slice(&frame.body)
+            .map_err(|err| ScopeCallError::Protocol(format!("invalid restore answer: {err}")))?;
+        names_op(&request, &reply).map_err(ScopeCallError::Protocol)?;
+        Ok(reply)
     }
 
     async fn restore_request(
@@ -122,6 +153,26 @@ impl ModuleHandle {
         let body =
             serde_json::to_vec(request).map_err(|err| ScopeCallError::Protocol(err.to_string()))?;
         Self::control_request(shared, body, events).await
+    }
+}
+
+/// The service answers with the op that it was asked. A module lets go of work, or
+/// starts it, after such an answer, so anything else must not look like one.
+pub(crate) fn names_op(request: &Value, reply: &Value) -> Result<(), String> {
+    let op = &request["op"];
+    if op.is_string() && reply["op"] == *op {
+        return Ok(());
+    }
+    Err(format!("the answer to {op} names another op, or none"))
+}
+
+/// The run in an answer to `restore.active`. Only an absent `run` means that there is
+/// none: a member that can't be read says nothing.
+pub(crate) fn active_run(reply: &Value) -> Result<Option<String>, String> {
+    match reply.get("run") {
+        None => Ok(None),
+        Some(Value::String(run)) if !run.is_empty() => Ok(Some(run.clone())),
+        Some(_) => Err("restore.active has a run that can't be read".into()),
     }
 }
 

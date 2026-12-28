@@ -279,10 +279,6 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
         let cache = ckni || !tail.iter().any(|arg| arg == "--help" || arg == "-h");
         return ck_external::dispatch_external(domain, tail, cache);
     }
-    #[cfg(all(feature = "key-list", feature = "test-support"))]
-    if let Err(error) = setup::initialize_key_list() {
-        tracing::warn!(%error, "could not open the CortexKit signing key list");
-    }
     if matches!(&args.command, Command::Dashboard) {
         // A bare `ck` typed at a terminal opens the app; piped or redirected,
         // it prints the dashboard as it always has.
@@ -730,9 +726,6 @@ async fn dashboard(args: &CkArgs) -> Result<(), CkError> {
 async fn bare_update_line() -> DashboardUpdateLines {
     let cache = setup::UpdateCache::from_environment();
     let budget = ck_startup::bare_refresh_budget();
-    #[cfg(all(feature = "key-list", feature = "test-support"))]
-    let source = setup::IndexReleaseSource::for_status(budget);
-    #[cfg(not(all(feature = "key-list", feature = "test-support")))]
     let source = setup::IndexReleaseSource::from_environment(budget);
     let installed = setup::dashboard_installed_binaries().unwrap_or_default();
     let rendered = setup::dashboard_update(&cache, &source, &installed, budget)
@@ -751,12 +744,6 @@ async fn bare_update_line() -> DashboardUpdateLines {
         without_cache
     } else {
         format!("{without_cache} (run ck upgrade)")
-    };
-    #[cfg(all(feature = "key-list", feature = "test-support"))]
-    let summary = if source.key_list_refresh_failed() {
-        format!("{summary} {}", setup::KEY_LIST_REFRESH_WARNING)
-    } else {
-        summary
     };
     DashboardUpdateLines {
         summary,
@@ -2527,13 +2514,7 @@ async fn provenance(
 
 fn provenance_value(value: Option<&Value>) -> String {
     match value {
-        Some(Value::String(value)) => value
-            .bytes()
-            .map(|byte| match byte {
-                0x20..=0x7e => (byte as char).to_string(),
-                _ => format!(r"\x{byte:02x}"),
-            })
-            .collect(),
+        Some(Value::String(value)) => subc_core::terminal_text::one_line(value),
         Some(Value::Number(value)) => value.to_string(),
         Some(Value::Bool(true)) => "enabled".to_string(),
         Some(Value::Bool(false)) => "disabled".to_string(),
@@ -6294,7 +6275,7 @@ mod tests {
             let escaped = provenance_value(Some(&value));
             assert!(!escaped.bytes().any(|byte| byte < 0x20));
             assert!(
-                escaped.contains(r"\x1b") || escaped.contains(r"\x07") || escaped.contains(r"\x0a")
+                escaped.contains(r"\x1b") || escaped.contains(r"\x07") || escaped.contains(r"\n")
             );
         }
     }

@@ -1126,6 +1126,12 @@ older `ck` without the stream.
 | `error` | `code`, `sentence` and `retry` (whether running the same command later can succeed). An error from `--bootstrap-desktop` also has optional `detail`, the technical diagnostic as one line of at most 1,000 characters with control characters removed. It may name paths and URLs; URL user info and query strings are removed. Other error lines omit this additive member. |
 | `end` | `exit_code`, the process exit code. After a successful setup that the small downloaded Alfonso started (`--bootstrap-desktop`), also `installed_app` when the regular app is in place. A first install names the app it placed; a [continued one](#continuing-on-an-existing-installation) also names an app that was already there, but none that it had to leave at another version because Alfonso was open: `{"app": "alfonso-desktop", "version": "…", "index_pair_sha256": "…"}`. Pass `index_pair_sha256` to [`ck app open --after-setup`](#ckappopen_after_setupv1). No other run has this member. |
 
+A full run leaves an uninstalled Local AI Engine out of `plan` if Setup already
+found that the listed version cannot use this computer's graphics hardware and
+NVIDIA driver presence hasn't changed. Such a run doesn't ask
+`search_unavailable`. Choosing the part in `components` or naming it on the
+command line tries it again.
+
 An applying Setup run can end with one `summary_note` of kind `newer_parts_available`.
 It means the online release list named a newer version of one or more parts
 just installed for this computer. Show its text; Setup does not install the new
@@ -1865,15 +1871,16 @@ the member is `null`. Each entry is
 | `operator_prompt` | true | Agent Foundational Toolkit misses bubblewrap, and setup can install it on this system. |
 | `operator_prompt` | true | Agent Foundational Toolkit misses PowerShell 7 on this Windows, and setup can install it with winget. Until then, Fonsos can't run commands there. |
 | `safety_level` | true | No safety level is in force, and nobody was asked for one. |
+| `settings_protection` | true | Settings protection has never been on, and setup can turn it on. The cause code is `unfinished_settings_protection`. |
 | `recovery_key` | false | This computer has no recovery key, a change of it isn't finished, or the person's computers keep different ones. The app makes the key. |
 | `synapse` | true | Local AI Engine runs and has none of its search models. |
 
 What a person has declined for good isn't in the list: a safety level that they were
-asked for and left open. Neither is what setup can't change: a kernel without
-`kernel.yama.ptrace_scope`, and a service that runs as root. Something that can't be read
-in time is left out, so an entry can be missing on a slow computer, and most need the
-running service. The look asks nobody, changes nothing, and starts no program that could
-open a window. More kinds can follow.
+asked for and left open, or Settings protection they turned off. Neither is what setup
+can't change: a kernel without `kernel.yama.ptrace_scope`, and a service that runs as root.
+Something that can't be read in time is left out, so an entry can be missing on a slow
+computer, and most need the running service. The look asks nobody, changes nothing, and
+starts no program that could open a window. More kinds can follow.
 
 ```json
 {
@@ -2215,8 +2222,8 @@ reported to stderr before the command runs.
 
 ### `ck.restore.event/v1`
 
-Released versions of `ck` refuse `ck restore` for now: nothing asks for the
-recovery key yet. This is the format that it will have.
+Released versions of `ck` still refuse `ck restore`. This is the format for
+versions that offer it.
 
 `ck restore --plan --backup <id> --stream` prints a `plan` event with the
 canonical `plan` object and `plan_sha256`, then an `ended` event with outcome
@@ -2224,6 +2231,12 @@ canonical `plan` object and `plan_sha256`, then an `ended` event with outcome
 instead of a plan. The preview does not open or confirm a restore. If the lost
 computer is still in the account, the plan has its entry in `lost`, and only
 starting the restore is refused.
+
+Neither `--json` nor `--stream` prompts for a recovery key. If the backup needs
+one, the planning stream stops with the `needs_recovery_key` or
+`recovery_key_wrong` cause and `changed: false`. `--list --json` reports the
+refusal on stderr and exits with status 1. Run `ck restore` in a terminal to
+enter the recovery key; it never appears in JSON or stream output.
 
 A running restore has no stream of its own. Whoever shows one reads
 [`restore.watch`](control-plane.md#restore-runs). `ck` keeps a private journal of

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::json;
+use serde_json::{json, Value};
 use subc_control::restore::{
     manifest::{How, RestoreMember},
     plan::{LostHere, Plan, PlanModule},
@@ -8,7 +8,7 @@ use subc_control::restore::{
 
 use subc_protocol::operator_review::{OperatorReviewEntry, OperatorReviewSection};
 
-use super::{Refusal, Result};
+use super::{seen::Facts, Refusal, Result};
 
 const MAX_NAMED_IDS: usize = 200;
 const MAX_PLAN_MODULES: usize = 256;
@@ -157,7 +157,7 @@ pub(super) fn sha256(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id
@@ -204,17 +204,17 @@ pub(super) fn display_name(name: &str) -> String {
 
 /// The day and time on this computer's clock, as a person would write them.
 pub(super) fn local_time(ms: u64) -> String {
+    local_date(ms, "%-d %B %Y, %H:%M")
+}
+
+fn local_date(ms: u64, format: &str) -> String {
     use chrono::{DateTime, Local, Utc};
     i64::try_from(ms)
         .ok()
         .and_then(DateTime::<Utc>::from_timestamp_millis)
         .map_or_else(
             || "an unknown day".into(),
-            |at| {
-                at.with_timezone(&Local)
-                    .format("%-d %B %Y, %H:%M")
-                    .to_string()
-            },
+            |at| at.with_timezone(&Local).format(format).to_string(),
         )
 }
 
@@ -234,33 +234,54 @@ pub fn counted(what: &str, count: u64) -> String {
     format!("{count} {}", word.unwrap_or(plural))
 }
 
-fn lost_name(plan: &Plan) -> Option<String> {
-    plan.lost
+fn lost_name(facts: &Facts) -> Option<&str> {
+    facts
+        .source
+        .lost
         .as_ref()
-        .map(|lost| display_name(&lost.name))
+        .map(|lost| lost.name.as_str())
         .filter(|name| !name.is_empty())
 }
 
-pub(crate) fn question(plan: &Plan) -> String {
-    let when = local_time(plan.backup.made_at_ms);
-    let lost = lost_name(plan);
-    let what = match &lost {
-        _ if plan.this_computer => "this computer".into(),
-        Some(name) => format!("“{name}” onto this computer"),
-        None => "the backed-up computer onto this computer".into(),
-    };
+fn backup_question(facts: &Facts) -> String {
+    let when = local_time(facts.backup.made_at_ms);
+    if facts.source.this_computer {
+        format!("Bring back this computer from its backup of {when}?")
+    } else if let Some(name) = lost_name(facts) {
+        format!("Bring back “{name}” onto this computer from its backup of {when}?")
+    } else {
+        format!("Bring back the backup of {when}, onto this computer?")
+    }
+}
+
+fn leaving(facts: &Facts) -> Option<&str> {
+    facts.source.lost.as_ref()?.account_device.as_deref()
+}
+
+pub(crate) fn confirmation_record(facts: &Facts) -> String {
+    let summary = backup_question(facts);
+    if let Some(id) = leaving(facts) {
+        let name = lost_name(facts).unwrap_or("The old computer");
+        format!("{summary} {name} leaves the account (entry {id}).")
+    } else {
+        summary
+    }
+}
+
+pub(crate) fn question(plan: &Plan, facts: &Facts, prior_undo: Option<u64>) -> String {
     let back = plan
         .modules
         .iter()
         .filter(|row| !row.entries.is_empty())
         .count();
-    let mut question = format!("Bring back {what} from its backup of {when}? ");
+    let mut question = backup_question(facts);
+    question.push(' ');
     question += &match back {
         1 => "1 module comes back.".into(),
         _ => format!("{back} modules come back."),
     };
-    if plan.removes_lost_computer() {
-        let name = lost.unwrap_or_else(|| "The old computer".into());
+    if leaving(facts).is_some() {
+        let name = lost_name(facts).unwrap_or("The old computer");
         question += &format!(" {name} leaves your account and can't read new backups.");
     }
     if plan
@@ -283,31 +304,50 @@ pub(crate) fn question(plan: &Plan) -> String {
         question +=
             " What's here can't be read. It's kept for 30 days, and the backup takes its place.";
     }
+    question.push(' ');
+    question.push_str(subc_control::restore::SET_ASIDE_NOTICE);
+    if let Some(ms) = prior_undo {
+        question.push(' ');
+        question.push_str(&subc_control::restore::prior_undo_notice(&local_date(
+            ms, "%-d %B",
+        )));
+    }
     question
 }
 
 /// Everything behind the question, for the devices that show a review: which
 /// backup it is, and each thing by itself that is deleted here.
-pub(crate) fn review_sections(plan: &Plan) -> Vec<OperatorReviewSection> {
+pub(crate) fn review_sections(plan: &Plan, facts: &Facts) -> Vec<OperatorReviewSection> {
     let entry = |label: String, detail: String| OperatorReviewEntry {
         label,
         detail: Some(detail),
     };
     let short = |id: &str| display_name(&id.chars().take(8).collect::<String>());
-    let mut backup = vec![entry("Backup".into(), short(&plan.backup.manifest_id))];
-    if let Some(name) = lost_name(plan) {
-        backup.push(entry("Computer".into(), name));
+    let mut backup = vec![
+        entry("Backup".into(), short(&facts.backup.manifest_id)),
+        entry("Made on".into(), local_time(facts.backup.made_at_ms)),
+    ];
+    if let Some(name) = lost_name(facts) {
+        backup.push(entry("Computer".into(), name.into()));
     }
-    let leaves = plan
-        .lost
-        .as_ref()
-        .and_then(|lost| lost.account_device.as_deref());
-    if let Some(entry_id) = leaves {
+    if let Some(entry_id) = leaving(facts) {
         backup.push(entry("Leaves your account".into(), short(entry_id)));
     }
     let mut deleted = Vec::new();
+    let mut returning = Vec::new();
     for row in &plan.modules {
         let module = crate::cortexkit_modules::display_name(&row.module).unwrap_or(&row.module);
+        returning.extend(row.comes_back.iter().map(|count| {
+            let unreadable = count.extra.get("unreadable").and_then(Value::as_u64);
+            entry(
+                module.into(),
+                subc_control::restore::returning_count(
+                    count.what.as_str(),
+                    count.count,
+                    unreadable,
+                ),
+            )
+        }));
         for lost in &row.lost_here {
             if lost.what.as_str() == "unreadable" {
                 deleted.push(entry(
@@ -342,6 +382,10 @@ pub(crate) fn review_sections(plan: &Plan) -> Vec<OperatorReviewSection> {
         entries: backup,
     }];
     // A section of a review has at most 1000 entries.
+    sections.extend(returning.chunks(1000).map(|entries| OperatorReviewSection {
+        heading: "What comes back".into(),
+        entries: entries.to_vec(),
+    }));
     sections.extend(deleted.chunks(1000).map(|entries| OperatorReviewSection {
         heading: "Deleted on this computer".into(),
         entries: entries.to_vec(),

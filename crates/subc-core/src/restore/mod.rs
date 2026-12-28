@@ -1,6 +1,5 @@
 //! Plans and drives a restore without granting any authority to a backup folder.
 
-mod account;
 mod backup;
 mod backup_run;
 mod cli;
@@ -10,9 +9,13 @@ mod cut;
 mod drive;
 mod host;
 mod journal;
+mod minimum;
 mod plan;
 pub(crate) mod program;
+mod recovery_key;
 mod run_cli;
+mod update;
+pub use update::refuse_program_change;
 #[cfg(test)]
 mod tests;
 mod wait;
@@ -24,6 +27,8 @@ use std::{borrow::Cow, collections::BTreeMap, fmt, sync::LazyLock};
 use cortexkit_causes::CauseList;
 use serde_json::Value;
 use subc_protocol::session::Causes;
+
+use crate::terminal_text::one_line;
 
 const CAUSE_OWNER: &str = "ck";
 const CAUSE_LIST: &str = include_str!("../../causes-ck.json");
@@ -134,16 +139,6 @@ impl Refusal {
 fn part_name(module: &str) -> String {
     subc_daemon::cortexkit_modules::display_name(module)
         .map_or_else(|| one_line(module), str::to_owned)
-}
-
-fn one_line(text: &str) -> String {
-    text.chars().flat_map(|ch| {
-        if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
-            ch.escape_default().collect::<Vec<_>>()
-        } else {
-            vec![ch]
-        }
-    }).collect()
 }
 
 impl fmt::Display for Refusal {

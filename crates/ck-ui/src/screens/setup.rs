@@ -26,6 +26,9 @@ pub const APPROVAL: &str = "Waiting for your approval";
 /// The title of the panel at the end.
 pub const SUMMARY: &str = "Summary";
 
+/// Ends a summary that is too long for the window.
+const MORE_AFTER_CLOSING: &str = "The rest shows in the terminal when you close this.";
+
 const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 /// The first row of the part list.
@@ -84,6 +87,23 @@ impl Panel {
         let status = 2 * usize::from(self.status.is_some());
         self.lines.len() + gap + choices + status + 2 + 2 * usize::from(!compact)
     }
+
+    /// Leaves out text until the compact panel has `rows` rows. Choices and
+    /// fields always stay, and the text nearest to them. Without any, the panel
+    /// is a summary, which is printed whole after it closes.
+    fn shorten(&mut self, rows: usize) {
+        let excess = self.height(true).saturating_sub(rows);
+        if excess == 0 {
+            return;
+        }
+        if self.choices.is_some() {
+            self.lines.drain(..excess.min(self.lines.len()));
+        } else {
+            let kept = self.lines.len().saturating_sub(excess + 1);
+            self.lines.truncate(kept);
+            self.lines.push((MORE_AFTER_CLOSING.into(), St::D));
+        }
+    }
 }
 
 pub fn draw(c: &mut Canvas, view: &SetupView) {
@@ -102,20 +122,16 @@ pub fn draw(c: &mut Canvas, view: &SetupView) {
     let mut panel = panel(view, panel_inner_width(w), room);
     if let Some(panel) = &mut panel {
         let parts_rows = view.rows.len() + usize::from(!view.rows.is_empty());
-        if panel.height(false) + parts_rows > room
-            && (view.password.is_some()
-                || view
-                    .question
-                    .as_ref()
-                    .is_some_and(Question::uses_paragraph_layout))
-        {
-            if view.password.is_some() {
-                // The fields must stay visible, so a very small window loses
-                // the first lines of the text.
-                let rows = (c.h - FOOTER_ROWS - FULL_BODY_Y).max(0) as usize;
-                let excess = panel.height(true).saturating_sub(rows);
-                panel.lines.drain(..excess.min(panel.lines.len()));
-            }
+        let takes_the_parts_list = view.password.is_some()
+            || view
+                .question
+                .as_ref()
+                .is_some_and(Question::uses_paragraph_layout);
+        // The checklist shows a window of its rows, so it always fits.
+        let too_tall = view.checklist.is_none() && panel.height(false) > room;
+        if too_tall || (takes_the_parts_list && panel.height(false) + parts_rows > room) {
+            let rows = (c.h - FOOTER_ROWS - FULL_BODY_Y).max(0) as usize;
+            panel.shorten(rows);
             // Give the prose and choices the space normally used by the parts list.
             draw_panel(c, x, FULL_BODY_Y, w, panel, true);
             draw_footer(c, view);

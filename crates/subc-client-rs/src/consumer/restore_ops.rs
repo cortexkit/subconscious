@@ -2,10 +2,24 @@
 //! about it, and what an app on this computer shows and does.
 
 use super::*;
+use crate::module_restore::{active_run, names_op, without_op};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
 impl SubcConsumer {
+    /// Ask for the facts the service can confirm about a particular backup.
+    pub async fn restore_source(
+        &self,
+        request: &subc_control::restore::RestoreSourceRequest,
+    ) -> Result<subc_control::restore::RestoreSourceReply, CallError> {
+        self.control_read(
+            subc_control::restore::RESTORE_SOURCE,
+            request,
+            Instant::now() + self.shared.opts.call_timeout,
+        )
+        .await
+    }
+
     /// What the service knows about a restore run (`restore.run`), as JSON.
     /// `cortexkit_restore::run` has the types for it.
     ///
@@ -23,12 +37,8 @@ impl SubcConsumer {
     /// - Every other error means that there was no answer in time or no
     ///   connection. Asking again later is safe.
     pub async fn restore_run(&self, run: &str, timeout: Duration) -> Result<Value, CallError> {
-        self.control_read(
-            "restore.run",
-            &json!({"op": "restore.run", "run": run}),
-            Instant::now() + timeout,
-        )
-        .await
+        self.restore_read(&json!({"op": "restore.run", "run": run}), timeout)
+            .await
     }
 
     /// The id of the restore run that is under way on this computer
@@ -36,18 +46,19 @@ impl SubcConsumer {
     /// [`SubcConsumer::restore_run`]; a service that doesn't know the question has
     /// no runs.
     pub async fn restore_active(&self, timeout: Duration) -> Result<Option<String>, CallError> {
-        #[derive(serde::Deserialize)]
-        struct Reply {
-            run: Option<String>,
-        }
-        let reply: Reply = self
-            .control_read(
-                "restore.active",
-                &json!({"op": "restore.active"}),
-                Instant::now() + timeout,
-            )
+        let reply = self
+            .restore_read(&json!({"op": "restore.active"}), timeout)
             .await?;
-        Ok(reply.run)
+        active_run(&reply).map_err(CallError::invalid_response)
+    }
+
+    async fn restore_read(&self, request: &Value, timeout: Duration) -> Result<Value, CallError> {
+        let op = request["op"].as_str().unwrap_or_default();
+        let reply = self
+            .control_read(op, request, Instant::now() + timeout)
+            .await?;
+        names_op(request, &reply).map_err(CallError::invalid_response)?;
+        Ok(reply)
     }
 
     /// What an app on this computer shows of a restore (`restore.status`), as JSON:
@@ -58,14 +69,13 @@ impl SubcConsumer {
     /// more; while its `todo` is there, `todo.run` can be dismissed. The service answers only a local
     /// connection that isn't a module's; a module uses `ModuleHandle::restore_status`.
     pub async fn restore_status(&self) -> Result<Value, CallError> {
-        let mut status: Value = self
-            .control_read(
-                "restore.status",
+        let mut status = self
+            .restore_read(
                 &json!({"op": "restore.status"}),
-                Instant::now() + self.shared.opts.call_timeout,
+                self.shared.opts.call_timeout,
             )
             .await?;
-        crate::module_restore::without_op(&mut status);
+        without_op(&mut status);
         Ok(status)
     }
 
@@ -106,7 +116,10 @@ impl SubcConsumer {
             serde_json::to_vec(request).map_err(|err| CallError::not_sent(err.to_string()))?;
         let deadline = Instant::now() + self.shared.opts.call_timeout;
         match self.shared.control_call(body, deadline).await? {
-            TerminalFrame::Response { .. } => Ok(()),
+            TerminalFrame::Response { body, .. } => serde_json::from_slice(&body)
+                .map_err(|err| err.to_string())
+                .and_then(|reply| names_op(request, &reply))
+                .map_err(CallError::invalid_response),
             TerminalFrame::Error { body, .. } => Err(CallError::Module(body)),
             TerminalFrame::StreamEnd => Err(CallError::invalid_response(
                 "a restore change returned StreamEnd".to_owned(),

@@ -23,8 +23,8 @@ use subc_core::setup::{
     operator_prompt::{
         app_protection_result, app_protection_state, command_for_an_administrator, install,
         limits_why, missing, missing_for_the_command, nothing_to_install, print_commands,
-        uninstall, Administrator, InstallError, Missing, Progress, Work, APP_PROTECTION_EFFECT,
-        NO_APP_PROTECTION, PASSWORD_CONDITION,
+        several_administrators, uninstall, Administrator, InstallError, Missing, Progress, Work,
+        APP_PROTECTION_EFFECT, NO_APP_PROTECTION, PASSWORD_CONDITION,
     },
     presentation::{self, command_block, SetupEvent, SetupSession, SetupStream, StreamQuestion},
     setup_steps::{self, Needed, Outcome, Proof, WingetEnd},
@@ -48,6 +48,7 @@ const NOTHING_MISSING: &str = "Everything is set up here already.";
 /// app it is a member of its own.
 const NEEDS_ADMINISTRATOR: &str =
     "Only an administrator of this computer can allow this. Ask one to run this command:";
+const CHOOSE_YOURSELF: &str = " This computer has several administrators: if the window names somebody else, choose your own name there.";
 const NEEDS_ADMINISTRATOR_IN_THE_APP: &str =
     "Only an administrator of this computer can allow this. Ask one to do it.";
 const NOT_SET_UP: &str = "CortexKit isn't set up yet. Finish setup, then try again.";
@@ -514,7 +515,10 @@ fn in_the_app(session: &SetupSession, planned: &Planned) -> bool {
     let (mut allowed, mut refused) = (false, false);
     let mut outcome = None;
     if !work.is_empty() {
-        let question = question(planned, None);
+        let mut question = question(planned, None);
+        if several_administrators() {
+            question.body[0].push_str(CHOOSE_YOURSELF);
+        }
         let mut meta = StreamQuestion::new("operator_prompt", NOT_NOW);
         meta.headings = headings(planned);
         if stream.ask(question, meta) != Some(0) {

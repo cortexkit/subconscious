@@ -311,7 +311,7 @@ async fn activity_table_has_utc_time_module_actor_and_safe_summary() {
             "worker",
             "agent-a",
             "Updated",
-            "café\\n\\u{1b}[31m"
+            "café\\n\\x1b[31m"
         ]
     );
     assert_eq!(rows.len(), 3);

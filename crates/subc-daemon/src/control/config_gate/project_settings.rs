@@ -23,6 +23,8 @@ const SURFACE_PLACES: usize = 2;
 /// One place stays free for the card for personal and workspace files. The other
 /// projects wait for their turn, the one that waited longest first.
 const PROJECT_CARDS_AT_ONCE: usize = SURFACE_PLACES - 1;
+/// A card can stand indefinitely unless another project is ready for its place.
+const PROJECT_CARD_TURN: Duration = Duration::from_secs(8 * 60 * 60);
 
 struct ProjectCard {
     card: OneCard,
@@ -78,6 +80,7 @@ impl ProjectSettingsWorker {
             for project in self.projects.values_mut() {
                 project.card.withdraw().await;
                 project.card.take_down_standing(None);
+                project.card.look_here(None).await;
             }
             self.projects.clear();
             return;
@@ -110,6 +113,7 @@ impl ProjectSettingsWorker {
             !observed[id].files.is_empty()
                 || project.card.open.is_some()
                 || project.card.standing.is_some()
+                || project.card.here.is_some()
         });
         due.sort();
         for (_, id, wanted) in due {
@@ -118,9 +122,22 @@ impl ProjectSettingsWorker {
                 .iter()
                 .filter(|(other, project)| **other != id && project.card.open.is_some())
                 .count();
-            if others < PROJECT_CARDS_AT_ONCE {
+            let outgoing = (others >= PROJECT_CARDS_AT_ONCE && surface)
+                .then(|| {
+                    self.projects.iter().find_map(|(other, project)| {
+                        let card = project.card.open.as_ref()?;
+                        (other != &id
+                            && !card.answered
+                            && card.sent_at().is_some_and(|sent| {
+                                now.saturating_duration_since(sent) >= PROJECT_CARD_TURN
+                            }))
+                        .then(|| other.clone())
+                    })
+                })
+                .flatten();
+            if others < PROJECT_CARDS_AT_ONCE || outgoing.is_some() {
                 let files = observed.remove(&id).unwrap_or_default();
-                self.file(&id, base, files, wanted, surface).await;
+                self.file(&id, base, files, wanted, surface, outgoing).await;
             }
         }
     }
@@ -203,6 +220,7 @@ impl ProjectSettingsWorker {
         observed: ProjectCardFiles,
         due: BTreeSet<PathBuf>,
         surface_seen: bool,
+        outgoing: Option<String>,
     ) {
         let ProjectCardFiles { files, contents } = observed;
         let project = &mut self.projects.get_mut(id).expect("a due project").card;
@@ -280,9 +298,33 @@ impl ProjectSettingsWorker {
             let (base, mut projects) = runtime.project_card_files().await.ok()??;
             Some((base, projects.remove(&of)?.files))
         };
-        project
-            .ask(view, files, new, modules, surface_seen, latest)
+        let mut next = self.projects.remove(id).expect("a due project");
+        let exchange = !self
+            .projects
+            .values()
+            .any(|project| project.card.standing.is_some());
+        let mut outgoing = outgoing.as_ref().and_then(|id| self.projects.get_mut(id));
+        let rotated = next
+            .card
+            .ask(
+                view,
+                files,
+                new,
+                modules,
+                surface_seen,
+                latest,
+                outgoing
+                    .as_mut()
+                    .map(|project| (&mut project.card, exchange)),
+            )
             .await;
+        if rotated {
+            outgoing.expect("a rotated project").due_since = Some(Instant::now());
+        }
+        if next.card.open.is_some() {
+            next.due_since = None;
+        }
+        self.projects.insert(id.to_owned(), next);
     }
 }
 
@@ -330,6 +372,7 @@ impl ProjectCard {
         card.history.keep_only(files);
         card.history.compare_with(base, files);
         card.take_down_standing(Some((base, files)));
+        card.look_here(Some((base, files))).await;
         card.elapse(now);
         if let Some(event) = event {
             card.history.all(event);

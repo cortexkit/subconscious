@@ -81,11 +81,7 @@ pub trait ReleaseSource: Send + Sync {
 pub enum ReleaseSourceError {
     Offline(String),
     InvalidResponse(String),
-    IndexStale {
-        url: String,
-    },
-    #[cfg(all(feature = "key-list", feature = "test-support"))]
-    KeyList(IndexRefusal),
+    IndexStale { url: String },
 }
 
 impl fmt::Display for ReleaseSourceError {
@@ -96,8 +92,6 @@ impl fmt::Display for ReleaseSourceError {
                 write!(formatter, "invalid release response: {reason}")
             }
             Self::IndexStale { url } => write!(formatter, "updates: index stale ({url})"),
-            #[cfg(all(feature = "key-list", feature = "test-support"))]
-            Self::KeyList(refusal) => fmt::Display::fmt(refusal, formatter),
         }
     }
 }
@@ -122,8 +116,6 @@ pub enum UpdateCheckError {
     IndexUnreachable {
         reason: String,
     },
-    #[cfg(all(feature = "key-list", feature = "test-support"))]
-    KeyList(IndexRefusal),
 }
 
 impl fmt::Display for UpdateCheckError {
@@ -144,15 +136,13 @@ impl fmt::Display for UpdateCheckError {
             Self::IndexUnreachable { reason } => {
                 write!(formatter, "updates: not checked ({reason})")
             }
-            #[cfg(all(feature = "key-list", feature = "test-support"))]
-            Self::KeyList(refusal) => fmt::Display::fmt(refusal, formatter),
         }
     }
 }
 
 impl Error for UpdateCheckError {}
 
-type IndexObservation = Result<(SignedIndex, bool), IndexRefusal>;
+type IndexObservation = Result<SignedIndex, IndexRefusal>;
 
 /// Resolves installed-vs-available from one fetched signed index. Construction
 /// does not touch the network; the first `fetch` downloads the document once
@@ -191,7 +181,7 @@ impl IndexReleaseSource {
         let source = Self::from_environment(TARGET_CHECK_BUDGET);
         match super::release_list_cache::read(cache, install, now_ms) {
             Some((index, checked_at_ms)) => Self {
-                cached: std::sync::Mutex::new(Some(Ok((index, false)))),
+                cached: std::sync::Mutex::new(Some(Ok(index))),
                 checked_at_ms: Some(checked_at_ms),
                 ..source
             },
@@ -219,29 +209,13 @@ impl IndexReleaseSource {
         }
     }
 
-    #[cfg(all(feature = "key-list", feature = "test-support"))]
-    pub fn for_status(deadline: Duration) -> Self {
-        Self {
-            report_now_ms: Some(super::upgrade_backup::now_ms()),
-            ..Self::from_environment(deadline)
-        }
-    }
-
-    #[cfg(all(feature = "key-list", feature = "test-support"))]
-    pub fn key_list_refresh_failed(&self) -> bool {
-        matches!(
-            &*self.cached.lock().unwrap(),
-            Some(Ok((_, true)) | Err(IndexRefusal::KeyListRefreshFailed))
-        )
-    }
-
     #[cfg(test)]
     pub fn from_index(index: release_index::ReleaseIndex) -> Self {
         Self {
             url: String::new(),
             deadline: Duration::ZERO,
             report_now_ms: None,
-            cached: std::sync::Mutex::new(Some(Ok((SignedIndex::unsigned_fixture(index), false)))),
+            cached: std::sync::Mutex::new(Some(Ok(SignedIndex::unsigned_fixture(index)))),
             checked_at_ms: None,
         }
     }
@@ -251,23 +225,17 @@ impl IndexReleaseSource {
             .lock()
             .unwrap()
             .get_or_insert_with(|| {
-                #[cfg(all(feature = "key-list", feature = "test-support"))]
                 if let Some(now) = self.report_now_ms {
                     return release_index::fetch_index_for_report(&self.url, self.deadline, now);
                 }
-                release_index::fetch_index(&self.url, self.deadline).map(|index| (index, false))
+                release_index::fetch_index(&self.url, self.deadline)
             })
             .clone()
-            .map(|(index, _)| index)
     }
 
     /// Reads the typed result without fetching, including after a timed-out check.
     pub(super) fn peek_index(&self) -> Option<Result<SignedIndex, IndexRefusal>> {
-        self.cached
-            .lock()
-            .unwrap()
-            .clone()
-            .map(|result| result.map(|(index, _)| index))
+        self.cached.lock().unwrap().clone()
     }
 }
 
@@ -285,9 +253,7 @@ impl IndexReleaseSource {
                 release_index::fetch_index_for_report(&url, deadline, now_ms)
             })
         } else {
-            tokio::task::spawn_blocking(move || {
-                release_index::fetch_index(&url, deadline).map(|index| (index, false))
-            })
+            tokio::task::spawn_blocking(move || release_index::fetch_index(&url, deadline))
         }
         .await
         .unwrap_or_else(|error| {
@@ -312,7 +278,7 @@ impl ReleaseSource for IndexReleaseSource {
             let result = cached
                 .as_ref()
                 .expect("ensure_index leaves the index result cached");
-            evidence_from_index(result.as_ref().map(|(index, _)| index), target)
+            evidence_from_index(result.as_ref(), target)
         })
     }
 }
@@ -328,10 +294,6 @@ fn evidence_from_index(
         Err(IndexRefusal::Stale { url, .. }) => {
             Err(ReleaseSourceError::IndexStale { url: url.clone() })
         }
-        #[cfg(all(feature = "key-list", feature = "test-support"))]
-        Err(
-            refusal @ (IndexRefusal::KeyListRefreshFailed | IndexRefusal::SigningKeyUnrecognized),
-        ) => Err(ReleaseSourceError::KeyList(refusal.clone())),
         Err(other) => Err(ReleaseSourceError::InvalidResponse(other.to_string())),
         Ok(index) => {
             let (component, binary) = upgrade_target_index_path(target);
@@ -595,10 +557,6 @@ async fn collect_update_metadata<S: ReleaseSource>(
             }
             Ok(Err(ReleaseSourceError::Offline(reason))) => {
                 return Err(UpdateCheckError::IndexUnreachable { reason })
-            }
-            #[cfg(all(feature = "key-list", feature = "test-support"))]
-            Ok(Err(ReleaseSourceError::KeyList(refusal))) => {
-                return Err(UpdateCheckError::KeyList(refusal))
             }
             Ok(Err(source)) => return Err(UpdateCheckError::Source { target, source }),
             Err(_) => return Err(UpdateCheckError::ExpiredTarget { target }),
@@ -881,7 +839,6 @@ mod tests {
 
     // A build that reads the signing key list would refresh it here from the real
     // address and write it into the data folder of whoever runs the tests.
-    #[cfg(not(feature = "key-list"))]
     #[test]
     fn cloned_index_caches_the_first_fetch_even_without_a_target_check() {
         use std::{

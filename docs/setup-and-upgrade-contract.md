@@ -86,22 +86,27 @@ component, and what are its verified assets*, is answered by CortexKit.
 ```text
 https://cortexkit.io/releases/v1/index.json       the index (application/json)
   response header  X-CortexKit-Signature-Ed25519: <base64>   Ed25519 over the exact response body
+  optional header  X-CortexKit-Next-Signature-Ed25519: <base64>   second signature during rotation
 https://cortexkit.io/releases/v1/index.json.sig   the same signature as a detached file, for tooling and humans
 ```
 
-The signature is over the exact bytes served as `index.json`. **`ck` reads
-the signature from the response header of the one request that fetched the
-index** — a body and a signature that arrived together are consistent by
+The signatures are over the exact bytes served as `index.json`. **`ck` reads
+both signature headers from the response that supplied the index** — a body
+and signatures that arrived together are consistent by
 construction, whereas two URLs (or two KV keys) have independent cache and
 propagation clocks and can be read torn for up to a minute after every
 release, which would refuse a correct index as tampered. The producer
 stores body and signature as ONE KV value and serves both views from it;
-`.sig` exists for tooling, `ck` never fetches it. `ck` embeds the verifying
-public key (`RELEASE_INDEX_PUBKEY`, 32 bytes) and **refuses** an index whose
-signature header is absent or does not verify — there is no unsigned mode
-and no GitHub fallback. The private key is never in this repository; it is deployed to the index
-worker as a secret. A key rotation ships a new `ck` carrying the new public
-key before the worker switches to signing with it.
+`.sig` exists for tooling; `ck` never fetches it. The primary header is
+required, and duplicate or malformed signature headers are refused. Either
+signature can verify with an active `release-index` key from the
+[signed signing key list](control-plane.md#signing-key-list). During rotation,
+the site can keep signing with the old key in the primary header for older
+versions of `ck` and use the new key in the second header. Kept generations
+store the second signature, when present, as `index.json.next.sig` next to
+`index.json.sig`; older generations still read with only the primary signature.
+There is no unsigned mode and no GitHub fallback. Private signing keys are not
+in this repository.
 
 ```jsonc
 {

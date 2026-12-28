@@ -313,6 +313,50 @@ fn installs(request: &setup::SetupRequest) -> bool {
     !request.uninstall && !request.dry_run
 }
 
+async fn check_restore_before_setup(
+    connection: Option<&Path>,
+    request: &setup::SetupRequest,
+    plan: &setup::SetupPlan,
+) -> Result<(), CkError> {
+    if installs(request) && plan.operations.iter().any(changes_programs) {
+        subc_core::restore::refuse_program_change(connection, false)
+            .await
+            .map_err(CkError::rejected)?;
+    }
+    Ok(())
+}
+
+fn changes_programs(operation: &setup::SetupOperation) -> bool {
+    use setup::SetupOperation::*;
+    matches!(
+        operation,
+        InstallComponent { .. }
+            | RepairProgramFiles { .. }
+            | AdoptRunningCk { .. }
+            | LinkCkni { .. }
+            | RemoveComponent { .. }
+            | RemoveManagedComponent { .. }
+            | InstallLocalMcp
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn restore_gate_applies_to_setup_program_changes_but_not_program_checks() {
+    use subc_core::setup::{Component, SetupOperation};
+    let component = Component::Basal;
+    assert!(changes_programs(&SetupOperation::InstallComponent {
+        component
+    }));
+    assert!(changes_programs(&SetupOperation::InstallLocalMcp));
+    assert!(!changes_programs(&SetupOperation::CheckProgramFiles {
+        component
+    }));
+    assert!(!changes_programs(&SetupOperation::ConfigureComponent {
+        component
+    }));
+}
+
 /// What the person should know before CortexKit goes. A copy shares the entry in
 /// the account with the computer that it came from, so removing that entry would
 /// hit the good one.
@@ -396,6 +440,11 @@ async fn run_setup(
     let mut wanted = None;
     // A preview changes nothing, and uninstalling must work without the password.
     let needs_vault = !request.dry_run && !request.uninstall;
+    if request.uninstall && !request.dry_run {
+        subc_core::restore::refuse_program_change(connection, true)
+            .await
+            .map_err(CkError::rejected)?;
+    }
     let mut vault = Vault::Unknown;
     if needs_vault {
         let start_again = start_again(&question_prompt, None, &mut wanted);
@@ -404,7 +453,7 @@ async fn run_setup(
             Err(refusal) => return locked_vault(session, refusal, wanted, fresh_start),
         };
     }
-    let mut backend = match (expected_archive, stream) {
+    let backend = match (expected_archive, stream) {
         (Some(archive), Some(stream)) => setup::SetupBackend::current_for_bootstrap_handoff(
             program,
             archive,
@@ -413,8 +462,15 @@ async fn run_setup(
         ),
         (None, _) => setup::SetupBackend::current_for_request(program, request, connection),
         (Some(_), None) => unreachable!("only stream setup parses an expected archive"),
+    };
+    if let Err(error) = &backend {
+        if installs(request) && error.starts_with(setup::INSTALLER_BUSY) {
+            subc_core::restore::refuse_program_change(connection, false)
+                .await
+                .map_err(CkError::rejected)?;
+        }
     }
-    .map_err(|error| {
+    let mut backend = backend.map_err(|error| {
         if request.choose {
             choice_preflight_error(stream, error)
         } else {
@@ -476,6 +532,11 @@ async fn run_setup(
         .flatten();
     let mut update_rows = Vec::new();
     if let Some(needed) = &update {
+        if !request.dry_run {
+            subc_core::restore::refuse_program_change(connection, false)
+                .await
+                .map_err(CkError::rejected)?;
+        }
         if stream.is_none() && !request.dry_run {
             return update_first::offer(
                 session,
@@ -559,6 +620,7 @@ async fn run_setup(
             return refusal;
         }
     }
+    check_restore_before_setup(connection, request, &plan).await?;
 
     let mut recovery = recovery::Offer::new(
         session,
@@ -1098,6 +1160,7 @@ async fn run_choice_setup(
     if let Some(refusal) = setup_plan_refusal(session, &observed, &plan, &request) {
         return refusal.map(|end| (None, end));
     }
+    check_restore_before_setup(connection, &request, &plan).await?;
 
     let mut started = backend.presentation_start(&observed, &plan, &request);
     setup::UpdateFirst::add_to_plan(&mut started, &update_rows);

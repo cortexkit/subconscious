@@ -3,6 +3,7 @@
     {
       "kind": "status",
       "status": {
+        "blocks_update": true,
         "recent": [],
         "run": {
           "alive": true,
@@ -43,6 +44,7 @@
     {
       "kind": "status",
       "status": {
+        "blocks_update": true,
         "recent": [],
         "run": {
           "alive": false,
@@ -83,6 +85,7 @@
     {
       "kind": "status",
       "status": {
+        "blocks_update": true,
         "recent": [],
         "run": {
           "alive": false,
@@ -127,6 +130,7 @@
     {
       "kind": "status",
       "status": {
+        "blocks_update": true,
         "recent": [],
         "run": {
           "alive": false,
@@ -219,6 +223,7 @@
     {
       "kind": "status",
       "status": {
+        "blocks_update": true,
         "recent": [],
         "run": {
           "alive": false,
@@ -265,6 +270,7 @@
     {
       "kind": "status",
       "status": {
+        "blocks_update": true,
         "recent": [],
         "run": {
           "alive": true,
@@ -313,6 +319,7 @@
     {
       "kind": "status",
       "status": {
+        "prior_undo_confirmed_at_ms": 1798290000000,
         "recent": [
           {
             "changed": true,

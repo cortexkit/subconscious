@@ -31,7 +31,6 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
             value("--backup", "id", "restore this backup, or show its plan, instead of choosing from the list"),
             flag("--list", "list computers with backups"),
             flag("--plan", "show what would come back without changing anything (needs --backup)"),
-            value("--entry", "account_device", "with --plan: the computer's entry in your account"),
             flag("--stream", "with --plan: write JSON lines for an app"),
             value("--continue", "run", "go on with a restore that stopped"),
             value("--stop", "run", "stop a restore where it can be continued or undone"),
@@ -40,7 +39,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
         ],
         json: true,
         hidden: true,
-        detail: "Without an option, choose a computer from the list and restore it here. You confirm it on this computer or on one of your devices.\n\nTaking a restore back also takes back work done with the restored data. An undo already underway continues without asking again.",
+        detail: "Without an option, choose a computer from the list and restore it here. You confirm it on this computer or on one of your devices.\n\nTaking a restore back also takes back work done with the restored data. An undo already underway continues without asking again.\n\nA restore, --continue, or --undo exits with code 1 if it stops or only partly finishes. A successful --stop exits with code 0.",
     },
     command!("setup", "[<component>]", "plan and apply the managed CortexKit installation", false, [
         value("--with", "component,...", "choose components by name instead of a positional component"),

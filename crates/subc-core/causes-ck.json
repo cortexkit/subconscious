@@ -1312,6 +1312,16 @@
       ]
     },
     {
+      "code": "needs_recovery_key",
+      "group": "permission",
+      "about": "The backup needs the account's recovery key."
+    },
+    {
+      "code": "needs_sign_in",
+      "group": "sign_in",
+      "about": "The person needs to sign in to their CortexKit account."
+    },
+    {
       "code": "network_inspected",
       "group": "connection",
       "about": "The network inspects encrypted connections, but CortexKit can still connect using this computer's certificates."
@@ -1610,6 +1620,11 @@
       "about": "CortexKit could not encode a valid plan for this backup."
     },
     {
+      "code": "plan_not_confirmed",
+      "group": "connection",
+      "about": "CortexKit could not confirm the backup or the computers in the account."
+    },
+    {
       "code": "program_changed",
       "group": "update",
       "about": "An installed program differs from the original installation. Reinstall it.",
@@ -1834,6 +1849,26 @@
       ]
     },
     {
+      "code": "recovery_key_wrong",
+      "group": "permission",
+      "about": "The recovery key did not open the account's backup."
+    },
+    {
+      "code": "recovery_not_set_up",
+      "group": "settings",
+      "about": "The account has no recovery key, so its backup cannot be opened here."
+    },
+    {
+      "code": "recovery_unavailable",
+      "group": "other",
+      "about": "The vault could not check the recovery key."
+    },
+    {
+      "code": "recovery_unreachable",
+      "group": "connection",
+      "about": "The account service could not be reached to check the recovery key."
+    },
+    {
       "code": "release_list_too_old",
       "group": "provider",
       "about": "The release list is out of date. Wait for a current list before updating."
@@ -1882,9 +1917,48 @@
       "about": "The report of what comes along could not be read. Wait a moment and try again."
     },
     {
+      "code": "restore_data_moved",
+      "group": "disk",
+      "about": "The data folder has moved since the restore. Nothing was moved. Put the setting back, then try again.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module"
+        }
+      ]
+    },
+    {
       "code": "restore_interrupted",
       "group": "other",
       "about": "The restore worker is no longer running and did not report an outcome."
+    },
+    {
+      "code": "restore_name_taken",
+      "group": "disk",
+      "about": "Something else already uses a name the restore needs.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        },
+        {
+          "name": "path",
+          "type": "name"
+        },
+        {
+          "name": "stage",
+          "type": "name",
+          "optional": true
+        },
+        {
+          "name": "undo",
+          "type": "name",
+          "optional": true
+        }
+      ]
     },
     {
       "code": "restore_open",
@@ -1894,7 +1968,25 @@
     {
       "code": "restore_record_unreadable",
       "group": "disk",
-      "about": "CortexKit could not record or verify a local folder operation."
+      "about": "CortexKit could not record or verify a local folder operation.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module",
+          "optional": true
+        },
+        {
+          "name": "stage",
+          "type": "name",
+          "optional": true
+        },
+        {
+          "name": "undo",
+          "type": "name",
+          "optional": true
+        }
+      ]
     },
     {
       "code": "restore_running",
@@ -2269,6 +2361,11 @@
       "about": "Search works by exact words only because models for search by meaning are missing. Finish setup to download them."
     },
     {
+      "code": "unfinished_settings_protection",
+      "group": "permission",
+      "about": "Settings protection is not on yet. Finish setup to turn it on."
+    },
+    {
       "code": "unfinished_setup_cut_off",
       "group": "settings",
       "about": "Setup ended before it finished and parts may be missing. Finish setup."
@@ -2352,7 +2449,14 @@
     {
       "code": "update_first",
       "group": "update",
-      "about": "An installed program or service needs an update before the restore can proceed."
+      "about": "An installed program or service needs an update before the restore can proceed.",
+      "values": [
+        {
+          "name": "parts",
+          "type": "names",
+          "optional": true
+        }
+      ]
     },
     {
       "code": "update_interrupted",

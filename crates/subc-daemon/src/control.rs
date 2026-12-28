@@ -2667,7 +2667,7 @@ impl ControlHandler {
                     Some(enabled),
                 )?;
                 let requester = self.supervisor_requester(ctx, frame.header.corr)?;
-                self.handle_supervisor_set_enabled(frame, module_id, enabled, requester)
+                self.handle_supervisor_set_enabled(Some(ctx), frame, module_id, enabled, requester)
                     .await
             }
             ClientControlRequest::SupervisorHealthProbe { module_id } => {

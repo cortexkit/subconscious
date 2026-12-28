@@ -1,5 +1,6 @@
 use super::*;
 use std::{
+    collections::VecDeque,
     io::{BufRead, BufReader, Write},
     os::unix::process::CommandExt,
     process::{Child, ChildStdin, Stdio},
@@ -734,6 +735,127 @@ fn synapse_index(
     (document, assets)
 }
 
+fn synapse_plan_row(plan: &Value) -> Option<&Value> {
+    plan["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["component"] == "synapse")
+}
+
+fn run_full_with_synapse(
+    fixture: &SetupFixture,
+    index: &SignedIndex,
+    driver: &str,
+    should_try: bool,
+) {
+    index.requests.lock().unwrap().clear();
+    let mut run = SetupRun::new(
+        stream_command(fixture, index, &["setup", "--stream"]).env("CK_TEST_NVIDIA_DRIVER", driver),
+    );
+    let plan = run.event("plan");
+    let synapse = synapse_plan_row(&plan);
+    assert_eq!(synapse.is_some(), should_try, "{plan}");
+    if let Some(row) = synapse {
+        assert!(row["download_bytes"].as_u64().unwrap() > 0);
+    }
+    loop {
+        let event =
+            run.until(|value| matches!(value["type"].as_str(), Some("question" | "summary")));
+        if event["type"] == "summary" {
+            break;
+        }
+        let choice = match event["kind"].as_str() {
+            Some("confirm_plan" | "search_unavailable") => 0,
+            Some("computer") => 1,
+            _ => panic!("unexpected question: {event}"),
+        };
+        run.answer(&event, Some(choice));
+    }
+    let lines = run.finish(0, None);
+    assert_eq!(
+        lines
+            .iter()
+            .any(|line| line["kind"] == "search_unavailable"),
+        should_try,
+        "{lines:?}"
+    );
+    let downloads = index.requests.lock().unwrap();
+    assert_eq!(
+        downloads.iter().any(|path| path.starts_with("/ck-synapse")),
+        should_try,
+        "{downloads:?}"
+    );
+}
+
+#[test]
+fn setup_synapse_full_stream_rerun_omits_the_unsupported_version_and_its_downloads() {
+    let fixture = installed("setup-synapse-full-repeat");
+    let index = serve_signed_index(|base| synapse_index(base, &fixture, false));
+    run_full_with_synapse(&fixture, &index, "absent", true);
+    run_full_with_synapse(&fixture, &index, "absent", false);
+
+    let newer = serve_signed_index(|base| {
+        let (mut document, assets) = synapse_index(base, &fixture, false);
+        document["components"]["synapse"]["version"] = json!("0.1.1");
+        document["components"]["synapse"]["release"] = json!("synapse-v0.1.1");
+        (document, assets)
+    });
+    for (index, named, version) in [
+        (&index, &[][..], None),
+        (&index, &["synapse"][..], Some("0.1.0")),
+        (&index, &["--with", "synapse"][..], Some("0.1.0")),
+        (&newer, &[][..], Some("0.1.1")),
+    ] {
+        let mut args = vec!["setup", "--stream", "--dry-run"];
+        args.extend_from_slice(named);
+        let mut run = SetupRun::new(&mut stream_command(&fixture, index, &args));
+        let plan = run.event("plan");
+        assert_eq!(
+            synapse_plan_row(&plan).and_then(|row| row["version"].as_str()),
+            version,
+            "{plan}"
+        );
+        run.finish(0, None);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_synapse_full_stream_tries_the_same_version_once_when_the_nvidia_driver_appears() {
+    let fixture = installed("setup-synapse-new-driver");
+    let index = serve_signed_index(|base| synapse_index(base, &fixture, false));
+    run_full_with_synapse(&fixture, &index, "absent", true);
+    run_full_with_synapse(&fixture, &index, "present", true);
+    run_full_with_synapse(&fixture, &index, "present", false);
+}
+
+#[test]
+fn setup_synapse_uninstall_forgets_the_note_even_when_no_programs_are_left() {
+    let fixture = SetupFixture::fresh("setup-synapse-uninstall-note");
+    let index = serve_signed_index(|base| synapse_index(base, &fixture, false));
+    let manifest = fixture.data_home.join("cortexkit/installer-manifest.json");
+    let inventory = json!({
+        "schema_version": 1,
+        "platform": host_target(),
+        "mutations": [{
+            "kind": "synapse-backend-unsupported",
+            "path": manifest,
+            "version": "0.1.0",
+            "nvidia_driver": false,
+        }],
+    });
+    fs::write(&manifest, serde_json::to_vec(&inventory).unwrap()).unwrap();
+
+    let output = fixture
+        .command(&index, &["setup", "--uninstall", "--yes"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let inventory: Value = serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
+    assert_eq!(inventory["mutations"], json!([]));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn setup_review_lists_the_part_for_nvidia_cards_only_with_the_driver() {
@@ -937,43 +1059,75 @@ async fn script_local_with_errors(
     .unwrap();
     tokio::spawn(async move {
         for steps in sessions {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            subc_transport::authenticate_server(
-                &mut stream,
-                &info.key,
-                &info.daemon_id,
-                &info.daemon_ver,
-                TIMEOUT,
-            )
-            .await
-            .unwrap();
-            for (expected, reply) in steps {
-                let request = subc_transport::read_frame(&mut stream)
-                    .await
-                    .unwrap()
-                    .unwrap();
-                let value: Value = serde_json::from_slice(&request.body).unwrap();
-                assert_eq!(value, expected);
-                let (ty, body) = match reply {
-                    Ok(reply) => (
-                        subc_protocol::FrameType::Response,
-                        serde_json::to_vec(&reply),
-                    ),
-                    Err(error) => (subc_protocol::FrameType::Error, serde_json::to_vec(&error)),
-                };
-                let frame = subc_protocol::Frame::build_with_version(
-                    request.header.ver,
-                    ty,
-                    request.header.flags,
-                    0,
-                    0,
-                    request.header.corr,
-                    body.unwrap(),
+            let mut steps = VecDeque::from(steps);
+            while !steps.is_empty() {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let known = subc_transport::authenticate_server(
+                    &mut stream,
+                    &info.key,
+                    &info.daemon_id,
+                    &info.daemon_ver,
+                    TIMEOUT,
                 )
-                .unwrap();
-                subc_transport::write_frame(&mut stream, &frame)
-                    .await
+                .await;
+                // A look for a restore that gave up while another session was served.
+                use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset};
+                use subc_transport::AuthError;
+                let hung_up = match &known {
+                    Err(AuthError::UnexpectedEof { .. }) => true,
+                    Err(AuthError::Io { source, .. }) => {
+                        matches!(
+                            source.kind(),
+                            BrokenPipe | ConnectionAborted | ConnectionReset
+                        )
+                    }
+                    _ => false,
+                };
+                if hung_up {
+                    continue;
+                }
+                known.unwrap();
+                loop {
+                    let Some(request) = subc_transport::read_frame(&mut stream).await.unwrap()
+                    else {
+                        break;
+                    };
+                    let value: Value = serde_json::from_slice(&request.body).unwrap();
+                    // Setup looks for an unfinished restore over a connection of its own
+                    // before it changes programs. When that is has nothing to do with the
+                    // sessions here.
+                    let look = value == json!({"op":"restore.status"});
+                    let reply = if look {
+                        Ok(json!({"op":"restore.status","recent":[]}))
+                    } else {
+                        let (expected, reply) = steps.pop_front().unwrap();
+                        assert_eq!(value, expected);
+                        reply
+                    };
+                    let (ty, body) = match reply {
+                        Ok(reply) => (
+                            subc_protocol::FrameType::Response,
+                            serde_json::to_vec(&reply),
+                        ),
+                        Err(error) => (subc_protocol::FrameType::Error, serde_json::to_vec(&error)),
+                    };
+                    let frame = subc_protocol::Frame::build_with_version(
+                        request.header.ver,
+                        ty,
+                        request.header.flags,
+                        0,
+                        0,
+                        request.header.corr,
+                        body.unwrap(),
+                    )
                     .unwrap();
+                    subc_transport::write_frame(&mut stream, &frame)
+                        .await
+                        .unwrap();
+                    if look || steps.is_empty() {
+                        break;
+                    }
+                }
             }
         }
     })

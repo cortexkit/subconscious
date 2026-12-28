@@ -5,6 +5,7 @@
 //! with a computer that counts and can't read its keys, while the good one sleeps.
 
 use subc_control::machine::{MachineState, MachineStatusReply, MachineStep};
+pub(super) use subc_core::secret::Secret;
 use subc_core::{
     causes::{self, machine as words},
     machine::vault::{Check, Way},
@@ -83,25 +84,6 @@ pub(super) enum Key {
     /// The vault's own program asks for the recovery key, on this terminal.
     AskedByTheVault(Option<std::path::PathBuf>),
     Password(ck_ui::setup::Password),
-}
-
-/// The 24 words. They are cleared from memory after use and never shown.
-pub(super) struct Secret(Vec<u8>);
-
-impl Secret {
-    pub(super) fn new(words: String) -> Self {
-        Self(words.into_bytes())
-    }
-
-    pub(super) fn as_bytes(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-impl Drop for Secret {
-    fn drop(&mut self) {
-        self.0.fill(0);
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

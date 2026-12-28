@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
 use subc_control::restore::{
-    manifest::How, Phase, RestoreLostComputer, RestoreModuleState, RestoreModuleStatus,
-    RestoreRecentComputer, RestoreRecentRun, RestoreRunStatus, RestoreStatus, RestoreStatusState,
-    RestoreStatusStep, STEP_REMOVE_LOST, STEP_SETTINGS,
+    manifest::How, Phase, RestoreAction, RestoreLostComputer, RestoreModuleState,
+    RestoreModuleStatus, RestoreRecentComputer, RestoreRecentRun, RestoreRunStatus, RestoreStatus,
+    RestoreStatusFacts, RestoreStatusNow, RestoreStatusState, RestoreStatusStep, STEP_REMOVE_LOST,
+    STEP_SETTINGS,
 };
 use subc_protocol::session::Causes;
 
@@ -19,10 +20,19 @@ pub(crate) struct Live {
     pub(super) driven: bool,
     /// Done and total bytes of a module's download.
     pub(super) bytes: BTreeMap<String, (Option<u64>, Option<u64>)>,
+    pub(super) waiting_for_command: Option<String>,
 }
 
 impl Records {
-    pub(crate) fn status(&self, live: &Live) -> Result<RestoreStatus> {
+    pub(crate) fn prior_undo_confirmed_at_ms(&self) -> Option<u64> {
+        self.runs
+            .values()
+            .filter(|run| run.actions().contains(&RestoreAction::Undo))
+            .map(|run| run.confirmed_at_ms)
+            .max()
+    }
+
+    pub(crate) fn status(&self, live: &Live) -> Result<RestoreStatusNow> {
         // First the one that needs somebody: it runs, or it holds modules.
         let chosen = self.runs.values().max_by_key(|run| {
             let waits = !run.holds.is_empty();
@@ -56,7 +66,17 @@ impl Records {
             .as_ref()
             .filter(|list| list.rows.iter().any(|row| !row.done))
             .cloned();
-        Ok(RestoreStatus { run, recent, todo })
+        let blocks_update = self
+            .runs
+            .values()
+            .any(|run| run.running() || run.has_half_module());
+        Ok(RestoreStatusNow {
+            facts: RestoreStatusFacts {
+                blocks_update,
+                prior_undo_confirmed_at_ms: self.prior_undo_confirmed_at_ms(),
+            },
+            status: RestoreStatus { run, recent, todo },
+        })
     }
 }
 
@@ -69,7 +89,9 @@ impl Run {
             Live::default()
         };
         let left_out = self.left_out(&plan);
-        let step = self.step().filter(|_| self.running());
+        let step = self.step().filter(|_| {
+            self.running() && self.open.as_ref().is_some_and(|open| !open.marker_pending)
+        });
         let modules = plan
             .modules
             .iter()
@@ -117,6 +139,9 @@ impl Run {
             }
         });
         let summary = match self.state {
+            RestoreStatusState::Running => live.waiting_for_command.as_ref().filter(|module| {
+                step.as_ref().and_then(|step| step.module.as_ref()) == Some(*module)
+            }).map(|module| format!("The restore command for {module} is still running. Nothing goes on until it ends.")),
             RestoreStatusState::Expired => Some("The restore expired.".into()),
             RestoreStatusState::Partial => Some("Some modules weren't brought back.".into()),
             RestoreStatusState::Stopped if self.lost_removed => {

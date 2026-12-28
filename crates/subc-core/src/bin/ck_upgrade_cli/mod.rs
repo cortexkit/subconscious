@@ -280,6 +280,11 @@ pub(super) async fn upgrade_command(
         }
         return result;
     }
+    if !options.check && !options.dry_run {
+        subc_core::restore::refuse_program_change(subc, false)
+            .await
+            .map_err(CkError::rejected)?;
+    }
     if let Some(held) = subc_core::machine::look(subc).await {
         // An update can be what repairs this, so it stays possible.
         out(options).line(held.line());
@@ -487,10 +492,6 @@ async fn look(
     } = options;
     let out = out(options);
     let cache = setup::UpdateCache::from_environment();
-    #[cfg(all(feature = "key-list", feature = "test-support"))]
-    let status = check.then(|| setup::IndexReleaseSource::for_status(setup::TARGET_CHECK_BUDGET));
-    #[cfg(not(all(feature = "key-list", feature = "test-support")))]
-    let status = None;
     let review = dry_run && json;
     if let Some(install) = setup::current_install().filter(|_| check || review) {
         let error = match setup::unfinished(&install) {
@@ -504,13 +505,10 @@ async fn look(
             return Err(CkError::RenderedExit { exit_code: 1 });
         }
     }
-    let source = status
-        .or_else(|| {
-            // The person looks at this right after a check, so it needn't
-            // download the list again.
-            let install = setup::current_install().filter(|_| review)?;
-            Some(setup::IndexReleaseSource::for_review(&cache, &install))
-        })
+    // The person looks at this right after a check, so it needn't download the list again.
+    let source = setup::current_install()
+        .filter(|_| review)
+        .map(|install| setup::IndexReleaseSource::for_review(&cache, &install))
         .unwrap_or_else(|| setup::IndexReleaseSource::from_environment(setup::TARGET_CHECK_BUDGET));
     let planned = planning::plan(&Request {
         executable,

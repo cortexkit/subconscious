@@ -17,11 +17,13 @@ use subc_protocol::session::{ConfigEditBy, ConfigEditNote};
 const FONSO: &str = "agent_a";
 const TWO: &str = "{\"limit\":2}";
 const THREE: &str = "{\"limit\":3}";
+const EIGHT_HOURS: Duration = Duration::from_secs(8 * 60 * 60);
 
 /// The projects that Shared Registry lists.
 struct Projects {
     /// The folder of each project, and whether it is accepted.
     listed: Mutex<Vec<(&'static str, PathBuf, bool)>>,
+    workspace: Mutex<Option<PathBuf>>,
     /// Whether the threads that read folders may be used. Only the status needs
     /// them, see [`on_the_real_clock`].
     status_reads: std::sync::atomic::AtomicBool,
@@ -30,29 +32,43 @@ struct Projects {
 
 impl Projects {
     fn reply(&self) -> cortexkit_project_identity::EnumerateReply {
+        let workspace = self.workspace.lock().unwrap();
+        let workspace_id = workspace.as_ref().map(|_| "W");
+        let file_id = |folder: &Path| {
+            let handle = subc_os::open_directory_nofollow_all(folder).unwrap();
+            let file = subc_os::retained_file_identity(&handle).unwrap();
+            format!("unix:{}:{}", file.device, file.inode)
+        };
         let projects: Vec<_> = self
             .listed
             .lock()
             .unwrap()
             .iter()
             .map(|(id, folder, accepted)| {
-                let handle = subc_os::open_directory_nofollow_all(folder).unwrap();
-                let file = subc_os::retained_file_identity(&handle).unwrap();
                 let state = if *accepted { "approved" } else { "pending" };
                 json!({
                     "projectId": id, "name": id, "roots": [folder], "implicit": false,
-                    "refKind": "local", "workspaceId": null,
+                    "refKind": "local", "workspaceId": workspace_id,
                     "rootRecords": [{
                         "root": folder, "remotes": [], "registrationEpoch": null, "identity": "bound",
                         "incarnation": {"kind": "token", "value": "checkout"},
                         "approval": {"state": state, "journalSeq": 1},
-                        "fileId": format!("unix:{}:{}", file.device, file.inode)
+                        "fileId": file_id(folder)
                     }]
                 })
             })
             .collect();
+        let workspaces: Vec<_> = workspace
+            .iter()
+            .map(|root| {
+                json!({
+                    "workspaceId": "W", "name": "Workspace", "root": root, "fileId": file_id(root),
+                    "approval": {"state": "approved", "journalSeq": 1}
+                })
+            })
+            .collect();
         serde_json::from_value(
-            json!({"generation":7,"incarnation":"fixture","projects":projects,"workspaces":[]}),
+            json!({"generation":7,"incarnation":"fixture","projects":projects,"workspaces":workspaces}),
         )
         .unwrap()
     }
@@ -100,8 +116,13 @@ impl Rig {
     /// Modules `a` and `b`, which accept every change, a surface that keeps cards,
     /// and projects `P` and `Q`. The workers know the files as they are.
     async fn new() -> Self {
+        Self::with_workspace(false).await
+    }
+
+    async fn with_workspace(workspace: bool) -> Self {
         let projects = Arc::new(Projects {
             listed: Mutex::default(),
+            workspace: Mutex::default(),
             status_reads: Default::default(),
             pool: RootIoPool::new().unwrap(),
         });
@@ -130,6 +151,11 @@ impl Rig {
             std::fs::create_dir_all(folder.join(".cortexkit")).unwrap();
             projects.listed.lock().unwrap().push((id, folder, true));
         }
+        if workspace {
+            let root = fixture.scratch.0.join("projects");
+            std::fs::create_dir(root.join(".cortexkit")).unwrap();
+            *projects.workspace.lock().unwrap() = Some(root);
+        }
         tokio::time::pause();
         let mut rig = Self {
             fixture,
@@ -156,7 +182,7 @@ impl Rig {
         }
     }
 
-    /// The service ends and starts again: only what is on disk is left.
+    /// Restart the workers and reload project-card records from disk.
     async fn restart(&mut self) {
         self.end_workers().await;
         self.fixture.owner.forget_memory_of_edits_for_test();
@@ -247,8 +273,7 @@ impl Rig {
         tokio::time::sleep(Duration::from_secs(10)).await;
     }
 
-    /// The modules and projects that `config.status` names as waiting.
-    async fn waiting(&self) -> Vec<(String, String)> {
+    async fn status(&self) -> subc_control::config::ConfigStatus {
         let reads = &self.projects.status_reads;
         reads.store(true, Ordering::SeqCst);
         let owner = self.fixture.owner.clone();
@@ -261,6 +286,12 @@ impl Rig {
         reads.store(false, Ordering::SeqCst);
         assert_eq!(status.file_errors_incomplete, None);
         status
+    }
+
+    /// The modules and projects that `config.status` names as waiting.
+    async fn waiting(&self) -> Vec<(String, String)> {
+        self.status()
+            .await
             .waiting_project_files
             .into_iter()
             .map(|file| (file.module_id, file.project_id))
@@ -360,6 +391,107 @@ async fn config_project_card_holds_all_modules_of_one_project() {
 }
 
 #[tokio::test]
+async fn config_settings_card_needs_a_row_but_can_include_a_file_without_one() {
+    let mut rig = Rig::with_workspace(true).await;
+    for project in ["P", "Q"] {
+        rig.fonso_writes(&rig.file(project, "a"), TWO).await;
+        let (correlation, card) = rig.card(60).await;
+        rig.say_yes(correlation, &card).await;
+    }
+    let a = rig.fixture.scratch.0.join("projects/.cortexkit/a.jsonc");
+    std::fs::write(&a, THREE).unwrap();
+    rig.nothing_comes("every project overrides the workspace file")
+        .await;
+    // As with `config.plan`, a manual capture records workspace changes for status.
+    let owner = rig.fixture.owner.clone();
+    on_the_real_clock(async move {
+        owner.prepare_capture(PlanKind::Change).await.unwrap();
+    })
+    .await;
+    assert_eq!(rig.status().await.pending_proposals, 1);
+
+    // Both files now wait at the same time. Only the personal file contributes a row.
+    std::fs::write(&a, "{\"limit\":4}").unwrap();
+    std::fs::write(rig.personal("b"), THREE).unwrap();
+    let (_, card) = rig.card(60).await;
+    assert_eq!(modules(&card), ["b"]);
+    let view = rig.fixture.owner.plan_get(&card.plan_digest).unwrap();
+    let files = view.settings_file_change.unwrap().files;
+    assert_eq!(files.len(), 2);
+    assert!(files.iter().any(|file| file.path == a));
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn config_project_card_rotates_unanswered_turns_over_a_day() {
+    let mut rig = Rig::new().await;
+    rig.fonso_writes(&rig.file("P", "a"), TWO).await;
+    let (_, mut card) = rig.card(60).await;
+    assert_eq!(changes(&card), [("P", "a")]);
+    rig.fonso_writes(&rig.file("Q", "b"), THREE).await;
+
+    for (project, module) in [("Q", "b"), ("P", "a"), ("Q", "b")] {
+        // Let the daemon finish sending the card before jumping to its next turn.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::advance(EIGHT_HOURS - Duration::from_secs(60)).await;
+        assert!(next_frame(&mut rig.fixture, Duration::from_secs(30))
+            .await
+            .is_none());
+        let (_, next) = rig.card(90).await;
+        assert_eq!(changes(&next), [(project, module)]);
+        assert_eq!(next.replaces, Some(card.plan_digest));
+        card = next;
+    }
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn config_project_card_rotated_to_the_next_project_can_be_approved() {
+    let mut rig = Rig::new().await;
+    rig.fonso_writes(&rig.file("P", "a"), TWO).await;
+    let (_, first) = rig.card(60).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    tokio::time::advance(EIGHT_HOURS).await;
+    assert!(next_frame(&mut rig.fixture, Duration::from_secs(30))
+        .await
+        .is_none());
+    rig.fonso_writes(&rig.file("Q", "b"), THREE).await;
+    let (correlation, second) = rig.card(60).await;
+    assert_eq!(changes(&second), [("Q", "b")]);
+    assert_eq!(second.replaces, Some(first.plan_digest));
+    rig.say_yes(correlation, &second).await;
+    let (_, next) = rig.card(60).await;
+    assert_eq!(changes(&next), [("P", "a")]);
+    assert_eq!(next.replaces, None);
+    rig.stop().await;
+}
+
+#[tokio::test]
+async fn config_project_card_rotates_without_exchange_when_a_personal_card_stands() {
+    let mut rig = Rig::new().await;
+    rig.fonso_writes(&rig.file("P", "a"), TWO).await;
+    let (first_corr, first) = rig.card(60).await;
+    assert_eq!(changes(&first), [("P", "a")]);
+    std::fs::write(rig.personal("a"), THREE).unwrap();
+    let (_, personal) = rig.card(60).await;
+    assert_eq!(changes(&personal), [("personal", "a")]);
+    rig.fonso_writes(&rig.file("Q", "b"), THREE).await;
+
+    tokio::time::advance(EIGHT_HOURS).await;
+    let cancel = next_frame(&mut rig.fixture, Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert_eq!(
+        (cancel.header.ty, cancel.header.corr),
+        (FrameType::Cancel, first_corr)
+    );
+    let (_, next) = rig.card(60).await;
+    assert_eq!(changes(&next), [("Q", "b")]);
+    assert_eq!(next.replaces, None);
+    rig.stop().await;
+}
+
+#[tokio::test]
 async fn config_project_card_is_replaced_after_two_quiet_minutes() {
     let mut rig = Rig::new().await;
     rig.fonso_writes(&rig.file("P", "a"), TWO).await;
@@ -436,15 +568,62 @@ async fn config_project_card_no_writes_nothing_and_is_never_asked_again() {
 #[tokio::test]
 async fn config_project_card_that_is_out_comes_again_once_after_a_restart() {
     let mut rig = Rig::new().await;
+    // Use up the first request number so the old project reply does not address
+    // the new connection's first request by coincidence.
+    let personal = rig.personal("a");
+    std::fs::write(&personal, THREE).unwrap();
+    let (temporary, _) = rig.card(60).await;
+    std::fs::write(personal, "{\"limit\":1}").unwrap();
+    rig.card_goes(temporary).await;
     rig.fonso_writes(&rig.file("P", "a"), TWO).await;
     // Another Fonso's change of long ago would look the same as a commit now.
     std::fs::write(rig.file("Q", "a"), TWO).unwrap();
-    let (_, card) = rig.card(60).await;
-    rig.restart().await;
-    let (_, again) = rig.card(60).await;
-    assert_eq!(again.plan_digest, card.plan_digest, "the surface knows it");
+    let (old_correlation, card) = rig.card(60).await;
+    let base = rig.base_revision();
+    rig.fixture.plan = rig.fixture.owner.plan_get(&card.plan_digest).unwrap();
+    rig.end_workers().await;
+    tokio::time::resume();
+    rig.fixture = rig
+        .fixture
+        .restart_with_projects(rig.projects.clone())
+        .await;
+    let handler = Arc::get_mut(&mut rig.fixture.handler).unwrap();
+    handler.config_review_test_replies.insert(
+        "a".into(),
+        subc_protocol::config::ConfigReviewReply::new(vec![], vec![]),
+    );
+    rig.fixture
+        .handler
+        .registry
+        .deregister_connection(PHONE)
+        .unwrap();
+    register_surface(
+        &rig.fixture,
+        &[CONSENT_V1, CONSENT_WAITS_V1, CONSENT_STRICT_V1],
+    );
+    let refused = rig.fixture.apply().await.unwrap().unwrap_err();
+    assert_eq!(refused.code, "plan_unknown");
+    tokio::time::pause();
+    rig.start().await;
+
+    let (correlation, again) = rig.card(60).await;
+    assert_eq!(changes(&again), [("P", "a")]);
+    assert_eq!(
+        again.plan_digest, card.plan_digest,
+        "the surface recognizes the same contents"
+    );
+    assert_ne!(old_correlation, correlation);
     assert_eq!(again.authors, card.authors);
+    reply(
+        &rig.fixture,
+        old_correlation,
+        &card,
+        ConsentDecision::Approved,
+    );
     rig.nothing_comes("once").await;
+    assert_eq!(rig.base_revision(), base);
+    rig.say_yes(correlation, &again).await;
+    assert_eq!(rig.waiting().await, [("a".into(), "Q".into())]);
     rig.stop().await;
 }
 
@@ -578,6 +757,12 @@ async fn config_project_card_comes_once_a_surface_connects() {
     rig.fonso_writes(&rig.file("P", "a"), TWO).await;
     rig.nothing_comes("there is no device to ask").await;
     assert_eq!(rig.waiting().await, [("a".to_owned(), "P".to_owned())]);
+    // An app on this computer can show it meanwhile.
+    let shown = rig.fixture.owner.plans_here_for_test();
+    assert_eq!(shown.len(), 1);
+    let files = &shown[0].settings_file_change.as_ref().unwrap().files;
+    assert_eq!(files[0].path, rig.file("P", "a"));
+    assert_eq!(files[0].affected_projects, ["P"]);
     register_surface(
         &rig.fixture,
         &[CONSENT_V1, CONSENT_WAITS_V1, CONSENT_STRICT_V1],

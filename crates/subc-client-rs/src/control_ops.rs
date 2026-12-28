@@ -26,6 +26,14 @@ enum ControlRequest {
     Custom(String, serde_json::Value),
 }
 
+impl ControlRequest {
+    /// Whether this is a card that stands until a person answers it.
+    fn waits_for_a_person(&self) -> bool {
+        matches!(self, Self::Custom(op, body)
+            if op == subc_protocol::consent::CONSENT_V1 && body.get("waits") == Some(&true.into()))
+    }
+}
+
 enum PresenceRequestForm {
     Device(PresenceRequest),
     AnyDevice(AnyDevicePresenceRequest),
@@ -114,7 +122,12 @@ pub(crate) async fn request<H: ModuleHandler>(
     } else {
         return Ok(false);
     };
-    let permit = match dispatcher.control_slots.clone().try_acquire_owned() {
+    let slots = if request.waits_for_a_person() {
+        &dispatcher.waiting_card_slots
+    } else {
+        &dispatcher.control_slots
+    };
+    let permit = match slots.clone().try_acquire_owned() {
         Ok(permit) => permit,
         Err(_) => {
             let reply = reply(

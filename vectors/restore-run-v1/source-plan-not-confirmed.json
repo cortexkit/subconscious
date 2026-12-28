@@ -1,0 +1,26 @@
+{
+  "error": {
+    "code": "plan_not_confirmed",
+    "detail": {
+      "causes": [
+        {
+          "code": "plan_not_confirmed",
+          "group": "connection",
+          "module": "callosum"
+        }
+      ],
+      "module": "callosum"
+    },
+    "message": "Connected Devices hasn't sent your account's list of computers yet."
+  },
+  "request": {
+    "backup": {
+      "account_id": "01JTESTACCT00000000000000Q",
+      "commit_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "device": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+      "made_at_ms": 1798289940000,
+      "manifest_id": "acacacacacacacacacacacacacacacac"
+    },
+    "op": "restore.source"
+  }
+}

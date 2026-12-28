@@ -5,7 +5,7 @@ use crate::config_store::{ProjectFileApproval, ProjectFileLayer};
 use crate::privileged_prompt::{
     gate_question, home_folders, path_from_home, setting_text_fits, Question,
 };
-use subc_config::{Digest, FieldChange};
+use subc_config::{ApplyKind, Digest, FieldChange};
 use subc_control::config::SafetyLevel;
 use subc_protocol::consent::{ConsentRequest, ConsentResponse};
 
@@ -298,16 +298,22 @@ fn needs_a_review(plan: &PendingPlan) -> GateError {
         let ways = if crate::cortexkit_modules::display_name(module).is_some() {
             crate::cortexkit_modules::CORTEXKIT_PROGRAM_ADVICE
         } else {
-            "The whole question must fit without shortening the path. Review it on a paired phone."
+            "Its path is too long for the question. Put the program into a folder with a shorter path."
         };
         return GateError::new(
             "approval_surface_unavailable",
             format!("This computer can't ask you about this changed program. {ways}"),
         );
     }
-    // Only settings files can be put back, not the file with the programs.
     let ways = if plan.changed.contains(&InputKey::Daemon) {
-        "approve it on a paired phone, change fewer settings at a time, or change subc.jsonc back"
+        crate::cortexkit_modules::STARTUP_WITHOUT_A_QUESTION
+    } else if plan.changed.iter().any(InputKey::is_project)
+        && plan
+            .changed
+            .iter()
+            .all(|key| key.is_project() || key.is_program())
+    {
+        crate::cortexkit_modules::PROJECT_WITHOUT_A_QUESTION
     } else {
         subc_control::config::WITHOUT_A_QUESTION_HERE
     };
@@ -455,6 +461,11 @@ impl PendingPlan {
             && self.decided_rows().next().is_none()
             && changes.launch_manifests.is_empty()
             && reviews_nothing(changes)
+            // What ends a running part is never done without a question.
+            && changes.fields.iter().all(|field| {
+                field.project_id.is_some()
+                    || matches!(field.apply, ApplyKind::Live | ApplyKind::NewSessions)
+            })
             && self.changed.iter().all(|key| {
                 matches!(
                     key,

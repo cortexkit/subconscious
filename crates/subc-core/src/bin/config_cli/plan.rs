@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use serde_json::Value;
-use subc_config::{FieldChange, Layer, RecordedValue};
+use subc_config::{ApplyKind, FieldChange, Layer, RecordedValue};
 use subc_control::config::{ConfigPlanView, WITHOUT_A_QUESTION_HERE};
 
 use super::{left_out_text, status::name, terminal_safe_string};
@@ -68,7 +68,7 @@ pub(super) fn settings_text(text: &mut String, view: &ConfigPlanView, reply: &Va
         };
         line("  ", &format!("{}{place}", name(module)));
         for field in fields {
-            line("    ", &format!("{}: {}", field.path, change(field)));
+            line("    ", &said(view, field));
         }
     }
     let skipped = |row: &subc_control::config::ConfigPlanRefusal| {
@@ -93,6 +93,31 @@ pub(super) fn settings_text(text: &mut String, view: &ConfigPlanView, reply: &Va
         line("", &sentence);
     }
     Some(())
+}
+
+/// The setting as its page calls it, with both values and what follows from it.
+fn said(view: &ConfigPlanView, field: &FieldChange) -> String {
+    let words = view.field_texts.iter().find(|text| {
+        text.module_id == field.module_id
+            && text.path == field.path
+            && text.project_id == field.project_id
+    });
+    let (title, change) = match words {
+        Some(words) if field.old != field.new => {
+            (&words.title, format!("{} → {}", words.from, words.to))
+        }
+        Some(words) => (&words.title, change(field)),
+        // An older service says no words.
+        None => (&field.path, change(field)),
+    };
+    let follows = match field.apply {
+        ApplyKind::ModuleRestart => " (the part restarts for it)",
+        ApplyKind::DaemonRestart => " (counts after the CortexKit service restarts)",
+        ApplyKind::NextSupervision => " (counts after the part's next start)",
+        ApplyKind::NewSessions => " (counts for new chats)",
+        _ => "",
+    };
+    format!("{title}: {change}{follows}")
 }
 
 /// Whether a project's row only repeats the computer's: the project has no value
@@ -191,6 +216,27 @@ mod tests {
             text(&reply).unwrap(),
             format!("Your approval would change this:\n  a, {file}\n    /limit: 2 becomes 9\nLeft out of this plan:\n  a, project B: root open refused: input open failed: No such file or directory (os error 2)\n\nTo approve all of it: ck config apply {digest}\nIf this computer can't ask you about the whole change, make the change on the part's page in Alfonso, approve it on a paired phone, change fewer settings at a time, or take it back with ck config revert.\nEvery detail: ck config plan --json\n")
         );
+    }
+
+    #[test]
+    fn a_setting_is_said_with_its_title_and_what_follows() {
+        let mut reply = recorded("project-plan-capture.json");
+        let view = &mut reply["view"];
+        view["field_texts"] = json!([{"module_id": "a", "path": "/limit", "project_id": "A",
+            "module_name": "A", "title": "Open files", "from": "2 files", "to": "9 files"}]);
+        assert!(text(&reply)
+            .unwrap()
+            .contains("\n    Open files: 2 files → 9 files\n"));
+        reply["view"]["plan"]["changeset"]["fields"][0]["apply"] = json!("module_restart");
+        assert!(text(&reply)
+            .unwrap()
+            .contains("Open files: 2 files → 9 files (the part restarts for it)\n"));
+        // A value that only moves to another file has nothing to turn into.
+        let field = &mut reply["view"]["plan"]["changeset"]["fields"][0];
+        field["new"] = field["old"].clone();
+        assert!(text(&reply)
+            .unwrap()
+            .contains("Open files: stays 2, and comes from the project's settings now"));
     }
 
     /// Right after an update, which is when `ck config status` sends people here.

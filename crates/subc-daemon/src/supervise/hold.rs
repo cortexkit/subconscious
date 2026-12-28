@@ -4,6 +4,7 @@ use crate::causes;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HoldReason {
     Restoring,
+    RestoreRecordLost,
     CopiedComputer,
     ReplacedComputer,
 }
@@ -12,6 +13,7 @@ impl HoldReason {
     pub(crate) fn code(self) -> &'static str {
         match self {
             Self::Restoring => subc_protocol::restore::RESTORING,
+            Self::RestoreRecordLost => crate::restore::RECORD_LOST,
             Self::CopiedComputer => subc_control::machine::COPIED_COMPUTER,
             Self::ReplacedComputer => subc_control::machine::REPLACED_COMPUTER,
         }
@@ -20,6 +22,9 @@ impl HoldReason {
     pub(crate) fn message(self) -> &'static str {
         match self {
             Self::Restoring => "The module is stopped while its data is being restored.",
+            Self::RestoreRecordLost => {
+                "CortexKit has lost the record of a restore that did not finish."
+            }
             Self::CopiedComputer => causes::COPIED_COMPUTER_MESSAGE,
             Self::ReplacedComputer => causes::REPLACED_COMPUTER_MESSAGE,
         }
@@ -51,7 +56,7 @@ impl HoldReason {
 
     pub(crate) fn cause(self, module: &str) -> cortexkit_causes::Cause {
         match self {
-            Self::Restoring => causes::module(
+            Self::Restoring | Self::RestoreRecordLost => causes::module(
                 causes::PART_COMING_BACK,
                 module,
                 crate::cortexkit_modules::display_name(module),
@@ -84,8 +89,15 @@ impl SupervisorHandle {
                 .lock()
                 .ok()
                 .and_then(|owner| owner.as_ref().and_then(std::sync::Weak::upgrade))
-                .filter(|owner| owner.restore.held(module))
-                .map(|_| HoldReason::Restoring)
+                .and_then(|owner| {
+                    if owner.restore.held(module) {
+                        Some(HoldReason::Restoring)
+                    } else if owner.restore.orphan(module).is_some() {
+                        Some(HoldReason::RestoreRecordLost)
+                    } else {
+                        None
+                    }
+                })
         })
     }
 

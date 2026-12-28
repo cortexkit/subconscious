@@ -467,7 +467,7 @@ struct Sample(Option<TrustKeysRefresh>);
 
 impl KeyListSource for Sample {
     fn local(&self) -> Result<Option<String>, KeyListReadError> {
-        let list = include_str!("../../../subc-core/src/setup/key_list/test-bundle.json");
+        let list = include_str!("../release_trust/test-bundle.json");
         Ok(self.0.map(|_| list.trim_end_matches('\n').to_owned()))
     }
 

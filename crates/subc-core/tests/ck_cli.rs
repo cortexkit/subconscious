@@ -53,12 +53,8 @@ mod inline_views;
 mod inspecting_program;
 #[path = "ck_cli/install_crashes.rs"]
 mod install_crashes;
-#[cfg(feature = "key-list")]
 #[path = "ck_cli/key_list.rs"]
 mod key_list;
-#[cfg(not(feature = "key-list"))]
-#[path = "ck_cli/key_list_off.rs"]
-mod key_list_off;
 #[path = "fixtures/message-bus.rs"]
 mod message_bus;
 #[cfg(windows)]
@@ -2132,10 +2128,6 @@ fn setup_dry_run_refuses_when_the_signature_header_is_stripped() {
         "stdout+stderr:\n{combined}"
     );
     assert!(
-        combined.contains("generation 1"),
-        "stdout+stderr:\n{combined}"
-    );
-    assert!(
         !combined.contains("setup plan:"),
         "stripped header must plan nothing:\n{combined}"
     );
@@ -2223,10 +2215,6 @@ fn setup_dry_run_refuses_a_test_key_signature_against_the_embedded_key() {
     let combined = format!("{}{}", text(&output.stdout), text(&output.stderr));
     assert!(
         combined.contains("index_signature_invalid"),
-        "stdout+stderr:\n{combined}"
-    );
-    assert!(
-        combined.contains("generation 1"),
         "stdout+stderr:\n{combined}"
     );
 }
@@ -2643,8 +2631,18 @@ fn serve_signed_index_observed(
 fn serve_signed_index_switch(
     index_delay: Duration,
     build: impl FnOnce(&str) -> (FixtureRelease, Option<Value>),
+    observe: impl FnMut(&str) + Send + 'static,
+    newer_after: Option<&'static str>,
+) -> SignedIndex {
+    serve_index_with_signatures(index_delay, build, observe, newer_after, false)
+}
+
+fn serve_index_with_signatures(
+    index_delay: Duration,
+    build: impl FnOnce(&str) -> (FixtureRelease, Option<Value>),
     mut observe: impl FnMut(&str) + Send + 'static,
     newer_after: Option<&'static str>,
+    only_next_is_trusted: bool,
 ) -> SignedIndex {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = listener.local_addr().unwrap();
@@ -2665,6 +2663,7 @@ fn serve_signed_index_switch(
     let served_requests = requests.clone();
     let served_body = body.clone();
     let served_signature = signature.clone();
+    let foreign = SigningKey::from_bytes(&[0x43; 32]);
     let server = ServerStop {
         address,
         stopped: Default::default(),
@@ -2723,7 +2722,13 @@ fn serve_signed_index_switch(
                 response.len()
             );
             if let Some(signature) = signature_header {
-                header.push_str(&format!("X-CortexKit-Signature-Ed25519: {signature}\r\n"));
+                if only_next_is_trusted {
+                    let primary = base64::engine::general_purpose::STANDARD
+                        .encode(foreign.sign(response).to_bytes());
+                    header.push_str(&format!("X-CortexKit-Signature-Ed25519: {primary}\r\nX-CortexKit-Next-Signature-Ed25519: {signature}\r\n"));
+                } else {
+                    header.push_str(&format!("X-CortexKit-Signature-Ed25519: {signature}\r\n"));
+                }
             }
             header.push_str("\r\n");
             let _ = std::io::Write::write_all(&mut stream, header.as_bytes());

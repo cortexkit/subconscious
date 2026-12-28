@@ -9,6 +9,7 @@ repository = "https://github.com/cortexkit/subconscious"
 
 [features]
 # Has no effect: `trust.keys_get` is always there. Programs that named it keep building.
+# Kept as an empty feature for downstream manifests that still request it.
 key-list = []
 
 [dependencies]

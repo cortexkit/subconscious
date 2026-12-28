@@ -316,7 +316,7 @@ pub(super) fn field_change(field: &FieldChange) -> Option<String> {
     };
     let effect = match field.apply {
         ApplyKind::Live => "It counts at once.",
-        ApplyKind::ModuleRestart => "It counts after its next start.",
+        ApplyKind::ModuleRestart => "The part restarts for it.",
         ApplyKind::DaemonRestart => "It counts after the CortexKit service restarts.",
         ApplyKind::NextSupervision => "It counts when the service restarts or adds the part again.",
         ApplyKind::RouteRebind => "It counts the next time the connection is set up.",

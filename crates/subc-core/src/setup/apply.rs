@@ -840,6 +840,15 @@ impl SetupBackend {
                 Some((component, entry.version.clone()?))
             })
             .collect();
+        observed.listed_synapse_is_known_unsupported = observed
+            .release_versions
+            .get(&Component::Synapse)
+            .is_some_and(|version| super::synapse::known_unsupported(&self.inventory, version))
+            && !components::is_installed(
+                Component::Synapse,
+                &self.paths.binary_home,
+                &self.inventory,
+            );
         if let PlatformObservation::Supported(target) = observed.platform {
             for component in Component::ALL {
                 let Some(binary) =
@@ -1660,6 +1669,25 @@ impl SetupBackend {
     pub fn synapse_backend_skipped(&self) -> bool {
         self.observed_synapse_backend()
             .is_some_and(|check| check.skip_reason().is_some())
+    }
+
+    fn remember_skipped_synapse(
+        &mut self,
+        check: &super::SynapseBackendCheck,
+    ) -> Result<(), String> {
+        // A fresh inconclusive check takes precedence over an old definite no.
+        if *check == super::SynapseBackendCheck::Unsupported {
+            if let Some(version) = self
+                .artifacts
+                .loaded_index()?
+                .components
+                .get(Component::Synapse.label())
+                .and_then(|entry| entry.version.as_deref())
+            {
+                return super::synapse::remember_unsupported(&mut self.inventory, version);
+            }
+        }
+        super::synapse::forget_unsupported_on_disk(&mut self.inventory)
     }
 
     fn observed_synapse_backend(&self) -> Option<super::SynapseBackendCheck> {

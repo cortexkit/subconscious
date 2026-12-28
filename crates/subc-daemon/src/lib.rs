@@ -80,6 +80,8 @@ pub mod prompt_words;
 mod provenance;
 pub mod proxy_setting;
 pub mod registry;
+#[doc(hidden)]
+pub mod release_trust;
 mod resource_history;
 mod resource_totals;
 mod restore;

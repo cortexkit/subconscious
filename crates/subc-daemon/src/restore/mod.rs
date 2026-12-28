@@ -7,20 +7,23 @@ mod plan;
 mod record;
 mod retention;
 mod schedule;
+pub(crate) mod seen;
 mod status;
 #[cfg(test)]
 mod tests;
+mod unfinished;
 
 pub(crate) use inventory::{installed_formats, installed_releases};
 pub(crate) use lifecycle::{Launch, Release};
 pub(crate) use paths::{begin_folder, verify_prepared};
 #[cfg(test)]
 pub(crate) use plan::InstalledRelease;
-pub(crate) use plan::{question, review_sections, validate_plan, PLAN_FORM};
+pub(crate) use plan::{confirmation_record, question, review_sections, validate_plan, PLAN_FORM};
 pub(crate) use record::Records;
 pub(crate) use retention::UndoCleanup;
 pub(crate) use schedule::Next;
 pub(crate) use status::Live;
+pub(crate) use unfinished::{Marker, LOST as RECORD_LOST};
 
 use crate::ConnectionId;
 
@@ -31,9 +34,11 @@ pub(crate) struct Service {
     pub(crate) lifecycle: tokio::sync::Mutex<()>,
     /// Launch checks only need a quick view of holds. Keep it separate from disk IO.
     records: std::sync::RwLock<CachedRecords>,
+    unfinished: std::sync::Mutex<unfinished::Unfinished>,
     changes: tokio::sync::watch::Sender<()>,
     /// What only matters while the service runs: a new service starts without it.
     now: std::sync::Mutex<Now>,
+    seen: std::sync::Mutex<seen::Seen>,
     /// Wakes the one place that starts the worker of `ck`.
     pub(crate) wake: tokio::sync::Notify,
     #[cfg(test)]
@@ -43,6 +48,7 @@ pub(crate) struct Service {
 #[derive(Default)]
 struct Now {
     driver: Option<(ConnectionId, String)>,
+    worker: Option<(String, String)>,
     /// Ends when every module that has to be down is down; false if one isn't.
     stopping: Option<tokio::task::JoinHandle<bool>>,
     launch: bool,
@@ -57,7 +63,9 @@ struct CachedRecords {
 }
 
 impl Service {
-    pub(crate) fn new(records: Records) -> Self {
+    pub(crate) fn new(records: Records, root: Option<std::path::PathBuf>) -> Self {
+        let mut unfinished = unfinished::Unfinished::load(root);
+        let _ = unfinished.after(&records);
         Self {
             confirmation: Default::default(),
             lifecycle: Default::default(),
@@ -66,8 +74,10 @@ impl Service {
                 awaiting_seal: None,
             }
             .into(),
+            unfinished: unfinished.into(),
             changes: tokio::sync::watch::channel(()).0,
             now: Default::default(),
+            seen: Default::default(),
             wake: Default::default(),
             #[cfg(test)]
             status_reads: Default::default(),
@@ -76,6 +86,12 @@ impl Service {
 
     fn now(&self) -> std::sync::MutexGuard<'_, Now> {
         self.now
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn seen(&self) -> std::sync::MutexGuard<'_, seen::Seen> {
+        self.seen
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -95,6 +111,8 @@ impl Service {
             driven: true,
             ..Live::default()
         };
+        drop(now);
+        self.changes.send_replace(());
         true
     }
 
@@ -117,22 +135,67 @@ impl Service {
         self.changes.send_replace(());
     }
 
+    /// The secret belongs to the child, not to one connection to the service.
+    pub(crate) fn new_worker(&self, run: String, secret: String) {
+        self.now().worker = Some((run, secret));
+    }
+
+    pub(crate) fn worker_authenticates(&self, run: &str, secret: &str) -> bool {
+        use subtle::ConstantTimeEq as _;
+        self.now()
+            .worker
+            .as_ref()
+            .is_some_and(|(active, expected)| {
+                active == run && bool::from(expected.as_bytes().ct_eq(secret.as_bytes()))
+            })
+    }
+
+    pub(crate) fn worker_ended(&self) {
+        let mut now = self.now();
+        now.worker = None;
+        now.driver = None;
+        now.progress = Live::default();
+        drop(now);
+        self.changes.send_replace(());
+    }
+
+    pub(crate) fn has_worker(&self, run: &str) -> bool {
+        self.now()
+            .worker
+            .as_ref()
+            .is_some_and(|(active, _)| active == run)
+    }
+
     /// The driver's connection has ended, and with it its hold on the run.
     pub(crate) fn connection_closed(&self, connection: ConnectionId) {
-        let driver = self
-            .now()
+        let mut now = self.now();
+        if now
             .driver
             .as_ref()
-            .is_some_and(|(driver, _)| *driver == connection);
-        if driver {
-            self.release_driver();
+            .is_some_and(|(driver, _)| *driver == connection)
+        {
+            now.driver = None;
+            now.progress = Live::default();
+            drop(now);
+            self.changes.send_replace(());
             self.wake.notify_one();
         }
     }
 
-    pub(crate) fn progress(&self, module: String, done: Option<u64>, total: Option<u64>) {
-        let before = self.now().progress.bytes.insert(module, (done, total));
-        if before != Some((done, total)) {
+    pub(crate) fn progress(
+        &self,
+        module: String,
+        done: Option<u64>,
+        total: Option<u64>,
+        waiting: bool,
+    ) {
+        let mut now = self.now();
+        let before = now.progress.bytes.insert(module.clone(), (done, total));
+        let waiting = waiting.then_some(module);
+        let changed = now.progress.waiting_for_command != waiting;
+        now.progress.waiting_for_command = waiting;
+        drop(now);
+        if changed || before != Some((done, total)) {
             self.changes.send_replace(());
         }
     }
@@ -179,6 +242,57 @@ impl Service {
                 .is_some_and(|records| records.holds(module))
     }
 
+    fn unfinished(&self) -> std::sync::MutexGuard<'_, unfinished::Unfinished> {
+        self.unfinished
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_fence_root(&self, root: std::path::PathBuf) {
+        let cached = self.records.read().unwrap();
+        let mut unfinished = unfinished::Unfinished::load(Some(root));
+        let _ = unfinished.after(&cached.committed);
+        *self.unfinished() = unfinished;
+    }
+
+    pub(crate) fn write_restore_marker(&self, records: &Records) -> Result<()> {
+        self.unfinished().before(records)
+    }
+
+    pub(crate) fn guard_new_restore_marker(
+        &self,
+        previous: &Records,
+        records: &Records,
+    ) -> Result<()> {
+        if let Some((module, _)) = records.data_opening() {
+            self.unfinished().allow_opening(previous, &module)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn orphan(&self, module: &str) -> Option<(Marker, String)> {
+        let cached = self.records.read().ok()?;
+        let unfinished = self.unfinished();
+        let marker = unfinished.orphan(&cached.committed, module)?;
+        let message = unfinished.describe(module, &marker)?;
+        Some((marker, message))
+    }
+
+    pub(crate) fn fence_blocks_update(&self) -> bool {
+        self.records
+            .read()
+            .map_or(true, |cached| self.unfinished().blocks(&cached.committed))
+    }
+
+    pub(crate) fn release_orphan(&self, module: &str, marker: &Marker) -> Result<()> {
+        let cached = self.records.read().map_err(|_| UNAVAILABLE)?;
+        self.unfinished()
+            .release(&cached.committed, module, marker)?;
+        self.changes.send_replace(());
+        Ok(())
+    }
+
     pub(crate) fn running(&self) -> bool {
         let cached = self
             .records
@@ -192,6 +306,7 @@ impl Service {
     }
 
     pub(crate) fn publish(&self, records: Records) {
+        let _ = self.unfinished().after(&records);
         *self
             .records
             .write()
@@ -213,15 +328,17 @@ impl Service {
             .awaiting_seal = Some(records);
     }
 
-    pub(crate) fn publish_if_waiting(&self, records: &Records) {
+    pub(crate) fn refresh_sealed(&self, records: &Records) {
         let mut cached = self
             .records
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if cached.awaiting_seal.take().is_some() {
+        if cached.awaiting_seal.take().is_some() || cached.committed != *records {
             cached.committed = records.clone();
             drop(cached);
+            let _ = self.unfinished().after(records);
             self.changes.send_replace(());
+            self.wake.notify_one();
         }
     }
 }
@@ -247,7 +364,7 @@ impl Refusal {
         }
     }
 
-    fn with_detail(mut self, detail: Value) -> Self {
+    pub(crate) fn with_detail(mut self, detail: Value) -> Self {
         self.detail = Some(detail);
         self
     }
@@ -265,5 +382,12 @@ pub(crate) const UNAVAILABLE: Refusal = Refusal::new(
     "restore_unavailable",
     "The service can't read or keep the restore record right now.",
 );
+
+/// The refusal of a service that runs without its settings record. Only the mark of a
+/// half-done module, which lies outside of that record, says whether programs may change.
+pub(crate) fn without_records(root: Option<std::path::PathBuf>) -> Refusal {
+    let blocks = unfinished::Unfinished::load(root).may_have_any();
+    UNAVAILABLE.with_detail(serde_json::json!({ "blocks_update": blocks }))
+}
 
 const UNKNOWN: Refusal = Refusal::new("run_unknown", "The restore run is unknown.");

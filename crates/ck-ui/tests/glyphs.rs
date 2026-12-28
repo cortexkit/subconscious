@@ -230,7 +230,8 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
 /// characters, and the invisible ones that direct how text is laid out.
 fn never_drawn(ch: char) -> bool {
     ch.is_control()
-        || matches!(ch, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
+        || matches!(ch, '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E0FFF}')
 }
 
 #[test]

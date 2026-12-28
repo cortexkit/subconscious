@@ -13,8 +13,8 @@ use crate::causes;
 use super::{
     paths::verify_prepared,
     plan::{display_name, local_time, InstalledRelease},
-    record::{Hold, Records, Run, RECENT_LIMIT},
-    retention::{DAY_MS, RETENTION_MS},
+    record::{Hold, Records, Run, RECENT_LIMIT, WEEK_MS},
+    retention::{Age, CleanupAge, DAY_MS, RETENTION_MS},
     schedule::holds,
     Refusal, Result, UNKNOWN,
 };
@@ -65,7 +65,12 @@ impl Records {
                 }
                 _ => false,
             };
-            if stops && !run.parts.get(module).is_some_and(|part| part.back) {
+            if stops
+                && !run
+                    .parts
+                    .get(module)
+                    .is_some_and(|part| part.back || part.stopped_waiting_for_start)
+            {
                 run.hold_module(module, enabled);
             }
         }
@@ -86,13 +91,7 @@ impl Records {
     }
 
     /// The person wants the run to stop. Without a driver it stops at once.
-    pub(crate) fn stop(
-        &mut self,
-        id: &str,
-        root: &Path,
-        driven: bool,
-        now_ms: u64,
-    ) -> Result<Release> {
+    pub(crate) fn stop(&mut self, id: &str, worker_alive: bool, now_ms: u64) -> Result<Release> {
         let run = self.run_mut(id)?;
         if !run.running() {
             return match run.state {
@@ -104,14 +103,15 @@ impl Records {
             };
         }
         run.stop_requested = true;
-        if driven {
+        if worker_alive {
             return Ok(Release::default());
         }
-        self.stop_now(id, root, now_ms)
+        self.stop_now(id, now_ms)
     }
 
-    pub(crate) fn stop_now(&mut self, id: &str, root: &Path, now_ms: u64) -> Result<Release> {
-        self.drive(id, root)?;
+    pub(crate) fn stop_now(&mut self, id: &str, now_ms: u64) -> Result<Release> {
+        let run = self.run_mut(id)?;
+        run.interrupt();
         self.finish(id, RestoreOutcome::Stopped, now_ms)
     }
 
@@ -132,7 +132,10 @@ impl Records {
                 // One whose data came back but that never got ready must not run
                 // on half a restore. The first start may have let it go already.
                 for module in run.placed.clone() {
-                    if !run.parts[&module].back && run.holds.insert(module.clone()) {
+                    if !run.parts[&module].back
+                        && !run.parts[&module].stopped_waiting_for_start
+                        && run.holds.insert(module.clone())
+                    {
                         release.stop.insert(module);
                     }
                 }
@@ -143,6 +146,11 @@ impl Records {
                     .cloned()
                     .collect();
                 release.start = run.release(|module| !half.contains(module));
+            }
+            RestoreOutcome::Partial
+                if !run.undoable() && !run.parts.values().any(|part| part.added) =>
+            {
+                release.start = run.release(|_| true);
             }
             RestoreOutcome::Done | RestoreOutcome::Partial => {
                 let left_out: BTreeSet<_> =
@@ -158,8 +166,14 @@ impl Records {
             RestoreOutcome::Undone => RestoreStatusState::Undone,
         };
         run.ended_at_ms = Some(now_ms);
-        run.undoing = false;
+        run.age = Age::new(now_ms);
+        if outcome != RestoreOutcome::Stopped {
+            run.undoing = false;
+        }
         run.stop_requested = false;
+        run.stop_recovery = None;
+        run.stop_recovery_used = false;
+        self.pending_starts.extend(release.start.iter().cloned());
         if outcome == RestoreOutcome::Undone {
             self.clear_todo(id);
             self.archive(id, now_ms)?;
@@ -172,6 +186,10 @@ impl Records {
         self.require_alone(Some(id))?;
         let run = self.run_mut(id)?;
         if run.running() {
+            return Ok(());
+        }
+        if run.undoing && run.actions().contains(&RestoreAction::Undo) {
+            run.continue_undo();
             return Ok(());
         }
         if !run.actions().contains(&RestoreAction::TryAgain) {
@@ -206,7 +224,7 @@ impl Records {
     pub(crate) fn undo_question(&self, id: &str) -> Result<Option<String>> {
         self.require_alone(Some(id))?;
         let run = self.runs.get(id).ok_or(UNKNOWN)?;
-        if run.running() && run.undoing {
+        if run.undoing && (run.running() || run.actions().contains(&RestoreAction::Undo)) {
             return Ok(None);
         }
         if !run.actions().contains(&RestoreAction::Undo) {
@@ -234,6 +252,10 @@ impl Records {
     /// The person said yes. Everything stops before the first module is taken back.
     pub(crate) fn undo(&mut self, id: &str, enabled: &BTreeSet<String>) -> Result<()> {
         if self.undo_question(id)?.is_none() {
+            let run = self.run_mut(id)?;
+            if !run.running() {
+                run.continue_undo();
+            }
             return Ok(());
         }
         let run = self.run_mut(id)?;
@@ -279,6 +301,7 @@ impl Records {
             start: run.release(|_| true),
             ..Release::default()
         };
+        self.pending_starts.extend(release.start.iter().cloned());
         self.recent_dismissed.insert(id.into());
         self.archive(id, now_ms)?;
         self.clear_todo(id);
@@ -286,15 +309,27 @@ impl Records {
     }
 
     pub(crate) fn expire(&mut self, now_ms: u64) -> Result<()> {
+        for cleanup in self
+            .undo_folders
+            .values_mut()
+            .filter_map(|folders| folders.cleanup.as_mut())
+        {
+            if cleanup.age.elapsed_ms < cleanup.wait_ms {
+                cleanup.age.look(now_ms);
+            }
+        }
         let mut over = Vec::new();
         for run in self.runs.values_mut() {
+            if !run.running() && run.age.elapsed_ms < RETENTION_MS {
+                run.age.look(now_ms);
+            }
             match run.state {
                 RestoreStatusState::Stopped | RestoreStatusState::Partial
-                    if now_ms >= run.expires_at_ms() =>
+                    if run.age.elapsed_ms >= WEEK_MS =>
                 {
                     run.state = RestoreStatusState::Expired;
                 }
-                RestoreStatusState::Done if now_ms >= run.undo_until_ms(now_ms) => {
+                RestoreStatusState::Done if run.age.elapsed_ms >= RETENTION_MS => {
                     over.push(run.id.clone());
                 }
                 _ => (),
@@ -305,17 +340,17 @@ impl Records {
 
     /// What the open run needs from the service while it has no driver.
     /// `wanted` says that a worker may be started now.
-    pub(crate) fn launch(&mut self, root: &Path, wanted: bool, now_ms: u64) -> Result<Launch> {
+    pub(crate) fn launch(&mut self, wanted: bool, now_ms: u64) -> Result<Launch> {
         let Some(id) = self.active_id().map(str::to_owned) else {
             return Ok(Launch::Nothing);
         };
         let run = self.run_mut(&id)?;
         let give_up = wanted && run.launches_without_progress >= MAX_LAUNCHES;
-        if run.stop_requested || give_up {
+        if (run.stop_requested && run.stop_recovery.is_none()) || give_up {
             if give_up {
                 run.causes = vec![causes::new(causes::CONTINUE_NO_PROGRESS)];
             }
-            return Ok(Launch::Stopped(self.stop_now(&id, root, now_ms)?));
+            return Ok(Launch::Stopped(self.stop_now(&id, now_ms)?));
         }
         if !wanted {
             return Ok(Launch::Nothing);
@@ -349,14 +384,18 @@ impl Records {
                 .iter()
                 .flat_map(|row| &row.lost_here)
                 .any(|row| row.what.as_str() == "unreadable");
-            let kept = run.undo_until_ms(now_ms);
+            let kept = RETENTION_MS.saturating_sub(run.age.elapsed_ms);
             let put_away =
                 self.recent_dismissed.contains(id) && run.state == RestoreStatusState::Done;
             // The question promised 30 days for a store that nobody could read.
-            folders.deadline_ms = Some(if put_away && !unreadable {
-                kept.min(now_ms.saturating_add(DAY_MS))
+            let wait_ms = if put_away && !unreadable {
+                kept.min(DAY_MS)
             } else {
-                kept.max(now_ms.saturating_add(DAY_MS))
+                kept.max(DAY_MS)
+            };
+            folders.cleanup = Some(CleanupAge {
+                age: Age::new(now_ms),
+                wait_ms,
             });
         }
         let changed = run.changed();
@@ -514,10 +553,12 @@ impl Run {
         self.launches_without_progress = 0;
     }
 
-    pub(super) fn undo_until_ms(&self, now_ms: u64) -> u64 {
-        self.ended_at_ms
-            .unwrap_or(now_ms)
-            .saturating_add(RETENTION_MS)
+    fn continue_undo(&mut self) {
+        self.broken = false;
+        self.failed.clear();
+        self.causes.clear();
+        self.hold = Hold::Stopping;
+        self.start_over();
     }
 
     pub(super) fn actions(&self) -> Vec<RestoreAction> {
@@ -525,10 +566,16 @@ impl Run {
         if self.running() {
             return vec![RestoreAction::Stop];
         }
+        if self.undoing {
+            return vec![RestoreAction::Undo];
+        }
         let again = matches!(self.state, Stopped | Partial);
         let undo = matches!(self.state, Stopped | Partial | Expired | Done) && self.undoable();
-        // A module that is held needs a decision first, at least for a week.
-        let dismiss = matches!(self.state, Partial | Expired | Done) || self.holds.is_empty();
+        // A module that is held needs a decision first, at least for a week. One that
+        // stands between its old data and the backup's can't start, and only this run
+        // can finish it either way. So the run stays until it is taken back.
+        let dismiss = !self.has_half_module()
+            && (matches!(self.state, Partial | Expired | Done) || self.holds.is_empty());
         [
             (again, RestoreAction::TryAgain),
             (undo, RestoreAction::Undo),

@@ -57,6 +57,7 @@ impl SettingsWorker {
         let Some((base, files)) = observed else {
             self.card.withdraw().await;
             self.card.take_down_standing(None);
+            self.card.look_here(None).await;
             self.card.history = SettingsHistory::default();
             return;
         };
@@ -84,6 +85,7 @@ impl SettingsWorker {
         }
         self.card.history.compare_with(base, &files);
         self.card.take_down_standing(Some((base, &files)));
+        self.card.look_here(Some((base, &files))).await;
         self.card.elapse(now);
         let (surface, event) = self
             .surface
@@ -91,6 +93,13 @@ impl SettingsWorker {
             .await;
         if let Some(event) = event {
             self.card.history.all(event);
+        }
+        let declined = self.card.runtime.settings_declined_here(&files);
+        // Without a device the plan stays for another try at this computer.
+        if let Ok(declined) = declined.map(|paths| surface.then_some(paths)) {
+            let declined = declined.unwrap_or_default();
+            self.card.take_down_declined(&declined);
+            self.card.history.each(declined, Event::DeclinedHere);
         }
         let mut due = self
             .card
@@ -261,7 +270,7 @@ impl SettingsWorker {
         if new.is_empty() {
             return;
         }
-        if new.iter().any(|path| modules[path] == SURFACE_MODULE) {
+        if surface_seen && new.iter().any(|path| modules[path] == SURFACE_MODULE) {
             for path in new {
                 let own = modules[&path] == SURFACE_MODULE;
                 let next = if own {
@@ -307,7 +316,7 @@ impl SettingsWorker {
         let runtime = self.card.runtime.clone();
         let now = async move { runtime.pending_settings_fingerprints().await.ok().flatten() };
         self.card
-            .ask(view, files, new, modules, surface_seen, now)
+            .ask(view, files, new, modules, surface_seen, now, None)
             .await;
     }
 

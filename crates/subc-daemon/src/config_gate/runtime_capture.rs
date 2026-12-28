@@ -55,16 +55,14 @@ impl RuntimeOwner {
         let mut observed = BTreeMap::new();
         for (authority, target) in workspaces {
             let path = target.path().ok_or_else(capture_plan::changed)?;
-            let pool = self
-                .capturer
-                .projects
-                .root_io()
-                .ok_or_else(capture_plan::changed)?;
-            // Root workers may outlive a timed-out observer. They only read,
-            // so waiting for this bounded result never holds the owner mutex.
-            let current = pool.read_blocking(target.root.clone(), move || {
-                authority.read_reviewed_workspace(&target)
-            })??;
+            let current = match self.capturer.projects.root_io() {
+                // Root workers may outlive a timed-out observer. They only read,
+                // so waiting for this bounded result never holds the owner mutex.
+                Some(pool) => pool.read_blocking(target.root.clone(), move || {
+                    authority.read_reviewed_workspace(&target)
+                })??,
+                None => authority.read_reviewed_workspace(&target)?,
+            };
             observed.insert(path, current);
         }
         serde_json::to_vec(&(users, observed))

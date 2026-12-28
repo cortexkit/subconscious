@@ -103,7 +103,7 @@ impl Rig {
     }
 
     fn drive(&mut self) {
-        self.records.drive(self.run, self.scratch.path()).unwrap();
+        self.records.drive(self.run, u64::MAX).unwrap();
     }
 
     /// The next thing for the driver, once every module that has to stop has stopped.
@@ -164,7 +164,6 @@ impl Rig {
         self.now += 1;
         self.records.done(
             RestoreDoneRequest::new(self.run.into(), opening, result),
-            self.scratch.path(),
             self.now,
         )
     }
@@ -186,11 +185,6 @@ impl Rig {
         let step = self.step(module, phase);
         if phase == Phase::Prepare {
             self.prepare(module);
-        }
-        if phase == Phase::Place {
-            if let Some(undo) = &step.step.undo {
-                let _ = subc_os::create_private_directory_exclusive(undo);
-            }
         }
         self.close(step.opening, RestoreDoneResult::Done).unwrap();
         step
@@ -239,6 +233,7 @@ impl Rig {
         self.records
             .status(&Live::default())
             .unwrap()
+            .status
             .run
             .expect("an open run")
     }
@@ -250,9 +245,7 @@ impl Rig {
     }
 
     fn stop(&mut self) -> Release {
-        self.records
-            .stop(self.run, self.scratch.path(), false, self.now)
-            .unwrap()
+        self.records.stop(self.run, false, self.now).unwrap()
     }
 
     fn resume(&mut self) {
@@ -432,10 +425,16 @@ fn a_new_driver_goes_on_by_the_phase_that_was_open() {
     let status = rig.status();
     let causes = status.modules[0].causes.as_ref().unwrap();
     assert_eq!(causes.as_slice()[0].code, "interrupted");
-    assert_eq!(status.modules[0].state, RestoreModuleState::Held);
-    // The person's word opens two more.
+    assert_eq!(status.modules[0].state, RestoreModuleState::AsBefore);
+    assert!(rig.held().is_empty());
+    // The module was released, so a new attempt checks what is currently here.
     rig.resume();
-    rig.does_all(&[("example", Check), ("example", Place), ("example", Start)]);
+    rig.does_all(&[
+        ("example", Here),
+        ("example", Check),
+        ("example", Place),
+        ("example", Start),
+    ]);
     assert_eq!(rig.end(), RestoreOutcome::Done);
 
     // A module that runs only gets the same step again.
@@ -547,9 +546,7 @@ fn a_stop_keeps_only_half_restored_modules_down() {
     rig.does_all(&[("first", Check), ("first", Place), ("first", Start)]);
     rig.does("second", Check);
     let open = rig.step("second", Place);
-    rig.records
-        .stop(RUN, rig.scratch.path(), true, rig.now)
-        .unwrap();
+    rig.records.stop(RUN, true, rig.now).unwrap();
     assert!(rig.records.at_work(RUN, open.opening).unwrap().1);
     rig.close(open.opening, RestoreDoneResult::Done).unwrap();
     assert_eq!(rig.end(), RestoreOutcome::Stopped);
@@ -565,14 +562,29 @@ fn a_stop_keeps_only_half_restored_modules_down() {
     // The next one is stopped while it starts: it's put back first.
     rig.does("third", Place);
     let open = rig.step("third", Start);
-    rig.records
-        .stop(RUN, rig.scratch.path(), true, rig.now)
-        .unwrap();
+    rig.records.stop(RUN, true, rig.now).unwrap();
     rig.refuse(open.opening, "stopped");
     rig.does("third", Undo);
     assert_eq!(rig.end(), RestoreOutcome::Stopped);
     assert!(rig.held().is_empty());
     assert!(rig.status().modules.iter().all(|row| row.causes.is_none()));
+}
+
+#[test]
+fn restore_stop_reaches_place_but_not_its_recovery_undo() {
+    let mut rig = Rig::new(&[copy("example")]);
+    rig.does("example", Here);
+    rig.backup_ready();
+    rig.does_all(&[("example", Prepare), ("example", Check)]);
+    let place = rig.step("example", Place);
+    rig.records.stop(RUN, true, rig.now).unwrap();
+    assert!(rig.records.at_work(RUN, place.opening).unwrap().1);
+    rig.refuse(place.opening, "stopped");
+    let undo = rig.step("example", Undo);
+    assert!(!rig.records.at_work(RUN, undo.opening).unwrap().1);
+    rig.close(undo.opening, RestoreDoneResult::Done).unwrap();
+    assert_eq!(rig.end(), RestoreOutcome::Stopped);
+    assert!(!rig.status().changed);
 }
 
 #[test]
@@ -667,7 +679,7 @@ fn a_finished_restore_is_taken_back_last_first_after_the_settings() {
     assert_eq!(rig.end(), RestoreOutcome::Undone);
     assert_eq!(rig.started, names(&["first", "second"]));
     let status = rig.records.status(&Live::default()).unwrap();
-    assert_eq!(status.recent[0].state, RestoreStatusState::Undone);
+    assert_eq!(status.status.recent[0].state, RestoreStatusState::Undone);
 }
 
 #[test]
@@ -713,11 +725,430 @@ fn a_later_restore_ends_the_way_back_of_the_ones_before_it() {
     let refused = rig.records.undo_question(RUN).unwrap_err().body();
     assert_eq!(refused.code, "restore_open");
     // What it set aside stays as long as it was promised.
-    assert!(rig.records.undo_folders[RUN].deadline_ms.unwrap() >= 30 * DAY);
+    assert_eq!(
+        rig.records.undo_folders[RUN].cleanup.unwrap().wait_ms,
+        30 * DAY
+    );
 }
 
 #[test]
-fn a_run_expires_after_a_week_and_can_then_be_put_away() {
+fn a_refused_first_placement_leaves_the_previous_restore_undoable() {
+    let rows = [copy("example")];
+    let mut rig = Rig::new(&rows);
+    rig.does("example", Here);
+    rig.backup_ready();
+    rig.does_all(&[
+        ("example", Prepare),
+        ("example", Check),
+        ("example", Place),
+        ("example", Start),
+    ]);
+    assert_eq!(rig.end(), RestoreOutcome::Done);
+    rig.begin(LATER, &plan(&rows, json!({}))).unwrap();
+    rig.does("example", Here);
+    rig.backup_ready();
+    rig.does_all(&[("example", Prepare), ("example", Check)]);
+    let opening = rig.step("example", Place).opening;
+    assert!(rig.records.runs.contains_key(RUN));
+    rig.refuse(opening, "no_room");
+    rig.does("example", Undo);
+    assert_eq!(rig.end(), RestoreOutcome::Partial);
+    assert!(rig.held().is_empty());
+    assert!(rig.records.undo_question(RUN).unwrap().is_some());
+}
+
+#[test]
+fn a_refused_undo_resumes_only_the_remaining_undo_without_asking() {
+    let mut rig = Rig::new(&[copy("first"), copy("second")]);
+    rig.does_all(&[("first", Here), ("second", Here)]);
+    rig.backup_ready();
+    rig.does_all(&[("first", Prepare), ("second", Prepare)]);
+    for module in ["first", "second"] {
+        rig.does_all(&[(module, Check), (module, Place), (module, Start)]);
+    }
+    assert_eq!(rig.end(), RestoreOutcome::Done);
+    rig.take_back();
+    rig.does("second", Undo);
+    let open = rig.step("first", Undo);
+    rig.refuse(open.opening, "still_writing");
+    assert_eq!(rig.end(), RestoreOutcome::Stopped);
+    assert!(rig.status().undoing);
+    assert_eq!(rig.status().can, [RestoreAction::Undo]);
+    assert_eq!(rig.records.undo_question(RUN).unwrap(), None);
+    rig.resume();
+    rig.does("first", Undo);
+    assert_eq!(rig.end(), RestoreOutcome::Undone);
+}
+
+#[test]
+fn a_part_finds_its_empty_undo_folder_at_the_check_and_at_every_try_to_place() {
+    let mut rig = Rig::new(&[copy("example")]);
+    let empty = |step: &RestoreOpenStep| {
+        let undo = step.step.undo.as_deref().unwrap();
+        std::fs::read_dir(undo).unwrap().next().is_none()
+    };
+    rig.does("example", Here);
+    rig.backup_ready();
+    rig.does("example", Prepare);
+    let check = rig.step("example", Check);
+    assert!(empty(&check));
+    let first = super::retention::folder_id(check.step.undo.as_deref().unwrap()).unwrap();
+    rig.close(check.opening, RestoreDoneResult::Done).unwrap();
+    let place = rig.step("example", Place);
+    assert!(empty(&place));
+    let undo = place.step.undo.unwrap();
+    let folders = &rig.records.undo_folders[RUN].folders;
+    assert!(folders.contains(&super::retention::folder_id(&undo).unwrap()));
+    // The clean-up looks for one folder per module, no longer for the check's.
+    assert_eq!(folders.len(), 1, "{first} is gone");
+}
+
+#[test]
+fn a_replacement_undo_folder_is_not_learned_when_a_step_closes_or_a_driver_binds() {
+    let mut rig = Rig::new(&[copy("example")]);
+    rig.does("example", Here);
+    rig.backup_ready();
+    rig.does_all(&[("example", Prepare), ("example", Check)]);
+    let step = rig.step("example", Place);
+    let folder = step.step.undo.unwrap();
+    assert!(std::fs::read_dir(&folder).unwrap().next().is_none());
+    let original = super::retention::folder_id(&folder).unwrap();
+    assert!(rig.records.undo_folders[RUN].folders.contains(&original));
+    std::fs::rename(&folder, folder.with_file_name("original")).unwrap();
+    subc_os::create_private_directory_exclusive(&folder).unwrap();
+    let replacement = super::retention::folder_id(&folder).unwrap();
+    std::fs::write(folder.join("own-data"), b"keep me").unwrap();
+    rig.close(step.opening, RestoreDoneResult::Done).unwrap();
+    rig.drive();
+    assert_eq!(
+        rig.records.undo_folders[RUN].folders,
+        BTreeSet::from([original.clone()])
+    );
+    assert_ne!(replacement, original);
+    let folders = Folders::new(rig.scratch.path(), RUN).unwrap();
+    let error = folders
+        .new_undo("example", step.opening + 1, Some(&original))
+        .unwrap_err();
+    assert_eq!(error.body().code, "undo_folder_unknown");
+    assert_eq!(std::fs::read(folder.join("own-data")).unwrap(), b"keep me");
+}
+
+#[test]
+fn status_blocks_updates_until_a_half_placed_module_is_whole() {
+    let mut rig = Rig::new(&[copy("example")]);
+    let blocks = |rig: &Rig| {
+        rig.records
+            .status(&Live::default())
+            .unwrap()
+            .facts
+            .blocks_update
+    };
+    assert!(blocks(&rig));
+    rig.does("example", Here);
+    rig.backup_ready();
+    rig.does_all(&[("example", Prepare), ("example", Check)]);
+    rig.step("example", Place);
+    rig.stop();
+    assert!(blocks(&rig));
+    rig.take_back();
+    rig.does("example", Undo);
+    assert_eq!(rig.end(), RestoreOutcome::Undone);
+    assert!(!blocks(&rig));
+}
+
+#[test]
+fn a_forced_stop_takes_back_at_most_the_interrupted_exchange() {
+    let mut rig = Rig::new(&[copy("first"), copy("second")]);
+    rig.does_all(&[("first", Here), ("second", Here)]);
+    rig.backup_ready();
+    rig.does_all(&[("first", Prepare), ("second", Prepare)]);
+    rig.does_all(&[
+        ("first", Check),
+        ("first", Place),
+        ("first", Start),
+        ("second", Check),
+    ]);
+    rig.step("second", Place);
+    rig.records.stop(RUN, true, rig.now).unwrap();
+    rig.records.stopped_worker_ended().unwrap();
+    assert!(matches!(
+        rig.records.launch(true, rig.now).unwrap(),
+        Launch::Worker(_)
+    ));
+    rig.drive();
+    let recovery = rig.step("second", Undo);
+    assert!(!rig.records.at_work(RUN, recovery.opening).unwrap().1);
+    rig.close(recovery.opening, RestoreDoneResult::Done)
+        .unwrap();
+    assert_eq!(rig.end(), RestoreOutcome::Stopped);
+    assert_eq!(rig.records.runs[RUN].placed, ["first"]);
+
+    // The person's explicit undo can be stopped too. A second unresponsive
+    // worker must not leave the module unheld or start a third attempt.
+    rig.take_back();
+    rig.step("first", Undo);
+    rig.records.stop(RUN, true, rig.now).unwrap();
+    rig.records.stopped_worker_ended().unwrap();
+    assert!(matches!(
+        rig.records.launch(true, rig.now).unwrap(),
+        Launch::Worker(_)
+    ));
+    rig.drive();
+    rig.step("first", Undo);
+    rig.records.stopped_worker_ended().unwrap();
+    assert!(matches!(
+        rig.records.launch(true, rig.now).unwrap(),
+        Launch::Stopped(_)
+    ));
+    assert_eq!(rig.held(), names(&["first", "second"]));
+    assert_eq!(rig.status().can, [RestoreAction::Undo]);
+}
+
+#[test]
+fn a_forced_stop_during_start_does_not_take_back_complete_data() {
+    let mut rig = Rig::new(&[copy("example")]);
+    rig.does("example", Here);
+    rig.backup_ready();
+    rig.does_all(&[("example", Prepare), ("example", Check), ("example", Place)]);
+    rig.step("example", Start);
+    rig.records.stop(RUN, true, rig.now).unwrap();
+    rig.records.stopped_worker_ended().unwrap();
+    assert!(matches!(
+        rig.records.launch(true, rig.now).unwrap(),
+        Launch::Stopped(_)
+    ));
+    assert!(rig.held().is_empty());
+    assert!(rig.status().changed);
+    rig.resume();
+    let Next::Step { step, start } = rig.next() else {
+        panic!("expected a start check")
+    };
+    assert_eq!(step.step.phase, Start);
+    assert!(start.is_none(), "the module is already running");
+}
+
+#[test]
+fn a_short_journal_is_remembered_even_when_the_next_worker_reports_more_rows() {
+    let mut rig = Rig::new(&[copy("example")]);
+    let step = rig.step("example", Here);
+    rig.records
+        .done(
+            RestoreDoneRequest::new(RUN.into(), step.opening, RestoreDoneResult::Done)
+                .with_journal_rows(17),
+            rig.now,
+        )
+        .unwrap();
+    rig.records.drive(RUN, 6).unwrap();
+    assert!(rig.records.drive_reply(RUN).unwrap().record_lost);
+    let bytes = serde_json::to_vec(&rig.records).unwrap();
+    let mut restarted: Records = serde_json::from_slice(&bytes).unwrap();
+    restarted.drive(RUN, 18).unwrap();
+    assert!(restarted.drive_reply(RUN).unwrap().record_lost);
+}
+
+#[test]
+fn review_says_what_is_set_aside_and_counts_unreadable_saved_keys() {
+    let mut plan = plan(&[copy("example")], json!({}));
+    plan.modules[0].comes_back =
+        serde_json::from_value(json!([{"what":"credentials","count":38,"unreadable":3}])).unwrap();
+    let facts = facts_for_presentation(&plan);
+    let question = super::question(&plan, &facts, Some(1_735_689_600_000));
+    assert!(question.contains(subc_control::restore::SET_ASIDE_NOTICE));
+    assert!(question.contains("After this, the restore of "));
+    assert!(question.ends_with(" can no longer be taken back."));
+    let review = super::review_sections(&plan, &facts);
+    assert!(review
+        .iter()
+        .flat_map(|section| &section.entries)
+        .any(|entry| entry.detail.as_deref() == Some("38 saved keys, and 3 that can't be read")));
+}
+
+fn staged_opening(phase: Phase) -> (Rig, Records, RestoreOpenStep) {
+    let mut rig = Rig::new(&[copy("example")]);
+    rig.does("example", Here);
+    rig.backup_ready();
+    rig.does_all(&[("example", Prepare), ("example", Check)]);
+    if phase == Undo {
+        rig.does_all(&[("example", Place), ("example", Start)]);
+        assert_eq!(rig.end(), RestoreOutcome::Done);
+        rig.take_back();
+    }
+    let previous = rig.records.clone();
+    let step = rig.step("example", phase);
+    rig.records.stage_new_marker(&previous);
+    assert!(rig.records.marker_pending());
+    (rig, previous, step)
+}
+
+fn reload(records: &Records) -> Records {
+    serde_json::from_slice(&serde_json::to_vec(records).unwrap()).unwrap()
+}
+
+#[test]
+fn a_cut_after_sealing_an_opening_before_its_marker_can_finish_opening() {
+    for phase in [Place, Undo] {
+        let (mut rig, _, step) = staged_opening(phase);
+        rig.records = reload(&rig.records);
+        let service = super::Service::new(rig.records.clone(), Some(rig.scratch.to_path_buf()));
+        assert!(rig
+            .records
+            .lookup(RUN, Some("example"))
+            .unwrap()
+            .step
+            .is_none());
+        assert!(rig.status().step.is_none());
+        rig.drive();
+        service.write_restore_marker(&rig.records).unwrap();
+        rig.records.confirm_marker();
+        assert_eq!(rig.step("example", phase).opening, step.opening);
+    }
+}
+
+#[test]
+fn a_cut_after_syncing_the_marker_but_before_its_seal_leaves_the_opening_private() {
+    for phase in [Place, Undo] {
+        let (mut rig, _, step) = staged_opening(phase);
+        let root = Some(rig.scratch.to_path_buf());
+        let service = super::Service::new(rig.records.clone(), root.clone());
+        service.write_restore_marker(&rig.records).unwrap();
+        drop(service);
+        rig.records = reload(&rig.records);
+        let service = super::Service::new(rig.records.clone(), root);
+        assert!(service.orphan("example").is_none());
+        assert!(rig
+            .records
+            .lookup(RUN, Some("example"))
+            .unwrap()
+            .step
+            .is_none());
+        service.write_restore_marker(&rig.records).unwrap();
+        rig.records.confirm_marker();
+        assert_eq!(rig.step("example", phase).opening, step.opening);
+    }
+}
+
+#[test]
+fn a_cut_after_the_marker_seal_leaves_the_opening_known() {
+    for phase in [Place, Undo] {
+        let (mut rig, _, step) = staged_opening(phase);
+        let root = Some(rig.scratch.to_path_buf());
+        let service = super::Service::new(rig.records.clone(), root.clone());
+        service.write_restore_marker(&rig.records).unwrap();
+        rig.records.confirm_marker();
+        let service = super::Service::new(reload(&rig.records), root);
+        assert!(service.orphan("example").is_none());
+        assert_eq!(
+            rig.records
+                .lookup(RUN, Some("example"))
+                .unwrap()
+                .step
+                .unwrap()
+                .phase,
+            phase
+        );
+        assert_eq!(rig.step("example", phase).opening, step.opening);
+    }
+}
+
+#[test]
+fn a_cut_after_sealing_done_before_removing_the_marker_clears_a_closed_marker() {
+    for phase in [Place, Undo] {
+        let (mut rig, previous, step) = staged_opening(phase);
+        let root = Some(rig.scratch.to_path_buf());
+        let service = super::Service::new(rig.records.clone(), root.clone());
+        service.write_restore_marker(&rig.records).unwrap();
+        rig.records.confirm_marker();
+        rig.close(step.opening, RestoreDoneResult::Done).unwrap();
+        // The marker is still there until startup reads the sealed completion.
+        assert!(super::Service::new(previous.clone(), root.clone())
+            .orphan("example")
+            .is_some());
+        let _restart = super::Service::new(reload(&rig.records), root.clone());
+        assert!(super::Service::new(previous, root)
+            .orphan("example")
+            .is_none());
+    }
+}
+
+#[test]
+fn a_cut_after_removing_the_marker_does_not_leave_an_orphan() {
+    for phase in [Place, Undo] {
+        let (mut rig, previous, step) = staged_opening(phase);
+        let root = Some(rig.scratch.to_path_buf());
+        let service = super::Service::new(rig.records.clone(), root.clone());
+        service.write_restore_marker(&rig.records).unwrap();
+        rig.records.confirm_marker();
+        rig.close(step.opening, RestoreDoneResult::Done).unwrap();
+        service.publish(rig.records.clone());
+        assert!(super::Service::new(previous, root)
+            .orphan("example")
+            .is_none());
+    }
+}
+
+#[test]
+fn without_a_settings_record_only_the_list_of_unfinished_restores_stops_an_update() {
+    let blocks = |root: &std::path::Path| {
+        let body = super::without_records(Some(root.to_path_buf())).body();
+        assert_eq!(body.code, "restore_unavailable");
+        body.detail.unwrap()["blocks_update"].as_bool().unwrap()
+    };
+    let (rig, _, _) = staged_opening(Place);
+    let root = rig.scratch.to_path_buf();
+    assert!(!blocks(&root));
+    super::Service::new(rig.records.clone(), Some(root.clone()))
+        .write_restore_marker(&rig.records)
+        .unwrap();
+    assert!(blocks(&root));
+    let restores = super::paths::restores(&root).unwrap();
+    std::fs::write(restores.join("unfinished.json"), "{").unwrap();
+    assert!(blocks(&root));
+}
+
+#[test]
+fn a_damaged_list_of_unfinished_restores_stops_restores_but_no_module() {
+    let (rig, previous, _) = staged_opening(Place);
+    let root = rig.scratch.to_path_buf();
+    super::Service::new(rig.records.clone(), Some(root.clone()))
+        .write_restore_marker(&rig.records)
+        .unwrap();
+    let list = super::paths::restores(&root)
+        .unwrap()
+        .join("unfinished.json");
+    std::fs::write(&list, "{").unwrap();
+    let service = super::Service::new(previous.clone(), Some(root));
+    assert!(service.orphan("example").is_none());
+    assert!(!service.fence_blocks_update());
+    let refused = service
+        .guard_new_restore_marker(&previous, &rig.records)
+        .unwrap_err()
+        .body();
+    assert!(refused.message.contains("unfinished.json"));
+}
+
+#[test]
+fn rolling_back_settings_to_before_the_exchange_does_not_adopt_its_marker() {
+    for phase in [Place, Undo] {
+        let (mut rig, previous, _) = staged_opening(phase);
+        let root = Some(rig.scratch.to_path_buf());
+        let service = super::Service::new(rig.records.clone(), root.clone());
+        service.write_restore_marker(&rig.records).unwrap();
+        rig.records.confirm_marker();
+        let service = super::Service::new(reload(&previous), root);
+        assert!(service.orphan("example").is_some());
+        assert_eq!(
+            service
+                .guard_new_restore_marker(&previous, &rig.records)
+                .unwrap_err()
+                .body()
+                .code,
+            super::unfinished::LOST
+        );
+    }
+}
+
+#[test]
+fn a_run_with_a_half_done_module_can_only_be_taken_back_after_a_week() {
     let mut rig = Rig::new(&[copy("example")]);
     rig.does("example", Here);
     rig.backup_ready();
@@ -726,6 +1157,9 @@ fn a_run_expires_after_a_week_and_can_then_be_put_away() {
     let refused = rig.records.dismiss(RUN, rig.now).unwrap_err().body();
     assert_eq!(refused.code, "dismiss_not_allowed");
     let expiry = rig.records.runs[RUN].expires_at_ms();
+    for day in 1..=6 {
+        rig.records.expire(rig.now + day * DAY).unwrap();
+    }
     rig.records.expire(expiry - 1).unwrap();
     assert_eq!(rig.status().state, RestoreStatusState::Stopped);
     rig.records.expire(expiry).unwrap();
@@ -733,9 +1167,30 @@ fn a_run_expires_after_a_week_and_can_then_be_put_away() {
     let state = rig.records.lookup(RUN, None).unwrap().state;
     assert_eq!(state, RunState::Expired);
     assert!(rig.records.resume(RUN, rig.scratch.path()).is_err());
+    // Put away, it would leave a module that can't start and that nothing repairs.
     assert!(rig.records.holds("example"));
-    let release = rig.records.dismiss(RUN, expiry).unwrap();
-    assert_eq!(release.start, names(&["example"]));
+    assert_eq!(rig.status().can, [RestoreAction::Undo]);
+    let refused = rig.records.dismiss(RUN, expiry).unwrap_err().body();
+    assert_eq!(refused.code, "dismiss_not_allowed");
+    rig.take_back();
+    rig.does("example", Undo);
+    assert_eq!(rig.end(), RestoreOutcome::Undone);
+    assert_eq!(rig.started, names(&["example"]));
+}
+
+#[test]
+fn a_run_that_a_person_left_can_be_put_away() {
+    let mut rig = Rig::new(&[copy("example")]);
+    rig.does("example", Here);
+    rig.stop();
+    assert!(rig.held().is_empty());
+    let expiry = rig.records.runs[RUN].expires_at_ms();
+    for day in 1..=7 {
+        rig.records.expire(rig.now + day * DAY).unwrap();
+    }
+    assert_eq!(rig.status().state, RestoreStatusState::Expired);
+    rig.records.dismiss(RUN, expiry).unwrap();
+    // Asked once more, it's still put away.
     assert_eq!(
         rig.records.dismiss(RUN, expiry).unwrap(),
         Release::default()
@@ -745,8 +1200,7 @@ fn a_run_expires_after_a_week_and_can_then_be_put_away() {
 #[test]
 fn a_worker_that_never_finishes_a_step_is_started_three_times() {
     let mut rig = Rig::new(&[copy("example")]);
-    let root = rig.scratch.path().to_owned();
-    let launch = |rig: &mut Rig, wanted| rig.records.launch(&root, wanted, rig.now).unwrap();
+    let launch = |rig: &mut Rig, wanted| rig.records.launch(wanted, rig.now).unwrap();
     assert!(matches!(launch(&mut rig, false), Launch::Nothing));
     for _ in 0..2 {
         assert!(matches!(launch(&mut rig, true), Launch::Worker(_)));
@@ -827,7 +1281,7 @@ fn a_new_restore_puts_the_earlier_to_do_list_away() {
     rig.records.add_todo(RUN.into(), vec![row("old")]).unwrap();
     rig.stop();
     rig.begin(LATER, &plan(&rows, json!({}))).unwrap();
-    let shown = |rig: &Rig| rig.records.status(&Live::default()).unwrap().todo;
+    let shown = |rig: &Rig| rig.records.status(&Live::default()).unwrap().status.todo;
     assert_eq!(shown(&rig), None);
     rig.records
         .add_todo(LATER.into(), vec![row("new")])
@@ -879,6 +1333,17 @@ fn unsigned_secret_prefixes_are_refused() {
     assert_eq!(refusal.body().code, "plan_not_genuine");
 }
 
+fn facts_for_presentation(plan: &Plan) -> super::seen::Facts {
+    super::seen::Facts {
+        backup: plan.backup.clone(),
+        source: subc_control::restore::RestoreSourceReply::new(
+            plan.this_computer,
+            plan.lost.clone(),
+            plan.joined,
+        ),
+    }
+}
+
 #[test]
 fn the_question_tells_two_backups_of_one_name_apart() {
     let question = |made_at_ms: u64| {
@@ -893,14 +1358,18 @@ fn the_question_tells_two_backups_of_one_name_apart() {
                 "account_device": "b".repeat(64)}}),
         );
         plan.backup.made_at_ms = made_at_ms;
-        (super::question(&plan), super::review_sections(&plan))
+        let facts = facts_for_presentation(&plan);
+        (
+            super::question(&plan, &facts, None),
+            super::review_sections(&plan, &facts),
+        )
     };
     let (first, review) = question(1_735_689_600_000);
     assert_ne!(first, question(1_735_776_000_000).0);
     assert!(first.starts_with("Bring back “Study” onto this computer from its backup of "));
     assert!(first.contains(":00? 1 module comes back. Study leaves your account"));
     assert!(
-        first.ends_with("This is deleted here: 2 Fonsos, 1 profile."),
+        first.contains("This is deleted here: 2 Fonsos, 1 profile."),
         "{first}"
     );
     let shown: Vec<_> = review
@@ -912,6 +1381,7 @@ fn the_question_tells_two_backups_of_one_name_apart() {
         shown,
         [
             ("Backup", "sample-b"),
+            ("Made on", &super::plan::local_time(1_735_689_600_000)),
             ("Computer", "Study"),
             ("Leaves your account", "bbbbbbbb"),
             ("Juniper", "Fonso, example"),
@@ -919,6 +1389,54 @@ fn the_question_tells_two_backups_of_one_name_apart() {
             ("p_1", "profile, example"),
         ]
     );
+}
+
+#[test]
+fn restore_words_for_the_question_review_and_audit_use_only_confirmed_computer_facts() {
+    use subc_control::restore::RestoreSourceReply;
+
+    let mut plan = plan(
+        &[],
+        json!({"lost":{"name":"Unconfirmed computer", "machine_id":"old-machine",
+        "account_device":"9".repeat(64)}}),
+    );
+    let mut facts = facts_for_presentation(&plan);
+    let mut trusted = plan.lost.clone().unwrap();
+    trusted.name = "Study".into();
+    trusted.account_device = Some("b".repeat(64));
+    let when = super::plan::local_time(facts.backup.made_at_ms);
+    plan.backup.made_at_ms += 900_000;
+    for (facts_reply, question_prefix, name) in [
+        (
+            RestoreSourceReply::new(false, Some(trusted), false),
+            format!("Bring back “Study” onto this computer from its backup of {when}?"),
+            Some("Study"),
+        ),
+        (
+            RestoreSourceReply::new(false, None, false),
+            format!("Bring back the backup of {when}, onto this computer?"),
+            None,
+        ),
+        (
+            RestoreSourceReply::new(true, None, false),
+            format!("Bring back this computer from its backup of {when}?"),
+            None,
+        ),
+    ] {
+        facts.source = facts_reply;
+        let question = super::question(&plan, &facts, None);
+        let review = serde_json::to_string(&super::review_sections(&plan, &facts)).unwrap();
+        let record = super::confirmation_record(&facts);
+        assert!(question.starts_with(&question_prefix), "{question}");
+        for text in [&question, &review, &record] {
+            assert!(!text.contains("Unconfirmed computer"));
+            assert!(!text.contains("99999999"));
+            assert!(text.contains(&when));
+            assert_eq!(text.contains("Study"), name.is_some());
+        }
+        assert_eq!(record.contains(&"b".repeat(64)), name.is_some());
+        assert_eq!(review.contains("Leaves your account"), name.is_some());
+    }
 }
 
 #[test]
@@ -999,7 +1517,7 @@ fn restore_done_commit_survives_kill_before_reply() {
         json!([{"module":"example","phase":"here","status":"done","counts":true}])
     );
     let again = RestoreDoneRequest::new(RUN.into(), 1, RestoreDoneResult::Done);
-    records.done(again, scratch.path(), 99).unwrap();
+    records.done(again, 99).unwrap();
 }
 
 /// A person may keep `~/.local` on another disk. Nothing below CortexKit's own folder

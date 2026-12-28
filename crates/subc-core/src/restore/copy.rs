@@ -9,11 +9,11 @@ use std::{
 use cortexkit_restore::{
     folder::{self, Destination, Handoff},
     manifest::Replaces,
-    plan::PlanModule,
+    plan::{Plan, PlanModule},
 };
 
 use super::{
-    journal::{fresh, remove_empty, Journal, Move, Place, Root, Roots},
+    journal::{fresh, Journal, Move, MoveSet, Place, Root, Roots},
     Refusal,
 };
 
@@ -38,6 +38,7 @@ struct CopyEntry {
     source: PathBuf,
     target: String,
     shape: Shape,
+    digest: String,
 }
 
 pub(super) struct Checked {
@@ -73,6 +74,19 @@ pub(super) fn handoff(
     Ok(handoff)
 }
 
+pub(super) fn check_source(handoff: &Handoff, plan: &Plan) -> Result<(), Refusal> {
+    let computer = handoff
+        .computer
+        .as_ref()
+        .and_then(|computer| computer.machine_id.as_deref());
+    let expected = plan.lost.as_ref().map(|lost| lost.machine_id.as_str());
+    if handoff.this_computer == plan.this_computer && (plan.this_computer || computer == expected) {
+        Ok(())
+    } else {
+        Err(refusal(&handoff.module, "folder_unreadable"))
+    }
+}
+
 pub(super) fn check(
     handoff: Handoff,
     row: &PlanModule,
@@ -97,6 +111,7 @@ pub(super) fn check(
             source,
             target: relative(target)?,
             shape,
+            digest: entry.digest.clone().ok_or_else(bad)?,
         });
     }
     let aside: Vec<String> = match row.extra.get("aside") {
@@ -127,6 +142,11 @@ pub(super) fn check(
     })
 }
 
+/// Where the old data lies in the undo folder. It has a folder of its own there, so
+/// that none of its names can meet `taken-back`, which an undo makes beside it.
+pub(super) const UNDO_WHOLE: &str = "whole";
+pub(super) const UNDO_ENTRIES: &str = "entries";
+
 impl Checked {
     pub fn place(
         &self,
@@ -154,82 +174,74 @@ impl Checked {
         let whole = self.replaces == Replaces::Folder;
         let companions = self.companions();
         // What has to leave the data folder, if it's there.
-        let leaving: Vec<_> = if whole {
-            vec![String::new()]
-        } else {
-            let entries = self.entries.iter().map(|entry| entry.target.clone());
-            let answers = ANSWERS.map(str::to_owned);
-            entries
-                .chain(self.aside.clone())
-                .chain(companions.clone())
-                .chain(answers)
-                .collect()
-        };
-        for path in &leaving {
-            check_parents(data, path)?;
-            super::host::old_bytes(&data.join(path)).map_err(|_| bad())?;
-        }
         let id = journal.placement(module)?;
         let roots = roots(data, undo, run, id)?;
         if fs::symlink_metadata(&roots.stage).is_ok() {
             return Err(bad());
         }
         let new = roots.stage.join("new");
-        crate::setup::file_modes::create_private_directory(&new).map_err(|_| bad())?;
+        journal.stage_directory(id, &roots, &new)?;
+        let leaving = self.leaving(&roots.stage, &companions).map_err(|_| bad())?;
+        let leaving = if whole {
+            check_parents(data, "")?;
+            super::host::old_bytes(data).map_err(|_| bad())?;
+            Vec::new()
+        } else {
+            for (path, _) in &leaving {
+                check_parents(data, path)?;
+                super::host::old_bytes(&data.join(path)).map_err(|_| bad())?;
+            }
+            leaving
+        };
         for entry in &self.entries {
             let destination = new.join(&entry.target);
-            crate::setup::file_modes::create_private_directory(
-                destination.parent().ok_or_else(bad)?,
-            )
-            .map_err(|_| bad())?;
+            journal.stage_directory(id, &roots, destination.parent().ok_or_else(bad)?)?;
             let old = data.join(&entry.target);
             copy_data(&entry.source, &destination, &old, entry.shape).map_err(|_| bad())?;
         }
-        if self.aliased(&new, &companions).map_err(|_| bad())? {
-            return Err(bad());
+        for entry in &self.entries {
+            if staged_digest(entry, &new.join(&entry.target)).map_err(|_| bad())? != entry.digest {
+                return Err(bad());
+            }
         }
-        write_marker(&self.handoff, &new).map_err(|_| bad())?;
+        let mut set_aside = whole && old_present;
+        for (path, _) in &leaving {
+            set_aside |= present(&data.join(path)).map_err(|_| bad())?;
+        }
+        let kept = if whole { UNDO_WHOLE } else { UNDO_ENTRIES };
+        let before = if set_aside {
+            undo.join(kept)
+        } else {
+            // The empty folder that the service made.
+            undo.to_path_buf()
+        };
+        write_marker(&self.handoff, &new, &before).map_err(|_| bad())?;
+        let mut moves = MoveSet::default();
+        let mut absent = Vec::new();
         if whole {
             copy_mode(data, &new, true).map_err(|_| bad())?;
             if old_present {
-                // The old folder itself becomes the undo folder, so the module
-                // sees its old entries there under the same relative paths.
-                fs::remove_dir(undo).map_err(|_| bad())?;
-                let old = Move::new(Place::new(Root::Data, ""), Place::new(Root::Undo, ""));
-                journal.rename(id, &roots, &old)?;
+                let old = Move::new(
+                    Place::new(Root::Data, ""),
+                    Place::new(Root::Undo, UNDO_WHOLE),
+                );
+                moves.forward(&roots, old)?;
             }
             let all = Move::new(fresh(""), Place::new(Root::Data, ""));
-            journal.rename(id, &roots, &all)?;
+            moves.forward(&roots, all)?;
         } else {
-            journal.mkdir(id, &roots, "")?;
-            for entry in &self.entries {
-                if let Some((folder, _)) = entry.target.rsplit_once('/') {
-                    journal.mkdir(id, &roots, folder)?;
-                }
-            }
-            let mut absent = Vec::new();
             // Undo goes the other way round: the new companions leave before the
             // old database comes back, even when both sets had some.
-            for path in leaving {
+            for (path, keep_if_created) in leaving {
                 let from = Place::new(Root::Data, path.clone());
                 if present(&data.join(&path)).map_err(|_| bad())? {
-                    let backup = undo.join(&path);
-                    crate::setup::file_modes::create_private_directory(
-                        backup.parent().ok_or_else(bad)?,
-                    )
-                    .map_err(|_| bad())?;
+                    let path = format!("{UNDO_ENTRIES}/{path}");
                     let to = Place::new(Root::Undo, path);
-                    journal.rename(id, &roots, &Move::new(from, to))?;
-                } else if companions.contains(&path)
-                    || (ANSWERS.contains(&path.as_str()) && path != folder::RESTORED_NAME)
-                {
+                    moves.forward(&roots, Move::new(from, to))?;
+                } else if keep_if_created {
                     absent.push(from);
                 }
             }
-            journal.event(
-                "absent",
-                serde_json::json!({"placement":id,"places":absent}),
-            )?;
             let targets = self.entries.iter().map(|entry| entry.target.as_str());
             for path in targets.chain([folder::RESTORED_NAME]) {
                 let movement = Move {
@@ -237,11 +249,21 @@ impl Checked {
                     to: Place::new(Root::Data, path),
                     consumed_on_start: true,
                 };
-                journal.rename(id, &roots, &movement)?;
+                moves.forward(&roots, movement)?;
+            }
+            journal.mkdir(id, &roots, "")?;
+            for entry in &self.entries {
+                if let Some((folder, _)) = entry.target.rsplit_once('/') {
+                    journal.mkdir(id, &roots, folder)?;
+                }
             }
         }
-        // Only empty folders are left of it.
-        remove_empty(&roots.stage).map_err(|_| bad())
+        moves.run(journal, id, &roots)?;
+        journal.event(
+            "absent",
+            serde_json::json!({"placement":id,"places":absent}),
+        )?;
+        journal.clean_stage(id, &roots)
     }
 
     /// The files that a database keeps beside itself, unless they come from the
@@ -257,42 +279,148 @@ impl Checked {
             })
             .filter(|path| {
                 let targets = self.entries.iter().map(|entry| &entry.target);
-                !targets
-                    .chain(&self.aside)
-                    .any(|other| overlaps(path, other))
+                !targets.into_iter().any(|other| overlaps(path, other))
             })
             .collect();
         companions.into_iter().collect()
     }
 
-    /// Whether two of the places are one place on this volume, for example names
-    /// that differ only in case. The staged files tell: they are on the volume of
-    /// the data, so it answers by its own rules.
-    fn aliased(&self, new: &Path, companions: &[String]) -> io::Result<bool> {
-        let mut targets = Vec::new();
-        for entry in &self.entries {
-            let mut at = new.to_path_buf();
-            let mut ids = Vec::new();
-            for part in entry.target.split('/') {
-                at.push(part);
-                ids.push(file_id(&at)?);
-            }
-            targets.push(ids);
+    /// Ask this volume about the actual names rather than guessing how it folds
+    /// case or normalizes Unicode. Two distinct payloads cannot share one name.
+    /// An aside and a companion can: there is only one old file to set aside.
+    fn leaving(&self, stage: &Path, companions: &[String]) -> io::Result<Vec<(String, bool)>> {
+        let mut probe = NameProbe::new(&stage.join("names"))?;
+        let entries = self
+            .entries
+            .iter()
+            .map(|entry| (entry.target.as_str(), true, false));
+        let asides = self.aside.iter().map(|path| (path.as_str(), false, false));
+        let companions = companions.iter().map(|path| (path.as_str(), false, true));
+        let answers = ANSWERS
+            .into_iter()
+            .map(|path| (path, true, path != folder::RESTORED_NAME));
+        for (path, exclusive, keep) in entries.chain(asides).chain(companions).chain(answers) {
+            probe.add(path, exclusive, keep)?;
         }
-        for (index, ids) in targets.iter().enumerate() {
-            let own = ids.last();
-            let mut others = targets.iter().enumerate().filter(|(at, _)| *at != index);
-            if others.any(|(_, ids)| ids.iter().any(|id| Some(id) == own)) {
-                return Ok(true);
-            }
-        }
-        for path in companions.iter().chain(&self.aside) {
-            if present(&new.join(path))? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        Ok(probe
+            .names
+            .iter()
+            .map(|(name, _, _, keep)| (name.clone(), *keep))
+            .collect())
     }
+}
+
+struct NameProbe {
+    root: PathBuf,
+    folders: Vec<PathBuf>,
+    names: Vec<(String, subc_os::RetainedFileIdentity, bool, bool)>,
+}
+
+impl NameProbe {
+    fn new(root: &Path) -> io::Result<Self> {
+        subc_os::create_private_directory_exclusive(root)?;
+        Ok(Self {
+            root: root.into(),
+            folders: vec![root.into()],
+            names: Vec::new(),
+        })
+    }
+
+    fn add(&mut self, name: &str, exclusive: bool, keep: bool) -> io::Result<()> {
+        let mut path = self.root.clone();
+        let mut parts = name.split('/').peekable();
+        while let Some(part) = parts.next() {
+            path.push(part);
+            if parts.peek().is_none() {
+                break;
+            }
+            match subc_os::create_private_directory_exclusive(&path) {
+                Ok(()) => self.folders.push(path.clone()),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => (),
+                Err(error) => return Err(error),
+            }
+        }
+        match create_file(&path) {
+            Ok(file) => {
+                let id = subc_os::retained_file_identity(&file)?;
+                self.names.push((name.into(), id, exclusive, keep));
+                Ok(())
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                let id = file_id(&path)?;
+                if let Some((_, _, false, keep_existing)) =
+                    self.names.iter_mut().find(|(_, known, _, _)| *known == id)
+                {
+                    if !exclusive {
+                        *keep_existing |= keep;
+                        return Ok(());
+                    }
+                }
+                Err(error)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl Drop for NameProbe {
+    fn drop(&mut self) {
+        for (name, _, _, _) in &self.names {
+            let _ = fs::remove_file(self.root.join(name));
+        }
+        for folder in self.folders.iter().rev() {
+            let _ = fs::remove_dir(folder);
+        }
+    }
+}
+
+fn staged_digest(entry: &CopyEntry, staged: &Path) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let bad_name = || io::Error::other("not a plain prepared file name");
+    let mut files = BTreeMap::new();
+    match entry.shape {
+        Shape::File => {
+            let name = entry
+                .source
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(bad_name)?;
+            files.insert(
+                name.to_owned(),
+                crate::setup::upgrade_assets::sha256_file(staged).map_err(io::Error::other)?,
+            );
+        }
+        Shape::Folder => staged_files(staged, "", &mut files)?,
+    }
+    let mut digest = Sha256::new();
+    for (name, hash) in files {
+        digest.update(format!("{hash}  {name}\n"));
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+fn staged_files(at: &Path, prefix: &str, files: &mut BTreeMap<String, String>) -> io::Result<()> {
+    for child in fs::read_dir(at)? {
+        let child = child?;
+        let name = child
+            .file_name()
+            .into_string()
+            .map_err(|_| io::Error::other("not a UTF-8 prepared file name"))?;
+        if name.contains(['\n', '\r']) {
+            return Err(io::Error::other("not a plain prepared file name"));
+        }
+        let name = format!("{prefix}{name}");
+        let at = child.path();
+        if plain_metadata(&at)?.is_dir() {
+            staged_files(&at, &format!("{name}/"), files)?;
+        } else {
+            files.insert(
+                name,
+                crate::setup::upgrade_assets::sha256_file(&at).map_err(io::Error::other)?,
+            );
+        }
+    }
+    Ok(())
 }
 
 fn file_id(path: &Path) -> io::Result<subc_os::RetainedFileIdentity> {
@@ -325,8 +453,25 @@ pub(super) fn put_answers_aside(data: &Path, undo: &Path) -> io::Result<()> {
             continue;
         }
         let aside = undo.join("taken-back");
-        crate::setup::file_modes::create_private_directory(&aside).map_err(io::Error::other)?;
-        fs::rename(data.join(name), aside.join(name))?;
+        undo_subdirectories(undo, &aside)?;
+        super::journal::rename_filesystem(&data.join(name), &aside.join(name))?;
+    }
+    Ok(())
+}
+
+fn undo_subdirectories(undo: &Path, destination: &Path) -> io::Result<()> {
+    let relative = destination.strip_prefix(undo).map_err(io::Error::other)?;
+    subc_os::open_directory_nofollow_all(undo).map_err(io::Error::other)?;
+    let mut at = undo.to_path_buf();
+    for component in relative.components() {
+        at.push(component);
+        match subc_os::create_private_directory_exclusive(&at) {
+            Ok(()) => (),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                subc_os::open_directory_nofollow_all(&at).map_err(io::Error::other)?;
+            }
+            Err(error) => return Err(error),
+        }
     }
     Ok(())
 }
@@ -426,10 +571,15 @@ fn copy_mode(old: &Path, destination: &Path, directory: bool) -> io::Result<()> 
     Ok(())
 }
 
-fn write_marker(handoff: &Handoff, fresh: &Path) -> io::Result<()> {
+/// The module's note about the restore. Its `undo` is the folder that has what was
+/// here before under the same relative paths, because a module puts the two together
+/// at its first start: a chat that read private content here has to go on counting.
+fn write_marker(handoff: &Handoff, fresh: &Path, before: &Path) -> io::Result<()> {
     let restored = chrono::Utc::now().timestamp_millis();
     let mut document = serde_json::to_value(handoff)?;
     document["restored_at_ms"] = restored.into();
+    let before = before.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+    document["undo"] = before.into();
     let mut file = create_file(&fresh.join(folder::RESTORED_NAME))?;
     serde_json::to_writer(&mut file, &document)?;
     file.sync_all()?;
@@ -437,13 +587,7 @@ fn write_marker(handoff: &Handoff, fresh: &Path) -> io::Result<()> {
 }
 
 fn sync_directory(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    subc_os::open_directory_nofollow_all(path)
-        .map_err(io::Error::other)?
-        .sync_all()?;
-    #[cfg(windows)]
-    let _ = path;
-    Ok(())
+    subc_os::sync_directory(path)
 }
 
 fn one_file(directory: &Path) -> io::Result<PathBuf> {

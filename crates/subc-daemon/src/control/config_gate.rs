@@ -1650,6 +1650,16 @@ impl ControlHandler {
                     .await;
                     with_module_restarts(applied, waits_for_starts)
                 } else {
+                    if asked
+                        .as_ref()
+                        .is_some_and(|outcome| outcome.declined_here())
+                    {
+                        let request = request_guard.request.clone();
+                        config_work(runtime.clone(), ConfigWake::None, move |owner| {
+                            owner.remember_settings_declined_here(attempt, &request)
+                        })
+                        .await?;
+                    }
                     let applied = Box::pin(self.finish_config_apply(
                         ctx,
                         runtime,
@@ -1950,21 +1960,13 @@ impl ControlHandler {
             .await;
         }
         config_work(runtime, ConfigWake::Delivery, move |owner| {
-                    owner.finish_plan(prepared, move |old, new| {
-                        let mut changeset = crate::config_gate::runtime::daemon_review(old, new)?;
-                        changeset.fields = fields;
-                        let mut effects: std::collections::BTreeMap<String,std::collections::BTreeMap<String,Vec<String>>> = Default::default();
-                        for field in changeset.fields.iter().filter(|field| field.project_id.is_none()) {
-                            let kind = serde_json::to_value(field.apply).map_err(|_| GateError::new("schema_invalid", "could not encode apply kind"))?.as_str().ok_or_else(|| GateError::new("schema_invalid","apply kind is not a string"))?.to_owned();
-                            effects.entry(field.module_id.clone()).or_default().entry(kind).or_default().push(field.path.clone());
-                        }
-                        if changeset.fields.iter().any(|field| field.project_id.is_none() && !matches!(field.apply, subc_config::ApplyKind::Live | subc_config::ApplyKind::NewSessions)) {
-                            changeset.apply_plan = serde_json::json!({"daemon_effects":changeset.apply_plan,"modules":effects});
-                        }
-                        Ok(changeset)
-                    })
-                })
-                .await
+            owner.finish_plan(prepared, move |old, new| {
+                let mut changeset = crate::config_gate::runtime::daemon_review(old, new)?;
+                changeset.fields = fields;
+                Ok(changeset)
+            })
+        })
+        .await
     }
 
     // Review without publishing a plan so a level batch can be registered atomically.

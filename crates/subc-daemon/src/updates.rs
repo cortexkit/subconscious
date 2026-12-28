@@ -217,7 +217,6 @@ impl Updates {
             state.phase = Phase::Disabled;
             state.publish(UpdatesStatus::new(None, false));
             let cleanup = self.restore_cleanup.get()?.clone();
-            let wall_now_ms = self.wall_now_ms;
             let (stop, mut stopped) = oneshot::channel();
             let task = tokio::spawn(async move {
                 let mut tick = time::interval(CHECK_INTERVAL);
@@ -225,7 +224,7 @@ impl Updates {
                 loop {
                     tokio::select! {
                         _ = &mut stopped => break,
-                        _ = tick.tick() => cleanup.run(wall_now_ms()).await,
+                        _ = tick.tick() => cleanup.run().await,
                     }
                 }
             });
@@ -326,7 +325,7 @@ impl Updates {
                 return;
             }
             if let Some(cleanup) = self.restore_cleanup.get() {
-                cleanup.run((self.wall_now_ms)()).await;
+                cleanup.run().await;
             }
         }
     }

@@ -4,11 +4,8 @@
 //! data folder where programs that check signatures read it, and gives it to
 //! those that ask. Nobody trusts the service for it: every reader checks the
 //! root's signature itself.
-//!
-//! `ck` doesn't use the list for the list of releases yet; see [`index`].
 
 use std::{
-    io::ErrorKind,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -19,10 +16,11 @@ use std::{
 
 use cortexkit_trust::{
     verify, Accepted, FileStore, KeyListState, StoreError, TrustError, TrustRoot, VerifiedKeyList,
-    VerifyingKey, MAX_ENVELOPE_BYTES,
+    MAX_ENVELOPE_BYTES,
 };
 use sha2::{Digest, Sha256};
 use subc_daemon::bootstrap::{KeyListReadError, KeyListSource};
+use subc_daemon::release_trust::{self, LOCK_TIMEOUT};
 use subc_protocol::session::TrustKeysRefresh;
 
 use super::{
@@ -30,11 +28,9 @@ use super::{
     release_index::{key_list_http, INSTALL_INDEX_DEADLINE},
 };
 
-#[cfg(all(feature = "key-list", feature = "test-support"))]
 pub(super) mod index;
 
 const KEY_LIST_PATH: &str = "/.well-known/cortexkit-keys.json";
-const LOCK_TIMEOUT: Duration = Duration::from_millis(250);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
@@ -142,20 +138,7 @@ impl Fetcher {
     }
 
     fn current(&self) -> Result<Option<VerifiedKeyList>, TrustError> {
-        if !self.data_dir.is_absolute() {
-            return Err(TrustError::LocalStateDamaged);
-        }
-        // Opening the store creates its folder, and a folder without a list
-        // means that no key counts.
-        match self.folder().symlink_metadata() {
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err(TrustError::LocalStateDamaged),
-            Ok(_) => (),
-        }
-        self.open(false)?
-            .current()
-            .map(|list| list.cloned())
-            .map_err(|_| TrustError::LocalStateDamaged)
+        release_trust::local(&self.data_dir, &self.root)
     }
 
     fn refresh(&self, deadline: Duration, limited: bool) -> TrustKeysRefresh {
@@ -284,12 +267,17 @@ fn system_fetcher() -> Result<Option<Arc<Fetcher>>, String> {
         static FETCHER: OnceLock<Result<Arc<Fetcher>, String>> = OnceLock::new();
         FETCHER
             .get_or_init(|| {
-                let (root, bundle) = (test_root(), test_bundle().to_vec());
+                let (root, bundle) = release_trust::bundled();
                 let data_dir = super::data_directory()?;
-                Ok(Arc::new(Fetcher::new(data_dir, root, Some(bundle), &base)))
+                Ok(Arc::new(Fetcher::new(
+                    data_dir,
+                    root,
+                    Some(bundle.to_vec()),
+                    &base,
+                )))
             })
             .clone()
-            .map(Some)
+            .map(|fetcher| fetcher.may_begin().then_some(fetcher))
     })
 }
 
@@ -298,52 +286,17 @@ fn system_fetcher() -> Result<Option<Arc<Fetcher>>, String> {
     static FETCHER: OnceLock<Result<Arc<Fetcher>, String>> = OnceLock::new();
     FETCHER
         .get_or_init(|| {
-            let (root, bundle) = (fleet_root(), fleet_bundle().to_vec());
+            let (root, bundle) = release_trust::bundled();
             let (data_dir, base) = (super::data_directory()?, "https://cortexkit.io");
-            Ok(Arc::new(Fetcher::new(data_dir, root, Some(bundle), base)))
+            Ok(Arc::new(Fetcher::new(
+                data_dir,
+                root,
+                Some(bundle.to_vec()),
+                base,
+            )))
         })
         .clone()
-        .map(Some)
-}
-
-/// The key that signs CortexKit's lists of signing keys. Its private half is
-/// kept offline.
-#[cfg(any(test, not(feature = "test-support")))]
-fn fleet_root() -> TrustRoot {
-    TrustRoot {
-        key_id: "fleet-root-1".into(),
-        public_key: VerifyingKey::from_bytes(&hex_literal::hex!(
-            "b55bb510e0e1b51dd5d28d1e0d9b2770d59b35daea641fb52e3cd90cb39742db"
-        ))
-        .expect("valid fleet root"),
-    }
-}
-
-/// The first list, exactly as `cortexkit.io` serves it, for a computer that
-/// can't ask the server yet. A list from the server replaces it.
-#[cfg(any(test, not(feature = "test-support")))]
-fn fleet_bundle() -> &'static [u8] {
-    include_bytes!("key_list/fleet-root-1.json")
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn test_root() -> TrustRoot {
-    TrustRoot {
-        key_id: "fleet-test-root-1".into(),
-        public_key: VerifyingKey::from_bytes(&hex_literal::hex!(
-            "b75f0987501925fdea108243c41869549772979c69bc2a37daf310a7f95d1899"
-        ))
-        .expect("valid fleet test root"),
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn test_bundle() -> &'static [u8] {
-    // `envelopes.roles` from the test vectors in the cortexkit-trust crate
-    // (tests/vectors/fleet-keys-v1/vectors.json).
-    include_str!("key_list/test-bundle.json")
-        .trim_end_matches('\n')
-        .as_bytes()
+        .map(|fetcher| fetcher.may_begin().then_some(fetcher))
 }
 
 /// Whether Third-Party Harnesses 0.1.0 is installed, or nobody can tell.

@@ -4,7 +4,8 @@ use std::io;
 use std::path::Path;
 
 use super::{
-    current_at, is_generation_name, open_root, pair_digest, platform, read_generation_at, ReadError,
+    current_at, is_generation_name, open_root, pair_digest, platform, read_generation_at,
+    read_pair_at, KeptPairWithNext, ReadError, SettledError,
 };
 use crate::{verify_and_parse, ReleaseIndex, VerifyError};
 
@@ -31,6 +32,26 @@ pub fn prune_generations_keeping(
     keep_pairs: &HashSet<[u8; 32]>,
 ) -> Result<(), ReadError> {
     prune_with(root, installed_sha256, keep_pairs, verify_and_parse)
+}
+
+/// Prune with the caller's trust policy for generations with either signature.
+/// Existing pins retain their identity over the index and primary signature.
+pub fn prune_generations_with(
+    root: &Path,
+    installed_sha256: Option<&HashSet<String>>,
+    keep_pairs: &HashSet<[u8; 32]>,
+    mut verify: impl FnMut(&KeptPairWithNext) -> Result<ReleaseIndex, VerifyError>,
+) -> Result<(), ReadError> {
+    prune_with_reader(root, installed_sha256, |dir, name| {
+        let pair = read_pair_at(dir, name, true)?;
+        let index = verify(&pair).map_err(SettledError::Verification)?;
+        let kept = !keep_pairs.is_empty()
+            && keep_pairs.contains(&pair_digest(
+                &pair.primary.bytes,
+                pair.primary.signature.as_bytes(),
+            ));
+        Ok((index, kept))
+    })
 }
 
 fn prune_with(

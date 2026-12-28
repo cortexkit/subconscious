@@ -16,7 +16,7 @@ use super::{
     control::{explain, undo_refusal},
     drive,
     host::Local,
-    one_line, Refusal, CAUSE_CATALOG, CAUSE_OWNER,
+    one_line, recovery_key, Refusal, CAUSE_CATALOG, CAUSE_OWNER,
 };
 
 pub(super) enum Action {
@@ -27,7 +27,7 @@ pub(super) enum Action {
     Worker(String),
 }
 
-pub(super) async fn begin(host: &Local, before_asking: fn(), plan: Plan) -> Result<(), Refusal> {
+pub(super) async fn begin(host: &Local, before_asking: fn(), plan: Plan) -> Result<i32, Refusal> {
     let digest = plan.canonical_digest().map_err(|_| unknown_run())?;
     before_asking();
     let reply = host
@@ -46,7 +46,8 @@ pub(super) async fn action(
     host: &Local,
     before_asking: fn(),
     action: Action,
-) -> Result<(), Refusal> {
+    recovery: &recovery_key::Prompt,
+) -> Result<i32, Refusal> {
     match action {
         Action::Continue(run) => {
             let status = known_run(host, &run).await?;
@@ -56,8 +57,18 @@ pub(super) async fn action(
                     "undelivered" | "loss_changed" | "plan_changed"
                 )
             };
-            if !status.changed && !status.undoing && causes(&status).any(outdated) {
+            if !status.changed
+                && !status.undoing
+                && causes(&status).any(|(_, cause)| outdated(cause))
+            {
                 return Err(Refusal::new("new_plan_needed", "Nothing changed on this computer. Make a new restore plan to check what would be lost now."));
+            }
+            if let Some((_, key)) =
+                causes(&status).find(|(_, cause)| recovery_key::needed(&cause.code))
+            {
+                let mut reason = recovery_key::needed_refusal(&key.code);
+                reason.causes = causes(&status).map(|(_, cause)| cause.clone()).collect();
+                recovery.supply(host, reason).await?;
             }
             host.client.restore_resume(&run).await.map_err(explain)?;
             crate::cli_output::println!("The restore goes on.");
@@ -71,7 +82,7 @@ pub(super) async fn action(
                     "CortexKit will stop this restore after the part it's working on."
                 );
             }
-            follow(host, &run).await
+            follow(host, &run).await.map(|_| 0)
         }
         Action::Undo(run) => {
             let current = known_run(host, &run).await?;
@@ -106,9 +117,9 @@ pub(super) async fn action(
             .client
             .restore_dismiss(&run)
             .await
-            .map(drop)
+            .map(|_| 0)
             .map_err(explain),
-        Action::Worker(run) => drive::work(host, &run).await,
+        Action::Worker(run) => drive::work(host, &run).await.map(|()| 0),
     }
 }
 
@@ -141,11 +152,14 @@ async fn known_run(host: &Local, run: &str) -> Result<RestoreRunStatus, Refusal>
         .ok_or_else(unknown_run)
 }
 
-fn causes(run: &RestoreRunStatus) -> impl Iterator<Item = &Cause> {
-    let modules = run.modules.iter().filter_map(|row| row.causes.as_ref());
-    run.causes
-        .iter()
-        .chain(modules.flat_map(|causes| causes.as_slice()))
+/// Every reason that the run gives, with the part that it belongs to.
+fn causes(run: &RestoreRunStatus) -> impl Iterator<Item = (Option<&str>, &Cause)> {
+    let modules = run.modules.iter().flat_map(|row| {
+        let causes = row.causes.iter().flat_map(|causes| causes.as_slice());
+        causes.map(move |cause| (Some(row.module.as_str()), cause))
+    });
+    let whole = run.causes.iter().map(|cause| (None, cause));
+    whole.chain(modules)
 }
 
 /// Show what the service says until the run isn't running any more. A service that
@@ -190,7 +204,7 @@ async fn ended(
     }
 }
 
-async fn follow(host: &Local, run: &str) -> Result<(), Refusal> {
+async fn follow(host: &Local, run: &str) -> Result<i32, Refusal> {
     let mut said = BTreeMap::<String, String>::new();
     let (status, state) = ended(host, run, |current| {
         for row in &current.modules {
@@ -222,8 +236,8 @@ async fn follow(host: &Local, run: &str) -> Result<(), Refusal> {
         _ => "The restore stopped after making changes.",
     });
     if let Some(run) = run {
-        for cause in causes(run) {
-            crate::cli_output::println!("  {}", reason(cause));
+        for (part, cause) in causes(run) {
+            crate::cli_output::println!("  {}", reason(part, cause));
         }
         let id = one_line(&run.run);
         for action in &run.can {
@@ -241,7 +255,10 @@ async fn follow(host: &Local, run: &str) -> Result<(), Refusal> {
     if status.todo.is_some() {
         crate::cli_output::println!("Open Backup and Restore to see what you still need to do.");
     }
-    Ok(())
+    Ok(i32::from(!matches!(
+        state,
+        RestoreStatusState::Done | RestoreStatusState::Undone
+    )))
 }
 
 fn name(module: &str) -> String {
@@ -249,9 +266,46 @@ fn name(module: &str) -> String {
     one_line(known.unwrap_or("Another part of CortexKit"))
 }
 
-/// A cause in words, as far as `ck` has some for it.
-fn reason(cause: &Cause) -> String {
+/// A cause in words, as far as `ck` has some for it. `row` is the part that didn't
+/// come back; a cause of `ck` itself doesn't always name it.
+fn reason(row: Option<&str>, cause: &Cause) -> String {
     let owner = cause.module.as_deref().unwrap_or(CAUSE_OWNER);
+    let text = |key| match cause.values.get(key) {
+        Some(subc_control::restore::CauseValue::Thing { id, .. }) => Some(one_line(id)),
+        Some(subc_control::restore::CauseValue::String(text)) => Some(one_line(text)),
+        _ => None,
+    };
+    if owner == CAUSE_OWNER {
+        let part = || {
+            text("module")
+                .or(row.map(one_line))
+                .map_or_else(|| "this part".to_owned(), |module| name(&module))
+        };
+        if cause.code == "restore_data_moved" {
+            return format!("The data folder of {} has moved since the restore. Nothing was moved. Put the setting back, then try again.", part());
+        }
+        let occupied = (cause.code == "restore_name_taken")
+            .then(|| text("path"))
+            .flatten()
+            .map(|path| format!("Something else already uses {path}."));
+        if let (Some(undo), Some(stage)) = (text("undo"), text("stage")) {
+            let first = occupied.map_or_else(String::new, |line| format!("{line} "));
+            return format!("{first}{}'s data from before lies in {undo}, what was restored in {stage}. Connect the disk, close the program that uses it, or free some room, then try again.", part());
+        }
+        if let Some(undo) = text("undo") {
+            let first = occupied.map_or_else(String::new, |line| format!("{line} "));
+            return format!("{first}Nothing was moved. Check {undo} for {}'s data from before. Connect the disk or close the program that uses it, then try again.", part());
+        }
+        if let Some(occupied) = occupied {
+            return occupied;
+        }
+        if cause.code == "folder_unreadable" {
+            return format!(
+                "{}: CortexKit could not verify the prepared backup files or their destination.",
+                part()
+            );
+        }
+    }
     let known = CAUSE_CATALOG
         .causes
         .iter()
@@ -270,6 +324,30 @@ fn download_progress(done: Option<u64>, total: Option<u64>) -> Option<String> {
         Some(total) => format!("{done} of {}", rough_size(total)),
         None => format!("{done} downloaded"),
     })
+}
+
+#[cfg(test)]
+#[test]
+fn restore_reports_both_locations_if_undo_fails_during_the_exchange() {
+    let cause: Cause = serde_json::from_value(serde_json::json!({
+        "code":"restore_name_taken", "group":"disk", "module":"ck",
+        "values":{"module":{"id":"example"}, "path":"~/data/new", "undo":"~/undo", "stage":"~/stage"}
+    })).unwrap();
+    let sentence = reason(None, &cause);
+    assert!(sentence.contains("Something else already uses ~/data/new."));
+    assert!(sentence.contains("data from before lies in ~/undo, what was restored in ~/stage."));
+    assert!(sentence.contains("close the program"));
+}
+
+#[cfg(test)]
+#[test]
+fn restore_names_the_part_that_a_cause_of_ck_stands_at() {
+    let cause: Cause = serde_json::from_value(serde_json::json!({
+        "code":"folder_unreadable", "group":"disk", "module":"ck"
+    }))
+    .unwrap();
+    assert!(reason(Some("cingulate"), &cause).starts_with("Approvals: "));
+    assert!(reason(None, &cause).starts_with("this part: "));
 }
 
 #[cfg(test)]

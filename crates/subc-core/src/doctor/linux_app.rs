@@ -2,10 +2,10 @@ use std::fs::{self, File};
 use std::io;
 use std::path::Path;
 
+use cortexkit_release_index::kept;
 use cortexkit_release_index::linux::{
-    linux_release_floor, meets_linux_release_floor, read_kept_pair, LinuxPaths, LINUX_APP_ID,
+    linux_release_floor, meets_linux_release_floor, LinuxPaths, LINUX_APP_ID,
 };
-use cortexkit_release_index::{kept, verify_and_parse};
 use rustix::fs::{open, Mode, OFlags};
 use sha2::{Digest, Sha256};
 use subc_os::linux_app_child::kernel_can_launch;
@@ -71,15 +71,14 @@ fn host_status(
     kernel_can_launch: impl FnOnce() -> bool,
     ptrace_scope: impl FnOnce() -> Option<u32>,
 ) -> &'static str {
-    let pair = match read_kept_pair(index_root) {
-        Ok(pair) => pair,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+    let index = match crate::setup::kept_app::read_current(index_root) {
+        Ok((_, index)) => index,
+        Err(kept::ReadError::Settled(
+            kept::SettledError::CurrentAbsent | kept::SettledError::IncompleteGeneration,
+        )) => {
             return "the signed release index is missing; run `ck setup alfonso-desktop`.";
         }
         Err(_) => return invalid_index(),
-    };
-    let Ok(index) = verify_and_parse(&pair.bytes, &pair.signature) else {
-        return invalid_index();
     };
     let Some((component, asset)) = index
         .components
@@ -138,12 +137,14 @@ fn host_status(
 /// The versions under which the verified lists on this computer name `digest` as
 /// the app's program.
 fn kept_versions(index_root: &Path, target: Option<&str>, digest: &str) -> Vec<String> {
+    let keys = subc_daemon::release_trust::keys_for_kept(index_root);
     kept::generation_names(index_root)
         .unwrap_or_default()
         .iter()
-        .filter_map(|name| kept::read_generation(index_root, name).ok())
+        .filter_map(|name| kept::read_generation_with_next(index_root, name).ok())
+        .filter_map(|pair| subc_daemon::release_trust::verify_kept(&pair, &keys).ok())
         .filter_map(|pair| {
-            let component = pair.index.components.get(LINUX_APP_ID)?;
+            let component = pair.components.get(LINUX_APP_ID)?;
             let asset = component.assets.get(target?)?.get(LINUX_APP_ID)?;
             (asset.executable_sha256.as_deref() == Some(digest))
                 .then(|| component.version.clone())

@@ -31,6 +31,7 @@ const SURFACE_RETRY: Duration = Duration::from_secs(300);
 /// The card's request ended because the person is asked here. The card stands, and
 /// this is how soon the service listens to it again if the change still waits.
 pub(super) const ASKED_HERE: &str = "settings_card_asked_here";
+pub(super) const YIELDED: &str = "settings_card_yielded";
 const ASKED_HERE_RETRY: Duration = Duration::from_secs(30);
 /// Modules start together with the service. A card without the settings of one
 /// that isn't ready yet would differ from the card a surface still keeps.
@@ -100,6 +101,10 @@ impl OpenCard {
         self.base == base && files.agrees_on(&self.files, &self.covered)
     }
 
+    pub(super) fn sent_at(&self) -> Option<Instant> {
+        self.sent.as_ref().map(|sent| sent.sent_at())
+    }
+
     /// The card that stands on the surface after this request ended without an
     /// answer, if the surface keeps cards.
     fn leave_standing(&mut self) -> Option<StandingCard> {
@@ -130,6 +135,16 @@ pub(super) struct StandingCard {
     covered: Vec<PathBuf>,
     files: SettingsFiles,
     sent: super::phone::SentCard,
+}
+
+/// The plan of changes that no device can get a card for. It stays, so that Alfonso
+/// on this computer can show them and take the answer.
+pub(super) struct PlanHere {
+    digest: subc_config::Digest,
+    token: u64,
+    base: u64,
+    covered: Vec<PathBuf>,
+    files: SettingsFiles,
 }
 
 /// The files of one module in a plan and how many changes they hold.
@@ -213,8 +228,11 @@ pub(super) struct OneCard {
     pub(super) history: SettingsHistory,
     pub(super) open: Option<OpenCard>,
     pub(super) standing: Option<StandingCard>,
+    pub(super) here: Option<PlanHere>,
     /// When cards were taken back lately because their files changed.
     taken_back: Vec<Instant>,
+    /// Once triggered, the longer quiet time lasts until writing really stops.
+    waiting_after_many_withdrawals: bool,
 }
 
 /// How the open card's request ended. Never returns without an open card.
@@ -238,7 +256,9 @@ impl OneCard {
             history: SettingsHistory::default(),
             open: None,
             standing: None,
+            here: None,
             taken_back: Vec::new(),
+            waiting_after_many_withdrawals: false,
         }
     }
 
@@ -254,9 +274,13 @@ impl OneCard {
     pub(super) fn elapse(&mut self, now: Instant) {
         self.taken_back
             .retain(|at| now.saturating_duration_since(*at) < TAKEN_BACK_WITHIN);
-        let quiet = if self.taken_back.len() >= CARDS_TAKEN_BACK {
-            QUIET_PERIOD_AFTER_MANY
-        } else if self.open.is_some() {
+        if self.waiting_after_many_withdrawals || self.taken_back.len() >= CARDS_TAKEN_BACK {
+            self.waiting_after_many_withdrawals = self
+                .history
+                .elapse_after_many_writes(now, QUIET_PERIOD_AFTER_MANY);
+            return;
+        }
+        let quiet = if self.open.is_some() {
             QUIET_PERIOD_WITH_A_CARD
         } else {
             SETTINGS_QUIET_PERIOD
@@ -298,6 +322,57 @@ impl OneCard {
             if let Some(card) = self.standing.take() {
                 card.sent.withdraw(&self.runtime);
             }
+        }
+    }
+
+    /// Keep the plan for this computer in place of the one before.
+    async fn keep_here(&mut self, plan: PlanHere) {
+        let times = self.history.times(&plan.covered);
+        let (digest, token) = (plan.digest.clone(), plan.token);
+        let _ = config_work(self.runtime.clone(), ConfigWake::Delivery, move |owner| {
+            // The request for the card is over, its plan isn't.
+            owner.withdraw_settings_card(&digest, token, true)?;
+            owner.set_settings_change_times(&digest, times)
+        })
+        .await;
+        if let Some(earlier) = self.here.replace(plan) {
+            self.discard_plan(earlier.digest, earlier.token).await;
+        }
+    }
+
+    /// Let the plan for this computer go once it is over. If it went away by itself
+    /// while its files still wait, they get another one.
+    pub(super) async fn look_here(&mut self, now: Option<(u64, &SettingsFiles)>) {
+        let Some(here) = &self.here else {
+            return;
+        };
+        let agrees = now.is_some_and(|(base, files)| {
+            here.base == base && files.agrees_on(&here.files, &here.covered)
+        });
+        let stands = agrees && {
+            let (digest, token) = (here.digest.clone(), here.token);
+            config_work(self.runtime.clone(), ConfigWake::None, move |owner| {
+                owner.keep_settings_plan(&digest, token)
+            })
+            .await
+            .unwrap_or(true)
+        };
+        if !stands {
+            let here = self.here.take().expect("looked at it just now");
+            self.discard_plan(here.digest, here.token).await;
+            if agrees {
+                self.history.each(here.covered, Event::LookAgain);
+            }
+        }
+    }
+
+    pub(super) fn take_down_declined(&mut self, declined: &BTreeSet<PathBuf>) {
+        if let Some(card) = self
+            .standing
+            .take_if(|card| card.covered.iter().any(|path| declined.contains(path)))
+        {
+            card.sent.withdraw(&self.runtime);
+            self.runtime.free_settings_place();
         }
     }
 
@@ -384,6 +459,7 @@ impl OneCard {
         if kept {
             self.end_covered(&card, Decision::Kept);
         }
+        let asked_here = matches!(&result, Err(error) if error.code == ASKED_HERE);
         let now = Instant::now();
         let order = card.token;
         let ask_again = |after| Decision::WaitForDevice {
@@ -428,7 +504,19 @@ impl OneCard {
                 }
             }
         }
-        self.discard_plan(card.digest.clone(), card.token).await;
+        // Nobody but the person at this computer can answer now.
+        if !asked_here && self.history.waits_here(&card.covered) {
+            self.keep_here(PlanHere {
+                digest: card.digest.clone(),
+                token: card.token,
+                base: card.base,
+                covered: card.covered.clone(),
+                files: std::mem::take(&mut card.files),
+            })
+            .await;
+        } else {
+            self.discard_plan(card.digest.clone(), card.token).await;
+        }
         Some(card.base)
     }
 
@@ -559,6 +647,42 @@ impl OneCard {
         true
     }
 
+    /// End a project's turn without treating its unchanged files as a withdrawal
+    /// caused by an edit. A response the request already received still counts.
+    async fn give_turn(&mut self, exchange: bool) -> bool {
+        self.take_feedback();
+        let Some(card) = &mut self.open else {
+            return true;
+        };
+        if card.answered {
+            return false;
+        }
+        let keep = exchange
+            && card.keeps
+            && !self
+                .runtime
+                .other_settings_card_out(&card.digest)
+                .unwrap_or(true);
+        if !card.sent.as_mut().is_some_and(|sent| sent.give_place(keep)) {
+            return false;
+        }
+        let result = card_end(&mut self.open).await;
+        if !matches!(&result, Err(error) if error.code == YIELDED) {
+            self.card_ended(result).await;
+            return false;
+        }
+        let mut card = self.open.take().expect("the request gave up its place");
+        self.discard_plan(card.digest.clone(), card.token).await;
+        self.end_covered(&card, Decision::Withdrawn);
+        self.standing = if keep {
+            card.leave_standing()
+        } else {
+            self.runtime.free_settings_place();
+            None
+        };
+        true
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn open_card(
         &mut self,
@@ -570,6 +694,13 @@ impl OneCard {
         token: u64,
         surface: crate::config_gate::PhoneSurface,
     ) {
+        if let Some(here) = self
+            .here
+            .take_if(|here| here.covered.iter().all(|path| covered.contains(path)))
+        {
+            // The card has a plan of its own, also when both have the same digest.
+            self.discard_plan(here.digest, here.token).await;
+        }
         let times = self.history.times(&covered);
         let timed = digest.clone();
         // The status has one reason, for the files of the person and workspaces.
@@ -626,6 +757,8 @@ impl OneCard {
     /// Ask for the reviewed plan of `view`: for the files in `new`, together with
     /// those on the open card. `modules` has the module of every file, and `now`
     /// looks at the files once more: the review can have taken a while.
+    /// Returns whether another project's card gave its place to this one.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn ask(
         &mut self,
         view: subc_control::config::ConfigPlanView,
@@ -634,7 +767,8 @@ impl OneCard {
         modules: BTreeMap<PathBuf, String>,
         surface_seen: bool,
         now: impl Future<Output = Option<(u64, SettingsFiles)>>,
-    ) {
+        rotation: Option<(&mut OneCard, bool)>,
+    ) -> bool {
         let base = view.base_revision;
         let result = |current_base, result| Event::ReviewResult {
             base,
@@ -642,18 +776,30 @@ impl OneCard {
             result,
         };
         let current = self.current_base(base);
+        if view.nothing_to_approve {
+            self.history.each(new, result(current, Review::Kept));
+            return false;
+        }
         let open = self.open.as_ref().map(|card| card.digest.clone());
         let digest = view.digest.clone();
         let token = self.runtime.next_settings_request_order();
+        // Of a surface that has only just come, the changes that waited for it are
+        // missing here. The next look takes them together.
+        let surface = self
+            .handler
+            .config_phone_surface()
+            .await
+            .filter(|_| surface_seen);
         let (claimed, project) = (digest.clone(), self.project.clone());
+        let for_a_card = surface.is_some();
         let claimed = config_work(self.runtime.clone(), ConfigWake::None, move |owner| {
-            owner.claim_automatic_settings_plan(&claimed, token, project)
+            owner.claim_automatic_settings_plan(&claimed, token, project, for_a_card)
         })
         .await;
         let Ok(covered) = claimed else {
             self.history
                 .each(new, result(current, Review::Retry(Instant::now())));
-            return;
+            return false;
         };
         for path in &new {
             self.history.apply(
@@ -669,36 +815,66 @@ impl OneCard {
         let still_open = self.open.as_ref().map(|card| &card.digest) == open.as_ref();
         if !unchanged || !still_open {
             self.history.each(new, result(current, Review::Ready));
-        } else if view.plan.changeset.fields.len() > PHONE_CARD_MAX_CHANGES {
-            self.share_out_card(base, &modules, new, &view.plan.changeset.fields);
-        } else if let Some(surface) = self
-            .handler
-            .config_phone_surface()
-            .await
-            // Of a surface that has only just come, the changes that waited for
-            // it are missing here. The next look takes them together.
-            .filter(|_| surface_seen)
+        } else if view.plan.changeset.fields.is_empty()
+            && view.plan.changeset.launch_manifests.is_empty()
+            && view
+                .plan
+                .changeset
+                .policy_changes
+                .iter()
+                .all(|row| row["path"] == "reviewed_program")
         {
+            self.history.each(new, result(current, Review::Kept));
+        } else if let Some(surface) = surface {
+            if view.plan.changeset.fields.len() > PHONE_CARD_MAX_CHANGES {
+                self.share_out_card(base, &modules, new, &view.plan.changeset.fields);
+                self.discard_plan(digest, token).await;
+                return false;
+            }
             if self.make_room(base).await {
-                self.open_card(base, files, covered, modules, digest, token, surface)
-                    .await;
-                return;
+                let mut rotated = false;
+                let ready = if let Some((outgoing, exchange)) = rotation {
+                    if outgoing.open.is_none() {
+                        true
+                    } else if outgoing
+                        .give_turn(exchange && self.standing.is_none())
+                        .await
+                    {
+                        self.standing = outgoing.standing.take().or(self.standing.take());
+                        rotated = true;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    true
+                };
+                if ready {
+                    self.open_card(base, files, covered, modules, digest, token, surface)
+                        .await;
+                    return rotated;
+                }
             }
             self.history
                 .each(new, result(self.current_base(base), Review::Ready));
         } else {
-            self.history.each(
-                new,
-                result(
-                    current,
-                    Review::WaitForDevice {
-                        order: token,
-                        retry_at: Instant::now(),
-                    },
-                ),
-            );
+            let waits = Review::WaitForDevice {
+                order: token,
+                retry_at: Instant::now(),
+            };
+            self.history.each(new, result(current, waits));
+            self.keep_here(PlanHere {
+                digest,
+                token,
+                base,
+                covered,
+                files,
+            })
+            .await;
+            return false;
         }
         self.discard_plan(digest, token).await;
+        false
     }
 }
 

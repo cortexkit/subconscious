@@ -781,6 +781,10 @@ pub(crate) fn verify_private_dir_handle(file: &File) -> io::Result<()> {
     Security::query(file.as_raw_handle())?.verify(&User::current()?)
 }
 
+pub(crate) fn verify_current_owner_handle(file: &File) -> io::Result<()> {
+    Security::query(file.as_raw_handle())?.verify_owner(&User::current()?)
+}
+
 /// Check the owner of a regular file or directory without following its final
 /// component or requiring a private access control list. Accepts the token user, and
 /// SYSTEM and Administrators, who own what this user's elevated programs made.

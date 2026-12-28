@@ -2,6 +2,7 @@
 
 ## 0.52.44
 
+- On Windows a connection to the service waits a moment while its pipe is busy. Two programs that connected at the same instant could be told that the service isn't there.
 - Rust callers can read progress for one request and cancel it if the provider stops sending updates, without changing the call's deadline.
 
 ## 0.52.43

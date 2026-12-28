@@ -3,6 +3,7 @@
 ## 0.25.61
 
 - On Linux, undoing an update restarts the previous CortexKit menu if it was open. Updating or undoing from a terminal can restart the menu in the desktop session you are signed in to.
+- On Windows `ck` no longer reports that the service isn't there when another program connects at the same moment.
 - `ck config status` says when approval keys are waiting. The service asks before trusting a waiting key and no longer accepts a yes with a missing or wrong proof from an up-to-date Connected Devices.
 
 ## 0.25.60

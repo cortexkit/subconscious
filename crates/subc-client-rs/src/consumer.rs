@@ -6279,8 +6279,7 @@ struct WriteCommand {
     pending: Option<PendingKey>,
 }
 
-trait ConsumerStream: AsyncRead + AsyncWrite + Unpin + Send {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> ConsumerStream for T {}
+use subc_transport::LocalStream as ConsumerStream;
 
 struct OpenedConnection {
     stream: Box<dyn ConsumerStream>,
@@ -6317,14 +6316,13 @@ async fn open_connection(
             _ => "unsupported local endpoint".to_owned(),
         };
         crate::registration::check_consumer_dial()?;
-        let mut stream =
-            connect_local(&endpoint)
-                .await
-                .map_err(|source| ConsumerError::Connect {
-                    path: path.to_path_buf(),
-                    endpoint: label.clone(),
-                    source,
-                })?;
+        let mut stream = subc_transport::connect_local(&endpoint)
+            .await
+            .map_err(|source| ConsumerError::Connect {
+                path: path.to_path_buf(),
+                endpoint: label.clone(),
+                source,
+            })?;
         authenticate_client(&mut stream, &read.info, deadline)
             .await
             .map_err(|source| ConsumerError::Auth {
@@ -6348,25 +6346,6 @@ async fn open_connection(
             source,
         })?;
     open_connection_with_info(path, &conn, deadline).await
-}
-
-async fn connect_local(
-    endpoint: &connection_file::LocalEndpoint,
-) -> io::Result<Box<dyn ConsumerStream>> {
-    match endpoint {
-        #[cfg(unix)]
-        connection_file::LocalEndpoint::Unix { path } => {
-            Ok(Box::new(tokio::net::UnixStream::connect(path).await?))
-        }
-        #[cfg(windows)]
-        connection_file::LocalEndpoint::Pipe { name } => Ok(Box::new(
-            tokio::net::windows::named_pipe::ClientOptions::new().open(name)?,
-        )),
-        _ => Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "unsupported local endpoint kind",
-        )),
-    }
 }
 
 async fn open_connection_with_info(

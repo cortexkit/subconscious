@@ -39,8 +39,8 @@ use cortexkit_restore::{
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use subc_client_rs::{
-    async_trait, ConsumerError, ConsumerOptions, HandlerOutcome, HealthReport, ModuleHandle,
-    ModuleHandler, RequestCtx, ServeOptions, SubcConsumer,
+    async_trait, ConsumerOptions, HandlerOutcome, HealthReport, ModuleHandle, ModuleHandler,
+    RequestCtx, ServeOptions, SubcConsumer,
 };
 use subc_control::restore::{
     RestoreBackupReadyRequest, RestorePreparedRequest, RestoreRunReply, RestoreSeenBackup,
@@ -177,7 +177,7 @@ async fn answer(
     if let Some(run) = run {
         // As a real one does: the service says which step it is and which
         // folders count, not the caller.
-        let service = match connect_for_step().await {
+        let service = match SubcConsumer::connect_default_local(ConsumerOptions::default()).await {
             Ok(service) => service,
             Err(error) => return unknown(&format!("could not connect: {error}")),
         };
@@ -290,27 +290,6 @@ async fn answer(
             answer
         }
     }
-}
-
-async fn connect_for_step() -> Result<SubcConsumer, ConsumerError> {
-    #[cfg(windows)]
-    {
-        // A second pipe client can arrive before the daemon has created its
-        // next listening instance. That says nothing about the restore run.
-        const ERROR_PIPE_BUSY: i32 = 231;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            let result = SubcConsumer::connect_default_local(ConsumerOptions::default()).await;
-            if !matches!(&result, Err(ConsumerError::Connect { source, .. }) if source.raw_os_error() == Some(ERROR_PIPE_BUSY))
-                || tokio::time::Instant::now() >= deadline
-            {
-                return result;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
-    #[cfg(not(windows))]
-    SubcConsumer::connect_default_local(ConsumerOptions::default()).await
 }
 
 fn exchange(handoff: &Handoff, folder: &Path, data: &Path) {

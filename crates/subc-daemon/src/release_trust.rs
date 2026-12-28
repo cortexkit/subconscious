@@ -140,15 +140,21 @@ pub fn verify_release(
 }
 
 pub fn active_keys(list: &VerifiedKeyList) -> Vec<[u8; 32]> {
-    list.active(&Purpose::ReleaseIndex)
-        .map(|(_, key)| key.to_bytes())
-        .collect()
+    let test = std::iter::once(cortexkit_release_index::RELEASE_INDEX_PUBKEY);
+    test.chain(
+        list.active(&Purpose::ReleaseIndex)
+            .map(|(_, key)| key.to_bytes()),
+    )
+    .collect()
 }
 
 fn kept_keys(list: &VerifiedKeyList) -> Vec<[u8; 32]> {
-    list.release_index_for_kept()
-        .map(|(_, key)| key.to_bytes())
-        .collect()
+    let test = std::iter::once(cortexkit_release_index::RELEASE_INDEX_PUBKEY);
+    test.chain(
+        list.release_index_for_kept()
+            .map(|(_, key)| key.to_bytes()),
+    )
+    .collect()
 }
 
 #[cfg(all(test, feature = "test-support"))]

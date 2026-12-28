@@ -4,7 +4,8 @@
 use std::{
     collections::BTreeMap,
     ffi::OsString,
-    fs::{self, File},
+    fs::File,
+    io::{BufRead as _, Read as _},
     path::{Path, PathBuf},
 };
 
@@ -18,8 +19,8 @@ use cortexkit_restore::{
 use serde_json::json;
 use subc_client_rs::SubcConsumer;
 use subc_control::restore::{
-    CauseGroup, RestoreDriveRequest, RestoreFormatsRequest, RestoreNext, RestoreOpenStep,
-    RestoreOutcome, RestoreTodoRow,
+    CauseGroup, RestoreDriveAnswer, RestoreDriveRequest, RestoreFormatsRequest, RestoreNext,
+    RestoreOpenStep, RestoreOutcome, RestoreTodoRow,
 };
 
 use super::{
@@ -27,7 +28,7 @@ use super::{
     control, copy,
     cut::cut,
     host::Local,
-    journal::Journal,
+    journal::{DataBinding, Journal},
     plan::{Host as _, Installed},
     program,
     wait::{limit, Quiet},
@@ -42,8 +43,7 @@ struct Worker<'a> {
     folder: PathBuf,
     plan: Plan,
     installed_check: bool,
-    /// The journal was empty when this worker started.
-    new_record: bool,
+    record_lost: bool,
     installed: BTreeMap<String, Installed>,
 }
 
@@ -54,13 +54,35 @@ struct Wait {
 }
 
 pub(super) async fn work(host: &Local, run: &str) -> Result<(), Refusal> {
+    let refused = || {
+        Refusal::new(
+            "restore_sender_not_allowed",
+            "This connection can't make that restore request.",
+        )
+    };
+    let mut secret = String::new();
+    std::io::stdin()
+        .lock()
+        .take(65)
+        .read_line(&mut secret)
+        .map_err(|_| refused())?;
+    let secret = secret.strip_suffix('\n').ok_or_else(refused)?;
+    if secret.len() != 64
+        || !secret
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(refused());
+    }
     // The worker before this one may still be moving a file, and an update may
     // be under way. Neither takes long.
     let (_install, journal) = alone(host, run).await?;
     let service = &host.client;
     cut();
-    let drive = service
-        .restore_drive(&RestoreDriveRequest::new(run.into()))
+    let RestoreDriveAnswer { drive, record_lost } = service
+        .restore_drive_run(
+            &RestoreDriveRequest::new(run.into()).with_worker(secret.into(), journal.rows()),
+        )
         .await
         .map_err(control::explain)?;
     cut();
@@ -70,7 +92,7 @@ pub(super) async fn work(host: &Local, run: &str) -> Result<(), Refusal> {
     let mut worker = Worker {
         host,
         service,
-        new_record: journal.is_new(),
+        record_lost,
         journal,
         run,
         folder,
@@ -78,9 +100,27 @@ pub(super) async fn work(host: &Local, run: &str) -> Result<(), Refusal> {
         installed_check: drive.installed_check,
         installed,
     };
-    worker
-        .journal
-        .event("start", json!({"run":run,"plan_sha256":drive.plan_sha256}))?;
+    if worker.journal.rows() == 0 {
+        let bindings = worker
+            .plan
+            .modules
+            .iter()
+            .map(|row| {
+                let path = worker
+                    .installed
+                    .get(&row.module)
+                    .and_then(|part| part.data.as_deref());
+                let binding = path
+                    .map(DataBinding::read)
+                    .transpose()
+                    .map_err(|_| bad_folder())?;
+                Ok((row.module.as_str(), binding))
+            })
+            .collect::<Result<_, Refusal>>()?;
+        worker
+            .journal
+            .bind_data(run, &drive.plan_sha256, &bindings)?;
+    }
     let result = worker.go_on().await;
     if let Err(error) = &result {
         // This doesn't end the run. The service starts another worker.
@@ -120,12 +160,25 @@ impl Worker<'_> {
                 // `control::next` has waited already.
                 RestoreNext::Wait { .. } => (),
                 RestoreNext::Ready { opening } => {
-                    self.record_belongs(opening)?;
                     self.ready(opening).await?;
                 }
                 RestoreNext::Step { step } => {
-                    self.record_belongs(step.opening)?;
-                    let done = self.step(&step).await;
+                    let lost = self.record_lost
+                        && (step.step.phase == Phase::Undo
+                            || (step.step.phase == Phase::Place && step.attempt > 1));
+                    let done = if lost {
+                        Err(Refusal::new("record_lost", "CortexKit has lost the record of what was moved in this restore. Nothing else was moved."))
+                    } else {
+                        self.step(&step).await
+                    };
+                    if let Err(refusal) = &done {
+                        // The service gets a code. Which of several checks it was stands only here.
+                        let _ = self.journal.event(
+                            "refused",
+                            json!({"module":step.step.module, "phase":step.step.phase,
+                                "code":refusal.code, "said":refusal.message}),
+                        );
+                    }
                     self.done(step.opening, done.as_ref().err()).await?;
                 }
                 RestoreNext::End { outcome } => {
@@ -141,19 +194,16 @@ impl Worker<'_> {
         }
     }
 
-    /// The journal begins with the first opening. An empty one later on was lost,
-    /// and then nobody can say which files an earlier worker moved.
-    fn record_belongs(&mut self, opening: u64) -> Result<(), Refusal> {
-        if std::mem::take(&mut self.new_record) && opening > 1 {
-            self.journal.event("record_lost", json!({"run":self.run}))?;
-        }
-        Ok(())
-    }
-
     async fn done(&self, opening: u64, refusal: Option<&Refusal>) -> Result<(), Refusal> {
-        control::done(self.service, self.run, opening, refusal)
-            .await
-            .map_err(control::explain)
+        control::done(
+            self.service,
+            self.run,
+            opening,
+            self.journal.rows(),
+            refusal,
+        )
+        .await
+        .map_err(control::explain)
     }
 
     fn wait(&self, opening: u64) -> Wait {
@@ -169,11 +219,12 @@ impl Worker<'_> {
         &self,
         wait: &mut Wait,
         bytes: (Option<u64>, Option<u64>),
+        what: Option<&str>,
         sign: String,
         quiet: impl FnOnce() -> Refusal,
     ) -> Result<(), Refusal> {
         wait.quiet.saw(sign);
-        let stop = control::progress(self.service, self.run, wait.opening, bytes)
+        let stop = control::progress(self.service, self.run, wait.opening, bytes, what)
             .await
             .map_err(control::explain)?;
         if stop {
@@ -192,14 +243,22 @@ impl Worker<'_> {
         let mut wait = self.wait(opening);
         let mut refused = backup_run::ready(self.host, self.run).await.err();
         loop {
-            match control::done(self.service, self.run, opening, refused.as_ref()).await {
+            match control::done(
+                self.service,
+                self.run,
+                opening,
+                self.journal.rows(),
+                refused.as_ref(),
+            )
+            .await
+            {
                 Err(error)
                     if refused.is_none()
                         && control::error_body(&error)
                             .is_some_and(|body| body.code == "backup_not_ready") =>
                 {
                     refused = self
-                        .look(&mut wait, (None, None), String::new(), || {
+                        .look(&mut wait, (None, None), None, String::new(), || {
                             backup_run::not_ready()
                         })
                         .await
@@ -222,21 +281,21 @@ impl Worker<'_> {
         match step.phase {
             Phase::Here => {
                 let _writing = self.writing(&mut wait).await?;
-                self.here(&row).await
+                self.here(&row, open.opening).await
             }
             Phase::Prepare => self.prepare(&row, step, &mut wait).await,
             Phase::Check => {
                 let _writing = self.writing(&mut wait).await?;
-                self.check(&row, step).await
+                self.check(&row, step, open.opening).await
             }
             Phase::Place => {
                 let _writing = self.writing(&mut wait).await?;
-                self.place(&row, step).await
+                self.place(&row, step, open.opening).await
             }
             Phase::Start => self.started(&row, &mut wait).await,
             Phase::Undo => {
                 let _writing = self.writing(&mut wait).await?;
-                self.undo(&row, step).await
+                self.undo(&row, step, open.opening).await
             }
         }
     }
@@ -250,9 +309,25 @@ impl Worker<'_> {
         };
         let path = self.folder.join("writing.lock");
         let file = crate::setup::install_lock::open_lock_file(&path).map_err(|_| unavailable())?;
+        let mut waited = false;
         while file.try_lock().is_err() {
-            self.look(wait, (None, None), String::new(), unavailable)
-                .await?;
+            waited = true;
+            self.look(
+                wait,
+                (None, None),
+                Some(subc_control::restore::WAITING_FOR_RESTORE_COMMAND),
+                String::new(),
+                unavailable,
+            )
+            .await?;
+        }
+        if waited {
+            let stop = control::progress(self.service, self.run, wait.opening, (None, None), None)
+                .await
+                .map_err(control::explain)?;
+            if stop {
+                return Err(Refusal::new("stopped", "The restore was asked to stop."));
+            }
         }
         #[cfg(unix)]
         rustix::io::fcntl_setfd(&file, rustix::io::FdFlags::empty()).map_err(|_| unavailable())?;
@@ -297,7 +372,7 @@ impl Worker<'_> {
     }
 
     /// Whether what would be deleted here is still what the person confirmed.
-    async fn here(&mut self, row: &PlanModule) -> Result<(), Refusal> {
+    async fn here(&mut self, row: &PlanModule, opening: u64) -> Result<(), Refusal> {
         if row.how == How::Copy {
             return Ok(());
         }
@@ -308,8 +383,8 @@ impl Worker<'_> {
             row,
             self.run,
             Phase::Here,
-            None,
-            None,
+            (None, None),
+            (self.service, opening),
         )
         .await?;
         if self.plan.may_delete(&row.module, &answer.here_now).is_err() {
@@ -325,14 +400,21 @@ impl Worker<'_> {
     async fn prepare(
         &mut self,
         row: &PlanModule,
-        step: &Step,
+        _step: &Step,
         wait: &mut Wait,
     ) -> Result<(), Refusal> {
-        crate::setup::file_modes::create_private_directory(undo_folder(step)?)
-            .map_err(|_| bad_folder())?;
+        let prepared = backup_run::prepared_bytes(self.host, self.run, &row.module).await?;
+        let planned = self
+            .plan
+            .modules
+            .iter()
+            .filter_map(|row| row.bytes)
+            .try_fold(0_u64, u64::checked_add)
+            .unwrap_or(u64::MAX);
         let free = self.host.download_disk()?.free_bytes;
-        if let Some(needed) = row.bytes.filter(|needed| *needed > free) {
-            return Err(no_room(&row.module, needed, free));
+        let remaining = backup_run::missing_bytes(planned, prepared);
+        if remaining > free {
+            return Err(no_room(&row.module, remaining, free));
         }
         loop {
             let (done, total) = match backup_run::prepare(self.host, self.run, &row.module).await? {
@@ -350,7 +432,7 @@ impl Worker<'_> {
                 }
             }
             let sign = format!("{done:?} {total:?}");
-            self.look(wait, (done, total), sign, || {
+            self.look(wait, (done, total), None, sign, || {
                 Refusal::new("download_timed_out", "The download didn't go on for five minutes. Check your connection, then continue.").in_module(&row.module)
             })
             .await?;
@@ -362,16 +444,18 @@ impl Worker<'_> {
         row: &PlanModule,
         step: &Step,
     ) -> Result<cortexkit_restore::folder::Handoff, Refusal> {
-        copy::handoff(
+        let handoff = copy::handoff(
             step.folder.as_deref().ok_or_else(bad_folder)?,
             undo_folder(step)?,
             self.run,
             row,
             step.document_sha256.as_deref().ok_or_else(bad_folder)?,
-        )
+        )?;
+        copy::check_source(&handoff, &self.plan)?;
+        Ok(handoff)
     }
 
-    async fn check(&mut self, row: &PlanModule, step: &Step) -> Result<(), Refusal> {
+    async fn check(&mut self, row: &PlanModule, step: &Step, opening: u64) -> Result<(), Refusal> {
         let program = self.checked_program(row)?;
         if row.how == How::Copy {
             return self.checked_copy(row, step).await.map(drop);
@@ -385,8 +469,8 @@ impl Worker<'_> {
             row,
             self.run,
             Phase::Check,
-            folder,
-            undo,
+            (folder, undo),
+            (self.service, opening),
         )
         .await?;
         self.journal.event(
@@ -429,14 +513,12 @@ impl Worker<'_> {
         Ok((checked, data))
     }
 
-    async fn place(&mut self, row: &PlanModule, step: &Step) -> Result<(), Refusal> {
+    async fn place(&mut self, row: &PlanModule, step: &Step, opening: u64) -> Result<(), Refusal> {
+        self.check_bound_data(row, step)?;
         let program = self.checked_program(row)?;
-        let undo = undo_folder(step)?;
-        if row.how != How::Running {
-            if self.journal.active_placement(&row.module).is_some() {
-                return Err(journal_differs());
-            }
-            self.empty_undo_folder(undo)?;
+        let undo = made_undo_folder(step)?;
+        if row.how != How::Running && self.journal.active_placement(&row.module).is_some() {
+            return Err(journal_differs());
         }
         if row.how == How::Copy {
             let (checked, data) = self.checked_copy(row, step).await?;
@@ -463,8 +545,8 @@ impl Worker<'_> {
             row,
             self.run,
             Phase::Place,
-            folder,
-            Some(undo),
+            (folder, Some(undo)),
+            (self.service, opening),
         )
         .await?;
         let tasks = answer.todo.into_iter().enumerate().map(|(index, cause)| {
@@ -481,22 +563,6 @@ impl Worker<'_> {
         });
         let tasks = tasks.collect();
         self.add_tasks(tasks).await
-    }
-
-    /// Every try to place starts with an empty undo folder. What an earlier try
-    /// left in it is kept beside it, because a module may have run with that data.
-    fn empty_undo_folder(&self, undo: &Path) -> Result<(), Refusal> {
-        let used = match fs::read_dir(undo) {
-            Ok(mut found) => found.next().is_some(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(_) => return Err(bad_folder()),
-        };
-        if used {
-            let name = undo.file_name().ok_or_else(bad_folder)?.to_string_lossy();
-            let kept = undo.with_file_name(format!("{name}.{}", self.journal.next()));
-            fs::rename(undo, kept).map_err(|_| bad_folder())?;
-        }
-        crate::setup::file_modes::create_private_directory(undo).map_err(|_| bad_folder())
     }
 
     /// Wait until the module that the service has just started is back: it runs,
@@ -518,7 +584,7 @@ impl Worker<'_> {
                 Some(RestoredStatus::Pending { progress }) => format!("{live} {progress:?}"),
                 _ => String::new(),
             };
-            self.look(wait, (None, None), sign, || {
+            self.look(wait, (None, None), None, sign, || {
                 Refusal::new(
                     "start_timed_out",
                     "This part didn't finish starting with the backup's data.",
@@ -555,16 +621,13 @@ impl Worker<'_> {
         Ok(())
     }
 
-    async fn undo(&mut self, row: &PlanModule, step: &Step) -> Result<(), Refusal> {
+    async fn undo(&mut self, row: &PlanModule, step: &Step, opening: u64) -> Result<(), Refusal> {
         let Some(placement) = self.journal.active_placement(&row.module) else {
             // Without a placement nothing was moved, whatever the folders look like.
-            return if self.journal.was_lost() {
-                Err(journal_differs())
-            } else {
-                Ok(())
-            };
+            return Ok(());
         };
         let undo = undo_folder(step)?;
+        self.check_bound_data(row, step)?;
         let part = self.part(row)?;
         if row.how == How::Copy {
             let data = part.data.clone().ok_or_else(bad_folder)?;
@@ -572,19 +635,23 @@ impl Worker<'_> {
             let roots = copy::roots(&data, undo, self.run, placement)?;
             return self.journal.undo_placement(&row.module, placement, &roots);
         }
-        crate::setup::file_modes::create_private_directory(undo).map_err(|_| bad_folder())?;
+        made_undo_folder(step)?;
         let program = part.program.clone();
         let data = part.data.clone();
-        command(
-            &mut self.journal,
-            &program,
-            row,
-            self.run,
-            Phase::Undo,
-            None,
-            Some(undo),
-        )
-        .await?;
+        if !self.journal.command_undone(placement) {
+            command(
+                &mut self.journal,
+                &program,
+                row,
+                self.run,
+                Phase::Undo,
+                (None, Some(undo)),
+                (self.service, opening),
+            )
+            .await?;
+            self.journal
+                .event("command_undone", json!({"placement":placement}))?;
+        }
         if let Some(data) = &data {
             copy::put_answers_aside(data, undo).map_err(|_| bad_folder())?;
         }
@@ -592,10 +659,25 @@ impl Worker<'_> {
             .event("placement_undone", json!({"module":row.module}))?;
         Ok(())
     }
+
+    fn check_bound_data(&self, row: &PlanModule, step: &Step) -> Result<(), Refusal> {
+        let data = self.part(row)?.data.as_deref();
+        self.journal.check_data(&row.module, data)?;
+        if let Some(data) = data.filter(|_| step.storage.is_some()) {
+            check_storage(step, row, data)?;
+        }
+        Ok(())
+    }
 }
 
 fn undo_folder(step: &Step) -> Result<&Path, Refusal> {
     step.undo.as_deref().ok_or_else(bad_folder)
+}
+
+fn made_undo_folder(step: &Step) -> Result<&Path, Refusal> {
+    let path = undo_folder(step)?;
+    subc_os::open_directory_nofollow_all(path).map_err(|_| bad_folder())?;
+    Ok(path)
 }
 
 fn task_id(text: &str) -> String {
@@ -623,8 +705,13 @@ fn check_storage(step: &Step, module: &PlanModule, data: &Path) -> Result<(), Re
         .as_str()
         .map(Path::new)
         .ok_or_else(bad_folder)?;
-    if !data.is_absolute() || path.parent() != Some(data) {
-        return Err(bad_folder());
+    if !data.is_absolute()
+        || super::host::resolve_data_root(path.parent().ok_or_else(bad_folder)?)
+            .as_deref()
+            .ok()
+            != Some(data)
+    {
+        return Err(super::journal::data_moved(&module.module));
     }
     Ok(())
 }
@@ -635,8 +722,8 @@ async fn command(
     row: &PlanModule,
     run: &str,
     phase: Phase,
-    folder: Option<&Path>,
-    undo: Option<&Path>,
+    (folder, undo): (Option<&Path>, Option<&Path>),
+    (service, opening): (&SubcConsumer, u64),
 ) -> Result<Answer, Refusal> {
     let bad_answer = || {
         Refusal::new(
@@ -661,8 +748,22 @@ async fn command(
         _ => return Err(bad_answer()),
     }
     args.extend(["--run".into(), run.into(), "--json".into()]);
-    let answer = match program::invoke(program.into(), args).await {
+    let stop = async {
+        loop {
+            if matches!(
+                control::progress(service, run, opening, (None, None), None).await,
+                Ok(true)
+            ) {
+                return;
+            }
+            tokio::time::sleep(control::LOOK_AGAIN).await;
+        }
+    };
+    let answer = match program::invoke_until(program.into(), args, stop).await {
         Ok(answer) => answer,
+        Err(said) if said.stopped => {
+            return Err(Refusal::new("stopped", "The restore was asked to stop."))
+        }
         Err(said) => {
             let said = json!({"module":row.module, "phase":phase, "said":said});
             journal.event("bad_answer", said)?;

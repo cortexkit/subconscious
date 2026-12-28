@@ -318,15 +318,7 @@ fn plain_row(entry: &ActivityEntry, verbose: bool) -> Vec<String> {
 // Keep Unicode text readable, but never let ledger text inject terminal controls
 // or split a table row. JSON serialization separately escapes control characters.
 pub(super) fn cell(text: &str) -> String {
-    text.chars()
-        .flat_map(|ch| {
-            if ch.is_control() {
-                ch.escape_default().collect::<Vec<_>>()
-            } else {
-                vec![ch]
-            }
-        })
-        .collect()
+    subc_core::terminal_text::one_line(text)
 }
 
 fn timestamp(at_ms: u64) -> String {

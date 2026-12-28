@@ -96,7 +96,7 @@ fn start_project_daemon(root: &Path) -> LiveDaemon {
         .env_remove("DBUS_SESSION_BUS_ADDRESS")
         .stdin(Stdio::null())
         .stderr(Stdio::inherit());
-    let child = clean_module_env(&mut command).spawn().unwrap();
+    let child = crate::spawn_when_free(clean_module_env(&mut command));
     LiveDaemon {
         child,
         runtime_dir,

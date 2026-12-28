@@ -264,9 +264,9 @@ fn config_program_question_refuses_a_cortexkit_module() {
         .err()
         .expect("CortexKit modules must not get a program question");
     assert_eq!(error.code, "approval_surface_unavailable");
-    assert!(error.detail.contains(
-        "Run ck upgrade to put CortexKit's version back, or approve it on a paired phone."
-    ));
+    assert!(error
+        .detail
+        .contains("Run ck upgrade to put CortexKit's version back."));
 }
 
 #[test]
@@ -413,7 +413,10 @@ fn a_program_plan_approves_the_files_of_one_module_and_nothing_that_waits_beside
         assert!(subc_config::plan_member(member).is_some(), "{member}");
     }
     // Pages that show changed settings don't take this plan for one of them.
-    assert_eq!(owner.lock().unwrap().gate.pending_file_plan("a"), None);
+    let state = owner.lock().unwrap();
+    let base_revision = state.store.loaded_admission_state().1.base_revision;
+    assert_eq!(state.gate.pending_file_plan("a", base_revision), None);
+    drop(state);
 
     let attempt = begin(&owner, &view).unwrap();
     // A settings file may change while the person reads, and waits then, too.

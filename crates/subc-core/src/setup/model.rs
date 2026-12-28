@@ -488,6 +488,7 @@ pub struct SetupObserved {
     pub available_core_version: Option<String>,
     pub(super) release_versions: BTreeMap<Component, String>,
     pub(super) installed_versions: BTreeMap<Component, String>,
+    pub(super) listed_synapse_is_known_unsupported: bool,
     /// The index's Claustrum release tag and parsed version, if listed.
     pub(crate) claustrum_release: Option<(String, Option<CoreVersion>)>,
     /// Whether both vault binaries are already present and owned.
@@ -560,6 +561,7 @@ impl SetupObserved {
             available_core_version: None,
             release_versions: BTreeMap::new(),
             installed_versions: BTreeMap::new(),
+            listed_synapse_is_known_unsupported: false,
             claustrum_release: None,
             claustrum_binaries_owned: false,
             owned_auth_version: None,

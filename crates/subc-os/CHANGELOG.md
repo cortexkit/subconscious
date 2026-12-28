@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.99
+
+- Add moves that do not replace existing entries, and a directory flush for durable local restore operations.
+- On Windows, send Ctrl-Break to an owned child started in a new console process group.
+
+- On Windows, remove known directory trees relative to a retained handle. Directory enumeration and deletion use the opened handles and never descend through reparse points.
+
 ## 0.1.98
 
 - Add `system_id::current()` to read the computer's own id without starting a program. Containers have no id for this purpose, nor has a Linux computer whose id systemd makes anew at each start, and the value is redacted in Debug output.

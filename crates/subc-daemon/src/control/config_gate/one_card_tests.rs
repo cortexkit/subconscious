@@ -256,6 +256,15 @@ async fn config_one_card_a_file_that_keeps_changing_gets_fewer_cards() {
             .unwrap();
         assert_eq!(taken_back.header.ty, FrameType::Cancel);
     }
+    for _ in 0..(12 * 60 / 5) {
+        change(&fixture);
+        assert!(
+            next_frame(&mut fixture, Duration::from_secs(5))
+                .await
+                .is_none(),
+            "only three cards while the file keeps changing"
+        );
+    }
     let early = next_frame(&mut fixture, Duration::from_secs(9 * 60)).await;
     assert!(
         early.is_none(),
@@ -308,14 +317,12 @@ async fn apply_here(
     fixture.apply().await.unwrap()
 }
 
-/// A person at this computer needn't look for the phone when the card is out. A
-/// no here leaves the card standing, and it can still be answered.
 #[tokio::test]
-async fn config_one_card_can_be_answered_at_this_computer_meanwhile() {
+async fn config_one_card_declined_here_goes_away_without_changing_the_file() {
     let mut fixture = rig(true).await;
     let worker = start(&fixture).await;
     write(&fixture, A, "{\"limit\":2}");
-    let (_, card) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    let (corr, card) = next_card(&mut fixture, Duration::from_secs(60)).await;
     let refused = apply_here(&mut fixture, &card, ProviderResult::Declined)
         .await
         .unwrap_err();
@@ -325,28 +332,53 @@ async fn config_one_card_can_be_answered_at_this_computer_meanwhile() {
         "{\"limit\":2}",
         "only a no on the card puts the file back"
     );
-    // The surface isn't told to take the card away. It gets the request again.
-    let (corr, again) = next_card(&mut fixture, Duration::from_secs(60)).await;
-    assert_eq!(again.plan_digest, card.plan_digest);
-    assert_eq!(again.replaces, None);
-
-    apply_here(&mut fixture, &again, ProviderResult::Approved)
+    let taken_down = next_frame(&mut fixture, Duration::from_secs(20))
         .await
-        .unwrap();
-    let taken_down = next_frame(&mut fixture, Duration::from_secs(60))
-        .await
-        .unwrap();
+        .expect("a terminal no takes down the card");
     assert_eq!(taken_down.header.ty, FrameType::Cancel);
     assert_eq!(taken_down.header.corr, corr);
+    assert_eq!(waiting_changes(&fixture).await, 1);
+    assert!(next_frame(&mut fixture, NOTHING_COMES).await.is_none());
+
+    write(&fixture, B, "{\"limit\":3}");
+    let (other_corr, other) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    assert_eq!(
+        modules(&other),
+        ["b"],
+        "only the plan's files were declined"
+    );
+    reply(&fixture, other_corr, &other, ConsentDecision::Declined);
+    assert!(next_frame(&mut fixture, NOTHING_COMES).await.is_none());
+
+    apply_here(&mut fixture, &card, ProviderResult::Approved)
+        .await
+        .unwrap();
     let approved = fixture.owner.approved_snapshot().unwrap().modules;
     assert_eq!(approved["a"].effective["limit"], 2);
-    assert!(
-        next_frame(&mut fixture, Duration::from_secs(600))
-            .await
-            .is_none(),
-        "nothing is asked twice"
-    );
+    write(&fixture, A, "{\"limit\":4}");
+    let (_, updated) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    assert_eq!(modules(&updated), ["a"]);
     stop(fixture, worker).await;
+}
+
+#[tokio::test]
+async fn config_one_card_unanswered_here_retries_the_card() {
+    for reason in ["timeout", "not_authenticated"] {
+        let mut fixture = rig(true).await;
+        let worker = start(&fixture).await;
+        write(&fixture, A, "{\"limit\":2}");
+        let (_, card) = next_card(&mut fixture, Duration::from_secs(60)).await;
+        apply_here(
+            &mut fixture,
+            &card,
+            ProviderResult::ProviderError { reason },
+        )
+        .await
+        .unwrap_err();
+        let (_, again) = next_card(&mut fixture, Duration::from_secs(60)).await;
+        assert_eq!(again.plan_digest, card.plan_digest);
+        stop(fixture, worker).await;
+    }
 }
 
 #[tokio::test]
@@ -619,9 +651,134 @@ async fn config_one_card_without_a_device_asks_again_every_five_minutes() {
     let (corr, card) = next_card(&mut fixture, Duration::from_secs(60)).await;
     fixture.reject(corr, error_codes::APPROVAL_SURFACE_UNAVAILABLE);
     let refused = Instant::now();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    // Connected Devices runs, but nobody has paired a device. The person at this
+    // computer is the only one who can answer.
+    let (_, shown) = shown_here(&fixture).await.expect("the plan must stay");
+    assert_eq!(shown.digest, card.plan_digest);
     let (_, again) = next_card(&mut fixture, Duration::from_secs(400)).await;
     assert!(refused.elapsed() >= Duration::from_secs(300));
     assert_eq!(again.plan_digest, card.plan_digest);
+    stop(fixture, worker).await;
+}
+
+/// The one plan that the rows of the modules name, with those modules, as an app on
+/// this computer finds it.
+async fn shown_here(
+    fixture: &Fixture,
+) -> Option<(Vec<String>, subc_control::config::ConfigPlanView)> {
+    let reply = fixture
+        .owner
+        .settings_modules(["a".to_owned(), "b".to_owned()].into())
+        .unwrap();
+    let ConfigControlResponse::Modules { modules, .. } = reply else {
+        panic!("expected config.modules")
+    };
+    let rows: Vec<_> = modules
+        .into_iter()
+        .filter_map(|row| Some((row.module_id, row.pending_plan?)))
+        .collect();
+    let (_, digest) = rows.first()?;
+    assert!(rows.iter().all(|(_, other)| other == digest), "{rows:?}");
+    let view = fixture.owner.plan_get(digest).unwrap();
+    Some((rows.into_iter().map(|(module, _)| module).collect(), view))
+}
+
+#[tokio::test]
+async fn config_one_card_that_no_device_can_get_stays_for_this_computer() {
+    let fixture = rig(true).await;
+    fixture
+        .handler
+        .registry
+        .deregister_connection(PHONE)
+        .unwrap();
+    let worker = start(&fixture).await;
+    write(&fixture, A, "{\"limit\":2}");
+    tokio::time::sleep(Duration::from_secs(40)).await;
+    let (_, first) = shown_here(&fixture).await.expect("the change is shown");
+    let files = &first.settings_file_change.as_ref().unwrap().files;
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, path(&fixture, A));
+    assert!(first.settings_last_changed_ms.is_some());
+    assert_eq!(
+        reason(&fixture).as_deref(),
+        Some("no approving device to send the card to")
+    );
+
+    // The next change joins it: there is one plan with everything that waits.
+    write(&fixture, B, "{\"limit\":3}");
+    tokio::time::sleep(Duration::from_secs(40)).await;
+    let (_, both) = shown_here(&fixture).await.unwrap();
+    assert_ne!(both.digest, first.digest);
+    assert_eq!(both.settings_file_change.as_ref().unwrap().files.len(), 2);
+    assert!(fixture.owner.plan_get(&first.digest).is_err());
+
+    // A plan that somebody asks for, as `ck config plan` does, has no such words.
+    // Whether it has another digest or this one, the rows go on naming the service's.
+    let (tx, _rx) = mpsc::channel(1);
+    let ctx = RouteCtx {
+        connection_id: CALLER,
+        egress: crate::FrameSink::new(tx),
+    };
+    let frame = Frame::build(FrameType::Request, control_flags(), 0, 0, 42, Vec::new()).unwrap();
+    let request = serde_json::from_value(json!({"op":"config.plan"})).unwrap();
+    let reply = fixture
+        .handler
+        .execute_config_request(&ctx, &frame, fixture.owner.clone(), request)
+        .await
+        .unwrap();
+    let ConfigControlResponse::Plan { view: asked } = reply else {
+        panic!("expected config.plan")
+    };
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let (_, still) = shown_here(&fixture).await.unwrap();
+    assert_eq!(still.settings_file_change.as_ref().unwrap().files.len(), 2);
+    assert!(fixture.owner.plan_get(&asked.digest).is_ok());
+
+    // It waits as long as the change does.
+    tokio::time::sleep(LONGER_THAN_AN_UNUSED_PLAN).await;
+    tokio::time::sleep(LONGER_THAN_AN_UNUSED_PLAN).await;
+    assert_eq!(shown_here(&fixture).await.unwrap().1.digest, both.digest);
+
+    // An answer to something else changes what the files are compared with.
+    set_here(&fixture, "b", "/other", 5).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let (_, renewed) = shown_here(&fixture).await.expect("still waits");
+    assert_eq!(
+        renewed.settings_file_change.as_ref().unwrap().files.len(),
+        2
+    );
+    approve_here(&fixture, &renewed);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(shown_here(&fixture).await.is_none());
+    let approved = fixture.owner.approved_snapshot().unwrap().modules;
+    assert_eq!(approved["a"].effective["limit"], 2);
+    assert_eq!(approved["b"].effective["limit"], 3);
+
+    // "Undo" puts the file back.
+    let before = read(&fixture, B);
+    write(&fixture, B, "{\"limit\":4,\"other\":5}");
+    tokio::time::sleep(Duration::from_secs(40)).await;
+    let (_, undo) = shown_here(&fixture).await.unwrap();
+    let request = ConfigControlRequest::Revert {
+        digest: undo.digest,
+    };
+    fixture
+        .handler
+        .execute_config_request(&ctx, &frame, fixture.owner.clone(), request)
+        .await
+        .unwrap();
+    assert_eq!(read(&fixture, B), before);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(shown_here(&fixture).await.is_none());
+
+    // Put back by hand, nothing waits.
+    write(&fixture, B, "{\"limit\":4,\"other\":5}");
+    tokio::time::sleep(Duration::from_secs(40)).await;
+    assert!(shown_here(&fixture).await.is_some());
+    write(&fixture, B, &before);
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(shown_here(&fixture).await.is_none());
     stop(fixture, worker).await;
 }
 

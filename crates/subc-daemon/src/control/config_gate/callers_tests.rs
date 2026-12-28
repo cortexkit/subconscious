@@ -548,6 +548,32 @@ async fn config_a_file_with_an_undeclared_setting_gets_no_question() {
     fixture.stop().await;
 }
 
+/// A server without Alfonso and without a phone has only this question.
+#[tokio::test]
+async fn config_a_setting_that_restarts_its_part_can_be_asked_about() {
+    for (apply, says) in [
+        ("module_restart", "The part restarts for it."),
+        ("daemon_restart", "after the CortexKit service restarts"),
+        ("live", "It counts at once."),
+    ] {
+        let fixture = rig_with(json!({
+            "limit":{"type":"integer","description":"Limit","default":1},
+            "pool":{"type":"integer","description":"Pool","default":1,"x-ck-apply":apply}
+        }))
+        .await;
+        let counter = prompts(&fixture);
+        let digest = plan_edits(&fixture, "b", [("/pool".to_owned(), json!(5))]).await;
+        let refused = ask(&fixture, ConfigControlRequest::Apply { digest })
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "approval_declined", "{apply}");
+        assert_eq!(counter.count(), 1, "{apply}");
+        let question = counter.last_question();
+        assert!(question.contains(says), "{question}");
+        fixture.stop().await;
+    }
+}
+
 #[tokio::test]
 async fn config_at_open_a_persons_own_changes_apply_without_a_question() {
     let mut fixture = open_rig(65).await;

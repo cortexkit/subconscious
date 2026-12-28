@@ -1,8 +1,10 @@
 //! Read-only index resolution for the first-install handoff.
 
-use std::{ffi::OsString, time::Duration};
+use std::{
+    ffi::OsString,
+    time::{Duration, Instant},
+};
 
-use cortexkit_release_index::{RELEASE_INDEX_KEY_GENERATION, RELEASE_INDEX_PUBKEY};
 use ureq::{
     http::{header, Response, Uri},
     tls::RootCerts,
@@ -13,9 +15,10 @@ use super::{
     bootstrap_error::{BootstrapError, BootstrapErrorClass},
     download_watch::{CONNECT, RETRIES, STILL},
     internet::{self, is_unknown_issuer, tls_config},
+    key_list,
     release_index::{
-        unix_now_ms, verify_fresh_index, SignedIndex, DEFAULT_RELEASE_INDEX_URL,
-        INSTALL_INDEX_DEADLINE, SIGNATURE_HEADER,
+        remaining, unix_now_ms, verify_fresh_index, Signatures, SignedIndex,
+        DEFAULT_RELEASE_INDEX_URL, INSTALL_INDEX_DEADLINE, NEXT_SIGNATURE_HEADER, SIGNATURE_HEADER,
     },
 };
 
@@ -28,9 +31,10 @@ pub(super) fn fetch(allow_test_source: bool) -> Result<SignedIndex, BootstrapErr
 
 pub(super) struct Source {
     url: Uri,
-    key: [u8; 32],
+    key: Option<[u8; 32]>,
     /// For the list, which is small: its whole answer has a limit.
     agent: ureq::Agent,
+    list_deadline: Duration,
     /// For programs: a slow connection may take its time, a silent one may not.
     patient: ureq::Agent,
     /// How often a program's download starts again after it broke off.
@@ -119,8 +123,9 @@ impl Source {
                 };
                 return Ok(Self {
                     url,
-                    key,
+                    key: Some(key),
                     agent: agent(list),
+                    list_deadline: waits.list,
                     patient: agent(patient),
                     retries: waits.retries,
                     isolated: true,
@@ -132,8 +137,9 @@ impl Source {
 
         Ok(Self {
             url: http_uri(DEFAULT_RELEASE_INDEX_URL).map_err(BootstrapError::unavailable)?,
-            key: RELEASE_INDEX_PUBKEY,
+            key: None,
             agent: internet::agent(list),
+            list_deadline: waits.list,
             patient: internet::agent_that_notices_silence(patient, waits.still),
             retries: waits.retries,
             isolated: false,
@@ -145,40 +151,46 @@ impl Source {
     }
 
     pub(super) fn fetch_index(&self) -> Result<SignedIndex, BootstrapError> {
+        let started = Instant::now();
         let now_ms = unix_now_ms();
         let mut response = self.ask(&self.agent, &self.url)?;
-        let signature = response
-            .headers()
-            .get_all(SIGNATURE_HEADER)
-            .iter()
-            .next_back()
-            .and_then(|value| value.to_str().ok())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                BootstrapError::new(
-                    BootstrapErrorClass::ListUnusable,
-                    "the release index has no valid signature header",
-                )
-            })?
-            .to_owned();
-        let bytes = response.body_mut().read_to_vec().map_err(source_error)?;
-        let index = verify_fresh_index(
-            &bytes,
-            &signature,
-            &self.url.to_string(),
-            &self.key,
-            RELEASE_INDEX_KEY_GENERATION,
-            now_ms,
-        )
-        .map_err(|error| {
+        let url = self.url.to_string();
+        let unusable = |error: super::release_index::IndexRefusal| {
             BootstrapError::new(BootstrapErrorClass::ListUnusable, error.to_string())
-        })?;
-        Ok(SignedIndex {
+        };
+        let headers = response.headers();
+        if !headers.contains_key(SIGNATURE_HEADER) {
+            return Err(BootstrapError::new(
+                BootstrapErrorClass::ListUnusable,
+                "the release index has no valid signature header",
+            ));
+        }
+        let signatures = Signatures::from_headers(
+            [SIGNATURE_HEADER, NEXT_SIGNATURE_HEADER]
+                .into_iter()
+                .flat_map(|name| {
+                    headers
+                        .get_all(name)
+                        .into_iter()
+                        .map(move |value| (name, value.to_str().unwrap_or_default()))
+                }),
+            &url,
+        )
+        .map_err(unusable)?;
+        let bytes = response.body_mut().read_to_vec().map_err(source_error)?;
+        if let Some(key) = self.key {
+            let index =
+                verify_fresh_index(&bytes, &signatures, &url, &[key], now_ms).map_err(unusable)?;
+            return Ok(signatures.with_index(bytes, index));
+        }
+        key_list::index::verify_system(
             bytes,
-            signature,
-            index,
-        })
+            signatures,
+            &url,
+            now_ms,
+            remaining(started, self.list_deadline),
+        )
+        .map_err(unusable)
     }
 
     /// Starts the download of a program, for as long as something arrives.
@@ -310,13 +322,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn production_source_is_fixed_and_uses_the_embedded_key() {
+    fn production_source_is_fixed_and_has_no_explicit_test_key() {
         let source = Source::select(false, INSTALL_INDEX_DEADLINE, |name| {
             panic!("production consulted {name}")
         })
         .unwrap();
         assert_eq!(source.url, "https://cortexkit.io/releases/v1/index.json");
-        assert_eq!(source.key, RELEASE_INDEX_PUBKEY);
+        assert_eq!(source.key, None);
         assert!(!source.preserves_test_source());
 
         let config = source.agent.config();

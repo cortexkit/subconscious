@@ -68,6 +68,7 @@ pub(in crate::setup) fn signed(time: u64, binaries: &[(&str, &[u8])]) -> SignedI
     SignedIndex {
         bytes,
         signature,
+        next_signature: None,
         index,
     }
 }

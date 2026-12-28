@@ -11,9 +11,11 @@ use serde_json::json;
 use subc_protocol::{manifest::Concurrency, ErrorBody, Flags, FLAG_SUBSCRIPTION, PROTOCOL_VERSION};
 use tokio::sync::mpsc;
 
+mod source;
 mod undo;
 
 const RUN: &str = "rr_0123456789abcdef0123456789abcdef";
+const SECRET: &str = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
 
 struct Fixture {
     root: cortexkit_test_support::ScratchDir,
@@ -37,16 +39,24 @@ impl Fixture {
         let store = ConfigStore::open_digest_only_for_tests(
             StoreRoot::from_service_definition(settings.clone()).unwrap(),
         );
+        Self::open_store(root, store)
+    }
+
+    fn open_store(
+        root: &cortexkit_test_support::ScratchDir,
+        store: ConfigStore,
+    ) -> (ControlHandler, Arc<RuntimeOwner>) {
         let owner = Arc::new(RuntimeOwner::new(
             "test".into(),
             store,
             ConfigCapturer {
                 fleet: Default::default(),
-                daemon_path: settings,
+                daemon_path: root.join("settings"),
                 config_home: root.to_path_buf(),
                 projects: Arc::new(OfflineProjectRegistry),
             },
         ));
+        owner.restore.set_fence_root(root.to_path_buf());
         let supervisor = SupervisorHandle::new();
         supervisor.install_binding_retirement(&owner);
         let handler = ControlHandler::default()
@@ -137,6 +147,17 @@ impl Fixture {
             .edit_restore(|records| records.confirm(&plan, RUN.into(), now, now))
             .unwrap();
     }
+
+    async fn bind_worker(&self, ctx: &RouteCtx) {
+        self.owner.restore.new_worker(RUN.into(), SECRET.into());
+        let replies = self
+            .restore(
+                ctx,
+                json!(RestoreDriveRequest::new(RUN.into()).with_worker(SECRET.into(), 0)),
+            )
+            .await;
+        assert_eq!(replies[0].header.ty, FrameType::Response);
+    }
 }
 
 /// One installed module whose data `ck` copies while the module is stopped.
@@ -181,10 +202,7 @@ async fn held_computer_refuses_restore_begin_and_the_next_step_of_a_confirmed_ru
         code(f.restore(&direct, json!({"op": RESTORE_BEGIN})).await, hold);
 
         f.confirm();
-        let replies = f
-            .restore(&direct, json!({"op": RESTORE_DRIVE, "run": RUN}))
-            .await;
-        assert_eq!(replies[0].header.ty, FrameType::Response);
+        f.bind_worker(&direct).await;
         code(
             f.restore(&direct, json!({"op": RESTORE_NEXT, "run": RUN}))
                 .await,
@@ -232,7 +250,7 @@ async fn idle_restore_watch_only_reads_after_a_commit() {
         f.owner
             .edit_restore(|records| {
                 records.confirm(&plan, run.into(), now, now)?;
-                records.stop(run, f.root.path(), false, now)?;
+                records.stop(run, false, now)?;
                 records.dismiss(run, now)?;
                 Ok(())
             })
@@ -249,8 +267,7 @@ async fn phone_restore_bridge_can_read_status_watch_and_tick_core_todos() {
     let f = Fixture::new();
     f.confirm();
     let (direct, _direct_rx) = f.connection(1, None, false);
-    f.restore(&direct, json!({"op": RESTORE_DRIVE, "run":RUN}))
-        .await;
+    f.bind_worker(&direct).await;
     let add = f.restore(&direct, json!({"op": RESTORE_TODO_ADD, "run":RUN, "rows":[
         {"id":"review-settings", "module":"ck", "code":"review_settings", "group":"settings", "values":{}, "done":false}
     ]})).await;
@@ -362,6 +379,11 @@ async fn enabled_restore_is_advertised_in_describe_and_hello_capabilities() {
         .unwrap()
         .iter()
         .any(|cap| cap == RESTORE_RUN_CAPABILITY));
+    assert!(body["subc_ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|op| op == RESTORE_SOURCE));
 }
 
 #[tokio::test]

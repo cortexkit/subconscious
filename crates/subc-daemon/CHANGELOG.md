@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.80.0
+
+- With Settings protection on, "Verify it's you" can ask about a personal setting that restarts its part or counts only after a restart. The plan carried a second table of these settings in its `review`, and with anything in there the question was refused. The table is gone. The list of the parts that the plan restarts (`module_transitions`) and each field's `apply` say the same. Making such a setting stricter still needs a yes.
+- **Alfonso shows a settings change that waits, also after Settings protection was turned off and on again.** `config.modules` and `config.watch` named a leftover plan on every module (`pending_plan`), and an app that looks for the one plan that waits found two and showed none. A row names only a plan of changed files that can still be approved.
+- **On a computer without a phone or a second computer, Alfonso shows a settings change that waits.** The service made a plan for a card, found nobody to send it to and threw the plan away, so no app could show the change. The plan now stays for as long as the change waits: `config.modules` and `config.watch` name it as `pending_plan`, and `config.plan_get` returns it with `settings_file_change`. The same goes for a project's file that a Fonso changed.
+- The question about such a setting says "The part restarts for it." It said "It counts after its next start", although the service restarts the part at once.
+- Declining a settings change at this computer takes its card off paired devices without changing the files. You can still apply or revert the change in the terminal.
+- A changed settings file still shows up in status, but no card is sent for a plan without rows.
+- After eight hours, an unanswered project settings card gives its place to another project whose card is ready.
+- After a file takes back its third card in an hour, the next card waits until the writing has stopped for ten full minutes, even if the file keeps changing for hours.
+- The service checks kept release lists against the installation's signed list of signing keys. Programs already installed can still be recognized after their signing key is retired, but not after it is marked compromised.
+- Flush the new restore undo folder and its parents before handing it to the worker. Never replace a folder already at the name used to keep an earlier attempt.
+- A stop request that reaches a module's restore program does not also cancel the recovery that takes its changes back.
+- In restore test builds, accept only the worker started by the service, and keep the worker's acknowledged journal length in the restore record. The service creates and records undo folders before placement.
+- Keep an interrupted undo going in the same direction. A later restore only ends an earlier Undo when it places data, and retention uses elapsed time counted at periodic checks.
+- Keep modules with unfinished data changes stopped even if the settings record is lost. Persist the list of modules waiting to start, and recover the unfinished step if a worker fails to stop.
+- On Windows, clean up retained undo trees without following reparse points, and delete entries through checked handles.
+- In test builds that offer restores, verify the backup and account facts from the modules that know them, before asking for approval and again before recording a run.
+
 ## 0.79.0
 
 - The question of a module names Alfonso also when Alfonso started the program that asked, such as `ck` for adding a computer. It said "a local program".

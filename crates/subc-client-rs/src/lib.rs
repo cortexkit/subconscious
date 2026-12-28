@@ -472,6 +472,10 @@ pub type ModuleServeFuture = Pin<Box<dyn Future<Output = Result<(), SubcModuleEr
 struct RequestDispatcher {
     in_flight: InFlight,
     control_slots: Arc<tokio::sync::Semaphore>,
+    /// Slots of cards that wait until a person answers, for days if need be. With
+    /// those in `control_slots`, a few open cards would keep every other
+    /// question from the person.
+    waiting_card_slots: Arc<tokio::sync::Semaphore>,
     /// The connection's handler-slot pools, shared with its [`ModuleHandle`]
     /// so the module can read their figures.
     pools: Arc<DispatchPools>,
@@ -506,6 +510,7 @@ impl RequestDispatcher {
         Self {
             in_flight: Arc::new(Mutex::new(HashMap::new())),
             control_slots: Arc::new(tokio::sync::Semaphore::new(16)),
+            waiting_card_slots: Arc::new(tokio::sync::Semaphore::new(24)),
             pools,
             draining_hooks: Arc::new(Mutex::new(Vec::new())),
             upgrading_hook: Arc::new(Mutex::new(None)),
@@ -2491,7 +2496,8 @@ pub trait ModuleHandler: Send + Sync + 'static {
     /// Return a JSON RESPONSE body or an [`ErrorBody`] carrying a wire error code
     /// and message. Runs off the reader, independently of routes, health and
     /// config review. The 16 concurrent slots per connection are shared with
-    /// [`Self::presence_request`]. There is no queue or SDK time limit; overload
+    /// [`Self::presence_request`]. A `consent/v1` request with `waits: true` has
+    /// one of 24 slots of its own. There is no queue or SDK time limit; overload
     /// returns `resource_exhausted`.
     ///
     /// CANCEL for this request's correlation, or disconnect, signals `cancel`.

@@ -2,6 +2,7 @@
   {
     "done": {
       "request": {
+        "journal_rows": 5,
         "op": "restore.done",
         "opening": 1,
         "result": {
@@ -42,6 +43,7 @@
   {
     "done": {
       "request": {
+        "journal_rows": 10,
         "op": "restore.done",
         "opening": 2,
         "result": {
@@ -70,6 +72,7 @@
   {
     "done": {
       "request": {
+        "journal_rows": 15,
         "op": "restore.done",
         "opening": 3,
         "result": {
@@ -112,6 +115,7 @@
   {
     "done": {
       "request": {
+        "journal_rows": 20,
         "op": "restore.done",
         "opening": 4,
         "result": {
@@ -140,6 +144,7 @@
   {
     "done": {
       "request": {
+        "journal_rows": 25,
         "op": "restore.done",
         "opening": 5,
         "result": {
@@ -176,14 +181,14 @@
           "module_id": "example",
           "storage_namespace": "default"
         },
-        "undo": "/example/restores/rr_9da95001c17845e88500869270afb3aa/undo/example",
-        "undo_exists": true
+        "undo": "/example/restores/rr_9da95001c17845e88500869270afb3aa/undo/example"
       }
     }
   },
   {
     "done": {
       "request": {
+        "journal_rows": 30,
         "op": "restore.done",
         "opening": 6,
         "result": {
@@ -228,6 +233,7 @@
   {
     "done": {
       "request": {
+        "journal_rows": 35,
         "op": "restore.done",
         "opening": 7,
         "result": {
@@ -268,6 +274,7 @@
   {
     "done": {
       "request": {
+        "journal_rows": 40,
         "op": "restore.done",
         "opening": 8,
         "result": {

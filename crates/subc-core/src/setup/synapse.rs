@@ -1,12 +1,49 @@
 use std::{path::Path, time::Duration};
 
-use super::{components, presentation};
+use super::{components, inventory::Inventory, presentation};
 
 pub(super) mod cuda_bundle;
 pub(super) mod nvidia_driver;
 
 // GPU detection can take about 20 seconds on Linux and Windows.
 const BACKEND_CHECK_BOUND: Duration = Duration::from_secs(30);
+
+// This manifest row describes a check, not ownership of a file. Older setup
+// and update commands preserve unknown rows without acting on them.
+const UNSUPPORTED_KIND: &str = "synapse-backend-unsupported";
+
+fn note_path(inventory: &Inventory) -> std::path::PathBuf {
+    inventory.manifest().to_owned()
+}
+
+pub(super) fn known_unsupported(inventory: &Inventory, version: &str) -> bool {
+    inventory
+        .entry_for_path(UNSUPPORTED_KIND, inventory.manifest())
+        .is_some_and(|row| {
+            row["version"].as_str() == Some(version)
+                && row["nvidia_driver"].as_bool() == Some(nvidia_driver::present())
+        })
+}
+
+pub(super) fn remember_unsupported(inventory: &mut Inventory, version: &str) -> Result<(), String> {
+    let fields = serde_json::Map::from_iter([
+        ("version".into(), version.into()),
+        ("nvidia_driver".into(), nvidia_driver::present().into()),
+    ]);
+    inventory.persist_retained(UNSUPPORTED_KIND, &note_path(inventory), fields)
+}
+
+pub(super) fn forget_unsupported(inventory: &mut Inventory) {
+    inventory.remove_owned_path(UNSUPPORTED_KIND, &note_path(inventory));
+}
+
+pub(super) fn forget_unsupported_on_disk(inventory: &mut Inventory) -> Result<(), String> {
+    let path = note_path(inventory);
+    if inventory.owns_path(UNSUPPORTED_KIND, &path) {
+        inventory.drop_retained(UNSUPPORTED_KIND, &path)?;
+    }
+    Ok(())
+}
 
 /// Outcome of Local AI Engine's offline hardware check.
 #[doc(hidden)]
@@ -115,4 +152,39 @@ fn check_usable_backends(stdout: &[u8]) -> SynapseBackendCheck {
         Err(error) => presentation::log(format!("could not parse backend check JSON: {error}")),
     }
     SynapseBackendCheck::Usable
+}
+
+#[cfg(test)]
+#[test]
+fn synapse_unsupported_inventory_note_round_trips_alongside_existing_rows() {
+    let root = cortexkit_test_support::ScratchDir::new("synapse-inventory");
+    let manifest = root.join("installer-manifest.json");
+    let existing = root.join("existing");
+    let snapshot = || Inventory::load_snapshot(&manifest, "test").unwrap();
+    let lock =
+        || Inventory::load_locked(&manifest, "test", "ck setup", Duration::from_secs(2)).unwrap();
+
+    let mut inventory = lock();
+    inventory.record("binary-placement", &existing, serde_json::Map::new());
+    inventory.save().unwrap();
+    let old = snapshot();
+    assert!(old.owns_path("binary-placement", &existing));
+    assert!(!known_unsupported(&old, "1.0.0"));
+
+    nvidia_driver::with(true, || remember_unsupported(&mut inventory, "1.0.0")).unwrap();
+    drop(inventory);
+    let mut inventory = lock();
+    inventory.record(
+        "runtime-definition",
+        &root.join("service"),
+        serde_json::Map::new(),
+    );
+    inventory.save().unwrap();
+    let saved = snapshot();
+    assert!(saved.owns_path("binary-placement", &existing));
+    assert!(!known_unsupported(&saved, "1.0.0"));
+    nvidia_driver::with(true, || {
+        assert!(known_unsupported(&saved, "1.0.0"));
+        assert!(!known_unsupported(&saved, "1.1.0"));
+    });
 }

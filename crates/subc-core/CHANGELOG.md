@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.25.56
+
+- Setup stops downloading the same version of Local AI Engine after finding no graphics hardware it can use. You can still ask Setup to try again.
+- If you decline `ck config apply`, the card for that change goes away on your devices. The files are left as they are, and you can still apply or revert the change.
+- `ck` uses CortexKit's signed list of signing keys to check which releases are genuine, so it can keep updating when a key is replaced.
+- In a short terminal window, Setup's questions show every choice.
+- Names, folders and settings with letters outside English are readable in `ck`'s lists and questions. "Jörg Müller" was shown as `J\xc3\xb6rg M\xc3\xbcller`.
+- `ck config apply`, `ck config status` and `ck config plan` no longer send you to a paired phone for a change that never gets a card: one of `subc.jsonc`, of a program, or of a project's settings that no Fonso made. They name what does help.
+- On a Linux computer with several administrators, Setup says to choose your own name when the window for the administrator's password names somebody else.
+- On a Mac, the installer no longer prints "Saving session…" at its end.
+- If Settings protection is still off and Setup can turn it on, `ck stack status` says so. This can happen when the computer restarts before Setup finishes.
+- **On a computer without a phone or a second computer, a Fonso's settings change shows up in Alfonso.** It waited, and nobody told you.
+- **With Settings protection on, you can approve a setting that restarts its part with `ck config apply`,** such as the number of undo steps. It said "This computer can't ask you about this change", and on a server without a phone nothing else could approve it. `ck config plan` says such a change in words, too, and calls every setting by its title.
+- In test builds that offer `ck restore`: a service that can't read its record of restores no longer keeps Setup and `ck upgrade` from repairing it, as long as no part is half restored.
+- In test builds that offer `ck restore`: a CortexKit part is refused until the first version that restores safely is known, and Browser and Computer Use needs 0.3.0. A copied part finds this computer's earlier data again.
+- In test builds that offer `ck restore`, use the service's confirmed source computer and account facts. Wait briefly if Connected Devices hasn't reported the list yet.
+
 ## 0.25.55
 
 - **After Migration Assistant or a clone, CortexKit asks which computer counts.** Nothing runs on the new computer until you have said so. `ck machine` shows the choices, and every command says so in its first line. `ck machine replaces-old` lets this computer replace the old one: it asks whether it's you, checks that your saved keys open here, helps with your recovery key or the vault's password if they don't, and only then starts CortexKit's parts. If it is cut off, run it again. `ck machine undecide` takes back a choice that isn't finished. Don't use CortexKit on the old computer again after that. A copy is noticed only if CortexKit ran on the old computer in this version or a later one.

@@ -56,6 +56,7 @@ fn release(root: &ScratchDir, version: &str) -> SignedIndex {
         index: serde_json::from_slice(&bytes).unwrap(),
         bytes,
         signature,
+        next_signature: None,
     }
 }
 

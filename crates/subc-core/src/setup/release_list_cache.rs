@@ -23,6 +23,8 @@ const NAME: &str = "release-list.json";
 struct Stored {
     checked_at_ms: u64,
     signature: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_signature: Option<String>,
     /// The list as it was downloaded. The signature covers these bytes.
     list: String,
 }
@@ -39,6 +41,7 @@ pub(super) fn write(cache: &UpdateCache, index: &SignedIndex, checked_at_ms: u64
     let stored = Stored {
         checked_at_ms,
         signature: index.signature.clone(),
+        next_signature: index.next_signature.clone(),
         list,
     };
     let written = path
@@ -61,7 +64,12 @@ pub(super) fn read(cache: &UpdateCache, install: &Path, now_ms: u64) -> Option<(
     if u128::from(age) >= FRESH.as_millis() {
         return None;
     }
-    let index = release_index::verify_stored(stored.list.into_bytes(), stored.signature, now_ms)?;
+    let index = release_index::verify_stored(
+        stored.list.into_bytes(),
+        stored.signature,
+        stored.next_signature,
+        now_ms,
+    )?;
     let accepted = kept_app::current_list(install).ok();
     if accepted.is_some_and(|accepted| accepted.generated_at_ms > index.generated_at_ms) {
         return None;

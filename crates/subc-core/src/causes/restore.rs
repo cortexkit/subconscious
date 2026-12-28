@@ -8,6 +8,11 @@ const MODULE: StaticValueSpec = StaticValueSpec::thing("module", ThingOf::MODULE
 const COMPUTER: StaticValueSpec = StaticValueSpec::thing("computer", ThingOf::COMPUTER);
 const NEEDED_BYTES: StaticValueSpec = StaticValueSpec::new("needed_bytes", ValueType::Size);
 const FREE_BYTES: StaticValueSpec = StaticValueSpec::new("free_bytes", ValueType::Size);
+const OCCUPIED_PATH: StaticValueSpec = StaticValueSpec::new("path", ValueType::Name);
+const UNDO_PATH: StaticValueSpec = StaticValueSpec::new("undo", ValueType::Name).optional();
+const STAGE_PATH: StaticValueSpec = StaticValueSpec::new("stage", ValueType::Name).optional();
+const AFFECTED_MODULE: StaticValueSpec = MODULE.optional();
+const PARTS: StaticValueSpec = StaticValueSpec::new("parts", ValueType::Names).optional();
 
 macro_rules! definitions {
     ($($key:ident, $code:literal, $group:ident, $about:literal $(, [$($value:ident),+])?;)*) => {
@@ -38,6 +43,8 @@ definitions! {
     LOSS_CHANGED, "loss_changed", PERMISSION, "The set of data that would be deleted no longer matches the plan.";
     MODULE_RESTORE_FAILED, "module_restore_failed", DEFECT, "A module's restore program did not return a valid answer.";
     MODULE_START_FAILED, "module_start_failed", DEFECT, "A module failed when starting with the backup's data.";
+    NEEDS_RECOVERY_KEY, "needs_recovery_key", PERMISSION, "The backup needs the account's recovery key.";
+    NEEDS_SIGN_IN, "needs_sign_in", SIGN_IN, "The person needs to sign in to their CortexKit account.";
     NEW_PLAN_NEEDED, "new_plan_needed", PERMISSION, "This stopped restore needs a fresh plan before the person can approve it again.";
     NEW_RECOVERY_KEY, "new_recovery_key", SETTINGS, "The person needs to set a new recovery key.";
     NO_DEVICE_LIST, "no_device_list", CONNECTION, "Connected Devices has not read the account's list of computers yet.";
@@ -48,11 +55,18 @@ definitions! {
     OUTPUT_UNAVAILABLE, "output_unavailable", OTHER, "CortexKit could not print the restore details.";
     PAIR_PHONE, "pair_phone", SIGN_IN, "The person needs to pair a phone with this computer.";
     PLAN_INVALID, "plan_invalid", DEFECT, "CortexKit could not encode a valid plan for this backup.";
+    PLAN_NOT_CONFIRMED, "plan_not_confirmed", CONNECTION, "CortexKit could not confirm the backup or the computers in the account.";
     PROGRAMS_CHANGED, "programs_changed", UPDATE, "An installed program no longer matches the one verified when this restore began.";
+    RECOVERY_KEY_WRONG, "recovery_key_wrong", PERMISSION, "The recovery key did not open the account's backup.";
+    RECOVERY_NOT_SET_UP, "recovery_not_set_up", SETTINGS, "The account has no recovery key, so its backup cannot be opened here.";
+    RECOVERY_UNAVAILABLE, "recovery_unavailable", OTHER, "The vault could not check the recovery key.";
+    RECOVERY_UNREACHABLE, "recovery_unreachable", CONNECTION, "The account service could not be reached to check the recovery key.";
     REMOVE_LOST_UNAVAILABLE, "remove_lost_unavailable", SIGN_IN, "The lost computer must be removed under Computers before this version can restore its backup.";
+    RESTORE_DATA_MOVED, "restore_data_moved", DISK, "The data folder has moved since the restore. Nothing was moved. Put the setting back, then try again.", [MODULE];
     RESTORE_INTERRUPTED, "restore_interrupted", OTHER, "The restore worker is no longer running and did not report an outcome.";
+    RESTORE_NAME_TAKEN, "restore_name_taken", DISK, "Something else already uses a name the restore needs.", [OCCUPIED_PATH, UNDO_PATH, STAGE_PATH, AFFECTED_MODULE];
     RESTORE_OPEN, "restore_open", WAIT, "The account already has an open restore on this computer.";
-    RESTORE_RECORD_UNREADABLE, "restore_record_unreadable", DISK, "CortexKit could not record or verify a local folder operation.";
+    RESTORE_RECORD_UNREADABLE, "restore_record_unreadable", DISK, "CortexKit could not record or verify a local folder operation.", [UNDO_PATH, STAGE_PATH, AFFECTED_MODULE];
     RESTORE_RUNNING, "restore_running", WAIT, "Another worker already has the restore record locked.";
     RESUME_NOT_ALLOWED, "resume_not_allowed", OTHER, "The restore cannot go on from its current state.";
     REVIEW_TOO_LONG, "review_too_long", PERMISSION, "The restore would delete more things than one question can show.";
@@ -64,7 +78,7 @@ definitions! {
     STILL_WRITING, "still_writing", WAIT, "A module's program from an earlier attempt still changes its data.";
     TOO_MANY_FONSOS, "too_many_fonsos", PERMISSION, "The restore would delete more Fonsos than the person can review by name.";
     UNDO_NOT_ALLOWED, "undo_not_allowed", OTHER, "The restore has nothing that can be taken back now.";
-    UPDATE_FIRST, "update_first", UPDATE, "An installed program or service needs an update before the restore can proceed.";
+    UPDATE_FIRST, "update_first", UPDATE, "An installed program or service needs an update before the restore can proceed.", [PARTS];
     UPDATE_REQUIRED, "update_required", UPDATE, "An installed module is too old for a format in the backup.";
     WRONG_ACCOUNT, "wrong_account", SIGN_IN, "The selected backup belongs to a different account.";
 }

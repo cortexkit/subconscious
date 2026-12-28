@@ -12,6 +12,18 @@ use std::{
 #[cfg_attr(windows, path = "retained_replace/windows.rs")]
 mod platform;
 
+/// Delete only recognized directory trees at the end of `parents`, without
+/// going through any reparse point. Reparse-point leaves inside such a tree
+/// can themselves be deleted. Returns the number of unrecognized entries.
+#[cfg(windows)]
+pub fn remove_retained_trees(
+    root: &File,
+    parents: &[&OsStr],
+    known: impl Fn(&File) -> bool,
+) -> io::Result<usize> {
+    platform::tree::remove(root, parents, known)
+}
+
 /// An exclusive, no-follow staging file anchored to a retained directory.
 /// Dropping it before publication attempts to remove the staging entry.
 /// Windows flushes the renamed object opened in write-through mode; it does

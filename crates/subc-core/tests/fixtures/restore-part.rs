@@ -11,7 +11,7 @@
 //!   program can say what is here.
 //! - `engram`: stands in for Backup and Restore. It answers what `ck` asks and
 //!   tells the service that the backup and each folder are ready.
-//! - `callosum`: answers with the account's list of computers.
+//! - `callosum`: reports changes to the account's list of computers.
 //!
 //! For the real parts of `restore_run/real_parts.rs`, `engram` hands over what
 //! lies in `<root>/fixture/prepared/<module>`.
@@ -34,7 +34,7 @@ use std::{
 use cortexkit_restore::{
     answer::{Answer, AnswerResult, HereNow},
     call::Call,
-    folder::{restore_json_sha256, FolderEntry, Handoff, Restored},
+    folder::{restore_json_sha256, Computer, FolderEntry, Handoff, Restored},
 };
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
@@ -42,7 +42,10 @@ use subc_client_rs::{
     async_trait, ConsumerOptions, HandlerOutcome, HealthReport, ModuleHandle, ModuleHandler,
     RequestCtx, ServeOptions, SubcConsumer,
 };
-use subc_control::restore::{RestoreBackupReadyRequest, RestorePreparedRequest, RestoreRunReply};
+use subc_control::restore::{
+    RestoreBackupReadyRequest, RestorePreparedRequest, RestoreRunReply, RestoreSeenBackup,
+    RestoreSeenComputer,
+};
 use subc_protocol::manifest::{
     Concurrency, ManagementOperation, ManagementOperationKind, ModuleManifest, ProviderRole,
 };
@@ -89,9 +92,43 @@ fn main() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     match args.first().and_then(|word| word.to_str()) {
         Some("restore") => std::process::exit(runtime.block_on(restore(&name, &args[1..]))),
+        Some("restore-key") => std::process::exit(restore_key(&args)),
         Some("--version") => println!("{name} 1.0.0"),
         _ if flag("dead", "program", &name).is_some() => std::process::exit(1),
         _ => runtime.block_on(serve(&name)),
+    }
+}
+
+fn restore_key(args: &[OsString]) -> i32 {
+    use std::io::Read as _;
+
+    const WORDS: &str = include_str!("restore-words.txt");
+    if args != ["restore-key", "--stdin"]
+        || std::env::var("FIXTURE_VAULT_ENV").as_deref() != Ok("from the service settings")
+        || std::env::vars_os().any(|(name, value)| {
+            [name, value]
+                .iter()
+                .any(|text| text.to_string_lossy().contains("beech cedar clover"))
+        })
+    {
+        return 2;
+    }
+    let mut input = String::new();
+    std::io::stdin().read_to_string(&mut input).unwrap();
+    let accepted = input == WORDS;
+    log(
+        "vault",
+        "recovery_key",
+        if accepted { "accepted" } else { "wrong" },
+    );
+    eprintln!("fixture vault output must not reach the terminal");
+    if accepted {
+        fs::write(root().join("fixture/key-accepted"), "").unwrap();
+        println!(r#"{{"result":"accepted"}}"#);
+        0
+    } else {
+        println!(r#"{{"result":"refused","code":"recovery_key_wrong"}}"#);
+        1
     }
 }
 
@@ -111,8 +148,16 @@ async fn restore(module: &str, args: &[OsString]) -> i32 {
         .iter()
         .position(|word| word == "--run")
         .map(|at| words[at + 1].to_string());
+    #[cfg(unix)]
+    let mut stop =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
+    #[cfg(windows)]
+    let mut stop = tokio::signal::windows::ctrl_break().unwrap();
     log(module, phase, "begin");
-    let answer = answer(module, phase, run.as_deref(), Path::new(&args[0]), args).await;
+    let answer = tokio::select! {
+        value = answer(module, phase, run.as_deref(), Path::new(&args[0]), args) => value,
+        Some(()) = stop.recv() => Answer::refused("stopped", "The restore was asked to stop."),
+    };
     log(module, phase, "end");
     let _ = call;
     answer.write_to(&mut std::io::stdout()).unwrap()
@@ -148,6 +193,35 @@ async fn answer(
         if step.module != module || step.phase.as_str() != phase || !named {
             return unknown();
         }
+        if matches!(phase, "check" | "place") {
+            let plan = reply.plan.unwrap();
+            let handoff = Handoff::open(folder, module);
+            // Real parts resolve both paths, so the folder has to be there at the check, too.
+            let undo = |path: Option<PathBuf>| path.and_then(|path| path.canonicalize().ok());
+            let written = handoff.as_ref().ok();
+            let written = written.and_then(|handoff| handoff.undo.clone());
+            let written = undo(written.map(PathBuf::from));
+            if written.is_none() || written != undo(step.undo.clone()) {
+                return Answer::refused(
+                    "folder_unreadable",
+                    "The undo folder does not match the confirmed restore step.",
+                );
+            }
+            if !handoff.is_ok_and(|handoff| {
+                let expected = plan.lost.as_ref().map(|lost| lost.machine_id.as_str());
+                let named = handoff
+                    .computer
+                    .as_ref()
+                    .and_then(|computer| computer.machine_id.as_deref());
+                handoff.this_computer == plan.this_computer
+                    && (plan.this_computer || named == expected)
+            }) {
+                return Answer::refused(
+                    "folder_unreadable",
+                    "The computer in the backup does not match the restore plan.",
+                );
+            }
+        }
     }
     let data = data(module);
     let here_now = flag("here", "now", module).map_or_else(Vec::new, |rows| {
@@ -155,6 +229,15 @@ async fn answer(
     });
     if let Some(ms) = flag("slow", phase, module) {
         tokio::time::sleep(Duration::from_millis(ms.trim().parse().unwrap())).await;
+    }
+    if flag("park", phase, module).is_some() {
+        let parked = root()
+            .join("fixture")
+            .join(format!("parked-{phase}-{module}"));
+        fs::write(parked, b"ready").unwrap();
+        while flag("park", phase, module).is_some() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
     // Without a run it's the question before the plan, where a refusal means that
     // there is no restore at all.
@@ -171,6 +254,11 @@ async fn answer(
         "check" => Answer::new(AnswerResult::WouldPlace, "It would work."),
         "undo" => {
             take_back(module, &data, Path::new(&args[1]));
+            if flag("block", "cleanup", module).is_some() {
+                let taken = Path::new(&args[1]).join("taken-back");
+                fs::write(data.join("restored-progress.json"), "last attempt").unwrap();
+                fs::write(taken.join("restored-progress.json"), "occupied").unwrap();
+            }
             // The contract lets a program name where it put what it took back.
             let mut answer = Answer::new(AnswerResult::Undone, "What was here is back.");
             answer.undo = Some(Path::new(&args[1]).join("taken-back"));
@@ -252,18 +340,6 @@ impl ModuleHandler for Module {
         let request: Value = serde_json::from_slice(&body).unwrap_or_default();
         let reply = match self.name.as_str() {
             "engram" => self.backup(&request).await,
-            "callosum" => {
-                let mut devices = vec![json!({"account_device": "1".repeat(64), "name": "Here",
-                    "kind": "computer", "this_computer": true})];
-                if flag("lost", "in", "account").is_some() {
-                    devices.push(json!({"account_device": "2".repeat(64), "name": "Study",
-                        "kind": "computer", "this_computer": false}));
-                }
-                Some(
-                    json!({"account_id": "01JTESTACCT00000000000000N", "live": true,
-                    "devices": devices}),
-                )
-            }
             "mover" if request["method"] == "restore.here" => Some(json!({"here_now": []})),
             _ => None,
         };
@@ -282,6 +358,45 @@ impl ModuleHandler for Module {
 }
 
 impl Module {
+    async fn report_computers(&self) {
+        let service = self.service.get().unwrap();
+        let mut previous = Vec::new();
+        loop {
+            if !root().join("fixture/wait-computers").exists() {
+                let mut computers = vec![RestoreSeenComputer {
+                    account_device: "1".repeat(64),
+                    fingerprint: "1".repeat(32),
+                    name: Some("Here".into()),
+                    this_computer: true,
+                }];
+                if flag("lost", "in", "account").is_some() {
+                    computers.push(RestoreSeenComputer {
+                        account_device: "2".repeat(64),
+                        fingerprint: "2".repeat(32),
+                        name: Some("Study".into()),
+                        this_computer: false,
+                    });
+                }
+                if computers != previous {
+                    service
+                        .restore_computers_seen(
+                            Some("01JTESTACCT00000000000000N".into()),
+                            computers.clone(),
+                        )
+                        .await
+                        .unwrap();
+                    log(
+                        "callosum",
+                        "computers",
+                        if computers.len() == 1 { "one" } else { "two" },
+                    );
+                    previous = computers;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     async fn backup(&self, request: &Value) -> Option<Value> {
         let service = self.service.get()?;
         let backup: Value =
@@ -290,6 +405,27 @@ impl Module {
         let run = params["restore_run"].as_str().unwrap_or_default();
         let op = request["method"].as_str()?;
         let phase = op.strip_prefix("engram.restore_")?;
+        if let Some(style) = flag("needs-key", phase, "engram") {
+            if !root().join("fixture/key-accepted").exists() || style == "always" {
+                log("engram", phase, "needs_key");
+                return Some(if style == "nested" {
+                    json!({"error":{"code":"fixture_refused","detail":{"causes":[
+                        {"module":"engram","code":"recovery_key_wrong","group":"permission"}
+                    ]}}})
+                } else {
+                    json!({"error":{"code":"needs_recovery_key"}})
+                });
+            }
+            log("engram", phase, "has_key");
+        }
+        if phase == "prepare" && params["check_only"] == true {
+            let module = params["module"].as_str()?;
+            log("engram", "check_only", module);
+            if flag("omit", "prepared-bytes", module).is_some() {
+                return Some(json!({"phase":"preparing"}));
+            }
+            return Some(json!({"phase":"preparing", "prepared_bytes":0}));
+        }
         if flag(
             "refuse",
             phase,
@@ -301,6 +437,19 @@ impl Module {
                 json!({"error": {"code": "fixture_refused", "detail": {"causes": [
                 {"module": "engram", "code": "fixture_refused", "group": "connection"}]}}}),
             );
+        }
+        if matches!(phase, "sources" | "inventory") {
+            let mut seen: RestoreSeenBackup =
+                serde_json::from_value(backup["inventory"]["backup"].clone()).unwrap();
+            seen.fingerprint = Some(
+                backup["fingerprint"]
+                    .as_str()
+                    .unwrap_or(&"2".repeat(32))
+                    .into(),
+            );
+            seen.machine_id = backup["machine_id"].as_str().map(str::to_owned);
+            service.restore_backup_seen(seen).await.unwrap();
+            log("engram", phase, "seen");
         }
         Some(match phase {
             "sources" => json!({"computers": [backup["source"]], "more": false}),
@@ -328,6 +477,7 @@ impl Module {
     }
 
     async fn prepare(&self, service: &ModuleHandle, run: &str, module: &str) -> Value {
+        log("engram", "prepare", module);
         if flag("stuck", "prepare", module).is_some() {
             return json!({"phase": "preparing", "bytes_done": 1, "bytes_total": 9});
         }
@@ -344,7 +494,8 @@ impl Module {
         if !folder.exists() {
             let making = folder.with_file_name(format!(".making-{module}"));
             let _ = fs::remove_dir_all(&making);
-            hand_over(&making, module, run, step["undo"].as_str().unwrap());
+            let own = reply["plan"]["this_computer"] == true;
+            hand_over(&making, module, run, step["undo"].as_str().unwrap(), own);
             fs::rename(making, &folder).unwrap();
         }
         let digest = restore_json_sha256(&folder).unwrap();
@@ -417,7 +568,7 @@ fn copy_private(from: &Path, to: &Path) {
 }
 
 /// Every entry's folder holds one file, `source`, or for a folder entry two.
-fn hand_over(folder: &Path, module: &str, run: &str, undo: &str) {
+fn hand_over(folder: &Path, module: &str, run: &str, undo: &str, own: bool) {
     let ready = root().join("fixture/prepared").join(module);
     if ready.is_dir() {
         return hand_over_ready(&ready, folder, run, undo);
@@ -430,12 +581,19 @@ fn hand_over(folder: &Path, module: &str, run: &str, undo: &str) {
     if flag("bare", "digest", module).is_some() {
         entries[0].digest = None;
     }
-    Handoff::new(module, entries)
+    let mut handoff = Handoff::new(module, entries)
         .with_run("2".repeat(32))
         .with_restore_run(run)
-        .with_undo(undo)
-        .write(folder)
-        .unwrap();
+        .with_undo(undo);
+    handoff.this_computer = own;
+    let backup: Value =
+        serde_json::from_slice(&fs::read(root().join("fixture/backup")).unwrap()).unwrap();
+    let wrong = flag("wrong", "source", module).map(|_| "01JTESTACCT00000000000000M");
+    if let Some(id) = wrong.or(backup["machine_id"].as_str()) {
+        let computer: Computer = serde_json::from_value(json!({"machine_id": id})).unwrap();
+        handoff = handoff.with_computer(computer);
+    }
+    handoff.write(folder).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -473,7 +631,9 @@ async fn serve(name: &str) {
     let id = std::env::var("SUBC_MODULE_ID").unwrap();
     assert_eq!(id, name);
     log(name, "run", "begin");
-    let manifest = ModuleManifest::builder(&id, "1.0.0")
+    let version = fs::read_to_string(root().join("fixture").join(format!("version-{name}")))
+        .unwrap_or_else(|_| "1.0.0".into());
+    let manifest = ModuleManifest::builder(&id, version.trim())
         .hosts_third_party_code(false)
         // As the real ones: a call on any other role wouldn't reach them.
         .provides(vec![ProviderRole::ManagementSurface {
@@ -503,8 +663,12 @@ async fn serve(name: &str) {
         .expect("started by the service");
     let _ = module.service.set(handle);
     let serving = tokio::spawn(serving);
-    take_over(name);
-    let _ = serving.await;
+    take_over(name).await;
+    if name == "callosum" {
+        tokio::select! { _ = serving => (), () = module.report_computers() => () }
+    } else {
+        let _ = serving.await;
+    }
 }
 
 struct Shared(std::sync::Arc<Module>);
@@ -520,7 +684,7 @@ impl ModuleHandler for Shared {
     }
 }
 
-fn take_over(module: &str) {
+async fn take_over(module: &str) {
     let Ok(Some(restored)) = Restored::take(data(module)) else {
         return;
     };
@@ -535,6 +699,21 @@ fn take_over(module: &str) {
     if let Some(ms) = flag("slow", "start", module) {
         std::thread::sleep(Duration::from_millis(ms.trim().parse().unwrap()));
     }
+    // Real parts ask on a connection of their own which data here the person gave up.
+    if let Some(run) = restored.handoff.restore_run.as_deref() {
+        let service = SubcConsumer::connect_default_local(ConsumerOptions::default());
+        let service = service.await.unwrap();
+        let answer = service.restore_run(run, Duration::from_secs(10)).await;
+        let answer = answer.map_or_else(
+            |error| error.to_string(),
+            |reply| reply["step"]["phase"].as_str().unwrap_or("").to_owned(),
+        );
+        log(module, "asked", &answer);
+    }
+    // Real parts keep some of what was here before, and look for it like this.
+    let before = PathBuf::from(restored.handoff.undo.as_deref().unwrap());
+    let old = fs::read_to_string(before.join("store.db"));
+    log(module, "before", old.as_deref().unwrap_or("nothing"));
     restored.done().unwrap();
     log(module, "taken-over", "end");
 }

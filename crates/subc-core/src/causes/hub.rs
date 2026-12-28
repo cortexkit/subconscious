@@ -111,6 +111,7 @@ definitions! {
     UNFINISHED_SAFETY_LEVEL, "unfinished_safety_level", SETTINGS, "No safety level is chosen. Finish setup to choose what your Fonsos can do.";
     UNFINISHED_SEARCH_MODELS, "unfinished_search_models", NOT_FOUND, "Search works by exact words only because models for search by meaning are missing. Finish setup to download them.";
     UNFINISHED_SETUP_CUT_OFF, "unfinished_setup_cut_off", SETTINGS, "Setup ended before it finished and parts may be missing. Finish setup.";
+    UNFINISHED_SETTINGS_PROTECTION, "unfinished_settings_protection", PERMISSION, "Settings protection is not on yet. Finish setup to turn it on.";
     UNFINISHED_VAULT_CLOSED, "unfinished_vault_closed", VAULT_LOCKED, "The vault is closed for a reason other than needing its password. Check what the vault reports.";
     UNFINISHED_VAULT_LOCKED, "unfinished_vault_locked", VAULT_LOCKED, "The vault has been locked since this computer started. Enter its password on this computer.";
     UNFINISHED_VAULT_MISSING, "unfinished_vault_missing", NOT_FOUND, "The vault is not set up, so Fonsos cannot use saved keys here. Finish setup.";

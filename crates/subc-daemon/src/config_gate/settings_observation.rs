@@ -17,6 +17,9 @@ pub(crate) struct SettingsObservation {
 pub(crate) struct SettingsFiles {
     // Keep only the identity and digest from each bounded read, never file bytes.
     observed: BTreeMap<PathBuf, std::result::Result<InputState, (String, String)>>,
+    /// Raw digests of files a person declined at this computer. The refusal is
+    /// about the file's contents, not its metadata or identity.
+    contents: BTreeMap<PathBuf, InputState>,
     versions: std::sync::Mutex<BTreeMap<PathBuf, ReadVersion>>,
     /// What the running module of a file declares about it, and which program
     /// it is. Unknown while the module doesn't run.
@@ -30,8 +33,10 @@ impl SettingsFiles {
         let versions = self.versions.get_mut().unwrap();
         for path in other.observed.keys() {
             versions.remove(path);
+            self.contents.remove(path);
         }
         self.observed.extend(other.observed);
+        self.contents.extend(other.contents);
         self.declared.extend(other.declared);
         versions.extend(other.versions.into_inner().unwrap());
         self.write_back_pending |= other.write_back_pending;
@@ -103,6 +108,32 @@ impl SettingsFiles {
             matches!((self.observed.get(path), previous.observed.get(path)),
             (Some(Ok(current)), Some(Ok(before))) if current == before)
         })
+    }
+
+    /// Keep a refusal until we can confirm the file changed or is no longer watched.
+    pub(super) fn unchanged_paths(
+        &self,
+        declined: &mut BTreeMap<PathBuf, InputState>,
+    ) -> BTreeSet<PathBuf> {
+        let mut unchanged = BTreeSet::new();
+        declined.retain(|path, declined| match self.contents.get(path) {
+            Some(current) if current == declined => unchanged.insert(path.clone()),
+            Some(_) => false,
+            None => self.incomplete || self.observed.contains_key(path),
+        });
+        unchanged
+    }
+
+    pub(super) fn record_declined_contents(&mut self, path: &Path, file: &Result<CapturedFile>) {
+        if let Ok(file) = file {
+            let contents = match file.bytes.as_deref() {
+                Some(bytes) => InputState::Present {
+                    digest: subc_config::raw_digest(bytes),
+                },
+                None => InputState::Absent,
+            };
+            self.contents.insert(path.to_owned(), contents);
+        }
     }
 
     #[cfg(test)]
@@ -219,8 +250,8 @@ enum SettingsPhase {
     /// The card ended without an answer on a surface that can't keep it. It
     /// joins the next card, or gets one when a surface connects anew.
     Unanswered,
-    /// A person said no, and the file is still as it was. Only another edit is a
-    /// new question.
+    /// A person said no or the plan had no rows to show. Only another edit is
+    /// a new question.
     Kept(Option<subc_config::Digest>),
 }
 
@@ -253,6 +284,7 @@ pub(crate) enum SettingsEvent {
     /// Another card left the surface, which shows only a few at once.
     PlaceFreed(Instant),
     OthersDecided,
+    DeclinedHere,
     CardFiled {
         digest: subc_config::Digest,
         base: u64,
@@ -336,6 +368,7 @@ impl SettingsHistory {
         };
         let phase = record.phase.clone();
         record.phase = match (phase, event) {
+            (_, Event::DeclinedHere) => Phase::Kept(None),
             (Phase::Changed, Event::QuietElapsed) => Phase::Ready,
             (Phase::Quiet(Some(until)), Event::RetryElapsed(now)) if now >= until => Phase::Ready,
             (Phase::Ready | Phase::Unanswered, Event::ReviewStarted { base }) => {
@@ -514,9 +547,20 @@ impl SettingsHistory {
 
     /// End the common quiet time and the waits after failures that are over.
     pub(crate) fn elapse(&mut self, now: Instant, quiet: Duration) {
+        self.elapse_with_cap(now, quiet, Some(LONGEST_QUIET_WAIT));
+    }
+
+    /// A program that keeps writing must leave the entire quiet interval free.
+    /// Returns whether that wait is still in effect.
+    pub(crate) fn elapse_after_many_writes(&mut self, now: Instant, quiet: Duration) -> bool {
+        self.elapse_with_cap(now, quiet, None);
+        self.quiet.is_some()
+    }
+
+    fn elapse_with_cap(&mut self, now: Instant, quiet: Duration, cap: Option<Duration>) {
         if self.quiet.as_ref().is_some_and(|waiting| {
-            let longest = LONGEST_QUIET_WAIT.max(quiet);
-            now >= (waiting.last_change + quiet).min(waiting.first_change + longest)
+            now >= waiting.last_change + quiet
+                || cap.is_some_and(|cap| now >= waiting.first_change + cap)
         }) {
             self.quiet = None;
             self.all(SettingsEvent::QuietElapsed);
@@ -553,7 +597,11 @@ impl SettingsHistory {
         let due = |history: &Self, joins: bool| {
             history.select(files, |phase| match phase {
                 SettingsPhase::Ready => true,
-                SettingsPhase::WaitingForDevice(wait) => surface && (joins || wait.retry_at <= now),
+                SettingsPhase::WaitingForDevice(wait) if surface => joins || wait.retry_at <= now,
+                // Without a device, one plan for this computer has everything.
+                SettingsPhase::WaitingForDevice(_) | SettingsPhase::WaitingForDesktop(_) => {
+                    joins && !surface
+                }
                 SettingsPhase::Unanswered => surface && joins,
                 _ => false,
             })
@@ -570,6 +618,19 @@ impl SettingsHistory {
         // A card holds everything that waits, also what would not have
         // started one by itself.
         due(self, true)
+    }
+
+    /// Whether nobody but the person at this computer can approve these files now.
+    pub(crate) fn waits_here(&self, files: &[PathBuf]) -> bool {
+        !files.is_empty()
+            && files.iter().all(|path| {
+                self.files.get(path).is_some_and(|record| {
+                    matches!(
+                        record.phase,
+                        SettingsPhase::WaitingForDevice(_) | SettingsPhase::WaitingForDesktop(_)
+                    )
+                })
+            })
     }
 
     fn select(

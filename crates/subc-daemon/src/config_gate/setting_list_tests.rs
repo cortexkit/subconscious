@@ -474,7 +474,9 @@ fn setting_list_is_asked_here_on_linux_and_the_refusal_says_what_helps() {
     let view = rig.change_service_file(json!({"modules": {"a": {"program": "/opt/a"}}}));
     let refused = rig.approve(&view, &without_phone).unwrap_err();
     assert!(
-        refused.detail.ends_with("or change subc.jsonc back."),
+        refused
+            .detail
+            .contains("change subc.jsonc back, or run ck config protect off"),
         "{refused:?}"
     );
 }

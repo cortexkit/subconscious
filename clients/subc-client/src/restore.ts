@@ -103,6 +103,8 @@ export type RestoreRunStatus = Omit<RestoreRecentRun, "lost" | "ended_at_ms"> & 
 };
 
 export type RestoreStatus = {
+  blocks_update?: boolean;
+  prior_undo_confirmed_at_ms?: number;
   run?: RestoreRunStatus;
   recent: RestoreRecentRun[];
   todo?: { run: string; rows: RestoreTodoRow[] };
@@ -128,16 +130,17 @@ export type RestoreNext = { do: "step"; step: RestoreOpenStep }
 export type RestoreRequest =
   | { op: "restore.begin"; plan: RestorePlan }
   | { op: "restore.progress"; run: string; opening: number; done?: number; total?: number; what?: string }
-  | { op: "restore.done"; run: string; opening: number; result: RestoreDoneResult }
+  | { op: "restore.done"; run: string; opening: number; result: RestoreDoneResult; journal_rows: number }
   | { op: "restore.run"; run: string }
-  | { op: "restore.drive" | "restore.next" | "restore.stop" | "restore.undo" | "restore.resume" | "restore.dismiss"; run: string }
+  | { op: "restore.drive"; run: string; secret: string; journal_rows: number }
+  | { op: "restore.next" | "restore.stop" | "restore.undo" | "restore.resume" | "restore.dismiss"; run: string }
   | { op: "restore.todo_add"; run: string; rows: RestoreTodoRow[] }
   | { op: "restore.todo"; id: string; done: boolean }
   | { op: "restore.status" | "restore.active" | "restore.formats" };
 
 export type RestoreReply<Op extends RestoreRequest["op"]> = Op extends "restore.begin"
   ? { run: string; plan_sha256: string }
-  : Op extends "restore.drive" ? { run: string; plan: RestorePlan; plan_sha256: string; undoing: boolean; installed_check: boolean }
+  : Op extends "restore.drive" ? { run: string; plan: RestorePlan; plan_sha256: string; undoing: boolean; installed_check: boolean; record_lost?: boolean }
   : Op extends "restore.next" ? RestoreNext
   : Op extends "restore.progress" ? { stop: boolean }
   : Op extends "restore.run" ? RestoreRunReply

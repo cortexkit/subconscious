@@ -7072,6 +7072,23 @@ async fn describing_an_unknown_ref_answers_not_live_with_the_owners_state() {
     assert!(serve_task.await.unwrap().is_ok());
 }
 
+/// Starts a program that was just copied. Another test's child can still hold a writable
+/// descriptor of the copy until it runs its own program.
+pub(crate) fn spawn_when_free(command: &mut std::process::Command) -> std::process::Child {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match command.spawn() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            child => return child.expect("start a copied program"),
+        }
+    }
+}
+
 // These tests share the wire helpers but have a separate, feature-enabled daemon.
 #[path = "real_daemon/operator_confirm.rs"]
 mod operator_confirm;

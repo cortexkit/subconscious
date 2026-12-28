@@ -16,7 +16,7 @@ macro_rules! restore_calls {
 impl SubcConsumer {
     restore_calls! {
         restore_begin(RestoreBeginRequest) -> RestoreBeginReply;
-        restore_drive(RestoreDriveRequest) -> RestoreDriveReply;
+        restore_drive_run(RestoreDriveRequest) -> RestoreDriveAnswer;
         restore_next(RestoreNextRequest) -> RestoreNext;
         restore_progress(RestoreProgressRequest) -> RestoreProgressReply;
         restore_done(RestoreDoneRequest) -> RestoreMutationReply;
@@ -24,6 +24,14 @@ impl SubcConsumer {
         restore_undo(RestoreUndoRequest) -> RestoreMutationReply;
         restore_formats(RestoreFormatsRequest) -> RestoreFormatsReply;
         restore_todo_add(RestoreTodoAddRequest) -> RestoreMutationReply;
+    }
+
+    #[deprecated = "use restore_drive_run, which also says when the record is lost"]
+    pub async fn restore_drive(
+        &self,
+        request: &RestoreDriveRequest,
+    ) -> Result<RestoreDriveReply, CallError> {
+        Ok(self.restore_drive_run(request).await?.drive)
     }
 
     async fn restore_call<T: DeserializeOwned>(

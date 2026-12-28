@@ -408,9 +408,25 @@ Released versions don't offer restores yet: the service neither lists nor answer
 these calls, and `ck` refuses `ck restore`. This section says how they work in a
 build that has them. There, `server.describe` advertises `restore-run/v1`. A restore plan is one
 `cortexkit.restore-plan/v1` document, at most 256 KiB of RFC 8785 canonical JSON.
-`restore.begin {plan}` checks the plan against the installed programs and the
-signed release index, then asks the person. The service builds the question
-itself. On a yes it commits the plan, then replies `{run, plan_sha256}`. The
+`restore.source {backup}` takes the five members of `plan.backup` and returns
+`{op, this_computer, lost?, joined}`. The service uses a report for that exact
+backup, not the newest one, and identifies the account entry by fingerprint
+alone. A missing or ambiguous fingerprint finds no entry. The entry for this
+computer's current key never leaves the account.
+
+Only Backup and Restore sends `restore.backup_seen`, before answering about
+that backup. Only Connected Devices sends `restore.computers_seen`, after
+registration and when the signed list changes. Both report on their own module
+connection. The reports are kept in memory only. If Connected Devices is not
+configured or is switched off, the service uses an empty account list; when the
+module is enabled but has not reported yet, it refuses with `plan_not_confirmed`.
+
+`restore.begin {plan}` checks the plan against the installed programs, the
+signed release index and the facts that `restore.source` returns. The service
+uses the reported date, name and account entry for the question, not the values
+from the plan. On a yes it checks again before committing the plan, then replies
+`{run, plan_sha256}`. If the facts cannot be confirmed, the reply is
+`plan_not_confirmed` and no run is recorded. The
 digest names the exact canonical plan bytes. The `what` in both `comes_back`
 and `lost_here` is an open word; readers keep those they don't recognize.
 A no is `operator_declined` and
@@ -424,26 +440,39 @@ begin, a resume and an undo, after a restart of the service, and again when a
 worker ended without finishing. Three workers in a row that finish no step stop
 the run with `continue_no_progress`.
 
+Check `restore.status` before continuing. If the run's causes include
+`needs_recovery_key` or `recovery_key_wrong`, `ck restore --continue <run>` asks
+for the key in a terminal before calling `restore.resume`. The worker may need
+it on its first step. If the key isn't supplied, `ck` does not resume the run.
+
 | Call | Who | What |
 |---|---|---|
+| `restore.source {backup}` | operator | reads the service's facts for one backup without asking the person |
 | `restore.begin {plan}` | operator | asks the person, keeps the plan, starts the worker |
 | `restore.resume {run}` | operator | goes on with the same plan after a stop or a partial end |
 | `restore.undo {run}` | operator | asks the person, then takes the restored data back |
 | `restore.stop {run}` | operator | stops after the part that is being worked on |
 | `restore.dismiss {run}` | operator | puts a run and its to-do list away |
-| `restore.drive {run}` | worker | takes the run for this connection |
+| `restore.drive {run, secret, journal_rows}` | worker | takes the run for this connection |
 | `restore.next {run}` | driver | says what to do now |
 | `restore.progress {run, opening, done?, total?, what?}` | driver | says that work goes on; replies `{stop}` |
-| `restore.done {run, opening, result}` | driver | closes an opening |
+| `restore.done {run, opening, result, journal_rows}` | driver | closes an opening and acknowledges the journal length |
 | `restore.todo_add {run, rows}` | driver | adds rows to the to-do list |
 
 An operator is a direct local client that isn't a module, such as `ck` or an app.
 
+The service writes a new 32-byte random secret in hex as one line to each
+worker's standard input. Only that worker can drive the run with its secret;
+otherwise `restore.drive` returns `restore_sender_not_allowed`. The worker
+can reconnect as long as it lives. One connection drives a run at a time:
+another connection from the same worker gets `restore_running` until the first
+closes. Other driver calls without the binding return `not_the_driver`.
+
 `restore.drive` replies `{run, plan, plan_sha256, undoing, installed_check}`.
-One connection drives a run. Another one gets `restore_running` until that
-connection ends, and the other driver calls without it get `not_the_driver`.
-This keeps two workers, or a stray program, from mixing their steps. It is no
-border against the person's own programs: they can do everything that `ck` can.
+With `record_lost: true`, the worker's journal has fewer complete rows than a
+previous `restore.done` acknowledged. The service remembers the loss across
+worker or service restarts. Affected modules can't be taken back from that
+journal, and stay held.
 
 `restore.next` replies one of these, and the same one again until its opening is
 closed:
@@ -472,6 +501,17 @@ stopped, also those that the backup has nothing for. Opening `start` lets a
 module go and starts it. A module that was switched off before gets no `start`:
 it stays off and takes its data over when the person switches it on. A module
 with `how: "running"` has nothing after `place`, and `how: "nothing"` no steps.
+The service creates the empty private `undo/<module>` folder and records its
+identity before it opens `check`, and a new one before each `place`. The worker
+puts old folders under `whole/`, old entries under `entries/`, and anything taken
+back under `taken-back/`. The `restored.json` that a copied module finds at its
+first start names the one of the first two that holds its old data as `undo`.
+Before a module's placement or undo is available, the service records the
+opening, syncs its entry in the private `restores/unfinished.json`, then
+confirms the opening. The file keeps the module stopped if the approved
+restore record is lost. After a successful placement or undo is committed,
+the service clears the entry. If the file itself can't be read, no restore
+starts and the refusal names the file; modules run and updates go on.
 
 What follows a refusal or a lost driver:
 
@@ -484,9 +524,16 @@ What follows a refusal or a lost driver:
   resume starts that count again.
 
 `restore.stop` lets the step that is open finish, or end by itself with the code
-`stopped`. Without a driver the run stops at once. Modules that hold half a
-restore stay held, and the others start again. `here`, `prepare` and `check`
-change nothing, so a stop before the first `place` lets every module go.
+`stopped`. After five minutes without closing the step, the service ends the
+worker and starts a replacement if the interrupted exchange needs taking back.
+Modules with half a restore stay held. If a run stops while being taken back,
+`restore.resume` and `restore.undo` both continue the undo without asking again.
+When a replacement worker is waiting for a module's earlier command to finish,
+the current run's `summary` says so. The driver reports this wait using
+`what: "waiting_for_restore_command"` in `restore.progress`.
+Status has `blocks_update: true` while the run is active or holds half-placed
+data. When an earlier run still offers Undo, `prior_undo_confirmed_at_ms` names
+when it was confirmed.
 
 `restore.undo` is offered for a stopped, partial, expired or finished run that
 has something to take back. The question names the computer and the time of the
@@ -508,8 +555,8 @@ service remembers these folders by volume and file id. The clean-up deletes only
 those, follows no link and enters no other mount. It leaves everything else and
 writes a line to the log.
 
-Direct clients and registered modules (also on an inherited connection) can
-send `restore.active`, `restore.run {run}` and `restore.formats` on channel 0.
+Direct clients and modules (on their own channel, and on a further connection
+that they opened with a claim) can send `restore.active`, `restore.run {run}` and `restore.formats` on channel 0.
 `restore.active` returns `{op, run?}`. `restore.run` returns
 `{op, run, state, confirmed_at_ms?, plan_sha256?, plan?, step?, finished}`, with `step`
 in the form `{module, phase, folder?, undo?, document_sha256?, storage?}`.
@@ -545,6 +592,11 @@ Only the registered Backup and Restore module can send
 matches the confirmed backup, the driver's `done` for `ready` is refused with
 `backup_not_ready`. The latter ties a prepared folder to the
 document it contains. Folders are private and inside `restores/<run>/`.
+
+When the service can't read its record, `restore.status` is refused with
+`restore_unavailable` and `detail: {"blocks_update": bool}`. `true` says that a
+module's data is half restored, so nothing may change its program. With `false`,
+an update or Setup may go on: it can be what repairs the service.
 
 `restore.status` returns `{op, run?, recent, todo?}`:
 
@@ -607,6 +659,21 @@ without a new version of every program. `cortexkit.io` serves it at
 `/.well-known/cortexkit-keys.json`. The daemon keeps the newest one that it has
 seen in `<data folder>/trust/fleet-root-1/` and asks for a newer one after each
 [update check](#update-checks).
+
+`ck` checks a release list against active `release-index` keys. It reads the
+stored list locally, or uses its built-in list if none can be read and verified.
+It asks for a newer key list once only if neither release signature verifies.
+A failed refresh does not change the usual signature refusal or stop a release
+list that already verifies. During the compatibility wait described below,
+`ck` uses its built-in list without writing a store.
+
+When recognizing installed programs from kept release lists, the daemon uses
+the installation's verified key list without waiting for the network. A
+retired release key can still prove a kept list; a compromised key cannot.
+A program that is already running or already approved is not stopped when a
+key is marked compromised, but no program is newly recognized from a list
+signed only by that key. `ck upgrade` replaces installed programs with versions
+from a release list signed by an active key.
 
 `trust.keys_get` returns that list. The daemon only
 delivers it: the caller verifies the signature itself before it uses a key, with
@@ -1444,7 +1511,7 @@ absent `programs` means that there are none, or that the service is older.
 For a module of your own, run `ck config approve-program <module>`. It shows
 each changed program file and asks whether it's you at this computer, then
 waits up to 20 seconds to see whether the module runs. For a CortexKit module,
-run `ck upgrade` to put CortexKit's version back or approve it on a paired phone.
+run `ck upgrade` to put CortexKit's version back.
 
 ```json
 {"op": "config.plan_program", "module_id": "aft"}
@@ -1948,19 +2015,30 @@ only named by `config.status`, see [below](#a-projects-file-that-waits).
   change in any of them, and at the latest 5 minutes after the first change that
   isn't on a card yet.
 - **It holds everything that waits.** An invalid file is reported in
-  `status.file_errors` and left out. So is a change that a paired device can't
-  approve. `pending_settings_card_reason` says then what is needed:
+  `status.file_errors` and left out. A plan without rows gets no card
+  on its own but still appears in `config.status`. A change that a paired device
+  can't approve is also left out. `pending_settings_card_reason` says then what is needed:
   `approve this change in Alfonso on this computer`, or
   `too many changes for the phone card` for one module with more than 64 changes.
+- **Without a device that can take the card** (`no approving device to send the card to`),
+  the service keeps the plan for this computer. `pending_plan` in the rows of
+  `config.modules` and `config.watch` names it, `config.plan_get` returns it with
+  `settings_file_change`, and `config.apply` and `config.revert` take it. It holds
+  everything that waits, stays for as long as the change does, and a new one takes
+  its place when another file changes. From daemon 0.79.1; before it, no row named a
+  plan then, and an app could show nothing.
 - **At most 64 changes** fit on a card. If more wait, as many modules as fit go on
   the first one, those that waited longest first. The others follow when it is
   decided.
 - **While a card is out,** a change in a file on it withdraws it at once. A change
   in another file leaves it alone. When nothing has changed for two minutes (at
   the latest after five), a new card with everything takes its place. There is
-  never more than one of this kind.
+  never more than one of this kind. After three cards are taken back within an hour,
+  the next card waits for ten full minutes without another write.
 - **A "no" puts the approved bytes back** for the files on the card. A change made
-  after the card was filed stays and gets its own turn.
+  after the card was filed stays and gets its own turn. An explicit "no" to
+  `ck config apply` instead takes the card down without writing the files; those
+  contents stay pending without another card until the file changes or the service restarts.
 - **Another approval, or another version of a module,** makes the service look at
   every file again, except those on the card and those that a person said no to. A
   value that the running version of a module refused then gets its card if the new
@@ -2125,7 +2203,9 @@ service puts the approved settings back, and here it never writes into the proje
   contents a Fonso wrote, and never a file of another kind. The times are those of
   [the other card](#one-card-for-changed-settings-files): 30 seconds after the last
   change of a file that would be on it, and two minutes while a card of this project is
-  out.
+   out. Only one project card is out at a time; after eight hours without an answer,
+   it goes to the back of the queue if another project's card is ready. The ready card
+   replaces it without ringing again, except when the personal and workspace card is also out.
 - **A module that isn't running or refuses its file** is left out. When nothing is left,
   no card comes.
 - **The answers in words.** The request has [`answers` and
@@ -2359,8 +2439,11 @@ The plan binds exactly the changed tuples, including ones whose layer bytes or
 cutoffs change without an effective field delta.
 
 Settings module rows (`config.modules`, `config.watch`) and `config.show` carry
-`pending_plan` only for a capture plan: the newest plan without `edits` that
-targets that `(module_id, project_id)`. An edit plan, from this client or any
+`pending_plan` only for a capture plan of changed files: the newest plan without
+`edits` that targets that `(module_id, project_id)` and can still be approved.
+A plan that turns Settings protection on or off isn't named (from daemon 0.79.1;
+before it, such a plan stood on every row, also after it was superseded, so a
+client takes the digest only from a row whose `status` is `pending_proposal`). An edit plan, from this client or any
 other, never appears there; a client keeps the digest from its own `config.plan`
 reply. A capture and an edit plan never share a digest: only an edit plan's
 changeset carries `apply_plan.edit_plan` (its write-back), and the whole

@@ -9,12 +9,14 @@ use cortexkit_release_index::{
     kept::{self, ReadError, SettledError},
     ReleaseIndex,
 };
+use subc_daemon::release_trust;
 
 use super::{
     desktop::Place,
     install_journal::{bootstrap::FileRecovery, sync_parent, Action, Journal, Step},
     install_lock::{InstallHold, Refusal},
     inventory::Inventory,
+    kept_app,
     model::{Component, PlatformObservation},
     release_index::SignedIndex,
     upgrade::inventory_string,
@@ -59,8 +61,8 @@ pub(super) fn publish_kept(
     let root = root(&manifest);
     let before = current(&root)?;
     if before.is_some() {
-        match kept::read_kept_pair(&root) {
-            Ok(pair) if pair.bytes == index.bytes && pair.signature == index.signature => {
+        match kept::read_current_with_next(&root) {
+            Ok((_, pair)) if same_files(&pair, index) => {
                 return Ok(());
             }
             Err(error @ ReadError::Transient(_)) => return Err(error.to_string()),
@@ -70,7 +72,7 @@ pub(super) fn publish_kept(
 
     let after = match copy.filter(|name| is_copy_of(&root, name, index)) {
         Some(name) => name.to_owned(),
-        None => kept::stage_generation(&root, &index.bytes, &index.signature)
+        None => stage(&root, index)
             .map_err(|error| format!("could not stage the signed release index: {error}"))?,
     };
     #[cfg(feature = "test-support")]
@@ -99,8 +101,22 @@ pub(super) fn publish_kept(
 }
 
 fn is_copy_of(root: &Path, name: &Path, index: &SignedIndex) -> bool {
-    kept::read_generation(root, name)
-        .is_ok_and(|pair| pair.bytes == index.bytes && pair.signature == index.signature)
+    kept::read_generation_with_next(root, name).is_ok_and(|pair| same_files(&pair, index))
+}
+
+fn same_files(pair: &kept::KeptPairWithNext, index: &SignedIndex) -> bool {
+    pair.primary.bytes == index.bytes
+        && pair.primary.signature == index.signature
+        && pair.next_signature == index.next_signature
+}
+
+fn stage(root: &Path, index: &SignedIndex) -> io::Result<PathBuf> {
+    kept::stage_generation_with_next(
+        root,
+        &index.bytes,
+        &index.signature,
+        index.next_signature.as_deref(),
+    )
 }
 
 /// Put `index` beside the kept lists without making it the current one, so that
@@ -125,7 +141,7 @@ pub(super) fn keep_for_check(
     if kept.is_some() {
         return Ok(kept);
     }
-    kept::stage_generation(&root, &index.bytes, &index.signature)
+    stage(&root, index)
         .map(Some)
         .map_err(|error| format!("could not stage the signed release index: {error}"))
 }
@@ -167,7 +183,7 @@ pub(super) fn keep_first(manifest: &Path, index: &SignedIndex) -> Result<bool, S
     if !wanted()? {
         return Ok(false);
     }
-    let staged = kept::stage_generation(&root, &index.bytes, &index.signature)
+    let staged = stage(&root, index)
         .map_err(|error| format!("could not stage the signed release index: {error}"))?;
     if let Err(error) = replace(&root, None, Some(&staged)) {
         // The next check tries again, so a failure must not add up on the disk.
@@ -285,7 +301,11 @@ pub(super) fn prune(manifest: &Path) {
             .ok_or("the install manifest has no folder")?;
         let waiting = super::waiting_app::needed_lists(install);
         let waiting = super::kept_app::pair_bytes(waiting.iter().map(String::as_str));
-        match kept::prune_generations_keeping(&root(manifest), Some(&digests), &waiting) {
+        let lists = root(manifest);
+        let keys = release_trust::keys_for_kept(&lists);
+        match kept::prune_generations_with(&lists, Some(&digests), &waiting, |pair| {
+            release_trust::verify_kept(pair, &keys)
+        }) {
             Ok(()) | Err(ReadError::Settled(SettledError::CurrentAbsent)) => Ok(()),
             Err(error) => Err(error.to_string()),
         }
@@ -346,8 +366,9 @@ pub(crate) fn backup_pair(
     window: &Path,
 ) -> Result<Option<PathBuf>, String> {
     let Some(name) = before else { return Ok(None) };
-    match kept::read_generation(root, name) {
-        Ok(pair) => kept::stage_generation(&backup_root(window), &pair.bytes, &pair.signature)
+    let keys = release_trust::keys_for_kept(root);
+    match kept_app::read_generation(root, name, &keys) {
+        Ok(pair) => stage(&backup_root(window), &pair)
             .map(Some)
             .map_err(|error| format!("could not back up the previous release index: {error}")),
         // There is no verified pair to save, but setup must still be able to
@@ -411,7 +432,8 @@ pub(crate) fn undo_update(
     let root = install.join("release-index");
     let live = current(&root)?;
     let backup = backup.ok_or("the previous release index had no verified pair to restore")?;
-    let saved = kept::read_generation(&backup_root(window), backup)
+    let keys = release_trust::keys_for_kept(&root);
+    let saved = kept_app::read_generation(&backup_root(window), backup, &keys)
         .map_err(|error| format!("could not verify the backed up release index: {error}"))?;
     if let Some(name) = live.as_deref() {
         if (name == before || name == backup) && matching_pair(&root, name, &saved)? {
@@ -433,8 +455,7 @@ pub(crate) fn undo_update(
             if generation_exists(&root, name)? {
                 return Err("release index restore destination is already occupied".into());
             }
-            let staged = kept::stage_generation(&root, &saved.bytes, &saved.signature)
-                .map_err(|error| error.to_string())?;
+            let staged = stage(&root, &saved).map_err(|error| error.to_string())?;
             let from = root.join(staged);
             let to = root.join(name);
             #[cfg(unix)]
@@ -460,9 +481,9 @@ fn generation_exists(root: &Path, name: &Path) -> Result<bool, String> {
     }
 }
 
-fn matching_pair(root: &Path, name: &Path, saved: &kept::VerifiedPair) -> Result<bool, String> {
-    match kept::read_generation(root, name) {
-        Ok(pair) => Ok(pair.bytes == saved.bytes && pair.signature == saved.signature),
+fn matching_pair(root: &Path, name: &Path, saved: &SignedIndex) -> Result<bool, String> {
+    match kept::read_generation_with_next(root, name) {
+        Ok(pair) => Ok(same_files(&pair, saved)),
         Err(ReadError::Settled(SettledError::InvalidGenerationName)) => {
             Err("invalid generation name in release index undo record".into())
         }

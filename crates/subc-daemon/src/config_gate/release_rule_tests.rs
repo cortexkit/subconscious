@@ -129,6 +129,76 @@ fn body(owner: &RuntimeOwner) -> crate::config_store::StoreBody {
 }
 
 #[test]
+fn kept_release_admits_with_a_retired_key_but_not_after_compromise() {
+    use crate::release_trust;
+    use cortexkit_trust::{FileStore, KeyListState, TrustRoot};
+    use ed25519_dalek::SigningKey;
+
+    let computer = computer!(kept_release_admits_with_a_retired_key_but_not_after_compromise);
+    let install = computer.lists.parent().unwrap();
+    std::fs::create_dir_all(install).unwrap();
+    let root_signer = SigningKey::from_bytes(&[0x76; 32]);
+    let root = TrustRoot {
+        key_id: "release-kept-test".into(),
+        public_key: root_signer.verifying_key(),
+    };
+    let hex = |bytes: &[u8]| {
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let unused_signer = SigningKey::from_bytes(&[0x43; 32]);
+    let envelope = |seq, state| {
+        let entry = |id, key: SigningKey, state| {
+            json!({
+                "purpose": "release-index", "key_id": id,
+                "public_key": hex(key.verifying_key().as_bytes()), "state": state,
+            })
+        };
+        let document = json!({
+            "format": "cortexkit-keys/v1", "seq": seq, "issued_at": "2027-01-01T00:00:00Z",
+            "keys": [entry("widget-release-test", signing_key(), state), entry("other", unused_signer.clone(), "active")],
+        }).to_string();
+        let message = [
+            b"cortexkit-keys/v1\0".as_slice(),
+            &sha2::Sha256::digest(document.as_bytes()),
+        ]
+        .concat();
+        let signature = root_signer.sign(&message);
+        let envelope = json!({"key_id": root.key_id, "document": document, "signature": hex(&signature.to_bytes())});
+        serde_json::to_vec(&envelope).unwrap()
+    };
+
+    let bundled = envelope(1, "active");
+    let store = FileStore::new(install, root.clone(), release_trust::LOCK_TIMEOUT).unwrap();
+    let mut list = KeyListState::open(root.clone(), store, &[&bundled]).unwrap();
+    release_trust::set_test_bundle(root.clone(), bundled);
+    computer.install("1.0.0");
+    let owner = computer.rig.owner("release-key-rotation");
+    computer.rig.stamp(&owner);
+    computer.keep(10, "1.1.0");
+    computer.keep(20, "1.2.0");
+
+    list.accept(&envelope(2, "retired")).unwrap();
+    computer.install("1.1.0");
+    computer
+        .start(&owner)
+        .expect("the kept release still counts after retirement");
+
+    list.accept(&envelope(3, "compromised")).unwrap();
+    computer
+        .start(&owner)
+        .expect("the existing approval still counts");
+    computer.install("1.2.0");
+    computer.refused(
+        &owner,
+        codes::RELEASE_LIST_MISSING,
+        "Approve it with ck config approve-program a.",
+    );
+}
+
+#[test]
 fn a_listed_release_starts_and_is_recorded_as_one() {
     let computer = computer!(a_listed_release_starts_and_is_recorded_as_one);
     let rig = &computer.rig;

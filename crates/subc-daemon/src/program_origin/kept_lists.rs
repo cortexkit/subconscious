@@ -11,8 +11,8 @@ use std::{
 
 use cortexkit_release_index::{
     current_target,
-    kept::{self, KeptPair, ReadError},
-    release_index_pubkey, verify_and_parse, ReleaseIndex,
+    kept::{self, KeptPairWithNext, ReadError},
+    ReleaseIndex,
 };
 use semver::Version;
 
@@ -20,7 +20,7 @@ use super::unstamped::{
     self, before_evidence_read, listed_component, Listed, ReleaseEvidence, ReleaseLookup,
     ReleaseMatch,
 };
-use crate::spawn_authority::CapturedProgram;
+use crate::{release_trust, spawn_authority::CapturedProgram};
 
 /// How far after this computer's clock a list may be dated before its date
 /// stops counting.
@@ -32,9 +32,9 @@ const KEEP_CHECKED: Duration = Duration::from_secs(60);
 
 /// A list whose signature was checked.
 struct Checked {
-    /// The key it was checked with, and the digest of its two files.
-    key: [u8; 32],
+    keys: Vec<[u8; 32]>,
     digest: [u8; 32],
+    next_signature: Option<String>,
     list: Arc<ReleaseIndex>,
     used: Instant,
 }
@@ -49,23 +49,26 @@ static CHECKED: Mutex<Vec<Checked>> = Mutex::new(Vec::new());
 static SIGNATURE_CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The list in `pair`, or `None` when its signature or content is wrong.
-fn checked(digest: [u8; 32], pair: &KeptPair) -> Option<Arc<ReleaseIndex>> {
-    let key = release_index_pubkey();
+fn checked(
+    digest: [u8; 32],
+    pair: &KeptPairWithNext,
+    keys: &[[u8; 32]],
+) -> Option<Arc<ReleaseIndex>> {
     // Held during the check, so that starts at the same time share it.
     let mut checked = CHECKED.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(known) = checked
-        .iter_mut()
-        .find(|known| known.digest == digest && known.key == key)
-    {
+    if let Some(known) = checked.iter_mut().find(|known| {
+        known.digest == digest && known.keys == keys && known.next_signature == pair.next_signature
+    }) {
         known.used = Instant::now();
         return Some(known.list.clone());
     }
     #[cfg(test)]
     SIGNATURE_CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let list = Arc::new(verify_and_parse(&pair.bytes, &pair.signature).ok()?);
+    let list = Arc::new(release_trust::verify_kept(pair, keys).ok()?);
     checked.push(Checked {
-        key,
+        keys: keys.to_vec(),
         digest,
+        next_signature: pair.next_signature.clone(),
         list: list.clone(),
         used: Instant::now(),
     });
@@ -152,15 +155,21 @@ impl KeptLists {
             note_failure(error);
             Vec::new()
         });
+        let keys = if names.is_empty() {
+            Vec::new()
+        } else {
+            release_trust::keys_for_kept(root)
+        };
         let mut pairs: Vec<_> = names
             .iter()
             .filter_map(|name| {
                 before_evidence_read(&root.join(name), "a kept release index pair read");
-                let pair = kept::read_unverified_generation(root, name)
+                let pair = kept::read_generation_with_next(root, name)
                     .map_err(&mut note_failure)
                     .ok()?;
-                let digest = kept::pair_digest(&pair.bytes, pair.signature.as_bytes());
-                Some((name, digest, checked(digest, &pair)?))
+                let digest =
+                    kept::pair_digest(&pair.primary.bytes, pair.primary.signature.as_bytes());
+                Some((name, digest, checked(digest, &pair, &keys)?))
             })
             .collect();
         pairs.sort_by_key(|(_, _, list)| std::cmp::Reverse(list.generated_at_ms));

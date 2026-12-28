@@ -11,9 +11,9 @@ use cortexkit_restore::{
     run::HereReply,
 };
 use serde_json::{json, Value};
+use subc_control::restore::RestoreSourceReply;
 
 use super::{
-    account,
     backup::{self, Inventory, Route, Source},
     cli,
     plan::{self, Disk, Host, Installed, Release},
@@ -94,14 +94,6 @@ fn selection_json() -> Value {
     })
 }
 
-fn account_json() -> Value {
-    json!({"account_id":ACCOUNT, "live":false, "devices":[
-        {"account_device":"1".repeat(64), "name":"Here", "kind":"computer", "this_computer":true},
-        {"account_device":"2".repeat(64), "name":"Study", "kind":"computer", "this_computer":false},
-        {"account_device":"3".repeat(64), "name":"Study", "kind":"other", "this_computer":false}
-    ]})
-}
-
 fn inventory_json() -> Value {
     json!({"backup":{"account_id":ACCOUNT,"device":"device-1","manifest_id":"backup-1",
         "commit_hash":"3".repeat(64),"made_at_ms":1798286400000u64},
@@ -157,7 +149,7 @@ async fn restore_sources_do_not_publish_a_partial_list_or_guess_a_size() {
             json!({"result":{"computers":[second], "more":false}}),
         ),
     ]);
-    let list = backup::sources(&stub).await.unwrap();
+    let list = backup::sources(&stub, None).await.unwrap();
     assert_eq!(list.len(), 2);
     assert_eq!(list[1].newest.download_bytes, None);
     assert_eq!(list[0].newest.download_bytes, Some(60));
@@ -167,7 +159,7 @@ async fn restore_sources_do_not_publish_a_partial_list_or_guess_a_size() {
         json!({"computers":[selection_json()], "more":true}),
     )]);
     assert_eq!(
-        backup::sources(&invalid).await.unwrap_err().code,
+        backup::sources(&invalid, None).await.unwrap_err().code,
         "backup_unreadable"
     );
 }
@@ -188,73 +180,24 @@ async fn restore_inventory_never_switches_a_stale_choice_to_the_newest_backup() 
     let stub = StandIn::new([("engram", request, first), ("engram", next, second)]);
     let source = serde_json::from_value(selection_json()).unwrap();
     assert_eq!(
-        backup::inventory(&stub, &source).await.unwrap_err().code,
+        backup::inventory(&stub, &source, None)
+            .await
+            .unwrap_err()
+            .code,
         "backup_changed"
     );
 }
 
 #[tokio::test]
-async fn restore_account_uses_keys_only_and_compares_account_ids_exactly() {
+async fn restore_keeps_the_backup_modules_wrong_account_refusal() {
     let stub = StandIn::new([(
-        "callosum",
-        json!({"method":"callosum.account_devices_read", "params":{}}),
-        account_json(),
+        "engram",
+        json!({"method":"engram.restore_sources", "params":{}}),
+        json!({"error":{"code":"wrong_account"}}),
     )]);
-    let account = account::read(&stub).await.unwrap();
-    let mut source: Source = serde_json::from_value(selection_json()).unwrap();
-    let (lost, joined) = account.selection(&source, None, COMPUTER).unwrap();
-    assert_eq!(lost.unwrap().name, "Study");
-    assert!(!joined, "the phone is not a surviving computer");
-    assert_eq!(
-        account
-            .selection(&source, Some("Study"), COMPUTER)
-            .unwrap_err()
-            .code,
-        "account_entry_changed"
-    );
-    source.newest.account_id.make_ascii_lowercase();
-    assert_eq!(
-        account.selection(&source, None, COMPUTER).unwrap_err().code,
-        "wrong_account"
-    );
-}
-
-#[tokio::test]
-async fn restore_an_unreadable_account_is_not_an_empty_account() {
-    let stub = StandIn::new([(
-        "callosum",
-        json!({"method":"callosum.account_devices_read", "params":{}}),
-        json!({"error":{"code":"fed_not_ready","detail":{"reason":"no_device_list"}}}),
-    )]);
-    let refusal = account::read(&stub).await.unwrap_err();
-    assert_eq!(refusal.code, "no_device_list");
-    assert!(refusal.message.contains("Check the internet connection"));
-}
-
-#[tokio::test]
-async fn restore_an_unnamed_account_computer_keeps_its_identity() {
-    let mut account = account_json();
-    account["devices"][1]
-        .as_object_mut()
-        .unwrap()
-        .remove("name");
-    let stub = StandIn::new([(
-        "callosum",
-        json!({"method":"callosum.account_devices_read", "params":{}}),
-        account,
-    )]);
-    let account = account::read(&stub).await.unwrap();
-    let source = serde_json::from_value(selection_json()).unwrap();
-    let lost = account
-        .selection(&source, None, COMPUTER)
-        .unwrap()
-        .0
-        .unwrap();
-    assert_eq!(lost.name, "a computer without a name (22222222)");
-    assert_eq!(
-        lost.account_device.as_deref(),
-        Some("2".repeat(64).as_str())
-    );
+    let refusal = backup::sources(&stub, None).await.unwrap_err();
+    assert_eq!(refusal.code, "wrong_account");
+    assert!(refusal.message.contains("different account"));
 }
 
 struct Computer {
@@ -362,18 +305,10 @@ fn programs() -> BTreeMap<String, Installed> {
 #[tokio::test]
 async fn restore_plan_orders_checks_and_accounts_for_each_disk() {
     let host = Computer::new(100);
-    let (source, account, inventory) = inputs();
-    let preview = plan::build(
-        &host,
-        COMPUTER,
-        &account,
-        &source,
-        None,
-        &inventory,
-        &programs(),
-    )
-    .await
-    .unwrap();
+    let (source, inventory) = inputs();
+    let preview = plan::build(&host, COMPUTER, source, &inventory, &programs())
+        .await
+        .unwrap();
     let plan = &preview.plan;
     assert_eq!(&*host.queried.borrow(), &["cerebellum", "aft"]);
     assert_eq!(plan.modules[1].entries, ["aft/store"]);
@@ -403,36 +338,34 @@ async fn restore_plan_orders_checks_and_accounts_for_each_disk() {
             .unwrap(),
         bytes
     );
-    let text = cli::plan_text(&preview, &source, &account);
-    assert!(text.contains("Bring back Study onto this computer"));
-    // The plan names the computer that has to leave the account first.
-    let entry = "2".repeat(64);
-    assert!(
-        text.contains(&format!(
-            "Study is still in your account, as entry {entry}. Remove it"
-        )),
-        "{text}"
+    let text = cli::plan_text(&preview, None);
+    assert!(text.contains("Bring back “Study” onto this computer"));
+    assert!(text.contains("“Study” leaves your account"));
+    assert_eq!(
+        plan.lost.as_ref().unwrap().account_device,
+        Some("2".repeat(64))
     );
-    assert!(text.contains("list of computers may be old"));
-    assert!(text.contains(r"Juniper\u{1b}[2J"));
+    assert!(text.contains(r"Juniper\x1b[2J"));
     assert!(!text.contains('\x1b'));
     if std::env::var_os("CK_RESTORE_SHOW_TEST_PLAN").is_some() {
         print!("{text}");
     }
 }
 
-fn inputs() -> (Source, account::Account, Inventory) {
+fn inputs() -> (RestoreSourceReply, Inventory) {
     let inventory: Inventory = serde_json::from_value(inventory_json()).unwrap();
     (
-        serde_json::from_value(selection_json()).unwrap(),
-        serde_json::from_value(account_json()).unwrap(),
+        serde_json::from_value(json!({"op":"restore.source", "this_computer":false,
+            "lost":{"machine_id":"old-machine", "account_device":"2".repeat(64), "name":"Study"},
+            "joined":false}))
+        .unwrap(),
         inventory,
     )
 }
 
 #[tokio::test]
 async fn restore_plan_commits_aside_paths_to_the_confirmed_bytes() {
-    let (source, account, inventory) = inputs();
+    let (source, inventory) = inputs();
     let mut installed = programs();
     installed.insert(
         "cerebellum".into(),
@@ -446,9 +379,7 @@ async fn restore_plan_commits_aside_paths_to_the_confirmed_bytes() {
     let preview = plan::build(
         &Computer::new(100),
         COMPUTER,
-        &account,
-        &source,
-        None,
+        source,
         &inventory,
         &installed,
     )
@@ -465,14 +396,11 @@ async fn restore_plan_commits_aside_paths_to_the_confirmed_bytes() {
 
 #[tokio::test]
 async fn restore_words_use_readable_sizes_and_singular_counts() {
-    let (mut source, account, inventory) = inputs();
-    source.newest.download_bytes = Some(120_000_000);
+    let (source, inventory) = inputs();
     let mut preview = plan::build(
         &Computer::new(100),
         COMPUTER,
-        &account,
-        &source,
-        None,
+        source,
         &inventory,
         &programs(),
     )
@@ -486,7 +414,7 @@ async fn restore_words_use_readable_sizes_and_singular_counts() {
     let mut second = preview.plan.modules[0].clone();
     second.module = "example".into();
     preview.plan.modules.push(second);
-    let text = cli::plan_text(&preview, &source, &account);
+    let text = cli::plan_text(&preview, None);
     assert!(text.contains("    1 chat\n"), "{text}");
     assert_eq!(
         text.matches("This Fonso will be deleted:\n    Juniper\n")
@@ -494,19 +422,19 @@ async fn restore_words_use_readable_sizes_and_singular_counts() {
         1,
         "two parts named the same Fonso: {text}"
     );
-    let text = cli::list_text(&[source]);
+    let mut listed: Source = serde_json::from_value(selection_json()).unwrap();
+    listed.newest.download_bytes = Some(120_000_000);
+    let text = cli::list_text(&[listed]);
     assert!(text.contains(", 120 MB\n"), "{text}");
 }
 
 #[tokio::test]
 async fn restore_plan_reports_the_disk_shortfall() {
-    let (source, account, inventory) = inputs();
+    let (source, inventory) = inputs();
     let refusal = plan::build(
         &Computer::new(99),
         COMPUTER,
-        &account,
-        &source,
-        None,
+        source,
         &inventory,
         &programs(),
     )
@@ -519,7 +447,7 @@ async fn restore_plan_reports_the_disk_shortfall() {
 
 #[tokio::test]
 async fn restore_every_copy_needs_its_own_room_and_old_data_needs_none() {
-    let (source, account, mut inventory) = inputs();
+    let (source, mut inventory) = inputs();
     let mut programs = programs();
     programs.insert(
         "aft".into(),
@@ -532,10 +460,7 @@ async fn restore_every_copy_needs_its_own_room_and_old_data_needs_none() {
     // Two copies of 40 and 30 bytes stay beside the download of 20.
     for (free, fits) in [(90, true), (89, false)] {
         let host = Computer::new(free);
-        let built = plan::build(
-            &host, COMPUTER, &account, &source, None, &inventory, &programs,
-        )
-        .await;
+        let built = plan::build(&host, COMPUTER, source.clone(), &inventory, &programs).await;
         match built {
             Ok(preview) => {
                 assert!(fits);
@@ -551,20 +476,12 @@ async fn restore_every_copy_needs_its_own_room_and_old_data_needs_none() {
 
 #[tokio::test]
 async fn restore_plan_excludes_data_that_cannot_be_renamed_to_undo() {
-    let (source, account, inventory) = inputs();
+    let (source, inventory) = inputs();
     let mut host = Computer::new(1000);
     host.data_disk = 2;
-    let preview = plan::build(
-        &host,
-        COMPUTER,
-        &account,
-        &source,
-        None,
-        &inventory,
-        &programs(),
-    )
-    .await
-    .unwrap();
+    let preview = plan::build(&host, COMPUTER, source, &inventory, &programs())
+        .await
+        .unwrap();
     assert!(preview.plan.modules.is_empty());
     assert!(host.queried.borrow().is_empty());
     assert_eq!(
@@ -576,42 +493,26 @@ async fn restore_plan_excludes_data_that_cannot_be_renamed_to_undo() {
             .count(),
         2
     );
-    assert!(cli::plan_text(&preview, &source, &account)
+    assert!(cli::plan_text(&preview, None)
         .contains("keeps its data as it is because it uses another disk"));
 }
 
 #[tokio::test]
 async fn restore_plan_refuses_unlisted_programs_and_newer_formats_before_querying_modules() {
-    let (source, account, inventory) = inputs();
+    let (source, inventory) = inputs();
     let mut host = Computer::new(100);
     host.listed = false;
-    let refusal = plan::build(
-        &host,
-        COMPUTER,
-        &account,
-        &source,
-        None,
-        &inventory,
-        &programs(),
-    )
-    .await
-    .unwrap_err();
+    let refusal = plan::build(&host, COMPUTER, source.clone(), &inventory, &programs())
+        .await
+        .unwrap_err();
     assert_eq!(refusal.values["modules"], json!(["aft", "cerebellum"]));
     assert!(host.queried.borrow().is_empty());
     host.listed = true;
     let mut inventory = inventory;
     inventory.entries[0].formats = Some(BTreeMap::from([("example.db".into(), 15)]));
-    let refusal = plan::build(
-        &host,
-        COMPUTER,
-        &account,
-        &source,
-        None,
-        &inventory,
-        &programs(),
-    )
-    .await
-    .unwrap_err();
+    let refusal = plan::build(&host, COMPUTER, source, &inventory, &programs())
+        .await
+        .unwrap_err();
     assert_eq!(refusal.code, "update_first");
     assert_eq!(refusal.values["modules"], json!(["cerebellum"]));
     assert!(host.queried.borrow().is_empty());
@@ -619,7 +520,7 @@ async fn restore_plan_refuses_unlisted_programs_and_newer_formats_before_queryin
 
 #[tokio::test]
 async fn restore_plan_leaves_out_only_the_modules_in_a_cycle() {
-    let (source, account, inventory) = inputs();
+    let (source, inventory) = inputs();
     let host = Computer::new(100);
     let mut programs = programs();
     programs.insert(
@@ -630,12 +531,10 @@ async fn restore_plan_leaves_out_only_the_modules_in_a_cycle() {
         "absent".into(),
         installed("absent", json!({"how":"running", "after":["cerebellum"]})),
     );
-    let plan = plan::build(
-        &host, COMPUTER, &account, &source, None, &inventory, &programs,
-    )
-    .await
-    .unwrap()
-    .plan;
+    let plan = plan::build(&host, COMPUTER, source, &inventory, &programs)
+        .await
+        .unwrap()
+        .plan;
     assert_eq!(
         plan.modules
             .iter()
@@ -654,15 +553,13 @@ async fn restore_plan_leaves_out_only_the_modules_in_a_cycle() {
 
 #[tokio::test]
 async fn restore_unknown_space_is_not_zero_or_a_false_refusal() {
-    let (source, account, mut inventory) = inputs();
+    let (source, mut inventory) = inputs();
     inventory.entries[0].download_bytes = None;
     inventory.entries[0].disk_bytes = None;
     let preview = plan::build(
         &Computer::new(90),
         COMPUTER,
-        &account,
-        &source,
-        None,
+        source,
         &inventory,
         &programs(),
     )
@@ -673,7 +570,7 @@ async fn restore_unknown_space_is_not_zero_or_a_false_refusal() {
     assert_eq!(wire["modules"][1]["bytes"], 30);
     assert_eq!(wire["space"][0]["at_least"], true);
     assert_eq!(wire["space"][0]["needed_bytes"], 60);
-    assert!(cli::plan_text(&preview, &source, &account).contains("doesn't know how much room"));
+    assert!(cli::plan_text(&preview, None).contains("doesn't know how much room"));
 }
 
 #[test]

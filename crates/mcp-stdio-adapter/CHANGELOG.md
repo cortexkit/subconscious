@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.7
+
+- Refresh the service and client library requirements for the restore protocol changes. The program itself is unchanged.
+
 ## 0.12.6
 
 - Takes subc-daemon 0.79 for its tests. The program is the same.

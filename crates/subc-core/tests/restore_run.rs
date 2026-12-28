@@ -22,8 +22,15 @@ use sha2::{Digest as _, Sha256};
 use subc_client_rs::{ConsumerOptions, SubcConsumer};
 use subc_control::restore::*;
 
-const LIMIT: Duration = Duration::from_secs(60);
+// Most steps start a program. A busy Windows server of GitHub once needed more than a
+// minute to get to the third part.
+const LIMIT: Duration = Duration::from_secs(if cfg!(windows) { 180 } else { 60 });
 const BACKUP: &str = "backup-1";
+
+#[cfg(unix)]
+#[path = "common/redirected_terminal.rs"]
+#[allow(dead_code)]
+mod recovery_terminal;
 
 /// The modules whose data is in the backup, in the order in which they come back.
 const PARTS: [&str; 4] = ["copier", "keeper", "mover", "talker"];
@@ -200,6 +207,10 @@ impl Rig {
             place(fixture, name);
             let stands_in = matches!(*name, "engram" | "callosum");
             let mut entry = json!({"program": self.program(name), "args": [], "enabled": true});
+            if ["copier", "keeper"].contains(name) {
+                // As Setup writes it. Their second connection then proves itself.
+                entry["registration_channel"] = true.into();
+            }
             if stands_in {
                 entry["reserved"] = true.into();
             }
@@ -226,6 +237,50 @@ impl Rig {
         )
         .unwrap();
         self.write_lists(target, components, mutations);
+    }
+
+    fn install_recovery_vault(&self) {
+        fs::copy(&programs()[2], self.program("ck-claustrum")).unwrap();
+        let path = self.root.join("config/cortexkit/subc.jsonc");
+        let mut settings: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        settings["modules"]["claustrum"] = json!({
+            "program": self.program("ck-claustrum"), "args": [], "enabled": false, "reserved": true,
+            "env": {"FIXTURE_VAULT_ENV": "from the service settings"},
+        });
+        fs::write(path, settings.to_string()).unwrap();
+    }
+
+    fn recovery_log(&self) -> Vec<String> {
+        fs::read_to_string(self.root.join("fixture/log"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| {
+                let event: Value = serde_json::from_str(line).unwrap();
+                let what = event["what"].as_str()?;
+                let at = event["at"].as_str()?;
+                matches!(at, "needs_key" | "has_key" | "wrong" | "accepted")
+                    .then(|| format!("{what}:{at}"))
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn recovery_tty(&self, args: &[&str]) -> recovery_terminal::Tty {
+        // Check the terminal mode from the same slave after `ck` has exited.
+        let mut command = Command::new("/bin/sh");
+        self.isolate(&mut command);
+        command
+            .current_dir(&self.root)
+            .env("TERM", "xterm-256color")
+            .args([
+                "-c",
+                "trap '' TERM; \"$@\"; code=$?; stty -a >&2; exit \"$code\"",
+                "restore-test",
+            ])
+            .arg(self.program("ck"))
+            .arg("restore")
+            .args(args);
+        recovery_terminal::Tty::start(&command)
     }
 
     /// What `ck` knows about the installed programs: its own record, and the
@@ -299,6 +354,34 @@ impl Rig {
             .to_string(),
         )
         .unwrap();
+    }
+
+    fn backup_computer(&self, machine_id: &str, fingerprint: char) {
+        let path = self.root.join("fixture/backup");
+        let mut backup: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        backup["machine_id"] = machine_id.into();
+        backup["fingerprint"] = fingerprint.to_string().repeat(32).into();
+        fs::write(path, backup.to_string()).unwrap();
+    }
+
+    async fn wait_for_fixture_output(&self, path: &str, text: &str) {
+        let deadline = Instant::now() + LIMIT;
+        while !fs::read_to_string(self.root.join(path)).is_ok_and(|log| log.contains(text)) {
+            assert!(Instant::now() < deadline, "{path} never said {text}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn questions(&self) -> Vec<String> {
+        fs::read_to_string(self.root.join("questions"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| {
+                let event: Value = serde_json::from_str(line).unwrap();
+                (event["event"] == "prompt_shown")
+                    .then(|| event["text"].as_str().unwrap().to_owned())
+            })
+            .collect()
     }
 
     fn isolate(&self, command: &mut Command) {
@@ -389,19 +472,39 @@ impl Rig {
 
     /// Wait until every module is as it's expected: running, or held by a restore.
     async fn modules_run(&self, expected: impl Fn(&str) -> bool) {
-        let service = self.service().await;
-        let started = Instant::now();
+        self.wait_for_modules(
+            &expected,
+            Instant::now() + LIMIT,
+            ConsumerOptions::default(),
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn wait_for_modules(
+        &self,
+        expected: &impl Fn(&str) -> bool,
+        deadline: Instant,
+        options: ConsumerOptions,
+    ) -> Result<(), String> {
+        let service = SubcConsumer::connect_local(&self.connection(), options)
+            .await
+            .map_err(|error| error.to_string())?;
         loop {
-            let list = service.supervisor_list().await.unwrap().modules;
+            let list = service
+                .supervisor_list()
+                .await
+                .map_err(|error| error.to_string())?
+                .modules;
             let wrong: Vec<_> = list
                 .iter()
                 .filter(|module| module.live != expected(&module.module_id))
                 .map(|module| (&module.module_id, module.live, &module.state))
                 .collect();
             if wrong.is_empty() && list.len() == PARTS.len() + 3 {
-                return;
+                return Ok(());
             }
-            assert!(started.elapsed() < LIMIT, "not as expected: {wrong:?}");
+            assert!(Instant::now() < deadline, "not as expected: {wrong:?}");
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
@@ -503,7 +606,26 @@ impl Rig {
     /// [`Self::end`] with the stand-ins, whose data and log say more.
     async fn see_through(&mut self, undo: bool) {
         self.end(undo).await;
-        self.modules_run(|_| true).await;
+        // The outcome can be visible just before a cut in starting the last
+        // module. Restart the service before judging the modules' final state.
+        let deadline = Instant::now() + LIMIT;
+        let options = ConsumerOptions {
+            call_timeout: Duration::from_secs(1),
+            ..Default::default()
+        };
+        while let Err(error) = self
+            .wait_for_modules(&|_| true, deadline, options.clone())
+            .await
+        {
+            assert!(
+                Instant::now() < deadline,
+                "could not see the final module states: {error}"
+            );
+            if self.service.as_mut().unwrap().try_wait().unwrap().is_some() {
+                self.start_service().await;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         self.nothing_ran_at_once();
         for entry in fs::read_dir(self.install_folder()).unwrap() {
             let name = entry.unwrap().file_name();
@@ -727,6 +849,24 @@ async fn a_backup_comes_back_and_can_be_taken_back() {
     assert!(rig.ck(&["--backup", BACKUP]).status.success());
     assert_eq!(rig.files(), restored());
     rig.modules_run(|_| true).await;
+    // A part looks for both after the service has already seen it start.
+    let written = |line: String| {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(30) {
+            let log = fs::read_to_string(rig.root.join("fixture/log")).unwrap();
+            if log.contains(&line) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    };
+    for part in ["copier", "keeper"] {
+        let old = format!(r#""at":"{part} old store","module":"{part}""#);
+        assert!(written(old), "{part} finds what was here before");
+        let asked = format!(r#""at":"start","module":"{part}""#);
+        assert!(written(asked), "{part} may read the confirmed plan");
+    }
     let done = rig.status().await;
     assert_eq!(done.state, RestoreStatusState::Done);
     assert!(rig.ck(&["--undo", &done.run]).status.success());
@@ -774,9 +914,8 @@ fn a_stop_in_any_phase_can_be_continued_and_taken_back() {
         let stopped = rig.status().await;
         assert_eq!(stopped.state, RestoreStatusState::Stopped);
         let changed = matches!(phase, Phase::Check | Phase::Place | Phase::Start);
-        // Only a module with half a restore stays down.
-        let held = if phase == Phase::Place { "mover" } else { "" };
-        rig.modules_run(|module| module != held).await;
+        // A stopped placement is taken back before the module runs again.
+        rig.modules_run(|_| true).await;
         if phase == Phase::Start {
             // It was put back before the restore stopped.
             assert_eq!(rig.files(), before);
@@ -807,6 +946,7 @@ fn a_refusal_in_any_phase_leaves_that_module_as_it_was() {
         ("start", &["copier", "keeper", "mover"]),
         // A folder that `ck` can't verify is its own refusal.
         ("digest", &["copier", "mover", "talker"]),
+        ("source", &["copier", "mover", "talker"]),
     ] {
         for module in modules {
             cases.extend([(phase, *module, false), (phase, *module, true)]);
@@ -816,13 +956,18 @@ fn a_refusal_in_any_phase_leaves_that_module_as_it_was() {
         let mut rig = Rig::start().await;
         rig.case = format!("{module} refuses {phase}, take back: {undo}");
         let before = rig.files();
-        let flag = if phase == "digest" {
-            format!("bare-digest-{module}")
-        } else {
-            format!("refuse-{phase}-{module}")
+        let flag = match phase {
+            "digest" => format!("bare-digest-{module}"),
+            "source" => format!("wrong-source-{module}"),
+            _ => format!("refuse-{phase}-{module}"),
         };
         rig.flag(&flag, "");
-        assert!(rig.ck(&["--backup", BACKUP]).status.success());
+        let refused = rig.ck(&["--backup", BACKUP]);
+        assert_eq!(refused.status.code(), Some(1));
+        if phase == "source" {
+            assert!(String::from_utf8_lossy(&refused.stdout)
+                .contains("could not verify the prepared backup files"));
+        }
         rig.unflag(&flag);
         let run = rig.status().await;
         let left_out = |part: &str| {
@@ -848,7 +993,7 @@ fn a_refusal_in_any_phase_leaves_that_module_as_it_was() {
             assert_eq!(run.state, RestoreStatusState::Partial);
             let row = run.modules.iter().find(|row| row.module == module).unwrap();
             let cause = &row.causes.as_ref().unwrap().as_slice()[0];
-            let code = if phase == "digest" {
+            let code = if matches!(phase, "digest" | "source") {
                 "folder_unreadable"
             } else {
                 "fixture_refused"
@@ -859,7 +1004,7 @@ fn a_refusal_in_any_phase_leaves_that_module_as_it_was() {
         }
         if !undo {
             // The folder without a digest stays the confirmed one.
-            if phase != "digest" {
+            if !matches!(phase, "digest" | "source") {
                 rig.see_through(false).await;
                 assert_eq!(rig.files(), restored());
             }
@@ -925,11 +1070,11 @@ async fn a_program_that_outlives_its_worker_is_waited_for() {
     for phase in [Phase::Place, Phase::Undo] {
         let mut rig = Rig::start().await;
         let before = rig.files();
-        let flag = format!("slow-{}-mover", phase.as_str());
+        let flag = format!("park-{}-mover", phase.as_str());
         if phase == Phase::Undo {
             assert!(rig.ck(&["--backup", BACKUP]).status.success());
         }
-        rig.flag(&flag, "3000");
+        rig.flag(&flag, "wait");
         let run = if phase == Phase::Place {
             rig.begin_until("mover", phase).await.1
         } else {
@@ -939,9 +1084,41 @@ async fn a_program_that_outlives_its_worker_is_waited_for() {
             drop(shown);
             run
         };
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        let parked = rig
+            .root
+            .join("fixture")
+            .join(format!("parked-{}-mover", phase.as_str()));
+        let waited = tokio::time::timeout(LIMIT, async {
+            while !parked.is_file() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        if waited.is_err() {
+            rig.unflag(&flag);
+            panic!("the module's command didn't reach the barrier");
+        }
+        let held = rig.files();
         rig.kill_worker(&run);
+        let observed = tokio::time::timeout(LIMIT, async {
+            loop {
+                if rig.try_status().await.and_then(|status| status.run).and_then(|run| run.summary)
+                    .is_some_and(|summary| summary == "The restore command for mover is still running. Nothing goes on until it ends.") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await;
+        let while_locked = rig.files();
         rig.unflag(&flag);
+        assert!(
+            observed.is_ok(),
+            "the replacement worker didn't report the lock wait"
+        );
+        assert_eq!(
+            while_locked, held,
+            "no data is moved until the earlier command is done"
+        );
         rig.see_through(phase == Phase::Undo).await;
         let expected = if phase == Phase::Place {
             restored()
@@ -953,7 +1130,7 @@ async fn a_program_that_outlives_its_worker_is_waited_for() {
 }
 
 #[test]
-fn a_stop_while_data_is_taken_back_leaves_both_ways_open() {
+fn a_stop_while_data_is_taken_back_can_only_continue_the_undo() {
     each([true, false], |undo| async move {
         let mut rig = Rig::start().await;
         rig.case = format!("stop an undo, then go on with it: {undo}");
@@ -969,29 +1146,64 @@ fn a_stop_while_data_is_taken_back_leaves_both_ways_open() {
         // Some have their old data again and some don't, so none of them runs.
         rig.modules_run(|module| !PARTS[..3].contains(&module))
             .await;
-        rig.see_through(undo).await;
-        let expected = if undo { taken_back(before) } else { restored() };
-        assert_eq!(rig.files(), expected);
+        let resume = if undo { "--undo" } else { "--continue" };
+        assert!(rig.ck(&[resume, &run]).status.success());
+        assert!(rig.try_status().await.unwrap().run.is_none());
+        rig.modules_run(|_| true).await;
+        rig.nothing_ran_at_once();
+        assert_eq!(rig.files(), taken_back(before));
     });
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_lost_journal_moves_nothing_and_leaves_a_way_on() {
-    let mut rig = Rig::start().await;
+async fn a_truncated_journal_stays_lost_when_the_next_worker_is_cut() {
+    let rig = Rig::start().await;
     assert!(rig.ck(&["--backup", BACKUP]).status.success());
-    let run = rig.status().await.run;
+    let status = rig.status().await;
+    assert_eq!(status.state, RestoreStatusState::Done, "{status:?}");
+    let run = status.run;
     let journal = rig.install_folder().join(format!("restores/{run}.jsonl"));
-    fs::remove_file(journal).unwrap();
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&journal)
+        .unwrap();
+    tokio::time::timeout(LIMIT, async {
+        while locked.try_lock().is_err() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the finished worker releases its journal");
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut &locked, &mut bytes).unwrap();
+    let first = bytes
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .expect("complete first row");
+    locked.set_len((first + 1) as u64).unwrap();
+    locked.sync_all().unwrap();
+    drop(locked);
+    // The first worker is cut after writing its start, but before asking for
+    // an opening. A later worker must not mistake that start for recovery.
+    #[cfg(target_os = "linux")]
+    fs::write(rig.root.join("cuts/worker"), "4\n").unwrap();
     for _ in 0..2 {
-        assert!(rig.ck(&["--undo", &run]).status.success());
+        assert_eq!(rig.ck(&["--undo", &run]).status.code(), Some(1));
         let status = rig.status().await;
         assert_eq!(status.state, RestoreStatusState::Stopped);
         let mover = status.modules.iter().find(|row| row.module == "mover");
         let cause = &mover.unwrap().causes.as_ref().unwrap().as_slice()[0];
-        assert_eq!(cause.code, "restore_record_unreadable");
+        assert_eq!(cause.code, "record_lost");
         assert_eq!(rig.files(), restored());
     }
-    rig.see_through(false).await;
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        fs::read_to_string(rig.root.join("cuts/fired")).unwrap(),
+        "worker\n"
+    );
+    assert_eq!(rig.ck(&["--continue", &run]).status.code(), Some(1));
+    assert_eq!(rig.status().await.state, RestoreStatusState::Stopped);
     assert_eq!(rig.files(), restored());
 }
 
@@ -1037,16 +1249,113 @@ async fn a_module_that_was_switched_off_gets_its_data_and_stays_off() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_plan_is_shown_while_the_lost_computer_is_in_the_account() {
-    let rig = Rig::start().await;
+async fn the_plan_names_the_lost_computer_and_the_restore_works_after_it_is_removed() {
+    let mut rig = Rig::install();
     rig.flag("lost-in-account", "");
+    rig.backup_computer("22222222222222222222222222222222", '2');
+    rig.start_service().await;
     let plan = rig.ck(&["--plan", "--backup", BACKUP]);
     assert!(plan.status.success());
-    let text = String::from_utf8_lossy(&plan.stdout).into_owned();
-    assert!(text.contains(&"2".repeat(64)) && text.contains("Remove it under Computers first"));
-    // Only starting needs the computer to be gone.
-    assert!(!rig.ck(&["--backup", BACKUP]).status.success());
+    assert!(String::from_utf8_lossy(&plan.stdout).contains("“Study” leaves your account"));
+    let refused = rig.ck(&["--backup", BACKUP]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains(
+        "“Study” is still in your account. Remove it under Computers in Alfonso first, then start this again."
+    ));
     assert!(rig.try_status().await.unwrap().run.is_none());
+    assert!(rig.questions().is_empty());
+
+    rig.unflag("lost-in-account");
+    rig.wait_for_fixture_output("fixture/log", r#""at":"one""#)
+        .await;
+    let started = rig.ck(&["--backup", BACKUP]);
+    assert!(started.status.success());
+    let text = String::from_utf8_lossy(&started.stdout);
+    assert!(text.contains("Nobody knows which computer of your account this backup is from."));
+    assert!(!text.contains("Study"));
+    let questions = rig.questions();
+    assert_eq!(questions.len(), 1);
+    assert!(questions[0].starts_with("Bring back the backup of "));
+    assert!(!questions[0].contains("Study"));
+    rig.see_through(false).await;
+    assert_eq!(rig.files(), restored());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ck_waits_for_the_list_and_brings_back_this_computer() {
+    let mut rig = Rig::install();
+    rig.flag("wait-computers", "");
+    rig.start_service().await;
+    let machine_id = rig
+        .service()
+        .await
+        .server_describe()
+        .await
+        .unwrap()
+        .machine_id
+        .unwrap();
+    rig.backup_computer(&machine_id, '1');
+    let mut shown = rig.show(&["--backup", BACKUP]);
+    rig.wait_for_fixture_output("ck.log", "Waiting for CortexKit to confirm")
+        .await;
+    assert!(rig.try_status().await.unwrap().run.is_none());
+    assert!(rig.questions().is_empty());
+
+    rig.unflag("wait-computers");
+    rig.wait_for_fixture_output("ck.log", "Bring back this computer")
+        .await;
+    assert!(shown.0.wait().unwrap().success());
+    let questions = rig.questions();
+    assert_eq!(questions.len(), 1);
+    assert!(questions[0].starts_with("Bring back this computer from its backup of "));
+    let log = fs::read_to_string(rig.root.join("fixture/log")).unwrap();
+    assert!(
+        log.lines()
+            .filter(|line| line.contains(r#""what":"inventory""#))
+            .count()
+            > 1
+    );
+    rig.see_through(false).await;
+    assert_eq!(rig.files(), restored());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_backup_part_blocks_a_new_plan_but_not_undo() {
+    let mut rig = Rig::start().await;
+    let before = rig.files();
+    rig.see_through(false).await;
+    let done = rig.status().await;
+    assert_eq!(rig.files(), restored());
+
+    rig.flag("version-engram", "0.1.99");
+    let client = rig.service().await;
+    client.supervisor_restart("engram", None).await.unwrap();
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        let catalog = client.catalog_snapshot(Some("engram")).await.unwrap();
+        if catalog
+            .modules
+            .iter()
+            .any(|row| row.ready && row.module_version.as_deref() == Some("0.1.99"))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the older backup part did not start"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let refused = rig.ck(&["--backup", BACKUP]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains(
+        "Update these parts first: Backup and Restore. Run ck upgrade, then start this again."
+    ));
+    assert_eq!(rig.status().await.run, done.run);
+
+    assert!(rig.ck(&["--undo", &done.run]).status.success());
+    rig.see_through(true).await;
+    assert_eq!(rig.files(), taken_back(before));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1055,7 +1364,7 @@ async fn a_download_that_stands_still_ends_by_itself() {
     rig.patience = Some(2000);
     rig.start_service().await;
     rig.flag("stuck-prepare-mover", "");
-    assert!(rig.ck(&["--backup", BACKUP]).status.success());
+    assert_eq!(rig.ck(&["--backup", BACKUP]).status.code(), Some(1));
     let run = rig.status().await;
     assert_eq!(run.state, RestoreStatusState::Partial);
     let row = run
@@ -1065,6 +1374,303 @@ async fn a_download_that_stands_still_ends_by_itself() {
         .unwrap();
     let cause = &row.causes.as_ref().unwrap().as_slice()[0];
     assert_eq!(cause.code, "download_timed_out");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restore_prepare_checks_before_starting_any_download_for_that_module() {
+    let rig = Rig::start().await;
+    rig.flag("omit-prepared-bytes-mover", "");
+    assert_eq!(rig.ck(&["--backup", BACKUP]).status.code(), Some(1));
+    let log = fs::read_to_string(rig.root.join("fixture/log")).unwrap();
+    let calls: Vec<_> = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|row| row["module"] == "engram" && row["at"] == "mover")
+        .collect();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["what"], "check_only");
+    let run = rig.status().await;
+    let mover = run
+        .modules
+        .iter()
+        .find(|row| row.module == "mover")
+        .unwrap();
+    assert_eq!(
+        mover.causes.as_ref().unwrap().as_slice()[0].code,
+        "backup_unreadable"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restore_marker_cleanup_failure_does_not_repeat_the_modules_undo() {
+    let rig = Rig::start().await;
+    assert_eq!(rig.ck(&["--backup", BACKUP]).status.code(), Some(0));
+    let run = rig.status().await.run;
+    rig.flag("block-cleanup-mover", "");
+    assert_eq!(rig.ck(&["--undo", &run]).status.code(), Some(1));
+    assert_eq!(rig.status().await.state, RestoreStatusState::Stopped);
+    let taken = rig.install_folder().join(format!(
+        "restores/{run}/undo/mover/taken-back/restored-progress.json"
+    ));
+    assert_eq!(fs::read(&taken).unwrap(), b"occupied");
+    fs::remove_file(&taken).unwrap();
+    rig.unflag("block-cleanup-mover");
+    assert_eq!(rig.ck(&["--undo", &run]).status.code(), Some(0));
+    assert_eq!(fs::read(taken).unwrap(), b"last attempt");
+    let log = fs::read_to_string(rig.root.join("fixture/log")).unwrap();
+    assert_eq!(
+        log.lines()
+            .filter(|line| line.contains(r#""what":"undo""#) && line.contains(r#""at":"begin""#))
+            .count(),
+        1
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn restore_accepts_a_link_above_the_installation_and_module_data() {
+    let mut rig = Rig::install();
+    let data = rig.root.join("data");
+    let actual = rig.root.join("actual-data");
+    fs::rename(&data, &actual).unwrap();
+    std::os::unix::fs::symlink(&actual, &data).unwrap();
+    rig.start_service().await;
+    assert_eq!(rig.ck(&["--backup", BACKUP]).status.code(), Some(0));
+    let run = rig.status().await.run;
+    assert_eq!(rig.ck(&["--undo", &run]).status.code(), Some(0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restore_blocks_upgrade_and_undo_before_questions_and_uninstall_names_stop() {
+    let rig = Rig::start().await;
+    rig.flag("stuck-prepare-copier", "");
+    let (_shown, run) = rig.begin_until("copier", Phase::Prepare).await;
+    for (args, expected) in [
+        (&["upgrade"][..], "then update.".to_owned()),
+        (&["upgrade", "--undo"][..], "then update.".to_owned()),
+        (
+            &["setup", "--uninstall"][..],
+            format!("ck restore --stop {run}"),
+        ),
+    ] {
+        let mut command = Command::new(rig.program("ck"));
+        rig.isolate(&mut command);
+        let output = command.args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(text.contains(&expected), "{args:?}: {text}");
+        assert!(!text.contains("Verify it's you"), "{args:?}: {text}");
+    }
+    assert_eq!(rig.ck(&["--stop", &run]).status.code(), Some(0));
+}
+
+const RECOVERY_QUESTION: &str = "Type the 24 words of your recovery key.";
+
+#[tokio::test]
+async fn recovery_key_nonterminal_and_stream_preserve_refusals() {
+    let mut rig = Rig::install();
+    rig.install_recovery_vault();
+    rig.flag("needs-key-sources-engram", "code");
+    rig.start_service().await;
+    for args in [&["--list"][..], &["--list", "--json"]] {
+        let output = rig.ck(args);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).trim(),
+            "This needs your recovery key. Run ck restore in a terminal."
+        );
+    }
+
+    for (flag, code) in [
+        ("code", "needs_recovery_key"),
+        ("nested", "recovery_key_wrong"),
+    ] {
+        rig.flag("needs-key-sources-engram", flag);
+        let output = rig.ck(&["--plan", "--backup", BACKUP, "--stream"]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(RECOVERY_QUESTION));
+        let ended: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(ended["type"], "ended");
+        assert_eq!(ended["changed"], false);
+        assert_eq!(ended["causes"][0]["code"], code);
+    }
+    assert_eq!(rig.recovery_log(), ["sources:needs_key"; 4]);
+}
+
+#[cfg(unix)]
+mod recovery_key_pty {
+    use super::*;
+
+    const WORDS: &str = include_str!("fixtures/restore-words.txt");
+    const WRONG_KEY: &str = "That isn't your account's recovery key.";
+    const STOPPED: &str =
+        "Nothing was changed. Run this command again when you have your recovery key.";
+
+    fn assert_hidden_and_restored(stdout: &str, dialogue: &str) {
+        for text in [stdout, dialogue] {
+            assert!(!text.contains("beech cedar"));
+            assert!(!text.contains("fixture vault output"));
+        }
+        let modes = dialogue.split(|ch: char| !ch.is_ascii_alphabetic() && ch != '-');
+        assert!(!modes.clone().any(|mode| mode == "-echo"), "{dialogue}");
+        assert!(modes.into_iter().any(|mode| mode == "echo"), "{dialogue}");
+    }
+
+    #[tokio::test]
+    async fn whole_restore_retries_inventory_once_after_two_wrong_keys() {
+        let mut rig = Rig::install();
+        rig.install_recovery_vault();
+        rig.flag("needs-key-inventory-engram", "nested");
+        rig.start_service().await;
+        let mut tty = rig.recovery_tty(&["--backup", BACKUP]);
+        let wrong = WORDS.replacen("Amber", "incorrect", 1);
+        for count in 1..=2 {
+            tty.expect(RECOVERY_QUESTION, count);
+            tty.send(&wrong);
+            tty.expect(WRONG_KEY, count);
+        }
+        tty.expect(RECOVERY_QUESTION, 3);
+        // A pasted line break doesn't submit a partial answer or change the word boundaries.
+        let pasted = WORDS
+            .trim_end()
+            .replacen("clover dahlia", "clover\ndahlia", 1);
+        tty.send(&format!("\x1b[200~{pasted}\x1b[201~\n"));
+        let (stdout, dialogue) = tty.finish(0);
+        assert_hidden_and_restored(&stdout, &dialogue);
+        assert!(!dialogue.contains("A recovery key has 24."));
+        assert_eq!(
+            rig.recovery_log(),
+            [
+                "inventory:needs_key",
+                "recovery_key:wrong",
+                "recovery_key:wrong",
+                "recovery_key:accepted",
+                "inventory:has_key"
+            ]
+        );
+        assert_eq!(rig.status().await.state, RestoreStatusState::Done);
+        assert_eq!(rig.files(), restored());
+    }
+
+    #[tokio::test]
+    async fn three_wrong_keys_stop_without_a_fourth_question() {
+        let mut rig = Rig::install();
+        rig.install_recovery_vault();
+        rig.flag("needs-key-sources-engram", "code");
+        rig.start_service().await;
+        let mut tty = rig.recovery_tty(&["--list"]);
+        let wrong = WORDS.replacen("Amber", "incorrect", 1);
+        tty.expect(RECOVERY_QUESTION, 1);
+        tty.send(&format!("extra {wrong}"));
+        tty.expect("That's 25 words. A recovery key has 24.", 1);
+        for count in 1..=3 {
+            tty.expect(RECOVERY_QUESTION, count);
+            tty.send(&wrong);
+        }
+        let (stdout, dialogue) = tty.finish(1);
+        assert_hidden_and_restored(&stdout, &dialogue);
+        assert!(dialogue.contains(STOPPED));
+        assert_eq!(dialogue.matches(RECOVERY_QUESTION).count(), 3);
+        assert_eq!(dialogue.matches(WRONG_KEY).count(), 3);
+        assert_eq!(
+            rig.recovery_log(),
+            [
+                "sources:needs_key",
+                "recovery_key:wrong",
+                "recovery_key:wrong",
+                "recovery_key:wrong"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn source_retry_uses_the_same_call_and_never_asks_twice() {
+        let mut rig = Rig::install();
+        rig.install_recovery_vault();
+        rig.flag("needs-key-sources-engram", "always");
+        rig.start_service().await;
+        let mut tty = rig.recovery_tty(&["--list"]);
+        tty.expect(RECOVERY_QUESTION, 1);
+        tty.send(&WORDS.replace("thyme willow", "thyme\nwillow"));
+        tty.expect("That's 23 words. A recovery key has 24.", 1);
+        let (stdout, dialogue) = tty.finish(1);
+        assert_hidden_and_restored(&stdout, &dialogue);
+        assert_eq!(dialogue.matches(RECOVERY_QUESTION).count(), 1);
+        assert_eq!(
+            rig.recovery_log(),
+            [
+                "sources:needs_key",
+                "recovery_key:accepted",
+                "sources:needs_key"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn machine_output_flags_do_not_prompt_even_with_a_terminal() {
+        let mut rig = Rig::install();
+        rig.install_recovery_vault();
+        rig.flag("needs-key-sources-engram", "code");
+        rig.start_service().await;
+        let (stdout, dialogue) = rig.recovery_tty(&["--list", "--json"]).finish(1);
+        assert!(stdout.is_empty());
+        assert!(dialogue.contains("Run ck restore in a terminal."));
+        assert!(!dialogue.contains(RECOVERY_QUESTION));
+        let (stdout, dialogue) = rig
+            .recovery_tty(&["--plan", "--backup", BACKUP, "--stream"])
+            .finish(1);
+        let ended: Value = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(ended["causes"][0]["code"], "needs_recovery_key");
+        assert!(!dialogue.contains(RECOVERY_QUESTION));
+        assert_eq!(rig.recovery_log(), ["sources:needs_key"; 2]);
+    }
+
+    #[tokio::test]
+    async fn continue_asks_before_the_worker_and_does_not_resume_after_stop() {
+        let mut rig = Rig::install();
+        rig.install_recovery_vault();
+        rig.flag("needs-key-ready-engram", "nested");
+        rig.start_service().await;
+        let _ = rig.ck(&["--backup", BACKUP]);
+        let run = rig.status().await;
+        assert!(run
+            .causes
+            .iter()
+            .any(|cause| cause.code == "recovery_key_wrong"));
+        assert_eq!(rig.recovery_log(), ["ready:needs_key"]);
+
+        for stop in ["\n", "\x03", "signal"] {
+            let mut tty = rig.recovery_tty(&["--continue", &run.run]);
+            tty.expect(RECOVERY_QUESTION, 1);
+            if stop == "signal" {
+                use rustix::process::{kill_process_group, Pid, Signal};
+                let group = Pid::from_raw(tty.foreground().unwrap().try_into().unwrap()).unwrap();
+                kill_process_group(group, Signal::TERM).unwrap();
+            } else {
+                tty.send(stop);
+            }
+            let (stdout, dialogue) = tty.finish(1);
+            assert_hidden_and_restored(&stdout, &dialogue);
+            assert!(dialogue.contains(STOPPED));
+            assert_eq!(rig.recovery_log(), ["ready:needs_key"]);
+        }
+
+        let mut tty = rig.recovery_tty(&["--continue", &run.run]);
+        tty.expect(RECOVERY_QUESTION, 1);
+        tty.send(WORDS);
+        let (stdout, dialogue) = tty.finish(0);
+        assert_hidden_and_restored(&stdout, &dialogue);
+        assert_eq!(
+            rig.recovery_log(),
+            ["ready:needs_key", "recovery_key:accepted", "ready:has_key"]
+        );
+        assert_eq!(rig.status().await.state, RestoreStatusState::Done);
+    }
 }
 
 #[path = "restore_run/real_parts.rs"]

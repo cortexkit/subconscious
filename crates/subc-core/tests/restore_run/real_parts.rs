@@ -30,6 +30,9 @@ use super::*;
 use subc_client_rs::CallOptions;
 use subc_protocol::{BindIdentity, RouteTarget};
 
+/// The machine id of the lost computer that the backup is from.
+const LOST: &str = "51d7ad1e51d7ad1e51d7ad1e51d7ad1e";
+
 /// With this, the new computer has nothing of its own yet.
 fn nothing_here_yet() -> bool {
     std::env::var_os("CK_RESTORE_TRIAL_EMPTY").is_some()
@@ -117,6 +120,19 @@ impl Trial {
             println!("--- {}", log.path().display());
             for line in &lines[lines.len().saturating_sub(30)..] {
                 println!("{}", line.chars().take(600).collect::<String>());
+            }
+        }
+    }
+
+    /// A part that can't use the confirmed plan goes on without it and says so only here.
+    fn say_what_logs_say_about_the_plan(&self) {
+        for module in &self.parts {
+            let logs = fs::read_dir(self.rig.data(module).join("logs"));
+            for log in logs.into_iter().flatten().flatten() {
+                let text = fs::read_to_string(log.path()).unwrap_or_default();
+                for line in text.lines().filter(|line| line.contains("restore plan")) {
+                    println!("{module}: {}", line.chars().take(600).collect::<String>());
+                }
             }
         }
     }
@@ -228,10 +244,11 @@ impl Trial {
                 let ready = rig.root.join("fixture/prepared").join(module);
                 fs::create_dir_all(ready.parent().unwrap()).unwrap();
                 copy_private(&part.join("prepared"), &ready);
-                for entry in read_json(&ready.join("restore.json"))["entries"]
-                    .as_array()
-                    .unwrap()
-                {
+                let mut document = read_json(&ready.join("restore.json"));
+                // The parts' samples were made one by one. Here they are one backup.
+                document["computer"] = json!({"name": "Study", "machine_id": LOST});
+                fs::write(ready.join("restore.json"), document.to_string()).unwrap();
+                for entry in document["entries"].as_array().unwrap() {
                     let bytes = size(&ready.join(entry["path"].as_str().unwrap()));
                     let mut row = json!({"id": entry["id"], "module": module, "version": "1.0.0",
                         "download_bytes": bytes, "disk_bytes": bytes, "comes_back": []});
@@ -260,6 +277,8 @@ impl Trial {
             backup["source"]["device"] = own["device"].clone();
         }
         fs::write(backup_path, backup.to_string()).unwrap();
+        rig.backup_computer(LOST, '2');
+        rig.flag("lost-in-account", "");
     }
 
     async fn start(&mut self) {
@@ -379,6 +398,16 @@ impl Trial {
             )
             .unwrap()
         );
+        // The status has only a code. The run's own record says which check it was.
+        let folder = self.rig.install_folder().join("restores");
+        for file in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let text = fs::read_to_string(file.path()).unwrap_or_default();
+            for line in text.lines() {
+                if line.contains("\"refused\"") || line.contains("\"bad_answer\"") {
+                    println!("{}: {line}", file.file_name().display());
+                }
+            }
+        }
     }
 }
 
@@ -421,10 +450,17 @@ async fn real_parts() {
     trial
         .rig
         .ck(&["--plan", "--json", "--stream", "--backup", BACKUP]);
+    // `ck` can't take the lost computer out of the account yet. The person does it first.
+    trial.rig.unflag("lost-in-account");
+    trial
+        .rig
+        .wait_for_fixture_output("fixture/log", r#""at":"one""#)
+        .await;
     let done = trial.rig.ck(&["--backup", BACKUP]);
     trial.say_status().await;
     trial.all_run("after the restore").await;
     let after = trial.look("after the restore").await;
+    trial.say_what_logs_say_about_the_plan();
     assert!(done.status.success(), "the restore didn't end well");
     let run = trial.rig.status().await.run;
     let undone = trial.rig.ck(&["--undo", &run]);
@@ -436,7 +472,12 @@ async fn real_parts() {
     assert!(undone.status.success(), "taking it back didn't end well");
 
     // The same once more, and the power goes in the middle of Place.
+    // CK_RESTORE_CUT names the part to cut; otherwise it's the first one that is seen.
+    let only = std::env::var("CK_RESTORE_CUT").ok();
     for module in &trial.parts {
+        if only.as_ref().is_some_and(|only| only != module) {
+            continue;
+        }
         let begun = trial.rig.show(&["--backup", BACKUP]);
         let run = trial.rig.wait_for_step(module, Phase::Place).await;
         let Some(run) = run else {

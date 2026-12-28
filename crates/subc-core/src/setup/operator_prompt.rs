@@ -554,10 +554,42 @@ fn is_administrator() -> bool {
 
 /// The groups that systems with `sudo` and polkit give to administrators.
 #[cfg(target_os = "linux")]
+const ADMINISTRATORS: [&str; 3] = ["sudo", "wheel", "admin"];
+
+#[cfg(target_os = "linux")]
 fn has_administrators_group(groups: &str) -> bool {
     groups
         .split_whitespace()
-        .any(|group| ["sudo", "wheel", "admin"].contains(&group))
+        .any(|group| ADMINISTRATORS.contains(&group))
+}
+
+/// The system's window for an administrator's password begins with one of them, and
+/// with several it needn't be the person who sits here.
+pub fn several_administrators() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        // `getent` ends with 2 when one of the groups isn't there, and still prints the others.
+        std::process::Command::new("/usr/bin/getent")
+            .arg("group")
+            .args(ADMINISTRATORS)
+            .output()
+            .is_ok_and(|output| have_several_members(&String::from_utf8_lossy(&output.stdout)))
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+/// `groups` has the lines of `/etc/group`.
+#[cfg(target_os = "linux")]
+fn have_several_members(groups: &str) -> bool {
+    let members: std::collections::BTreeSet<_> = groups
+        .lines()
+        .filter_map(|line| line.rsplit_once(':'))
+        .flat_map(|(_, members)| members.split(','))
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .collect();
+    members.len() > 1
 }
 
 /// Whether polkit would take an administrator's password from this person at all.
@@ -897,6 +929,15 @@ mod tests {
             ("", false),
         ] {
             assert_eq!(has_administrators_group(groups), administrator, "{groups}");
+        }
+        for (groups, several) in [
+            ("sudo:x:27:ada\nadmin:x:118:ada\n", false),
+            ("sudo:x:27:ada,ben\n", true),
+            ("sudo:x:27:ada\nwheel:x:10:ben\n", true),
+            ("sudo:x:27:\n", false),
+            ("", false),
+        ] {
+            assert_eq!(have_several_members(groups), several, "{groups}");
         }
     }
 

@@ -2,17 +2,19 @@ use std::{fs, io::Read, time::Duration};
 
 use super::{
     file_modes, run_download, temporary_path, unix_index_download_command,
-    windows_header_download_command, IndexWorkspace,
+    windows_index_download_command, IndexWorkspace,
 };
 
 // Windows PowerShell throws for 304. Use the exception's response headers
 // in that case, and dump separate header values rather than joining them.
-const SCRIPT: &str = r#"
+pub(super) const SCRIPT: &str = r#"
 $ErrorActionPreference = 'Stop'
 $headers = @{}
 if ($env:CK_IF_NONE_MATCH) { $headers['If-None-Match'] = $env:CK_IF_NONE_MATCH }
 try {
-    $r = Invoke-WebRequest -MaximumRedirection 0 -Uri $env:CK_URL -Headers $headers -OutFile $env:CK_BODY -PassThru -UseBasicParsing -TimeoutSec ([int]$env:CK_TIMEOUT_SECS)
+    $options = @{}
+    if ($env:CK_INDEX_SINGLE_REQUEST -eq '1') { $options.MaximumRedirection = 0 }
+    $r = Invoke-WebRequest @options -Uri $env:CK_URL -Headers $headers -OutFile $env:CK_BODY -PassThru -UseBasicParsing -TimeoutSec ([int]$env:CK_TIMEOUT_SECS)
     $response = $r.BaseResponse
 } catch {
     $response = $_.Exception.Response
@@ -27,12 +29,6 @@ Set-Content -LiteralPath $env:CK_HEADERS -Value ($lines -join "`n")
 
 pub(in super::super) struct Response {
     pub status: u16,
-    /// The signature of the list of releases is in one. The list of signing keys
-    /// carries its own.
-    #[cfg_attr(
-        not(all(feature = "key-list", feature = "test-support")),
-        allow(dead_code)
-    )]
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
@@ -42,6 +38,24 @@ pub(in super::super) fn get(
     deadline: Duration,
     etag: Option<&str>,
     body_limit: Option<usize>,
+) -> Result<Response, String> {
+    request(url, deadline, etag, body_limit, false)
+}
+
+pub(super) fn get_index(
+    url: &str,
+    deadline: Duration,
+    follow_redirects: bool,
+) -> Result<Response, String> {
+    request(url, deadline, None, None, follow_redirects)
+}
+
+fn request(
+    url: &str,
+    deadline: Duration,
+    etag: Option<&str>,
+    body_limit: Option<usize>,
+    follow_redirects: bool,
 ) -> Result<Response, String> {
     let workspace = temporary_path("signed-response");
     file_modes::create_private_directory(&workspace)?;
@@ -55,11 +69,13 @@ pub(in super::super) fn get(
     let body = body_path.to_string_lossy();
     let headers = header_path.to_string_lossy();
     let command = if cfg!(windows) {
-        let mut command = windows_header_download_command(url, &body, &headers, deadline, SCRIPT);
+        let mut command =
+            windows_index_download_command(url, &body, &headers, deadline, follow_redirects);
         command.env("CK_IF_NONE_MATCH", etag.unwrap_or_default());
         command
     } else {
-        let mut command = unix_index_download_command(url, &body, &headers, deadline, false);
+        let mut command =
+            unix_index_download_command(url, &body, &headers, deadline, follow_redirects);
         if let Some(etag) = etag {
             command.args(["--header", &format!("If-None-Match: {etag}")]);
         }

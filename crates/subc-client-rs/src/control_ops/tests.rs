@@ -474,6 +474,40 @@ async fn control_concurrency_is_bounded_and_overload_does_not_block_health() {
 }
 
 #[tokio::test]
+async fn cards_that_wait_for_a_person_leave_the_other_slots_free() {
+    let mut rig = Rig::new().await;
+    // `fail` ends the handler before it reads the rest of the card.
+    let card = json!({"protocol":CONSENT_V1,"waits":true,"wait":true,"fail":true});
+    let refused = |frame: &Frame| {
+        let error: ErrorBody = serde_json::from_slice(&frame.body).unwrap();
+        (frame.header.corr, error.code)
+    };
+    for corr in 300..324 {
+        rig.request(corr, card.clone()).await;
+        rig.entered().await;
+    }
+    rig.request(324, card.clone()).await;
+    let full = refused(&recv(&mut rig.wire).await);
+    assert_eq!(full, (324, "resource_exhausted".into()));
+    for corr in 325..341 {
+        rig.request(corr, json!({"op":"sample.check","wait":true}))
+            .await;
+        rig.entered().await;
+    }
+    // A card with an end is a question like any other.
+    let mut ends = card;
+    ends["waits"] = json!(false);
+    rig.request(341, ends).await;
+    let full = refused(&recv(&mut rig.wire).await);
+    assert_eq!(full, (341, "resource_exhausted".into()));
+    rig.release.notify_waiters();
+    for _ in 300..340 {
+        recv(&mut rig.wire).await;
+    }
+    rig.finish().await;
+}
+
+#[tokio::test]
 async fn op_takes_precedence_and_nonstring_op_does_not_fall_back_to_protocol() {
     let mut rig = Rig::new().await;
     for (corr, op) in [(230, json!("unknown.op")), (231, Value::Null)] {

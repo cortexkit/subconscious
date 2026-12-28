@@ -77,10 +77,13 @@ pub fn check() -> Check {
     }
 }
 
+pub(crate) fn program_path(data: &Path) -> PathBuf {
+    data.join("bin")
+        .join(format!("ck-claustrum{}", std::env::consts::EXE_SUFFIX))
+}
+
 fn check_in(data: &Path, settings: &Path, limit: Duration) -> Check {
-    let program = data
-        .join("bin")
-        .join(format!("ck-claustrum{}", std::env::consts::EXE_SUFFIX));
+    let program = program_path(data);
     // The approved settings can't be read on a copied computer, so this takes the
     // file. An operator can have named the vault's key file there.
     let Ok(config) = daemon_config::load(settings) else {
@@ -117,9 +120,10 @@ fn check_in(data: &Path, settings: &Path, limit: Duration) -> Check {
     }
     let settings = entry.map(|row| row.env).unwrap_or_default();
     let args = ["copied", "--check", "--json"].map(Into::into);
-    match program::output(&program, &args, &settings, limit) {
-        Some((said, 0)) => read(&said),
-        Some((said, UNKNOWN_COMMAND)) if said.is_empty() => Check::TooOld,
+    let max = cortexkit_restore::answer::MAX_LINE_BYTES;
+    match program::output(&program, &args, &settings, limit, None, max) {
+        Some((said, 0)) => read(said.as_bytes()),
+        Some((said, UNKNOWN_COMMAND)) if said.as_bytes().is_empty() => Check::TooOld,
         _ => Check::Unsure,
     }
 }

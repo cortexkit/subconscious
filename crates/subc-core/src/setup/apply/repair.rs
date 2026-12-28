@@ -117,9 +117,10 @@ fn installed_index(
         return Some(current.clone());
     }
     let mut matched = None;
+    let keys = subc_daemon::release_trust::keys_for_kept(root);
     for generation in kept::generation_names(root).ok()? {
-        // Reading a retained generation verifies the exact signed bytes again.
-        let Ok(pair) = kept::read_generation(root, &generation) else {
+        // A retired key can still prove checksums for an already installed version.
+        let Ok(pair) = crate::setup::kept_app::read_generation(root, &generation, &keys) else {
             continue;
         };
         let Some(entry) = matching_entry(&pair.index, component, target, programs) else {
@@ -144,14 +145,7 @@ fn installed_index(
             }
             continue;
         }
-        matched = Some((
-            identity,
-            SignedIndex {
-                bytes: pair.bytes,
-                signature: pair.signature,
-                index: pair.index,
-            },
-        ));
+        matched = Some((identity, pair));
     }
     matched.map(|(_, index)| index)
 }

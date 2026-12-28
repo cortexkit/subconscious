@@ -281,6 +281,7 @@ fn unfinished_causes(item: &LeftOver, vault_causes: &[Value]) -> Vec<Value> {
         LeftOver::Limits => hub::UNFINISHED_COMMAND_LIMITS,
         LeftOver::PowerShell => hub::UNFINISHED_POWERSHELL,
         LeftOver::SafetyLevel => hub::UNFINISHED_SAFETY_LEVEL,
+        LeftOver::SettingsProtection => hub::UNFINISHED_SETTINGS_PROTECTION,
         LeftOver::RecoveryKey(reason) => match reason {
             RecoveryKey::Nowhere => hub::UNFINISHED_RECOVERY_KEY_MISSING,
             RecoveryKey::Elsewhere(_) => hub::UNFINISHED_RECOVERY_KEY_ELSEWHERE,

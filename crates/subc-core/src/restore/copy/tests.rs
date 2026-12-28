@@ -229,16 +229,137 @@ fn restore_copy_undo_recovers_sqlite_companions_after_a_cut() {
 }
 
 #[test]
-fn restore_a_whole_folder_comes_back_after_a_cut_without_its_undo_folder() {
-    // The empty undo folder is removed right before the old data takes its place.
+fn restore_sqlite_aside_and_companion_share_one_move_on_the_volume() {
+    let mut rig = Rig::new(Replaces::Entries, &["store.db"]);
+    rig.row
+        .extra
+        .insert("aside".into(), serde_json::json!(["STORE.DB-WAL"]));
+    let old = [("store.db", "old"), ("STORE.DB-WAL", "old wal")];
+    rig.write(&old);
+    let aliases = rig.root.join("data/store.db-wal").exists();
+    rig.place().unwrap();
+    let journal = fs::read_to_string(rig.root.join(format!("restores/{RUN}.jsonl"))).unwrap();
+    let absent = journal
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|row| row["type"] == "absent")
+        .unwrap();
+    assert_eq!(
+        !absent["places"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|place| place["path"] == "store.db-wal"),
+        aliases
+    );
+    rig.undo();
+    let data = rig.root.join("data");
+    assert_eq!(fs::read(data.join("STORE.DB-WAL")).unwrap(), b"old wal");
+}
+
+#[test]
+fn restore_name_probe_uses_case_and_unicode_rules_of_its_volume() {
+    let rig = Rig::new(Replaces::Entries, &["store.db"]);
+    for (first, second) in [("ck-restore-a", "CK-RESTORE-A"), ("é", "e\u{301}")] {
+        fs::write(rig.root.join(first), "one object").unwrap();
+        let aliases = rig.root.join(second).exists();
+        let mut probe = NameProbe::new(&rig.root.join("probe")).unwrap();
+        probe.add(first, false, false).unwrap();
+        probe.add(second, false, true).unwrap();
+        assert_eq!(probe.names.len(), if aliases { 1 } else { 2 });
+        assert!(probe.names.last().unwrap().3);
+    }
+}
+
+#[test]
+fn restore_refuses_a_staged_copy_that_differs_even_if_check_passed() {
+    let rig = Rig::new(Replaces::Entries, &["store.db"]);
+    rig.write(&[("store.db", "old")]);
+    let checked = rig.check().unwrap();
+    fs::write(
+        rig.root.join("prepared/entry0/source"),
+        "changed since check",
+    )
+    .unwrap();
+    let mut journal = Journal::open(&rig.root, RUN).unwrap();
+    let error = checked
+        .place(
+            &mut journal,
+            RUN,
+            &rig.root.join("data"),
+            &rig.root.join("undo"),
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "folder_unreadable");
+    assert_eq!(rig.files("data"), as_owned(&[("store.db", "old")]));
+    assert!(rig.files("undo").is_empty());
+}
+
+#[test]
+fn restore_requires_the_source_named_in_the_plan() {
+    let mut rig = Rig::new(Replaces::Entries, &["store.db"]);
+    let lost = cortexkit_restore::plan::LostComputer {
+        machine_id: "01JTESTACCT00000000000000M".into(),
+        ..Default::default()
+    };
+    let mut plan = Plan::default();
+    plan.lost = Some(lost);
+    assert_eq!(
+        check_source(&rig.handoff, &plan).unwrap_err().code,
+        "folder_unreadable"
+    );
+    rig.handoff.computer = Some(
+        serde_json::from_value(serde_json::json!({"machine_id": "01JTESTACCT00000000000000N"}))
+            .unwrap(),
+    );
+    assert_eq!(
+        check_source(&rig.handoff, &plan).unwrap_err().code,
+        "folder_unreadable"
+    );
+    rig.handoff.computer.as_mut().unwrap().machine_id = Some("01JTESTACCT00000000000000M".into());
+    check_source(&rig.handoff, &plan).unwrap();
+}
+
+#[test]
+fn restore_undo_leaves_an_unrecorded_empty_child_of_a_recorded_folder() {
+    let rig = Rig::new(Replaces::Entries, &["notes/saved", "scratch/saved"]);
+    rig.place().unwrap();
+    let inbox = rig.root.join("data/notes/Inbox");
+    fs::create_dir(&inbox).unwrap();
+    rig.undo();
+    assert!(inbox.is_dir());
+    assert!(!rig.root.join("data/scratch").exists());
+}
+
+#[test]
+fn restore_undo_checks_all_sources_before_moving_the_first_copy() {
+    let rig = Rig::new(Replaces::Entries, &["one", "two"]);
+    rig.write(&[("one", "old one"), ("two", "old two")]);
+    rig.place().unwrap();
+    fs::remove_file(rig.root.join("undo/entries/one")).unwrap();
+    let before = rig.files("data");
+    let mut journal = Journal::open(&rig.root, RUN).unwrap();
+    let placement = journal.active_placement(MODULE).unwrap();
+    let error = journal
+        .undo_placement(MODULE, placement, &rig.roots(placement))
+        .unwrap_err();
+    assert_eq!(before, rig.files("data"));
+    assert!(error.values.contains_key("undo"));
+    assert!(!error.values.contains_key("stage"));
+}
+
+#[test]
+fn restore_does_not_recreate_a_missing_service_owned_undo_folder() {
     let rig = Rig::new(Replaces::Folder, &["store.db"]);
     rig.write(&[("store.db", "old")]);
     let mut journal = Journal::open(&rig.root, RUN).unwrap();
     let placement = journal.placement(MODULE).unwrap();
     fs::create_dir_all(rig.roots(placement).stage.join("new")).unwrap();
     fs::remove_dir(rig.root.join("undo")).unwrap();
-    drop(journal);
-    rig.undo();
+    assert!(journal
+        .undo_placement(MODULE, placement, &rig.roots(placement))
+        .is_err());
+    assert!(!rig.root.join("undo").exists());
     assert_eq!(rig.files("data"), as_owned(&[("store.db", "old")]));
 }
 
@@ -248,7 +369,10 @@ fn restore_a_whole_folder_and_what_was_written_since_trade_places() {
     let rig = Rig::new(Replaces::Folder, &["store.db"]);
     rig.write(&old);
     rig.place().unwrap();
-    assert_eq!(rig.files("undo"), as_owned(&old));
+    assert_eq!(
+        rig.files("undo"),
+        as_owned(&[("whole/deep", "old too"), ("whole/store.db", "old")])
+    );
     fs::remove_file(rig.root.join("data").join(folder::RESTORED_NAME)).unwrap();
     rig.write(&[("work", "since then")]);
     rig.undo();
@@ -266,6 +390,30 @@ fn restore_a_whole_folder_and_what_was_written_since_trade_places() {
         .filter(|name| name.to_string_lossy().starts_with(".ck-restore"))
         .collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_restored_module_finds_what_was_here_before_under_the_same_paths() {
+    let before = |rig: &Rig| {
+        let note = folder::Restored::take(rig.root.join("data"));
+        let note = note.unwrap().unwrap();
+        PathBuf::from(note.handoff.undo.unwrap())
+    };
+    for replaces in [Replaces::Folder, Replaces::Entries] {
+        let rig = Rig::new(replaces, &["store.db"]);
+        rig.write(&[("store.db", "old")]);
+        rig.place().unwrap();
+        let old = fs::read_to_string(before(&rig).join("store.db")).unwrap();
+        assert_eq!(old, "old", "{replaces:?}");
+
+        // Nothing was here: an empty folder, not one that is missing.
+        let rig = Rig::new(replaces, &["store.db"]);
+        if replaces == Replaces::Folder {
+            fs::remove_dir(rig.root.join("data")).unwrap();
+        }
+        rig.place().unwrap();
+        assert_eq!(fs::read_dir(before(&rig)).unwrap().count(), 0);
+    }
 }
 
 #[test]

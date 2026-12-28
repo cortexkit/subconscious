@@ -34,6 +34,18 @@ pub(super) enum Preparation {
     Prepared {},
 }
 
+pub(super) fn missing_bytes(planned: u64, prepared: u64) -> u64 {
+    planned.saturating_sub(prepared)
+}
+
+#[cfg(test)]
+#[test]
+fn restore_prepare_space_counts_only_missing_complete_bytes() {
+    assert_eq!(missing_bytes(10, 8), 2);
+    assert_eq!(missing_bytes(10, 0), 10);
+    assert_eq!(missing_bytes(10, 11), 0);
+}
+
 pub(super) async fn prepare(
     route: &impl Route,
     run: &str,
@@ -45,6 +57,28 @@ pub(super) async fn prepare(
         json!({"restore_run":run, "module":module}),
     )
     .await
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+enum PrepareCheck {
+    Preparing { prepared_bytes: u64 },
+}
+
+pub(super) async fn prepared_bytes(
+    route: &impl Route,
+    run: &str,
+    module: &str,
+) -> Result<u64, Refusal> {
+    let PrepareCheck::Preparing { prepared_bytes } = request(
+        route,
+        "engram.restore_prepare",
+        json!({
+            "restore_run":run, "module":module, "check_only":true,
+        }),
+    )
+    .await?;
+    Ok(prepared_bytes)
 }
 
 #[derive(Deserialize)]

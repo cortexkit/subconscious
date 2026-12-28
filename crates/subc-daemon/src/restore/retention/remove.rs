@@ -1,5 +1,6 @@
 use std::{collections::BTreeSet, io, path::Path};
 
+#[cfg(unix)]
 const MAX_DEPTH: u8 = 128;
 
 fn open_error(error: subc_os::OpenRegularError) -> io::Error {
@@ -131,78 +132,12 @@ pub(super) fn known_folders(
     run: &str,
     known: &BTreeSet<String>,
 ) -> io::Result<usize> {
-    let undo = restores.join(run).join("undo");
-    let _undo = match subc_os::open_directory_nofollow_all(&undo).map_err(open_error) {
+    use std::ffi::OsStr;
+    let root = match subc_os::open_directory_nofollow_all(restores).map_err(open_error) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
         opened => opened?,
     };
-    subc_os::windows_acl::verify_private_dir(&undo)?;
-    let mut unknown = 0;
-    for entry in std::fs::read_dir(&undo)? {
-        let path = entry?.path();
-        {
-            // While this handle is open nothing else can take the folder's name.
-            let folder = subc_os::open_directory_nofollow_all(&path).ok();
-            let folder = folder
-                .filter(|folder| super::identity(folder).is_some_and(|id| known.contains(&id)));
-            if folder.is_none() || check(&path, 0).is_err() {
-                unknown += 1;
-                continue;
-            }
-            delete_contents(&path)?;
-        }
-        // Only an empty folder can be removed this way.
-        std::fs::remove_dir(path)?;
-    }
-    Ok(unknown)
-}
-
-/// Whether this is a folder, and whether it is a link or a mounted volume. A
-/// reparse point is never entered; only itself is removed.
-#[cfg(windows)]
-fn kind(path: &Path) -> io::Result<(bool, bool)> {
-    use std::os::windows::fs::MetadataExt as _;
-    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-    let attributes = std::fs::symlink_metadata(path)?.file_attributes();
-    let is = |attribute| attributes & attribute != 0;
-    Ok((
-        is(FILE_ATTRIBUTE_DIRECTORY),
-        is(FILE_ATTRIBUTE_REPARSE_POINT),
-    ))
-}
-
-#[cfg(windows)]
-fn check(path: &Path, depth: u8) -> io::Result<()> {
-    if depth >= MAX_DEPTH {
-        return Err(refused());
-    }
-    let (folder, link) = kind(path)?;
-    if link {
-        return Ok(());
-    }
-    subc_os::windows_acl::verify_current_owner(path, folder)?;
-    if folder {
-        for entry in std::fs::read_dir(path)? {
-            check(&entry?.path(), depth + 1)?;
-        }
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn delete_contents(folder: &Path) -> io::Result<()> {
-    for entry in std::fs::read_dir(folder)? {
-        let path = entry?.path();
-        match kind(&path)? {
-            (false, _) => std::fs::remove_file(path)?,
-            (true, link) => {
-                if !link {
-                    delete_contents(&path)?;
-                }
-                std::fs::remove_dir(path)?;
-            }
-        }
-    }
-    Ok(())
+    subc_os::remove_retained_trees(&root, &[OsStr::new(run), OsStr::new("undo")], |folder| {
+        super::identity(folder).is_some_and(|id| known.contains(&id))
+    })
 }

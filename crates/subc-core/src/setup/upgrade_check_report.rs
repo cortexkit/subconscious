@@ -130,14 +130,6 @@ pub async fn check_upgrade_report(
     if !targets.is_empty() {
         source.checked_at_ms(&UpdateCache::from_environment());
     }
-    #[cfg(all(feature = "key-list", feature = "test-support"))]
-    if source.key_list_refresh_failed() {
-        report.index.reason = Some(UpgradeCheckReason {
-            code: "key_list_refresh_failed".into(),
-            message: super::key_list::index::REFRESH_WARNING.into(),
-            extra: BTreeMap::new(),
-        });
-    }
     let observed = super::observed_upgrade_targets(
         &metadata,
         &discovered,
@@ -261,17 +253,6 @@ pub(super) fn index_failure(
         Some(IndexRefusal::Stale { .. }) => "index_stale",
         Some(IndexRefusal::SignatureInvalid { .. }) => "signature_invalid",
         Some(IndexRefusal::Malformed { .. }) => "index_invalid",
-        #[cfg(all(feature = "key-list", feature = "test-support"))]
-        Some(IndexRefusal::KeyListRefreshFailed) => {
-            return (
-                "key_list_refresh_failed",
-                super::key_list::index::REFRESH_WARNING.into(),
-            );
-        }
-        #[cfg(all(feature = "key-list", feature = "test-support"))]
-        Some(IndexRefusal::SigningKeyUnrecognized | IndexRefusal::ListSignatureInvalid { .. }) => {
-            "signature_invalid"
-        }
     };
     let message = refusal.map_or_else(|| error.to_string(), ToString::to_string);
     (code, message)

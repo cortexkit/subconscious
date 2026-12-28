@@ -179,8 +179,8 @@ fn kept_reader_distinguishes_omitted_and_malformed_floors() {
         );
         let signature = sign(&key, bytes.as_bytes());
         let name = stage_generation(root, bytes.as_bytes(), &signature).unwrap();
-        let pair = read_at(&open_root(root).unwrap(), &name, &mut || {}).unwrap();
-        let result = verify_pair(name, pair, |bytes, sig| {
+        let pair = read_at(&open_root(root).unwrap(), &name, false, &mut || {}).unwrap();
+        let result = verify_pair(name, pair.primary, |bytes, sig| {
             crate::verify_and_parse_with_key(bytes, sig, &key.verifying_key().to_bytes())
         });
         match expected {

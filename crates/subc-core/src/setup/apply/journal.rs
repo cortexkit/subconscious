@@ -508,6 +508,7 @@ impl SetupBackend {
                     if super::super::install_lock::InstallHold::is_held(self.inventory.manifest()) {
                         super::super::index_publication::unpublish(&mut self.inventory)?;
                     }
+                    super::super::synapse::forget_unsupported(&mut self.inventory);
                 }
                 // The probe runs with the signed worker binaries beside the engine,
                 // but before setup writes any Synapse settings or starts it.
@@ -525,9 +526,10 @@ impl SetupBackend {
                         .entry(component)
                         .or_default()
                         .synapse_backend = Some(check.clone());
-                    if let Some(reason) = check.skip_reason() {
-                        return Ok(Some(reason.to_owned()));
+                    if let Some(reason) = check.skip_reason().map(str::to_owned) {
+                        return Ok(Some((check, reason)));
                     }
+                    super::super::synapse::forget_unsupported(&mut self.inventory);
                     remaining = SetupPlan {
                         operations: subplan.operations[1..].to_vec(),
                         ..subplan.clone()
@@ -565,7 +567,7 @@ impl SetupBackend {
                 paths: &self.paths.runtime_paths,
                 runner: &mut self.runner,
             };
-            if let Ok(Some(reason)) = &applied {
+            if let Ok(Some((check, reason))) = &applied {
                 super::super::presentation::log(format!("Local AI Engine: {reason}"));
                 self.inventory
                     .undo_transaction(&mut recovery)
@@ -575,6 +577,7 @@ impl SetupBackend {
                         ));
                     })?;
                 super::super::presentation::log("Local AI Engine: rolled back staged files");
+                self.remember_skipped_synapse(check)?;
                 self.active_part = None;
                 check_stop(stopping)?;
                 super::super::presentation::skipped(component, reason.as_str());
@@ -838,6 +841,7 @@ impl SetupBackend {
     pub fn finish_unchanged_install(&mut self, uninstall: bool) -> Result<(), String> {
         if uninstall {
             super::super::index_publication::uninstall_remaining_index(&mut self.inventory)?;
+            super::super::synapse::forget_unsupported_on_disk(&mut self.inventory)?;
             self.forget_waiting_app();
             return Ok(());
         }

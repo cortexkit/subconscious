@@ -307,6 +307,20 @@ pub fn plan_setup_for_stream(observed: &SetupObserved, request: &SetupRequest) -
     plan_setup_with_text(observed, request, true)
 }
 
+fn planned_components(observed: &SetupObserved, request: &SetupRequest) -> BTreeSet<Component> {
+    let mut selected = selected_components(request);
+    // The hardware result only excuses an automatic install. A person can
+    // still add the engine explicitly, and existing installs still need setup.
+    if is_bare_setup(request)
+        && !request.choose
+        && observed.listed_synapse_is_known_unsupported
+        && !observed.is_installed_for_selection(Component::Synapse)
+    {
+        selected.remove(&Component::Synapse);
+    }
+    selected
+}
+
 fn plan_setup_with_text(
     observed: &SetupObserved,
     request: &SetupRequest,
@@ -484,7 +498,7 @@ fn plan_setup_with_text(
         });
     }
 
-    let selected = selected_components(request);
+    let selected = planned_components(observed, request);
 
     if let Some(component) = request.convert {
         plan.operations
@@ -1183,7 +1197,7 @@ pub(super) fn parts_too_old(
         parts.insert(Component::Claustrum);
     }
     if observed.core_binary_present
-        && selected_components(request)
+        && planned_components(observed, request)
             .into_iter()
             .any(|component| waits_for_core(observed, component))
     {
@@ -2393,6 +2407,7 @@ mod tests {
             available_core_version: None,
             release_versions: BTreeMap::new(),
             installed_versions: BTreeMap::new(),
+            listed_synapse_is_known_unsupported: false,
             claustrum_release: Some((
                 format!("claustrum-v{SETUP_VAULT_FLOOR}"),
                 SETUP_VAULT_FLOOR.parse().ok(),
@@ -2446,6 +2461,30 @@ mod tests {
             .filter(|row| row.ticked)
             .map(|row| row.component)
             .collect()
+    }
+
+    #[test]
+    fn setup_synapse_can_be_chosen_even_if_a_full_run_would_skip_it() {
+        let mut observed = observed_checklist(&[]);
+        observed.listed_synapse_is_known_unsupported = true;
+        let component = Component::Synapse;
+        let install = SetupOperation::InstallComponent { component };
+        let full = plan_setup(&observed, &SetupRequest::install(Vec::new()));
+        assert!(!full.operations.contains(&install));
+
+        let checklist = SetupChecklist::from_observed(&observed);
+        let row = checklist
+            .rows()
+            .iter()
+            .find(|row| row.component == component)
+            .unwrap();
+        assert!(!row.ticked);
+        let chosen = checklist_selection([component]);
+        assert!(checklist
+            .plan(&observed, &chosen)
+            .unwrap()
+            .operations
+            .contains(&install));
     }
 
     #[test]

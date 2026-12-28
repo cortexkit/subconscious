@@ -10,26 +10,20 @@ use chrono::{DateTime, Local as LocalTime, Utc};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::{account, backup, host::Local, one_line, plan, run_cli, Refusal};
+use super::{backup, host::Local, minimum, one_line, plan, recovery_key, run_cli, Refusal};
 
 enum Action {
-    List {
-        json: bool,
-    },
-    Plan {
-        backup: String,
-        entry: Option<String>,
-        stream: bool,
-    },
-    Start {
-        backup: Option<String>,
-    },
+    List { json: bool },
+    Plan { backup: String, stream: bool },
+    Start { backup: Option<String> },
     Run(run_cli::Action),
 }
 
 /// Released programs refuse `ck restore` as long as the service doesn't offer it.
 /// The tests run it as it will be. It goes together with `hidden` in the help.
 const OFFERED: bool = cfg!(test) || subc_daemon::RESTORES_OFFERED;
+// Account removal cannot run as one step until the account service supports it.
+const CAN_REMOVE_LOST_COMPUTER: bool = false;
 
 struct Args {
     connection: Option<PathBuf>,
@@ -89,8 +83,34 @@ pub async fn dispatch(words: &[OsString], before_asking: fn()) -> Option<i32> {
         }
     };
     let planning_stream = matches!(&args.action, Action::Plan { stream: true, .. });
-    match run(args, before_asking).await {
-        Ok(()) => Some(0),
+    let interactive = matches!(
+        &args.action,
+        Action::List { json: false }
+            | Action::Plan { stream: false, .. }
+            | Action::Start { .. }
+            | Action::Run(run_cli::Action::Continue(_))
+    );
+    let mut recovery = recovery_key::Prompt::new(interactive);
+    let outcome = match recovery.is_terminal().then(recovery_key::Interrupts::new) {
+        Some(Ok(mut interrupts)) => {
+            tokio::select! {
+                biased;
+                code = interrupts.wait() => match recovery.interrupted() {
+                    Some(reason) => Err(reason),
+                    None => return Some(code),
+                },
+                result = run(args, before_asking, &recovery) => result,
+            }
+        }
+        signals => {
+            if signals.is_some() {
+                recovery.disable();
+            }
+            run(args, before_asking, &recovery).await
+        }
+    };
+    match outcome {
+        Ok(code) => Some(code),
         Err(error) => {
             if planning_stream {
                 emit(&json!({"schema":"ck.restore.event/v1", "seq":1, "type":"ended", "outcome":"stopped", "changed":false,
@@ -111,7 +131,7 @@ fn parse(
 ) -> Result<Args, Option<String>> {
     let mut args = tail.iter();
     let (mut list, mut plan, mut stream) = (false, false, false);
-    let (mut backup, mut entry, mut run) = (None, None, None);
+    let (mut backup, mut run) = (None, None);
     while let Some(arg) = args.next() {
         let unusable = || Some(one_line(&arg.to_string_lossy()));
         let value = |word: Option<&OsString>| {
@@ -126,7 +146,6 @@ fn parse(
             "--stream" if !stream => stream = true,
             "--json" if !json => json = true,
             "--backup" if backup.is_none() => backup = Some(value(args.next())?),
-            "--entry" if entry.is_none() => entry = Some(value(args.next())?),
             word @ ("--continue" | "--stop" | "--undo" | "--dismiss" | "--worker")
                 if run.is_none() =>
             {
@@ -150,16 +169,15 @@ fn parse(
             _ => return Err(unusable()),
         }
     }
-    let action = match (list, plan, backup, entry, run) {
-        (true, false, None, None, None) if !stream => Action::List { json },
+    let action = match (list, plan, backup, run) {
+        (true, false, None, None) if !stream => Action::List { json },
         // A plan in JSON is always a stream: reading a backup takes its time.
-        (false, true, Some(backup), entry, None) => Action::Plan {
+        (false, true, Some(backup), None) => Action::Plan {
             backup,
-            entry,
             stream: stream || json,
         },
-        (false, false, None, None, Some(run)) if !json && !stream => Action::Run(run),
-        (false, false, backup, None, None) if !json && !stream => Action::Start { backup },
+        (false, false, None, Some(run)) if !json && !stream => Action::Run(run),
+        (false, false, backup, None) if !json && !stream => Action::Start { backup },
         _ => return Err(None),
     };
     Ok(Args { connection, action })
@@ -195,7 +213,11 @@ fn a_restore_plan_in_json_is_a_stream() {
     }
 }
 
-async fn run(args: Args, before_asking: fn()) -> Result<(), Refusal> {
+async fn run(
+    args: Args,
+    before_asking: fn(),
+    recovery: &recovery_key::Prompt,
+) -> Result<i32, Refusal> {
     let host = Local::connect(args.connection.as_deref()).await?;
     let ends_or_goes_on = matches!(
         args.action,
@@ -205,31 +227,19 @@ async fn run(args: Args, before_asking: fn()) -> Result<(), Refusal> {
         host.refuse_if_held().await?;
     }
     if let Action::Run(action) = args.action {
-        return run_cli::action(&host, before_asking, action).await;
+        return run_cli::action(&host, before_asking, action, recovery).await;
     }
-    let sources = backup::sources(&host).await?;
+    let recovery = Some((recovery, &host));
+    let sources = backup::sources(&host, recovery).await?;
     match args.action {
         Action::List { json: true } => emit(&json!({"computers": sources})),
         Action::List { json: false } => write_stdout(list_text(&sources).as_bytes()),
-        Action::Plan {
-            backup: id,
-            entry,
-            stream,
-        } => {
+        Action::Plan { backup: id, stream } => {
             let source = selection(&sources, &id)?;
-            let account = account::read(&host).await?;
-            let inventory = backup::inventory(&host, source).await?;
+            let (inventory, facts) = backup::confirmed_inventory(&host, source, recovery).await?;
             let (machine_id, installed) = host.installed().await?;
-            let plan = plan::build(
-                &host,
-                &machine_id,
-                &account,
-                source,
-                entry.as_deref(),
-                &inventory,
-                &installed,
-            )
-            .await?;
+            let plan = plan::build(&host, &machine_id, facts, &inventory, &installed).await?;
+            minimum::check(&host, &plan.plan, &installed).await?;
             if stream {
                 // RawValue keeps the crate's canonical bytes inside the stream envelope.
                 let bytes = plan.canonical_bytes()?;
@@ -244,7 +254,7 @@ async fn run(args: Args, before_asking: fn()) -> Result<(), Refusal> {
                 prefix.pop();
                 crate::cli_output::stdout_result(writeln!(out, "{prefix},\"plan\":{raw}}}\n{{\"schema\":\"ck.restore.event/v1\",\"seq\":2,\"type\":\"ended\",\"outcome\":\"planned\",\"changed\":false}}")).map_err(|_| output_error())
             } else {
-                write_stdout(plan_text(&plan, source, &account).as_bytes())
+                write_stdout(plan_text(&plan, prior_undo(&host).await).as_bytes())
             }
         }
         Action::Start { backup } => {
@@ -253,31 +263,39 @@ async fn run(args: Args, before_asking: fn()) -> Result<(), Refusal> {
             } else {
                 pick(&sources)?
             };
-            let account = account::read(&host).await?;
-            let inventory = backup::inventory(&host, source).await?;
-            let (machine_id, installed) = host.installed().await?;
-            let preview = plan::build(
-                &host,
-                &machine_id,
-                &account,
-                source,
-                None,
-                &inventory,
-                &installed,
-            )
-            .await?;
-            write_stdout(plan_text(&preview, source, &account).as_bytes())?;
-            if preview.plan.removes_lost_computer() {
-                return Err(super::drive::removal_unavailable());
+            let (inventory, facts) = backup::confirmed_inventory(&host, source, recovery).await?;
+            if !CAN_REMOVE_LOST_COMPUTER {
+                if let Some(lost) = facts
+                    .lost
+                    .as_ref()
+                    .filter(|lost| lost.account_device.is_some())
+                {
+                    let name =
+                        computer_name(&lost.name).unwrap_or_else(|| "The old computer".into());
+                    return Err(Refusal {
+                        message: format!("{name} is still in your account. Remove it under Computers in Alfonso first, then start this again.").into(),
+                        ..Refusal::new("remove_lost_unavailable", "")
+                    });
+                }
             }
+            let (machine_id, installed) = host.installed().await?;
+            let preview = plan::build(&host, &machine_id, facts, &inventory, &installed).await?;
+            minimum::check(&host, &preview.plan, &installed).await?;
+            write_stdout(plan_text(&preview, prior_undo(&host).await).as_bytes())?;
             if preview.plan.modules.is_empty() {
                 write_stdout(b"There is nothing in this backup to bring back here.\n")?;
-                return Ok(());
+                return Ok(0);
             }
-            run_cli::begin(&host, before_asking, preview.plan).await
+            return run_cli::begin(&host, before_asking, preview.plan).await;
         }
         Action::Run(_) => unreachable!("run actions are handled without reading the backup list"),
-    }
+    }.map(|()| 0)
+}
+
+async fn prior_undo(host: &Local) -> Option<u64> {
+    let value = host.client.restore_status().await.ok()?;
+    let status: subc_control::restore::RestoreStatusNow = serde_json::from_value(value).ok()?;
+    status.facts.prior_undo_confirmed_at_ms
 }
 
 fn pick(sources: &[backup::Source]) -> Result<&backup::Source, Refusal> {
@@ -409,44 +427,46 @@ fn noun(what: &str, count: u64) -> &str {
     }
 }
 
-pub(super) fn plan_text(
-    preview: &plan::Preview,
-    source: &backup::Source,
-    account: &account::Account,
-) -> String {
+fn computer_name(name: &str) -> Option<String> {
+    (!name.is_empty()).then(|| format!("“{}”", one_line(name)))
+}
+
+pub(super) fn plan_text(preview: &plan::Preview, prior_undo: Option<u64>) -> String {
     let plan = &preview.plan;
     let name = plan
         .lost
         .as_ref()
-        .map_or(source.name.as_str(), |lost| lost.name.as_str());
+        .and_then(|lost| computer_name(&lost.name));
+    let heading = if plan.this_computer {
+        "Bring back this computer".into()
+    } else if let Some(name) = &name {
+        format!("Bring back {name} onto this computer")
+    } else {
+        "Bring back a backup onto this computer".into()
+    };
     let mut text = format!(
-        "Bring back {} onto this computer\nBackup from {}. Nothing has changed.\n",
-        one_line(name),
+        "{heading}\nBackup from {}. Nothing has changed.\n",
         date(plan.backup.made_at_ms)
     );
-    if !account.live {
-        match account.as_of_ms {
-            Some(ms) => {
-                let _ = writeln!(
-                    text,
-                    "The account's list of computers is from {}.",
-                    date(ms)
-                );
-            }
-            None => text.push_str("The account's list of computers may be old.\n"),
-        }
+    let _ = writeln!(text, "{}", subc_control::restore::SET_ASIDE_NOTICE);
+    if let Some(ms) = prior_undo {
+        let day = i64::try_from(ms)
+            .ok()
+            .and_then(DateTime::<Utc>::from_timestamp_millis)
+            .map_or_else(
+                || "an unknown day".into(),
+                |date| date.with_timezone(&LocalTime).format("%-d %B").to_string(),
+            );
+        let _ = writeln!(text, "{}", subc_control::restore::prior_undo_notice(&day));
     }
-    if let Some(entry) = plan
-        .lost
-        .as_ref()
-        .and_then(|lost| lost.account_device.as_deref())
-    {
+    if plan.removes_lost_computer() {
         let _ = writeln!(
             text,
-            "{} is still in your account, as entry {}. Remove it under Computers first, then start again.",
-            one_line(name),
-            one_line(entry)
+            "{} leaves your account and can't read new backups.",
+            name.as_deref().unwrap_or("The old computer"),
         );
+    } else if !plan.this_computer {
+        text.push_str("Nobody knows which computer of your account this backup is from. Nothing leaves your account; you can remove the old computer under Computers.\n");
     } else {
         text.push_str("No computer will leave your account.\n");
     }
@@ -458,9 +478,15 @@ pub(super) fn plan_text(
         for count in &row.comes_back {
             let _ = writeln!(
                 text,
-                "    {} {}",
-                count.count,
-                noun(count.what.as_str(), count.count)
+                "    {}",
+                subc_control::restore::returning_count(
+                    count.what.as_str(),
+                    count.count,
+                    count
+                        .extra
+                        .get("unreadable")
+                        .and_then(serde_json::Value::as_u64)
+                )
             );
         }
         if row.replaces == cortexkit_restore::manifest::Replaces::Entries {

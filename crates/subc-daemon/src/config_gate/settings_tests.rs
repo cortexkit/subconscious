@@ -848,6 +848,44 @@ fn config_settings_pending_file_plan_uses_creation_order_and_ignores_edits() {
     assert!(rig.show(None).get("pending_plan").is_none());
 }
 
+/// An app looks for the one plan that waits. A second digest hides the change from it.
+#[test]
+fn config_settings_names_no_plan_that_is_over_or_turns_protection_on() {
+    let rig = SettingsRig::new();
+    // A first try to turn protection on that nobody answered, with other settings.
+    rig.write(br#"{"limit":4,"credential":{"vault_ref":"sample-reference"}}"#);
+    let tried = rig
+        .owner
+        .finish_plan(rig.owner.prepare(PlanKind::Stamp).unwrap(), daemon_review)
+        .unwrap();
+    assert!(rig.show(None).get("pending_plan").is_none());
+    rig.write(br#"{"limit":3,"credential":{"vault_ref":"sample-reference"}}"#);
+    rig.stamp();
+    assert!(rig
+        .owner
+        .lock()
+        .unwrap()
+        .gate
+        .plans
+        .contains_key(&tried.digest));
+    assert!(rig.show(None).get("pending_plan").is_none());
+    assert!(rig.row("sample-reader").get("pending_plan").is_none());
+
+    rig.write(br#"{"limit":5,"credential":{"vault_ref":"sample-reference"}}"#);
+    let change = rig
+        .owner
+        .finish_plan(rig.owner.prepare(PlanKind::Change).unwrap(), daemon_review)
+        .unwrap();
+    rig.owner
+        .finish_plan(rig.owner.prepare(PlanKind::Unstamp).unwrap(), daemon_review)
+        .unwrap();
+    assert_eq!(rig.show(None)["pending_plan"], json!(change.digest));
+    assert_eq!(
+        rig.row("sample-reader")["pending_plan"],
+        json!(change.digest)
+    );
+}
+
 #[test]
 fn config_settings_written_back_edit_is_adopted_without_file_proposal() {
     let rig = SettingsRig::new();

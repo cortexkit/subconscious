@@ -439,7 +439,7 @@ mod tests {
 
     #[test]
     fn ckni_cells_escape_ansi_and_newlines_without_cutting_long_values() {
-        assert_eq!(cell("\x1b[31mred\nrow"), "\\u{1b}[31mred\\nrow");
+        assert_eq!(cell("\x1b[31mred\nrow"), "\\x1b[31mred\\nrow");
         assert_eq!(cell(&"long".repeat(500)), "long".repeat(500));
         assert_eq!(cell(""), "-");
     }
@@ -455,7 +455,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(error_text(&CkError::Message("\x1b[31mfailed\nnext".into())).unwrap(), "ckni: failed: \\u{1b}[31mfailed\\nnext\nRun ckni --help to check the command and its arguments.");
+        assert_eq!(error_text(&CkError::Message("\x1b[31mfailed\nnext".into())).unwrap(), "ckni: failed: \\x1b[31mfailed\\nnext\nRun ckni --help to check the command and its arguments.");
     }
 
     #[test]

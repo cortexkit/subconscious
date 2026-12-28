@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.52.41
+
+- Cards that wait until a person answers (`consent/v1` with `waits: true`) have 24 slots of their own in a module. A few open ones no longer keep "Verify it's you" and other questions of the service from being handled.
+- `ModuleHandle::restore_backup_seen` (Backup and Restore) and `restore_computers_seen` (Connected Devices) tell the service which backup was read and which computers the account has. The service names them in its question about a restore and takes no name or date from the plan.
+- Update the typed requests and replies for the unreleased restore protocol, including the worker secret, journal acknowledgements and update-blocking status. `SubcConsumer::restore_drive_run` replaces `restore_drive`, which doesn't say when the record of a restore is lost.
+- `restore_active` of a module and of a consumer returns an error when it can't read the answer. It returned `None`, which means that no restore runs. Every other restore call checks as well that the answer names the operation that was asked.
+- Add `SubcConsumer::restore_source` to ask the local service about an exact backup before making a restore plan.
+
 ## 0.52.40
 
 - `ModuleHandle::ask_operator` with `OperatorQuestion`, and `confirm_operator_review_in_words`, ask the person's yes with a phrase beside the English sentence, so that the system's window and a paired device can ask in the person's language. A service that doesn't read phrases gets the sentence alone.

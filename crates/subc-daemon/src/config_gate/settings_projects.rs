@@ -64,14 +64,16 @@ pub(in crate::config_gate::runtime) fn project_view<'a>(
 }
 
 fn pending_plan(state: &OwnerState, tuple: &Tuple) -> Option<Digest> {
+    let base_revision = state.store.loaded_admission_state().1.base_revision;
     state
         .gate
         .plans
         .values()
         .filter(|plan| {
-            plan.edits.is_none() && plan.targets().is_ok_and(|targets| targets.contains(tuple))
+            plan.waits_as_a_change(base_revision)
+                && plan.targets().is_ok_and(|targets| targets.contains(tuple))
         })
-        .max_by_key(|plan| plan.creation_sequence)
+        .max_by_key(|plan| plan.shown_before())
         .map(|plan| plan.view.digest.clone())
 }
 

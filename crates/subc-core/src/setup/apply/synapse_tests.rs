@@ -156,6 +156,12 @@ fn assert_skipped_with(exit: i32, stdout: &str, check: super::super::SynapseBack
     apply(&mut backend, true);
     assert!(backend.synapse_backend_skipped());
     assert_eq!(backend.synapse_backend_check(), check);
+    let restored = Inventory::load_snapshot(backend.inventory.manifest(), "test").unwrap();
+    assert_eq!(
+        super::super::synapse::known_unsupported(&restored, "1.0.0"),
+        check == super::super::SynapseBackendCheck::Unsupported,
+        "only an unsupported check is remembered on disk"
+    );
     for binary in component_binaries(Component::Synapse) {
         let path = backend.paths.binary_home.join(binary);
         assert!(!path.exists(), "{} survived rollback", path.display());
@@ -175,6 +181,28 @@ fn assert_skipped_with(exit: i32, stdout: &str, check: super::super::SynapseBack
 #[test]
 fn synapse_backend_unsupported_undoes_only_its_install() {
     assert_skipped(2, super::super::SynapseBackendCheck::Unsupported);
+}
+
+#[test]
+fn synapse_backend_inconclusive_retry_clears_the_previous_unsupported_check() {
+    use super::super::synapse;
+
+    for (exit, stdout) in [
+        (1, ""),
+        (
+            2,
+            r#"{"backends":[{"reason_details":"Restart this computer."}]}"#,
+        ),
+    ] {
+        let root = ScratchDir::new("setup-synapse-inconclusive-retry");
+        let mut backend = backend_with_probe(&root, exit, stdout);
+        synapse::remember_unsupported(&mut backend.inventory, "1.0.0").unwrap();
+
+        apply(&mut backend, true);
+
+        let restored = Inventory::load_snapshot(backend.inventory.manifest(), "test").unwrap();
+        assert!(!synapse::known_unsupported(&restored, "1.0.0"));
+    }
 }
 
 #[test]

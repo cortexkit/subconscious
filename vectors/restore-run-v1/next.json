@@ -8,6 +8,7 @@
       "message": "This opening has already closed."
     },
     "request": {
+      "journal_rows": 5,
       "op": "restore.done",
       "opening": 1,
       "result": {
@@ -51,6 +52,7 @@
   },
   "refused": {
     "request": {
+      "journal_rows": 15,
       "op": "restore.done",
       "opening": 3,
       "result": {

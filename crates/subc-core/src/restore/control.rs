@@ -23,8 +23,11 @@ pub(super) fn error_body(error: &CallError) -> Option<&ErrorBody> {
 pub(super) fn explain(error: CallError) -> Refusal {
     let body = error_body(&error);
     let code = body.map_or("service_unavailable", |body| body.code.as_str());
+    let detail = body.and_then(|body| body.detail.as_ref());
     Refusal::new(code, match code {
         "operator_declined" => "The restore wasn't approved. Nothing has changed.",
+        "plan_not_confirmed" if detail.is_some_and(|detail| detail["module"] == "callosum") => "Connected Devices hasn't sent your account's list of computers yet. Try again.",
+        "plan_not_confirmed" => "CortexKit couldn't confirm the backup or the computers in your account. Make a new restore plan.",
         "restore_open" => "A restore is already open. Continue it or take it back before starting another.",
         "resume_not_allowed" => "This restore can't go on from where it is. Check its status.",
         "undo_not_allowed" => "There is nothing that can be taken back from this restore now.",
@@ -32,7 +35,7 @@ pub(super) fn explain(error: CallError) -> Refusal {
         "review_too_long" => "This restore would delete more here than one question can show. Delete some of it yourself first.",
         "service_unavailable" => "CortexKit could not check what the service recorded. Check the restore's status before trying again.",
         _ => "The service didn't let CortexKit do the next restore step. Check the restore's status before trying again.",
-    }).with_causes_from(body.and_then(|body| body.detail.as_ref()))
+    }).with_causes_from(detail)
 }
 
 /// Why taking back didn't begin, in words about taking back.
@@ -76,12 +79,15 @@ pub(super) async fn done(
     service: &SubcConsumer,
     run: &str,
     opening: u64,
+    journal_rows: u64,
     refusal: Option<&Refusal>,
 ) -> Result<(), CallError> {
     let result = refusal.map_or(RestoreDoneResult::Done, result);
     cut();
     let done = service
-        .restore_done(&RestoreDoneRequest::new(run.into(), opening, result))
+        .restore_done(
+            &RestoreDoneRequest::new(run.into(), opening, result).with_journal_rows(journal_rows),
+        )
         .await;
     cut();
     done.map(drop)
@@ -123,9 +129,10 @@ pub(super) async fn progress(
     run: &str,
     opening: u64,
     bytes: (Option<u64>, Option<u64>),
+    what: Option<&str>,
 ) -> Result<bool, CallError> {
-    let mut request = RestoreProgressRequest::new(run.into(), opening, bytes.0, bytes.1, None);
-    request.what = request.done.map(|_| "bytes".into());
+    let what = what.or(bytes.0.map(|_| "bytes")).map(str::to_owned);
+    let request = RestoreProgressRequest::new(run.into(), opening, bytes.0, bytes.1, what);
     // These calls depend on how long something takes, so no cut is counted here.
     service
         .restore_progress(&request)

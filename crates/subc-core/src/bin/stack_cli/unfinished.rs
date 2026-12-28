@@ -11,7 +11,7 @@ use subc_core::setup::{
     self,
     app_protection::{self, Protection},
     left_over::LeftOver,
-    operator_prompt, setup_steps, CutOff, Unfinished,
+    operator_prompt, settings_protection, setup_steps, CutOff, Unfinished,
 };
 use tokio::{
     sync::oneshot,
@@ -75,7 +75,7 @@ pub(super) async fn look(
         app: app_protection::app_is_installed(),
     });
     let time_left = deadline.saturating_duration_since(Instant::now());
-    let (confirm, limits, [vault, safety, models]) = tokio::join!(
+    let (confirm, limits, [vault, safety, models, settings]) = tokio::join!(
         in_time(
             deadline,
             on_thread(|| Some(operator_prompt::missing().and_then(LeftOver::confirm)))
@@ -83,7 +83,15 @@ pub(super) async fn look(
         in_time(deadline, on_thread(move || limits_within(time_left))),
         from_service(deadline, connection, vault_health),
     );
-    let seen = [vault, confirm, Some(protection), limits, safety, models];
+    let seen = [
+        vault,
+        confirm,
+        Some(protection),
+        limits,
+        safety,
+        models,
+        settings,
+    ];
     let everything = seen.iter().all(Option::is_some);
     left.extend(seen.into_iter().flatten().flatten());
     (everything || !left.is_empty()).then_some(left)
@@ -98,19 +106,20 @@ fn limits_within(limit: Duration) -> Seen {
     (found.is_some() || !stopped).then_some(found)
 }
 
-/// The vault, the safety level and the search models. Nothing without a service.
+/// The vault, safety level, search models and Settings protection need a service.
 async fn from_service(
     deadline: Instant,
     connection: Option<&Path>,
     vault_health: &mut Option<serde_json::Value>,
-) -> [Seen; 3] {
+) -> [Seen; 4] {
     let named = connection.map(Path::to_owned);
     // Found once for all, so that each look reaches the same service.
     let found = on_thread(move || discover_connection_file_quiet(named.as_deref()).ok());
     let Some(connection) = in_time(deadline, found).await.map(|found| found.path) else {
-        return [None, None, None];
+        return [None, None, None, None];
     };
-    let (vault, no_level, no_models) = tokio::join!(
+    let for_settings = connection.clone();
+    let (vault, no_level, no_models, settings) = tokio::join!(
         in_time(deadline, vault(&connection, vault_health)),
         in_time(deadline, async {
             Some(safety_cli::nobody_was_asked(Some(&connection)).await)
@@ -118,12 +127,29 @@ async fn from_service(
         in_time(deadline, async {
             Some(synapse::model_left_over(&connection).await)
         }),
+        in_time(deadline, on_thread(move || settings(&for_settings))),
     );
     [
         vault,
         no_level.map(|missing| missing.then_some(LeftOver::SafetyLevel)),
         no_models,
+        settings,
     ]
+}
+
+fn settings(connection: &Path) -> Seen {
+    use settings_protection::Standing;
+
+    // Standing asks for a plan only when status says protection has never been on.
+    match settings_protection::standing(Some(connection)) {
+        Standing::Ready => Some(Some(LeftOver::SettingsProtection)),
+        Standing::Unknown => None,
+        Standing::On { .. }
+        | Standing::TurnedOff
+        | Standing::NotStandard(_)
+        | Standing::NobodyToAsk(_)
+        | Standing::Unreadable => Some(None),
+    }
 }
 
 async fn vault(connection: &Path, vault_health: &mut Option<serde_json::Value>) -> Seen {

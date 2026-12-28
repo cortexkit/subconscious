@@ -242,7 +242,7 @@ fn listed_formats(dir: &Path, index: usize, step: &journal::Step) -> Option<Name
     let saved = placement::saved(dir, index);
     let kept = dir.join("saved").join("release-index");
     let current = dir.ancestors().nth(2)?.join("release-index");
-    of_program(&[&kept, &current], |name, asset| {
+    of_program(&current, &[&kept, &current], |name, asset| {
         let listed = asset.executable_sha256.as_deref();
         let program = match kind {
             files::Kind::File => prior.digest.clone(),

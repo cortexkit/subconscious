@@ -13,12 +13,13 @@ use crate::{verify_and_parse, ReleaseIndex, VerifyError};
 mod platform;
 mod retention;
 
-pub use retention::{prune_generations, prune_generations_keeping};
+pub use retention::{prune_generations, prune_generations_keeping, prune_generations_with};
 
 const GENERATION_PREFIX: &str = "gen-";
 const CURRENT: &str = "current";
 const INDEX: &str = "index.json";
 const SIGNATURE: &str = "index.json.sig";
+const NEXT_SIGNATURE: &str = "index.json.next.sig";
 const INDEX_LIMIT: u64 = 64 * 1024 * 1024;
 const SIGNATURE_LIMIT: u64 = 1024;
 const READ_ATTEMPTS: usize = 3;
@@ -200,10 +201,24 @@ pub fn read_generation(root: &Path, name: &Path) -> Result<VerifiedPair, ReadErr
 /// has already verified a pair with the same [`pair_digest`]; otherwise it must
 /// call [`verify_and_parse`] before it uses anything of this pair.
 pub fn read_unverified_generation(root: &Path, name: &Path) -> Result<KeptPair, ReadError> {
+    read_generation_members(root, name, false).map(|pair| pair.primary)
+}
+
+/// Read the index and both signature files from one named generation without
+/// authenticating them. Old generations may have only the primary signature.
+pub fn read_generation_with_next(root: &Path, name: &Path) -> Result<KeptPairWithNext, ReadError> {
+    read_generation_members(root, name, true)
+}
+
+fn read_generation_members(
+    root: &Path,
+    name: &Path,
+    with_next: bool,
+) -> Result<KeptPairWithNext, ReadError> {
     if !is_generation_name(name) {
         return Err(SettledError::InvalidGenerationName.into());
     }
-    read_pair_at(&open_root(root)?, name)
+    read_pair_at(&open_root(root)?, name, with_next)
 }
 
 fn read_generation_at(
@@ -211,13 +226,21 @@ fn read_generation_at(
     name: &Path,
     verify: impl FnOnce(&[u8], &str) -> Result<ReleaseIndex, VerifyError>,
 ) -> Result<VerifiedPair, ReadError> {
-    verify_pair(name.to_owned(), read_pair_at(root, name)?, verify)
+    verify_pair(
+        name.to_owned(),
+        read_pair_at(root, name, false)?.primary,
+        verify,
+    )
 }
 
-fn read_pair_at(root: &platform::Directory, name: &Path) -> Result<KeptPair, ReadError> {
-    match read_at(root, name, &mut || {}) {
+fn read_pair_at(
+    root: &platform::Directory,
+    name: &Path,
+    with_next: bool,
+) -> Result<KeptPairWithNext, ReadError> {
+    match read_at(root, name, with_next, &mut || {}) {
         Err(ReadError::Settled(SettledError::IncompleteGeneration)) => {
-            read_at(root, name, &mut || {})
+            read_at(root, name, with_next, &mut || {})
         }
         result => result,
     }
@@ -245,17 +268,39 @@ pub struct KeptPair {
     pub signature: String,
 }
 
+/// The index and both signatures from one generation, not yet authenticated.
+#[derive(Debug)]
+pub struct KeptPairWithNext {
+    pub primary: KeptPair,
+    pub next_signature: Option<String>,
+}
+
+/// Read one generation through `current` without authenticating it.
+pub fn read_current_with_next(root: &Path) -> Result<(PathBuf, KeptPairWithNext), ReadError> {
+    read_current_members(root, true, || {}, || {})
+}
+
 pub(crate) fn read_with(
     root: &Path,
+    after_index: impl FnMut(),
+    before_retry: impl FnMut(),
+) -> Result<(PathBuf, KeptPair), ReadError> {
+    read_current_members(root, false, after_index, before_retry)
+        .map(|(generation, pair)| (generation, pair.primary))
+}
+
+fn read_current_members(
+    root: &Path,
+    with_next: bool,
     mut after_index: impl FnMut(),
     mut before_retry: impl FnMut(),
-) -> Result<(PathBuf, KeptPair), ReadError> {
+) -> Result<(PathBuf, KeptPairWithNext), ReadError> {
     let root = open_root(root)?;
     let mut generation = current_at(&root)?;
     let mut attempts = 1;
     let mut observed_twice = false;
     loop {
-        let failure = match read_at(&root, &generation, &mut after_index) {
+        let failure = match read_at(&root, &generation, with_next, &mut after_index) {
             Err(error @ ReadError::Settled(SettledError::IncompleteGeneration)) => error,
             result => return result.map(|pair| (generation, pair)),
         };
@@ -280,8 +325,9 @@ pub(crate) fn read_with(
 fn read_at(
     root: &platform::Directory,
     generation: &Path,
+    with_next: bool,
     after_index: &mut impl FnMut(),
-) -> Result<KeptPair, ReadError> {
+) -> Result<KeptPairWithNext, ReadError> {
     let dir = platform::open_generation(root, generation)
         .map_err(|error| missing(error, SettledError::IncompleteGeneration))?;
     let read = |name, limit| {
@@ -293,7 +339,16 @@ fn read_at(
     after_index();
     let signature = String::from_utf8(read(SIGNATURE, SIGNATURE_LIMIT)?)
         .map_err(SettledError::SignatureNotUtf8)?;
-    Ok(KeptPair { bytes, signature })
+    // Older writers know nothing about the sidecar. A bad sidecar must not
+    // prevent the primary signature from proving the index on its own.
+    let next_signature = with_next
+        .then(|| read(NEXT_SIGNATURE, SIGNATURE_LIMIT).ok())
+        .flatten()
+        .and_then(|bytes| String::from_utf8(bytes).ok());
+    Ok(KeptPairWithNext {
+        primary: KeptPair { bytes, signature },
+        next_signature,
+    })
 }
 
 fn read_capped(mut file: File, name: &'static str, limit: u64) -> Result<Vec<u8>, ReadError> {
@@ -316,8 +371,20 @@ fn read_bounded(reader: impl Read, name: &'static str, limit: u64) -> Result<Vec
 /// Write and sync a private generation without publishing it. The returned
 /// name is relative to `root`, for the install journal's pointer swap.
 pub fn stage_generation(root: &Path, bytes: &[u8], signature: &str) -> io::Result<PathBuf> {
+    stage_generation_with_next(root, bytes, signature, None)
+}
+
+/// Stage both signatures together with the index before publishing a pointer.
+pub fn stage_generation_with_next(
+    root: &Path,
+    bytes: &[u8],
+    signature: &str,
+    next_signature: Option<&str>,
+) -> io::Result<PathBuf> {
     let generation = platform::create_generation(root)?;
-    for (name, contents) in [(INDEX, bytes), (SIGNATURE, signature.as_bytes())] {
+    let primary = [(INDEX, bytes), (SIGNATURE, signature.as_bytes())];
+    let next = next_signature.map(|sig| (NEXT_SIGNATURE, sig.as_bytes()));
+    for (name, contents) in primary.into_iter().chain(next) {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         let mut file = platform::create_member(options, &generation.path().join(name))?;

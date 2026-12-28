@@ -76,6 +76,9 @@ async fn blocking<T: Send + 'static>(
 }
 
 async fn undo(subc: Option<&Path>, show_steps: bool) -> Result<UndoAnswer, CkError> {
+    subc_core::restore::refuse_program_change(subc, false)
+        .await
+        .map_err(CkError::rejected)?;
     let connection = subc.map(Path::to_path_buf);
     // The question reads the terminal itself, and Ctrl-C ends `ck` there: nothing
     // has begun yet.

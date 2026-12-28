@@ -483,7 +483,9 @@ impl ControlHandler {
                 .map_or(reported, |entry| entry.effective_status(reported));
             let update_hold_until_ms = module.update_hold_until_ms();
             let hold = self.supervisor.module_hold(&status.module_id);
-            let stopped = if let Some(hold) = hold {
+            let stopped = if let Some(stopped) = self.lost_restore_reason(&status.module_id) {
+                Some(stopped)
+            } else if let Some(hold) = hold {
                 Some(subc_control::StoppedReason::new(
                     hold.code(),
                     hold.supervisor_message(),
@@ -1035,12 +1037,13 @@ impl ControlHandler {
                     )
                 })?;
                 let update_hold_until_ms = module.update_hold_until_ms();
-                let stopped = stopped_reason::stopped_reason(
+                let lost_restore = self.lost_restore_reason(&status.module_id);
+                let stopped = lost_restore.clone().or_else(|| stopped_reason::stopped_reason(
                     &status,
                     publication.as_deref(),
                     update_hold_until_ms.is_some(),
                     |module| self.config_runtime.as_ref()?.long_put_off(module),
-                );
+                ));
                 let health = stopped_reason::reported_health(&status);
                 let module_id = status.module_id;
                 let capability_detail = self
@@ -1058,7 +1061,7 @@ impl ControlHandler {
                     module_id,
                     status: effective,
                     detail: append_capability_problem_detail(
-                        health.detail,
+                        lost_restore.map(|reason| reason.message).or(health.detail),
                         capability_detail,
                     ),
                     summary: health.summary,
@@ -1377,23 +1380,79 @@ impl ControlHandler {
 }
 
 impl ControlHandler {
+    fn lost_restore_reason(&self, module: &str) -> Option<subc_control::StoppedReason> {
+        let owner = self.config_runtime.as_ref()?;
+        let (_, message) = owner.restore.orphan(module)?;
+        Some(subc_control::StoppedReason::new(
+            crate::restore::RECORD_LOST,
+            message,
+        ))
+    }
+
     pub(super) async fn handle_supervisor_set_enabled(
         &self,
+        ctx: Option<&RouteCtx>,
         frame: Frame,
         module_id: String,
         enabled: bool,
         requester: Principal,
     ) -> Result<Vec<Frame>, RouterError> {
+        let owner = self.config_runtime.as_ref();
+        let orphan = if ctx.is_some()
+            && enabled
+            && self.supervisor.get(&module_id).is_some()
+            && self.supervisor.module_hold(&module_id)
+                == Some(crate::supervise::HoldReason::RestoreRecordLost)
+        {
+            owner.and_then(|owner| owner.restore.orphan(&module_id))
+        } else {
+            None
+        };
+        if let (Some(ctx), Some((_, message))) = (ctx, &orphan) {
+            if let Err(refused) = self
+                .confirm_restore_release(ctx, &frame, &module_id, message)
+                .await?
+            {
+                return Ok(refused);
+            }
+        }
+        let _restore_guard = match (owner, &orphan) {
+            (Some(owner), Some(_)) => Some(owner.restore.lifecycle.lock().await),
+            _ => None,
+        };
         let _operation_guard = match self.supervisor.lifecycle_operation(Some(&module_id)).await {
             Ok(guard) => guard,
             Err(refusal) => return Ok(vec![control_error_body_frame(&frame, refusal.body())?]),
         };
         if let Some(hold) = self.supervisor.module_hold(&module_id).filter(|_| enabled) {
-            return Ok(vec![control_error_frame(
-                &frame,
-                hold.code(),
-                hold.message(),
-            )?]);
+            match (hold, owner, orphan) {
+                (
+                    crate::supervise::HoldReason::RestoreRecordLost,
+                    Some(owner),
+                    Some((marker, _)),
+                ) => {
+                    let owner = owner.clone();
+                    let module = module_id.clone();
+                    let released = tokio::task::spawn_blocking(move || {
+                        owner.restore.release_orphan(&module, &marker)
+                    })
+                    .await;
+                    if !matches!(released, Ok(Ok(()))) {
+                        return Ok(vec![control_error_body_frame(
+                            &frame,
+                            crate::restore::UNAVAILABLE.body(),
+                        )?]);
+                    }
+                    let _ = self.registry.catalog_authority_changed();
+                }
+                _ => {
+                    return Ok(vec![control_error_frame(
+                        &frame,
+                        hold.code(),
+                        hold.message(),
+                    )?])
+                }
+            }
         }
         let Some(module) = self.supervisor.get(&module_id) else {
             return Ok(vec![control_error_frame(

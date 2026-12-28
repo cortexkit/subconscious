@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.57
+
+- `ck upgrade` on a copied computer that waits for your answer no longer advises to run `ck setup` or `ck doctor` for the Credential Vault. Nothing runs there on purpose, and `ck machine` shows what to do.
+
 ## 0.25.56
 
 - Setup stops downloading the same version of Local AI Engine after finding no graphics hardware it can use. You can still ask Setup to try again.

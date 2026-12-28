@@ -654,6 +654,11 @@ pub(super) async fn run_automatic_with(
     if !bus_installed {
         return Some(skip(BUS_NOT_INSTALLED, json));
     }
+    // Nothing runs on a copied computer until the person has said which one counts. Then
+    // the hub is what it was.
+    if subc_core::machine::look(subc).await.is_some() {
+        return None;
+    }
     let mut calls = connect(subc).await.ok()?;
     if setup::joins_other_computers() {
         if still_to_join(&mut calls).await {

@@ -225,6 +225,12 @@ impl SystemUpgradeBackend {
         self.note_health_before();
     }
 
+    /// Whether the service starts nothing here, because this computer was copied or
+    /// another one has replaced it.
+    pub(super) fn held_computer(&mut self) -> Option<crate::machine::Held> {
+        crate::machine::Held::in_list(self.module_list()?["modules"].as_array()?)
+    }
+
     fn module_list(&mut self) -> Option<Value> {
         let output = self
             .run_ck_with_runner(&["--json", "module", "list"])

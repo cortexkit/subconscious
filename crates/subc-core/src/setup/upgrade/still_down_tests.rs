@@ -399,6 +399,42 @@ fn the_message_bus_waits_for_a_vault_that_did_not_run_before() {
     assert_eq!(down[0].name, "Credential Vault");
 }
 
+/// The service of a computer that was copied: it lists its modules and starts none.
+struct CopiedComputer;
+
+impl CommandRunner for CopiedComputer {
+    fn run(&mut self, _: &str, args: &[String]) -> Result<CommandResult, String> {
+        assert_eq!(args, ["--json", "module", "list"]);
+        Ok(CommandResult {
+            success: true,
+            stdout: json!({"modules": [{"module_id": "claustrum", "state": "stopped",
+                "stopped": {"code": "copied_computer", "message": "Why."}}]})
+            .to_string(),
+            ..Default::default()
+        })
+    }
+}
+
+/// The vault is stopped there on purpose, and `ck setup` or `ck doctor` wouldn't start it.
+#[test]
+fn an_update_of_a_copied_computer_gives_no_advice_about_the_vault() {
+    let mut update = begun(&[(0, Some(HEALTHY))]);
+    update.backend.runner = Box::new(CopiedComputer);
+    let printed = update.backend.lines.printed.len();
+    let target = update.target;
+    for done in [
+        update.backend.grant_message_keys(target),
+        update.backend.configure_message_bus(target),
+    ] {
+        assert_eq!(
+            done.unwrap(),
+            (false, crate::machine::Held::Copied.line().to_owned())
+        );
+    }
+    assert_eq!(update.backend.lines.printed.len(), printed);
+    assert!(update.backend.still_down().is_empty());
+}
+
 struct Bus(Service);
 
 impl BusControl for Bus {

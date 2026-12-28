@@ -115,6 +115,7 @@ pub struct RuntimeOwner {
     running_declarations: Mutex<BTreeMap<String, (ConnectionId, Digest)>>,
     configured_modules: std::sync::RwLock<Option<admission::ConfiguredModuleSnapshot>>,
     inner: Mutex<OwnerState>,
+    program_releases: release_rule::WaitingReleases,
     capturer: ConfigCapturer,
     settings_recovery_data: std::path::PathBuf,
     settings_recovery_updates: std::sync::Arc<super::recovery_inventory::RecoveryLocks>,
@@ -1538,6 +1539,7 @@ impl RuntimeOwner {
             config_workers: Mutex::new(std::collections::HashSet::new()),
             running_declarations: Mutex::new(BTreeMap::new()),
             configured_modules: std::sync::RwLock::new(None),
+            program_releases: release_rule::WaitingReleases::default(),
             inner: Mutex::new(OwnerState {
                 daemon_declaration: super::daemon_settings::declaration(&capturer),
                 daemon_file_error: None,

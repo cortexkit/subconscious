@@ -1466,7 +1466,7 @@ impl ConfigStore {
         observed: StoredSnapshot,
         files: ApprovedFiles,
         now_ms: u64,
-        admitted: Option<(&str, ReleaseRecords)>,
+        admitted: Option<(&[&str], ReleaseRecords)>,
     ) -> Result<u64, StoreError> {
         self.keep_mode_unless_published(|store| {
             store.commit_in_mode(entry, approved, observed, files, now_ms, admitted)
@@ -1494,7 +1494,7 @@ impl ConfigStore {
         observed: StoredSnapshot,
         files: ApprovedFiles,
         now_ms: u64,
-        admitted: Option<(&str, ReleaseRecords)>,
+        admitted: Option<(&[&str], ReleaseRecords)>,
     ) -> Result<u64, StoreError> {
         self.delivery_ready()?;
         let kind = entry.kind;
@@ -1610,16 +1610,18 @@ impl ConfigStore {
                 body.versions[index].1.pending = Some(id);
             }
         }
-        if let Some((module, mut records)) = admitted {
+        if let Some((modules, mut records)) = admitted {
             // Any other generation keeps the record of an earlier release, with
             // the number it has.
             if kind == CommitKind::Approved {
-                if let Some(admitted) = records
-                    .modules
-                    .get_mut(module)
-                    .and_then(|releases| releases.admitted.as_mut())
-                {
-                    admitted.generation = id;
+                for module in modules {
+                    if let Some(admitted) = records
+                        .modules
+                        .get_mut(*module)
+                        .and_then(|releases| releases.admitted.as_mut())
+                    {
+                        admitted.generation = id;
+                    }
                 }
             }
             body.releases = records;

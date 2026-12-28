@@ -227,10 +227,18 @@ impl GateSnapshot {
         programs: &BTreeMap<InputKey, CapturedInput>,
     ) -> Self {
         let mut next = self.clone();
-        next.inputs
-            .retain(|key, _| !(key.is_program() && key.module() == Some(module)));
-        next.inputs.extend(programs.clone());
+        next.replace_programs(module, programs);
         next
+    }
+
+    pub(super) fn replace_programs(
+        &mut self,
+        module: &str,
+        programs: &BTreeMap<InputKey, CapturedInput>,
+    ) {
+        self.inputs
+            .retain(|key, _| !(key.is_program() && key.module() == Some(module)));
+        self.inputs.extend(programs.clone());
     }
 
     /// The approved program files of `module`.

@@ -14,10 +14,90 @@ use crate::config_store::{
 use crate::program_origin::{kept_lists::KeptLists, unstamped::release_index_root};
 use crate::program_place::{Files, Installed};
 use semver::Version;
+use std::collections::VecDeque;
 use std::path::Path;
+use std::sync::{mpsc, Condvar, Mutex};
 use subc_control::{config::ConfigProgramOrigin, stopped_codes as codes, StoppedReason};
 
 pub(super) type Programs = BTreeMap<InputKey, CapturedInput>;
+type Verdict = Result<std::result::Result<Admission, StoppedReason>>;
+
+struct Waiting {
+    module: String,
+    base: Digest,
+    approved: Programs,
+    actual: Programs,
+    lists: KeptLists,
+    reply: mpsc::Sender<Verdict>,
+}
+
+#[derive(Default)]
+pub(super) struct WaitingReleases {
+    queue: Mutex<Queue>,
+    changed: Condvar,
+    #[cfg(all(test, unix, feature = "test-support"))]
+    before_write: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+#[derive(Default)]
+struct Queue {
+    waiting: VecDeque<Waiting>,
+    publishing: bool,
+}
+
+impl WaitingReleases {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn take(&self) -> VecDeque<Waiting> {
+        let mut queue = self.lock();
+        let mut modules = BTreeSet::new();
+        let mut batch = VecDeque::new();
+        let mut later = VecDeque::new();
+        for request in std::mem::take(&mut queue.waiting) {
+            // A second capture of the same module must see the result of the
+            // first before its approved base can be checked.
+            if modules.insert(request.module.clone()) {
+                batch.push_back(request);
+            } else {
+                later.push_back(request);
+            }
+        }
+        queue.waiting = later;
+        batch
+    }
+
+    #[cfg(all(test, unix, feature = "test-support"))]
+    pub(super) fn wait_for_requests(&self, count: usize, timeout: std::time::Duration) -> bool {
+        let (queue, _) = self
+            .changed
+            .wait_timeout_while(self.lock(), timeout, |queue| queue.waiting.len() < count)
+            .unwrap();
+        queue.waiting.len() >= count
+    }
+
+    #[cfg(all(test, unix, feature = "test-support"))]
+    pub(super) fn before_write(&self, hook: impl FnOnce() + Send + 'static) {
+        self.before_write.lock().unwrap().replace(Box::new(hook));
+    }
+
+    fn write_started(&self) {
+        #[cfg(all(test, unix, feature = "test-support"))]
+        if let Some(hook) = self.before_write.lock().unwrap().take() {
+            hook();
+        }
+    }
+}
+
+struct Publishing<'a>(&'a WaitingReleases);
+
+impl Drop for Publishing<'_> {
+    fn drop(&mut self) {
+        self.0.lock().publishing = false;
+        self.0.changed.notify_all();
+    }
+}
 
 /// Where `ck` keeps the release lists.
 fn lists_root() -> Option<std::path::PathBuf> {
@@ -423,8 +503,18 @@ pub(super) fn updated_records(
     only: Option<&str>,
 ) -> ReleaseRecords {
     let mut records = body.releases.clone();
+    refresh_records(body, lists, only, &mut records);
+    records
+}
+
+fn refresh_records(
+    body: &StoreBody,
+    lists: &KeptLists,
+    only: Option<&str>,
+    records: &mut ReleaseRecords,
+) {
     if lists.is_empty() {
-        return records;
+        return;
     }
     records.newest_list_ms = records.newest_list_ms.max(lists.newest_ms().unwrap_or(0));
     let wanted = |module: &str| only.is_none_or(|only| only == module);
@@ -470,7 +560,6 @@ pub(super) fn updated_records(
             previous.releases.extend(listed);
         }
     }
-    records
 }
 
 /// The modules that the daemon would refuse to start if an undo put saved
@@ -565,32 +654,78 @@ impl RuntimeOwner {
         base: &Digest,
         approved: &Programs,
         actual: &Programs,
-    ) -> Result<std::result::Result<Admission, StoppedReason>> {
-        // Verify the lists before taking the lock.
+    ) -> Verdict {
+        // Verify independently before joining the queue. A slow read for one
+        // part must not keep another part from reaching the store.
         let lists = kept_lists();
-        let mut state = self.lock()?;
-        Self::check_authority(&mut state, false)?;
-        if !admission::AdmissionCache::from_state(&state).is_base(module, base) {
-            return Err(GateError::new(
-                "config_delivery_deferred",
-                "program approval changed during capture",
-            ));
-        }
-        let mut records = updated_records(state.store.body()?, &lists, Some(module));
-        let admitted = match judge(&lists, &records, module, approved, actual, Files::Installed) {
-            Ok(admitted) => admitted,
-            Err(refused) => {
-                state.store.record_releases(records)?;
-                return Ok(Err(refused));
+        let (reply, result) = mpsc::channel();
+        let releases = &self.program_releases;
+        let mut queue = releases.lock();
+        queue.waiting.push_back(Waiting {
+            module: module.to_owned(),
+            base: base.clone(),
+            approved: approved.clone(),
+            actual: actual.clone(),
+            lists,
+            reply,
+        });
+        #[cfg(all(test, unix, feature = "test-support"))]
+        releases.changed.notify_all();
+        loop {
+            match result.try_recv() {
+                Ok(verdict) => return verdict,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err(GateError::new(
+                        "config_delivery_deferred",
+                        "release publication stopped",
+                    ));
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
             }
+            if queue.publishing {
+                queue = releases
+                    .changed
+                    .wait(queue)
+                    .unwrap_or_else(|e| e.into_inner());
+            } else {
+                queue.publishing = true;
+                drop(queue);
+                let publishing = Publishing(releases);
+                for (reply, verdict) in self.publish_waiting_releases() {
+                    let _ = reply.send(verdict);
+                }
+                drop(publishing);
+                queue = releases.lock();
+            }
+        }
+    }
+
+    fn publish_waiting_releases(&self) -> Vec<(mpsc::Sender<Verdict>, Verdict)> {
+        let state = self.lock().and_then(|mut state| {
+            Self::check_authority(&mut state, false)?;
+            Ok(state)
+        });
+        // The first waiter starts immediately. Collect the requests that are
+        // ready now; requests arriving during the write get the next turn.
+        let mut waiting = self.program_releases.take();
+        let mut state = match state {
+            Ok(state) => state,
+            Err(error) => return failed(waiting, error),
         };
-        tracing::info!(module_id = module, source = %admitted.source, "program admitted without an approval");
-        records
-            .modules
-            .insert(module.to_owned(), admitted.records.clone());
-        commit(&mut state.store, module, actual, admitted, records)?;
-        let cache = admission::AdmissionCache::from_state(&state);
-        Ok(Ok(cache.admission(module)?))
+        let mut replies = Vec::with_capacity(waiting.len());
+        while !waiting.is_empty() {
+            if let Err(error) = publish_batch(
+                &mut state,
+                &mut waiting,
+                &mut replies,
+                &self.program_releases,
+            ) {
+                replies.extend(failed(waiting, error));
+                break;
+            }
+        }
+        // Drop the owner guard (which publishes admission) before replying.
+        replies
     }
 
     /// Remember what new release lists say, also while nothing starts: a list
@@ -615,29 +750,146 @@ impl RuntimeOwner {
 
 pub(super) use admission::ModuleAdmission as Admission;
 
+fn failed(waiting: VecDeque<Waiting>, error: GateError) -> Vec<(mpsc::Sender<Verdict>, Verdict)> {
+    waiting
+        .into_iter()
+        .map(|request| (request.reply, Err(error.clone())))
+        .collect()
+}
+
+fn publish_batch(
+    state: &mut OwnerState,
+    waiting: &mut VecDeque<Waiting>,
+    replies: &mut Vec<(mpsc::Sender<Verdict>, Verdict)>,
+    releases: &WaitingReleases,
+) -> Result<()> {
+    let cache = admission::AdmissionCache::from_state(state);
+    let body = state.store.body()?;
+    let mut records = body.releases.clone();
+    let mut judged = Vec::new();
+    let mut development = false;
+    while let Some(request) = waiting.front() {
+        let module = &request.module;
+        if !cache.is_base(module, &request.base) {
+            let request = waiting.pop_front().unwrap();
+            replies.push((
+                request.reply,
+                Err(GateError::new(
+                    "config_delivery_deferred",
+                    "program approval changed during capture",
+                )),
+            ));
+            continue;
+        }
+        // Check the minimum accepted versions and the saved undo programs for
+        // this module only. The newest list date is shared, as on separate starts.
+        let mut evidence = ReleaseRecords {
+            newest_list_ms: records.newest_list_ms,
+            modules: records
+                .modules
+                .get_key_value(module)
+                .map(|(key, releases)| (key.clone(), releases.clone()))
+                .into_iter()
+                .collect(),
+        };
+        refresh_records(body, &request.lists, Some(module), &mut evidence);
+        let verdict = judge(
+            &request.lists,
+            &evidence,
+            module,
+            &request.approved,
+            &request.actual,
+            Files::Installed,
+        );
+        development = verdict.as_ref().is_ok_and(|admitted| admitted.development);
+        // A development placement is an overlay, not an approved replacement.
+        // Finish the genuine batch before processing it in its own generation.
+        if development && !judged.is_empty() {
+            development = false;
+            break;
+        }
+        if let Ok(admitted) = &verdict {
+            evidence
+                .modules
+                .insert(module.clone(), admitted.records.clone());
+        }
+        records.newest_list_ms = evidence.newest_list_ms;
+        records.modules.extend(evidence.modules);
+        judged.push((waiting.pop_front().unwrap(), verdict));
+        if development {
+            break;
+        }
+    }
+    if judged.is_empty() {
+        return Ok(());
+    }
+
+    let changes: BTreeMap<_, _> = judged
+        .iter()
+        .filter_map(|(request, verdict)| {
+            let admitted = verdict.as_ref().ok()?;
+            Some((
+                request.module.as_str(),
+                (&request.actual, admitted.source.as_str()),
+            ))
+        })
+        .collect();
+    let written = if changes.is_empty() {
+        state
+            .store
+            .record_releases(records)
+            .map_err(GateError::from)
+    } else {
+        releases.write_started();
+        commit(&mut state.store, &changes, development, records).map(|_| ())
+    };
+    let cache = (written.is_ok() && !changes.is_empty())
+        .then(|| admission::AdmissionCache::from_state(state));
+    for (request, verdict) in judged {
+        let result = match (&written, verdict) {
+            (Err(error), _) => Err(error.clone()),
+            (Ok(()), Err(refused)) => Ok(Err(refused)),
+            (Ok(()), Ok(admitted)) => {
+                tracing::info!(module_id = request.module.as_str(), source = %admitted.source, "program admitted without an approval");
+                cache.as_ref().unwrap().admission(&request.module).map(Ok)
+            }
+        };
+        replies.push((request.reply, result));
+    }
+    Ok(())
+}
+
 fn commit(
     store: &mut ConfigStore,
-    module: &str,
-    actual: &Programs,
-    admitted: Admitted,
+    changes: &BTreeMap<&str, (&Programs, &str)>,
+    development: bool,
     records: ReleaseRecords,
 ) -> Result<u64> {
     let body = store.body()?;
     let approved = body.approved.clone();
     let mut before = approved.parsed()?.whole.clone();
-    if admitted.development {
-        placement::overlay_programs(body, module, &mut before);
+    if development {
+        for module in changes.keys() {
+            placement::overlay_programs(body, module, &mut before);
+        }
     }
-    let next = before.with_programs(module, actual);
+    let mut next = (*before).clone();
+    let mut observed = GateSnapshot::from_store(body.observed.as_ref().unwrap_or(&body.approved))?;
+    for (module, (actual, _)) in changes {
+        next.replace_programs(module, actual);
+        observed.replace_programs(module, actual);
+    }
     let last = body
         .generations
         .get(&placement::last_approved_generation(body))
         .ok_or_else(|| GateError::new("program_refused", "no approved generation"))?;
     let mut changeset = daemon_review(&before, &next)?;
-    changeset
-        .launch_manifests
-        .entry(module.into())
-        .or_insert_with(|| serde_json::json!({}));
+    for module in changes.keys() {
+        changeset
+            .launch_manifests
+            .entry((*module).into())
+            .or_insert_with(|| serde_json::json!({}));
+    }
     if let Some(reviewed) = last
         .generation
         .changeset
@@ -651,26 +903,37 @@ fn commit(
         subc_config::raw_digest(&serde_json::to_vec(&changeset).map_err(GateError::invalid)?);
     let mut generation = subc_config::Generation::new(
         0,
-        if admitted.development {
+        if development {
             subc_config::ApprovalChannel::DevelopmentPlacement
         } else {
             subc_config::ApprovalChannel::Release
         },
         digest,
-        next.read_set(&BTreeSet::from([module.into()]))?,
+        next.read_set(&changes.keys().map(|module| (*module).into()).collect())?,
         changeset,
     );
-    generation.development = admitted.development;
+    generation.development = development;
     let configuration = crate::config_store::StoredSnapshot::from(next.to_store()?);
     let entry = HistoryEntry {
         generation,
-        kind: if admitted.development {
+        kind: if development {
             CommitKind::Development
         } else {
             CommitKind::Approved
         },
-        approval_id: admitted.source,
-        outcome: if admitted.development {
+        approval_id: if changes.len() == 1 {
+            changes.values().next().unwrap().1.into()
+        } else {
+            let names = changes
+                .iter()
+                .map(|(module, (_, source))| {
+                    let release = source.strip_prefix("CortexKit release: ").unwrap_or(source);
+                    format!("{module} ({release})")
+                })
+                .collect::<Vec<_>>();
+            format!("CortexKit release: {}", names.join("; "))
+        },
+        outcome: if development {
             "development".into()
         } else {
             "approved".into()
@@ -683,15 +946,9 @@ fn commit(
         configuration: configuration.clone(),
         delivery: last.delivery.clone(),
     };
-    let observed = GateSnapshot::from_store(body.observed.as_ref().unwrap_or(&body.approved))?
-        .with_programs(module, actual)
-        .to_store()?;
-    let approved = if admitted.development {
-        approved
-    } else {
-        configuration
-    };
-    Ok(store.commit_admitted_programs(entry, approved, observed, module, records)?)
+    let approved = if development { approved } else { configuration };
+    let modules: Vec<_> = changes.keys().copied().collect();
+    Ok(store.commit_release_batch(entry, approved, observed.to_store()?, &modules, records)?)
 }
 
 /// Whether both are the same program files, whatever approved them.

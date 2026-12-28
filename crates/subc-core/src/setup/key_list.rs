@@ -40,6 +40,10 @@ struct Fetcher {
     bundle: Option<Vec<u8>>,
     url: String,
     coordinator: Mutex<Coordinator>,
+    /// The store's lock belongs to all programs on this computer, and a reader waits
+    /// for it only [`LOCK_TIMEOUT`]. Everybody who waited for the same refresh reads
+    /// the list right after it, so the service's own readers go one after the other.
+    reading: Mutex<()>,
 }
 
 #[derive(Debug, Default)]
@@ -66,6 +70,7 @@ impl Fetcher {
             bundle,
             url: format!("{}{KEY_LIST_PATH}", base_url.trim_end_matches('/')),
             coordinator: Mutex::default(),
+            reading: Mutex::default(),
         }
     }
 
@@ -138,6 +143,7 @@ impl Fetcher {
     }
 
     fn current(&self) -> Result<Option<VerifiedKeyList>, TrustError> {
+        let _reading = self.reading.lock().unwrap();
         release_trust::local(&self.data_dir, &self.root)
     }
 

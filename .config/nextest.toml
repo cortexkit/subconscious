@@ -107,3 +107,10 @@ test-group = "durable-terminals"
 filter = 'package(subc-core) & binary(=restore_run) & test(/^cuts::/)'
 threads-required = "num-test-threads"
 slow-timeout = { period = "60s", terminate-after = 25 }
+
+[[profile.ci.overrides]]
+# Here `ck-subc` checks the code signature of a large app twice, within the time that it
+# has for that on a person's computer. Beside other tests, a hosted Mac is too slow for
+# it. `ck-subc` then asks for a confirmation, and the test expects none.
+filter = 'package(subc-daemon) & test(=config_gate::runtime::tests::tightening::large_attested_desktop_applies_tightening_without_prompt)'
+threads-required = "num-test-threads"

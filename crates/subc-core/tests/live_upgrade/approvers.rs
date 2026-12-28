@@ -73,6 +73,74 @@ async fn confirm_pairing(rig: &Rig) -> Value {
 }
 
 #[tokio::test]
+async fn approver_real_service_restarts_connected_devices_with_an_empty_list_after_local_yes() {
+    let mut rig = Rig::start_with(UpgradeFixture::Approvers).await;
+    let initial = request(&rig, TakeOverRequest::new(computer(), vec![phone()])).await;
+    assert_eq!(initial["result"], "taken", "{initial}");
+    let replacement = "09".repeat(32);
+    let take_over = || TakeOverRequest::new(replacement.clone(), vec![phone()]);
+    assert_eq!(request(&rig, take_over()).await["code"], COMPUTER_CHANGED);
+    let events = rig.root.join("operator-events");
+    let waits_for_prompt = |text: &'static str| {
+        let events = events.clone();
+        async move {
+            timeout(WAIT, async {
+                while !fs::read_to_string(&events).is_ok_and(|contents| contents.contains(text)) {
+                    sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+    };
+    // The fixture's first yes is not interactive. Another take-over on the
+    // same registration must not consume the interactive yes queued after it.
+    waits_for_prompt("new identity in your account").await;
+    for _ in 0..2 {
+        assert_eq!(request(&rig, take_over()).await["code"], COMPUTER_CHANGED);
+    }
+    assert_eq!(
+        ck_status(&rig).await["status"]["approvers"],
+        json!({"taken":1,"waiting":0})
+    );
+
+    fs::remove_file(&events).unwrap();
+    fs::write(rig.root.join("approvals"), "hang\n").unwrap();
+    rig.restart_machine(machine_copy::HERE).await;
+    assert_eq!(request(&rig, take_over()).await["code"], COMPUTER_CHANGED);
+    waits_for_prompt("new identity in your account").await;
+    // Killing the daemon with the question still open is not an approval.
+    fs::write(rig.root.join("approvals"), "approve-interactively\n").unwrap();
+    rig.restart_machine(machine_copy::HERE).await;
+    let registration = rig.root.join("callosum.registered");
+    // Let the new daemon start its bridge, then observe the bridge alone restart.
+    assert_eq!(
+        request(&rig, TakeOverRequest::new(computer(), vec![])).await["result"],
+        "already_taken"
+    );
+    let old_bridge = fs::read_to_string(&registration).unwrap();
+    assert_eq!(request(&rig, take_over()).await["code"], COMPUTER_CHANGED);
+    timeout(WAIT, async {
+        loop {
+            let reply = request(&rig, take_over()).await;
+            if reply["result"] == "already_taken" {
+                assert_eq!(reply["keys"], json!([]));
+                break;
+            }
+            assert_eq!(reply["code"], COMPUTER_CHANGED, "{reply}");
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_ne!(fs::read_to_string(registration).unwrap(), old_bridge);
+    assert_eq!(
+        request(&rig, OfferRequest::new(phone())).await["result"],
+        "waits"
+    );
+}
+
+#[tokio::test]
 async fn approver_real_service_takes_over_then_registers_and_ends_a_confirmed_pairing() {
     let mut rig = Rig::start_with(UpgradeFixture::Approvers).await;
     assert!(ck_status(&rig).await["status"].get("approvers").is_none());

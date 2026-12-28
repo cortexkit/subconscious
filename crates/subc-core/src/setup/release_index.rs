@@ -414,6 +414,7 @@ const SHORTEST_ATTENDED: Duration = Duration::from_secs(5);
 /// error names the proxy if that was the cause.
 fn run_download(command: Command, url: &str, deadline: Duration) -> Result<(), String> {
     run_download_until(command, url, deadline, None, 0, &mut |said| said.log())
+        .map_err(DownloadFailure::reason)
 }
 
 /// [`run_download`] that ends early when `stop` is set, and gives what the
@@ -426,8 +427,9 @@ fn run_download_until(
     stop: Option<&AtomicBool>,
     again: u32,
     log: &mut dyn FnMut(Said),
-) -> Result<(), String> {
-    let failed = |reason: &str| format!("could not download {url}: {reason}");
+) -> Result<(), DownloadFailure> {
+    let failed =
+        |reason: &str| DownloadFailure::plain(format!("could not download {url}: {reason}"));
     let through_proxy = if cfg!(windows) {
         tell_powershell(&mut command, url).map(|()| None)
     } else {
@@ -450,6 +452,7 @@ fn run_download_until(
         .map(|_| std::mem::take(&mut output.stdout))
         .and_then(|address| String::from_utf8(address).ok())
         .filter(|address| !address.is_empty());
+    let connecting = failed_to_connect(&mut output);
     log(Said::new(&command, &output));
     if output.status.success() {
         return Ok(());
@@ -460,13 +463,40 @@ fn run_download_until(
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let said = format!("{stderr} {stdout}");
-    if deadline < SHORTEST_ATTENDED {
-        return Err(failed(&said));
+    Err(DownloadFailure {
+        raw: format!("could not download {url}: {said}"),
+        connecting,
+        diagnosis: (deadline >= SHORTEST_ATTENDED).then(|| {
+            Box::new(DownloadDiagnosis {
+                effective_url: last.unwrap_or_else(|| url.to_owned()),
+                url: url.to_owned(),
+                said,
+                limit: deadline.min(PROXY_QUESTION),
+            })
+        }),
+    })
+}
+
+fn failed_to_connect(output: &mut process::Output) -> bool {
+    if cfg!(windows) {
+        if output.stdout == b"ck: failed to connect" {
+            output.stdout.clear();
+            return true;
+        }
+        return false;
     }
-    let limit = deadline.min(PROXY_QUESTION);
-    match proxy::failure_for(last.as_deref().unwrap_or(url), limit) {
-        Some(proxy) => Err(failed(&format!("{proxy} {said}"))),
-        None => Err(failed(&said)),
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    match output.status.code() {
+        // Could not connect to the host or proxy.
+        Some(7) => true,
+        // This code also covers transfer timeouts and curl's low-speed limit.
+        Some(28) => stderr.contains("Connection timed out") || stderr.contains("Failed to connect"),
+        // Only a reset during the TLS connection, not a bad certificate.
+        Some(35) => stderr.contains("Connection reset"),
+        Some(56) => {
+            stderr.contains("CONNECT tunnel failed") || stderr.contains("from proxy after CONNECT")
+        }
+        _ => false,
     }
 }
 
@@ -552,6 +582,10 @@ for ($try = 0; ; $try++) {
         $answer = if ($cause -is [Net.WebException] -and $cause.Response) { [int]$cause.Response.StatusCode }
         $final = $answer -and (408, 429, 500, 502, 503, 504) -notcontains $answer
         if ($final -or $try -ge [int]$env:CK_RETRIES) {
+            if ($answer -eq 407 -or (!$response -and $cause -is [Net.WebException] -and
+                ('ConnectFailure', 'ConnectionClosed', 'ReceiveFailure', 'Timeout') -contains $cause.Status.ToString())) {
+                [Console]::Out.Write('ck: failed to connect')
+            }
             [Console]::Error.WriteLine($cause.Message)
             exit 1
         }
@@ -702,7 +736,51 @@ pub(crate) fn download(url: &str, destination: &Path) -> Result<(), String> {
         }
     });
     said.iter().for_each(Said::log);
-    downloaded.unwrap_or_else(|_| Err(format!("could not download {url}: it stopped")))
+    downloaded
+        .unwrap_or_else(|_| {
+            Err(DownloadFailure::plain(format!(
+                "could not download {url}: it stopped"
+            )))
+        })
+        .map_err(DownloadFailure::reason)
+}
+
+pub(super) struct DownloadFailure {
+    raw: String,
+    pub connecting: bool,
+    diagnosis: Option<Box<DownloadDiagnosis>>,
+}
+
+struct DownloadDiagnosis {
+    effective_url: String,
+    url: String,
+    said: String,
+    limit: Duration,
+}
+
+impl DownloadFailure {
+    pub(super) fn plain(raw: String) -> Self {
+        Self {
+            raw,
+            connecting: false,
+            diagnosis: None,
+        }
+    }
+
+    pub(super) fn without_proxy(self) -> String {
+        self.raw
+    }
+
+    /// Ask about the proxy only when giving the person the final error. Other
+    /// failures in a batch can be retried or logged without asking again.
+    pub(super) fn reason(self) -> String {
+        if let Some(probe) = self.diagnosis {
+            if let Some(proxy) = proxy::failure_for(&probe.effective_url, probe.limit) {
+                return format!("could not download {}: {proxy} {}", probe.url, probe.said);
+            }
+        }
+        self.raw
+    }
 }
 
 /// [`download`] on a thread beside other work. It ends early when `stop` is
@@ -714,7 +792,7 @@ pub(super) fn download_beside(
     destination: &Path,
     stop: &AtomicBool,
     said: &mut Vec<Said>,
-) -> Result<(), String> {
+) -> Result<(), DownloadFailure> {
     if super::upgrade_prefetch::take(url, destination) {
         return Ok(());
     }

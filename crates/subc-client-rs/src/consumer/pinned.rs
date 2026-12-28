@@ -1,5 +1,11 @@
 use super::*;
 
+pub(super) enum PinnedRequestMode {
+    RetryBusy,
+    Once,
+    OnceWithProgress(ProgressSender),
+}
+
 impl SubcConsumer {
     pub(super) fn request_cancellable_inner(
         &self,
@@ -7,7 +13,7 @@ impl SubcConsumer {
         body: Vec<u8>,
         binary: bool,
         opts: CallOptions,
-        retry_route_busy: bool,
+        mode: PinnedRequestMode,
     ) -> (
         CancelHandle,
         impl Future<Output = Result<CallReply, CallError>> + Send + '_,
@@ -22,7 +28,7 @@ impl SubcConsumer {
                 binary,
                 opts,
                 Some(Arc::clone(&guard.state)),
-                retry_route_busy,
+                mode,
             )
             .await
         };
@@ -36,13 +42,17 @@ impl SubcConsumer {
         binary: bool,
         opts: CallOptions,
         cancel: Option<Arc<UnaryCancel>>,
-        retry_route_busy: bool,
+        mode: PinnedRequestMode,
     ) -> Result<CallReply, CallError> {
         opts.reject_scope()?;
         let deadline = Instant::now() + opts.timeout;
         let route = self.shared.route_state(*handle)?;
         let permit = route.acquire(false, deadline, cancel.as_ref()).await?;
-        let retry_body = retry_route_busy.then(|| body.clone());
+        let (retry_body, mut progress) = match mode {
+            PinnedRequestMode::RetryBusy => (Some(body.clone()), None),
+            PinnedRequestMode::Once => (None, None),
+            PinnedRequestMode::OnceWithProgress(sender) => (None, Some(sender)),
+        };
         let mut busy_delay = Duration::from_millis(25);
         loop {
             let result = self
@@ -62,6 +72,7 @@ impl SubcConsumer {
                     },
                     cancel.clone(),
                     Some(Arc::clone(&permit)),
+                    progress.take(),
                 )
                 .await;
             match result? {

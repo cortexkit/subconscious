@@ -37,7 +37,7 @@ impl CkClient {
         let read = connection_file::read_for_client_with_local_endpoint(&resolved.path)
             .map_err(|error| failure(error.to_string()))?;
         let endpoint = read.local_endpoint.ok_or_else(|| failure(format!("the service published no local endpoint (its local listener may have failed); {domain} commands need it; check `ck daemon` and the service log, then retry")))?;
-        let mut stream = time::timeout(CONNECT_TIMEOUT, connect_local(&endpoint)).await
+        let mut stream = time::timeout(CONNECT_TIMEOUT, subc_transport::connect_local(&endpoint)).await
             .map_err(|_| failure(format!("local connect {endpoint:?}: timed out after {CONNECT_TIMEOUT:?}")))?
             .map_err(|error| failure(format!("local connect {endpoint:?}: {error}; check `ck daemon` and the service log, then retry")))?;
         authenticate_client(&mut stream, &read.info, AUTH_DEADLINE)
@@ -55,25 +55,6 @@ impl CkClient {
             stream,
             next_corr: 1,
         })
-    }
-}
-
-async fn connect_local(
-    endpoint: &connection_file::LocalEndpoint,
-) -> io::Result<Box<dyn ControlStream>> {
-    match endpoint {
-        #[cfg(unix)]
-        connection_file::LocalEndpoint::Unix { path } => {
-            Ok(Box::new(tokio::net::UnixStream::connect(path).await?))
-        }
-        #[cfg(windows)]
-        connection_file::LocalEndpoint::Pipe { name } => Ok(Box::new(
-            tokio::net::windows::named_pipe::ClientOptions::new().open(name)?,
-        )),
-        _ => Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "unsupported local endpoint kind",
-        )),
     }
 }
 

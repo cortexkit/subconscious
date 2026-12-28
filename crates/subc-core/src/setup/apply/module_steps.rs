@@ -217,11 +217,8 @@ impl SetupBackend {
         };
         let path = plexus_catalog::path(&self.paths.data_dir);
         let checking = eligible.checks_program_files();
-        let refresh = if checking {
-            plexus_catalog::needs_repair(&path, &self.inventory, &zip.sha256)?
-        } else {
-            plexus_catalog::needs_refresh(&path, &self.inventory, &zip.sha256)?
-        };
+        let refresh =
+            plexus_catalog::setup_needs_catalog(&path, &self.inventory, &zip.sha256, checking)?;
         if !refresh {
             return Ok(None);
         }
@@ -363,7 +360,8 @@ impl SetupBackend {
                     runner: &mut *self.runner,
                     wait: std::thread::sleep,
                 };
-                let changed = auth.ensure_component(*component)?;
+                let changed = auth.ensure_component(*component)?
+                    | broca::share_keys_with(&mut auth, *component)?;
                 let steps = self.component_steps.entry(*component).or_default();
                 steps.component_grants_changed |= changed;
                 if *component == Component::Plexus {
@@ -431,8 +429,14 @@ impl SetupBackend {
                 if *path != plexus_catalog::path(&self.paths.data_dir) {
                     return Err("refusal: Plexus catalog step does not match this host".into());
                 }
+                let changed = plexus_catalog::ensure_for_setup(
+                    path,
+                    &mut self.inventory,
+                    url,
+                    sha256,
+                    checking,
+                )?;
                 if checking {
-                    let changed = plexus_catalog::repair(path, &mut self.inventory, url, sha256)?;
                     format!(
                         "{} service catalog at {}: {}",
                         Component::Plexus.repair_name(),
@@ -440,7 +444,6 @@ impl SetupBackend {
                         vault::report(changed)
                     )
                 } else {
-                    plexus_catalog::ensure(path, &mut self.inventory, url, sha256)?;
                     format!("placed the Plexus catalog at {}", path.display())
                 }
             }

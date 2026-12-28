@@ -1,9 +1,12 @@
 use super::{
     vault::{exit_description, Auth, Credential},
-    Inventory,
+    Component, Inventory,
 };
 use serde_json::{Map, Value};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 const INTENT: &str = "broca-key-intent";
 const FIELD: &str = "deployment_key_id";
@@ -77,6 +80,56 @@ pub(super) fn deployment_records(credentials: &[Credential]) -> Result<Records, 
         }
     }
     Ok(records)
+}
+
+const SHARED: &str = "chat-keys-shared";
+
+/// Let every runner of ours open the chats of another one. Keys that Setup created up to
+/// core 0.25.46 lack the category that the runners read, so those are named one by one.
+fn share_keys(auth: &mut Auth<'_>, thalamus: bool) -> Result<bool, String> {
+    if !thalamus {
+        return Ok(false);
+    }
+    let mut changed = false;
+    for (key, active) in deployment_records(&auth.list()?)? {
+        if active {
+            changed |= auth.grant("reserved:thalamus-harness", "exact", &id(key), "read")?;
+        }
+    }
+    Ok(changed)
+}
+
+/// What an installation from before core 0.25.47 gets once with an update. It isn't
+/// repeated, so that a permission that the person takes back stays away.
+pub(in crate::setup) fn share_keys_once(
+    auth: &mut Auth<'_>,
+    inventory: &mut Inventory,
+    installed: &BTreeSet<Component>,
+) -> Result<bool, String> {
+    let runners: Vec<_> = [
+        (Component::Broca, PRINCIPAL),
+        (Component::Thalamus, "reserved:thalamus-harness"),
+    ]
+    .into_iter()
+    .filter(|(component, _)| installed.contains(component))
+    .collect();
+    let program = auth.program.to_owned();
+    // Setup shares the keys itself when it adds the first runner.
+    if runners.is_empty() || inventory.entry_for_path(SHARED, &program).is_some() {
+        return Ok(false);
+    }
+    let mut changed = false;
+    for (_, principal) in runners {
+        changed |= auth.grant(principal, "category", DEPLOYMENT_CATEGORY, "read")?;
+    }
+    changed |= share_keys(auth, installed.contains(&Component::Thalamus))?;
+    inventory.persist_retained(SHARED, &program, Map::new())?;
+    Ok(changed)
+}
+
+/// The same for a Third-Party Harnesses that Setup adds.
+pub(super) fn share_keys_with(auth: &mut Auth<'_>, component: Component) -> Result<bool, String> {
+    share_keys(auth, component == Component::Thalamus)
 }
 
 fn check_pending(intent: Option<u16>, records: &Records) -> Result<(), String> {

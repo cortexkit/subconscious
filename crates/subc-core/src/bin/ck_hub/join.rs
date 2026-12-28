@@ -1,4 +1,7 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    future::Future,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use cortexkit_causes::Started;
 use serde::{Deserialize, Serialize};
@@ -23,7 +26,7 @@ const STATUS: &str = "hub.join_status";
 /// A first computer can take more than a minute to bring its projects and
 /// Fonsos here, after both computers are on the hub.
 const REPORT_WAIT: Duration = Duration::from_secs(3 * 60);
-const REPORT_USUALLY_HERE: Duration = Duration::from_secs(5);
+const LONG_WAIT_NOTICE: Duration = Duration::from_secs(5);
 /// How many times in a row Agents and Projects has to say that the shared lists went apart.
 /// Right after the change to another hub it can look like that for a moment.
 const PARTED_LOOKS: u32 = 3;
@@ -137,7 +140,7 @@ pub(super) enum Stop {
         app: Box<Refusal>,
     },
     /// There is nothing to do: this computer has the records of its hub.
-    AlreadyJoined,
+    AlreadyJoined(Option<String>),
     /// The other computer chose this one, so this one stays as it is.
     Stays,
     /// The person chose not to join now.
@@ -153,7 +156,7 @@ impl Stop {
         match self {
             Self::Refused { terminal, .. } => *terminal,
             Self::Output(error) => error,
-            Self::AlreadyJoined => message(SAME_HUB),
+            Self::AlreadyJoined(_) => message(SAME_HUB),
             Self::Stays => message("Not joined: the other computer joins this one."),
             // Only the app is asked.
             Self::NotNow => message("Not joined."),
@@ -229,6 +232,9 @@ pub(super) trait Front {
     /// A time limit was reached. The lines are for a terminal.
     /// The report hasn't come within a few seconds.
     fn report_takes_long(&mut self, _name: &Name) -> Result<(), Stop> {
+        Ok(())
+    }
+    fn bus_takes_long(&mut self, _text: std::fmt::Arguments<'_>) -> Result<(), Stop> {
         Ok(())
     }
     fn timed_out(&mut self, _lines: &[&str]) -> Result<(), Stop> {
@@ -315,6 +321,14 @@ impl<O: Write, E: Write> Front for Terminal<'_, O, E> {
         ))
     }
 
+    fn bus_takes_long(&mut self, text: std::fmt::Arguments<'_>) -> Result<(), Stop> {
+        self.note(text)?;
+        self.output
+            .err
+            .flush()
+            .map_err(|error| Stop::Output(message(error.to_string())))
+    }
+
     fn timed_out(&mut self, lines: &[&str]) -> Result<(), Stop> {
         lines
             .iter()
@@ -376,16 +390,25 @@ pub(super) async fn run(
         let value = output.json_output.value(&serde_json::to_value(&snapshot)?);
         output_line(output.out, format_args!("{}", format_json_output(&value)?))?;
     }
-    // Nobody asked for one of the two computers in particular, so these are fine, too.
-    let fine = match &result {
-        Err(Stop::Stays) => "The other computer joins this one, so this computer is the hub.",
-        Err(Stop::AlreadyJoined) => "Both computers use the same hub already.",
-        _ => "",
-    };
-    if unasked && !fine.is_empty() && !output.json_output.enabled {
-        return output_line(output.out, format_args!("{fine}"));
+    if !output.json_output.enabled {
+        match &result {
+            Err(Stop::AlreadyJoined(Some(name))) => {
+                return output_line(output.out, format_args!("{}", already_uses_hub(name)));
+            }
+            Err(Stop::Stays) if unasked => {
+                return output_line(
+                    output.out,
+                    format_args!("The other computer joins this one, so this computer is the hub."),
+                );
+            }
+            _ => {}
+        }
     }
     result.map_err(Stop::into_terminal)
+}
+
+pub(in super::super) fn already_uses_hub(name: &str) -> String {
+    format!("This computer already uses {name}'s message hub.")
 }
 
 /// The whole join. `snapshot` is filled in once the hub change was accepted or a
@@ -500,11 +523,15 @@ pub(super) async fn follow(
             },
         )
     });
-    let old = status::old_hub_id_for_join(calls, LINK_WAIT)
-        .await
-        .map_err(|(terminal, origin)| {
-            refused(terminal, refusal::old_hub_unknown().with_origin(origin))
-        })?;
+    let old = report_slow_wait(status::old_hub_id_for_join(calls, LINK_WAIT), || {
+        front.bus_takes_long(format_args!(
+            "Waiting for this computer's message bus to report its hub."
+        ))
+    })
+    .await?
+    .map_err(|(terminal, origin)| {
+        refused(terminal, refusal::old_hub_unknown().with_origin(origin))
+    })?;
     front.hub_changed(true);
     let choice = json!({"fingerprint": fleet});
     let step = |asks| Step::ChoosingHub { name: &name, asks };
@@ -529,7 +556,14 @@ pub(super) async fn follow(
     });
     front.step(Step::Connecting(&name))?;
     let crossing = stays_first.then_some(fleet.as_str());
-    let id = match wait_for_link(calls, old.as_deref(), crossing).await {
+    let link = report_slow_wait(wait_for_link(calls, old.as_deref(), crossing), || {
+        front.bus_takes_long(format_args!(
+            "Waiting for the message bus to connect to the hub on {}.",
+            name.terminal
+        ))
+    })
+    .await?;
+    let id = match link {
         Link::Up(id) => id,
         Link::Crossed => {
             let choice = json!({"self": true});
@@ -685,7 +719,7 @@ pub(super) async fn follow_running(
     if hub.is_none_or(|hub| hub.this_computer) {
         let status = read_join_status(calls).await.map_err(status_unread)?;
         if !matches!(status.state, JoinState::JoinPending | JoinState::Applying) {
-            return Err(Stop::AlreadyJoined);
+            return Err(Stop::AlreadyJoined(None));
         }
     }
     let name = hub.map_or_else(
@@ -785,7 +819,7 @@ async fn resume(
     let mut poll = Poll::new(LINK_WAIT);
     let mut told = false;
     while poll.tick().await {
-        if let Some(found) = resume_now(calls).await? {
+        if let Some(found) = resume_now(calls, name).await? {
             return Ok(found);
         }
         if !told {
@@ -800,7 +834,10 @@ async fn resume(
 }
 
 /// `None` while this computer is still on its way to the hub.
-async fn resume_now(calls: &mut impl ModuleCalls) -> Result<Option<(String, JoinState)>, Stop> {
+async fn resume_now(
+    calls: &mut impl ModuleCalls,
+    name: &Name,
+) -> Result<Option<(String, JoinState)>, Stop> {
     let Ok(bus) = status::read_bus(calls, None).await else {
         return Ok(None);
     };
@@ -811,7 +848,7 @@ async fn resume_now(calls: &mut impl ModuleCalls) -> Result<Option<(String, Join
     match status.state {
         JoinState::None | JoinState::Done => {
             if status::has_records_of(calls, id).await {
-                Err(Stop::AlreadyJoined)
+                Err(Stop::AlreadyJoined(Some(name.terminal.clone())))
             } else {
                 Ok(Some((id.to_owned(), JoinState::Connecting)))
             }
@@ -846,6 +883,22 @@ async fn read_join_status(calls: &mut impl ModuleCalls) -> Result<JoinStatus, Ca
 struct Poll {
     deadline: Instant,
     ticker: time::Interval,
+}
+
+// Poll the timer even while a status call is waiting for its answer.
+async fn report_slow_wait<T>(
+    wait: impl Future<Output = T>,
+    note: impl FnOnce() -> Result<(), Stop>,
+) -> Result<T, Stop> {
+    tokio::pin!(wait);
+    tokio::select! {
+        biased;
+        result = &mut wait => Ok(result),
+        () = time::sleep(LONG_WAIT_NOTICE) => {
+            note()?;
+            Ok(wait.await)
+        }
+    }
 }
 
 impl Poll {
@@ -927,7 +980,7 @@ async fn await_report(
         )
     };
     let mut poll = Poll::new(REPORT_WAIT);
-    let say_so_from = Instant::now() + REPORT_USUALLY_HERE;
+    let say_so_from = Instant::now() + LONG_WAIT_NOTICE;
     let mut said = false;
     let mut parted = 0;
     while poll.tick().await {
@@ -1165,6 +1218,20 @@ async fn wait_for_completion(calls: &mut impl ModuleCalls, hub_id: &str) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pending_bus_call_gets_one_notice_at_five_seconds() {
+        let started = Instant::now();
+        let mut told_at = None;
+        report_slow_wait(time::sleep(Duration::from_secs(12)), || {
+            told_at = Some(started.elapsed());
+            Ok(())
+        })
+        .await
+        .ok()
+        .expect("the bus wait finished");
+        assert_eq!(told_at, Some(Duration::from_secs(5)));
+    }
 
     #[test]
     fn location_age_uses_the_report_timestamp_in_milliseconds() {

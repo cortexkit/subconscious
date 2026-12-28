@@ -69,7 +69,7 @@ fn switched_off_bus() -> Value {
 }
 
 #[tokio::test(start_paused = true)]
-async fn join_gives_up_after_ten_seconds_if_the_bus_stays_switched_off() {
+async fn join_names_the_bus_wait_before_giving_up_after_ten_seconds() {
     let mut calls = Calls::default();
     let mut devices = roster(self_hub(), "established");
     devices["devices"][0]["hub_conflict"] = json!({"their_hub_fingerprint":PEER});
@@ -85,8 +85,12 @@ async fn join_gives_up_after_ten_seconds_if_the_bus_stays_switched_off() {
         );
     }
     let before = Instant::now();
-    let (result, _, _) = calls.run(join_target("Studio"), true).await;
+    let (result, _, err) = calls.run(join_target("Studio"), true).await;
     assert_eq!(before.elapsed(), Duration::from_secs(10));
+    assert_eq!(
+        err,
+        "Waiting for this computer's message bus to report its hub.\n"
+    );
     assert_eq!(
         result.unwrap_err().to_string(),
         "Not joined: ck-bus did not report the old hub ID. Try again shortly."
@@ -411,18 +415,27 @@ async fn join_switches_to_the_reported_hub_instead_of_the_selected_computer() {
 }
 
 #[tokio::test]
-async fn join_refuses_an_already_selected_hub_without_a_join_to_resume() {
+async fn join_tells_the_terminal_it_already_uses_the_named_hub_and_preserves_json() {
     for state in ["none", "done"] {
-        let mut calls = Calls::default();
-        calls.roster(self_hub(), "established");
-        calls.join_bus(bus(Some(OLD), "ok"));
-        calls.join_status(state, (state == "done").then_some(OLD), json!([]));
-        calls.join_records(Some(OLD));
-        let (result, _, _) = calls.run(join_target("Studio"), false).await;
-        assert_eq!(
-            result.unwrap_err().to_string(),
-            "Not joined: already on the same hub."
-        );
+        for json in [false, true] {
+            let mut calls = Calls::default();
+            calls.roster(self_hub(), "established");
+            calls.join_bus(bus(Some(OLD), "ok"));
+            calls.join_status(state, (state == "done").then_some(OLD), json!([]));
+            calls.join_records(Some(OLD));
+            let (result, out, err) = calls.run(join_target("Studio"), json).await;
+            if json {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    "Not joined: already on the same hub."
+                );
+                assert!(out.is_empty());
+            } else {
+                result.unwrap();
+                assert_eq!(out, "This computer already uses Desk's message hub.\n");
+            }
+            assert!(err.is_empty());
+        }
     }
 }
 
@@ -1314,12 +1327,11 @@ async fn entorhinal_join_vectors_status_states_gate_resume() {
         calls.join_resume_sample(JOIN_HUB, &entry);
         calls.join_records(Some(JOIN_HUB));
         let (result, out, _) = calls.run(join_target("Studio"), false).await;
+        result.unwrap();
         assert_eq!(
-            result.unwrap_err().to_string(),
-            "Not joined: already on the same hub.",
+            out, "This computer already uses Studio's message hub.\n",
             "{state}"
         );
-        assert!(out.is_empty(), "{state}");
     }
     // A pending join, including one whose review was cancelled, can start a
     // fresh review and finish without switching hubs again.

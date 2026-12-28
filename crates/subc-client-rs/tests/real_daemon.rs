@@ -7101,6 +7101,9 @@ mod call_modes;
 #[path = "real_daemon/cancellable.rs"]
 mod cancellable;
 
+#[path = "real_daemon/call_progress.rs"]
+mod call_progress;
+
 #[path = "real_daemon/capability_deny.rs"]
 mod capability_deny;
 

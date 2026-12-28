@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.70
+
+- No change in behaviour: its dependencies are newer.
+
 ## 0.2.69
 
 - Asks for subc-daemon 0.82.0 in its tests.

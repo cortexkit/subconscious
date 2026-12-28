@@ -3103,7 +3103,7 @@ fn blocked_install_and_disk_checks_are_notes_and_do_not_fail_doctor() {
         Severity::Info
     );
     assert_eq!(finding(&result, "disk.timed_out").severity, Severity::Info);
-    assert!(result.document.ok);
+    assert!(result.document.ok, "{:?}", result.document.findings);
     assert_eq!(result.exit_code, 0);
     assert!(ids(&result).contains(&"install.versions"));
     assert!(ids(&result).contains(&"daemon.resources"));

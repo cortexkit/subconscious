@@ -1,6 +1,6 @@
 [package]
 name = "ck-nats-server"
-version = "0.1.33"
+version = "0.1.34"
 edition = "2021"
 license = "MIT"
 description = "Supervised owner of the ck-nats-engine local server."
@@ -21,7 +21,7 @@ cortexkit-windows-program-info = "0.1"
 
 [dev-dependencies]
 cortexkit-doctor-conformance = "=0.7.7"
-subc-transport = { path = "../subc-transport", version = "0.20.4" }
+subc-transport = { path = "../subc-transport", version = "0.20.5" }
 tempfile = "3"
 tokio = { version = "1", features = ["net", "test-util"] }
 

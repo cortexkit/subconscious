@@ -13,7 +13,8 @@ use std::{
 };
 use subc_control::{ActivityActor, ActivityRecordRequest};
 use subc_protocol::session::{
-    AnyDevicePresenceRequest, PresenceOutcome, PresenceReply, ANY_DEVICE_PRESENCE_CAPABILITY,
+    AnyDevicePresenceRequest, PresenceOutcome, PresenceReply, PresenceRequest,
+    ANY_DEVICE_PRESENCE_CAPABILITY, PRESENCE_REQUEST_CAPABILITY,
 };
 
 pub(crate) struct AnyDeviceContext {
@@ -23,6 +24,7 @@ pub(crate) struct AnyDeviceContext {
     registry: Arc<Registry>,
     ledger: Option<ActivityLedger>,
     relay_was_ready: AtomicBool,
+    waiting: Option<crate::config_store::approvers::WaitingKey>,
 }
 
 #[derive(Clone, Copy)]
@@ -50,6 +52,7 @@ impl AnyDeviceContext {
             registry: registry.clone(),
             ledger: ledger.cloned(),
             relay_was_ready: relay_ready.into(),
+            waiting: None,
         })
     }
 
@@ -68,6 +71,30 @@ impl AnyDeviceContext {
             registry: registry.clone(),
             ledger: ledger.cloned(),
             relay_was_ready: Self::relay_ready(registry).into(),
+            waiting: None,
+        }
+    }
+
+    pub(super) fn for_approver(
+        waiting: crate::config_store::approvers::WaitingKey,
+        forwarding: &Arc<ForwardingTable>,
+        registry: Arc<Registry>,
+    ) -> Self {
+        Self {
+            origin: Origin::ConfigApply {
+                local_available: true,
+            },
+            asked_by: crate::cortexkit_modules::SERVICE_DISPLAY_NAME.into(),
+            forwarding: Arc::downgrade(forwarding),
+            relay_was_ready: phone::ready_presence_connection(
+                &registry,
+                PRESENCE_REQUEST_CAPABILITY,
+            )
+            .is_some()
+            .into(),
+            registry,
+            ledger: None,
+            waiting: Some(waiting),
         }
     }
 
@@ -142,6 +169,17 @@ impl Audit {
         let Self::Asked(remote) = self else {
             return None;
         };
+        if local.code == error_codes::OPERATOR_PRESENCE_UNAVAILABLE {
+            let judgement = match remote.reason {
+                Some("approval_key_waits") => Some(proof::Judgement::WaitingKey),
+                Some("approval_key_unknown") => Some(proof::Judgement::UnknownKey),
+                Some("approval_proof_invalid") => Some(proof::Judgement::NoProof),
+                _ => None,
+            };
+            if let Some(judgement) = judgement {
+                return Some(Outcome::unavailable(Reason::ApprovalProof(judgement)));
+            }
+        }
         let nobody = remote.outcome == "timeout" || remote.reason == Some("timed_out");
         let here = local
             .reason()
@@ -247,7 +285,7 @@ fn audit_reason(reason: &str) -> &'static str {
 
 fn remote_answer(
     reply: Option<ModuleControlRpcOutcome>,
-    check_proof: impl FnOnce(&PresenceReply) -> bool,
+    check_proof: impl FnOnce(&PresenceReply) -> Result<(), proof::Judgement>,
 ) -> (RemoteAudit, Option<(Outcome, String)>) {
     let bytes = match reply {
         Some(ModuleControlRpcOutcome::RawResponse(bytes)) => bytes,
@@ -285,8 +323,16 @@ fn remote_answer(
         return (RemoteAudit::new("malformed"), None);
     };
     let reason = reply.reason.as_deref().map(audit_reason);
-    if reply.outcome == PresenceOutcome::Verified && !check_proof(&reply) {
-        return (RemoteAudit::new("unavailable"), None);
+    if reply.outcome == PresenceOutcome::Verified {
+        if let Err(judgement) = check_proof(&reply) {
+            return (
+                RemoteAudit {
+                    outcome: "unavailable",
+                    reason: Some(judgement.definition().code),
+                },
+                None,
+            );
+        }
     }
     let (outcome, answer) = match reply.outcome {
         PresenceOutcome::Unavailable => ("unavailable", None),
@@ -319,6 +365,10 @@ impl OperatorConfirms {
         let Some(context) = &request.any_device else {
             return;
         };
+        if context.waiting.is_some() {
+            self.start_approver_devices(request, context);
+            return;
+        }
         let Some(connection) =
             phone::ready_presence_connection(&context.registry, ANY_DEVICE_PRESENCE_CAPABILITY)
         else {
@@ -381,23 +431,24 @@ impl OperatorConfirms {
             body.words.clone_from(&request.presence_words);
         }
         let origin = context.origin;
+        let proves = proof::connected_devices_proves(&context.registry, connection);
         let request = Arc::clone(request);
         let this = Arc::clone(self);
         tokio::spawn(async move {
+            let mut waiting = None;
             let (audit, answer) = tokio::select! {
                 biased;
                 _ = cancelled => return,
                 reply = timeout_at(request.question_deadline, phone::exchange(&forwarding, connection, request.question_deadline, &body)) => {
                     match reply {
-                        Ok(reply) => remote_answer(reply, |reply| {
+                        Ok(reply) if phone::ready_presence_connection(&request.any_device.as_ref().expect("any-device request").registry, ANY_DEVICE_PRESENCE_CAPABILITY) == Some(connection) => remote_answer(reply, |reply| {
                             let summary = subc_config::raw_digest(body.summary.as_bytes());
                             let question = cortexkit_approval_statement::presence::Question::AnyDevice {
                                 summary_sha256: summary.as_str(),
                             };
-                            super::proof::check_presence(
-                                &this,
-                                &request.any_device.as_ref().expect("any-device request").registry,
-                                connection,
+                            let list = this.approver_list();
+                            let result = super::proof::check_presence(
+                                list.as_deref(),
                                 reply.proof.as_ref(),
                                 super::proof::PresenceQuestion {
                                     question,
@@ -406,10 +457,28 @@ impl OperatorConfirms {
                                     request_id: &body.request_id,
                                     expires_at_ms: body.expires_at_ms,
                                 },
-                            )
+                                proves,
+                            );
+                            if let Err(judgement) = result {
+                                waiting = proof::waiting_key(judgement, list.as_deref(), reply.proof.as_ref());
+                            }
+                            result
                         }),
+                        Ok(_) => (RemoteAudit::new("unavailable"), None),
                         Err(_) => (RemoteAudit::new("timeout"), None),
                     }
+                }
+            };
+            let ask = |state: &State| {
+                if let Some(waiting) = waiting.filter(|_| {
+                    state.prompt.as_ref().is_some_and(|active| {
+                        active.request.id == request.id
+                            && !active.committed
+                            && Instant::now() < request.question_deadline
+                    })
+                }) {
+                    let context = request.any_device.as_ref().expect("any-device request");
+                    this.ask_about_waiting_key(waiting, &forwarding, &context.registry);
                 }
             };
             match (&request.kind, origin) {
@@ -420,6 +489,9 @@ impl OperatorConfirms {
                             key.channel,
                             epoch,
                             |binding| {
+                                if binding.is_some() {
+                                    ask(&this.lock());
+                                }
                                 this.end_any_device(request.id, audit, answer, binding.is_none());
                             },
                         )
@@ -430,10 +502,147 @@ impl OperatorConfirms {
                 }
                 (RequestKind::Privileged { .. }, Origin::ConfigApply { .. }) => {
                     // Dropping the Apply request withdraws its queue entry; there is no module route to recheck.
+                    ask(&this.lock());
                     this.end_any_device(request.id, audit, answer, false);
                 }
                 _ => unreachable!("presence context must match the request's origin"),
             }
+        });
+    }
+
+    fn start_approver_devices(
+        self: &Arc<Self>,
+        request: &Arc<Request>,
+        context: &AnyDeviceContext,
+    ) {
+        let Some(waiting) = context.waiting.clone() else {
+            return;
+        };
+        let Some(list) = self.approver_list() else {
+            return;
+        };
+        let devices = super::approver_questions::taken_devices(&list, &waiting);
+        if devices.is_empty() {
+            return;
+        }
+        let (Some(forwarding), Some(connection), Some(request_id), Some(expires_at_ms)) = (
+            context.forwarding.upgrade(),
+            phone::ready_presence_connection(&context.registry, PRESENCE_REQUEST_CAPABILITY),
+            phone::presence_request_id(),
+            phone::expires_at_ms(request.question_deadline),
+        ) else {
+            return;
+        };
+        if !proof::advertises_proofs(&context.registry, connection) {
+            return;
+        }
+        let (cancel, cancelled) = oneshot::channel();
+        {
+            let mut state = self.lock();
+            let Some(active) = state
+                .prompt
+                .as_mut()
+                .filter(|a| a.request.id == request.id && !a.committed)
+            else {
+                return;
+            };
+            active.any_device = Some(Race {
+                request_id,
+                cancel_remote: Some(cancel),
+                local_failure: None,
+                local_finished: false,
+            });
+            active.any_device_audit = Audit::Asked(RemoteAudit::new("withdrawn"));
+        }
+        let this = Arc::clone(self);
+        let request = Arc::clone(request);
+        let registry = Arc::clone(&context.registry);
+        let asked_by = context.asked_by.clone();
+        tokio::spawn(async move {
+            // A broadcast would also ask the device whose key is waiting.
+            let mut legs = tokio::task::JoinSet::new();
+            for device in devices {
+                let Some(id) = phone::presence_request_id() else {
+                    break;
+                };
+                let mut body = PresenceRequest::new(
+                    id,
+                    device.clone(),
+                    request.text.clone(),
+                    asked_by.clone(),
+                    expires_at_ms,
+                );
+                if phone::supports_words(&registry, connection, PRESENCE_REQUEST_CAPABILITY) {
+                    body.words.clone_from(&request.presence_words);
+                }
+                let forwarding = Arc::clone(&forwarding);
+                let this = Arc::clone(&this);
+                let registry = Arc::clone(&registry);
+                let waiting = waiting.clone();
+                let deadline = request.question_deadline;
+                legs.spawn(async move {
+                    let is_eligible = |list: &crate::config_store::Approvers| {
+                        super::approver_questions::taken_devices(list, &waiting).contains(&device)
+                    };
+                    if !this.approver_list().as_deref().is_some_and(is_eligible) {
+                        return None;
+                    }
+                    let Some(ModuleControlRpcOutcome::RawResponse(bytes)) =
+                        phone::exchange(&forwarding, connection, deadline, &body).await
+                    else {
+                        return None;
+                    };
+                    if phone::ready_presence_connection(&registry, PRESENCE_REQUEST_CAPABILITY)
+                        != Some(connection)
+                    {
+                        return None;
+                    }
+                    let reply: PresenceReply = serde_json::from_slice(&bytes).ok()?;
+                    let list = this.approver_list().filter(|list| is_eligible(list))?;
+                    let (audit, outcome) = match reply.outcome {
+                        PresenceOutcome::Verified => {
+                            let digest = subc_config::raw_digest(body.summary.as_bytes());
+                            proof::check_presence(
+                                Some(&list),
+                                reply.proof.as_ref(),
+                                proof::PresenceQuestion {
+                                    question:
+                                        cortexkit_approval_statement::presence::Question::Device {
+                                            summary_sha256: digest.as_str(),
+                                        },
+                                    device: Some(&device),
+                                    kind: None,
+                                    request_id: &body.request_id,
+                                    expires_at_ms,
+                                },
+                                true,
+                            )
+                            .ok()?;
+                            ("verified", Outcome::from_provider(ProviderResult::Approved))
+                        }
+                        PresenceOutcome::Declined => {
+                            ("declined", Outcome::declined(Reason::Person))
+                        }
+                        _ => return None,
+                    };
+                    Some((RemoteAudit::new(audit), (outcome, device)))
+                });
+            }
+            let decided = async {
+                while let Some(leg) = legs.join_next().await {
+                    if let Ok(Some(decision)) = leg {
+                        return Some(decision);
+                    }
+                }
+                None
+            };
+            let result =
+                tokio::select! { biased; _ = cancelled => return, result = decided => result };
+            let (audit, outcome) = result.map_or(
+                (RemoteAudit::new("unavailable"), None),
+                |(audit, outcome)| (audit, Some(outcome)),
+            );
+            this.end_any_device(request.id, audit, outcome, false);
         });
     }
 

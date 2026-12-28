@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.25.61
+
+- `ck upgrade` downloads up to four files at once when there is room, and goes back to one at a time if the network won't allow several connections. With Settings protection on, Setup does the same.
+- On a computer that was set up before core 0.25.47, an update lets Model Runner and Third-Party Harnesses open each other's chats, so a Fonso can move between them.
+- Setup on a new computer no longer says "CortexKit is installed. Still open: Setup was cut off before it finished" when the install command has just started it.
+- If Setup leaves out a part that still has data on this computer, it says why and shows the command to install that part.
+- When Setup finds a Service Connections catalog it did not install, it keeps that catalog beside the new one. If you replaced `ck` by hand, the installer names the file to move aside before you retry.
+- When you add a part to an installed CortexKit, Setup asks about that part and work you have not finished.
+- Setup does not offer to join a message hub until the message bus is set up. `ck hub join` says what it is waiting for if the bus takes more than five seconds to answer.
+- Setup puts the prompt to press Enter on its own terminal line after a command fails.
+- Setup and `ck hub join` no longer report an error when this computer already uses the message hub.
+- On Linux, undoing an update restarts the previous CortexKit menu if it was open. Updating or undoing from a terminal can restart the menu in the desktop session you are signed in to.
+- On Windows `ck` no longer reports that the service isn't there when another program connects at the same moment.
+- `ck config status` says when approval keys are waiting. The service asks before trusting a waiting key and no longer accepts a yes with a missing or wrong proof from an up-to-date Connected Devices.
+
 ## 0.25.60
 
 - `ck config status --json` counts the keys that can approve on this computer and those still waiting. The service logs missing or wrong signatures on approvals without refusing them yet.

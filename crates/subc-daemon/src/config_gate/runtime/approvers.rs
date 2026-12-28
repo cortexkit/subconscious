@@ -22,14 +22,14 @@ impl RuntimeOwner {
 
     pub(crate) fn check_phone_proof(
         &self,
+        list: Option<&Approvers>,
         request: &subc_protocol::consent::ConsentRequest,
         response: &subc_protocol::consent::ConsentResponse,
         first_sent_ms: u64,
         connected_devices_proves: bool,
-    ) -> bool {
-        let list = self.read_approvers();
+    ) -> Result<(), crate::operator_confirm::proof::Judgement> {
         self.phone_proofs.check(
-            list.as_deref(),
+            list,
             request,
             response,
             first_sent_ms,

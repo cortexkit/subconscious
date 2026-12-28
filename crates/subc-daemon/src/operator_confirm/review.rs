@@ -110,6 +110,7 @@ impl ReviewRoute {
 }
 
 struct OpenReview {
+    proof_refusal: Option<super::proof::Judgement>,
     serial: u64,
     requester: ReviewRequester,
     ledger: Option<ActivityLedger>,
@@ -483,6 +484,7 @@ impl OperatorConfirms {
         state.modules.insert(module.to_owned(), serial);
         let legs = self.open_review_legs(&state, forwarding, registry, &data);
         let mut review = OpenReview {
+            proof_refusal: None,
             serial,
             requester: ReviewRequester::Module {
                 route,
@@ -602,6 +604,7 @@ impl OperatorConfirms {
         state.reviews.open.insert(
             id,
             OpenReview {
+                proof_refusal: None,
                 serial: request.id,
                 requester: ReviewRequester::Service {
                     request: Arc::clone(request),
@@ -873,7 +876,15 @@ impl OperatorConfirms {
                     );
                 }
                 if route_live {
-                    self.send_module_review_reply(state, id, digest, &end, ctx, &reply_to);
+                    self.send_module_review_reply(
+                        state,
+                        id,
+                        digest,
+                        &end,
+                        review.proof_refusal,
+                        ctx,
+                        &reply_to,
+                    );
                 }
                 module
             }
@@ -918,6 +929,11 @@ impl OperatorConfirms {
                         },
                         End::Local(_) => unreachable!(),
                     };
+                    if matches!(end, End::Expired | End::Unavailable) {
+                        if let Some(judgement) = review.proof_refusal {
+                            result = Outcome::unavailable(Reason::ApprovalProof(judgement));
+                        }
+                    }
                     result.service_answered_on = answered_on;
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     {
@@ -954,6 +970,7 @@ impl OperatorConfirms {
         id: &str,
         digest: &str,
         end: &End,
+        proof_refusal: Option<super::proof::Judgement>,
         ctx: RouteCtx,
         reply_to: &Frame,
     ) {
@@ -977,9 +994,15 @@ impl OperatorConfirms {
                 .expect("bounded review reply")
             }
             End::Decision(_) => Outcome::declined(Reason::Person).frame(reply_to),
-            End::Expired => Outcome::unavailable(Reason::Timeout).frame(reply_to),
+            End::Expired => {
+                Outcome::unavailable(proof_refusal.map_or(Reason::Timeout, Reason::ApprovalProof))
+                    .frame(reply_to)
+            }
             End::Withdrawn(reason) => Outcome::declined(Reason::Withdrawn(reason)).frame(reply_to),
-            End::Unavailable => Outcome::unavailable(Reason::ReviewUnsupported).frame(reply_to),
+            End::Unavailable => Outcome::unavailable(
+                proof_refusal.map_or(Reason::ReviewUnsupported, Reason::ApprovalProof),
+            )
+            .frame(reply_to),
             End::Local(_) => unreachable!(),
         };
         let egress = ctx.egress;
@@ -1389,12 +1412,24 @@ impl OperatorConfirms {
     /// A malformed/legacy/unavailable paired result is a failed leg, not a
     /// person's decision. Use the ID of the offer to end that same leg even
     /// when the peer sent a different ID. Returns true only for a decision.
+    #[cfg(test)]
     pub(crate) fn finish_paired_review(
         self: &Arc<Self>,
         surface: ReviewSurface,
         id: &str,
         attempt: u64,
         answer: Option<PairedReviewDecision<'_>>,
+    ) -> bool {
+        self.finish_paired_review_checked(surface, id, attempt, answer, || Ok(()))
+    }
+
+    pub(super) fn finish_paired_review_checked(
+        self: &Arc<Self>,
+        surface: ReviewSurface,
+        id: &str,
+        attempt: u64,
+        answer: Option<PairedReviewDecision<'_>>,
+        proof: impl FnOnce() -> Result<(), super::proof::Judgement>,
     ) -> bool {
         self.with_open_review(id, |state| {
             let Some((review, leg)) =
@@ -1431,6 +1466,20 @@ impl OperatorConfirms {
                         device: Some(answer.device.to_owned()),
                     })
                 });
+            let decision = decision.filter(|decision| {
+                if decision.approve {
+                    if let Err(judgement) = proof() {
+                        state
+                            .reviews
+                            .open
+                            .get_mut(id)
+                            .expect("review is open")
+                            .proof_refusal = Some(judgement);
+                        return false;
+                    }
+                }
+                true
+            });
             if let Some(decision) = decision {
                 self.end_review(state, id, End::Decision(decision), true);
                 true

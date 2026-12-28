@@ -1769,6 +1769,11 @@ impl SystemUpgradeBackend {
                 menu_lifecycle::manual_launch(path)
             ))
         } else if let Some(before) = before {
+            #[cfg(target_os = "linux")]
+            {
+                menu_lifecycle::restart_after_quit(path, before)
+            }
+            #[cfg(not(target_os = "linux"))]
             if before.was_running
                 && desktop_session::current() == desktop_session::DesktopSession::Ready
             {
@@ -2476,6 +2481,24 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         )?;
         let (changed, detail) = super::message_plane::grant_keys(&auth, &mut *self.runner)?;
         self.lines.completed(detail.clone());
+        let installed = self
+            .targets
+            .values()
+            .filter(|target| !target.is_first_placement())
+            .map(|target| target.target.component)
+            .collect();
+        let mut vault = super::apply::vault::Auth {
+            program: &auth,
+            runner: &mut *self.runner,
+            wait: std::thread::sleep,
+        };
+        // Without it a chat can't move to the other runner. The update itself is fine, and
+        // the next one tries again.
+        if let Err(error) =
+            super::apply::broca::share_keys_once(&mut vault, &mut self.inventory, &installed)
+        {
+            super::presentation::log(format!("chat keys could not be shared: {error}"));
+        }
         Ok((changed, detail))
     }
 

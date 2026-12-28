@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.34
+
+- No change in behaviour: its dependencies are newer.
+
 ## 0.1.33
 
 - Built with cortexkit-doctor 0.7.7.

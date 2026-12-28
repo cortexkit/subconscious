@@ -252,10 +252,10 @@ impl Events<'_> {
     fn outcome(&self, result: Result<(), Stop>, resumed: bool, confirmed: bool) -> i32 {
         match result {
             Ok(()) => return 0,
-            Err(Stop::AlreadyJoined) if resumed => {
+            Err(Stop::AlreadyJoined(_)) if resumed => {
                 self.send("nothing_to_join", "There is no join to go on with.");
             }
-            Err(Stop::AlreadyJoined) => self.send(
+            Err(Stop::AlreadyJoined(_)) => self.send(
                 "already_joined",
                 "Both computers share one main computer already.",
             ),

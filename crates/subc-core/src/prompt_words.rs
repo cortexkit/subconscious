@@ -19,6 +19,11 @@ impl PromptWords for Catalog {
         language: &str,
         form: PromptForm,
     ) -> Option<String> {
+        if owner == "subc" && language == "en" {
+            if let Some(text) = approver_question(phrase, form) {
+                return Some(text);
+            }
+        }
         let reader = cause_words::Reader {
             language: Language::from_tag(language)?,
             names: &(),
@@ -28,6 +33,28 @@ impl PromptWords for Catalog {
             PromptForm::Question => cause_words::system_question(phrase, owner, &reader),
         }?;
         Some(sentences::text(&sentence))
+    }
+}
+
+fn approver_question(phrase: &Phrase, form: PromptForm) -> Option<String> {
+    use cortexkit_causes::Value;
+
+    match phrase.code.as_str() {
+        "ask_reset_approvers" => Some(match form {
+            PromptForm::Reason => "start a new list of approving devices because this computer has a new identity in your account",
+            PromptForm::Question => "This computer has a new identity in your account. Start its list of approving devices anew?",
+        }.into()),
+        "ask_approver_key" => {
+            let Value::Quote { text: name, .. } = phrase.values.get("device")? else { return None };
+            let Value::String(kind) = phrase.values.get("kind")? else { return None };
+            let Value::String(fingerprint) = phrase.values.get("fingerprint")? else { return None };
+            let tail = " If you did not expect this, choose ‘Don’t allow’.";
+            Some(match form {
+                PromptForm::Reason => format!("allow “{name}” ({kind}, {fingerprint}) to approve on this computer.{tail}"),
+                PromptForm::Question => format!("Allow “{name}” ({kind}, {fingerprint}) to approve on this computer?{tail}"),
+            })
+        }
+        _ => None,
     }
 }
 
@@ -42,6 +69,7 @@ mod tests {
         let cases = [
             ("ask_add_parts", "add “Usage Limits” to CortexKit.", "Add “Usage Limits” to CortexKit?"),
             ("ask_approve_review", "approve the request from Ada’s laptop. First check that Ada’s laptop shows the same code: ABC-DEF", "Approve the request from Ada’s laptop? First check that Ada’s laptop shows the same code: ABC-DEF"),
+            ("ask_approver_key", "allow “Example Phone” (phone, 01234567) to approve on this computer. If you did not expect this, choose ‘Don’t allow’.", "Allow “Example Phone” (phone, 01234567) to approve on this computer? If you did not expect this, choose ‘Don’t allow’."),
             ("ask_change_level", "change the safety level from “Open” to “Balanced”. 3 settings change.", "Change the safety level from “Open” to “Balanced”? 3 settings change."),
             ("ask_control_parts", "allow up to 30 min: stop, start and replace parts of CortexKit and apply changed settings.", "Allow up to 30 min: stop, start and replace parts of CortexKit and apply changed settings?"),
             ("ask_delete_account", "delete your CortexKit account. Once the deletion starts, it can’t be undone", "Delete your CortexKit account? Once the deletion starts, it can’t be undone."),
@@ -54,6 +82,7 @@ mod tests {
             ("ask_remove_parts", "remove “Usage Limits” from CortexKit. The data stays on this computer.", "Remove “Usage Limits” from CortexKit? The data stays on this computer."),
             ("ask_repair_parts", "repair the entries for “Usage Limits” in CortexKit’s settings.", "Repair the entries for “Usage Limits” in CortexKit’s settings?"),
             ("ask_rescan", "apply what the CortexKit service’s settings file says at the moment you confirm.", "Apply what the CortexKit service’s settings file says at the moment you confirm?"),
+            ("ask_reset_approvers", "start a new list of approving devices because this computer has a new identity in your account", "This computer has a new identity in your account. Start its list of approving devices anew?"),
             ("ask_restart", "restart Usage Limits.", "Restart Usage Limits?"),
             ("ask_start", "start Usage Limits, which was stopped.", "Start Usage Limits, which was stopped?"),
             ("ask_stop", "stop Usage Limits. It won’t run until somebody starts it.", "Stop Usage Limits? It won’t run until somebody starts it."),
@@ -69,6 +98,12 @@ mod tests {
                     phrase = phrase
                         .with_value("computer", Value::thing_named("here-1", "Ada’s laptop"))
                         .with_value("code", Value::name("ABC-DEF"));
+                }
+                "ask_approver_key" => {
+                    phrase = phrase
+                        .with_value("device", Value::quote("Example Phone"))
+                        .with_value("kind", Value::name("phone"))
+                        .with_value("fingerprint", Value::name("01234567"));
                 }
                 "ask_add_parts" | "ask_remove_parts" | "ask_repair_parts" => {
                     phrase = phrase.with_value("parts", Value::choices(["insula"], 1));
@@ -87,7 +122,10 @@ mod tests {
                 _ => {}
             }
             let requesters: &[(&str, &str)] = match code {
-                "ask_approve_review" | "ask_delete_account" => &[("", "")],
+                "ask_approve_review"
+                | "ask_approver_key"
+                | "ask_delete_account"
+                | "ask_reset_approvers" => &[("", "")],
                 "ask_control_parts" | "ask_protection_off" => &[
                     ("alfonso", "Requested by Alfonso"),
                     ("program", "Requested by the program “/opt/bin/ck”"),

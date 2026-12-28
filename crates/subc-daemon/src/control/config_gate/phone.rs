@@ -144,6 +144,43 @@ impl ControlHandler {
         request: &subc_protocol::consent::ConsentRequest,
         automatic: Option<&tokio::sync::mpsc::UnboundedSender<one_card::CardFeedback>>,
     ) -> std::result::Result<ApprovalReply, GateError> {
+        let mut request = request.clone();
+        if request.replaces.as_ref() == Some(&request.plan_digest) {
+            request.replaces = None;
+        }
+        for refile in 0..=3 {
+            let result = self
+                .config_phone_rpc_once(runtime, attempt, connection, deadline, &request, automatic)
+                .await;
+            let refused_yes = result
+                .as_ref()
+                .is_err_and(|error| crate::operator_confirm::proof::is_refusal(&error.code));
+            if refile == 3 || !refused_yes {
+                if refused_yes {
+                    if let Some(feedback) = automatic {
+                        let _ = feedback.send(one_card::CardFeedback::Answered);
+                    }
+                }
+                return result;
+            }
+            // The previous terminal reply consumed its correlation. The next
+            // request must not recover that reply or replace the card with itself.
+            request.fresh_answer = true;
+            request.replaces = None;
+        }
+        unreachable!("the final exchange always returns")
+    }
+
+    async fn config_phone_rpc_once(
+        &self,
+        runtime: &Arc<crate::config_gate::runtime::RuntimeOwner>,
+        attempt: u64,
+        connection: ConnectionId,
+        deadline: Option<Instant>,
+        request: &subc_protocol::consent::ConsentRequest,
+        automatic: Option<&tokio::sync::mpsc::UnboundedSender<one_card::CardFeedback>>,
+    ) -> std::result::Result<ApprovalReply, GateError> {
+        use crate::operator_confirm::{approver_questions, proof};
         let unavailable = || {
             GateError::new(
                 "approval_surface_unavailable",
@@ -212,6 +249,10 @@ impl ControlHandler {
                 corr,
                 receiver,
             } = pending;
+            let proves = proof::connected_devices_proves(&self.registry, connection);
+            if request.fresh_answer && !proof::advertises_proofs(&self.registry, connection) {
+                return Err(unavailable());
+            }
             let frame = Frame::build_with_version(
                 negotiated_ver,
                 FrameType::Request,
@@ -267,6 +308,70 @@ impl ControlHandler {
                 if response.is_some() {
                     card.answered = true;
                 }
+                if let Some(response) = response
+                    .as_ref()
+                    .filter(|response| response.decision.is_approved())
+                {
+                    let list = runtime.read_approvers();
+                    if let Err(judgement) = runtime.check_phone_proof(
+                        list.as_deref(),
+                        request,
+                        response,
+                        first_sent_ms,
+                        proves,
+                    ) {
+                        if let Some(waiting) =
+                            proof::waiting_key(judgement, list.as_deref(), response.proof.as_ref())
+                        {
+                            if !runtime.phone_rpc_open(attempt, connection, corr)
+                                || deadline.is_some_and(|end| Instant::now() >= end)
+                            {
+                                return Err(unavailable());
+                            }
+                            let answer = self.forwarding.operator_confirms().ask_about_waiting_key(
+                                waiting.clone(),
+                                &self.forwarding,
+                                &self.registry,
+                            );
+                            if approver_questions::allowed(answer).await {
+                                let current = runtime.read_approvers();
+                                if !runtime.phone_rpc_open(attempt, connection, corr)
+                                    || deadline.is_some_and(|end| Instant::now() >= end)
+                                    || !current
+                                        .as_deref()
+                                        .and_then(|list| waiting.current(list))
+                                        .is_some_and(|key| waiting.key.matches_taken(key))
+                                    || runtime
+                                        .check_phone_proof(
+                                            current.as_deref(),
+                                            request,
+                                            response,
+                                            first_sent_ms,
+                                            true,
+                                        )
+                                        .is_err()
+                                {
+                                    return Err(unavailable());
+                                }
+                                return Ok(ApprovalReply::Phone {
+                                    connection: connection.get(),
+                                    correlation: corr,
+                                    response: Some(response.clone()),
+                                });
+                            }
+                        }
+                        runtime.release_phone_rpc(attempt, connection, corr)?;
+                        let definition = judgement.definition();
+                        let mut error = GateError::new(
+                            definition.code,
+                            "This device's yes could not be verified.",
+                        );
+                        error.wire_detail =
+                            crate::causes::with_cause(None, crate::causes::new(definition))
+                                .map(Box::new);
+                        return Err(error);
+                    }
+                }
                 Ok(ApprovalReply::Phone {
                     connection: connection.get(),
                     correlation: corr,
@@ -318,25 +423,6 @@ impl ControlHandler {
                 }
             };
             if let Some(ended) = ended {
-                if let Ok(ApprovalReply::Phone {
-                    response: Some(response),
-                    ..
-                }) = &ended
-                {
-                    if response.decision.is_approved()
-                        && !runtime.check_phone_proof(
-                            request,
-                            response,
-                            first_sent_ms,
-                            crate::operator_confirm::proof::connected_devices_proves(
-                                &self.registry,
-                                connection,
-                            ),
-                        )
-                    {
-                        return Err(unavailable());
-                    }
-                }
                 return ended;
             }
             let digest = request.plan_digest.clone();

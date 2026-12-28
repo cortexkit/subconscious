@@ -39,7 +39,7 @@ pub(crate) fn unanswered(cause: &str) -> String {
 /// Let `command` find the account's systemd, if this process doesn't know where
 /// it is.
 #[cfg(unix)]
-pub(super) fn find_for(command: &mut Command) {
+pub(in crate::setup) fn find_for(command: &mut Command) {
     if !cfg!(target_os = "linux") {
         return;
     }

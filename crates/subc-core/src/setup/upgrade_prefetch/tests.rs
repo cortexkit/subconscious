@@ -1,8 +1,16 @@
-use std::sync::{atomic::AtomicU64, Arc, MutexGuard};
+use std::{
+    io::{ErrorKind, Read, Write},
+    net::{TcpListener, TcpStream},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Condvar, MutexGuard,
+    },
+    time::Duration,
+};
 
 use super::*;
 use crate::setup::{
-    test_downloads::{archive, size, Server},
+    test_downloads::{archive, send_file, size, Archive as TestArchive, Server},
     upgrade_assets::{prepare_upgrade_asset, ReleaseUpgradeAssetFetcher},
 };
 
@@ -39,6 +47,11 @@ fn programs_seen(
     broken: Option<usize>,
     on_request: impl Fn(&str) + Send + 'static,
 ) -> (Vec<UpgradeTarget>, Server) {
+    let (targets, archives) = program_archives(broken);
+    (targets, Server::new(&archives, on_request))
+}
+
+fn program_archives(broken: Option<usize>) -> (Vec<UpgradeTarget>, Vec<TestArchive>) {
     let targets = [
         target(Component::Occipital, PROGRAMS[0]),
         target(Component::Colliculus, PROGRAMS[1]),
@@ -57,7 +70,7 @@ fn programs_seen(
             archive(target.component, target.binary, entry, &vec![7; SIZE])
         })
         .collect();
-    (targets.to_vec(), Server::new(&archives, on_request))
+    (targets.to_vec(), archives)
 }
 
 fn listed<'a>(server: &'a Server, target: &UpgradeTarget) -> &'a IndexAsset {
@@ -112,7 +125,13 @@ fn unpacked_programs_wait_beside_two_archives_at_most() {
     let assets = assets(&targets, &server);
     let archive = assets.iter().map(|asset| asset.bytes).max().unwrap();
     let mut reported = Vec::new();
-    let (downloads, failed) = download(&assets, true, false, &mut |part, seen| {
+    let low_space = |files: &[download_batch::File]| {
+        upgrade_workspace::download_lanes_for(
+            files.iter().map(|file| file.bytes),
+            Some(4 * archive),
+        )
+    };
+    let (downloads, failed) = download_on(&assets, true, false, low_space, &mut |part, seen| {
         if let Seen::Bytes(bytes) = seen {
             reported.push((part, bytes));
         }
@@ -190,10 +209,6 @@ fn programs_that_are_needed_at_once_stop_at_the_first_failure() {
     let error = take_unpacked(listed(&server, &targets[0]))
         .unwrap()
         .unwrap_err();
-    // The one after it may have been on its way.
-    let asked = server.asked();
-    assert!(asked.len() <= 3, "{asked:?}");
-    assert!(!asked.contains(&"ck-engram".to_owned()), "{asked:?}");
     assert_eq!(error.to_string(), words(targets[0], &server));
     drop(downloads);
 }
@@ -204,17 +219,227 @@ fn a_failed_download_ends_the_update_and_leaves_nothing() {
     let (targets, server) = programs(None);
     let mut assets = assets(&targets, &server);
     assets[2].sha256 = "0".repeat(64);
-    let (downloads, failed) = download(&assets, true, false, &mut |_, _| ());
+    let (downloads, failed) = download_on(&assets, true, false, |_| 1, &mut |_, _| ());
     let (asset, error) = failed.unwrap();
     assert_eq!(asset.target, targets[2]);
     assert!(matches!(error, UpgradeAssetError::DigestMismatch { .. }));
     assert_eq!(server.asked().len(), 3);
-    let folders: Vec<_> = targets[..2]
-        .iter()
-        .map(|target| workspace(listed(&server, target)).unwrap())
-        .collect();
     drop(downloads);
-    assert!(folders.iter().all(|folder| !folder.exists()));
+    assert!(upgrade_workspace::open_for(&PROGRAMS).is_empty());
+}
+
+#[test]
+fn four_downloads_overlap_and_progress_sums_their_bytes_once() {
+    let _alone = alone();
+    let (targets, archives) = program_archives(None);
+    let gate = Arc::new((Mutex::new((0, false)), Condvar::new()));
+    let waiting = gate.clone();
+    let server = Server::concurrent(&archives, move |stream, _, body| {
+        send_file(stream, body, || {
+            let (state, wake) = &*waiting;
+            let mut state = state.lock().unwrap();
+            state.0 += 1;
+            let _waiting = wake.wait_timeout_while(state, Duration::from_secs(5), |state| !state.1);
+        });
+    });
+    let mut assets = assets(&targets, &server);
+    for asset in &mut assets {
+        asset.part = 0;
+    }
+    let total: u64 = assets.iter().map(|a| a.bytes).sum();
+    assets.push(assets[0].clone());
+    let mut progress = Vec::new();
+    let (downloads, failed) = download_on(&assets, false, false, |_| 4, &mut |part, seen| {
+        assert_eq!(part, 0);
+        if let Seen::Bytes(bytes) = seen {
+            progress.push(bytes);
+            let (state, wake) = &*gate;
+            let mut state = state.lock().unwrap();
+            let three_halves = 3
+                * (archives
+                    .iter()
+                    .map(|archive| archive.bytes.len())
+                    .max()
+                    .unwrap()
+                    / 2) as u64;
+            if state.0 == 4 && bytes > three_halves && bytes < total {
+                state.1 = true;
+                wake.notify_all();
+            }
+        }
+    });
+    assert!(failed.is_none());
+    assert!(
+        gate.0.lock().unwrap().1,
+        "all four half-written files must be counted together: {progress:?}"
+    );
+    assert_eq!(
+        server.asked().len(),
+        4,
+        "the repeated URL must not be fetched again"
+    );
+    assert_eq!(progress.first(), Some(&0));
+    assert_eq!(progress.last(), Some(&total));
+    assert!(progress.windows(2).all(|pair| pair[0] <= pair[1]));
+    drop(downloads);
+}
+
+#[test]
+fn low_temporary_space_fetches_only_one_file_at_a_time() {
+    let _alone = alone();
+    let (targets, archives) = program_archives(None);
+    let activity = Arc::new((AtomicU64::new(0), AtomicU64::new(0)));
+    let server_activity = activity.clone();
+    let server = Server::concurrent(&archives, move |stream, _, body| {
+        let current = server_activity.0.fetch_add(1, Ordering::SeqCst) + 1;
+        server_activity.1.fetch_max(current, Ordering::SeqCst);
+        send_file(stream, body, || {
+            // Hold each request through a watch poll so that other downloads
+            // would reach the server before this one releases its connection.
+            std::thread::sleep(Duration::from_millis(600));
+            server_activity.0.fetch_sub(1, Ordering::SeqCst);
+        });
+    });
+    let assets = assets(&targets, &server);
+    let serial = |files: &[download_batch::File]| {
+        let sizes = || files.iter().map(|file| file.bytes);
+        upgrade_workspace::download_lanes_for(sizes(), Some(4 * sizes().sum::<u64>() - 1))
+    };
+    let (downloads, failed) = download_on(&assets, true, false, serial, &mut |_, _| ());
+    assert!(failed.is_none());
+    assert_eq!(activity.1.load(Ordering::SeqCst), 1);
+    assert_eq!(server.asked(), PROGRAMS);
+    drop(downloads);
+}
+
+#[test]
+fn a_required_network_failure_cancels_an_active_download_and_removes_files() {
+    let _alone = alone();
+    let (targets, archives) = program_archives(None);
+    let (server, stopped) = one_waits_for_cancellation(&archives[..2], |stream, _| {
+        write!(
+            stream,
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+    });
+    let assets = assets(&targets[..2], &server);
+    let (downloads, failed) = download_on(&assets, true, false, |_| 4, &mut |_, _| ());
+    let (asset, error) = failed.unwrap();
+    assert_eq!(asset.target, targets[1]);
+    assert!(matches!(error, UpgradeAssetError::Download { reason, .. } if reason.contains("404")));
+    drop(downloads);
+    drop(server);
+    assert!(
+        stopped.load(Ordering::SeqCst),
+        "the other downloader must close its connection"
+    );
+    assert!(upgrade_workspace::open_for(&PROGRAMS).is_empty());
+}
+
+#[test]
+fn an_unpack_failure_cancels_other_downloads_when_stopping_early() {
+    let _alone = alone();
+    let (targets, archives) = program_archives(Some(1));
+    let (server, stopped) = one_waits_for_cancellation(&archives[..2], |stream, body| {
+        send_file(stream, body, || ());
+    });
+    let assets = assets(&targets[..2], &server);
+    let (downloads, failed) = download_on(&assets, true, true, |_| 4, &mut |_, _| ());
+    assert!(failed.is_none(), "the failed archive downloaded correctly");
+    assert!(matches!(
+        unpacked(listed(&server, &targets[1])),
+        Some(Err(UpgradeAssetError::Extraction { .. }))
+    ));
+    drop(downloads);
+    drop(server);
+    assert!(
+        stopped.load(Ordering::SeqCst),
+        "unpacking must stop the other downloader"
+    );
+    assert!(upgrade_workspace::open_for(&PROGRAMS).is_empty());
+}
+
+fn one_waits_for_cancellation(
+    archives: &[TestArchive],
+    respond: impl Fn(&mut TcpStream, &[u8]) + Sync + Send + 'static,
+) -> (Server, Arc<AtomicBool>) {
+    let (started, wait) = std::sync::mpsc::channel();
+    let wait = Mutex::new(wait);
+    let stopped = Arc::new(AtomicBool::new(false));
+    let closed = stopped.clone();
+    let server = Server::concurrent(archives, move |stream, name, body| {
+        if name == PROGRAMS[0] {
+            started.send(()).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(8)))
+                .unwrap();
+            match stream.read(&mut [0]) {
+                Ok(0) => closed.store(true, Ordering::SeqCst),
+                Err(error) if error.kind() == ErrorKind::ConnectionReset => {
+                    closed.store(true, Ordering::SeqCst)
+                }
+                // Let the test fail its assertion instead of leaving curl waiting for a reply.
+                _ => send_file(stream, body, || ()),
+            }
+        } else {
+            wait.lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(8))
+                .unwrap();
+            respond(stream, body);
+        }
+    });
+    (server, stopped)
+}
+
+#[test]
+fn an_optional_failure_does_not_stop_other_downloads() {
+    let _alone = alone();
+    let (targets, server) = programs(None);
+    let mut assets = assets(&targets, &server);
+    assets[1].required = false;
+    assets[1].sha256 = "0".repeat(64);
+    let (downloads, failed) = download_on(&assets, true, false, |_| 4, &mut |_, _| ());
+    assert!(failed.is_none());
+    assert_eq!(server.asked().len(), 4);
+    assert!(workspace(listed(&server, &targets[1])).is_none());
+    assert!(workspace(listed(&server, &targets[3])).is_some());
+    drop(downloads);
+}
+
+#[test]
+fn a_server_that_allows_one_connection_gets_serial_retries() {
+    let _alone = alone();
+    let (targets, archives) = program_archives(None);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let refused = listener.local_addr().unwrap();
+    let state = Arc::new((Mutex::new((false, 0)), Condvar::new()));
+    let connections = state.clone();
+    let server = Server::concurrent(&archives, move |stream, _, body| {
+        let (state, wake) = &*connections;
+        let mut current = state.lock().unwrap();
+        if current.0 {
+            current.1 += 1;
+            wake.notify_all();
+            write!(stream, "HTTP/1.1 302 Found\r\nLocation: http://{refused}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            return;
+        }
+        current.0 = true;
+        drop(current);
+        send_file(stream, body, || {
+            let current = state.lock().unwrap();
+            drop(wake.wait_timeout_while(current, Duration::from_secs(5), |state| state.1 < 3));
+            state.lock().unwrap().0 = false;
+        });
+    });
+    drop(listener);
+    let assets = assets(&targets, &server);
+    let (downloads, failed) = download_on(&assets, false, false, |_| 4, &mut |_, _| ());
+    assert!(failed.is_none(), "{failed:?}");
+    assert_eq!(state.0.lock().unwrap().1, 3);
+    assert_eq!(server.asked().len(), 7);
+    assert_eq!(downloads.urls.len(), 4);
 }
 
 /// The step for local MCP servers takes the program that the service was asked

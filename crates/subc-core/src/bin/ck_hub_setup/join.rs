@@ -18,6 +18,8 @@ use super::{callosum, connect, json, CkClient, ModuleCalls, Value};
 pub(in super::super) const JOIN_REMINDER: &str =
     "Join your other computers: run `ck setup join` in a terminal.";
 const DONE: &str = "Joined your other computers.";
+const NO_BUS: &str =
+    "The message bus is not set up on this computer. Run `ck setup` before joining a message hub.";
 const CANDIDATES_READ: &str = "callosum.pairing_candidates_read";
 /// How many computers the list shows at a time. With the two other choices, the
 /// panel then fits a terminal of 24 rows.
@@ -58,6 +60,7 @@ fn candidates(reply: Value) -> Option<Vec<Candidate>> {
 trait Join {
     async fn read(&mut self, method: &str) -> Option<Value>;
     async fn hub(&mut self, devices: &Value) -> ck_hub::SetupHub;
+    fn bus_is_configured(&self) -> bool;
     /// Whether this computer has no projects or Fonsos of its own.
     async fn has_nothing(&mut self) -> bool;
     fn ask(&mut self, question: Question) -> Option<usize>;
@@ -93,6 +96,14 @@ impl Join for Session<'_> {
         }
     }
 
+    fn bus_is_configured(&self) -> bool {
+        let path = subc_daemon::daemon_config::default_config_path();
+        subc_core::setup::bus::has_config_entries(&path).unwrap_or_else(|error| {
+            super::presentation::log(error);
+            false
+        })
+    }
+
     async fn has_nothing(&mut self) -> bool {
         match self.calls.as_mut() {
             Some(calls) => ck_hub::has_nothing(calls).await,
@@ -122,8 +133,7 @@ impl Join for Session<'_> {
             // The command has just said why it failed, and the full screen would
             // cover that at once.
             if full_screen && code != Some(0) {
-                print!("\nPress Enter to go on. ");
-                io::stdout().flush()?;
+                write_continue_prompt(&mut io::stdout().lock())?;
                 io::stdin().lock().read_line(&mut String::new())?;
             }
             Ok(code)
@@ -144,6 +154,13 @@ impl Join for Session<'_> {
     fn cannot_confirm(&mut self) -> Option<String> {
         subc_core::setup::operator_prompt::missing().map(|missing| missing.prompt.message)
     }
+}
+
+fn write_continue_prompt(output: &mut impl Write) -> io::Result<()> {
+    // The foreground command can leave the cursor partway across a row. Do not
+    // rely on the terminal to turn a line feed into a carriage return.
+    write!(output, "\r\nPress Enter to go on.\r\n")?;
+    output.flush()
 }
 
 fn run_command(program: &Path, subc: Option<&Path>, args: &[&str]) -> io::Result<Option<i32>> {
@@ -440,9 +457,10 @@ async fn join(flow: &mut impl Join) -> String {
     if paired_now || devices.is_none() {
         devices = flow.read(callosum::DEVICES_READ).await.or(devices);
     }
-    let hub = match &devices {
-        Some(devices) => flow.hub(devices).await,
-        None => ck_hub::SetupHub::default(),
+    let bus_is_configured = flow.bus_is_configured();
+    let hub = match (&devices, bus_is_configured) {
+        (Some(devices), true) => flow.hub(devices).await,
+        _ => ck_hub::SetupHub::default(),
     };
     paired.extend(hub.paired);
     let names: Vec<String> = paired.values().cloned().collect();
@@ -462,8 +480,10 @@ async fn join(flow: &mut impl Join) -> String {
         .map(|target| (target.fingerprint.as_str(), target.via.as_str()));
     let on_hub = if hub.joined {
         let name = known.and_then(|(id, _)| paired.get(id));
-        Some(on_hub_of(name.map_or("another computer", String::as_str)))
-    } else {
+        Some(ck_hub::already_uses_hub(
+            name.map_or("another computer", String::as_str),
+        ))
+    } else if bus_is_configured {
         // The pairing was the person's yes. Where nothing of this computer changes, a
         // question about the hub would only ask for the same once more.
         let unasked = paired_now && flow.has_nothing().await;
@@ -482,6 +502,11 @@ async fn join(flow: &mut impl Join) -> String {
                 on_hub_of(name)
             }
         })
+    } else {
+        if !paired.is_empty() {
+            flow.notice(NO_BUS);
+        }
+        None
     };
     let nobody_tried = available && left.is_empty() && paired.is_empty();
     summary(

@@ -28,22 +28,102 @@ pub(super) fn current() -> DesktopSession {
 }
 
 #[cfg(target_os = "linux")]
+pub(super) use linux::prepare_launch;
+
+#[cfg(target_os = "linux")]
 mod linux {
     use std::{env, io, process::Output, thread, time::Duration};
 
     use tokio::process::Command;
+
+    use crate::setup::runtime::user_manager;
 
     use super::DesktopSession;
 
     const GTK: &str = "libgtk-3.so.0";
     // The menu's GTK tray backend accepts either indicator library.
     const INDICATORS: [&str; 2] = ["libayatana-appindicator3.so.1", "libappindicator3.so.1"];
+    const DISPLAY: [&str; 2] = ["WAYLAND_DISPLAY", "DISPLAY"];
+    const DISPLAY_SESSION: [&str; 6] = [
+        "WAYLAND_DISPLAY",
+        "DISPLAY",
+        "XAUTHORITY",
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_TYPE",
+        "XMODIFIERS",
+    ];
+    const SESSION_BUS: [&str; 2] = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"];
 
     pub(super) fn current() -> DesktopSession {
-        let display = ["XDG_CURRENT_DESKTOP", "WAYLAND_DISPLAY", "DISPLAY"]
-            .into_iter()
-            .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()));
+        let display = DISPLAY.into_iter().any(in_environment);
         observe(display, login_session, loadable)
+    }
+
+    fn in_environment(key: &str) -> bool {
+        env::var_os(key).is_some_and(|value| !value.is_empty())
+    }
+
+    pub(in crate::setup) fn prepare_launch(command: &mut std::process::Command) -> io::Result<()> {
+        if DISPLAY.into_iter().any(in_environment) {
+            return Ok(());
+        }
+        if !login_session() {
+            return Err(io::Error::other("no graphical login session"));
+        }
+        let values = session_values(&manager_environment()?)?;
+        // Keep the display and its authorization together. Do not copy settings
+        // such as PATH or the data directory from the service manager.
+        for key in DISPLAY_SESSION {
+            command.env_remove(key);
+        }
+        user_manager::find_for(command);
+        command.envs(values);
+        Ok(())
+    }
+
+    fn manager_environment() -> io::Result<Vec<u8>> {
+        #[cfg(feature = "test-support")]
+        if let Ok(value) = env::var("CK_TEST_MENU_MANAGER_ENVIRONMENT") {
+            return Ok(value.into_bytes());
+        }
+        let mut command = subc_os::user_scope::manager_environment_command()
+            .ok_or_else(|| io::Error::other("the graphical session has no service manager bus"))?;
+        user_manager::find_for(&mut command);
+        let result = output(Command::from(command))?;
+        if result.status.success() {
+            Ok(result.stdout)
+        } else {
+            Err(io::Error::other(
+                "could not read the desktop session environment",
+            ))
+        }
+    }
+
+    fn session_values(answer: &[u8]) -> io::Result<Vec<(String, String)>> {
+        #[derive(serde::Deserialize)]
+        struct Property {
+            data: Vec<String>,
+        }
+        let property: Property = serde_json::from_slice(answer)?;
+        let values: Vec<_> = property
+            .data
+            .into_iter()
+            .filter_map(|line| {
+                let (key, value) = line.split_once('=')?;
+                (!value.is_empty()
+                    && (DISPLAY_SESSION.contains(&key) || SESSION_BUS.contains(&key)))
+                .then(|| (key.to_owned(), value.to_owned()))
+            })
+            .collect();
+        if !values
+            .iter()
+            .any(|(key, _)| DISPLAY.contains(&key.as_str()))
+        {
+            return Err(io::Error::other(
+                "the service manager's environment has no display",
+            ));
+        }
+        Ok(values)
     }
 
     fn observe(
@@ -63,6 +143,13 @@ mod linux {
     }
 
     fn login_session() -> bool {
+        #[cfg(feature = "test-support")]
+        if env::var_os("CK_TEST_MENU_MANAGER_ENVIRONMENT").is_some() {
+            return true;
+        }
+        if subc_os::login_session::has_graphical_session(subc_os::effective_uid()) {
+            return true;
+        }
         let session = env::var_os("XDG_SESSION_ID")
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| "self".into());
@@ -117,6 +204,23 @@ mod linux {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn menu_launch_only_imports_the_desktop_session_values() {
+            let values = session_values(br#"{"data":["HOME=/other","LD_PRELOAD=other.so","DISPLAY=","WAYLAND_DISPLAY=wayland-0","XAUTHORITY=/file=with-equals","XDG_RUNTIME_DIR=/run/user/1000"]}"#).unwrap();
+            assert_eq!(
+                values,
+                [
+                    ("WAYLAND_DISPLAY", "wayland-0"),
+                    ("XAUTHORITY", "/file=with-equals"),
+                    ("XDG_RUNTIME_DIR", "/run/user/1000"),
+                ]
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            );
+            assert!(
+                session_values(br#"{"data":["XDG_CURRENT_DESKTOP=GNOME","DISPLAY="]}"#).is_err()
+            );
+        }
 
         #[test]
         fn menu_session_checks_require_display_gtk_and_either_indicator() {

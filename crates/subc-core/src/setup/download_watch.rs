@@ -20,7 +20,7 @@ pub(super) const RETRIES: u32 = 3;
 /// `curl` measures over the last seconds, so it gives up a little after
 /// [`STILL`]. Whoever still runs after this time is trying again. The last try
 /// has ended by then, and its failure says how the download ended.
-const NOTICED: Duration = STILL.saturating_add(Duration::from_secs(10));
+pub(super) const NOTICED: Duration = STILL.saturating_add(Duration::from_secs(10));
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 
 pub(super) const STANDS_STILL: &str = "The download stands still. Trying again.";

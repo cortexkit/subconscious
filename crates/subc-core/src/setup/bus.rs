@@ -454,6 +454,17 @@ fn hand_made_message(
     }
 }
 
+/// A join needs both entries even when the bus's private files are still there.
+pub fn has_config_entries(config_path: &Path) -> Result<bool, String> {
+    Ok(
+        config::read_registration_config(config_path)?.is_some_and(|(_, config)| {
+            [CKBUS_MODULE, NATS_SERVER_MODULE]
+                .into_iter()
+                .all(|id| config["modules"][id].is_object())
+        }),
+    )
+}
+
 pub(super) fn may_write_config(
     inventory: &Inventory,
     nats_dir: &Path,

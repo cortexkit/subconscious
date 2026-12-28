@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.64
+
+- No change in behaviour: its dependencies are newer.
+
 ## 0.9.61
 
 - Explain on the home screen when a computer needs sign-in before the other parts can start.

@@ -3798,7 +3798,14 @@ settings files. The change waits until a person answers, also for days.
   service keeps no timer for it, and the surface doesn't end the card by itself.
 - **`replaces`**, also optional, is the `plan_digest` of a waiting card whose place
   this one takes.
-- Both members stand beside the plan, not in it, so they don't change the digest.
+- **`fresh_answer: true`** asks Connected Devices not to recover an earlier
+  answer for this plan digest. The service sends it only to Connected Devices
+  that named `approver.keys/v1`, when it files the same still-current plan again
+  after a yes did not count. It uses a fresh request correlation, keeps the
+  original deadline, and omits `replaces`. It files the card again at most three
+  times on that deadline. If a yes is held while a key waits, the service does
+  not file the card again while the key question is open.
+- These members stand beside the plan, not in it, so they don't change the digest.
 - **`answers` and `note`**, also optional and outside the digest, say in words what the
   two answers do. The service sends them only on a card about which a surface's usual
   words would mislead, such as [the one for a project's own
@@ -3818,8 +3825,11 @@ settings files. The change waits until a person answers, also for days.
     too long, shows neither member and uses its usual words. So does an older surface that
     doesn't know them. `ConsentRequest::answer_words` in `subc-protocol` checks this.
   - `note_code` says the same as `note` for a surface that has its own words for it, in
-    the person's language. `leaves_the_file` is the only code today. A surface that doesn't
-    know a code, or gets none, shows the words that were sent.
+    the person's language. `leaves_the_file` comes with the words above.
+    `restores_the_file` says that a "no" puts the approved contents back; it stands alone,
+    without `answers` and `note`, on the service's own cards for personal and workspace
+    files and for its own settings (`daemon.jsonc`). A surface that doesn't know a code, or
+    gets none, shows the words that were sent, or its usual ones.
   - They change nothing about what an answer means: the reply stays `approved` or
     `declined`.
 - **Two places.** The service has at most two waiting requests out at once. One is for
@@ -5101,11 +5111,13 @@ The bodies are `subc_protocol::approver`; samples are in [`vectors/approver-v1`]
 - Both answers name the keys of the service's list with their state, and in `open_devices` the devices whose first key the service still awaits. Connected Devices sends an `approver.end` for each key or device in them that no longer exists there.
 - `notice {id, names}` stands in every answer until `approver.announced {id}`. Connected Devices shows it once: "Phone and Studio can approve settings on this computer."
 
-**`approver.offer {device}`** comes while a device registers its key: over its own link, over the link of the computer that vouches for it, or for Alfonso on this computer. It never comes for a key that was only read from a file. The answer is `taken`, or `waits`: the key is noted, and it can't approve until a person has said yes to it. The service asks that question. A key is `taken` at once in these cases:
+**`approver.offer {device}`** comes while a device registers its key: over its own link, over the link of the computer that vouches for it, or when the Alfonso app on this computer registers its own key. It never comes for a key that was only read from a file. The answer is `taken`, or `waits`: the key is noted, and it can't approve until a person has said yes to it. The service saves its name for that question, without control characters and up to 128 bytes. A `vault` key stays waiting, never starts a question and never counts as a verified approval. Any other key is `taken` at once in these cases:
 
 - The person confirmed this device's pairing within the last 24 hours, and it is the device's first key. `operator.confirm` names the device in `approver_pairing {device_key, may_add?}`; the yes opens a place for one key, and the key closes it.
 - The person confirmed exactly this key of Alfonso on this computer within the last ten minutes. `operator.confirm` names its fingerprint in `approver_key`.
-- The list has the key already. The offer changes nothing then.
+- The list has the key already as taken. The offer changes nothing then, with one exception below.
+
+A key can only lose by a change of its kind. If the list has it as `local` and it is offered as `vault`, it becomes a `vault` key and waits, without a question. If the list has it as `vault` and it is offered as `local`, it stays a `vault` key. A take-over can name a key `local` that the vault holds, because an older Connected Devices didn't record the difference; its next registration corrects that.
 
 Only Connected Devices can include `approver_pairing` or `approver_key` in `operator.confirm`, and only on an ordinary question, not together with `review`. An invalid combination is refused as `invalid_control_body` before anybody is asked.
 
@@ -5113,11 +5125,17 @@ Only Connected Devices can include `approver_pairing` or `approver_key` in `oper
 
 Errors: `approver_key_invalid` (the bytes don't fit `alg`, or a member is missing or has another form), `approver_computer_changed` (the list belongs to another static key; nothing changed), `approver_take_over_first` (an offer or an end before a take-over was answered on this registration), `approver_list_full` (64 keys), and `approver_store_unavailable` (the settings record can't be read or written now; send it again at the next registration).
 
+**A new computer identity.** Connected Devices creates a new identity when it starts without one, for example on a fresh setup or after a restore without its secrets. A trust import or exact copy keeps the identity. After `approver_computer_changed` the service asks once per registration, only on this computer, whether to start the list anew. Only an interactive yes changes it. The service then saves an empty list for the new identity and restarts Connected Devices so it registers again. Its next `approver.take_over` gets `already_taken` with the empty list; it doesn't take over the keys in that request. The devices must offer their keys as they register, and the keys wait. A no or no answer leaves the old list as it is.
+
 **The proof.** The answer to a settings card, to `presence.request` and `presence.review_answer` carry `proof {statement, signature, key}` beside a yes. `statement` is the exact bytes that the device signed, `key` the SHA-256 of the registered key's bytes. `cortexkit-approval-statement` says what a statement holds. The service takes the public key from its own list, never from the answer, and computes every digest from its own text. A no carries no proof.
 
-In core 0.25.59, a missing or wrong proof is only written to the service's log, and the service records waiting keys without asking about them. A later version asks about those keys and refuses a yes whose proof does not fit.
+From core 0.25.61, if Connected Devices names `approver.keys/v1`, a device's yes counts only if its proof fits, including for a `local` key. For an older Connected Devices the service keeps the old behavior and logs that it did not require a fitting proof. A no needs no proof. A refused yes is not a no. The service logs its judgement and reports a cause where the asker gets one: `approval_key_unknown`, `approval_key_waits`, or `approval_proof_invalid`. On a presence request, `any_device`, or a review, a refused yes is as if the device did not answer; this computer's question goes on. The service does not send another paired request for that question.
 
-When a list exists, `config.status` (also `ck config status --json`) includes `"approvers": {"taken": 2, "waiting": 1}` in `status`. An empty list reports both counts as zero. After undoing an update to a service that doesn't know the list, that service drops the list on its next settings-store write; updating again then takes the keys over and shows a new notice.
+**A waiting key.** When a proof fits in every other way for an open card or request, the service asks whether that device may approve on this computer. It asks on this computer and sends the question only to paired devices with a taken key, never to the waiting device. Only an interactive yes here or a yes with a fitting proof from one of those devices counts. There is one question per key and at most one of these questions open at a time. A yes saves the key as taken. A no removes it; the same key cannot lead to another question until its device offers it again. Without an answer the key keeps waiting. A service restart discards open questions and held answers, not the saved list.
+
+The service holds a settings card's yes while it asks about the key. Several open cards that receive a yes from the same waiting key share the question. After the person allows the key, the service checks the original yes again. It counts only if the card is still open and unexpired and the same key entry and pairing are still in the list. If the person does not allow the key, the still-current card can be filed again for the other devices. Presence and review answers from waiting keys are not held. The key question waits for its turn, and after the key is taken the device's next fitting yes counts.
+
+When a list exists, `config.status` (also `ck config status --json`) includes `"approvers": {"taken": 2, "waiting": 1}` in `status`. An empty list reports both counts as zero. `ck config status` prints a line when there are waiting keys. The service records changes to the list in its confirmation audit, with the change, kind and first eight fingerprint characters, never key bytes or device names. After undoing an update to a service that doesn't know the list, that service drops the list on its next settings-store write; updating again then takes the keys over and shows a new notice.
 
 ## 6. Advertised capabilities
 

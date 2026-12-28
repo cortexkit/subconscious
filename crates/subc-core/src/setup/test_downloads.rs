@@ -64,6 +64,45 @@ impl Server {
         on_request: impl Fn(&str) + Send + 'static,
         halfway: impl Fn(&str) + Send + 'static,
     ) -> Self {
+        Self::serving(archives, move |serve| {
+            let (listener, files, asked, stop) = serve;
+            for stream in listener.incoming() {
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                let mut stream = stream.unwrap();
+                let name = read_name(&stream);
+                asked.lock().unwrap().push(name.clone());
+                on_request(&name);
+                send_file(&mut stream, &files[&name], || halfway(&name));
+            }
+        })
+    }
+
+    pub(super) fn concurrent(
+        archives: &[Archive],
+        respond: impl Fn(&mut TcpStream, &str, &[u8]) + Sync + Send + 'static,
+    ) -> Self {
+        Self::serving(archives, move |serve| {
+            let (listener, files, asked, stop) = serve;
+            std::thread::scope(|scope| {
+                for stream in listener.incoming() {
+                    if stop.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let (files, asked, respond) = (&files, &asked, &respond);
+                    scope.spawn(move || {
+                        let mut stream = stream.unwrap();
+                        let name = read_name(&stream);
+                        asked.lock().unwrap().push(name.clone());
+                        respond(&mut stream, &name, &files[&name]);
+                    });
+                }
+            });
+        })
+    }
+
+    fn serving(archives: &[Archive], serve: impl FnOnce(ServerParts) + Send + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let mut components = serde_json::Map::new();
@@ -88,25 +127,7 @@ impl Server {
         let asked = Arc::<Mutex<Vec<String>>>::default();
         let stopped = Arc::new(AtomicBool::new(false));
         let (log, stop) = (asked.clone(), stopped.clone());
-        let thread = std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                if stop.load(Ordering::SeqCst) {
-                    return;
-                }
-                let mut stream = stream.unwrap();
-                let name = read_name(&stream);
-                log.lock().unwrap().push(name.clone());
-                on_request(&name);
-                let body = &files[&name];
-                let (first, rest) = body.split_at(body.len() / 2);
-                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n", body.len());
-                // A download that was ended doesn't read its answer.
-                let _ = write!(stream, "{head}Connection: close\r\n\r\n")
-                    .and_then(|()| stream.write_all(first))
-                    .map(|()| halfway(&name))
-                    .and_then(|()| stream.write_all(rest));
-            }
-        });
+        let thread = std::thread::spawn(move || serve((listener, files, log, stop)));
         Self {
             index,
             asked,
@@ -119,6 +140,23 @@ impl Server {
     pub(super) fn asked(&self) -> Vec<String> {
         self.asked.lock().unwrap().clone()
     }
+}
+
+type ServerParts = (
+    TcpListener,
+    BTreeMap<String, Vec<u8>>,
+    Arc<Mutex<Vec<String>>>,
+    Arc<AtomicBool>,
+);
+
+pub(super) fn send_file(stream: &mut TcpStream, body: &[u8], halfway: impl FnOnce()) {
+    let (first, rest) = body.split_at(body.len() / 2);
+    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n", body.len());
+    // A download that was ended doesn't read its answer.
+    let _ = write!(stream, "{head}Connection: close\r\n\r\n")
+        .and_then(|()| stream.write_all(first))
+        .map(|()| halfway())
+        .and_then(|()| stream.write_all(rest));
 }
 
 impl Drop for Server {

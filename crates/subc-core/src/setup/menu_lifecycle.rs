@@ -17,7 +17,7 @@ use super::{
 mod fallback;
 
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
-pub(super) struct QuitState {
+pub(crate) struct QuitState {
     pub was_running: bool,
     pub login_entry_present: bool,
 }
@@ -63,7 +63,7 @@ impl std::fmt::Display for ControlError {
     }
 }
 
-pub(super) fn quit(path: &Path) -> Result<QuitState, String> {
+pub(crate) fn quit(path: &Path) -> Result<QuitState, String> {
     let bytes = control(path, &["--quit"]).map_err(|error| error.to_string())?;
     serde_json::from_slice(&bytes)
         .map_err(|error| format!("invalid ck-menu --quit report: {error}"))
@@ -152,6 +152,22 @@ pub(super) fn launch_warning(path: &Path) -> Option<String> {
     })
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn restart_after_quit(path: &Path, before: QuitState) -> Option<String> {
+    let warning = if before.was_running && desktop_session::current() == DesktopSession::Ready {
+        launch_warning(path)?
+    } else {
+        manual_launch(path)
+    };
+    if before.login_entry_present {
+        // Preserve the usual sign-in notice, but leave the actual launch failure in the log.
+        tracing::debug!(%warning, "menu not restarted");
+        Some("The CortexKit menu was not started. It opens at the next sign-in.".into())
+    } else {
+        Some(warning)
+    }
+}
+
 pub(super) fn manual_launch(path: &Path) -> String {
     let command = launch_command(path);
     let words = std::iter::once(command.get_program()).chain(command.get_args());
@@ -200,6 +216,8 @@ fn launch_command(path: &Path) -> Command {
 
 fn launch(path: &Path) -> Result<(), String> {
     let mut command = launch_command(path);
+    #[cfg(target_os = "linux")]
+    desktop_session::prepare_launch(&mut command).map_err(|error| error.to_string())?;
     #[cfg(target_os = "macos")]
     if menu_bundle(path).is_some() {
         let output = command
@@ -235,7 +253,7 @@ pub(super) fn menu_bundle(path: &Path) -> Option<&Path> {
     super::app_bundle::AppBundle::Menu.containing_bundle(path)
 }
 
-pub(super) fn is_menu_program(path: &Path) -> bool {
+pub(crate) fn is_menu_program(path: &Path) -> bool {
     path.file_name()
         .is_some_and(|name| name == components::platform_binary(MENU_BINARY).as_str())
 }

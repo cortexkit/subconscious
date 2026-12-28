@@ -89,6 +89,14 @@ impl Unfinished {
     }
 }
 
+/// Whether the installer has placed `ck` and nothing else happened since. Its
+/// journal stays open for the Setup that it starts, so to that Setup nothing
+/// was cut off.
+pub fn waits_for_setup(root: &Path) -> Result<bool, String> {
+    let manifest = root.join("installer-manifest.json");
+    Ok(Journal::active(&manifest)?.is_some_and(|active| active.handed_over))
+}
+
 /// Look at the journal in the install at `root`, and change nothing.
 pub fn unfinished(root: &Path) -> Result<Option<Unfinished>, String> {
     let manifest = root.join("installer-manifest.json");

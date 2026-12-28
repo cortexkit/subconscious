@@ -1,4 +1,5 @@
 use super::*;
+use crate::config_store::approvers::WaitingKey;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use p256::ecdsa::SigningKey;
 use serde_json::{json, Value};
@@ -45,6 +46,146 @@ fn pairing(store: &mut ConfigStore, device: u8, time: u64) {
 
 fn body(rig: &Rig) -> Value {
     serde_json::from_slice::<Value>(&rig.bytes()).unwrap()["body"].clone()
+}
+
+fn waiting(store: &mut ConfigStore) -> WaitingKey {
+    let list = store.body().unwrap().approvers.as_ref().unwrap();
+    let id = list.keys.keys().next().unwrap();
+    WaitingKey::new(list, id).unwrap()
+}
+
+#[test]
+fn approver_question_cannot_take_a_removed_reoffered_or_repaired_key() {
+    for action in ["end", "reoffer", "repair"] {
+        let rig = Rig::new();
+        let mut store = rig.open(true);
+        take_over(&mut store, vec![]);
+        let key = phone(2, 2);
+        assert_eq!(
+            store.offer_approver(key.clone(), |_| false, 10),
+            Ok(ListedState::Waits)
+        );
+        let asked = waiting(&mut store);
+        store
+            .end_approver(EndWhat::DeviceKey(device_key(2)))
+            .unwrap();
+        if action != "end" {
+            let mut offered = key;
+            if action == "repair" {
+                offered.pairing_id = Some("new-pairing".into());
+            }
+            assert_eq!(
+                store.offer_approver(offered, |_| false, 10),
+                Ok(ListedState::Waits)
+            );
+        }
+        assert_eq!(
+            store.answer_waiting_key(&asked, true),
+            Ok(false),
+            "{action}"
+        );
+        assert_eq!(
+            store.answer_waiting_key(&asked, false),
+            Ok(false),
+            "{action}"
+        );
+        assert_eq!(
+            take_over(&mut store, vec![]).keys.len(),
+            usize::from(action != "end")
+        );
+    }
+}
+
+#[test]
+fn approver_question_refusal_removes_key_until_new_offer_and_yes_is_durable() {
+    let rig = Rig::new();
+    let mut store = rig.open(true);
+    take_over(&mut store, vec![]);
+    let mut key = phone(2, 2);
+    key.name = Some(format!("\n{}é", "a".repeat(127)));
+    assert_eq!(
+        store.offer_approver(key.clone(), |_| false, 10),
+        Ok(ListedState::Waits)
+    );
+    let asked = waiting(&mut store);
+    assert_eq!(asked.key.name.as_deref(), Some("a".repeat(127).as_str()));
+    drop(store);
+    let mut store = rig.open(true);
+    assert_eq!(waiting(&mut store).identity(), asked.identity());
+    assert_eq!(store.answer_waiting_key(&asked, false), Ok(true));
+    assert!(take_over(&mut store, vec![]).keys.is_empty());
+    assert_eq!(store.answer_waiting_key(&asked, true), Ok(false));
+    assert_eq!(
+        store.offer_approver(key, |_| false, 10),
+        Ok(ListedState::Waits)
+    );
+    let next = waiting(&mut store);
+    assert_ne!(next.identity(), asked.identity());
+    assert_eq!(store.answer_waiting_key(&next, true), Ok(true));
+    let mut store = rig.open(true);
+    let list = store.body().unwrap().approvers.as_ref().unwrap();
+    assert!(next.key.matches_taken(next.current(list).unwrap()));
+}
+
+/// An older Connected Devices didn't record whether the vault holds its key.
+#[test]
+fn approver_key_only_loses_by_a_change_of_its_kind() {
+    let own = |kind| {
+        let mut key = phone(2, 2);
+        (key.kind, key.device_key, key.pairing_id) = (kind, None, None);
+        key
+    };
+    let rig = Rig::new();
+    let mut store = rig.open(true);
+    let reply = take_over(&mut store, vec![own(ApproverKind::Local)]);
+    assert_eq!(reply.keys[0].state, ListedState::Taken);
+    let steps = [
+        (ApproverKind::Local, ListedState::Taken),
+        (ApproverKind::Vault, ListedState::Waits),
+        (ApproverKind::Local, ListedState::Waits),
+    ];
+    for (kind, state) in steps {
+        assert_eq!(store.offer_approver(own(kind), |_| true, 10), Ok(state));
+    }
+    drop(store);
+    let list = take_over(&mut rig.open(true), vec![]).keys;
+    assert_eq!(list.len(), 1);
+    assert_eq!(
+        (list[0].kind, list[0].state),
+        (ApproverKind::Vault, ListedState::Waits)
+    );
+}
+
+#[test]
+fn approver_reset_starts_empty_and_never_takes_over_again() {
+    let rig = Rig::new();
+    let mut store = rig.open(true);
+    take_over(&mut store, vec![phone(2, 2)]);
+    pairing(&mut store, 3, 10);
+    let request =
+        serde_json::to_vec(&TakeOverRequest::new(device_key(8), vec![phone(2, 2)])).unwrap();
+    assert_eq!(
+        store.take_over_approvers(&request, 10),
+        Err(approver::COMPUTER_CHANGED)
+    );
+    assert_eq!(
+        store.reset_approvers(&device_key(0), device_key(8), 11),
+        Ok(false)
+    );
+    assert_eq!(
+        store.reset_approvers(&device_key(1), device_key(8), 11),
+        Ok(true)
+    );
+    let mut store = rig.open(true);
+    let reply = store.take_over_approvers(&request, 12).unwrap();
+    assert_eq!(reply.result, TakeOverResult::AlreadyTaken);
+    assert!(reply.keys.is_empty());
+    assert!(reply.open_devices.is_empty());
+    assert!(reply.notice.is_none());
+    assert_eq!(
+        store.offer_approver(phone(3, 3), |_| false, 12),
+        Ok(ListedState::Waits)
+    );
 }
 
 #[test]

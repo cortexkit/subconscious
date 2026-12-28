@@ -1110,14 +1110,16 @@ async fn script_local_with_errors(
                 )
                 .await;
                 // A look for a restore that gave up while another session was served.
-                use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset};
+                use std::io::ErrorKind::{
+                    BrokenPipe, ConnectionAborted, ConnectionReset, NotConnected,
+                };
                 use subc_transport::AuthError;
                 let hung_up = match &known {
                     Err(AuthError::UnexpectedEof { .. }) => true,
                     Err(AuthError::Io { source, .. }) => {
                         matches!(
                             source.kind(),
-                            BrokenPipe | ConnectionAborted | ConnectionReset
+                            BrokenPipe | ConnectionAborted | ConnectionReset | NotConnected
                         )
                     }
                     _ => false,

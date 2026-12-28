@@ -3,8 +3,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process,
-    sync::atomic::{AtomicBool, Ordering},
-    thread,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -17,7 +15,7 @@ use super::{
     app_bundle::AppBundle,
     config,
     desktop_session::{self, DesktopSession},
-    download_watch, file_modes,
+    file_modes,
     inspected_network::{self, Obstacle},
     inventory::Inventory,
     local_mcp,
@@ -33,6 +31,8 @@ use super::{
     upgrade_assets::PreparedUpgradeAsset,
     upgrade_prefetch, upgrade_workspace,
 };
+
+mod install_downloads;
 
 /// Digests of the two files involved in a managed placement.
 ///
@@ -432,15 +432,6 @@ impl ReleaseArtifactSource {
     }
 }
 
-/// Why a download failed: on its way, or at the file on this computer.
-enum DownloadError {
-    Network(String),
-    File(String),
-}
-
-/// What the download program printed, and the digest of the file.
-type Downloaded = (Vec<release_index::Said>, Result<String, DownloadError>);
-
 /// A release asset downloaded, digest-verified, and extracted into a temp dir
 /// that is removed on drop. `candidate` is the binary at the archive root.
 pub(super) struct FetchedCandidate {
@@ -540,48 +531,6 @@ impl ReleaseArtifactSource {
         self.place_recorded(component, binary, destination, inventory, true)
     }
 
-    pub(super) fn prefetch_install(
-        &mut self,
-        component: Component,
-        binary_home: &Path,
-        inventory: &Inventory,
-    ) -> Result<(), String> {
-        // Each program is unpacked while the next one downloads.
-        let mut waiting: Option<(&'static str, FetchedCandidate)> = None;
-        for binary in self.release_binaries(component)? {
-            let destination = desired_binary_path(binary_home, binary);
-            if destination.is_file()
-                && OWNED_BINARY_KINDS
-                    .iter()
-                    .any(|kind| inventory.owns_path(kind, &destination))
-            {
-                continue;
-            }
-            let last = waiting.take();
-            let next = self.download_candidate(component, binary, true, |source| {
-                source.unpack_ahead(component, last)
-            })?;
-            waiting = Some((binary, next));
-        }
-        self.unpack_ahead(component, waiting)
-    }
-
-    fn unpack_ahead(
-        &mut self,
-        component: Component,
-        downloaded: Option<(&'static str, FetchedCandidate)>,
-    ) -> Result<(), String> {
-        let Some((binary, mut candidate)) = downloaded else {
-            return Ok(());
-        };
-        self.unpack(component, binary, &mut candidate)?;
-        self.prefetched
-            .entry(component)
-            .or_default()
-            .insert(binary, candidate);
-        Ok(())
-    }
-
     fn take_candidate(
         &mut self,
         component: Component,
@@ -620,117 +569,6 @@ impl ReleaseArtifactSource {
         Ok(fetched)
     }
 
-    /// Download and check an archive on a second thread while `meanwhile` runs
-    /// on this one. Nothing is said about the download before `meanwhile` is
-    /// done, and if that fails, the download ends.
-    fn download_candidate(
-        &mut self,
-        component: Component,
-        binary: &str,
-        show_progress: bool,
-        meanwhile: impl FnOnce(&mut Self) -> Result<(), String>,
-    ) -> Result<FetchedCandidate, String> {
-        let archive_name = format!("{}-{}.zip", binary, self.target.label());
-        let started = self.lookup_asset(component, binary).and_then(|asset| {
-            let fetched = FetchedCandidate::workspace(binary, None)?;
-            #[cfg(unix)]
-            file_modes::create_new_file(&fetched.archive, 0o600)?;
-            Ok((asset, fetched))
-        });
-        let (asset, mut fetched) = match started {
-            Ok(started) => started,
-            Err(error) => {
-                meanwhile(self)?;
-                return Err(error);
-            }
-        };
-        let archive = fetched.archive.clone();
-        let progress = |done_bytes| {
-            if show_progress {
-                super::presentation::emit(super::presentation::SetupEvent::DownloadProgress {
-                    component,
-                    state: super::presentation::PartState::Working {
-                        phrase: "downloading".into(),
-                    },
-                    done_bytes: Some(done_bytes),
-                    total_bytes: Some(asset.bytes),
-                    redraw_terminal: false,
-                });
-            }
-        };
-        let expected = asset.sha256.to_ascii_lowercase();
-        let stop = AtomicBool::new(false);
-        let download = || {
-            let mut said = Vec::new();
-            let digest = release_index::download_beside(&asset.url, &archive, &stop, &mut said)
-                .map_err(DownloadError::Network)
-                .and_then(|()| {
-                    file_modes::set_new_file_mode(&archive, 0o600)
-                        .and_then(|()| digest_file(&archive))
-                        .map_err(DownloadError::File)
-                });
-            (said, digest)
-        };
-        let finish = |source: &Self, (said, digest): Downloaded| {
-            said.iter().for_each(release_index::Said::log);
-            let actual = digest.map_err(|error| match error {
-                DownloadError::Network(raw) => source.network_download_error(binary, &raw),
-                DownloadError::File(reason) => reason,
-            })?;
-            Ok::<_, String>((actual != expected).then(|| {
-                format!(
-                    "digest mismatch for {archive_name}: expected {expected} but downloaded {actual}"
-                )
-            }))
-        };
-        let mut say = |seen| match seen {
-            // The end is reported below, when the archive has been checked.
-            download_watch::Seen::Bytes(done) if done < asset.bytes => progress(done),
-            download_watch::Seen::Bytes(_) => {}
-            download_watch::Seen::StandsStill => {
-                super::messages::progress(download_watch::STANDS_STILL.into());
-            }
-        };
-        let first = thread::scope(|scope| {
-            let first = scope.spawn(download);
-            meanwhile(self).inspect_err(|_| stop.store(true, Ordering::Relaxed))?;
-            progress(0);
-            download_watch::follow(&archive, || first.is_finished(), &mut say);
-            Ok::<_, String>(first.join().unwrap_or_else(|_| {
-                let stopped = DownloadError::Network("it stopped".into());
-                (Vec::new(), Err(stopped))
-            }))
-        })?;
-        // A download can arrive damaged. One more try then saves the person a
-        // whole new run; a file that is wrong at its source fails again.
-        if let Some(damaged) = finish(self, first)? {
-            super::presentation::log(format!("{damaged}. Downloading it again."));
-            progress(0);
-            let again = download_watch::watched(&archive, download, &mut say)
-                .map_err(|_| self.network_download_error(binary, "it stopped"))?;
-            if let Some(damaged) = finish(self, again)? {
-                return Err(damaged);
-            }
-        }
-        let archive_bytes = fs::metadata(&archive)
-            .map_err(|error| format!("could not inspect {archive_name}: {error}"))?
-            .len();
-        if show_progress {
-            progress(archive_bytes);
-            let name = if component == Component::AlfonsoDesktop {
-                "Alfonso"
-            } else {
-                binary
-            };
-            println!(
-                "  downloaded and verified {name} ({})",
-                format_mebibytes(archive_bytes)
-            );
-        }
-        fetched.archive_sha256 = expected;
-        Ok(fetched)
-    }
-
     /// Unpack an archive that was downloaded and verified earlier. It stays
     /// where it is.
     pub(super) fn candidate_from(
@@ -752,29 +590,38 @@ impl ReleaseArtifactSource {
         binary: &str,
         fetched: &mut FetchedCandidate,
     ) -> Result<(), String> {
-        let bundle = AppBundle::in_package(self.target, binary, &fetched.archive)
-            .map_err(|error| format!("{binary}-{}.zip: {error}", self.target.label()))?;
+        Self::unpack_with(self.target, &mut *self.runner, component, binary, fetched)
+    }
+
+    fn unpack_with(
+        target: AlphaTarget,
+        runner: &mut dyn super::runtime::CommandRunner,
+        component: Component,
+        binary: &str,
+        fetched: &mut FetchedCandidate,
+    ) -> Result<(), String> {
+        let bundle = AppBundle::in_package(target, binary, &fetched.archive)
+            .map_err(|error| format!("{binary}-{}.zip: {error}", target.label()))?;
         let binary_name = if component == Component::AlfonsoDesktop {
             super::desktop::PROGRAM.to_owned()
         } else {
             platform_binary(binary)
         };
-        let archive_name = format!("{}-{}.zip", binary, self.target.label());
+        let archive_name = format!("{}-{}.zip", binary, target.label());
         let archive = fetched.archive.clone();
         let extracted = fetched.temp.join("extracted");
         let candidate = if let Some(bundle) = &bundle {
             #[cfg(unix)]
             file_modes::create_private_directory(&extracted)?;
-            super::app_bundle::extract(&archive, &extracted, &mut self.runner)?;
+            super::app_bundle::extract(&archive, &extracted, runner)?;
             fetched.notices = bundle.read_notices(&extracted)?;
             bundle.archive_executable(&extracted)
-        } else if cuda_bundle::applies(component, self.target, binary) {
-            let (cuda, notices) =
-                cuda_bundle::Bundle::extract(&archive, &extracted, self.target)
-                    .map_err(|error| format!("could not extract {archive_name}: {error}"))?;
+        } else if cuda_bundle::applies(component, target, binary) {
+            let (cuda, notices) = cuda_bundle::Bundle::extract(&archive, &extracted, target)
+                .map_err(|error| format!("could not extract {archive_name}: {error}"))?;
             fetched.cuda_bundle = Some(cuda);
             fetched.notices = notices;
-            extracted.join(cuda_bundle::worker_file(self.target))
+            extracted.join(cuda_bundle::worker_file(target))
         } else {
             fetched.notices = super::release_zip::extract(&archive, &extracted, &binary_name)
                 .map_err(|error| format!("could not extract {}: {error}", archive.display()))?;

@@ -31,6 +31,7 @@ mod definition;
 mod desktop;
 mod desktop_computer;
 mod desktop_session;
+mod download_batch;
 mod download_clock;
 mod download_watch;
 pub(crate) mod file_modes;
@@ -55,7 +56,7 @@ pub(crate) mod inspected_network;
 pub mod internet;
 mod interrupted;
 #[doc(hidden)]
-pub use interrupted::{unfinished, CutOff, Unfinished};
+pub use interrupted::{unfinished, waits_for_setup, CutOff, Unfinished};
 mod inventory;
 pub(crate) mod kept_app;
 mod key_list;

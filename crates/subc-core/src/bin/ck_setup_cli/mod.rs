@@ -15,6 +15,7 @@ use super::{
     ck_hub_setup, ck_startup, discover_connection_file, machine_cli, open_management,
     preview_rescan_restart_required, running_executable, safety_cli, setup_no_change_summary,
     setup_unavailable_message,
+    stack_cli::unfinished::Installation,
     vault_lock::{self, Vault},
     CkArgs, CkClient, CkError, Command,
 };
@@ -26,6 +27,7 @@ mod newer_parts;
 mod opening;
 mod operator_prompt;
 mod protection;
+mod questions;
 pub(super) mod recovery;
 pub(super) mod synapse;
 mod update_first;
@@ -452,10 +454,11 @@ async fn run_setup(
         None
     };
     let early_page = may_ask && !json && !request.dry_run;
+    let installation = opening::installation(request);
     // Let an unattended run refuse a locked vault before looking at other parts.
     let mut resuming = None;
     if early_page && stream.is_none() && expected_archive.is_none() && updated.is_none() {
-        if let Some(installation) = opening::installation(request) {
+        if let Some(installation) = installation {
             let mut left = opening::pending(
                 installation,
                 connection,
@@ -485,7 +488,7 @@ async fn run_setup(
             };
     }
     if resuming.is_none() && expected_archive.is_none() && updated.is_none() {
-        if let Some(installation) = opening::installation(request) {
+        if let Some(installation) = installation {
             resuming = Some(if early_page && stream.is_some() {
                 opening::pending(installation, connection, Some(&vault)).await
             } else {
@@ -493,6 +496,21 @@ async fn run_setup(
             });
         }
     }
+    let installed = matches!(installation, Some(Installation::Installed { vault: true }));
+    let pending_after_update = if installed
+        && updated.is_some()
+        && early_page
+        && !request.optional_components.is_empty()
+    {
+        opening::pending(
+            installation.expect("installed before update"),
+            connection,
+            Some(&vault),
+        )
+        .await
+    } else {
+        Vec::new()
+    };
     let backend = match (expected_archive, stream) {
         (Some(archive), Some(stream)) => setup::SetupBackend::current_for_bootstrap_handoff(
             program,
@@ -679,6 +697,11 @@ async fn run_setup(
     }
     check_restore_before_setup(connection, request, &plan).await?;
 
+    let questions = questions::FollowUps::for_request(
+        request,
+        installed,
+        resuming.as_deref().unwrap_or(&pending_after_update),
+    );
     let mut recovery = recovery::Offer::new(
         session,
         program,
@@ -756,6 +779,9 @@ async fn run_setup(
         session.important(line);
     }
     log_setup_outcomes(&plan);
+    if !json || stream.is_some() {
+        backend.show_kept_part_notices(request, &observed, &plan);
+    }
     if stream.is_some() {
         if let Some(line) = setup::parts_waiting_for_update(&observed, request) {
             presentation::emit(SetupEvent::StreamNote {
@@ -823,9 +849,11 @@ async fn run_setup(
     let has_synapse = !request.uninstall
         && !request.dry_run
         && !checks_program_files
-        && parts
-            .iter()
-            .any(|part| part.component == setup::Component::Synapse);
+        && (questions.pending_search_models
+            || questions.models
+                && parts
+                    .iter()
+                    .any(|part| part.component == setup::Component::Synapse));
     let has_vault = parts
         .iter()
         .any(|part| part.component == setup::Component::Claustrum)
@@ -860,8 +888,9 @@ async fn run_setup(
             }
             let joining = request.computer == Some(setup::SetupComputer::Additional);
             let recovery_result = async {
-                let recovery_done =
-                    !has_vault || recovery.at_vault_boundary(vault_installed, request.computer)?;
+                let recovery_done = !has_vault
+                    || !questions.recovery_key
+                    || recovery.at_vault_boundary(vault_installed, request.computer)?;
                 if joining {
                     if may_join && stream.is_none() {
                         // Pairing needs it: a person confirms it on this computer.
@@ -891,7 +920,15 @@ async fn run_setup(
             }
         }
         if let Some(check) = synapse {
-            synapse::offer(session, connection, may_offer_model, true, check).await?;
+            synapse::offer(
+                session,
+                connection,
+                may_offer_model,
+                true,
+                questions.models,
+                check,
+            )
+            .await?;
         }
         let mut safety =
             safety_cli::after_setup(connection, request, level, safety_interactive, session).await;
@@ -984,7 +1021,7 @@ async fn run_setup(
     // A new computer must join before the vault can see the other computer's key.
     // Ask before applying so a first computer can set up recovery at the vault step.
     let mut computer = request.computer;
-    if has_vault && plan.configures_message_bus() {
+    if has_vault && plan.configures_message_bus() && questions.computers {
         computer = computer.or_else(|| ask_computer(session, may_ask));
     }
     if let Some(paused) = paused {
@@ -997,6 +1034,9 @@ async fn run_setup(
     let replaced = backend.vault_replaced();
     let data_existed = backend.vault_data_existed();
     if let Err(error) = backend.apply_plan_with_vault_ready(&plan, request, || {
+        if !questions.recovery_key {
+            return Ok(());
+        }
         let existing = vault_existed_for_recovery(
             vault_installed,
             data_existed.load(Ordering::Relaxed),
@@ -1055,7 +1095,7 @@ async fn run_setup(
     if !request.uninstall {
         if bus_installed {
             session.freeze();
-            if !has_vault {
+            if !has_vault && questions.computers {
                 computer = computer.or_else(|| ask_computer(session, may_ask));
             }
         }
@@ -1085,14 +1125,27 @@ async fn run_setup(
             _ => {}
         }
     }
-    if has_vault && !request.uninstall && joining && !recovered_before_join {
+    if has_vault
+        && questions.recovery_key
+        && !request.uninstall
+        && joining
+        && !recovered_before_join
+    {
         if let Err(error) = recovery.after_join() {
             presentation::emit(SetupEvent::Summary { settings_path });
             return Err(recovery_error(&recovery, error));
         }
     }
     if let Some(check) = synapse {
-        synapse::offer(session, connection, may_offer_model, true, check).await?;
+        synapse::offer(
+            session,
+            connection,
+            may_offer_model,
+            true,
+            questions.models,
+            check,
+        )
+        .await?;
     }
     let mut safety =
         safety_cli::after_setup(connection, request, level, safety_interactive, session).await;
@@ -1392,7 +1445,7 @@ async fn run_choice_setup(
         // A model download may keep running in the daemon, but setup must
         // stop waiting for it once its own changes have committed.
         tokio::select! {
-            result = synapse::offer(session, connection, true, added_synapse, check) => result?,
+            result = synapse::offer(session, connection, true, added_synapse, true, check) => result?,
             () = async {
                 while !stopping() {
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;

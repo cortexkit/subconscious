@@ -7,6 +7,7 @@ use crate::{config_store::wall_time_ms, supervise::ACCOUNT_BRIDGE};
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone)]
 pub(crate) enum Question {
     Pairing(ApproverPairing),
     OwnKey(String),
@@ -23,36 +24,38 @@ impl Confirmation {
     pub(crate) async fn record(&self, connection: ConnectionId) -> Result<(), &'static str> {
         // The sender was verified before the prompt. A registration that was
         // replaced while the person answered cannot finish the question.
-        if !self.registry.upgrade().is_some_and(|registry| {
-            registry
-                .get_module(ACCOUNT_BRIDGE)
-                .ok()
-                .flatten()
-                .is_some_and(|registration| registration.connection_id == connection)
-        }) {
-            return Err(SENDER_NOT_ALLOWED);
-        }
-        match &self.question {
-            Question::Pairing(pairing) => {
-                let runtime = self
-                    .runtime
-                    .as_ref()
-                    .and_then(std::sync::Weak::upgrade)
-                    .ok_or(STORE_UNAVAILABLE)?;
-                let pairing = pairing.clone();
-                tokio::task::spawn_blocking(move || {
-                    runtime.update_approvers(|store| {
+        let registry = self.registry.upgrade().ok_or(SENDER_NOT_ALLOWED)?;
+        let runtime = self
+            .runtime
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .ok_or(STORE_UNAVAILABLE)?;
+        let question = self.question.clone();
+        let own_keys = self.own_keys.clone();
+        tokio::task::spawn_blocking(move || {
+            runtime.update_approvers(|store| {
+                if !registry
+                    .get_module(ACCOUNT_BRIDGE)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|r| r.connection_id == connection)
+                    || registry.approver_registration_needs_restart(ACCOUNT_BRIDGE, connection)
+                {
+                    return Err(SENDER_NOT_ALLOWED);
+                }
+                match question {
+                    Question::Pairing(pairing) => {
                         store.confirm_approver_pairing(pairing, wall_time_ms())
-                    })
-                })
-                .await
-                .map_err(|_| STORE_UNAVAILABLE)?
-            }
-            Question::OwnKey(fingerprint) => {
-                self.own_keys.remember(fingerprint.clone());
-                Ok(())
-            }
-        }
+                    }
+                    Question::OwnKey(fingerprint) => {
+                        own_keys.remember(fingerprint);
+                        Ok(())
+                    }
+                }
+            })
+        })
+        .await
+        .map_err(|_| STORE_UNAVAILABLE)?
     }
 }
 
@@ -82,10 +85,19 @@ impl OwnKeys {
             .get(fingerprint)
             .is_some_and(|expiry| StdInstant::now() < *expiry)
     }
+
+    fn clear(&self) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    }
 }
 
 fn read<T: DeserializeOwned>(frame: &Frame) -> Result<T, &'static str> {
     serde_json::from_slice(&frame.body).map_err(|_| KEY_INVALID)
+}
+
+#[derive(serde::Deserialize)]
+struct Computer {
+    computer: String,
 }
 
 fn refuse(frame: &Frame, code: &'static str) -> Result<Vec<Frame>, RouterError> {
@@ -155,24 +167,47 @@ impl ControlHandler {
             match op.as_str() {
                 TAKE_OVER_OP => {
                     let result = runtime.update_approvers(|store| {
-                        store.take_over_approvers(&frame.body, wall_time_ms())
-                    });
-                    if let Ok(body) = result {
-                        let response =
-                            control_response_body_frame(&frame, &body, "take-over reply")?;
-                        handler
+                        if handler
                             .registry
-                            .note_approver_take_over(ACCOUNT_BRIDGE, connection);
-                        Ok(vec![response])
-                    } else {
-                        reply(&frame, result)
-                    }
+                            .approver_registration_needs_restart(ACCOUNT_BRIDGE, connection)
+                        {
+                            return Err(COMPUTER_CHANGED);
+                        }
+                        let result = store.take_over_approvers(&frame.body, wall_time_ms());
+                        if result == Err(COMPUTER_CHANGED)
+                            && handler
+                                .registry
+                                .note_approver_computer_changed(ACCOUNT_BRIDGE, connection)
+                        {
+                            if let Ok(Computer { computer }) = read(&frame) {
+                                let handler = handler.clone();
+                                tokio::spawn(async move {
+                                    handler
+                                        .ask_to_reset_approver_list(connection, computer)
+                                        .await
+                                });
+                            }
+                        }
+                        if result.is_ok() {
+                            handler
+                                .registry
+                                .note_approver_take_over(ACCOUNT_BRIDGE, connection);
+                        }
+                        result
+                    });
+                    reply(&frame, result)
                 }
                 OFFER_OP => reply(
                     &frame,
                     read::<OfferRequest>(&frame).and_then(|request| {
                         runtime
                             .update_approvers(|store| {
+                                if !handler
+                                    .registry
+                                    .approver_take_over_answered(ACCOUNT_BRIDGE, connection)
+                                {
+                                    return Err(TAKE_OVER_FIRST);
+                                }
                                 store.offer_approver(
                                     request.device,
                                     |key| handler.approver_own_keys.confirmed(key),
@@ -186,7 +221,15 @@ impl ControlHandler {
                     &frame,
                     read::<EndRequest>(&frame).and_then(|request| {
                         runtime
-                            .update_approvers(|store| store.end_approver(request.what))
+                            .update_approvers(|store| {
+                                if !handler
+                                    .registry
+                                    .approver_take_over_answered(ACCOUNT_BRIDGE, connection)
+                                {
+                                    return Err(TAKE_OVER_FIRST);
+                                }
+                                store.end_approver(request.what)
+                            })
                             .map(EndReply::new)
                     }),
                 ),
@@ -204,5 +247,58 @@ impl ControlHandler {
         })
         .await
         .map_err(|error| RouterError::backend(0, 0, error.to_string()))?
+    }
+
+    async fn ask_to_reset_approver_list(&self, connection: ConnectionId, computer: String) {
+        let Some(runtime) = self.config_runtime.clone() else {
+            return;
+        };
+        let Some(previous) = runtime
+            .read_approvers()
+            .map(|list| list.computer.clone())
+            .filter(|old| *old != computer)
+        else {
+            return;
+        };
+        if !self
+            .forwarding
+            .operator_confirms()
+            .ask_to_reset_approvers()
+            .await
+        {
+            return;
+        }
+        let Ok(_lifecycle) = self
+            .supervisor
+            .lifecycle_operation(Some(ACCOUNT_BRIDGE))
+            .await
+        else {
+            return;
+        };
+        let Some(module) = self.supervisor.get(ACCOUNT_BRIDGE) else {
+            return;
+        };
+        let handler = self.clone();
+        let reset = tokio::task::spawn_blocking(move || {
+            runtime.update_approvers(|store| {
+                if !handler.approver_sender_allowed(connection) {
+                    return Err(SENDER_NOT_ALLOWED);
+                }
+                let reset = store.reset_approvers(&previous, computer, wall_time_ms())?;
+                if reset {
+                    handler.approver_own_keys.clear();
+                    handler
+                        .registry
+                        .note_approver_reset(ACCOUNT_BRIDGE, connection);
+                }
+                Ok(reset)
+            })
+        })
+        .await;
+        if matches!(reset, Ok(Ok(true))) {
+            if let Err(error) = module.restart_for_module("approval list ready").await {
+                tracing::warn!(target: "subc_daemon::operator_confirm", %error, "Connected Devices could not register again after the approval list was reset");
+            }
+        }
     }
 }

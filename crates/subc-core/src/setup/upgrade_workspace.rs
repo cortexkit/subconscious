@@ -46,6 +46,37 @@ pub(super) fn temporary_folder() -> PathBuf {
     temp
 }
 
+pub(super) fn download_lanes(sizes: impl Iterator<Item = u64>) -> usize {
+    let temp = temporary_folder();
+    #[cfg(target_os = "linux")]
+    if in_memory(&temp) {
+        return 1;
+    }
+    download_lanes_for(
+        sizes,
+        subc_os::host::disk_space(&temp).map(|s| s.free_bytes),
+    )
+}
+
+pub(super) fn download_lanes_for(mut sizes: impl Iterator<Item = u64>, free: Option<u64>) -> usize {
+    // The release list has no unpacked sizes. The extra three archives are
+    // bounded; leave room for extraction too, without treating it as guaranteed.
+    const EXTRACTION_HEADROOM: u64 = 4;
+    let needed = sizes
+        .try_fold(0_u64, |sum, bytes| {
+            (bytes != 0).then(|| sum.checked_add(bytes)).flatten()
+        })
+        .and_then(|sum| sum.checked_mul(EXTRACTION_HEADROOM));
+    if free
+        .zip(needed)
+        .is_some_and(|(free, needed)| free >= needed)
+    {
+        4
+    } else {
+        1
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn on_disk(temp: PathBuf, disk: &Path, in_memory: impl Fn(&Path) -> bool) -> PathBuf {
     if in_memory(&temp) && disk.is_dir() && !in_memory(disk) {
@@ -256,6 +287,19 @@ mod tests {
 
     use super::*;
     use cortexkit_test_support::ScratchDir;
+
+    #[test]
+    fn parallel_downloads_reserve_room_for_extraction_and_need_known_sizes() {
+        let sizes = [37, 63];
+        assert_eq!(download_lanes_for(sizes.into_iter(), Some(400)), 4);
+        assert_eq!(download_lanes_for(sizes.into_iter(), Some(399)), 1);
+        assert_eq!(download_lanes_for(sizes.into_iter(), None), 1);
+        assert_eq!(download_lanes_for([0, 63].into_iter(), Some(400)), 1);
+        assert_eq!(
+            download_lanes_for([u64::MAX, 1].into_iter(), Some(u64::MAX)),
+            1
+        );
+    }
 
     fn folder(at: &Path, name: &str) -> PathBuf {
         let folder = at.join(name);

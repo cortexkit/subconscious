@@ -26,7 +26,7 @@ pub(super) fn installation(request: &SetupRequest) -> Option<Installation> {
     if request.first_install || request.uninstall || request.choose || request.convert.is_some() {
         return None;
     }
-    unfinished::installation().filter(|state| !matches!(state, Installation::NothingToSay))
+    unfinished::installation_at_setup().filter(|state| !matches!(state, Installation::NothingToSay))
 }
 
 pub(super) async fn pending(

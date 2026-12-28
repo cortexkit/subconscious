@@ -2,6 +2,20 @@ use std::collections::VecDeque;
 
 use super::*;
 
+#[test]
+fn continue_prompt_is_flushed_at_the_start_of_its_own_terminal_row() {
+    let mut output = io::BufWriter::new(Vec::new());
+    write_continue_prompt(&mut output).unwrap();
+    let mut terminal = vt100::Parser::new(4, 30, 0);
+    terminal.process(b"The command did not finish.");
+    terminal.process(output.get_ref());
+    assert_eq!(
+        terminal.screen().contents(),
+        "The command did not finish.\nPress Enter to go on."
+    );
+    assert_eq!(terminal.screen().cursor_position(), (2, 0));
+}
+
 const BOX: &str = "02d449a31fbb267c8f352e9968a79e3e";
 const PC: &str = "84126d0dd850199be29021aadbaee68c";
 
@@ -16,6 +30,7 @@ struct Fake<'a> {
     notices: Vec<String>,
     cannot_confirm: Option<&'static str>,
     has_nothing: bool,
+    bus_is_configured: bool,
     /// Where the hub is after the join.
     hub_source: Value,
 }
@@ -41,6 +56,7 @@ impl<'a> Fake<'a> {
             notices: Vec::new(),
             cannot_confirm: None,
             has_nothing: false,
+            bus_is_configured: true,
             hub_source: json!("peer"),
         }
     }
@@ -60,7 +76,12 @@ impl Join for Fake<'_> {
     }
 
     async fn hub(&mut self, _: &Value) -> ck_hub::SetupHub {
+        assert!(self.bus_is_configured);
         self.hub.take().unwrap_or_default()
+    }
+
+    fn bus_is_configured(&self) -> bool {
+        self.bus_is_configured
     }
 
     async fn has_nothing(&mut self) -> bool {
@@ -85,6 +106,18 @@ impl Join for Fake<'_> {
     fn cannot_confirm(&mut self) -> Option<String> {
         self.cannot_confirm.map(str::to_owned)
     }
+}
+
+#[tokio::test]
+async fn setup_does_not_offer_or_start_a_join_without_a_configured_bus() {
+    let mut flow = Fake::new("connected", 1, &[0], &[0]);
+    flow.bus_is_configured = false;
+    flow.has_nothing = true;
+    let line = join(&mut flow).await;
+    assert_eq!(flow.questions.len(), 1, "only the pairing question");
+    assert_eq!(flow.commands, [["callosum", "pair", "--computer", BOX]]);
+    assert_eq!(flow.notices, [NO_BUS]);
+    assert!(line.contains("join the hub"), "{line}");
 }
 
 #[tokio::test]
@@ -442,7 +475,7 @@ async fn join_skips_completed_steps_and_can_choose_an_unknown_hub() {
         joined: true,
     };
     flow.hub = Some(on_hub(&paired));
-    let done = "Joined your other computers. This computer is on Studio PC's message hub.";
+    let done = "Joined your other computers. This computer already uses Studio PC's message hub.";
     assert_eq!(join(&mut flow).await, done);
     assert!(flow.questions.is_empty());
     assert!(flow.commands.is_empty());
@@ -452,7 +485,7 @@ async fn join_skips_completed_steps_and_can_choose_an_unknown_hub() {
     flow.hub = Some(on_hub(&paired));
     assert_eq!(
         join(&mut flow).await,
-        "This computer is on Studio PC's message hub. Join your other computers: pair with Build box. Run `ck setup join` to finish."
+        "This computer already uses Studio PC's message hub. Join your other computers: pair with Build box. Run `ck setup join` to finish."
     );
 
     let mut flow = Fake::new("connected", 0, &[1, 0], &[0]);
@@ -460,7 +493,10 @@ async fn join_skips_completed_steps_and_can_choose_an_unknown_hub() {
         paired,
         ..Default::default()
     });
-    assert_eq!(join(&mut flow).await, done);
+    assert_eq!(
+        join(&mut flow).await,
+        "Joined your other computers. This computer is on Studio PC's message hub."
+    );
     assert_eq!(
         flow.questions[0].choices,
         ["Build box", "Studio PC", "Skip"]

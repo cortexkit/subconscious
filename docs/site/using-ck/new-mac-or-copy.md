@@ -1,11 +1,26 @@
 ---
 title: A new Mac or a copied computer
-description: What CortexKit does after Migration Assistant or a clone, and how to choose which computer counts.
+description: What CortexKit does after Migration Assistant or on a copied computer, and how to choose which computer counts.
 ---
 
-Migration Assistant copies CortexKit with everything in it. So does a clone of a virtual computer. Two computers that take themselves for the same one harm each other: sign-ins end, and messages can get lost. So CortexKit runs nothing on the copy until you have said which computer counts.
+Migration Assistant copies CortexKit with everything in it. So does a copy of your home folder on another computer. Two computers that take themselves for the same one harm each other: sign-ins end, and messages can get lost. So CortexKit runs nothing on the copy until you have said which computer counts.
 
 This works from core 0.25.55 on, and only if CortexKit ran on the old computer in that version at least once before you made the copy. If it's older there, run `ck upgrade` on the old computer first. If you have already copied an older version, see [Known limits](../troubleshooting/known-limits.md#more-than-one-computer).
+
+### Clones of a virtual computer
+
+CortexKit knows a computer by the ID that its system has. A clone of a virtual Linux or Windows computer has the same ID as the original, so CortexKit can't tell the two apart and runs on both. Give the clone an ID of its own before you connect it to the network:
+
+- **Linux:** run these commands, then restart the clone:
+
+  ```sh
+  sudo rm /etc/machine-id
+  sudo systemd-machine-id-setup
+  ```
+
+- **Windows:** prepare the original with Microsoft's `sysprep /generalize` before you clone it.
+
+After that, CortexKit asks on the clone which computer counts, as below.
 
 ## On the copy
 

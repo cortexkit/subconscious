@@ -112,6 +112,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Moving to a new Mac with Migration Assistant, from an older version.** Since core 0.25.55, CortexKit notices that it was copied and [asks which computer counts](../using-ck/new-mac-or-copy.md). It can't notice it if the old Mac never ran that version. So run `ck upgrade` on the old Mac before you start the copy. If you have copied an older version already, use CortexKit on one of the two Macs only: run `ck setup --uninstall` on the other one. Your settings and data stay there. If both have run already, `ck health` says that another computer uses this computer's identity.
 
+**A clone of a virtual Linux or Windows computer.** It has the same system ID as the original, so CortexKit can't tell the two apart and runs on both. They then harm each other: sign-ins end, and messages can get lost. [Give the clone an ID of its own](../using-ck/new-mac-or-copy.md#clones-of-a-virtual-computer) before you connect it to the network. CortexKit then asks on it which computer counts.
+
 **Joining two computers that were each used on their own.** Joining keeps the plugins and personas of your main computer. Those that you had installed only on the other one go away, together with their connections and rules, even when Alfonso says that nothing is deleted. Before you join, install on your main computer what you want to keep.
 
 **Unpairing a phone.** The phone then says that it can't reach your computer. It doesn't say yet that you unpaired it. It has no access any more; to use it again, pair it anew.

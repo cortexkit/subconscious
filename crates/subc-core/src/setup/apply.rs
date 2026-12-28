@@ -962,7 +962,8 @@ impl SetupBackend {
         .iter()
         .map(|kind| self.inventory.paths_for_kind(kind).len())
         .sum::<usize>()
-            + super::callosum::owned_profiles(&self.inventory).count();
+            + super::callosum::owned_profiles(&self.inventory).count()
+            + super::path_entries::recorded(&self.inventory).count();
         observed.permissions_need_tightening = self.permissions_need_tightening()?;
         if !selected.is_empty() {
             self.observe_module_steps(request, &release_index, &mut observed);
@@ -1608,6 +1609,7 @@ impl SetupBackend {
             };
             let mut lines = self.kept_folder_lines();
             lines.extend(report.kept_app_lines());
+            lines.extend(super::path_entries::after_uninstall(&mut self.inventory));
             super::presentation::emit(super::presentation::SetupEvent::UninstallSummary { lines });
             // Still list individual files in the terminal transcript.
             super::presentation::important("retained after uninstall:");

@@ -1,4 +1,5 @@
 use super::{bootstrap, files, transaction::Transaction, Action, Step, Undo, UserPath};
+use crate::setup::path_entries::{Edit, REGISTRY};
 use serde_json::{Map, Value};
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -75,7 +76,7 @@ pub(in crate::setup) fn from_bootstrap(manifest: &Path, running: &Path) -> Resul
             transaction.journal().done(index)?;
         }
         inventory.record(
-            "user-path-registry",
+            REGISTRY,
             cmd,
             Map::from_iter([
                 (
@@ -174,6 +175,60 @@ fn prepend(directory: &Path, old: Option<&UserPath>) -> Result<UserPath, String>
     Ok(UserPath { expandable, units })
 }
 
+pub(in crate::setup) fn remove(directory: &Path, root: &Path) -> Edit {
+    if directory != root.join("cmd") && directory != root.join("bin") {
+        return Edit::Kept(format!(
+            "Kept the user PATH entry for {} because it is outside the installation.",
+            directory.display()
+        ));
+    }
+    remove_entry(directory, read, |value| set(Some(value)))
+}
+
+fn remove_entry(
+    directory: &Path,
+    mut read: impl FnMut() -> Result<Option<UserPath>, String>,
+    write: impl FnOnce(&UserPath) -> Result<(), String>,
+) -> Edit {
+    let attempt = || {
+        let Some(before) = read()? else {
+            return Ok(Edit::Absent);
+        };
+        let command = directory.as_os_str().encode_wide().collect::<Vec<_>>();
+        let separator = u16::from(b';');
+        let mut entries: Vec<_> = before.units.split(|&unit| unit == separator).collect();
+        let mut exact = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| **entry == command);
+        let Some((index, _)) = exact.next() else {
+            return Ok(Edit::Absent);
+        };
+        // The installer writes one entry. Two identical entries cannot be
+        // told apart, including after an interruption between edit and commit.
+        if exact.next().is_some() {
+            return Err("the user PATH contains duplicate entries for this folder".into());
+        }
+        entries.remove(index);
+        let after = UserPath {
+            expandable: before.expandable,
+            units: entries.join(&separator),
+        };
+        if read()?.as_ref() != Some(&before) {
+            return Err("the user PATH changed while uninstall was reading it".into());
+        }
+        write(&after)?;
+        Ok::<_, String>(Edit::Removed)
+    };
+    attempt().unwrap_or_else(|error| {
+        crate::setup::presentation::log(error);
+        Edit::Kept(format!(
+            "Could not update the Windows user PATH. Remove the entry for {} from your user PATH.",
+            directory.display()
+        ))
+    })
+}
+
 fn states(step: &Step) -> Result<(&Option<UserPath>, &Option<UserPath>), String> {
     let Action::UserPath { before, after } = &step.action else {
         return Err("expected a Windows PATH step".into());
@@ -250,6 +305,72 @@ fn should_restore(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uninstall_removes_one_windows_entry_without_rewriting_the_other_units() {
+        use std::cell::RefCell;
+
+        let folder = Path::new(r"C:\Users\Jürgen\CortexKit\cmd");
+        for expandable in [true, false] {
+            let prefix: Vec<_> = r"C:\first;%USERPROFILE%\bin;;".encode_utf16().collect();
+            let suffix: Vec<_> =
+                r#";  "C:\space folder" ;"#.encode_utf16().chain([0xd800]).collect();
+            let mut initial = prefix.clone();
+            initial.extend(folder.as_os_str().encode_wide());
+            initial.extend(&suffix);
+            let path = RefCell::new(Some(UserPath {
+                expandable,
+                units: initial,
+            }));
+            let remove = || {
+                remove_entry(
+                    folder,
+                    || Ok(path.borrow().clone()),
+                    |new| {
+                        *path.borrow_mut() = Some(new.clone());
+                        Ok(())
+                    },
+                )
+            };
+            assert!(matches!(remove(), Edit::Removed));
+            let expected = [prefix.as_slice(), &suffix[1..]].concat();
+            assert_eq!(
+                path.borrow().as_ref(),
+                Some(&UserPath {
+                    expandable,
+                    units: expected
+                })
+            );
+            assert!(matches!(remove(), Edit::Absent));
+        }
+    }
+
+    #[test]
+    fn uninstall_does_not_remove_an_ambiguous_or_differently_spelled_windows_entry() {
+        let folder = Path::new(r"C:\CortexKit\cmd");
+        let current = |text| {
+            Some(UserPath::from(UserPathValue::Expandable(OsString::from(
+                text,
+            ))))
+        };
+        assert!(matches!(
+            remove_entry(
+                folder,
+                || Ok(current(r"c:/cortexkit/cmd/")),
+                |_| panic!("a person's entry must stay")
+            ),
+            Edit::Absent
+        ));
+        let twice = current(r"C:\CortexKit\cmd;C:\CortexKit\cmd");
+        assert!(matches!(
+            remove_entry(
+                folder,
+                || Ok(twice.clone()),
+                |_| panic!("cannot tell which entry CortexKit wrote")
+            ),
+            Edit::Kept(_)
+        ));
+    }
 
     #[test]
     fn the_path_entry_keeps_every_letter() {

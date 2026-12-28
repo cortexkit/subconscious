@@ -54,6 +54,36 @@ fn a_download_that_does_not_fit_says_so() {
 }
 
 #[test]
+fn clock_failure_in_an_upgrade_download_has_the_clock_cause_and_local_time() {
+    let detail = "curl: (60) SSL certificate problem: certificate has expired";
+    let (cause, sentence) = recorder::why_no_download(detail);
+    let envelope = crate::causes::one(cause).add_to_object(None);
+    crate::causes::tests::pin(&envelope, "network_clock_wrong");
+    assert!(super::super::download_clock::ClockWrong::from_sentence(&sentence).is_some());
+    assert!(!sentence.contains(detail));
+}
+
+#[test]
+fn clock_failure_in_the_upgrade_terminal_keeps_the_raw_error_in_the_log() {
+    let root = ScratchDir::new("upgrade-clock-failure");
+    let run = started(root.path());
+    let raw = "curl: (60) SSL certificate problem: certificate has expired";
+    let (cause, sentence) = recorder::why_no_download(raw);
+    run.log(raw);
+    run.error(
+        "download_failed",
+        &sentence,
+        true,
+        Some(raw),
+        &causes::one(cause),
+    );
+    let normal = run.failure_for_terminal(raw, false).unwrap();
+    assert!(normal.starts_with(&sentence));
+    assert!(!normal.contains(raw));
+    assert!(run.failure_for_terminal(raw, true).unwrap().contains(raw));
+}
+
+#[test]
 fn a_run_id_is_greater_than_the_last_one_after_the_clock_was_set_back() {
     let now = time("20261222T160000Z");
     let id = next_id(None, now).unwrap();

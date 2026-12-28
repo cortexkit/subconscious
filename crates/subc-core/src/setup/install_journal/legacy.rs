@@ -113,7 +113,7 @@ fn read_sidecar(path: &Path, target: &Path) -> Result<Option<Sidecar>, String> {
             let kind = row["kind"].as_str()?;
             let path = Path::new(row["path"].as_str()?);
             match kind {
-                "shell-profile-path" | "user-path-registry" => {}
+                _ if crate::setup::path_entries::entry(row).is_some() => {}
                 "legacy-cli-retirement" => {
                     let expected = row["sha256"]
                         .as_str()

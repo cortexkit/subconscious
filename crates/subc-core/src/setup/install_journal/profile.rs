@@ -2,6 +2,7 @@
 //! by its own markers, and refuses an ambiguous or malformed block.
 
 use super::{bootstrap, files, transaction::Transaction};
+use crate::setup::path_entries::{Edit, PROFILE};
 use serde_json::{Map, Value};
 use std::{
     env, fs, io,
@@ -55,7 +56,7 @@ fn apply(manifest: &Path, running: &Path, profile: &Path, fish: bool) -> Result<
             transaction.write(&path, &after, mode)?;
         }
         inventory.record(
-            "shell-profile-path",
+            PROFILE,
             &path,
             Map::from_iter([
                 ("begin_marker".into(), Value::String(BEGIN.into())),
@@ -186,22 +187,29 @@ pub(super) fn path_block(
     command_dir: &Path,
     fish: bool,
 ) -> Result<Vec<u8>, String> {
-    let dir = command_dir
-        .to_str()
-        .ok_or("command directory is not UTF-8")?;
-    let quoted = quote_path(dir, fish);
-    let command = if fish {
-        format!("set -gx PATH \"{quoted}\" $PATH")
-    } else {
-        format!("export PATH=\"{quoted}:$PATH\"")
-    };
+    let command = command(command_dir, fish).ok_or("command directory is not UTF-8")?;
     let adding = format!("{BEGIN}\n{command}\n{END}\n");
+    let mut updated = Vec::new();
+    if let Some(old) = marked_block(profile)? {
+        updated.extend(&profile[..old.start]);
+        updated.extend(adding.as_bytes());
+        updated.extend(&profile[old.end..]);
+    } else {
+        updated.extend(profile);
+        if !updated.is_empty() && !updated.ends_with(b"\n") {
+            updated.push(b'\n');
+        }
+        updated.extend(adding.as_bytes());
+    }
+    Ok(updated)
+}
+
+fn marked_block(profile: &[u8]) -> Result<Option<std::ops::Range<usize>>, String> {
     let mut begin = None;
     let mut removal = None;
     let mut position = 0;
     for terminated in profile.split_inclusive(|&byte| byte == b'\n') {
-        let line = terminated.strip_suffix(b"\n").unwrap_or(terminated);
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let line = line_text(terminated);
         let next = position + terminated.len();
         if line == BEGIN.as_bytes() {
             if begin.is_some() || removal.is_some() {
@@ -219,19 +227,78 @@ pub(super) fn path_block(
         return Err("malformed CortexKit PATH markers".into());
     }
 
-    let mut updated = Vec::new();
-    if let Some(old) = removal {
-        updated.extend(&profile[..old.start]);
-        updated.extend(adding.as_bytes());
-        updated.extend(&profile[old.end..]);
+    Ok(removal)
+}
+
+fn line_text(terminated: &[u8]) -> &[u8] {
+    let line = terminated.strip_suffix(b"\n").unwrap_or(terminated);
+    line.strip_suffix(b"\r").unwrap_or(line)
+}
+
+fn command(directory: &Path, fish: bool) -> Option<String> {
+    let quoted = quote_path(directory.to_str()?, fish);
+    Some(if fish {
+        format!("set -gx PATH \"{quoted}\" $PATH")
     } else {
-        updated.extend(profile);
-        if !updated.is_empty() && !updated.ends_with(b"\n") {
-            updated.push(b'\n');
+        format!("export PATH=\"{quoted}:$PATH\"")
+    })
+}
+
+pub(in crate::setup) fn remove(profile: &Path, root: &Path) -> Edit {
+    let attempt = || {
+        if !profile.is_absolute() {
+            return Err("the recorded shell file is not an absolute path".into());
         }
-        updated.extend(adding.as_bytes());
-    }
-    Ok(updated)
+        let path = resolve(profile)?;
+        let Some((before, mode)) = read_profile(&path)? else {
+            return Ok(Edit::Absent);
+        };
+        let changed = || {
+            Edit::Kept(format!(
+                "Kept the CortexKit PATH block in {} because it changed.",
+                profile.display()
+            ))
+        };
+        let range = match marked_block(&before) {
+            Ok(Some(range)) => range,
+            Ok(None) => return Ok(Edit::Absent),
+            Err(_) => return Ok(changed()),
+        };
+        let mut lines = before[range.clone()].split_inclusive(|&byte| byte == b'\n');
+        let body = lines.nth(1).map(line_text);
+        let expected = [root.join("cmd"), root.join("bin")]
+            .into_iter()
+            .flat_map(|dir| {
+                [false, true]
+                    .into_iter()
+                    .filter_map(move |fish| command(&dir, fish))
+            });
+        // The first installers used $HOME literally, before they read XDG_DATA_HOME.
+        let mut expected = expected.chain([
+            "export PATH=\"$HOME/.local/share/cortexkit/bin:$PATH\"".into(),
+            "set -gx PATH \"$HOME/.local/share/cortexkit/bin\" $PATH".into(),
+        ]);
+        if lines.count() != 1 || !expected.any(|command| body == Some(command.as_bytes())) {
+            return Ok(changed());
+        }
+        // An atomic rename can replace a read-only file. Respect its mode instead.
+        if mode & 0o222 == 0 {
+            return Err("the file is read-only".into());
+        }
+        let after = [&before[..range.start], &before[range.end..]].concat();
+        if read_profile(&path)?.as_ref() != Some(&(before, mode)) {
+            return Ok(changed());
+        }
+        crate::setup::file_modes::write_atomic(&path, &after, mode, 0o7777)?;
+        Ok::<_, String>(Edit::Removed)
+    };
+    attempt().unwrap_or_else(|error| {
+        crate::setup::presentation::log(error);
+        Edit::Kept(format!(
+            "Could not edit {}. Remove the PATH line between '{BEGIN}' and '{END}'.",
+            profile.display()
+        ))
+    })
 }
 
 fn quote_path(directory: &str, fish: bool) -> String {

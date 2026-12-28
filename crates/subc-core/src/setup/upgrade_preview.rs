@@ -363,6 +363,31 @@ pub fn list_failure(
 /// What a person reads when nothing can be planned. `detail` is the technical
 /// cause, which can name a proxy.
 pub fn plan_error_sentence(code: &str, detail: &str) -> Cow<'static, str> {
+    plan_error_description(code, detail).0
+}
+
+/// A clock failure must lead the terminal error even when no review is printed.
+#[doc(hidden)]
+pub fn clock_error_sentence(detail: &str) -> Option<String> {
+    Some(super::download_clock::ClockWrong::from_downloader(detail)?.sentence())
+}
+
+pub(super) fn plan_error_description(
+    code: &str,
+    detail: &str,
+) -> (Cow<'static, str>, cortexkit_causes::Cause) {
+    if let Some(clock) =
+        super::download_clock::ClockWrong::from_downloader(detail).filter(|_| code == "offline")
+    {
+        return (clock.sentence().into(), clock.cause());
+    }
+    (
+        plain_plan_error_sentence(code, detail),
+        plan_error_cause(code),
+    )
+}
+
+fn plain_plan_error_sentence(code: &str, detail: &str) -> Cow<'static, str> {
     if let Some(proxy) = proxy::explained(detail).filter(|_| code == "offline") {
         return format!("The list of updates couldn't be downloaded. {proxy}").into();
     }
@@ -430,11 +455,33 @@ pub fn answer(
 
 /// The `error` member of a dry run whose `plan` is null.
 pub fn plan_error(code: &str, detail: &str) -> Value {
-    let fields = json!({"code": code, "sentence": plan_error_sentence(code, detail)});
-    crate::causes::one(plan_error_cause(code)).add_to_object(Some(fields))
+    let (sentence, cause) = plan_error_description(code, detail);
+    let fields = json!({"code": code, "sentence": sentence});
+    crate::causes::one(cause).add_to_object(Some(fields))
 }
 
-pub(super) fn plan_error_cause(code: &str) -> cortexkit_causes::Cause {
+#[cfg(test)]
+#[test]
+fn clock_failure_in_an_upgrade_review_uses_the_same_code_for_the_app() {
+    let detail = "curl: (60) SSL certificate problem: certificate has expired";
+    let error = plan_error("offline", detail);
+    crate::causes::tests::pin(&error, "network_clock_wrong");
+    let sentence = error["sentence"].as_str().unwrap();
+    assert!(sentence.starts_with("This computer's clock may be wrong. It says "));
+    assert!(!sentence.contains(detail));
+    assert!(clock_error_sentence(detail)
+        .unwrap()
+        .starts_with("This computer's clock may be wrong."));
+    crate::causes::tests::pin(
+        &plan_error(
+            "offline",
+            "curl: (60) SSL: no alternative certificate subject name matches target hostname",
+        ),
+        "download_failed",
+    );
+}
+
+fn plan_error_cause(code: &str) -> cortexkit_causes::Cause {
     use crate::causes::{self, setup as words};
     causes::new(match code {
         "offline" => words::DOWNLOAD_FAILED,

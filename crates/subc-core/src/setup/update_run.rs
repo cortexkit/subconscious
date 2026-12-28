@@ -28,7 +28,7 @@ use super::{
     owner_control::{PromptEvent, PromptWatcher},
     presentation::{sorted, technical_detail, SetupLog},
     upgrade_backup::now_ms,
-    upgrade_preview::{name_waiting, plan_error_cause, plan_error_sentence, UpgradePreview},
+    upgrade_preview::{name_waiting, plan_error_description, UpgradePreview},
     waiting_app::APP_NEEDS_NEWER_SYSTEM,
     Recovered,
 };
@@ -355,10 +355,12 @@ impl UpdateRun {
 
     /// The same for a person at a terminal, with the reason and the file that has
     /// every step.
-    pub fn failure_for_terminal(&self, reason: &str) -> Option<String> {
+    pub fn failure_for_terminal(&self, reason: &str, verbose: bool) -> Option<String> {
         let state = self.state();
         let mut text = state.failure.clone()?;
-        text += &format!("\nReason: {}", reason.trim_start_matches("refusal: "));
+        if verbose || super::download_clock::ClockWrong::from_sentence(&text).is_none() {
+            text += &format!("\nReason: {}", reason.trim_start_matches("refusal: "));
+        }
         if let Some(log) = &state.log {
             text += &format!("\nDetails: {}", log.path().display());
         }
@@ -554,12 +556,13 @@ impl UpdateRun {
     /// report.
     pub fn stop_unplanned(&self, code: &str, detail: &str) {
         let retry = code == "offline";
+        let (sentence, cause) = plan_error_description(code, detail);
         self.stop(
             code,
-            &plan_error_sentence(code, detail),
+            &sentence,
             retry,
             Some(detail),
-            plan_error_cause(code).with_started("no"),
+            cause.with_started("no"),
         );
     }
 

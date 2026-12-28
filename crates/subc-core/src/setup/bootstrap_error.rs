@@ -6,7 +6,7 @@
 
 use std::{borrow::Cow, error::Error, fmt, io, path::Path};
 
-use super::proxy;
+use super::{download_clock::ClockWrong, proxy};
 use crate::causes::{self, setup as words};
 
 /// What a person reads when another installer holds the install lock.
@@ -39,6 +39,7 @@ pub struct BootstrapError {
     class: BootstrapErrorClass,
     detail: String,
     folder: Option<String>,
+    clock: Option<ClockWrong>,
 }
 
 impl BootstrapError {
@@ -47,6 +48,14 @@ impl BootstrapError {
             class,
             detail: detail.into(),
             folder: None,
+            clock: None,
+        }
+    }
+
+    pub(super) fn clock_wrong(detail: impl Into<String>, clock: ClockWrong) -> Self {
+        Self {
+            clock: Some(clock),
+            ..Self::new(BootstrapErrorClass::DownloadFailed, detail)
         }
     }
 
@@ -134,6 +143,9 @@ impl BootstrapError {
     }
 
     pub(super) fn cause(&self) -> cortexkit_causes::Cause {
+        if let Some(clock) = &self.clock {
+            return clock.cause();
+        }
         use BootstrapErrorClass as Class;
         let cause = causes::new(match self.class {
             Class::DownloadFailed | Class::UnknownCertificate => words::DOWNLOAD_FAILED,
@@ -161,6 +173,9 @@ impl BootstrapError {
     }
 
     pub fn sentence(&self) -> Cow<'static, str> {
+        if let Some(clock) = &self.clock {
+            return clock.sentence().into();
+        }
         if self.class == BootstrapErrorClass::DownloadFailed {
             if let Some(proxy) = proxy::explained(&self.detail) {
                 return format!("CortexKit couldn't be downloaded. {proxy}").into();

@@ -355,6 +355,10 @@ impl UpgradeService for SetupUpgradeService {
 /// What a person reads when only the new version of the app could not be
 /// downloaded.
 pub fn app_download_failed(reason: &str) -> String {
+    if let Some(clock) = super::download_clock::ClockWrong::from_downloader(reason) {
+        tracing::debug!(detail = %reason, "Alfonso download failed");
+        return clock.sentence();
+    }
     format!("Alfonso could not be downloaded, so it stays as it is. The next update tries again. ({reason})")
 }
 

@@ -221,6 +221,9 @@ impl Source {
 
 fn source_error(error: ureq::Error) -> BootstrapError {
     use ureq::Error;
+    if let Some(clock) = super::download_clock::ClockWrong::from_client(&error) {
+        return BootstrapError::clock_wrong(error.to_string(), clock);
+    }
     if let Some(proxy) = internet::proxy_failure(&error) {
         return BootstrapError::new(BootstrapErrorClass::DownloadFailed, proxy.to_string());
     }
@@ -320,6 +323,35 @@ mod tests {
     use ureq::tls::TlsProvider;
 
     use super::*;
+
+    #[test]
+    fn clock_failure_from_rustls_keeps_its_detail_and_is_not_an_unknown_issuer() {
+        use rustls::CertificateError as Cert;
+        for (error, how) in [
+            (Cert::Expired, "network_clock_wrong"),
+            (Cert::NotValidYet, "network_clock_wrong"),
+            (Cert::UnknownIssuer, "download_failed"),
+            (Cert::NotValidForName, "download_failed"),
+        ] {
+            let tls = rustls::Error::InvalidCertificate(error.clone());
+            let expected = tls.to_string();
+            for error in [
+                ureq::Error::Rustls(tls.clone()),
+                ureq::Error::Io(std::io::Error::other(tls)),
+            ] {
+                let bootstrap = source_error(error);
+                assert_eq!(bootstrap.cause().code, how);
+                assert_eq!(
+                    bootstrap
+                        .sentence()
+                        .starts_with("This computer's clock may be wrong."),
+                    how == "network_clock_wrong"
+                );
+                assert!(!bootstrap.sentence().contains(&expected));
+                assert!(bootstrap.to_string().contains(&expected));
+            }
+        }
+    }
 
     #[test]
     fn production_source_is_fixed_and_has_no_explicit_test_key() {

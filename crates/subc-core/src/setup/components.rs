@@ -344,7 +344,9 @@ impl ReleaseArtifactSource {
                 release_index::fetch_index(&self.index_url, release_index::INSTALL_INDEX_DEADLINE);
             if let Err(IndexRefusal::Unreachable { reason, .. }) = &index {
                 // Nothing more to find out if the download names the proxy already.
-                if proxy::named_in(reason).is_none() {
+                if proxy::named_in(reason).is_none()
+                    && super::download_clock::ClockWrong::from_downloader(reason).is_none()
+                {
                     self.obstacle = inspected_network::find();
                 }
             }
@@ -365,6 +367,9 @@ impl ReleaseArtifactSource {
     }
 
     fn network_index_error(&self, raw: &str) -> String {
+        if let Some(message) = self.clock_problem(raw) {
+            return message;
+        }
         let retry = self.retry_component.label();
         let cause = proxy::explained(raw)
             .or_else(|| {
@@ -384,6 +389,9 @@ impl ReleaseArtifactSource {
     }
 
     fn network_download_error(&self, binary: &str, raw: &str) -> String {
+        if let Some(message) = self.clock_problem(raw) {
+            return message;
+        }
         let retry = self.retry_component.label();
         let cause = proxy::explained(raw).map_or_else(String::new, |cause| cause + " ");
         let message = format!(
@@ -394,6 +402,16 @@ impl ReleaseArtifactSource {
         } else {
             message
         }
+    }
+
+    fn clock_problem(&self, raw: &str) -> Option<String> {
+        let message = super::download_clock::ClockWrong::from_downloader(raw)?.sentence();
+        super::presentation::log(raw);
+        Some(if self.verbose {
+            format!("{message}\n{raw}")
+        } else {
+            message
+        })
     }
 
     fn lookup_asset(&mut self, component: Component, binary: &str) -> Result<IndexAsset, String> {
@@ -3927,6 +3945,34 @@ mod tests {
                 .expect("availability"),
             ReleaseAvailability::Available
         );
+    }
+
+    #[test]
+    fn clock_failure_in_setup_downloads_preserves_raw_detail_only_for_verbose_or_the_log() {
+        let mut source =
+            ReleaseArtifactSource::from_index(index_with_core_linux(), AlphaTarget::LinuxX64);
+        let raw = "curl: (60) SSL certificate problem: certificate is not yet valid";
+        let logged = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = logged.clone();
+        super::super::presentation::with_test_listener(
+            std::sync::Arc::new(move |event| {
+                if let super::super::presentation::SetupEvent::Log { line } = event {
+                    sink.lock().unwrap().push(line);
+                }
+            }),
+            || {
+                for sentence in [
+                    source.network_download_error("ck-mc", raw),
+                    source.network_index_error(raw),
+                ] {
+                    assert!(sentence.starts_with("This computer's clock may be wrong. It says "));
+                    assert!(!sentence.contains(raw));
+                }
+            },
+        );
+        assert_eq!(*logged.lock().unwrap(), [raw, raw]);
+        source.set_download_context(Component::Mc, true);
+        assert!(source.network_download_error("ck-mc", raw).ends_with(raw));
     }
 
     #[test]

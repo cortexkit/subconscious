@@ -53,13 +53,12 @@ pub const AVAILABLE: bool = cfg!(unix);
 const MANIFEST: &str = "installer-manifest.json";
 /// Rows about files outside the data folder. They stay where they are, so the
 /// new installation has to know that they are setup's.
-const KEPT_KINDS: [&str; 6] = [
+const KEPT_KINDS: [&str; 5] = [
     "configuration",
     LAUNCHER_KIND,
     "runtime-definition",
     "runtime-registration",
     "settings-receipt",
-    "shell-profile-path",
 ];
 /// Programs that were just told to stop can need a moment to end.
 const ENDING: Duration = Duration::from_secs(5);
@@ -354,6 +353,11 @@ impl FreshStart {
                 if !path.starts_with(from) {
                     new.record(kind, &path, fields(kind, &path).unwrap_or_default());
                 }
+            }
+        }
+        for (kind, path, _) in super::path_entries::recorded(&old) {
+            if kind == super::path_entries::PROFILE && !path.starts_with(from) {
+                new.record(kind, path, fields(kind, path).unwrap_or_default());
             }
         }
 

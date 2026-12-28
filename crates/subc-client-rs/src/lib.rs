@@ -104,6 +104,7 @@ pub use subc_control::{
 };
 pub use subc_control::{UpdatesRefresh, UpdatesStatus, UpdatesStatusReply, UPDATES_WATCH_LAGGED};
 
+mod module_approver;
 mod module_machine;
 mod module_restore;
 mod module_subscription;
@@ -747,6 +748,7 @@ struct ModuleHandleShared {
     supports_operator_confirm: bool,
     supports_operator_review: bool,
     supports_operator_review_ready: bool,
+    supports_approver_keys: bool,
     supports_fleet_deliver: bool,
     supports_edit_note: bool,
     supports_activity: bool,
@@ -907,6 +909,10 @@ impl ModuleHandleShared {
                 .subc_ops
                 .iter()
                 .any(|op| op == operator_review::OPERATOR_REVIEW_READY_OP),
+            supports_approver_keys: ack
+                .subc_ops
+                .iter()
+                .any(|op| op == subc_protocol::approver::TAKE_OVER_OP),
             supports_fleet_deliver: ack
                 .subc_ops
                 .iter()
@@ -2575,6 +2581,20 @@ pub trait ModuleHandler: Send + Sync + 'static {
         PresenceReviewOutcome::Unavailable {
             reason: "not_supported".into(),
         }
+    }
+
+    /// Like [`Self::presence_review_request`], which it calls unless you implement it, with
+    /// what the device signed for a yes. Send a proof only to a service for which
+    /// [`ModuleHandle::supports_approver_keys`] is true.
+    async fn presence_review_request_with_proof(
+        &self,
+        request: PresenceReviewRequest,
+        cancel: CancellationToken,
+    ) -> (
+        PresenceReviewOutcome,
+        Option<subc_protocol::approver::ApprovalProof>,
+    ) {
+        (self.presence_review_request(request, cancel).await, None)
     }
 
     /// Atomically apply a complete view, or leave the previous view intact and

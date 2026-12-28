@@ -1037,3 +1037,66 @@ async fn confirm_operation_empty_name_is_refused_without_sending() {
         "operator confirmation operation is invalid"
     );
 }
+
+/// Another service would refuse the request for a member that it doesn't know, or ignore
+/// what the person confirms with it.
+#[tokio::test]
+async fn a_question_names_the_pairing_or_the_key_only_to_a_service_that_keeps_the_keys() {
+    use subc_protocol::approver::{ApproverPairing, TAKE_OVER_OP};
+    let device = "a1".repeat(32);
+    for (op, keeps) in [(TAKE_OVER_OP, true), ("another.op", false)] {
+        let (handle, mut rx) = handle_on(
+            tokio::runtime::Handle::current(),
+            &[OPERATOR_CONFIRM_OP, op],
+        );
+        assert_eq!(handle.supports_approver_keys(), keeps);
+        let route = handle.route_handle(7, 3);
+        let question = OperatorQuestion::new("pair the phone")
+            .enrollment()
+            .approver_pairing(ApproverPairing::new(device.clone(), vec![]))
+            .approver_key("3c".repeat(32));
+        let mut call = Box::pin(handle.ask_operator(question, &route));
+        still_pending(call.as_mut()).await;
+        let request = rx.recv().await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["kind"], "enrollment");
+        assert_eq!(
+            body["approver_pairing"]["device_key"] == device.as_str(),
+            keeps
+        );
+        assert_eq!(body.get("approver_key").is_some(), keeps);
+        assert!(handle.handle_control_reply(reply(
+            FrameType::Response,
+            request.header.corr,
+            serde_json::json!({"op":"operator.confirm", "outcome":"confirmed"}),
+        )));
+        call.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn keys_go_only_to_a_service_that_keeps_them() {
+    use subc_protocol::approver::{EndWhat, TAKE_OVER_OP};
+    let (old, mut rx) = handle_on(tokio::runtime::Handle::current(), &[OPERATOR_CONFIRM_OP]);
+    let end = || EndWhat::Key("3c".repeat(32));
+    assert!(matches!(
+        old.approver_end(end()).await,
+        Err(ScopeCallError::NotSupported { .. })
+    ));
+    assert!(rx.try_recv().is_err());
+
+    let (handle, mut rx) = handle_on(tokio::runtime::Handle::current(), &[TAKE_OVER_OP]);
+    let mut call = Box::pin(handle.approver_end(end()));
+    still_pending(call.as_mut()).await;
+    let request = rx.recv().await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&request.body).unwrap(),
+        serde_json::json!({"op":"approver.end", "what":{"key":"3c".repeat(32)}})
+    );
+    assert!(handle.handle_control_reply(reply(
+        FrameType::Response,
+        request.header.corr,
+        serde_json::json!({"op":"approver.end", "removed":1}),
+    )));
+    assert_eq!(call.await.unwrap(), 1);
+}

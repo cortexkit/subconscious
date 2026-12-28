@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.59
+
+- For module authors: subc-protocol 0.40.24 and subc-client-rs 0.52.42 have the types and calls with which Connected Devices tells the service which phones and computers may sign an approval for this computer.
+
 ## 0.25.58
 
 - **On Windows, updating from Alfonso works.** When CortexKit had opened Alfonso, the update ended at once and said to check the network. `ck` didn't find Windows PowerShell, which downloads the updates. If a download program really doesn't start, the message says so now.

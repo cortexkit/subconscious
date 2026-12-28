@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.68
+
+- Asks for subc-protocol 0.40.24.
+
 ## 0.2.67
 
 - Its tests use the service library 0.81. The program itself is unchanged.

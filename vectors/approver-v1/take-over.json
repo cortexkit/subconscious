@@ -1,0 +1,14 @@
+{
+  "computer": "0101010101010101010101010101010101010101010101010101010101010101",
+  "devices": [
+    {
+      "alg": "p256",
+      "device_key": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "kind": "phone",
+      "name": "Phone",
+      "pairing_id": "7f3a9c01:12",
+      "public_key": "BBERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERERE"
+    }
+  ],
+  "op": "approver.take_over"
+}

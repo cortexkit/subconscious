@@ -24,6 +24,7 @@ import { signIndex, verifyIndex } from "./sign";
 import { validRestore, type RestoreDeclaration } from "./restore";
 import { validFormats, validStores, type NamedFormats, type StoreFormats } from "./stores";
 import { zipMemberDigestFromSource, type ZipMemberSource } from "./zip-member";
+import { GitHubSilent, patientFetch } from "./patient-fetch";
 
 export const KV_BUNDLE = "index.bundle";
 export const KV_REFUSALS = "refusals.json";
@@ -40,6 +41,8 @@ export interface RebuildOptions {
   components?: readonly ComponentSpec[];
   storage?: RebuildStorage;
   maxRunMs?: number;
+  /** How long GitHub may take until an answer begins. */
+  answerMs?: number;
   maxNewArchiveBytes?: number;
   now?: () => number;
 }
@@ -89,10 +92,11 @@ export type RebuildResult = { ok: true; continuation?: boolean } | { ok: false; 
  */
 export async function rebuild(
   env: Env,
-  fetchFn: FetchFn = fetch,
+  githubFetch: FetchFn = fetch,
   onPublished?: (generatedAtMs: number) => void,
   options: RebuildOptions = {},
 ): Promise<RebuildResult> {
+  const fetchFn = patientFetch(githubFetch, options.answerMs);
   const budget = new DownloadBudget(options);
   const previousDoc = await readIndex(env.RELEASE_INDEX);
   const refusals = await readRefusals(env.RELEASE_INDEX);
@@ -169,6 +173,8 @@ export async function rebuild(
   await env.RELEASE_INDEX.put(KV_REFUSALS, canonicalize(refusals.slice(0, 100)));
   await env.RELEASE_INDEX.delete(KV_LEGACY_INDEX);
   await env.RELEASE_INDEX.delete(KV_LEGACY_SIG);
+  // The other components are published; the coordinator's retry looks again for this one.
+  if (budget.githubSilent) return { ok: false, error: "github_silent" };
   return completed;
 }
 
@@ -222,6 +228,7 @@ async function ingestComponent(
   try {
     releases = await listReleases(env, fetchFn, spec.repository);
   } catch (err) {
+    if (err instanceof GitHubSilent) return budget.wasSilent();
     const msg = err instanceof Error ? err.message : "github_error";
     refuse(refusals, spec.id, null, null, `github_releases_unavailable:${msg}`);
     return { kind: "refused" };
@@ -246,6 +253,7 @@ async function ingestComponent(
       }
     } catch (err) {
       if (err === DEFERRED) return { kind: "deferred" };
+      if (err instanceof GitHubSilent) return budget.wasSilent();
       const msg = err instanceof Error ? err.message : "ingest_error";
       refuse(refusals, spec.id, release.tag_name, null, msg);
     }
@@ -295,8 +303,9 @@ async function buildEntry(
       refuse(refusals, spec.id, release.tag_name, "release-manifest.json", `manifest_download_${res.status}`);
       return null;
     }
+    // Outside the try: a manifest that didn't arrive isn't a broken manifest.
+    manifestJson = await res.text();
     try {
-      manifestJson = await res.text();
       manifest = JSON.parse(manifestJson) as ManifestFile;
     } catch {
       refuse(refusals, spec.id, release.tag_name, "release-manifest.json", "manifest_unparseable");
@@ -529,6 +538,7 @@ class DownloadBudget {
   private newArchiveBytes = 0;
   private newArchives = 0;
   private stoppedByBudget = false;
+  githubSilent = false;
 
   constructor(options: RebuildOptions) {
     this.now = options.now ?? Date.now;
@@ -551,6 +561,12 @@ class DownloadBudget {
     this.newArchiveBytes += size;
     if (firstArchive && (outOfTime || size > this.maxNewArchiveBytes)) this.stoppedByBudget = true;
     return true;
+  }
+
+  /** Keeps the component's earlier entry for now; the coordinator tries again soon. */
+  wasSilent(): ComponentResult {
+    this.githubSilent = true;
+    return { kind: "deferred" };
   }
 
   outcome(): RebuildResult {

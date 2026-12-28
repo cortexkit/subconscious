@@ -1,0 +1,143 @@
+//! `vectors/approver-v1` against the types. `UPDATE_GOLDEN=1` writes the samples again.
+
+use std::{collections::BTreeMap, fs, path::Path};
+
+use serde::{de::DeserializeOwned, Serialize};
+use serde_json::Value;
+use subc_protocol::{approver::*, session::OperatorConfirmRequest};
+
+/// The members that a sample and its type have in common are all of them: nothing in the
+/// file gets lost, and the type adds nothing.
+fn both_ways<T: Serialize + DeserializeOwned>(body: T) -> Value {
+    let value = serde_json::to_value(&body).unwrap();
+    let again: T = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(serde_json::to_value(again).unwrap(), value);
+    value
+}
+
+fn phone() -> ApproverKey {
+    ApproverKey::paired(
+        ApproverKind::Phone,
+        ApproverAlg::P256,
+        // 0x04 and 64 bytes of 0x11: the form of a point, not a point that anybody has.
+        format!("BB{}", "ERER".repeat(21)) + "E",
+        "a1".repeat(32),
+        "7f3a9c01:12".into(),
+        Some("Phone".into()),
+    )
+}
+
+fn samples() -> BTreeMap<&'static str, Value> {
+    let computer = "01".repeat(32);
+    let (first, second) = ("3c".repeat(32), "5e".repeat(32));
+    let mut listed = ListedKey::new(first.clone(), ApproverKind::Phone, ListedState::Taken);
+    listed.device_key = Some("a1".repeat(32));
+    listed.pairing_id = Some("7f3a9c01:12".into());
+    let mut waits = ListedKey::new(second, ApproverKind::PairedDesktop, ListedState::Waits);
+    waits.device_key = Some("b2".repeat(32));
+    waits.pairing_id = Some("7f3a9c01:9".into());
+    let notice = TakenOverNotice::new("notice_7f3a".into(), vec!["Phone".into()]);
+    let mut confirm = OperatorConfirmRequest::new("pair the phone \"Phone\"", 4, 2);
+    confirm.approver_pairing = Some(ApproverPairing::new(
+        "a1".repeat(32),
+        vec!["phone".into(), "app".into()],
+    ));
+    let mut enroll = OperatorConfirmRequest::new("let Alfonso approve on this computer", 4, 2);
+    enroll.approver_key = Some(first.clone());
+    BTreeMap::from([
+        (
+            "take-over.json",
+            both_ways(TakeOverRequest::new(computer.clone(), vec![phone()])),
+        ),
+        (
+            "take-over-empty.json",
+            both_ways(TakeOverRequest::new(computer, vec![])),
+        ),
+        (
+            "take-over-taken.json",
+            both_ways(TakeOverReply::new(
+                TakeOverResult::Taken,
+                vec![listed.clone()],
+                vec![],
+                Some(notice),
+            )),
+        ),
+        (
+            "take-over-already-taken.json",
+            both_ways(TakeOverReply::new(
+                TakeOverResult::AlreadyTaken,
+                vec![listed, waits],
+                vec!["c3".repeat(32)],
+                None,
+            )),
+        ),
+        ("offer.json", both_ways(OfferRequest::new(phone()))),
+        (
+            "offer-taken.json",
+            both_ways(OfferReply::new(ListedState::Taken)),
+        ),
+        (
+            "offer-waits.json",
+            both_ways(OfferReply::new(ListedState::Waits)),
+        ),
+        (
+            "end-device.json",
+            both_ways(EndRequest::new(EndWhat::DeviceKey("a1".repeat(32)))),
+        ),
+        (
+            "end-key.json",
+            both_ways(EndRequest::new(EndWhat::Key(first.clone()))),
+        ),
+        ("end-reply.json", both_ways(EndReply::new(1))),
+        (
+            "announced.json",
+            both_ways(AnnouncedRequest::new("notice_7f3a".into())),
+        ),
+        ("confirm-pairing.json", both_ways(confirm)),
+        ("confirm-own-key.json", both_ways(enroll)),
+        (
+            "proof.json",
+            both_ways(ApprovalProof::new(
+                "eyJ2IjoiY2stY29uZmlnLWNvbnNlbnQvdjMifQ".into(),
+                "MEUCIQ".into(),
+                first,
+            )),
+        ),
+    ])
+}
+
+#[test]
+fn approver_samples_are_the_real_bodies() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/approver-v1");
+    let samples = samples();
+    for (name, body) in &samples {
+        let text = serde_json::to_string_pretty(body).unwrap() + "\n";
+        if std::env::var_os("UPDATE_GOLDEN").is_some() {
+            fs::write(dir.join(name), &text).unwrap();
+        }
+        assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), text, "{name}");
+    }
+    let files = fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap());
+    let extra = files
+        .map(|file| file.file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".json") && !samples.contains_key(name.as_str()))
+        .collect::<Vec<_>>();
+    assert!(extra.is_empty(), "samples without a test: {extra:?}");
+}
+
+/// A yes from a surface that sends no proof reads as before, and so does a proof with a
+/// member that a later version adds.
+#[test]
+fn a_proof_is_optional_and_may_grow() {
+    use subc_protocol::session::{PresenceReply, PresenceReviewAnswer};
+    let old: PresenceReply =
+        serde_json::from_str(r#"{"op":"presence.request","outcome":"verified"}"#).unwrap();
+    assert!(old.proof.is_none());
+    let review: PresenceReviewAnswer = serde_json::from_value(serde_json::json!({
+        "op": "presence.review_answer", "request_id": "r1", "review_digest": "ab",
+        "outcome": "verified", "device": "0d".repeat(16),
+        "proof": {"statement": "e30", "signature": "AA", "key": "3c".repeat(32), "later": 1}
+    }))
+    .unwrap();
+    assert_eq!(review.proof.unwrap().statement, "e30");
+}

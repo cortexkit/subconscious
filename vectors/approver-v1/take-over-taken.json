@@ -1,0 +1,19 @@
+{
+  "keys": [
+    {
+      "device_key": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "key": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+      "kind": "phone",
+      "pairing_id": "7f3a9c01:12",
+      "state": "taken"
+    }
+  ],
+  "notice": {
+    "id": "notice_7f3a",
+    "names": [
+      "Phone"
+    ]
+  },
+  "op": "approver.take_over",
+  "result": "taken"
+}

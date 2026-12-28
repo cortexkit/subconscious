@@ -264,7 +264,9 @@ fn gate() -> Arc<Gate> {
     Arc::default()
 }
 async fn entered(gate: &Gate) {
-    tokio::time::timeout(Duration::from_secs(4), gate.entered.notified())
+    // Only a hang ends this wait: a loaded test computer needs seconds to check
+    // a program's file before the gate is reached.
+    tokio::time::timeout(Duration::from_secs(60), gate.entered.notified())
         .await
         .unwrap();
 }

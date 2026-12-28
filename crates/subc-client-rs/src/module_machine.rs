@@ -45,7 +45,7 @@ impl ModuleHandle {
             .map(drop)
     }
 
-    async fn machine_call<T: DeserializeOwned>(
+    pub(crate) async fn machine_call<T: DeserializeOwned>(
         &self,
         request: &impl Serialize,
     ) -> Result<T, ScopeCallError> {

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.24
+
+- `approver`: the control bodies with which Connected Devices tells the service the keys that may approve on this computer (`approver.take_over`, `approver.offer`, `approver.end`, `approver.announced`), and `ApprovalProof`, the signed statement beside a yes. `ConsentResponse`, `PresenceReply` and `PresenceReviewAnswer` carry it as `proof`; `OperatorConfirmRequest` gets `approver_pairing` and `approver_key`.
+
 ## 0.40.23
 
 - Add the module-facing `restore-run/v1` control bodies and re-export the shared restore plan and run shapes.

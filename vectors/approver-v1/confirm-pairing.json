@@ -1,0 +1,13 @@
+{
+  "approver_pairing": {
+    "device_key": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "may_add": [
+      "phone",
+      "app"
+    ]
+  },
+  "op": "operator.confirm",
+  "route_channel": 4,
+  "route_epoch": 2,
+  "summary": "pair the phone \"Phone\""
+}

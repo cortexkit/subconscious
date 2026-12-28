@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.81.1
+
+- Asks for subc-protocol 0.40.24. The contract for the keys that may approve is in `docs/control-plane.md`; the service answers those operations from its next version on.
+
 ## 0.81.0
 
 - When Settings protection can't go on because entries of CortexKit's own parts are old, the refusal names the parts for people and says that `ck upgrade` writes what is missing. It told the person to edit a file.

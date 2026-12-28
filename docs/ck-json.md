@@ -1126,6 +1126,22 @@ older `ck` without the stream.
 | `error` | `code`, `sentence` and `retry` (whether running the same command later can succeed). An error from `--bootstrap-desktop` also has optional `detail`, the technical diagnostic as one line of at most 1,000 characters with control characters removed. It may name paths and URLs; URL user info and query strings are removed. Other error lines omit this additive member. |
 | `end` | `exit_code`, the process exit code. After a successful setup that the small downloaded Alfonso started (`--bootstrap-desktop`), also `installed_app` when the regular app is in place. A first install names the app it placed; a [continued one](#continuing-on-an-existing-installation) also names an app that was already there, but none that it had to leave at another version because Alfonso was open: `{"app": "alfonso-desktop", "version": "…", "index_pair_sha256": "…"}`. Pass `index_pair_sha256` to [`ck app open --after-setup`](#ckappopen_after_setupv1). No other run has this member. |
 
+On an installed computer, `plan` can include `opening`, an array of lines for
+the first page. It says what's still open and what Setup plans to change, or
+that Setup will only check what's installed. The `confirm_plan` choice at index
+0 is labeled **Continue** on that computer. Setup can ask this question even
+when it doesn't need to change any parts, if something is still open. A kept
+`account` part has an ordinary `keep` row and a `done` result; it counts even
+though it is a command, not a running module.
+
+A `summary` can include `unlock_after_restart: true` when the kept Credential
+Vault says it needs its password after the computer restarts. An absent member
+doesn't establish whether the vault will ask. See `resume-open-points` in the
+[samples](../vectors/ck-setup-stream-v1/README.md).
+If the plan had no known changes but Setup's checks put back a permission or
+repaired messaging, `summary` has `repairs_found`, one sentence saying what
+changed. See `resume-check-restored-grant` in the same samples.
+
 A full run leaves an uninstalled Local AI Engine out of `plan` if Setup already
 found that the listed version cannot use this computer's graphics hardware and
 NVIDIA driver presence hasn't changed. Such a run doesn't ask

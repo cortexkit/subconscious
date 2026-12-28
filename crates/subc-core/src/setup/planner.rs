@@ -307,6 +307,14 @@ pub fn plan_setup_for_stream(observed: &SetupObserved, request: &SetupRequest) -
     plan_setup_with_text(observed, request, true)
 }
 
+pub(super) fn kept_account(plan: &SetupPlan) -> bool {
+    plan.outcomes.iter().any(|outcome| {
+        matches!(outcome, PlanOutcome::Noop { scope } if scope == ACCOUNT_ALREADY_CORRECT)
+    })
+}
+
+const ACCOUNT_ALREADY_CORRECT: &str = "CortexKit account is already correct";
+
 fn planned_components(observed: &SetupObserved, request: &SetupRequest) -> BTreeSet<Component> {
     let mut selected = selected_components(request);
     // The hardware result only excuses an automatic install. A person can
@@ -595,7 +603,7 @@ fn plan_setup_with_text(
         if component == Component::Account {
             if !needs_placement {
                 plan.outcomes.push(PlanOutcome::Noop {
-                    scope: format!("{component} is already correct"),
+                    scope: ACCOUNT_ALREADY_CORRECT.into(),
                 });
             }
             continue;

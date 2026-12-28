@@ -111,6 +111,7 @@ pub struct TerminalRenderer<W: Write> {
     removing: bool,
     choosing: bool,
     started: bool,
+    opening: Vec<String>,
     parts: Vec<SetupPart>,
     states: BTreeMap<Component, PartState>,
     part_logs: BTreeMap<Component, Vec<String>>,
@@ -139,6 +140,7 @@ impl<W: Write> TerminalRenderer<W> {
             removing: false,
             choosing: false,
             started: false,
+            opening: Vec::new(),
             parts: Vec::new(),
             states: BTreeMap::new(),
             part_logs: BTreeMap::new(),
@@ -206,6 +208,10 @@ impl<W: Write> TerminalRenderer<W> {
 
     fn try_handle(&mut self, event: SetupEvent) -> io::Result<()> {
         match event {
+            SetupEvent::Opening { lines } => {
+                self.opening = lines;
+                Ok(())
+            }
             SetupEvent::Started {
                 parts,
                 total_download_bytes,
@@ -234,6 +240,12 @@ impl<W: Write> TerminalRenderer<W> {
             SetupEvent::SummaryNote { line } | SetupEvent::StreamNote { line, .. } => {
                 self.log.line(&line)?;
                 self.summary_notes.push(line);
+                Ok(())
+            }
+            SetupEvent::UnlockAfterRestart => self.handle_unlock_hint(),
+            SetupEvent::RepairsFound { line } => {
+                self.log.line(line)?;
+                self.summary_notes.push(line.into());
                 Ok(())
             }
             SetupEvent::SummaryCommand { line, command } => {
@@ -281,6 +293,9 @@ impl<W: Write> TerminalRenderer<W> {
     }
 
     fn header_line(&self) -> String {
+        if !self.opening.is_empty() {
+            return self.opening.join("\n");
+        }
         header_line(
             &self.parts,
             self.removing,
@@ -288,6 +303,12 @@ impl<W: Write> TerminalRenderer<W> {
             self.total_download_bytes,
             self.choosing,
         )
+    }
+
+    fn handle_unlock_hint(&mut self) -> io::Result<()> {
+        self.log.line(super::UNLOCK_AFTER_RESTART)?;
+        self.summary_notes.push(super::UNLOCK_AFTER_RESTART.into());
+        Ok(())
     }
 
     fn change_part(&mut self, component: Component, state: PartState) -> io::Result<()> {

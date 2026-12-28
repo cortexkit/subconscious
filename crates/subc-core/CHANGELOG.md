@@ -7,6 +7,7 @@
 - On a copied computer, `ck auth`, `ck callosum` and the other parts' commands say first that nothing runs there and why. `ck doctor` leaves out what the stopped parts' own checks advise. `ck machine undecide` says so when there was no choice to take back.
 - When two of your computers have the same name, Setup puts the start of the fingerprint beside it wherever it names one of them.
 - When several parts ask the service for a newer list of signing keys at the same moment, each gets the answer. On a slow disk, some heard that the refresh had failed.
+- When you run `ck setup` again, the first page says what's still open and what will be updated. The summary still reminds you if you need to unlock your vault after a restart, and counts the same parts as the first Setup.
 
 ## 0.25.57
 

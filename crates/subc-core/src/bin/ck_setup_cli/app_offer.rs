@@ -12,8 +12,6 @@ use subc_core::setup::{
 
 use super::{ask_on_terminal, safety_cli, setup_preflight_error, CkError};
 
-const APP_MISSING: &str = "Alfonso isn't installed. To install it, run `ck setup alfonso-desktop`.";
-
 pub(super) struct App {
     look: AppOffer,
     declined: bool,
@@ -85,14 +83,15 @@ impl App {
             backend.note_app_declined();
         }
     }
+}
 
-    fn is_missing(&self, request: &SetupRequest) -> bool {
-        self.look.installable
-            && !request.with_app
-            && !request
-                .optional_components
-                .contains(&Component::AlfonsoDesktop)
-    }
+pub(super) fn missing(look: &AppOffer, request: &SetupRequest) -> Option<LeftOver> {
+    (look.installable
+        && !request.with_app
+        && !request
+            .optional_components
+            .contains(&Component::AlfonsoDesktop))
+    .then_some(LeftOver::NoAlfonso)
 }
 
 /// Say at the end of a finished run what a person may think is there.
@@ -108,8 +107,11 @@ pub(super) async fn say_what_is_missing(
         return;
     }
     let say = |line: &str| presentation::emit(SetupEvent::SummaryNote { line: line.into() });
-    if app.is_missing(request) {
-        say(APP_MISSING);
+    if let Some(item) = missing(&app.look, request) {
+        say(&format!(
+            "{} To install it, run `ck setup alfonso-desktop`.",
+            item.problem()
+        ));
     }
     if !safety_was_told && safety_cli::nobody_was_asked(connection).await {
         say(&format!(

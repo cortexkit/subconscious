@@ -23,6 +23,7 @@ mod app_offer;
 pub(super) mod interaction;
 mod invocation;
 mod newer_parts;
+mod opening;
 mod operator_prompt;
 mod protection;
 pub(super) mod recovery;
@@ -428,6 +429,23 @@ async fn run_setup(
         stream.is_some() || io::stdout().is_terminal(),
     );
     let may_ask = !ckni && setup_would_ask(request, stdin_terminal, stdout_terminal);
+    let mut resuming = if expected_archive.is_none() && updated.is_none() {
+        opening::installed(request, connection).await
+    } else {
+        None
+    };
+    if stream.is_none() && may_ask && !json && !request.dry_run {
+        if let Some(left) = &mut resuming {
+            let lines = opening::preview(program, connection, request, left).await;
+            if !left.is_empty()
+                && ask_on_terminal(Some(session), &opening::question(&lines)) != Some(0)
+            {
+                presentation::emit(SetupEvent::NothingChanged);
+                return Ok(SetupCompletion::Skipped);
+            }
+            presentation::emit(SetupEvent::Opening { lines });
+        }
+    }
     // Only a terminal asks for the vault's password. The stream has none.
     let password_prompt = (may_ask && !json)
         .then(|| session.password_prompt())
@@ -525,6 +543,13 @@ async fn run_setup(
     if let Some(stream) = stream {
         stream.start(observed.available_core_version.as_deref());
     }
+    if let Some(left) = &mut resuming {
+        if let Some(item) = app_offer::missing(&backend.app_offer(), request) {
+            if !left.contains(&item) {
+                left.push(item);
+            }
+        }
+    }
     // A first install that has just placed this `ck` has nothing older.
     let mut update = expected_archive
         .is_none()
@@ -563,10 +588,17 @@ async fn run_setup(
                 unreachable!("presentation_start always returns Started");
             };
             let confirmed = parts.clone();
+            let mut question = if let Some(left) = &resuming {
+                let lines = opening::for_plan(left, &started, &plan).lines;
+                let question = opening::question(&lines);
+                presentation::emit(SetupEvent::Opening { lines });
+                question
+            } else {
+                presentation::confirm_question(false)
+            };
             backend.show_plan(started);
             // Neither the question nor the update may find the lock taken.
             drop(backend);
-            let mut question = presentation::confirm_question(false);
             question.body.insert(0, needed.sentence(false));
             let meta = presentation::StreamQuestion::new("confirm_plan", "Cancel setup");
             if stream.ask(question, meta) != Some(0) {
@@ -667,6 +699,9 @@ async fn run_setup(
         _ => unreachable!("presentation_start always returns Started"),
     };
     let confirmed_before_update = updated.is_some_and(|update| update.confirmed.is_some());
+    let opening_page = resuming
+        .as_ref()
+        .map(|left| opening::for_plan(left, &started, &plan));
     if let Some(update) = updated.filter(|_| confirmed_before_update) {
         // The stream names its plan once. That was before the update.
         if !update.covers(&parts) {
@@ -678,6 +713,11 @@ async fn run_setup(
         backend.show_kept_key_notice();
         update.settle_others(&parts);
     } else {
+        if let Some(page) = &opening_page {
+            presentation::emit(SetupEvent::Opening {
+                lines: page.lines.clone(),
+            });
+        }
         backend.show_plan(started);
     }
     if request.uninstall {
@@ -697,6 +737,25 @@ async fn run_setup(
             });
         }
     }
+    let checks_only = opening_page.as_ref().is_some_and(|page| !page.changes);
+    if let (Some(stream), Some(left), Some(page)) = (stream, &resuming, &opening_page) {
+        if !left.is_empty() && may_ask && !request.dry_run && checks_only {
+            let paused = backend
+                .pause_confirmation(&plan, request)
+                .map_err(CkError::Message)?;
+            if stream.ask(
+                opening::question(&page.lines),
+                presentation::StreamQuestion::new("confirm_plan", "Cancel setup"),
+            ) != Some(0)
+            {
+                presentation::emit(SetupEvent::NothingChanged);
+                return Ok(SetupCompletion::Skipped);
+            }
+            backend
+                .resume_confirmation(paused, request, &observed, &plan)
+                .map_err(|error| setup_preflight_error(Some(stream), error))?;
+        }
+    }
     let checks_program_files = plan.checks_program_files();
     if checks_program_files {
         for outcome in &plan.outcomes {
@@ -714,6 +773,7 @@ async fn run_setup(
                 presentation::done(part.component, "matches the installed release");
             }
             if !request.dry_run {
+                backend.note_vault_key();
                 drop(backend);
                 protection::finish(connection, true);
             }
@@ -754,6 +814,9 @@ async fn run_setup(
             backend.complete_unchanged_part(part.component);
         }
         let synapse = has_synapse.then(|| backend.synapse_backend_check());
+        if !request.dry_run {
+            backend.note_vault_key();
+        }
         drop(backend);
         let mut well = true;
         if !request.dry_run {
@@ -823,14 +886,16 @@ async fn run_setup(
             .map_err(CkError::Message);
     }
 
-    ckni_refuses_to_ask(ckni, request, stdin_terminal, stdout_terminal)?;
-    let asks =
-        !confirmed_before_update && setup_would_ask(request, stdin_terminal, stdout_terminal);
+    let confirmed = confirmed_before_update || checks_only;
+    if !confirmed {
+        ckni_refuses_to_ask(ckni, request, stdin_terminal, stdout_terminal)?;
+    }
+    let asks = !confirmed && setup_would_ask(request, stdin_terminal, stdout_terminal);
     let paused = asks
         .then(|| backend.pause_confirmation(&plan, request))
         .transpose()
         .map_err(CkError::Message)?;
-    let confirmed = confirmed_before_update
+    let confirmed = confirmed
         || interaction::confirm_setup_if_interactive(
             request,
             stdin_terminal,
@@ -840,13 +905,18 @@ async fn run_setup(
                     let mut meta =
                         presentation::StreamQuestion::new("confirm_plan", "Cancel setup");
                     meta.danger = request.uninstall.then_some(0);
-                    return Ok(
-                        stream.ask(presentation::confirm_question(request.uninstall), meta)
-                            == Some(0),
+                    let question = opening_page.as_ref().map_or_else(
+                        || presentation::confirm_question(request.uninstall),
+                        |page| opening::question(&page.lines),
                     );
+                    return Ok(stream.ask(question, meta) == Some(0));
                 }
                 if let Some(screen) = session.screen() {
-                    let question = presentation::confirm_question(request.uninstall);
+                    let question = if resuming.is_some() || updated.is_some() {
+                        opening::confirm_plan()
+                    } else {
+                        presentation::confirm_question(request.uninstall)
+                    };
                     return Ok(screen.ask(question) == Some(0));
                 }
                 let answer = confirm_setup(&mut io::stdin().lock(), &mut io::stdout().lock())
@@ -910,6 +980,9 @@ async fn run_setup(
             .check()
             .map(|()| SetupCompletion::Completed)
             .map_err(CkError::Message);
+    }
+    if checks_only {
+        backend.note_repairs_found();
     }
     if let Some(stream) = stream {
         stream.set_installed_app(backend.installed_app());

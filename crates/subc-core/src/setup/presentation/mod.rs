@@ -108,6 +108,8 @@ fn summary_count(
 /// a later desktop renderer can consume these events without engine changes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SetupEvent {
+    /// What an already installed computer opens Setup for, before the plan rows.
+    Opening { lines: Vec<String> },
     Started {
         parts: Vec<SetupPart>,
         total_download_bytes: u64,
@@ -134,6 +136,10 @@ pub enum SetupEvent {
     Notice { line: String },
     /// An optional follow-up that belongs in the closing summary.
     SummaryNote { line: String },
+    /// The kept vault asks for its password after restarting the computer.
+    UnlockAfterRestart,
+    /// What Setup put back while checking an installation with no known repairs.
+    RepairsFound { line: &'static str },
     /// A sentence in the terminal's closing summary, and the command that it announces.
     /// A person copies the command whole, so it must not be wrapped.
     SummaryCommand { line: String, command: String },
@@ -161,6 +167,9 @@ pub enum SetupEvent {
     /// Apply or dry-run presentation has finished.
     Summary { settings_path: PathBuf },
 }
+
+pub(in crate::setup) const UNLOCK_AFTER_RESTART: &str =
+    "After a restart of this computer, run `ck auth unlock` and enter your vault's password.";
 
 #[cfg(test)]
 fn choice_test_part(component: Component, action: &'static str) -> SetupPart {
@@ -551,6 +560,11 @@ pub fn parts(
 ) -> Vec<SetupPart> {
     let mut included = BTreeSet::new();
     included.extend(plan.validation.iter().copied());
+    // Account is a command, not a daemon module. The plan checks its files
+    // but doesn't put it in the module validation roster.
+    if !request.choose && !request.first_install && super::planner::kept_account(plan) {
+        included.insert(Component::Account);
+    }
     for operation in &plan.operations {
         match operation {
             SetupOperation::InstallComponent { component }
@@ -694,6 +708,9 @@ fn planned_action<'a>(
             return ("update", format!("would update {from} → {to}"), Some((from, to)));
         }
         return ("install", "would install".into(), None);
+    }
+    if component == Component::Account && super::planner::kept_account(plan) {
+        return ("keep", ALREADY_CURRENT.into(), None);
     }
     if observed.component_state(component) == ComponentState::Correct
         && !plan

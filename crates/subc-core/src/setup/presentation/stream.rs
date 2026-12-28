@@ -90,6 +90,9 @@ struct State {
     pending: Option<Pending>,
     installed_app: Option<InstalledApp>,
     plans_operator_prompt: bool,
+    opening: Vec<String>,
+    unlock_after_restart: bool,
+    repairs_found: Option<&'static str>,
     settings_protection: Option<Value>,
     /// What an update before this setup did with its parts.
     updated: BTreeMap<Component, PartState>,
@@ -223,6 +226,9 @@ impl SetupStream {
                 pending: None,
                 installed_app: None,
                 plans_operator_prompt: false,
+                opening: Vec::new(),
+                unlock_after_restart: false,
+                repairs_found: None,
                 settings_protection: None,
                 updated: BTreeMap::new(),
             }),
@@ -856,6 +862,7 @@ impl State {
             _ => {}
         }
         match display.unwrap_or(event) {
+            SetupEvent::Opening { lines } => self.opening = lines,
             SetupEvent::Started {
                 parts,
                 total_download_bytes,
@@ -874,10 +881,12 @@ impl State {
                 })).chain(self.plans_operator_prompt.then(|| {
                     operator_prompt_row("configure", OPERATOR_PROMPT_PLANNED)
                 })).collect::<Vec<_>>();
-                self.event(
-                    "plan",
-                    json!({"parts": parts, "total_download_bytes": total_download_bytes}),
-                );
+                let mut plan =
+                    json!({"parts": parts, "total_download_bytes": total_download_bytes});
+                if !self.opening.is_empty() {
+                    plan["opening"] = json!(sentences(&std::mem::take(&mut self.opening)));
+                }
+                self.event("plan", plan);
             }
             SetupEvent::Part { component, state } => {
                 let state = match (&state, self.updated.get(&component)) {
@@ -909,6 +918,14 @@ impl State {
                 self.event("notice", fields);
             }
             SetupEvent::SummaryNote { line } => self.note("text", &line, &[], causes),
+            SetupEvent::UnlockAfterRestart => {
+                self.log(super::UNLOCK_AFTER_RESTART);
+                self.unlock_after_restart = true;
+            }
+            SetupEvent::RepairsFound { line } => {
+                self.log(line);
+                self.repairs_found = Some(line);
+            }
             SetupEvent::StreamNote { kind, line, lines } => self.note(kind, &line, &lines, causes),
             // The terminal's own. The app has `command` in the part's line.
             SetupEvent::SummaryCommand { .. } | SetupEvent::Log { .. } | SetupEvent::Unfinished => {
@@ -931,6 +948,12 @@ impl State {
                 });
                 if let Some(member) = self.settings_protection.take() {
                     summary["settings_protection"] = member;
+                }
+                if std::mem::take(&mut self.unlock_after_restart) {
+                    summary["unlock_after_restart"] = json!(true);
+                }
+                if let Some(line) = self.repairs_found.take() {
+                    summary["repairs_found"] = json!(line);
                 }
                 self.event("summary", summary);
             }

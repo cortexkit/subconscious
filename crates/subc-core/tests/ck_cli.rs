@@ -5913,6 +5913,28 @@ fn fresh_setup_index(base: &str, fixture: &SetupFixture) -> (Value, BTreeMap<Str
     )
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_counts_the_account_on_the_first_run_and_the_next() {
+    let fixture = SetupFixture::fresh("ck-setup-account-count");
+    let index = serve_signed_index(|base| fresh_setup_index(base, &fixture));
+    for run in ["first", "second"] {
+        let output = fixture
+            .command(&index, &["setup"])
+            .env("CK_TEST_OPERATOR_PROMPT", "ready")
+            .output()
+            .unwrap();
+        assert_exit(&output, 0);
+        let stdout = text(&output.stdout);
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line.ends_with("of 3 parts are installed and healthy.")),
+            "{run}: {stdout}"
+        );
+    }
+}
+
 #[cfg(not(windows))]
 #[test]
 fn fresh_setup_installs_runner_without_agent_connection_instructions() {

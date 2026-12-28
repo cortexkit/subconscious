@@ -27,7 +27,7 @@ use super::super::{
 };
 
 /// What the installation's own files say.
-enum Installation {
+pub(in super::super) enum Installation {
     /// There is none, or a setup or an update works on it now.
     NothingToSay,
     CutOff,
@@ -36,7 +36,7 @@ enum Installation {
     },
 }
 
-fn installation() -> Option<Installation> {
+pub(in super::super) fn installation() -> Option<Installation> {
     let root = setup::data_directory().ok()?;
     Some(match setup::unfinished(&root).ok()? {
         Some(Unfinished::CutOff(CutOff::Setup)) => Installation::CutOff,
@@ -64,12 +64,22 @@ pub(super) async fn look(
     vault_health: &mut Option<serde_json::Value>,
 ) -> Option<Vec<LeftOver>> {
     let deadline = Instant::now() + limit;
+    let installation = in_time(deadline, on_thread(installation)).await?;
+    look_at(installation, connection, deadline, vault_health).await
+}
+
+pub(in super::super) async fn look_at(
+    installation: Installation,
+    connection: Option<&Path>,
+    deadline: Instant,
+    vault_health: &mut Option<serde_json::Value>,
+) -> Option<Vec<LeftOver>> {
     let mut left = Vec::new();
-    match in_time(deadline, on_thread(installation)).await {
-        None | Some(Installation::NothingToSay) => return None,
-        Some(Installation::CutOff) => left.push(LeftOver::CutOff),
-        Some(Installation::Installed { vault: false }) => left.push(LeftOver::NoVault),
-        Some(Installation::Installed { vault: true }) => {}
+    match installation {
+        Installation::NothingToSay => return None,
+        Installation::CutOff => left.push(LeftOver::CutOff),
+        Installation::Installed { vault: false } => left.push(LeftOver::NoVault),
+        Installation::Installed { vault: true } => {}
     }
     let protection = (app_protection::read() == Protection::Off).then(|| LeftOver::Protection {
         app: app_protection::app_is_installed(),

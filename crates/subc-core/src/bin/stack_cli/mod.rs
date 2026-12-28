@@ -16,7 +16,7 @@ use super::{CkError, Command, JsonOutput};
 
 pub(super) mod apart;
 mod restart;
-mod unfinished;
+pub(super) mod unfinished;
 
 pub(super) const HELP: &str = "ck stack - manage the stack
 

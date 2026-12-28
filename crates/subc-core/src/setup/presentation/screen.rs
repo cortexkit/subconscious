@@ -181,6 +181,7 @@ pub struct ScreenRenderer {
     removing: bool,
     choosing: bool,
     started: bool,
+    opening: Vec<String>,
     /// A part has changed state, so the confirmation is behind us: rows
     /// not yet started read "waiting" rather than what the plan would do.
     live: bool,
@@ -213,6 +214,7 @@ impl ScreenRenderer {
             removing: false,
             choosing: false,
             started: false,
+            opening: Vec::new(),
             live: false,
             parts: Vec::new(),
             states: BTreeMap::new(),
@@ -263,6 +265,10 @@ impl ScreenRenderer {
 
     fn try_handle(&mut self, event: SetupEvent) -> io::Result<()> {
         match event {
+            SetupEvent::Opening { lines } => {
+                self.opening = lines;
+                Ok(())
+            }
             SetupEvent::Started {
                 parts,
                 total_download_bytes,
@@ -317,6 +323,16 @@ impl ScreenRenderer {
             SetupEvent::SummaryNote { line } | SetupEvent::StreamNote { line, .. } => {
                 self.log.line(&line)?;
                 self.summary_notes.push(line);
+                Ok(())
+            }
+            SetupEvent::UnlockAfterRestart => {
+                self.log.line(super::UNLOCK_AFTER_RESTART)?;
+                self.summary_notes.push(super::UNLOCK_AFTER_RESTART.into());
+                Ok(())
+            }
+            SetupEvent::RepairsFound { line } => {
+                self.log.line(line)?;
+                self.summary_notes.push(line.into());
                 Ok(())
             }
             SetupEvent::SummaryCommand { line, command } => {
@@ -380,7 +396,14 @@ impl ScreenRenderer {
     /// Copies what the events said into the screen's view. The screen owns
     /// the open question and the spinner.
     pub fn fill(&self, view: &mut SetupView) {
-        view.header = if self.started {
+        view.header = if let Some(line) = self.opening.first() {
+            // The opening described the computer before this run, not the result.
+            if self.finished.is_none() {
+                line.clone()
+            } else {
+                String::new()
+            }
+        } else if self.started {
             header_line(
                 &self.parts,
                 self.removing,
@@ -396,6 +419,12 @@ impl ScreenRenderer {
             .messages
             .iter()
             .chain(&self.screen_only)
+            .chain(
+                self.opening
+                    .iter()
+                    .skip(1)
+                    .take_while(|_| self.finished.is_none()),
+            )
             .cloned()
             .collect();
         view.prompt = self.prompt.clone();

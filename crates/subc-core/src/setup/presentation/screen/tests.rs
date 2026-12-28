@@ -148,6 +148,22 @@ fn model_progress_stays_on_its_row_and_interrupt_says_it_continues() {
 }
 
 #[test]
+fn the_first_install_page_keeps_its_text_and_choices() {
+    let scratch = ScratchDir::new("setup-first-install-page");
+    let mut renderer = renderer(&scratch, false);
+    started(&mut renderer, false);
+    let question = confirm_question(false);
+
+    assert_eq!(
+        view(&renderer).header,
+        "This installs CortexKit Stack (2 modules, download about 24 MB)."
+    );
+    assert_eq!(question.title, "Install CortexKit?");
+    assert!(question.body.is_empty());
+    assert_eq!(question.choices, ["Install", "Cancel"]);
+}
+
+#[test]
 fn the_rows_show_the_plan_until_a_part_starts_then_change_in_place() {
     let scratch = ScratchDir::new("setup-screen-rows");
     let mut renderer = renderer(&scratch, false);

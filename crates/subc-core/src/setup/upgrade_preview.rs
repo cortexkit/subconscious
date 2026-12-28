@@ -366,6 +366,17 @@ pub fn plan_error_sentence(code: &str, detail: &str) -> Cow<'static, str> {
     if let Some(proxy) = proxy::explained(detail).filter(|_| code == "offline") {
         return format!("The list of updates couldn't be downloaded. {proxy}").into();
     }
+    if code == "offline" && detail.contains(super::release_index::DOWNLOADER_NOT_STARTED) {
+        let program = if cfg!(windows) {
+            "Windows PowerShell"
+        } else {
+            "curl"
+        };
+        return format!(
+            "The list of updates couldn't be downloaded, because {program} didn't start on this computer. Run ck upgrade in a terminal."
+        )
+        .into();
+    }
     let sentence = match code {
         "offline" => {
             "The list of updates couldn't be downloaded. Check the network connection, then try again."
@@ -501,4 +512,21 @@ pub(super) fn part_of(parts: &[Part]) -> BTreeMap<&'static str, usize> {
         .enumerate()
         .flat_map(|(at, part)| part.labels.iter().map(move |label| (*label, at)))
         .collect()
+}
+
+#[cfg(test)]
+mod sentence_tests {
+    use super::*;
+
+    #[test]
+    fn a_download_program_that_does_not_start_is_not_blamed_on_the_network() {
+        let said = |detail: &str| plan_error_sentence("offline", detail).into_owned();
+        assert!(said("curl: (6) could not resolve host").contains("network"));
+        let missing = format!(
+            "could not download the list: {}: program not found",
+            super::super::release_index::DOWNLOADER_NOT_STARTED
+        );
+        assert!(!said(&missing).contains("network"), "{}", said(&missing));
+        assert!(said(&missing).contains("didn't start"));
+    }
 }

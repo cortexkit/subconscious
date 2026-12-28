@@ -337,6 +337,9 @@ pub(super) fn download_index(
     Ok((response.body, signatures))
 }
 
+/// In the reason of a download whose program didn't start. The network isn't the cause then.
+pub(super) const DOWNLOADER_NOT_STARTED: &str = "the download program didn't start";
+
 /// Runs a downloader and collects its output. `input` goes to its standard input.
 /// On Windows the child ends with this process: `powershell.exe` can need a minute
 /// just to start, before the deadline it was given counts, and a child that
@@ -434,7 +437,7 @@ fn run_download_until(
     let mut tried = 0;
     let mut output = loop {
         let output = downloader_output(&mut command, through_proxy.as_deref(), stop)
-            .map_err(|error| failed(&error.to_string()))?;
+            .map_err(|error| failed(&format!("{DOWNLOADER_NOT_STARTED}: {error}")))?;
         if tried == again || !broke_off(&output) || !wait_unless(stop, 1 << tried) {
             break output;
         }
@@ -1402,7 +1405,7 @@ mod tests {
         let headers = "C:\\Users\\O'Neil\\AppData\\Local\\Temp\\index.headers";
         let command =
             windows_index_download_command(url, body, headers, Duration::from_secs(30), true);
-        assert_eq!(command.get_program().to_string_lossy(), "powershell.exe");
+        assert!(Path::new(command.get_program()).ends_with("powershell.exe"));
         let (script, env) = script_and_env(&command);
         for value in [url, body, headers] {
             assert!(
@@ -1425,7 +1428,7 @@ mod tests {
         let url = "https://releases.example/ck.zip'; Write-Output INJECTED; '";
         let destination = "C:\\Users\\O'Neil\\AppData\\Local\\Temp\\ck.zip";
         let command = windows_download_command(url, destination);
-        assert_eq!(command.get_program().to_string_lossy(), "powershell.exe");
+        assert!(Path::new(command.get_program()).ends_with("powershell.exe"));
         let (script, env) = script_and_env(&command);
         for value in [url, destination] {
             assert!(

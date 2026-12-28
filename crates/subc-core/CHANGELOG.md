@@ -2,6 +2,7 @@
 
 ## 0.25.58
 
+- **On Windows, updating from Alfonso works.** When CortexKit had opened Alfonso, the update ended at once and said to check the network. `ck` didn't find Windows PowerShell, which downloads the updates. If a download program really doesn't start, the message says so now.
 - With Settings protection on, the CortexKit service needs less than half the memory it took before.
 - After `ck machine use-again` on a computer that shares the other computer's key, ask for account sign-in before the rest of CortexKit runs. `ck hub join` waits for the message bus to come up after sign-in.
 - Updates can still repair a computer that needs sign-in. They leave the held parts stopped and do not try to set up the message bus.

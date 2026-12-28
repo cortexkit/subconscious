@@ -132,14 +132,9 @@ impl Environment {
     }
 }
 
-/// The Windows system locations a desktop app's environment names, read from
-/// the system rather than inherited: `SystemRoot` and `windir` from
-/// `GetSystemWindowsDirectoryW`, `SystemDrive` and `ComSpec` from it, and the
-/// program-files, common-files and `ProgramData` folders from
-/// `HKEY_LOCAL_MACHINE`. A per-user environment override (for example in
-/// `HKCU\Environment`) changes none of them. Values that cannot be read are
-/// left out.
-pub fn system_locations() -> io::Result<Vec<(OsString, OsString)>> {
+/// The Windows folder, as the system names it. `SystemRoot` in the environment
+/// belongs to whoever started this program.
+pub fn windows_folder() -> io::Result<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt as _;
     use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
     let mut buffer = vec![0u16; 1024];
@@ -148,8 +143,28 @@ pub fn system_locations() -> io::Result<Vec<(OsString, OsString)>> {
     if length == 0 || length as usize >= buffer.len() {
         return Err(io::Error::last_os_error());
     }
-    let windows = OsString::from_wide(&buffer[..length as usize]);
-    let windows_path = std::path::PathBuf::from(&windows);
+    Ok(OsString::from_wide(&buffer[..length as usize]).into())
+}
+
+/// The folder of Windows PowerShell, which is part of every Windows, below the
+/// Windows folder.
+pub fn powershell_folder(windows: &std::path::Path) -> std::path::PathBuf {
+    windows
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+}
+
+/// The Windows system locations a desktop app's environment names, read from
+/// the system rather than inherited: `SystemRoot` and `windir` from
+/// `GetSystemWindowsDirectoryW`, `SystemDrive` and `ComSpec` from it, and the
+/// program-files, common-files and `ProgramData` folders from
+/// `HKEY_LOCAL_MACHINE`. A per-user environment override (for example in
+/// `HKCU\Environment`) changes none of them. Values that cannot be read are
+/// left out.
+pub fn system_locations() -> io::Result<Vec<(OsString, OsString)>> {
+    let windows_path = windows_folder()?;
+    let windows = windows_path.clone().into_os_string();
     let drive = match windows_path.components().next() {
         Some(std::path::Component::Prefix(prefix)) => prefix.as_os_str().to_owned(),
         _ => return Err(io::Error::other("the Windows folder has no drive")),

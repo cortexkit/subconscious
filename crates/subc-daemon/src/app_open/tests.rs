@@ -1368,7 +1368,7 @@ mod windows_tests {
         expected.insert("PROGRAMFILES".into(), r"C:\Program Files".into());
         expected.insert(
             "PATH".into(),
-            r"C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem".into(),
+            r"C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0".into(),
         );
         assert_eq!(got, expected);
     }

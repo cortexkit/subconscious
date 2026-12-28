@@ -48,11 +48,11 @@ fn look() -> bool {
 /// belongs to whoever started this program.
 #[cfg(windows)]
 fn system_folder() -> Option<std::path::PathBuf> {
-    let locations = subc_os::windows_spawn::system_locations().ok()?;
-    let (_, windows) = locations
-        .into_iter()
-        .find(|(name, _)| name == "SystemRoot")?;
-    Some(std::path::PathBuf::from(windows).join("System32"))
+    Some(
+        subc_os::windows_spawn::windows_folder()
+            .ok()?
+            .join("System32"),
+    )
 }
 
 #[cfg(windows)]

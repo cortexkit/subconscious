@@ -312,8 +312,8 @@ fn choose_hub_question(paired: &BTreeMap<String, String>) -> Question {
         &[],
     );
     question.choices = paired
-        .iter()
-        .map(|(_, name)| name.clone())
+        .values()
+        .cloned()
         .chain(std::iter::once("Skip".into()))
         .collect();
     question

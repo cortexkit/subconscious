@@ -1,6 +1,6 @@
 [package]
 name = "subc-mcp"
-version = "0.2.69"
+version = "0.2.70"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -28,7 +28,7 @@ subc-control = { path = "../subc-control", version = "0.52.34" }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.8" }
 subc-os = { path = "../subc-os", version = "0.1.99" }
 subc-protocol = { path = "../subc-protocol", version = "0.40.19" }
-subc-transport = { path = "../subc-transport", version = "0.20.4" }
+subc-transport = { path = "../subc-transport", version = "0.20.5" }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "io-util", "io-std", "sync", "time", "process"] }
 
 [build-dependencies]

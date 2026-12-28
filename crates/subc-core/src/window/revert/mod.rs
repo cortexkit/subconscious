@@ -364,6 +364,8 @@ impl Windows {
             result.set_outcome(Outcome::StoppedPartWay);
         }
 
+        #[cfg(target_os = "linux")]
+        let mut menu = None;
         let restored = match &current.restored {
             Some(targets) => targets.clone(),
             None => {
@@ -391,6 +393,28 @@ impl Windows {
                     }
                     if let Some(native) = native.as_ref() {
                         native.forget_removed_menu()?;
+                    }
+                    #[cfg(target_os = "linux")]
+                    if update.is_some() {
+                        let replaced = if let Some(native) = &native {
+                            native.replaced_menu()
+                        } else {
+                            placements.iter().find(|undo| undo.replaces_menu())
+                        };
+                        if let Some(replaced) = replaced {
+                            use crate::setup::menu_lifecycle;
+
+                            // Unlike a menu being removed, this one keeps its login
+                            // preference. Quit only after checking the installed file.
+                            replaced.check_current()?;
+                            let before =
+                                menu_lifecycle::quit(&replaced.target).map_err(|error| {
+                                    format!("Could not quit the CortexKit menu: {error}")
+                                })?;
+                            if before.was_running {
+                                menu = Some((replaced.target.clone(), before));
+                            }
+                        }
                     }
                     if !current.put_back_began {
                         // From here on, a start has to wait for the undo.
@@ -514,13 +538,22 @@ impl Windows {
         placement::forget_module_apps(&dir, &current);
         append(&mut locked, Record::RevertEnd, result)?;
         result.set_outcome(Outcome::Reverted);
+        let mut append_message = |line: &str| {
+            let message = result.report.message.get_or_insert_default();
+            if !message.is_empty() {
+                message.push('\n');
+            }
+            message.push_str(line);
+        };
+        #[cfg(target_os = "linux")]
+        if let Some((path, before)) = menu {
+            if let Some(notice) = crate::setup::menu_lifecycle::restart_after_quit(&path, before) {
+                append_message(&notice);
+            }
+        }
         if update.is_some() {
             if let Some(kept) = super::undo::kept::tidy(&dir, &current, metadata) {
-                let message = result.report.message.get_or_insert_default();
-                if !message.is_empty() {
-                    message.push('\n');
-                }
-                message.push_str(&kept);
+                append_message(&kept);
             }
         }
         Ok(())

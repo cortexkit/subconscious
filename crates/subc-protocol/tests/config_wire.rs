@@ -451,6 +451,31 @@ fn consent_request() -> ConsentRequest {
 }
 
 #[test]
+fn consent_request_fresh_answer_is_optional_and_outside_the_plan() {
+    let mut request = consent_request();
+    let original = serde_json::to_value(&request).unwrap();
+    assert!(original.get("fresh_answer").is_none());
+    assert!(
+        !serde_json::from_value::<ConsentRequest>(original.clone())
+            .unwrap()
+            .fresh_answer
+    );
+    request.fresh_answer = true;
+    let mut marked = serde_json::to_value(&request).unwrap();
+    assert!(
+        serde_json::from_value::<ConsentRequest>(marked.clone())
+            .unwrap()
+            .fresh_answer
+    );
+    assert_eq!(
+        marked.as_object_mut().unwrap().remove("fresh_answer"),
+        Some(true.into())
+    );
+    assert_eq!(marked, original);
+    assert!(request.is_consistent());
+}
+
+#[test]
 fn config_wire_consent_v1_requester_and_responder_decode_shared_golden() {
     let requester = consent_request();
     golden("consent_v1_request", &requester);

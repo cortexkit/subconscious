@@ -27,6 +27,7 @@ use super::super::{
 };
 
 /// What the installation's own files say.
+#[derive(Clone, Copy)]
 pub(in super::super) enum Installation {
     /// There is none, or a setup or an update works on it now.
     NothingToSay,
@@ -38,7 +39,21 @@ pub(in super::super) enum Installation {
 
 pub(in super::super) fn installation() -> Option<Installation> {
     let root = setup::data_directory().ok()?;
-    Some(match setup::unfinished(&root).ok()? {
+    from_files(setup::unfinished(&root).ok()?)
+}
+
+/// The same for the Setup that is starting: the `ck` that the installer has just
+/// placed for it is no Setup that was cut off.
+pub(in super::super) fn installation_at_setup() -> Option<Installation> {
+    let root = setup::data_directory().ok()?;
+    from_files(match setup::unfinished(&root).ok()? {
+        Some(Unfinished::CutOff(CutOff::Setup)) if setup::waits_for_setup(&root).ok()? => None,
+        unfinished => unfinished,
+    })
+}
+
+fn from_files(unfinished: Option<Unfinished>) -> Option<Installation> {
+    Some(match unfinished {
         Some(Unfinished::CutOff(CutOff::Setup)) => Installation::CutOff,
         // `ck upgrade` says what became of an update.
         Some(_) => Installation::NothingToSay,

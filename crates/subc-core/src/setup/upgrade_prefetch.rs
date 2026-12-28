@@ -7,20 +7,17 @@
 //! the program where it has been unpacked already.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Mutex,
-    },
-    thread,
+    sync::{atomic::AtomicBool, Mutex},
 };
 
 #[cfg(unix)]
 use super::file_modes;
 use super::{
     components::host_alpha_target,
+    download_batch::{self, Batch, Failure, Report},
     download_watch::{self, Seen, STANDS_STILL},
     model::{Component, UpgradeTarget},
     owner_control,
@@ -58,7 +55,7 @@ pub(super) struct Asset {
 /// What was downloaded and no step has taken yet.
 enum Ready {
     /// A verified archive.
-    Archive(PathBuf),
+    Archive(Archive),
     /// A program that was unpacked ahead, or why that failed. The step that
     /// needs the program reports the failure.
     Unpacked(Result<PreparedUpgradeAsset, UpgradeAssetError>),
@@ -67,13 +64,21 @@ enum Ready {
 impl Ready {
     fn delete(self) {
         match self {
-            Self::Archive(file) => {
-                let _ = fs::remove_file(file);
-            }
+            Self::Archive(_) => {}
             Self::Unpacked(program) => {
                 let _ = program.map(PreparedUpgradeAsset::cleanup);
             }
         }
+    }
+}
+
+/// A checked or partial file that must go away even if the batch is stopped
+/// before its next step can take it.
+struct Archive(PathBuf);
+
+impl Drop for Archive {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
     }
 }
 
@@ -88,19 +93,16 @@ fn ready() -> std::sync::MutexGuard<'static, BTreeMap<String, Ready>> {
 pub(super) fn take(url: &str, destination: &Path) -> bool {
     let file = {
         let mut ready = ready();
-        match ready.get(url) {
-            Some(Ready::Archive(file)) => {
-                let file = file.clone();
-                ready.remove(url);
-                file
-            }
-            _ => return false,
+        if !matches!(ready.get(url), Some(Ready::Archive(_))) {
+            return false;
         }
+        let Some(Ready::Archive(file)) = ready.remove(url) else {
+            return false;
+        };
+        file
     };
     // Renamed, so that it never takes the space twice.
-    let taken = fs::rename(&file, destination).is_ok() || fs::copy(&file, destination).is_ok();
-    let _ = fs::remove_file(file);
-    taken
+    fs::rename(&file.0, destination).is_ok() || fs::copy(&file.0, destination).is_ok()
 }
 
 /// Give a program that was unpacked before to the step that needs it now.
@@ -263,110 +265,157 @@ fn is_unpacked_ahead(target: UpgradeTarget) -> bool {
 
 enum Fetched {
     ToUnpack(Download),
-    Archive(PathBuf),
+    Archive(Archive),
 }
 
-/// A program that is being unpacked.
-struct Unpacking<'scope, 'a> {
-    asset: &'a Asset,
-    thread: thread::ScopedJoinHandle<'scope, Result<PreparedUpgradeAsset, UpgradeAssetError>>,
+enum FetchError {
+    Asset(UpgradeAssetError),
+    Network(release_index::DownloadFailure),
 }
 
-impl Unpacking<'_, '_> {
-    fn finish(self, held: &mut Prefetched) {
-        let program = self.thread.join().unwrap_or_else(|_| {
-            Err(UpgradeAssetError::Extraction {
-                asset: self.asset.name.clone(),
-                reason: "it stopped".into(),
-            })
-        });
-        held.add(&self.asset.url, Ready::Unpacked(program));
+impl FetchError {
+    fn local(error: UpgradeAssetError) -> Failure<Self> {
+        Failure {
+            error: Self::Asset(error),
+            connecting: false,
+        }
+    }
+
+    fn for_asset(self, asset: &Asset) -> UpgradeAssetError {
+        match self {
+            Self::Asset(error) => error,
+            Self::Network(failure) => UpgradeAssetError::Download {
+                asset: asset.name.clone(),
+                reason: if asset.required {
+                    failure.reason()
+                } else {
+                    failure.without_proxy()
+                },
+            },
+        }
     }
 }
 
-/// Download one file after another. With `unpack`, each program is unpacked on
-/// a second thread while the next file downloads, so at most two archives lie
-/// beside the unpacked programs. `stop_early` ends the downloads once a program
-/// can't be unpacked. Returns the required file that couldn't be downloaded.
+struct PendingReady(Option<Ready>);
+
+impl Drop for PendingReady {
+    fn drop(&mut self) {
+        if let Some(ready) = self.0.take() {
+            ready.delete();
+        }
+    }
+}
+
+/// With `unpack`, verified programs go to one unpacker. `stop_early` ends the
+/// downloads once a program can't be unpacked.
 fn download<'a>(
     assets: &'a [Asset],
     unpack: bool,
     stop_early: bool,
     progress: &mut dyn FnMut(usize, Seen),
 ) -> (Prefetched, Option<(&'a Asset, UpgradeAssetError)>) {
+    download_on(
+        assets,
+        unpack,
+        stop_early,
+        |files| upgrade_workspace::download_lanes(files.iter().map(|file| file.bytes)),
+        progress,
+    )
+}
+
+fn download_on<'a>(
+    assets: &'a [Asset],
+    unpack: bool,
+    stop_early: bool,
+    lanes: impl FnOnce(&[download_batch::File]) -> usize,
+    progress: &mut dyn FnMut(usize, Seen),
+) -> (Prefetched, Option<(&'a Asset, UpgradeAssetError)>) {
     let mut held = Prefetched::default();
-    let mut done: BTreeMap<usize, u64> = BTreeMap::new();
-    let stop = AtomicBool::new(false);
-    let failed = thread::scope(|scope| {
-        let mut unpacking: Option<Unpacking> = None;
-        let mut failed = None;
-        for (index, asset) in assets.iter().enumerate() {
-            let twice = |other: &Unpacking| other.asset.url == asset.url;
-            if ready().contains_key(&asset.url) || unpacking.as_ref().is_some_and(twice) {
-                continue;
-            }
-            let before = *done.entry(asset.part).or_insert_with(|| {
-                progress(asset.part, Seen::Bytes(0));
-                0
-            });
-            // The file is one of several of its row.
-            let mut progress = |seen| {
-                let seen = match seen {
-                    Seen::Bytes(bytes) => Seen::Bytes(before + bytes),
-                    Seen::StandsStill => seen,
-                };
-                progress(asset.part, seen);
-            };
-            let fetched = if unpack && is_unpacked_ahead(asset.target) {
-                Download::new(asset.target, host_alpha_target()).and_then(|mut download| {
-                    fetch(asset, &download.archive(), &stop, &mut progress)?;
-                    download.sha256 = asset.sha256.to_ascii_lowercase();
-                    Ok(Fetched::ToUnpack(download))
-                })
+    let mut seen = BTreeSet::new();
+    let assets: Vec<_> = {
+        let ready = ready();
+        assets
+            .iter()
+            .filter(|asset| !ready.contains_key(&asset.url) && seen.insert(&asset.url))
+            .collect()
+    };
+    let unpack_asset = |asset: &Asset| unpack && is_unpacked_ahead(asset.target);
+    let folder = assets
+        .iter()
+        .any(|asset| !unpack_asset(asset))
+        .then(|| held.folder());
+    let files: Vec<_> = assets
+        .iter()
+        .map(|asset| download_batch::File {
+            part: asset.part,
+            bytes: asset.bytes,
+            required: asset.required,
+        })
+        .collect();
+    let mut failed = None;
+    download_batch::run(
+        Batch {
+            files: &files,
+            lanes: lanes(&files),
+            in_order: false,
+            stopping: &|| false,
+        },
+        |index, stop, progress| {
+            let asset = assets[index];
+            if unpack_asset(asset) {
+                let mut download =
+                    Download::new(asset.target, host_alpha_target()).map_err(FetchError::local)?;
+                fetch(asset, &download.archive(), stop, progress)?;
+                download.sha256 = asset.sha256.to_ascii_lowercase();
+                Ok(Fetched::ToUnpack(download))
             } else {
-                held.folder().and_then(|folder| {
-                    let file = folder.join(format!("{index}.zip"));
-                    fetch(asset, &file, &stop, &mut progress)?;
-                    Ok(Fetched::Archive(file))
-                })
-            };
-            match fetched {
-                Ok(download) => {
-                    done.insert(asset.part, before + asset.bytes);
-                    progress(Seen::Bytes(asset.bytes));
-                    if let Some(last) = unpacking.take() {
-                        last.finish(&mut held);
-                    }
-                    if stop.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    match download {
-                        Fetched::ToUnpack(download) => {
-                            let stop = &stop;
-                            let thread = scope.spawn(move || {
-                                download.unpack(&mut SystemCommandRunner).inspect_err(|_| {
-                                    stop.store(stop_early, Ordering::Relaxed);
-                                })
-                            });
-                            unpacking = Some(Unpacking { asset, thread });
-                        }
-                        Fetched::Archive(file) => held.add(&asset.url, Ready::Archive(file)),
-                    }
-                }
-                Err(_) if stop.load(Ordering::Relaxed) => break,
-                Err(error) if asset.required => {
-                    failed = Some((asset, error));
-                    break;
-                }
-                // Its own step tries again and says what that means.
-                Err(error) => super::presentation::log(error.to_string()),
+                let folder = folder
+                    .as_ref()
+                    .expect("archive needs a folder")
+                    .as_ref()
+                    .map_err(|error| FetchError::local(error.clone()))?;
+                let file = Archive(folder.join(format!("{index}.zip")));
+                fetch(asset, &file.0, stop, progress)?;
+                Ok(Fetched::Archive(file))
             }
-        }
-        if let Some(last) = unpacking {
-            last.finish(&mut held);
-        }
-        failed
-    });
+        },
+        |index, fetched| {
+            let ready = match fetched {
+                Fetched::Archive(file) => Ready::Archive(file),
+                Fetched::ToUnpack(download) => Ready::Unpacked(
+                    std::panic::catch_unwind(|| download.unpack(&mut SystemCommandRunner))
+                        .unwrap_or_else(|_| {
+                            Err(UpgradeAssetError::Extraction {
+                                asset: assets[index].name.clone(),
+                                reason: "it stopped".into(),
+                            })
+                        }),
+                ),
+            };
+            let stop = stop_early && matches!(ready, Ready::Unpacked(Err(_)));
+            (PendingReady(Some(ready)), stop)
+        },
+        |event| match event {
+            Report::Started(_index) => {}
+            Report::Bytes {
+                index,
+                part_done,
+                observed: _observed,
+            } => progress(assets[index].part, Seen::Bytes(part_done)),
+            Report::StandsStill => progress(0, Seen::StandsStill),
+            Report::Finished(index, mut download) => held.add(
+                &assets[index].url,
+                download.0.take().expect("not handed off yet"),
+            ),
+            Report::Failed(index, error) if assets[index].required => {
+                failed = Some((assets[index], error.for_asset(assets[index])))
+            }
+            // The step that needs the optional file can try again and report its failure.
+            Report::Failed(index, error) => {
+                super::presentation::log(error.for_asset(assets[index]).to_string())
+            }
+        },
+    );
     (held, failed)
 }
 
@@ -375,31 +424,33 @@ fn fetch(
     file: &Path,
     stop: &AtomicBool,
     progress: &mut dyn FnMut(Seen),
-) -> Result<(), UpgradeAssetError> {
-    let io = |reason| UpgradeAssetError::Io {
-        asset: asset.name.clone(),
-        reason,
+) -> Result<(), Failure<FetchError>> {
+    let io = |reason| {
+        FetchError::local(UpgradeAssetError::Io {
+            asset: asset.name.clone(),
+            reason,
+        })
     };
     #[cfg(unix)]
     file_modes::create_new_file(file, 0o600).map_err(io)?;
     let mut said = Vec::new();
     let download = || release_index::download_beside(&asset.url, file, stop, &mut said);
     let downloaded = download_watch::watched(file, download, progress)
-        .unwrap_or_else(|_| Err("it stopped".into()));
+        .unwrap_or_else(|_| Err(release_index::DownloadFailure::plain("it stopped".into())));
     said.iter().for_each(Said::log);
-    downloaded.map_err(|reason| UpgradeAssetError::Download {
-        asset: asset.name.clone(),
-        reason,
+    downloaded.map_err(|failure| Failure {
+        connecting: failure.connecting,
+        error: FetchError::Network(failure),
     })?;
     let actual = sha256_file(file).map_err(io)?;
     let expected = asset.sha256.to_ascii_lowercase();
     if actual != expected {
         let _ = fs::remove_file(file);
-        return Err(UpgradeAssetError::DigestMismatch {
+        return Err(FetchError::local(UpgradeAssetError::DigestMismatch {
             asset: asset.name.clone(),
             expected,
             actual,
-        });
+        }));
     }
     Ok(())
 }

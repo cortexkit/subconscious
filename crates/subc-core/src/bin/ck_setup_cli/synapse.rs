@@ -33,13 +33,16 @@ pub(super) async fn offer(
     connection: Option<&Path>,
     may_ask: bool,
     offer_search: bool,
+    offer_speech: bool,
     check: SynapseBackendCheck,
 ) -> Result<(), CkError> {
     if let Some(reason) = unavailable_reason(&check) {
         if offer_search {
             show_unavailable(session, may_ask, &reason);
         }
-        speech::unavailable(&reason);
+        if offer_speech {
+            speech::unavailable(&reason);
+        }
         return Ok(());
     }
     let search = if offer_search {
@@ -50,7 +53,11 @@ pub(super) async fn offer(
     } else {
         None
     };
-    let speech = speech::choose(session, connection, may_ask).await?;
+    let speech = if offer_speech {
+        speech::choose(session, connection, may_ask).await?
+    } else {
+        None
+    };
     if session.choice_stopping() {
         return Err(CkError::RenderedExit { exit_code: 130 });
     }

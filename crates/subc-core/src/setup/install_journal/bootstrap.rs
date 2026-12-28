@@ -199,8 +199,8 @@ pub(in crate::setup) fn place(
             });
         if !tracked && files::digest(source)?.as_deref() != Some(&actual) {
             return Err(format!(
-                "refusal: {} is not the recorded ck executable",
-                target.display()
+                "refusal: Move {} aside and run the installer again because this is not the recorded ck executable.",
+                crate::setup::inventory::path_for_people(&target)
             ));
         }
     }
@@ -470,6 +470,40 @@ fn check_file(step: &Step) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bootstrap_refusal_names_the_changed_ck_and_how_to_retry() {
+        let scratch = cortexkit_test_support::ScratchDir::new("bootstrap-hand-changed-ck");
+        let root = fs::canonicalize(scratch.path()).unwrap();
+        let source = root.join("downloaded");
+        let target = destination(&root);
+        fs::create_dir(target.parent().unwrap()).unwrap();
+        fs::write(&source, "verified release").unwrap();
+        fs::write(&target, "original ck").unwrap();
+        let manifest = root.join("installer-manifest.json");
+        let mut inventory = read_inventory(&manifest).unwrap();
+        inventory.record(
+            "managed-binary",
+            &target,
+            Map::from_iter([(
+                "sha256".into(),
+                Value::String(files::digest(&target).unwrap().unwrap()),
+            )]),
+        );
+        inventory.save().unwrap();
+        fs::write(&target, "hand-changed ck").unwrap();
+
+        let error = place(&root, &source, "c".repeat(64), "1.2.3".into()).unwrap_err();
+        assert!(
+            error.contains(&format!(
+                "Move {} aside and run the installer again",
+                crate::setup::inventory::path_for_people(&target)
+            )),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "hand-changed ck");
+        assert!(!Journal::exists(&manifest).unwrap());
+    }
 
     #[test]
     fn release_notices_bootstrap_refuses_an_unwritable_copy_before_placing_ck() {

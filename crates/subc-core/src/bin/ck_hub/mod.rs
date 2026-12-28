@@ -19,6 +19,7 @@ use super::{
     CONTROL_RESPONSE_TIMEOUT,
 };
 
+pub(super) use join::already_uses_hub;
 #[cfg(test)]
 pub(super) use status::SetupHubTarget;
 pub(super) use status::{setup_hub, SetupHub};

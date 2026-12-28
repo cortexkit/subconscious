@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.40.26
+
+- `consent::NOTE_RESTORES_THE_FILE`: the code of a card whose "no" puts the approved contents back.
+- `ConsentRequest::fresh_answer` asks Connected Devices for a fresh answer to a refiled settings card instead of recovering its previous answer.
+
 ## 0.40.25
 
 - Scopes can opt into billing to a verified parent. The wire records and stamps carry `billed_to_parent`; route opens can retry while the parent link waits, but not after it ends.

@@ -880,22 +880,23 @@ impl SetupBackend {
         groups: &BTreeMap<Component, Vec<SetupOperation>>,
         stopping: &dyn Fn() -> bool,
     ) -> Result<(), String> {
-        for component in Component::ALL {
-            if groups.get(&component).is_some_and(|operations| {
+        let components = Component::ALL.into_iter().filter(|component| {
+            groups.get(component).is_some_and(|operations| {
                 operations
                     .iter()
                     .any(|op| matches!(op, SetupOperation::InstallComponent { .. }))
-            }) {
+            })
+        });
+        self.artifacts.prefetch_install(
+            components,
+            &self.paths.binary_home,
+            &self.inventory,
+            stopping,
+            |component| {
                 self.active_part = Some(component);
-                check_stop(stopping)?;
                 super::super::presentation::working(component, "downloading");
-                self.artifacts.prefetch_install(
-                    component,
-                    &self.paths.binary_home,
-                    &self.inventory,
-                )?;
-            }
-        }
+            },
+        )?;
         self.active_part = None;
         check_stop(stopping)
     }

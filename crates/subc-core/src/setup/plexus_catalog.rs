@@ -1,4 +1,9 @@
-use super::{file_modes, install_journal::directory, inventory::Inventory, release_index};
+use super::{
+    file_modes,
+    install_journal::directory,
+    inventory::{self, Inventory},
+    release_index,
+};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -48,32 +53,76 @@ fn checked_digest(
             owned.and_then(|row| row["archive_sha256"].as_str()) == Some(sha256)
         })
     {
-        return Err(format!(
-            "refusal: {} is not the managed Plexus catalog; move it aside and retry",
-            path.display()
-        ));
+        return Err(unmanaged_refusal(path));
     }
     Ok(tree)
 }
 
-pub(super) fn needs_repair(
-    path: &Path,
-    inventory: &Inventory,
-    sha256: &str,
-) -> Result<bool, String> {
-    let actual = checked_digest(path, inventory, Some(sha256))?;
-    let receipt = inventory.entry_for_path(KIND, path);
-    Ok(actual.is_none()
-        || receipt.and_then(|row| row["tree_sha256"].as_str()) != actual.as_deref()
-        || receipt.and_then(|row| row["archive_sha256"].as_str()) != Some(sha256))
+fn unmanaged_refusal(path: &Path) -> String {
+    format!(
+        "refusal: {} is not the managed Service Connections catalog; move it aside and retry",
+        path.display()
+    )
 }
 
-pub(super) fn needs_refresh(
+fn is_untracked_local_directory(catalog: &Path, inventory: &Inventory) -> bool {
+    inventory
+        .manifest()
+        .parent()
+        .is_some_and(|home| path(home) == catalog)
+        && !inventory
+            .mutations()
+            .filter_map(|row| row["path"].as_str())
+            .any(|owned| {
+                Path::new(owned).ancestors().any(|ancestor| {
+                    inventory::same_path(
+                        &ancestor.to_string_lossy(),
+                        &catalog.to_string_lossy(),
+                        cfg!(windows),
+                    )
+                })
+            })
+        && subc_os::open_directory_nofollow_all(catalog).is_ok()
+}
+
+fn keep_untracked_directory(catalog: &Path, inventory: &Inventory) -> Result<PathBuf, String> {
+    if !is_untracked_local_directory(catalog, inventory) {
+        return Err(unmanaged_refusal(catalog));
+    }
+    for number in 1.. {
+        let name = if number == 1 {
+            "catalog.kept".to_owned()
+        } else {
+            format!("catalog.kept.{number}")
+        };
+        let kept = catalog.with_file_name(name);
+        match subc_os::rename_noreplace(catalog, &kept) {
+            Ok(()) => return Ok(kept),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("{}: {error}", unmanaged_refusal(catalog))),
+        }
+    }
+    unreachable!()
+}
+
+pub(super) fn setup_needs_catalog(
     path: &Path,
     inventory: &Inventory,
     sha256: &str,
+    repair: bool,
 ) -> Result<bool, String> {
-    Ok(installed_archive(path, inventory)?.as_deref() != Some(sha256))
+    if is_untracked_local_directory(path, inventory) {
+        return Ok(true);
+    }
+    let actual = checked_digest(path, inventory, repair.then_some(sha256))?;
+    Ok(!is_current(path, inventory, sha256, actual.as_deref()))
+}
+
+fn is_current(path: &Path, inventory: &Inventory, sha256: &str, digest: Option<&str>) -> bool {
+    let receipt = inventory.entry_for_path(KIND, path);
+    digest.is_some()
+        && receipt.and_then(|row| row["tree_sha256"].as_str()) == digest
+        && receipt.and_then(|row| row["archive_sha256"].as_str()) == Some(sha256)
 }
 
 pub(super) fn installed_archive(
@@ -107,35 +156,53 @@ fn ensure_with(
     sha256: &str,
     download: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
-    ensure_with_mode(path, inventory, sha256, false, download)
+    ensure_with_mode(path, inventory, sha256, CatalogMode::Upgrade, download).map(|_| ())
 }
 
-pub(super) fn repair(
+pub(super) fn ensure_for_setup(
     path: &Path,
     inventory: &mut Inventory,
     url: &str,
     sha256: &str,
+    checking: bool,
 ) -> Result<bool, String> {
-    if !needs_repair(path, inventory, sha256)? {
-        return Ok(false);
-    }
-    ensure_with_mode(path, inventory, sha256, true, |file| {
+    let mode = if checking {
+        CatalogMode::Repair
+    } else {
+        CatalogMode::Setup
+    };
+    ensure_with_mode(path, inventory, sha256, mode, |file| {
         release_index::download(url, file)
-    })?;
-    Ok(true)
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CatalogMode {
+    Upgrade,
+    Setup,
+    Repair,
 }
 
 fn ensure_with_mode(
     path: &Path,
     inventory: &mut Inventory,
     sha256: &str,
-    repair: bool,
+    mode: CatalogMode,
     download: impl FnOnce(&Path) -> Result<(), String>,
-) -> Result<(), String> {
-    if !repair && !needs_refresh(path, inventory, sha256)? {
-        return Ok(());
+) -> Result<bool, String> {
+    let keep_old = mode != CatalogMode::Upgrade && is_untracked_local_directory(path, inventory);
+    let before = if keep_old {
+        None
+    } else {
+        checked_digest(
+            path,
+            inventory,
+            (mode == CatalogMode::Repair).then_some(sha256),
+        )?
+    };
+    if is_current(path, inventory, sha256, before.as_deref()) {
+        return Ok(false);
     }
-    let before = checked_digest(path, inventory, repair.then_some(sha256))?;
     let workspace = Scratch::new()?;
     let archive = workspace.0.join("catalog.zip");
     download(&archive)?;
@@ -160,6 +227,15 @@ fn ensure_with_mode(
         super::model::Component::Plexus,
         ASSET,
     )?;
+    if keep_old && inventory.transaction_is_open() {
+        // Move only after the new catalog is verified. The kept folder is not
+        // Setup's to clean up, even if a later step rolls the install back.
+        let kept = keep_untracked_directory(path, inventory)?;
+        super::presentation::important(format!(
+            "Setup moved the old Service Connections catalog to {}.",
+            inventory::path_for_people(&kept)
+        ));
+    }
     let transaction = inventory
         .transaction()
         .ok_or("Plexus catalog requires an install transaction")?;
@@ -178,7 +254,7 @@ fn ensure_with_mode(
                 .clone(),
         );
     }
-    Ok(())
+    Ok(true)
 }
 
 struct Scratch(PathBuf);

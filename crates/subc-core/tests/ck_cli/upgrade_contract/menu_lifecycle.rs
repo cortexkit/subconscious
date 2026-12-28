@@ -43,8 +43,17 @@ impl MenuFixture {
     }
 
     fn wait_for_launch(&self, line: &str) {
+        self.wait_for_launch_after(0, line);
+    }
+
+    fn wait_for_launch_after(&self, previous_lines: usize, line: &str) {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !self.trace().lines().any(|entry| entry == line) {
+        while !self
+            .trace()
+            .lines()
+            .skip(previous_lines)
+            .any(|entry| entry == line)
+        {
             assert!(Instant::now() < deadline, "menu trace: {}", self.trace());
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -67,6 +76,25 @@ impl MenuFixture {
             .env("CK_TEST_UPGRADE_FREE_BYTES", (10_u64 << 30).to_string())
             .env("CK_TEST_UPGRADE_UNDO_PRESENCE", "1")
             .env("CK_TEST_UPGRADE_UNDO_STACK_OK", "1");
+        command
+    }
+
+    fn terminal_command(&self, index: &SignedIndex, args: &[&str], has_display: bool) -> Command {
+        let mut command = self.command(index, args);
+        command
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("XDG_CURRENT_DESKTOP")
+            .env("MENU_TRACE_DISPLAY", "1")
+            .env(
+                "CK_TEST_MENU_MANAGER_ENVIRONMENT",
+                if has_display {
+                    json!({"data": ["DISPLAY=:81", "XAUTHORITY=/fixture/menu-authority", "XDG_CURRENT_DESKTOP=manager-desktop"]})
+                } else {
+                    json!({"data": []})
+                }
+                .to_string(),
+            );
         command
     }
 }
@@ -97,7 +125,10 @@ case "$1" in
     echo 'forget {version}' >> "$trace"
     if test "$MENU_FORGET_FAIL" = 1; then echo 'forget refused' >&2; exit 3; fi
     rm -f "$entry" "$state/menu-state.json" "$state/menu.lock";;
-  '') printf 'launch {version}: %s\n' "$("${{0%/*}}/ck" --version)" >> "$trace";;
+  '') if test "$MENU_TRACE_DISPLAY" = 1; then
+        printf 'desktop %s %s %s\n' "$DISPLAY" "$XAUTHORITY" "$XDG_CURRENT_DESKTOP" >> "$trace"
+      fi
+      printf 'launch {version}: %s\n' "$("${{0%/*}}/ck" --version)" >> "$trace";;
   *) exit 92;;
 esac
 "#
@@ -250,6 +281,78 @@ fn menu_lifecycle_upgrade_leaves_quit_menu_closed_with_or_without_login_entry() 
             fixture.ck_version()
         )
     );
+}
+
+#[test]
+fn menu_lifecycle_undo_relaunches_the_previous_running_menu() {
+    let fixture = MenuFixture::new();
+    let ck = fixture.ck_version();
+    let first = fixture
+        .command(&release("0.17.10", None), &["upgrade", "--no-backup"])
+        .output()
+        .unwrap();
+    assert_exit(&first, 0);
+    fixture.wait_for_launch(&format!("launch 0.17.10: {ck}"));
+
+    let index = release("0.17.11", None);
+    let next = fixture
+        .terminal_command(&index, &["upgrade", "--backup"], true)
+        .env("MENU_RUNNING", "true")
+        .output()
+        .unwrap();
+    assert_exit(&next, 0);
+    fixture.wait_for_launch(&format!("launch 0.17.11: {ck}"));
+    fs::remove_file(fixture.login()).unwrap();
+    let undo = fixture
+        .terminal_command(&index, &["upgrade", "--undo"], true)
+        .env("MENU_RUNNING", "true")
+        .output()
+        .unwrap();
+    assert_exit(&undo, 0);
+    let restored = format!("launch 0.17.10: {ck}");
+    fixture.wait_for_launch_after(5, &restored);
+    assert_eq!(
+        fixture.trace(),
+        format!(
+            "init 0.17.10\nlaunch 0.17.10: {ck}\nquit 0.17.10\ndesktop :81 /fixture/menu-authority manager-desktop\nlaunch 0.17.11: {ck}\nquit 0.17.11\ndesktop :81 /fixture/menu-authority manager-desktop\n{restored}\n"
+        )
+    );
+    assert!(!fixture.login().exists());
+}
+
+#[test]
+fn menu_lifecycle_undo_reports_when_the_previous_running_menu_cannot_start() {
+    let fixture = MenuFixture::new();
+    let ck = fixture.ck_version();
+    let first = fixture
+        .command(&release("0.17.10", None), &["upgrade", "--no-backup"])
+        .output()
+        .unwrap();
+    assert_exit(&first, 0);
+    fixture.wait_for_launch(&format!("launch 0.17.10: {ck}"));
+
+    let index = release("0.17.11", None);
+    let next = fixture
+        .command(&index, &["upgrade", "--backup"])
+        .env("MENU_RUNNING", "true")
+        .output()
+        .unwrap();
+    assert_exit(&next, 0);
+    fixture.wait_for_launch(&format!("launch 0.17.11: {ck}"));
+
+    let undo = fixture
+        .terminal_command(&index, &["upgrade", "--undo"], false)
+        .env("MENU_RUNNING", "true")
+        .output()
+        .unwrap();
+    assert_exit(&undo, 0);
+    assert!(
+        text(&undo.stdout)
+            .contains("The CortexKit menu was not started. It opens at the next sign-in."),
+        "{undo:?}"
+    );
+    assert_eq!(fixture.trace().lines().last(), Some("quit 0.17.11"));
+    assert!(fixture.login().is_file());
 }
 
 #[test]

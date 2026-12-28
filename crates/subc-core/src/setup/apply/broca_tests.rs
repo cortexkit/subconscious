@@ -432,3 +432,87 @@ fn process_restart_recovers_saved_broca_intent_at_each_put_and_grant_cut() {
         assert!(!inventory(root.path()).owns_path(INTENT, &file), "{cut}");
     }
 }
+
+/// A vault with two chat keys, one of them retired. It gives whatever it's asked for.
+#[derive(Default)]
+struct Sharing(Vec<String>);
+
+impl CommandRunner for Sharing {
+    fn run(&mut self, _: &str, args: &[String]) -> Result<CommandResult, String> {
+        let stdout = if args[0] == "list" {
+            json!({"v":1,"credentials":[
+                {"id":id(1),"state":"active"},
+                {"id":id(7),"state":"retired"},
+                {"id":"apikey:example","state":"active"},
+            ]})
+            .to_string()
+        } else {
+            self.0.push(
+                [&args[2], &args[4], &args[6], &args[8]]
+                    .map(String::as_str)
+                    .join(" "),
+            );
+            "granted\n".into()
+        };
+        Ok(CommandResult {
+            success: true,
+            exit_code: Some(0),
+            stdout,
+            stderr: String::new(),
+        })
+    }
+}
+
+#[test]
+fn an_update_shares_the_chat_keys_of_an_older_installation_once() {
+    let share = |root: &Path, installed: &[Component]| {
+        let mut vault = Sharing::default();
+        let mut auth = Auth {
+            program: Path::new("/vault/ck-auth"),
+            runner: &mut vault,
+            wait: |_| panic!("unexpected wait"),
+        };
+        let installed = installed.iter().copied().collect();
+        let changed = share_keys_once(&mut auth, &mut inventory(root), &installed).unwrap();
+        (changed, vault.0)
+    };
+    let root = ScratchDir::new("chat-keys-shared");
+    let (changed, grants) = share(
+        root.path(),
+        &[Component::Broca, Component::Thalamus, Component::Aft],
+    );
+    assert!(changed);
+    assert_eq!(
+        grants,
+        [
+            "reserved:broca category llm-runner read".to_owned(),
+            "reserved:thalamus-harness category llm-runner read".to_owned(),
+            format!("reserved:thalamus-harness exact {} read", id(1)),
+        ]
+    );
+    // A person may take such a permission back, and the next update leaves it so.
+    assert_eq!(
+        share(root.path(), &[Component::Broca, Component::Thalamus]),
+        (false, vec![])
+    );
+
+    let root = ScratchDir::new("chat-keys-one-runner");
+    let (_, grants) = share(root.path(), &[Component::Broca]);
+    assert_eq!(grants, ["reserved:broca category llm-runner read"]);
+
+    // Without a runner there is nothing to share, and an update that finds nothing to do
+    // leaves the inventory as it is.
+    let root = ScratchDir::new("chat-keys-no-runner");
+    let mut kept = inventory(root.path());
+    let mut vault = Sharing::default();
+    let program = Path::new("/vault/ck-auth");
+    let mut auth = Auth {
+        program,
+        runner: &mut vault,
+        wait: |_| panic!("unexpected wait"),
+    };
+    let installed = [Component::Aft].into_iter().collect();
+    assert!(!share_keys_once(&mut auth, &mut kept, &installed).unwrap());
+    assert!(kept.entry_for_path(SHARED, program).is_none());
+    assert!(vault.0.is_empty());
+}

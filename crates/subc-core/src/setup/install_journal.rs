@@ -261,6 +261,8 @@ pub(super) struct Active {
     /// Missing if the command ended while it created the journal.
     pub id: Option<String>,
     pub plan_digest: Option<String>,
+    /// The installer has placed `ck`, and Setup hasn't begun its own work.
+    pub handed_over: bool,
 }
 
 thread_local! {
@@ -676,6 +678,9 @@ impl Journal {
         verify_journal_owner(&file).map_err(|error| journal_error(&path, error))?;
         let (state, _) = read_state(&mut file, &path)?;
         Ok(Some(Active {
+            handed_over: state.end == End::Handover
+                && state.undo.is_none()
+                && state.outcome.is_none(),
             id: state.id,
             plan_digest: state.plan_digest,
         }))

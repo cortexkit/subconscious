@@ -1,12 +1,17 @@
-//! Setup unpacks a program while the next one downloads. What it reports and how
-//! it fails is as if one came after the other.
+//! Setup can fetch programs together while still reporting them in list order.
 
-use std::sync::{mpsc, Arc, Mutex};
+use std::{
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc, Arc, Mutex,
+    },
+    time::Duration,
+};
 
 use super::*;
 use crate::setup::{
     presentation::{with_test_listener, SetupEvent},
-    test_downloads::{archive, Server},
+    test_downloads::{archive, send_file, Server},
 };
 use cortexkit_test_support::ScratchDir;
 
@@ -55,7 +60,14 @@ fn prefetch_with(
         }
     };
     let result = with_test_listener(Arc::new(listener), || {
-        source.prefetch_install(Component::Claustrum, root.path(), &inventory)
+        source.prefetch_install_on(
+            [Component::Claustrum].into_iter(),
+            root.path(),
+            &inventory,
+            &|| false,
+            |_| (),
+            |_| 4,
+        )
     });
     let reported = reported.lock().unwrap().clone();
     (result, reported)
@@ -73,12 +85,94 @@ fn programs_are_reported_one_after_the_other_and_keep_no_archive() {
     result.unwrap();
     let [first, second] = PROGRAMS.map(|binary| size(&server, binary));
     assert_eq!(reported, [0, first, 0, second]);
-    assert_eq!(server.asked(), PROGRAMS);
+    let mut asked = server.asked();
+    asked.sort_unstable();
+    assert_eq!(asked, [PROGRAMS[1], PROGRAMS[0]]);
     for binary in PROGRAMS {
         let program = &source.prefetched[&Component::Claustrum][binary];
         assert!(program.candidate.is_file());
         assert!(!program.archive.exists());
     }
+}
+
+#[test]
+fn later_components_download_ahead_but_report_in_order_and_damage_retries_only_its_file() {
+    let vault = Component::Claustrum;
+    let browsing = Component::Occipital;
+    let browser = "ck-occipital";
+    let archives = [
+        archive(vault, PROGRAMS[0], PROGRAMS[0], &[1; 60_000]),
+        archive(vault, PROGRAMS[1], PROGRAMS[1], &[2; 40_000]),
+        archive(browsing, browser, browser, &[3; 50_000]),
+    ];
+    let (arrived, wait_for_later) = mpsc::channel();
+    let wait = Mutex::new(wait_for_later);
+    let tries = AtomicUsize::new(0);
+    let server = Server::concurrent(&archives, move |stream, name, body| {
+        if name == PROGRAMS[0] && tries.fetch_add(1, Ordering::SeqCst) == 0 {
+            wait.lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(8))
+                .expect("the later component downloads ahead");
+            let mut damaged = body.to_vec();
+            damaged[0] ^= 1;
+            send_file(stream, &damaged, || ());
+        } else {
+            send_file(stream, body, || ());
+            if name == browser {
+                arrived.send(()).unwrap();
+            }
+        }
+    });
+    let mut source = source(&server);
+    let root = ScratchDir::new("setup-parallel-components");
+    let inventory = Inventory::load(
+        root.join("installer-manifest.json"),
+        host_alpha_target().label(),
+    )
+    .unwrap();
+    let reports = Arc::new(Mutex::new(Vec::new()));
+    let log = reports.clone();
+    let listener = move |event| match event {
+        SetupEvent::Part { component, .. } => log.lock().unwrap().push((component, None)),
+        SetupEvent::DownloadProgress {
+            component,
+            done_bytes: Some(done),
+            total_bytes: Some(total),
+            ..
+        } if done == 0 || done == total => log.lock().unwrap().push((component, Some(done))),
+        _ => {}
+    };
+    with_test_listener(Arc::new(listener), || {
+        source.prefetch_install_on(
+            [vault, browsing].into_iter(),
+            root.path(),
+            &inventory,
+            &|| false,
+            |component| crate::setup::presentation::working(component, "downloading"),
+            |_| 4,
+        )
+    })
+    .unwrap();
+    let [first, second, third] = archives.map(|archive| archive.bytes.len() as u64);
+    assert_eq!(
+        *reports.lock().unwrap(),
+        [
+            (vault, None),
+            (vault, Some(0)),
+            (vault, Some(0)),
+            (vault, Some(first)),
+            (vault, Some(0)),
+            (vault, Some(second)),
+            (browsing, None),
+            (browsing, Some(0)),
+            (browsing, Some(third)),
+        ]
+    );
+    let mut asked = server.asked();
+    asked.sort_unstable();
+    assert_eq!(asked, [PROGRAMS[1], PROGRAMS[0], PROGRAMS[0], browser]);
+    assert!(source.prefetched[&browsing][browser].candidate.is_file());
 }
 
 /// Over a slow connection a large part takes minutes.

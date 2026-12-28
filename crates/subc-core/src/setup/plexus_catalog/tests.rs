@@ -97,7 +97,7 @@ fn release_notices_plexus_catalog_rolls_back_with_programs() {
         "old"
     );
     assert!(!path.join("added.jsonc").exists());
-    assert!(!needs_refresh(&path, &inventory, &old_digest).unwrap());
+    assert!(!setup_needs_catalog(&path, &inventory, &old_digest, false).unwrap());
 
     inventory.start_transaction().unwrap();
     let new_digest = install(&path, &mut inventory, &new_zip);
@@ -108,7 +108,77 @@ fn release_notices_plexus_catalog_rolls_back_with_programs() {
         fs::read_to_string(path.join("added.jsonc")).unwrap(),
         "added"
     );
-    assert!(!needs_refresh(&path, &inventory, &new_digest).unwrap());
+    assert!(!setup_needs_catalog(&path, &inventory, &new_digest, false).unwrap());
+}
+
+#[test]
+fn setup_preserves_an_untracked_catalog_beside_the_verified_install() {
+    let scratch = ScratchDir::new("kept-plexus-catalog");
+    let root = fs::canonicalize(scratch.path()).unwrap();
+    let mut inventory = Inventory::load_locked(
+        root.join("installer-manifest.json"),
+        "linux-x64",
+        "test",
+        Duration::ZERO,
+    )
+    .unwrap();
+    let catalog = path(&root);
+    fs::create_dir_all(catalog.join("nested")).unwrap();
+    fs::write(catalog.join("nested/old.jsonc"), "old settings").unwrap();
+    let first_kept = catalog.with_file_name("catalog.kept");
+    fs::create_dir(&first_kept).unwrap();
+    fs::write(first_kept.join("prior.jsonc"), "earlier settings").unwrap();
+    let bytes = archive(&[("new.jsonc", "new settings")]);
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+
+    assert!(setup_needs_catalog(&catalog, &inventory, &digest, false).unwrap());
+    assert!(
+        catalog.join("nested/old.jsonc").is_file(),
+        "planning must not rename data"
+    );
+    inventory.start_transaction().unwrap();
+    let install = |inventory: &mut Inventory, mode, bytes: &[u8]| {
+        ensure_with_mode(&catalog, inventory, &digest, mode, |to| {
+            fs::write(to, bytes).map_err(|error| error.to_string())
+        })
+    };
+    assert!(install(&mut inventory, CatalogMode::Setup, b"wrong download").is_err());
+    assert!(
+        catalog.join("nested/old.jsonc").is_file(),
+        "an unverified ZIP must not rename data"
+    );
+    assert!(install(&mut inventory, CatalogMode::Setup, &bytes).unwrap());
+    assert_eq!(
+        fs::read_to_string(catalog.join("new.jsonc")).unwrap(),
+        "new settings"
+    );
+    assert_eq!(
+        fs::read_to_string(first_kept.join("prior.jsonc")).unwrap(),
+        "earlier settings"
+    );
+    let kept = catalog.with_file_name("catalog.kept.2");
+    assert_eq!(
+        fs::read_to_string(kept.join("nested/old.jsonc")).unwrap(),
+        "old settings"
+    );
+
+    fs::write(catalog.join("new.jsonc"), "changed managed file").unwrap();
+    assert!(setup_needs_catalog(&catalog, &inventory, &digest, false).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_does_not_move_a_catalog_through_a_link() {
+    let scratch = ScratchDir::new("linked-plexus-catalog");
+    let root = fs::canonicalize(scratch.path()).unwrap();
+    let inventory =
+        Inventory::load_snapshot(root.join("installer-manifest.json"), "linux-x64").unwrap();
+    let outside = root.join("outside");
+    fs::create_dir_all(outside.join("catalog")).unwrap();
+    std::os::unix::fs::symlink(outside, root.join("plexus")).unwrap();
+    let error = setup_needs_catalog(&path(&root), &inventory, &"01".repeat(32), false).unwrap_err();
+    assert!(error.contains("is not a plain directory"), "{error}");
+    assert!(root.join("outside/catalog").is_dir());
 }
 
 #[test]

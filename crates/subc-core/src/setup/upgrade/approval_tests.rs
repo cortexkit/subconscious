@@ -190,7 +190,10 @@ fn a_program_that_cant_be_unpacked_stops_the_update_before_the_question() {
     );
     // Only whether settings protection is on.
     assert_eq!(asked.lock().unwrap().len(), 1);
-    assert_eq!(server.asked()[..2], [aft.binary, mc.binary]);
+    // Both downloads run at once, so either can be asked for first.
+    let mut asked_for = server.asked()[..2].to_vec();
+    asked_for.sort();
+    assert_eq!(asked_for, [aft.binary, mc.binary]);
 }
 
 /// The service is asked about the new programs with the new release list, which

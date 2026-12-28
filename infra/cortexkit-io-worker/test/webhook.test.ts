@@ -59,4 +59,22 @@ describe("POST /webhooks/github HMAC", () => {
     expect(res.status).toBe(401);
     expect(await testEnv().RELEASE_INDEX.get(KV_BUNDLE)).toBe("sentinel-not-rebuilt");
   });
+
+  it("ignores draft releases, which a rehearsal edits dozens of times", async () => {
+    const answers = [];
+    for (const draft of [true, false]) {
+      const body = JSON.stringify({ action: "edited", release: { draft } });
+      const request = new Request("https://cortexkit.io/webhooks/github", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-GitHub-Event": "release",
+          "X-Hub-Signature-256": await signatureHeader(TEST_WEBHOOK_SECRET, body),
+        },
+        body,
+      });
+      answers.push((await worker.fetch(request, testEnv())).status);
+    }
+    expect(answers).toEqual([204, 202]);
+  });
 });

@@ -7,7 +7,10 @@ use subc_protocol::approver::{ApprovalProof, ApproverKind, ListedState, KEYS_V1}
 use super::OperatorConfirms;
 use crate::{
     config_gate::runtime::RuntimeOwner,
-    config_store::{approvers::valid_fingerprint, Approvers},
+    config_store::{
+        approvers::{valid_fingerprint, WaitingKey},
+        Approvers,
+    },
     supervise::ACCOUNT_BRIDGE,
     ConnectionId, Registry,
 };
@@ -26,18 +29,58 @@ pub(crate) enum Judgement {
     Presence(presence::Refusal),
 }
 
+pub(crate) fn waiting_key(
+    judgement: Judgement,
+    list: Option<&Approvers>,
+    proof: Option<&ApprovalProof>,
+) -> Option<WaitingKey> {
+    if judgement != Judgement::WaitingKey {
+        return None;
+    }
+    WaitingKey::new(list?, &proof?.key)
+}
+
 impl From<settings::Refusal> for Judgement {
     fn from(refusal: settings::Refusal) -> Self {
         Self::Settings(refusal)
     }
 }
 
-pub(crate) fn counts(_judgement: Judgement, _connected_devices_proves: bool) -> bool {
-    // Measure coverage first: no answer is refused on the basis of its proof yet.
-    true
+impl Judgement {
+    pub(crate) fn definition(self) -> cortexkit_causes::StaticCauseDefinition {
+        use crate::causes::*;
+        match self {
+            Self::UnknownKey => APPROVAL_KEY_UNKNOWN,
+            Self::WaitingKey => APPROVAL_KEY_WAITS,
+            _ => APPROVAL_PROOF_INVALID,
+        }
+    }
+}
+
+pub(crate) fn counts(judgement: Judgement, connected_devices_proves: bool) -> bool {
+    !connected_devices_proves || judgement == Judgement::Fits
+}
+
+pub(crate) fn is_refusal(code: &str) -> bool {
+    use crate::causes::*;
+    [
+        APPROVAL_KEY_UNKNOWN,
+        APPROVAL_KEY_WAITS,
+        APPROVAL_PROOF_INVALID,
+    ]
+    .iter()
+    .any(|definition| definition.code == code)
 }
 
 pub(crate) fn connected_devices_proves(registry: &Registry, connection: ConnectionId) -> bool {
+    // A replaced registration does not show that the peer ran an older version of Connected Devices.
+    !matches!(
+        registry.grants_control_op(ACCOUNT_BRIDGE, connection, KEYS_V1),
+        Ok(Some(false))
+    )
+}
+
+pub(crate) fn advertises_proofs(registry: &Registry, connection: ConnectionId) -> bool {
     matches!(
         registry.grants_control_op(ACCOUNT_BRIDGE, connection, KEYS_V1),
         Ok(Some(true))
@@ -49,6 +92,7 @@ pub(crate) fn log(
     judgement: Judgement,
     list: Option<&Approvers>,
     proof: Option<&ApprovalProof>,
+    proves: bool,
 ) {
     let fingerprint = proof
         .map(|p| p.key.as_str())
@@ -61,6 +105,8 @@ pub(crate) fn log(
         surface,
         ?judgement,
         ?kind,
+        legacy = !proves,
+        counts = counts(judgement, proves),
         key = fingerprint.map(|key| &key[..8]),
         "approval proof checked"
     );
@@ -95,9 +141,6 @@ fn key_material<'a>(
     let proof = proof.ok_or(Judgement::NoProof)?;
     let list = list.ok_or(Judgement::UnknownKey)?;
     let key = list.keys.get(&proof.key).ok_or(Judgement::UnknownKey)?;
-    if key.state != ListedState::Taken {
-        return Err(Judgement::WaitingKey);
-    }
     let parsed = key.parse().ok_or(Judgement::UnknownKey)?;
     if parsed.fingerprint() != proof.key {
         return Err(Judgement::UnknownKey);
@@ -105,7 +148,7 @@ fn key_material<'a>(
     Ok((list, key, proof, parsed))
 }
 
-fn device_fingerprint(static_key: Option<&str>) -> Option<String> {
+pub(super) fn device_fingerprint(static_key: Option<&str>) -> Option<String> {
     let static_key = static_key.filter(|key| valid_fingerprint(key))?;
     let bytes = hex::decode(static_key).ok()?;
     // Paired routes use the first sixteen hash bytes of the static key, not
@@ -144,7 +187,11 @@ pub(crate) fn settings_yes(
     };
     let statement = settings::verify_approval(&statement, &signature, &asked, |signer| {
         match signer {
-            settings::Signer::Local { .. } if key.kind == ApproverKind::Local => {}
+            settings::Signer::Local { key_fingerprint } if key.kind == ApproverKind::Local => {
+                if key_fingerprint != &proof.key {
+                    return Err(Judgement::Settings(settings::Refusal::Key));
+                }
+            }
             settings::Signer::Paired {
                 device_fingerprint: device,
                 pairing_id,
@@ -161,6 +208,9 @@ pub(crate) fn settings_yes(
     })?;
     if last_used_ms.is_some_and(|last| statement.issued_at_ms <= last) {
         return Err(Judgement::Settings(settings::Refusal::Time));
+    }
+    if key.state != ListedState::Taken {
+        return Err(Judgement::WaitingKey);
     }
     Ok(statement.issued_at_ms)
 }
@@ -203,32 +253,46 @@ fn presence_yes(
         .decode(&proof.signature)
         .map_err(|_| Judgement::Presence(presence::Refusal::Signature))?;
     match presence::verify(&statement, &signature, &parsed, &asked).map_err(Judgement::Presence)? {
-        presence::Answer::Approve => Ok(()),
+        presence::Answer::Approve if key.state == ListedState::Taken => Ok(()),
+        presence::Answer::Approve => Err(Judgement::WaitingKey),
         presence::Answer::Decline => Err(bad_value),
     }
 }
 
 pub(super) fn check_presence(
-    confirms: &OperatorConfirms,
-    registry: &Registry,
-    connection: ConnectionId,
+    list: Option<&Approvers>,
     proof: Option<&ApprovalProof>,
     request: PresenceQuestion<'_>,
-) -> bool {
-    let list = confirms.approver_list();
-    let judgement = presence_yes(
-        list.as_deref(),
+    proves: bool,
+) -> Result<(), Judgement> {
+    check_presence_at(
+        list,
         proof,
-        &request,
+        request,
+        proves,
         crate::config_store::wall_time_ms(),
     )
-    .err()
-    .unwrap_or(Judgement::Fits);
+}
+
+fn check_presence_at(
+    list: Option<&Approvers>,
+    proof: Option<&ApprovalProof>,
+    request: PresenceQuestion<'_>,
+    proves: bool,
+    now_ms: u64,
+) -> Result<(), Judgement> {
+    let judgement = presence_yes(list, proof, &request, now_ms)
+        .err()
+        .unwrap_or(Judgement::Fits);
     let surface = match request.question {
         presence::Question::Device { .. } => "presence_device",
         presence::Question::AnyDevice { .. } => "presence_any_device",
         presence::Question::Review { .. } => "presence_review",
     };
-    log(surface, judgement, list.as_deref(), proof);
-    counts(judgement, connected_devices_proves(registry, connection))
+    log(surface, judgement, list, proof, proves);
+    if counts(judgement, proves) {
+        Ok(())
+    } else {
+        Err(judgement)
+    }
 }

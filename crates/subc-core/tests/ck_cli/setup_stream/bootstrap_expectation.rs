@@ -558,3 +558,59 @@ fn setup_stream_bootstrap_expectation_refuses_inventory_changed_during_confirmat
     assert!(!runner.exists());
     assert_eq!(*index.requests.lock().unwrap(), ["/index.json"]);
 }
+
+/// The installer leaves its transaction open for the Setup that it starts.
+#[test]
+fn the_installer_s_own_step_is_no_setup_that_was_cut_off() {
+    for installed_before in [false, true] {
+        let fixture = if installed_before {
+            installed("installer-over-an-installation")
+        } else {
+            SetupFixture::fresh("installer-on-a-new-computer")
+        };
+        let temp = fixture._root.path().join("extraction-root");
+        let staging = temp.join("private");
+        fs::create_dir_all(&staging).unwrap();
+        fs::set_permissions(&staging, fs::Permissions::from_mode(0o700)).unwrap();
+        let extracted = staging.join("ck");
+        common::copy_executable(Path::new(env!("CARGO_BIN_EXE_ck-under-test")), &extracted);
+        let index = serve_signed_index(|base| setup_index(base, None));
+        let placed = fixture
+            .command_from(
+                Command::new(extracted),
+                &index,
+                &["__install-bootstrap", ARCHIVE, VERSION],
+            )
+            .env("TMPDIR", &temp)
+            .output()
+            .unwrap();
+        assert_exit(&placed, 0);
+        let root = fixture.data_home.join("cortexkit");
+        assert!(root.join("installer.journal").exists());
+
+        let args: &[&str] = if installed_before {
+            &["setup", "--yes"]
+        } else {
+            &["setup"]
+        };
+        let mut setup = fixture.command_from(Command::new(root.join("cmd/ck")), &index, args);
+        setup
+            .env("XDG_STATE_HOME", fixture._root.path().join("state"))
+            .env_remove("CK_BOOTSTRAP_PROFILE");
+        let shown = if installed_before {
+            let output = setup.output().unwrap();
+            assert_exit(&output, 0);
+            text(&output.stdout) + &text(&output.stderr)
+        } else {
+            // The plan is the first thing that a new computer is asked about.
+            super::super::vault_password::in_terminal(&setup, &[("Continue? [y/N]", "n\n")]).1
+        };
+        for wrong in ["cut off", "unfinished install transaction"] {
+            assert!(!shown.contains(wrong), "{shown}");
+        }
+        assert!(
+            installed_before || !shown.contains("CortexKit is installed"),
+            "{shown}"
+        );
+    }
+}

@@ -1183,8 +1183,7 @@ struct RouteHandle {
     epoch: u32,
 }
 
-trait ControlStream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
-impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> ControlStream for T {}
+use subc_transport::LocalStream as ControlStream;
 
 struct CkClient {
     path: PathBuf,

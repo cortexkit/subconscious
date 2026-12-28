@@ -5,6 +5,22 @@ use ed25519_dalek::Signature;
 use serde_json::json;
 use std::{cell::RefCell, collections::VecDeque, ffi::OsString, rc::Rc};
 
+#[test]
+fn joining_a_hub_requires_both_message_bus_config_entries() {
+    let root = ScratchDir::new("join-bus-config");
+    let config = root.path().join("subc.jsonc");
+    assert!(!has_config_entries(&config).unwrap());
+    for (modules, expected) in [
+        (json!({"ckbus": {}}), false),
+        (json!({"nats-server": {}}), false),
+        (json!({"ckbus": null, "nats-server": {}}), false),
+        (json!({"ckbus": {}, "nats-server": {}}), true),
+    ] {
+        fs::write(&config, json!({"modules": modules}).to_string()).unwrap();
+        assert_eq!(has_config_entries(&config).unwrap(), expected);
+    }
+}
+
 pub(super) const FIXED_ROOT: [u8; 32] = [0x17; 32];
 // Operator NKey seed for FIXED_ROOT, including the CRC-16/XMODEM checksum.
 const FIXED_NKEY: &str = "SOABOFYXC4LROFYXC4LROFYXC4LROFYXC4LROFYXC4LROFYXC4LROF3SXQ";

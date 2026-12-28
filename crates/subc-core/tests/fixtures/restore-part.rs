@@ -170,20 +170,24 @@ async fn answer(
     folder: &Path,
     args: &[OsString],
 ) -> Answer {
-    let unknown = || Answer::refused("run_unknown", "The service doesn't know this restore.");
+    let unknown = |why: &str| {
+        log(module, "restore.run", why);
+        Answer::refused("run_unknown", "The service doesn't know this restore.")
+    };
     if let Some(run) = run {
         // As a real one does: the service says which step it is and which
         // folders count, not the caller.
-        let Ok(service) = SubcConsumer::connect_default_local(ConsumerOptions::default()).await
-        else {
-            return unknown();
+        let service = match SubcConsumer::connect_default_local(ConsumerOptions::default()).await {
+            Ok(service) => service,
+            Err(error) => return unknown(&format!("could not connect: {error}")),
         };
-        let Ok(reply) = service.restore_run(run, Duration::from_secs(10)).await else {
-            return unknown();
+        let reply = match service.restore_run(run, Duration::from_secs(10)).await {
+            Ok(reply) => reply,
+            Err(error) => return unknown(&format!("could not read the run: {error}")),
         };
         let reply: RestoreRunReply = serde_json::from_value(reply).unwrap();
         let Some(step) = reply.step.filter(|_| reply.plan.is_some()) else {
-            return unknown();
+            return unknown("the reply had no plan or open step");
         };
         let named = match phase {
             "undo" => step.undo.as_deref() == Some(Path::new(&args[1])),
@@ -191,7 +195,7 @@ async fn answer(
             _ => step.folder.as_deref() == Some(folder),
         };
         if step.module != module || step.phase.as_str() != phase || !named {
-            return unknown();
+            return unknown(&format!("the reply named a different step: {step:?}"));
         }
         if matches!(phase, "check" | "place") {
             let plan = reply.plan.unwrap();
@@ -230,7 +234,7 @@ async fn answer(
     if let Some(ms) = flag("slow", phase, module) {
         tokio::time::sleep(Duration::from_millis(ms.trim().parse().unwrap())).await;
     }
-    if flag("park", phase, module).is_some() {
+    if run.is_some() && flag("park", phase, module).is_some() {
         let parked = root()
             .join("fixture")
             .join(format!("parked-{phase}-{module}"));

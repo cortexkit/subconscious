@@ -112,6 +112,9 @@ pub const ANSWER_DECLINE: &str = "decline";
 /// A [`ConsentRequest::note_code`]: a "no" leaves the file as it is, and its new
 /// values have no effect.
 pub const NOTE_LEAVES_THE_FILE: &str = "leaves_the_file";
+/// A [`ConsentRequest::note_code`]: a "no" puts the approved contents back into
+/// the file. It comes without a `note`, because a surface's usual words say so.
+pub const NOTE_RESTORES_THE_FILE: &str = "restores_the_file";
 
 /// One of a card's two answers in words. A surface goes by the id, never by the
 /// position. The words change nothing about what the answer means.
@@ -174,6 +177,10 @@ pub struct ConsentRequest {
     /// [`CONSENT_WAITS_V1`]. It isn't part of the plan or its digest.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub waits: bool,
+    /// Ask for a new answer instead of recovering an earlier one for this plan.
+    /// Sent only to a surface that advertises `approver.keys/v1`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh_answer: bool,
     /// The digest of the waiting card whose place this one takes. The surface
     /// answers that request with [`ConsentDecision::Expired`] once the new card
     /// stands; no CANCEL comes for it. Outside the plan and its digest.
@@ -208,6 +215,7 @@ impl ConsentRequest {
             authors: Vec::new(),
             field_authors: Vec::new(),
             waits: false,
+            fresh_answer: false,
             replaces: None,
             answers: Vec::new(),
             note: None,

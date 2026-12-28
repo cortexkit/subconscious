@@ -235,13 +235,14 @@ async function handleWebhook(request: Request, env: Env): Promise<Response> {
   if (event !== "release") {
     return new Response(null, { status: 204 });
   }
-  let payload: { action?: string };
+  let payload: { action?: string; release?: { draft?: boolean } };
   try {
-    payload = JSON.parse(new TextDecoder().decode(raw)) as { action?: string };
+    payload = JSON.parse(new TextDecoder().decode(raw)) as typeof payload;
   } catch {
     return new Response("invalid json\n", { status: 400 });
   }
-  if (!RELEASE_ACTIONS.has(payload.action ?? "")) {
+  // The list never names a draft, and publishing one sends an event of its own.
+  if (!RELEASE_ACTIONS.has(payload.action ?? "") || payload.release?.draft === true) {
     return new Response(null, { status: 204 });
   }
   return queueRebuild(env, `release:${payload.action}`);

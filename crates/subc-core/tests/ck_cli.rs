@@ -6834,10 +6834,10 @@ async fn upgrade_pre_bus_core_replaces_the_daemon_with_a_differing_digest_and_ad
     );
     let stdout = text(&output.stdout);
     assert!(stdout.contains("Configured the message bus"), "{stdout}");
-    assert_eq!(
-        *index.requests.lock().unwrap(),
-        ["/index.json", "/daemon.zip", "/ck-bus.zip"]
-    );
+    // The two archives are downloaded at the same time, in no fixed order.
+    let mut requests = index.requests.lock().unwrap().clone();
+    requests[1..].sort();
+    assert_eq!(requests, ["/index.json", "/ck-bus.zip", "/daemon.zip"]);
     assert_eq!(fs::read(&daemon).unwrap(), replacement.as_bytes());
     let inventory: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
     let daemon_row = inventory["mutations"]

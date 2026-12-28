@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.114
+
+- No change in behaviour: its dependencies are newer.
+
 ## 0.13.113
 
 - Asks for subc-daemon 0.82.0.

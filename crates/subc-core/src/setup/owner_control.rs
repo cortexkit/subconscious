@@ -67,12 +67,9 @@ fn prompt_outcome(reply: &Result<Value, RpcError>) -> PromptEvent {
     }
 }
 
-trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
-impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for T {}
-
 struct Client {
     publication: connection_file::ConnectionInfoWithLocalEndpoint,
-    stream: tokio::io::BufStream<Box<dyn Stream>>,
+    stream: tokio::io::BufStream<Box<dyn subc_transport::LocalStream>>,
     corr: u64,
 }
 
@@ -94,32 +91,18 @@ impl RpcError {
 
 impl Client {
     async fn connect(path: &Path) -> Result<Self, String> {
-        use connection_file::LocalEndpoint;
         let publication = connection_file::read_for_client_with_local_endpoint(path)
             .map_err(|error| error.to_string())?;
         let endpoint = publication
             .local_endpoint
             .as_ref()
             .ok_or("the service published no local endpoint")?;
-        let mut stream: Box<dyn Stream> = time::timeout(CONNECT_TIMEOUT, async {
-            match endpoint {
-                #[cfg(unix)]
-                LocalEndpoint::Unix { path } => {
-                    Ok(Box::new(tokio::net::UnixStream::connect(path).await?) as Box<dyn Stream>)
-                }
-                #[cfg(windows)]
-                LocalEndpoint::Pipe { name } => Ok(Box::new(
-                    tokio::net::windows::named_pipe::ClientOptions::new().open(name)?,
-                ) as Box<dyn Stream>),
-                _ => Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "unsupported local endpoint kind",
-                )),
-            }
-        })
-        .await
-        .map_err(|_| format!("local connect {endpoint:?}: timed out after {CONNECT_TIMEOUT:?}"))?
-        .map_err(|error| format!("local connect {endpoint:?}: {error}"))?;
+        let mut stream = time::timeout(CONNECT_TIMEOUT, subc_transport::connect_local(endpoint))
+            .await
+            .map_err(|_| {
+                format!("local connect {endpoint:?}: timed out after {CONNECT_TIMEOUT:?}")
+            })?
+            .map_err(|error| format!("local connect {endpoint:?}: {error}"))?;
         authenticate_client(&mut stream, &publication.info, CONNECT_TIMEOUT)
             .await
             .map_err(|error| format!("local authenticate: {error}"))?;

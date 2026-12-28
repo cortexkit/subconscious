@@ -84,6 +84,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Going back from Third-Party Harnesses 0.1.1 to 0.1.0.** `ck upgrade --undo` works. A message or an answer that waits for your plan's reset ends with it, and you send it again.
 
+**Going back to a version that doesn't know a setting.** If you changed a setting that only the newer version has, the part doesn't start after `ck upgrade --undo`. Alfonso and `ck health` name the part and the setting. For example, Voice and Media 0.2.4 doesn't know `voice_message_model` from 0.2.5. Remove that line from the part's settings file, here `~/.config/cortexkit/colliculus.jsonc`, or update again.
+
 **Linux before 6.5.** When the CortexKit service updates itself there, its modules start again instead of going on without a pause. On newer kernels they keep running.
 
 **Large updates on Linux with 4 GB of memory.** Where `/tmp` is in memory, as on Ubuntu 26.04 and Fedora, a large update from core 0.25.53 or older can stop with "The download failed, so nothing was changed". Your network is fine. Run `TMPDIR=/var/tmp ck upgrade --backup` instead. Later versions keep their downloads on the disk.

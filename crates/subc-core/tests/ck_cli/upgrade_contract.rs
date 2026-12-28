@@ -175,6 +175,7 @@ fn menu_desktop(command: &mut Command) -> &mut Command {
     command.env_remove("CK_TEST_NO_DESKTOP_SESSION");
     #[cfg(target_os = "linux")]
     command
+        .env("DISPLAY", ":80")
         .env("XDG_CURRENT_DESKTOP", "fixture-desktop")
         .env("CK_TEST_MENU_LIBRARIES", MENU_LIBRARIES);
     command

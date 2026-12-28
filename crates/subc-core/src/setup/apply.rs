@@ -38,10 +38,11 @@ type RescanPreview = fn() -> Result<Vec<String>, String>;
 pub(super) mod app_offer;
 mod approved;
 mod bootstrap_expectation;
-mod broca;
+pub(super) mod broca;
 pub(in crate::setup) mod extension;
 pub(super) mod joining;
 mod journal;
+mod kept_parts;
 mod module_steps;
 pub(super) use module_steps::mac_permissions;
 #[cfg(test)]
@@ -485,6 +486,9 @@ impl SetupBackend {
         // on it. The inventory then keeps it held through planning.
         let inventory = if preview {
             match super::install_journal::Journal::status(&manifest)? {
+                Some(super::install_journal::Status::Open)
+                    if super::install_journal::Journal::active(&manifest)?
+                        .is_some_and(|active| active.handed_over) => {}
                 Some(super::install_journal::Status::Open) => {
                     super::presentation::important(format!(
                         "An unfinished install transaction is recorded at {}.",

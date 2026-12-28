@@ -233,6 +233,37 @@ async fn config_project_question_names_the_file_and_approves_only_its_project() 
 }
 
 #[tokio::test]
+async fn config_project_approval_follows_a_moved_folder_and_ends_at_the_old_path() {
+    let rig = CaptureRig::new();
+    let old = root(&rig.project_scratch, "old");
+    let new = root(&rig.project_scratch, "new");
+    rig.set_projects(vec![member("A", None, &[&old])]);
+    write_layer(&old, 2);
+    let initial = finish(&rig.owner, rig.prepare().await.unwrap());
+    let generation = rig.apply(&initial).await.unwrap();
+    rig.ack("A", generation);
+
+    // The person moved the project's folder, and another project took the old place
+    // with a copy of the same settings file.
+    write_layer(&new, 2);
+    rig.set_projects(vec![member("A", None, &[&new]), member("B", None, &[&old])]);
+    let plan = finish(&rig.owner, rig.prepare().await.unwrap());
+    let projects: BTreeSet<_> = plan
+        .plan
+        .changeset
+        .fields
+        .iter()
+        .map(|field| field.project_id.as_deref())
+        .collect();
+    assert_eq!(projects, BTreeSet::from([Some("B")]), "{plan:?}");
+
+    let a = rig.get("A", 10);
+    assert_eq!(a.active.unwrap().effective["limit"], 2);
+    let b = rig.get("B", 10);
+    assert_eq!(b.pending.or(b.active).unwrap().effective["limit"], 1);
+}
+
+#[tokio::test]
 async fn config_project_question_cannot_approve_a_file_changed_while_it_waits() {
     let rig = CaptureRig::new();
     let project = root(&rig.project_scratch, "a");

@@ -492,6 +492,11 @@ async fn config_one_card_has_no_end_and_holds_up_nothing() {
     let worker = start(&fixture).await;
     write(&fixture, A, "{\"limit\":2}");
     let (corr, card) = next_card(&mut fixture, Duration::from_secs(60)).await;
+    assert_eq!(
+        card.note_code.as_deref(),
+        Some(subc_protocol::consent::NOTE_RESTORES_THE_FILE)
+    );
+    assert!(card.note.is_none() && card.answers.is_empty());
     assert!(
         next_frame(&mut fixture, LONGER_THAN_AN_UNUSED_PLAN)
             .await

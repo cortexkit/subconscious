@@ -164,6 +164,14 @@ impl Rig {
         rig
     }
 
+    async fn ready_for_restore(&self) {
+        // The socket answers before the backup and plan queries can reach the
+        // stand-ins. Account facts arrive on a separate connection after registration.
+        self.modules_run(|_| true).await;
+        self.wait_for_fixture_output("fixture/log", r#""at":"one""#)
+            .await;
+    }
+
     /// Steer a stand-in, see `fixtures/restore-part.rs`.
     fn flag(&self, name: &str, text: &str) {
         fs::write(self.root.join("fixture").join(name), text).unwrap();
@@ -510,15 +518,27 @@ impl Rig {
     }
 
     fn ck(&self, args: &[&str]) -> Output {
+        use std::io::Write as _;
+
         let mut command = Command::new(self.program("ck"));
         self.isolate(&mut command);
         let output = command.arg("restore").args(args).output().unwrap();
-        println!(
-            "$ ck restore {}\n{}{}",
+        let trace = format!(
+            "{}\n$ ck restore {} ({})\n{}{}\n",
+            self.case,
             args.join(" "),
+            output.status,
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.root.join("ck.log"))
+            .unwrap()
+            .write_all(trace.as_bytes())
+            .unwrap();
+        print!("{trace}");
         output
     }
 
@@ -536,19 +556,31 @@ impl Rig {
 
     /// Start a restore and return as soon as the run is in this step.
     async fn begin_until(&self, module: &str, phase: Phase) -> (Shown, String) {
-        let shown = self.show(&["--backup", BACKUP]);
+        // Keep one service connection for status reads so the test doesn't
+        // compete with the stand-ins for the next Windows pipe instance.
+        let service = self.service().await;
+        let mut shown = self.show(&["--backup", BACKUP]);
         let started = Instant::now();
         loop {
-            let run = self.try_status().await.and_then(|status| status.run);
-            if let Some(run) = run {
+            let run = service
+                .restore_status()
+                .await
+                .ok()
+                .and_then(|value| serde_json::from_value::<RestoreStatus>(value).ok())
+                .and_then(|status| status.run);
+            if let Some(run) = &run {
                 let step = run.step.as_ref();
                 if step.is_some_and(|step| {
                     step.module.as_deref() == Some(module) && step.phase == phase.as_str()
                 }) {
-                    return (shown, run.run);
+                    return (shown, run.run.clone());
                 }
             }
-            assert!(started.elapsed() < LIMIT, "{module} never got to {phase:?}");
+            assert!(
+                started.elapsed() < LIMIT && !shown.ended(),
+                "{}: {module} never got to {phase:?}; last run status: {run:?}",
+                self.case
+            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
@@ -907,14 +939,18 @@ fn a_stop_in_any_phase_can_be_continued_and_taken_back() {
         };
         let mut rig = Rig::start().await;
         rig.case = format!("stop in {word}, take back: {undo}");
+        rig.ready_for_restore().await;
         let before = rig.files();
-        let flag = if matches!(phase, Phase::Prepare | Phase::Start) {
-            format!("stuck-{word}-{module}")
-        } else {
-            format!("slow-{word}-{module}")
-        };
-        rig.flag(&flag, "1500");
+        // Status polling can miss a short-lived phase on a busy runner. Keep
+        // the fixture in this phase until the test asks the service to stop.
+        let park = matches!(phase, Phase::Here | Phase::Check | Phase::Place);
+        let flag = format!("{}-{word}-{module}", if park { "park" } else { "stuck" });
+        rig.flag(&flag, "");
         let (_shown, run) = rig.begin_until(module, phase).await;
+        if park {
+            rig.wait_for_fixture_output(&format!("fixture/parked-{word}-{module}"), "ready")
+                .await;
+        }
         assert!(rig.ck(&["--stop", &run]).status.success());
         rig.unflag(&flag);
         let stopped = rig.status().await;
@@ -961,6 +997,7 @@ fn a_refusal_in_any_phase_leaves_that_module_as_it_was() {
     each(cases, |(phase, module, undo)| async move {
         let mut rig = Rig::start().await;
         rig.case = format!("{module} refuses {phase}, take back: {undo}");
+        rig.ready_for_restore().await;
         let before = rig.files();
         let flag = match phase {
             "digest" => format!("bare-digest-{module}"),
@@ -970,9 +1007,16 @@ fn a_refusal_in_any_phase_leaves_that_module_as_it_was() {
         rig.flag(&flag, "");
         let refused = rig.ck(&["--backup", BACKUP]);
         assert_eq!(refused.status.code(), Some(1));
+        let stdout = String::from_utf8_lossy(&refused.stdout);
+        // Exit 1 alone also means that planning or confirmation failed before a run existed.
+        assert!(
+            stdout.contains("CortexKit is bringing the backup back."),
+            "{}: restore did not start: {}",
+            rig.case,
+            String::from_utf8_lossy(&refused.stderr)
+        );
         if phase == "source" {
-            assert!(String::from_utf8_lossy(&refused.stdout)
-                .contains("could not verify the prepared backup files"));
+            assert!(stdout.contains("could not verify the prepared backup files"));
         }
         rig.unflag(&flag);
         let run = rig.status().await;

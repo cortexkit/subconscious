@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20.5
+
+- `connect_local` connects to the service's local endpoint on every system. On Windows it waits up to five seconds while the service's pipe is busy, which happens when two programs connect at the same moment.
+
 ## 0.20.4
 
 - Discovery skips a refused endpoint from the caller's `XDG_DATA_HOME` when the installed service has a readable connection file. A service definition's data home still takes precedence over the usual `~/.local/share` location, and a named connection file never falls back.

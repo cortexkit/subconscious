@@ -214,14 +214,15 @@ async fn billed_scope_wire_samples_from_daemon() {
         "refused_reparent": refused_reparent,
     });
     normalize_billing_fixture(&mut fixture);
-    let mut rendered = serde_json::to_string_pretty(&fixture).unwrap();
-    rendered.push('\n');
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../vectors/scope-billed-to-parent-v1/control.json");
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
-        std::fs::write(&path, &rendered).unwrap();
+        let rendered = serde_json::to_string_pretty(&fixture).unwrap() + "\n";
+        std::fs::write(&path, rendered).unwrap();
     }
-    assert_eq!(std::fs::read_to_string(path).unwrap(), rendered);
+    // The members' order depends on the crates in the same build (`preserve_order`).
+    let kept: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(kept, fixture);
 }
 
 fn normalize_billing_fixture(value: &mut Value) {

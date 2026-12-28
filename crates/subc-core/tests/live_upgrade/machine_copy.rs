@@ -692,6 +692,8 @@ async fn machine_copy_finish_restores_a_manual_enable_after_the_replacement_drai
     .unwrap();
     assert_eq!(kind, FrameType::Response, "{body}");
     rig.wait_for_starts(1).await;
+    // Its first life has to reach its acknowledgement, or the second one counts as the first.
+    rig.wait_for_event("fixture-e", "machine-ack", 1).await;
     let processes = rig.machine_processes();
     assert_eq!(rig.report_machine("machine.replaced", 1).await, "ok");
     stopped_processes(processes).await;

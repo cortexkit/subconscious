@@ -78,6 +78,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Commands that run during an update on Linux.** The commands of a Fonso go on during an update, and the Fonso gets their result afterwards. Two cases differ: commands that run outside the sandbox end, and without a systemd user session, as in many containers, every update ends all of them. The Fonso hears that the command was cut off. If it doesn't run it again by itself, ask it in the chat.
 
+**Updating from Alfonso on Windows, up to CortexKit 0.25.57.** When CortexKit opened Alfonso, the update ends at once with "The list of updates couldn't be downloaded. Check the network connection, then try again." The network is fine: the update doesn't find a program of Windows that it needs. Open a terminal and run `ck upgrade` once. From CortexKit 0.25.58 on, the button in Alfonso works.
+
 **Work that runs during your first update on Windows.** The update from CortexKit 0.25.47 or older ends the tool calls that are running at that moment. The Fonso notices and can try again. Later updates and restarts let them finish first.
 
 **Going back from Third-Party Harnesses 0.1.1 to 0.1.0.** `ck upgrade --undo` works. A message or an answer that waits for your plan's reset ends with it, and you send it again.

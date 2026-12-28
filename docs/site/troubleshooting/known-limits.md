@@ -156,9 +156,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 ## Archiving and retiring a Fonso
 
-**Archiving a Fonso is refused.** Nothing is changed, and the Fonso goes on working. With an older Fonsos and Projects than 0.1.186 it stands still at "Stopping …" instead; press **Cancel** then. Repaired in Agent Coordination 0.1.5.
-
-**A Fonso that you bring back from the archive on the same computer can stand still at "Starting".** This mostly happens to Fonsos on Model Runner. Nothing is lost: its file and its chat stay. It goes on by itself after the update to Agent Coordination 0.1.5. Bringing it back on another computer isn't affected.
+**A Fonso on Model Runner that you brought back from the archive can stay on "Working" after you approve something on a card.** What you allowed may already have run, but the Fonso doesn't hear about it. Press **Stop**, and look at what it did, or have the Fonso look, before you ask for it again. Fonsos that were never archived aren't affected.
 
 **A Fonso whose project has no folder.** This version can't move it to another computer. Leave it where it is until the next version.
 

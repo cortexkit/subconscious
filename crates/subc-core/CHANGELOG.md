@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.61
+
+- `ck config status` says when approval keys are waiting. The service asks before trusting a waiting key and no longer accepts a yes with a missing or wrong proof from an up-to-date Connected Devices.
+
 ## 0.25.60
 
 - `ck config status --json` counts the keys that can approve on this computer and those still waiting. The service logs missing or wrong signatures on approvals without refusing them yet.

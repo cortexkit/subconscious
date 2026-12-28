@@ -32,6 +32,7 @@ use crate::{
 
 mod any_device;
 pub(crate) use any_device::AnyDeviceContext;
+pub(crate) mod approver_questions;
 pub(crate) mod attempt;
 mod phone;
 pub(crate) mod proof;
@@ -574,6 +575,7 @@ pub(crate) enum Reason {
     PhonePathUnavailable,
     ReviewUnsupported,
     CheckFailed,
+    ApprovalProof(proof::Judgement),
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     StagedUpgrade(StagedApprovalRefusal),
     External(Cow<'static, str>),
@@ -637,6 +639,7 @@ impl Reason {
             Self::PhonePathUnavailable => "phone_path_unavailable",
             Self::ReviewUnsupported => "review_unsupported",
             Self::CheckFailed => "check_failed",
+            Self::ApprovalProof(judgement) => judgement.definition().code,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             Self::StagedUpgrade(reason) => reason.as_str(),
             Self::External(reason) => reason,
@@ -732,6 +735,7 @@ impl Outcome {
                 | Reason::PhonePathUnavailable
                 | Reason::ReviewUnsupported
                 | Reason::CheckFailed => VERIFY_FAILED,
+                Reason::ApprovalProof(judgement) => judgement.definition(),
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 Reason::StagedUpgrade(reason) => return reason.cause(),
                 Reason::External(raw) => match raw.as_ref() {
@@ -1150,6 +1154,7 @@ impl ModuleControlGrant {
 enum ClientPrompt {
     Privileged,
     Presence,
+    Approver,
     ModuleControlGrant,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     StagedUpgrade(staged_upgrade::Clock),
@@ -1336,6 +1341,7 @@ impl State {
 pub(crate) struct OperatorConfirms {
     state: Mutex<State>,
     approver_store: Mutex<std::sync::Weak<crate::config_gate::runtime::RuntimeOwner>>,
+    approver_questions: approver_questions::Questions,
     wake: Notify,
     #[cfg(test)]
     answer_processed: Notify,
@@ -1361,6 +1367,7 @@ impl Default for OperatorConfirms {
     fn default() -> Self {
         Self {
             approver_store: Mutex::default(),
+            approver_questions: Default::default(),
             state: Mutex::new(State {
                 provider: Arc::new(OsProvider {
                     prompt_timeout: OperatorLimits::default().prompt_timeout,
@@ -1967,8 +1974,9 @@ impl OperatorConfirms {
                 text: question.shown,
                 native,
                 presence_words,
-                gate_presence: matches!(prompt, ClientPrompt::Presence),
-                program_of: Some(ctx.connection_id),
+                gate_presence: matches!(prompt, ClientPrompt::Presence | ClientPrompt::Approver),
+                program_of: (!matches!(prompt, ClientPrompt::Approver))
+                    .then_some(ctx.connection_id),
                 kind: RequestKind::Privileged {
                     answer: Mutex::new(Some(answer)),
                     key,
@@ -2398,7 +2406,14 @@ impl OperatorConfirms {
             } else {
                 Outcome::from_provider(result)
             };
-            if active.request.approver_confirmation.is_some()
+            if (active.request.approver_confirmation.is_some()
+                || matches!(
+                    active.request.kind,
+                    RequestKind::Privileged {
+                        prompt: ClientPrompt::Approver,
+                        ..
+                    }
+                ))
                 && !interactive
                 && outcome.code == "confirmed"
             {

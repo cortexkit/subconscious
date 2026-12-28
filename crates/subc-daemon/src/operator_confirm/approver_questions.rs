@@ -1,0 +1,204 @@
+use super::{any_device::AnyDeviceContext, proof, *};
+use crate::{
+    config_store::{approvers::WaitingKey, Approvers},
+    ForwardingTable, Registry,
+};
+use cortexkit_causes::Value;
+use subc_protocol::approver::{ApproverKind, ListedState};
+use tokio::sync::watch;
+
+type Enrollment = (String, String, Option<String>);
+
+#[derive(Default)]
+pub(super) struct Questions {
+    serial: tokio::sync::Mutex<()>,
+    waiting: Mutex<HashMap<Enrollment, watch::Receiver<Option<bool>>>>,
+}
+
+impl OperatorConfirms {
+    pub(crate) fn ask_about_waiting_key(
+        self: &Arc<Self>,
+        waiting: WaitingKey,
+        forwarding: &Arc<ForwardingTable>,
+        registry: &Arc<Registry>,
+    ) -> watch::Receiver<Option<bool>> {
+        let id = waiting.identity();
+        let mut pending = self
+            .approver_questions
+            .waiting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(question) = pending.get(&id) {
+            return question.clone();
+        }
+        let (answer, receiver) = watch::channel(None);
+        pending.insert(id.clone(), receiver.clone());
+        let confirms = Arc::clone(self);
+        let forwarding = Arc::downgrade(forwarding);
+        let registry = Arc::clone(registry);
+        tokio::spawn(async move {
+            let _slot = confirms.approver_questions.serial.lock().await;
+            let allowed = confirms.ask_and_record(waiting, forwarding, registry).await;
+            let mut pending = confirms
+                .approver_questions
+                .waiting
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            answer.send_replace(Some(allowed));
+            pending.remove(&id);
+        });
+        receiver
+    }
+
+    async fn ask_and_record(
+        self: &Arc<Self>,
+        waiting: WaitingKey,
+        forwarding: std::sync::Weak<ForwardingTable>,
+        registry: Arc<Registry>,
+    ) -> bool {
+        if self
+            .approver_list()
+            .as_deref()
+            .and_then(|list| waiting.current(list))
+            != Some(&waiting.key)
+        {
+            return false;
+        }
+        let Some(forwarding) = forwarding.upgrade() else {
+            return false;
+        };
+        let outcome = self
+            .approve_approver_question(
+                "approver.offer",
+                waiting_question(&waiting),
+                Some(AnyDeviceContext::for_approver(
+                    waiting.clone(),
+                    &forwarding,
+                    registry,
+                )),
+            )
+            .await;
+        let allow = match outcome.presence_answer() {
+            Some(subc_protocol::session::PresenceOutcome::Verified) => true,
+            Some(subc_protocol::session::PresenceOutcome::Declined) => false,
+            _ => return false,
+        };
+        let Some(store) = self
+            .approver_store
+            .lock()
+            .ok()
+            .and_then(|store| store.upgrade())
+        else {
+            return false;
+        };
+        tokio::task::spawn_blocking(move || {
+            store.update_approvers(|store| store.answer_waiting_key(&waiting, allow)) == Ok(true)
+                && allow
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    pub(crate) async fn ask_to_reset_approvers(self: &Arc<Self>) -> bool {
+        let _slot = self.approver_questions.serial.lock().await;
+        let question = Question::new(false, |_| {
+            "This computer has a new identity in your account. Start its list of approving devices anew?".into()
+        }).with_words(crate::prompt_words::service_phrase("ask_reset_approvers"));
+        self.approve_approver_question("approver.take_over", question, None)
+            .await
+            .code
+            == "confirmed"
+    }
+
+    async fn approve_approver_question(
+        self: &Arc<Self>,
+        operation: &'static str,
+        mut question: Question,
+        remote: Option<AnyDeviceContext>,
+    ) -> Outcome {
+        // This question belongs to the service, not to the device or a caller's route.
+        question.record = "Approval key list".into();
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let ctx = RouteCtx {
+            connection_id: ConnectionId::new(0),
+            egress: crate::FrameSink::new(tx),
+        };
+        let frame = Frame::build(
+            subc_protocol::FrameType::Request,
+            crate::control::control_flags(),
+            0,
+            0,
+            0,
+            Vec::new(),
+        )
+        .expect("service question has no wire body");
+        self.approve_client(
+            &ctx,
+            &frame,
+            operation,
+            question,
+            crate::cortexkit_modules::SERVICE_DISPLAY_NAME.into(),
+            DeclineKey::Connection(ctx.connection_id),
+            None,
+            ClientPrompt::Approver,
+            None,
+            remote,
+        )
+        .await
+    }
+}
+
+pub(crate) async fn allowed(mut answer: watch::Receiver<Option<bool>>) -> bool {
+    answer.wait_for(Option::is_some).await.is_ok() && *answer.borrow() == Some(true)
+}
+
+fn waiting_question(waiting: &WaitingKey) -> Question {
+    let name: String = waiting
+        .key
+        .name
+        .as_deref()
+        .unwrap_or("New device")
+        .chars()
+        .filter(|&ch| !subc_config::safety_line_forbidden(ch))
+        .take(40)
+        .collect();
+    let name = name.replace(['“', '”'], "'");
+    let name = if name.trim().is_empty() {
+        "New device"
+    } else {
+        name.trim()
+    };
+    let kind = match waiting.key.kind {
+        ApproverKind::Phone => "phone",
+        ApproverKind::PairedDesktop => "paired computer",
+        _ => "this computer",
+    };
+    let fingerprint = &waiting.fingerprint[..8];
+    let words = crate::prompt_words::service_phrase("ask_approver_key").map(|phrase| {
+        phrase
+            .with_value("device", Value::quote(name))
+            .with_value("kind", Value::name(kind))
+            .with_value("fingerprint", Value::name(fingerprint))
+    });
+    Question::new(false, |_| {
+        format!("Allow “{name}” ({kind}, {fingerprint}) to approve on this computer? If you did not expect this, choose ‘Don’t allow’.")
+    }).with_words(words)
+}
+
+pub(super) fn taken_devices(
+    list: &Approvers,
+    waiting: &WaitingKey,
+) -> std::collections::BTreeSet<String> {
+    if waiting.current(list) != Some(&waiting.key) {
+        return Default::default();
+    }
+    list.keys
+        .values()
+        .filter(|key| {
+            key.state == ListedState::Taken
+                && key.kind.is_paired_device()
+                && key.device_key != waiting.key.device_key
+        })
+        .filter_map(|key| proof::device_fingerprint(key.device_key.as_deref()))
+        .collect()
+}

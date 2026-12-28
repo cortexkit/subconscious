@@ -82,6 +82,8 @@ struct RegisteredModule {
     operation_kinds: CatalogOperationKinds,
     readiness_changed_at: Option<tokio::time::Instant>,
     approver_take_over_answered: bool,
+    approver_reset_asked: bool,
+    approver_reset_written: bool,
 }
 
 impl RegisteredModule {
@@ -91,6 +93,8 @@ impl RegisteredModule {
             registration,
             readiness_changed_at: None,
             approver_take_over_answered: false,
+            approver_reset_asked: false,
+            approver_reset_written: false,
         }
     }
 }
@@ -776,6 +780,51 @@ impl Registry {
                 .filter(|registration| registration.connection_id == connection)
             {
                 registration.approver_take_over_answered = true;
+            }
+        }
+    }
+
+    pub(crate) fn note_approver_computer_changed(
+        &self,
+        module: &str,
+        connection: ConnectionId,
+    ) -> bool {
+        let Ok(mut inner) = self.lock_inner() else {
+            return false;
+        };
+        let Some(registration) = inner
+            .modules
+            .get_mut(module)
+            .filter(|r| r.connection_id == connection)
+        else {
+            return false;
+        };
+        registration.approver_take_over_answered = false;
+        !std::mem::replace(&mut registration.approver_reset_asked, true)
+    }
+
+    pub(crate) fn approver_registration_needs_restart(
+        &self,
+        module: &str,
+        connection: ConnectionId,
+    ) -> bool {
+        self.lock_inner().is_ok_and(|inner| {
+            inner
+                .modules
+                .get(module)
+                .is_some_and(|r| r.connection_id == connection && r.approver_reset_written)
+        })
+    }
+
+    pub(crate) fn note_approver_reset(&self, module: &str, connection: ConnectionId) {
+        if let Ok(mut inner) = self.lock_inner() {
+            if let Some(registration) = inner
+                .modules
+                .get_mut(module)
+                .filter(|r| r.connection_id == connection)
+            {
+                registration.approver_take_over_answered = false;
+                registration.approver_reset_written = true;
             }
         }
     }

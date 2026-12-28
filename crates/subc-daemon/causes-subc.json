@@ -3,6 +3,21 @@
   "owner": "subc",
   "causes": [
     {
+      "code": "approval_key_unknown",
+      "group": "permission",
+      "about": "This device's approval key is not on this computer's list. Use another device or answer on this computer."
+    },
+    {
+      "code": "approval_key_waits",
+      "group": "permission",
+      "about": "This device is waiting for permission to approve on this computer."
+    },
+    {
+      "code": "approval_proof_invalid",
+      "group": "permission",
+      "about": "This device's yes could not be verified. Use another device or answer on this computer."
+    },
+    {
       "code": "computer_needs_sign_in",
       "group": "other",
       "about": "One step is left before CortexKit runs here: sign in with ck account login --pair"
@@ -283,6 +298,16 @@
           "name": "code",
           "type": "name"
         }
+      ]
+    },
+    {
+      "code": "ask_approver_key",
+      "as": "system_reason",
+      "about": "A device wants to approve on this computer.",
+      "values": [
+        {"name": "device", "type": "quote"},
+        {"name": "kind", "type": "name"},
+        {"name": "fingerprint", "type": "name"}
       ]
     },
     {
@@ -626,6 +651,11 @@
           "optional": true
         }
       ]
+    },
+    {
+      "code": "ask_reset_approvers",
+      "as": "system_reason",
+      "about": "This computer has a new identity and needs an empty list of approving devices."
     },
     {
       "code": "ask_restart",

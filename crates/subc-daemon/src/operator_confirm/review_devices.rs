@@ -37,6 +37,7 @@ pub(super) fn start(
         ReviewTarget::Device { fingerprint: None } => return None,
     };
     let connection = ready_connection(registry, capability)?;
+    let proves = super::proof::connected_devices_proves(registry, connection);
     let surface = ReviewSurface::Paired {
         connection,
         local,
@@ -88,29 +89,34 @@ pub(super) fn start(
             }
             _ => None,
         };
-        let answer = answer.as_ref().and_then(|answer| {
-            let decision = decision(answer)?;
-            if decision.approve
-                && !super::proof::check_presence(
-                    &confirms,
-                    &registry,
-                    connection,
-                    answer.proof.as_ref(),
-                    question
-                        .as_ref()
-                        .expect("delivered review has a question")
-                        .for_yes(&id, decision.device),
-                )
-            {
-                return None;
-            }
-            Some(decision)
-        });
-        confirms.finish_paired_review(
+        let decision = answer.as_ref().and_then(decision);
+        let list = confirms.approver_list();
+        let proof = answer.as_ref().and_then(|answer| answer.proof.as_ref());
+        let device = decision.as_ref().map(|decision| decision.device);
+        confirms.finish_paired_review_checked(
             surface,
             &id,
             attempt.expect("delivered paired review has an attempt"),
-            answer,
+            decision,
+            || {
+                let result = super::proof::check_presence(
+                    list.as_deref(),
+                    proof,
+                    question
+                        .as_ref()
+                        .expect("delivered review has a question")
+                        .for_yes(&id, device.expect("decision has a device")),
+                    proves,
+                );
+                if let Err(judgement) = result {
+                    if let Some(waiting) =
+                        super::proof::waiting_key(judgement, list.as_deref(), proof)
+                    {
+                        confirms.ask_about_waiting_key(waiting, &forwarding, &registry);
+                    }
+                }
+                result
+            },
         );
     });
     Some((surface, cancel))

@@ -222,6 +222,33 @@ impl RuntimeOwner {
         Ok(receiver)
     }
 
+    pub(crate) fn phone_rpc_open(
+        &self,
+        attempt: u64,
+        connection: ConnectionId,
+        correlation: u64,
+    ) -> bool {
+        self.lock().is_ok_and(|state| {
+            state
+                .gate
+                .phone_rpc_open(attempt, connection.get(), correlation)
+        })
+    }
+
+    pub(crate) fn release_phone_rpc(
+        &self,
+        attempt: u64,
+        connection: ConnectionId,
+        correlation: u64,
+    ) -> Result<()> {
+        let mut state = self.lock()?;
+        state
+            .gate
+            .release_phone_rpc(attempt, connection.get(), correlation)?;
+        state.phone_waiters.remove(&attempt);
+        Ok(())
+    }
+
     pub(crate) fn cancel_approval(&self, attempt: u64) {
         if let Ok(mut state) = self.inner.try_lock() {
             state.cancel_approval(attempt);

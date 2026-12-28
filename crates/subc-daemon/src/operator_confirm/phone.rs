@@ -81,11 +81,13 @@ impl PhoneContext {
 
     async fn exchange(
         &self,
-        confirms: &OperatorConfirms,
-        forwarding: &ForwardingTable,
+        confirms: &Arc<OperatorConfirms>,
+        forwarding: &Arc<ForwardingTable>,
         request: &Request,
+        waiting: &mut Option<crate::config_store::approvers::WaitingKey>,
     ) -> Option<Outcome> {
         let connection = ready_presence_connection(&self.registry, PRESENCE_REQUEST_CAPABILITY)?;
+        let proves = proof::connected_devices_proves(&self.registry, connection);
         let mut body = PresenceRequest::new(
             presence_request_id()?,
             self.device.clone(),
@@ -97,6 +99,11 @@ impl PhoneContext {
             body.words.clone_from(&request.presence_words);
         }
         let reply = exchange(forwarding, connection, request.question_deadline, &body).await?;
+        if ready_presence_connection(&self.registry, PRESENCE_REQUEST_CAPABILITY)
+            != Some(connection)
+        {
+            return None;
+        }
         Some(match reply {
             ModuleControlRpcOutcome::RawResponse(bytes) => {
                 match serde_json::from_slice::<PresenceReply>(&bytes) {
@@ -107,10 +114,9 @@ impl PhoneContext {
                                 cortexkit_approval_statement::presence::Question::Device {
                                     summary_sha256: summary.as_str(),
                                 };
-                            if super::proof::check_presence(
-                                confirms,
-                                &self.registry,
-                                connection,
+                            let list = confirms.approver_list();
+                            match super::proof::check_presence(
+                                list.as_deref(),
                                 reply.proof.as_ref(),
                                 super::proof::PresenceQuestion {
                                     question,
@@ -119,10 +125,17 @@ impl PhoneContext {
                                     request_id: &body.request_id,
                                     expires_at_ms: body.expires_at_ms,
                                 },
+                                proves,
                             ) {
-                                Outcome::from_provider(ProviderResult::Approved)
-                            } else {
-                                unavailable()
+                                Ok(()) => Outcome::from_provider(ProviderResult::Approved),
+                                Err(judgement) => {
+                                    *waiting = proof::waiting_key(
+                                        judgement,
+                                        list.as_deref(),
+                                        reply.proof.as_ref(),
+                                    );
+                                    Outcome::unavailable(Reason::ApprovalProof(judgement))
+                                }
                             }
                         }
                         PresenceOutcome::Declined => Outcome::declined(Reason::Person),
@@ -346,6 +359,7 @@ impl OperatorConfirms {
                 this.end_phone(&mut this.lock(), request.id, unavailable());
                 return;
             };
+            let mut waiting = None;
             let exchange = async {
                 if let Some(ready) = ready {
                     if ready.await.is_err() {
@@ -353,7 +367,7 @@ impl OperatorConfirms {
                     }
                 }
                 phone
-                    .exchange(&this, &forwarding, &request)
+                    .exchange(&this, &forwarding, &request, &mut waiting)
                     .await
                     .unwrap_or_else(unavailable)
             };
@@ -381,6 +395,11 @@ impl OperatorConfirms {
                         } else if Instant::now() >= request.question_deadline {
                             Outcome::unavailable(Reason::Timeout)
                         } else {
+                            if let Some(waiting) =
+                                waiting.filter(|_| state.phones.contains_key(&request.id))
+                            {
+                                this.ask_about_waiting_key(waiting, &forwarding, &phone.registry);
+                            }
                             outcome
                         };
                         this.end_phone(&mut state, request.id, outcome);

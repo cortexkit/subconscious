@@ -51,6 +51,11 @@ fn approver_presence_proofs_bind_the_request_device_pairing_and_review() {
         let expected = PresenceQuestion { question, device: Some(device), kind: Some(ApproverKind::Phone), request_id, expires_at_ms };
         let now = expires_at_ms - 1;
         assert_eq!(presence_yes(Some(list), Some(&proof), &expected, now), Ok(()));
+        let mut wrong_signature = proof.clone();
+        wrong_signature.signature.clear();
+        assert_eq!(check_presence_at(Some(list), Some(&wrong_signature), PresenceQuestion { ..expected }, true, now),
+            Err(Judgement::Presence(presence::Refusal::Signature)));
+        assert_eq!(check_presence_at(Some(list), Some(&wrong_signature), PresenceQuestion { ..expected }, false, now), Ok(()));
         let different_request = PresenceQuestion { request_id: "not-the-open-request", ..expected };
         assert_eq!(presence_yes(Some(list), Some(&proof), &different_request, now), Err(Judgement::Presence(presence::Refusal::Value)));
         let mut wrong_pairing = list.clone();
@@ -59,6 +64,8 @@ fn approver_presence_proofs_bind_the_request_device_pairing_and_review() {
         let mut waits = list.clone();
         waits.keys.get_mut(&fingerprint).unwrap().state = ListedState::Waits;
         assert_eq!(presence_yes(Some(&waits), Some(&proof), &expected, now), Err(Judgement::WaitingKey));
+        assert_ne!(presence_yes(Some(&waits), Some(&wrong_signature), &expected, now), Err(Judgement::WaitingKey),
+            "a bad signature must not start a key question");
         let different_kind = PresenceQuestion { kind: Some(ApproverKind::PairedDesktop), ..expected };
         assert_eq!(presence_yes(Some(list), Some(&proof), &different_kind, now), Err(Judgement::WrongKind));
         assert_eq!(presence_yes(Some(list), Some(&proof), &expected, expires_at_ms), Err(Judgement::Presence(presence::Refusal::Value)));

@@ -491,6 +491,9 @@ impl OneCard {
                     "settings_card_expired" | APPROVAL_SURFACE_UNAVAILABLE | APPROVAL_DECLINED => {
                         self.end_covered(&card, ask_again(SURFACE_RETRY))
                     }
+                    code if crate::operator_confirm::proof::is_refusal(code) => {
+                        self.end_covered(&card, ask_again(SURFACE_RETRY))
+                    }
                     ASKED_HERE => self.end_covered(&card, ask_again(ASKED_HERE_RETRY)),
                     APPROVAL_PLAN_TOO_LARGE => self.split(&card),
                     code => {

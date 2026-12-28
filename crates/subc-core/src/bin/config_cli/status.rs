@@ -42,6 +42,13 @@ pub(super) fn text(reply: &Value) -> Option<String> {
         waiting(&status, &mut text);
         after_updates(&status, &mut text);
     }
+    if let Some(keys) = status.approvers.as_ref().filter(|keys| keys.waiting > 0) {
+        let _ = writeln!(
+            text,
+            "Approval keys waiting for permission: {}.",
+            keys.waiting
+        );
+    }
     if !status.file_errors.is_empty() {
         text.push_str("\nSettings files with a problem:\n");
         for row in &status.file_errors {
@@ -344,5 +351,18 @@ mod tests {
             text(&reply(|status| status["state"] = json!("store_unverified"))).unwrap();
         assert!(unreadable.contains("starts no modules"), "{unreadable}");
         assert!(text(&json!({"op":"config.status","status":{"later":true}})).is_none());
+    }
+
+    #[test]
+    fn config_status_counts_waiting_approval_keys_without_names() {
+        let status = |waiting| {
+            reply(|status| {
+                status["approvers"] = json!({"taken": 1, "waiting": waiting});
+            })
+        };
+        assert!(text(&status(2))
+            .unwrap()
+            .contains("Approval keys waiting for permission: 2.\n"));
+        assert!(!text(&status(0)).unwrap().contains("Approval keys"));
     }
 }

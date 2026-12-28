@@ -303,30 +303,44 @@ impl PhoneProofHistory {
         response: &ConsentResponse,
         first_sent_ms: u64,
         connected_devices_proves: bool,
-    ) -> bool {
+    ) -> std::result::Result<(), crate::operator_confirm::proof::Judgement> {
         use crate::operator_confirm::proof::{self, Card, Judgement};
         let proof = response.proof.as_ref();
-        let judgement = match proof {
-            None => Judgement::NoProof,
-            Some(proof) => match request.plan.digest() {
-                Ok(digest) => self.judge(
-                    list,
-                    proof,
-                    &Card {
-                        plan_digest: &digest,
-                        base_revision: request.plan.base_revision,
-                        first_sent_ms,
-                        now_ms: crate::config_store::wall_time_ms(),
-                    },
-                    response.approves(request),
-                ),
-                Err(_) => {
-                    Judgement::Settings(cortexkit_approval_statement::settings::Refusal::Plan)
-                }
-            },
+        let judgement = if !response.approves(request) {
+            Judgement::Settings(cortexkit_approval_statement::settings::Refusal::Plan)
+        } else {
+            match proof {
+                None => Judgement::NoProof,
+                Some(proof) => match request.plan.digest() {
+                    Ok(digest) => self.judge(
+                        list,
+                        proof,
+                        &Card {
+                            plan_digest: &digest,
+                            base_revision: request.plan.base_revision,
+                            first_sent_ms,
+                            now_ms: crate::config_store::wall_time_ms(),
+                        },
+                        response.approves(request),
+                    ),
+                    Err(_) => {
+                        Judgement::Settings(cortexkit_approval_statement::settings::Refusal::Plan)
+                    }
+                },
+            }
         };
-        proof::log("settings_card", judgement, list, proof);
-        proof::counts(judgement, connected_devices_proves)
+        proof::log(
+            "settings_card",
+            judgement,
+            list,
+            proof,
+            connected_devices_proves,
+        );
+        if proof::counts(judgement, connected_devices_proves) {
+            Ok(())
+        } else {
+            Err(judgement)
+        }
     }
 
     pub(super) fn judge(
@@ -1503,6 +1517,32 @@ impl ConfigGate {
             }
             _ => Err(unavailable()),
         }
+    }
+
+    pub(super) fn phone_rpc_open(&self, attempt: u64, connection: u64, correlation: u64) -> bool {
+        self.attempts.get(&attempt).is_some_and(|pending| {
+            matches!(&pending.surface, Surface::Phone { facts, correlation: Some(bound), .. }
+                if facts.connection == connection && *bound == correlation)
+        })
+    }
+
+    pub(super) fn release_phone_rpc(
+        &mut self,
+        attempt: u64,
+        connection: u64,
+        correlation: u64,
+    ) -> Result<()> {
+        if !self.phone_rpc_open(attempt, connection, correlation) {
+            return Err(unavailable());
+        }
+        let pending = self
+            .attempts
+            .get_mut(&attempt)
+            .expect("checked phone attempt");
+        if let Surface::Phone { correlation, .. } = &mut pending.surface {
+            *correlation = None;
+        }
+        Ok(())
     }
 
     /// Whether this approval asks only which modules are added, repaired or

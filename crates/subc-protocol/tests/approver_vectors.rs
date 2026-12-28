@@ -112,13 +112,16 @@ fn approver_samples_are_the_real_bodies() {
     let samples = samples();
     for (name, body) in &samples {
         if std::env::var_os("UPDATE_GOLDEN").is_some() {
-            let text = serde_json::to_string_pretty(body).unwrap() + "\n";
-            fs::write(dir.join(name), &text).unwrap();
+            let mut sorted = body.clone();
+            sorted.sort_all_objects();
+            fs::write(
+                dir.join(name),
+                serde_json::to_string_pretty(&sorted).unwrap() + "\n",
+            )
+            .unwrap();
         }
-        // As values, not as text: the order of the members depends on whether another crate
-        // in the same build turns serde_json's `preserve_order` on.
-        let kept: Value = serde_json::from_slice(&fs::read(dir.join(name)).unwrap()).unwrap();
-        assert_eq!(kept, *body, "{name}");
+        let recorded: Value = serde_json::from_slice(&fs::read(dir.join(name)).unwrap()).unwrap();
+        assert_eq!(&recorded, body, "{name}");
     }
     let files = fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap());
     let extra = files

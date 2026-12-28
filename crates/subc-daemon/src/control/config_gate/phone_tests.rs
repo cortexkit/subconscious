@@ -21,6 +21,8 @@ const CALLER: ConnectionId = ConnectionId::new(7);
 
 #[path = "any_device_tests.rs"]
 mod any_device_tests;
+#[path = "approver_phone_tests.rs"]
+mod approver_phone_tests;
 #[path = "callers_tests.rs"]
 mod callers_tests;
 #[path = "phone_cancel_r2_tests.rs"]
@@ -310,6 +312,25 @@ impl Fixture {
         projects: Option<Arc<dyn crate::config_gate::project_registry::ProjectRegistry>>,
         any_device: bool,
     ) -> Self {
+        Self::build_with_proofs(
+            lifecycle,
+            development_module,
+            extra,
+            projects,
+            any_device,
+            false,
+        )
+        .await
+    }
+
+    async fn build_with_proofs(
+        lifecycle: bool,
+        development_module: bool,
+        extra: Option<serde_json::Value>,
+        projects: Option<Arc<dyn crate::config_gate::project_registry::ProjectRegistry>>,
+        any_device: bool,
+        proves: bool,
+    ) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/scratch")
@@ -415,7 +436,7 @@ impl Fixture {
                 )
                 .unwrap();
         }
-        Self::attach(Scratch(path), owner, any_device, None).await
+        Self::attach(Scratch(path), owner, any_device, proves, None).await
     }
 
     fn open_owner(
@@ -485,6 +506,7 @@ impl Fixture {
         scratch: Scratch,
         owner: Arc<RuntimeOwner>,
         any_device: bool,
+        proves: bool,
         earlier_plan: Option<subc_control::config::ConfigPlanView>,
     ) -> Self {
         let path = &scratch.0;
@@ -540,13 +562,21 @@ impl Fixture {
             .unwrap()
             .record(PHONE, nonce.as_deref());
         let mut manifest = subc_protocol::manifest::ModuleManifest::builder("callosum", "1.0.0")
-            .capabilities(
-                any_device.then(|| subc_protocol::manifest::CapabilityDeclarations {
-                    provides: vec![subc_protocol::session::ANY_DEVICE_PRESENCE_CAPABILITY.into()],
+            .capabilities((any_device || proves).then(|| {
+                subc_protocol::manifest::CapabilityDeclarations {
+                    provides: [
+                        any_device
+                            .then_some(subc_protocol::session::ANY_DEVICE_PRESENCE_CAPABILITY),
+                        proves.then_some(subc_protocol::session::PRESENCE_REQUEST_CAPABILITY),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .map(str::to_owned)
+                    .collect(),
                     requires: vec![],
                     must_never_reach: vec![],
-                }),
-            )
+                }
+            }))
             .build();
         manifest.ready = Some(true);
         registry
@@ -554,10 +584,15 @@ impl Fixture {
                 manifest,
                 subc_protocol::PROTOCOL_VERSION,
                 PHONE,
-                vec![
-                    subc_protocol::consent::CONSENT_V1.into(),
-                    subc_protocol::consent::CONSENT_STRICT_V1.into(),
-                ],
+                [
+                    Some(subc_protocol::consent::CONSENT_V1),
+                    Some(subc_protocol::consent::CONSENT_STRICT_V1),
+                    proves.then_some(subc_protocol::approver::KEYS_V1),
+                ]
+                .into_iter()
+                .flatten()
+                .map(str::to_owned)
+                .collect(),
                 true,
             )
             .unwrap();
@@ -634,7 +669,7 @@ impl Fixture {
             false,
             Some(one_card_tests::limit()),
         );
-        Self::attach(scratch, owner, false, Some(plan)).await
+        Self::attach(scratch, owner, false, false, Some(plan)).await
     }
 
     fn apply(

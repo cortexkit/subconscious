@@ -39,6 +39,11 @@ pub(crate) struct Key {
     pub(crate) device_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pairing_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) name: Option<String>,
+    // Two offers in the same millisecond can still be different enrollments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    enrollment: Option<String>,
     since_ms: u64,
     origin: Origin,
     pub(crate) state: ListedState,
@@ -70,8 +75,17 @@ fn short_plain_text(value: &str, max_bytes: usize) -> bool {
     !value.is_empty() && value.len() <= max_bytes && !value.chars().any(char::is_control)
 }
 
-fn short_name(name: &str) -> &str {
-    &name[..name.floor_char_boundary(approver::NAME_MAX_BYTES.min(name.len()))]
+fn short_name(name: &str) -> Option<String> {
+    let mut plain: String = name.chars().filter(|ch| !ch.is_control()).collect();
+    plain.truncate(plain.floor_char_boundary(approver::NAME_MAX_BYTES.min(plain.len())));
+    let plain = plain.trim();
+    (!plain.is_empty()).then(|| plain.to_owned())
+}
+
+fn new_id() -> Result<String, Refusal> {
+    let mut bytes = [0; 16];
+    getrandom::getrandom(&mut bytes).map_err(|_| approver::STORE_UNAVAILABLE)?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
 impl Key {
@@ -106,9 +120,15 @@ impl Key {
             public_key: device.public_key,
             device_key: device.device_key,
             pairing_id: device.pairing_id,
+            name: device.name.as_deref().and_then(short_name),
+            enrollment: if origin == Origin::Enrollment {
+                Some(new_id()?)
+            } else {
+                None
+            },
             since_ms,
             origin,
-            state: if origin == Origin::TakenOver {
+            state: if origin == Origin::TakenOver && device.kind != ApproverKind::Vault {
                 ListedState::Taken
             } else {
                 ListedState::Waits
@@ -119,10 +139,57 @@ impl Key {
     }
 
     fn listed(&self, fingerprint: String) -> ListedKey {
-        let mut key = ListedKey::new(fingerprint, self.kind, self.state);
+        let mut key = ListedKey::new(fingerprint, self.kind, self.listed_state());
         key.device_key.clone_from(&self.device_key);
         key.pairing_id.clone_from(&self.pairing_id);
         key
+    }
+
+    fn listed_state(&self) -> ListedState {
+        // Earlier stores may have marked a vault key taken during take-over.
+        if self.kind == ApproverKind::Vault {
+            ListedState::Waits
+        } else {
+            self.state
+        }
+    }
+
+    pub(crate) fn matches_taken(&self, taken: &Self) -> bool {
+        let mut expected = self.clone();
+        expected.state = ListedState::Taken;
+        expected.origin = Origin::Question;
+        expected == *taken
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct WaitingKey {
+    pub(crate) computer: String,
+    pub(crate) fingerprint: String,
+    pub(crate) key: Key,
+}
+
+impl WaitingKey {
+    pub(crate) fn identity(&self) -> (String, String, Option<String>) {
+        (
+            self.computer.clone(),
+            self.fingerprint.clone(),
+            self.key.enrollment.clone(),
+        )
+    }
+    pub(crate) fn new(list: &Approvers, fingerprint: &str) -> Option<Self> {
+        let key = list.keys.get(fingerprint)?;
+        (key.state == ListedState::Waits && key.kind != ApproverKind::Vault).then(|| Self {
+            computer: list.computer.clone(),
+            fingerprint: fingerprint.to_owned(),
+            key: key.clone(),
+        })
+    }
+
+    pub(crate) fn current<'a>(&self, list: &'a Approvers) -> Option<&'a Key> {
+        (list.computer == self.computer)
+            .then(|| list.keys.get(&self.fingerprint))
+            .flatten()
     }
 }
 
@@ -131,7 +198,7 @@ impl Approvers {
         let taken = self
             .keys
             .values()
-            .filter(|key| key.state == ListedState::Taken)
+            .filter(|key| key.listed_state() == ListedState::Taken)
             .count();
         subc_control::config::ConfigApprovers::new(taken, self.keys.len() - taken)
     }
@@ -143,10 +210,10 @@ impl Approvers {
         let mut keys = BTreeMap::new();
         let mut names = Vec::new();
         for device in request.devices {
-            if let Some(name) = &device.name {
-                names.push(short_name(name).to_owned());
-            }
             let (fingerprint, key) = Key::new(device, now_ms, Origin::TakenOver)?;
+            if key.state == ListedState::Taken {
+                names.extend(key.name.clone());
+            }
             if keys.insert(fingerprint, key).is_some() {
                 return Err(approver::KEY_INVALID);
             }
@@ -154,9 +221,7 @@ impl Approvers {
         let notice = if names.is_empty() {
             None
         } else {
-            let mut id = [0; 16];
-            getrandom::getrandom(&mut id).map_err(|_| approver::STORE_UNAVAILABLE)?;
-            Some(TakenOverNotice::new(URL_SAFE_NO_PAD.encode(id), names))
+            Some(TakenOverNotice::new(new_id()?, names))
         };
         Ok(Self {
             computer: request.computer,
@@ -208,7 +273,7 @@ impl Approvers {
     ) -> Result<ListedState, Refusal> {
         let (fingerprint, mut key) = Key::new(device, now_ms, Origin::Enrollment)?;
         if let Some(known) = self.keys.get(&fingerprint) {
-            return Ok(known.state);
+            return Ok(known.listed_state());
         }
         if self.keys.len() >= approver::KEYS_MAX {
             return Err(approver::LIST_FULL);
@@ -269,9 +334,18 @@ impl ConfigStore {
         &mut self,
         edit: impl FnOnce(&mut Option<Approvers>) -> Result<T, Refusal>,
     ) -> Result<T, Refusal> {
+        self.edit_approvers_with_removal("ended", edit)
+    }
+
+    fn edit_approvers_with_removal<T>(
+        &mut self,
+        removal: &'static str,
+        edit: impl FnOnce(&mut Option<Approvers>) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
         self.delivery_ready()
             .map_err(|_| approver::STORE_UNAVAILABLE)?;
-        let mut next = self.envelope.body.approvers.clone();
+        let previous = self.envelope.body.approvers.clone();
+        let mut next = previous.clone();
         let result = edit(&mut next)?;
         if next != self.envelope.body.approvers {
             self.keep_mode_unless_published(|store| {
@@ -286,8 +360,57 @@ impl ConfigStore {
                 )
             })
             .map_err(|_| approver::STORE_UNAVAILABLE)?;
+            audit_changes(
+                previous.as_ref(),
+                self.envelope.body.approvers.as_ref(),
+                removal,
+            );
         }
         Ok(result)
+    }
+
+    pub(crate) fn answer_waiting_key(
+        &mut self,
+        waiting: &WaitingKey,
+        allow: bool,
+    ) -> Result<bool, Refusal> {
+        self.edit_approvers_with_removal("refused", |list| {
+            let Some(list) = list.as_mut() else {
+                return Ok(false);
+            };
+            if waiting.current(list) != Some(&waiting.key) {
+                return Ok(false);
+            }
+            if allow {
+                let key = list
+                    .keys
+                    .get_mut(&waiting.fingerprint)
+                    .expect("entry matched");
+                key.state = ListedState::Taken;
+                key.origin = Origin::Question;
+            } else {
+                list.keys.remove(&waiting.fingerprint);
+            }
+            Ok(true)
+        })
+    }
+
+    pub(crate) fn reset_approvers(
+        &mut self,
+        previous: &str,
+        replacement: String,
+        now_ms: u64,
+    ) -> Result<bool, Refusal> {
+        self.edit_approvers_with_removal("started_anew", |list| {
+            if !list.as_ref().is_some_and(|list| list.computer == previous) {
+                return Ok(false);
+            }
+            *list = Some(Approvers::new(
+                TakeOverRequest::new(replacement, vec![]),
+                now_ms,
+            )?);
+            Ok(true)
+        })
     }
 
     pub(crate) fn take_over_approvers(
@@ -363,5 +486,51 @@ impl ConfigStore {
                 .confirm_pairing(pairing, now_ms);
             Ok(())
         })
+    }
+}
+
+fn audit_changes(previous: Option<&Approvers>, current: Option<&Approvers>, removal: &str) {
+    fn record(change: &str, fingerprint: &str, kind: Option<ApproverKind>) {
+        tracing::info!(target: "subc_daemon::operator_confirm", change, ?kind,
+            key = fingerprint.get(..8), "operator_confirm_audit");
+    }
+    if let Some(current) = current {
+        if removal == "started_anew" || (previous.is_none() && current.keys.is_empty()) {
+            record(
+                if previous.is_none() {
+                    "taken_over"
+                } else {
+                    removal
+                },
+                &current.computer,
+                None,
+            );
+        }
+        for (fingerprint, key) in &current.keys {
+            if previous.and_then(|list| list.keys.get(fingerprint)) != Some(key) {
+                let change = match key.origin {
+                    Origin::TakenOver => "taken_over",
+                    Origin::Pairing => "taken_with_pairing",
+                    Origin::Question => "taken_with_question",
+                    Origin::Enrollment => "waiting",
+                };
+                record(change, fingerprint, Some(key.kind));
+            }
+        }
+    }
+    if let Some(previous) = previous {
+        for (fingerprint, key) in &previous.keys {
+            if !current.is_some_and(|list| list.keys.contains_key(fingerprint)) {
+                record(
+                    if removal == "started_anew" {
+                        "ended"
+                    } else {
+                        removal
+                    },
+                    fingerprint,
+                    Some(key.kind),
+                );
+            }
+        }
     }
 }

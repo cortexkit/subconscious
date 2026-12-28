@@ -266,14 +266,17 @@ impl ControlHandler {
         for module in self.supervisor.list() {
             let id = module.module_id();
             let enabled = module.status().is_ok_and(|status| status.enabled)
-                || resume
-                    .as_ref()
-                    .and_then(|enabled| enabled.get(id))
-                    .is_some_and(|was_configured| {
+                || match &resume {
+                    Some(enabled) => enabled.get(id).is_some_and(|was_configured| {
                         // Keep a manual enable, but honor a configuration that
                         // explicitly switched this module off during the hold.
                         !*was_configured || module.configured_enabled().unwrap_or(false)
-                    });
+                    }),
+                    // Held since the service started, so only something during the hold can
+                    // have stopped the module: an update stops the parts that it changes and
+                    // can't start them again here.
+                    None => module.configured_enabled().unwrap_or(false),
+                };
             if enabled && self.supervisor.module_hold(id).is_none() {
                 starts.spawn(async move {
                     if let Err(error) = module.set_enabled(true).await {

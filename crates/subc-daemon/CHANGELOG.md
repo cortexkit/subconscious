@@ -2,6 +2,7 @@
 
 ## 0.81.0
 
+- When a copied or replaced computer counts again, the parts that an update had stopped in the meantime start, too.
 - On Windows, an app that the service opens finds Windows PowerShell in its `PATH`. An update started in Alfonso needs it.
 - **With Settings protection on, the service needs less than half the memory.** In a trial with 25 modules it held 294 MB instead of 725 MB a short while after an update, and 377 MB instead of 883 MB at most. It keeps one copy of what many saved versions have in common, and checks the saved record's file without holding all of it in memory. The record itself and the checks are the same.
 - For Rust callers: the entries of `StoreBody::generations` and `DeliverySnapshot` are shared values now (`Shared<T>`).

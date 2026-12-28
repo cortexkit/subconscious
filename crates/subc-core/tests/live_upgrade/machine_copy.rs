@@ -486,6 +486,16 @@ async fn copied_computer_finish_publishes_before_any_process_runs_and_resumes_af
         .unwrap()
         .pending
         .is_none());
+    // An update of a waiting computer stops the parts that it changes, and can't start them
+    // again. The choice has to.
+    let mut wire = rig.machine_wire().await;
+    for request in [
+        json!({"op":"supervisor.set_enabled","module_id":"fixture-a","enabled":false}),
+        json!({"op":"supervisor.stop_for_update","module_id":"fixture-b"}),
+    ] {
+        let (kind, body) = control(&mut wire, &request).await.unwrap();
+        assert_eq!(kind, FrameType::Response, "{request}: {body}");
+    }
     assert!(local
         .machine_begin(MachineDecision::ReplacesOld)
         .await

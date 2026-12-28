@@ -73,12 +73,14 @@ Setup turns settings protection on at its end, and its last page says so. On a c
 | You, in Alfonso | It counts at once. CortexKit asks whether it's you only when the change allows more than before. At the [safety levels](#safety-levels) Careful and Locked, it asks more often. At Open, it asks only when a change to a workspace's or project's settings allows more than before. |
 | A Fonso or another program, in a settings file | The old value stays. You get one card with everything that waits, about half a minute after the last change. |
 | You, in a settings file | The same. CortexKit can't tell who saved a file. |
-| A Fonso, in a project's settings file | The old value stays. You get a card for that project, about half a minute after the last change. This needs an Agent Foundational Toolkit newer than 0.77.0. Until then it's as in the next row. |
+| A Fonso, in a project's settings file | The old value stays. You get a card for that project, about half a minute after the last change. |
 | Anybody else, in a project's settings file, for example with a commit | The old value stays. There's no card. `ck config status` names the file, and `ck config plan` shows the change. Run `ck config apply <digest>` to approve it. If the whole change fits in one question, this computer can ask you. Otherwise, make the change on the part's page in Alfonso with the project selected. |
 | `ck setup` adds or removes modules | One question, whatever the number of modules. If you say no, everything stays as it was. |
 | `ck upgrade` | Nothing extra. Genuine CortexKit releases need no approval of their own. |
 
 The card shows the old and the new values. Approve it, and the change counts. Decline it, and CortexKit puts the approved settings back into the files. As long as you don't answer, the change waits and the old settings stay in use.
+
+The card comes on your paired phone and on your other computers. If you have neither, Alfonso shows **1 Approval** at the top of its window. **Review in Settings** opens the change, and there you approve it or undo it. On a server without Alfonso, look with `ck config status`.
 
 The card for a project's settings file has other answers, because the file belongs to the project. **Use the new settings**, and they count. **Keep the approved ones**, and the file stays as it is, but its new values have no effect. CortexKit doesn't ask about the same change again. `ck config status` still names the file, and `ck config plan` and `ck config apply <digest>` still work.
 

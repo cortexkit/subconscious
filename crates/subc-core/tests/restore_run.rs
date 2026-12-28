@@ -990,7 +990,19 @@ fn a_refusal_in_any_phase_leaves_that_module_as_it_was() {
             .chain(restored().iter().filter(|(file, _)| !expected(file)))
             .map(|(file, text)| (file.clone(), text.clone()))
             .collect();
-        assert_eq!(rig.files(), files);
+        assert_eq!(
+            rig.files(),
+            files,
+            "{}: {:?}\nModule rows (with causes): {:#?}\nWorker journal:\n{}",
+            rig.case,
+            run.state,
+            run.modules,
+            fs::read_to_string(
+                rig.install_folder()
+                    .join(format!("restores/{}.jsonl", run.run))
+            )
+            .unwrap_or_else(|error| format!("Could not read the worker journal: {error}")),
+        );
         if phase == "here" {
             assert_eq!(run.state, RestoreStatusState::Stopped);
             assert!(!run.changed);
@@ -1699,9 +1711,33 @@ mod cuts {
             fs::read_to_string(points).unwrap().parse().unwrap()
         }
 
-        fn fired(&self) -> usize {
+        fn fired(&self, who: &str) -> usize {
             let fired = fs::read_to_string(self.root.join("cuts/fired"));
-            fired.unwrap_or_default().lines().count()
+            fired
+                .unwrap_or_default()
+                .lines()
+                .filter(|line| *line == who)
+                .count()
+        }
+
+        async fn wait_for_worker_cuts(&self) {
+            // The service records the outcome before the worker gets the reply
+            // and adds its last journal entry. The worker holds this lock for both.
+            let lock = fs::File::open(self.install_folder().join("installer.lock")).unwrap();
+            let deadline = Instant::now() + LIMIT;
+            loop {
+                match lock.try_lock_shared() {
+                    Ok(()) => return,
+                    Err(fs::TryLockError::WouldBlock) => (),
+                    Err(error) => panic!("{}: cannot check the worker lock: {error}", self.case),
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{}: the worker kept its lock",
+                    self.case
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
         }
     }
 
@@ -1716,14 +1752,26 @@ mod cuts {
         let before = rig.files();
         rig.see_through(false).await;
         assert_eq!(rig.files(), restored(), "{case}");
+        rig.wait_for_worker_cuts().await;
         let there = rig.points("worker");
+        let there_fired = rig.fired("worker");
+        // A second cut has nobody left to cut if the first came at the end.
+        assert!(
+            forward.is_empty() || there_fired > 0,
+            "{case}: a forward cut never came"
+        );
         rig.cut("worker", back);
         rig.see_through(true).await;
         assert_eq!(rig.files(), taken_back(before), "{case}");
-        // A second one has nobody left to cut when the first came right at the end.
-        let lists = [forward, back, service];
-        let first = lists.iter().filter(|cuts| !cuts.is_empty()).count();
-        assert!(rig.fired() >= first, "{case}: a cut never came");
+        rig.wait_for_worker_cuts().await;
+        assert!(
+            back.is_empty() || rig.fired("worker") > there_fired,
+            "{case}: a cut back never came"
+        );
+        assert!(
+            service.is_empty() || rig.fired("service") > 0,
+            "{case}: a service cut never came"
+        );
         [there, rig.points("worker"), rig.points("service")]
     }
 

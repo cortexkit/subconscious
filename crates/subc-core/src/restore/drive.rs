@@ -11,7 +11,7 @@ use std::{
 
 use cortexkit_restore::{
     answer::{Answer, AnswerResult},
-    folder::RestoredStatus,
+    folder::{FolderError, RestoredStatus, PROGRESS_NAME, REFUSED_NAME, RESTORED_NAME},
     manifest::How,
     plan::{Plan, PlanModule},
     run::{Phase, Step},
@@ -571,8 +571,11 @@ impl Worker<'_> {
         let data = self.part(row)?.data.clone();
         loop {
             let live = self.host.running(&row.module).await?;
-            let status = data.as_deref().map(RestoredStatus::read).transpose();
-            let sign = match status.map_err(|_| bad_folder())? {
+            let status = match data.as_deref() {
+                Some(data) => Some(read_start_status(data).await?),
+                None => None,
+            };
+            let sign = match status {
                 None | Some(RestoredStatus::TakenOver) if live => break,
                 Some(RestoredStatus::Refused { code }) => {
                     return Err(Refusal::from_module(
@@ -834,6 +837,46 @@ fn bad_folder() -> Refusal {
     )
 }
 
+async fn read_start_status(data: &Path) -> Result<RestoredStatus, Refusal> {
+    use tokio::time::{sleep_until, Duration, Instant};
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match RestoredStatus::read(data) {
+            Ok(status) => return Ok(status),
+            Err(FolderError::Io { path, message }) if cfg!(windows) => {
+                let Some(marker) = [RESTORED_NAME, REFUSED_NAME, PROGRESS_NAME]
+                    .into_iter()
+                    .find(|name| path == data.join(name))
+                else {
+                    return Err(bad_folder());
+                };
+                // Windows can briefly reject reads while a CortexKit part replaces or deletes a marker.
+                let now = Instant::now();
+                if now < deadline {
+                    sleep_until(deadline.min(now + Duration::from_millis(50))).await;
+                    continue;
+                }
+                let reason = format!("CortexKit waited to read {marker} after this part started, but Windows still could not read it: {message}");
+                let reason = crate::terminal_text::one_line(&reason);
+                let mut refusal = bad_folder();
+                refusal.values.insert(
+                    "reason".into(),
+                    json!(subc_control::restore::CauseValue::name(
+                        reason
+                            .chars()
+                            .take(cortexkit_causes::MAX_VALUE_TEXT_CHARS)
+                            .collect::<String>()
+                    )),
+                );
+                refusal.message = reason.into();
+                return Err(refusal);
+            }
+            Err(_) => return Err(bad_folder()),
+        }
+    }
+}
+
 fn no_room(module: &str, needed: u64, free: u64) -> Refusal {
     let mut error = Refusal::new(
         "no_room",
@@ -845,4 +888,60 @@ fn no_room(module: &str, needed: u64, free: u64) -> Refusal {
         ("free_bytes".into(), json!(free)),
     ]);
     error
+}
+
+#[cfg(all(test, windows))]
+mod start_status_tests {
+    use std::{fs, os::windows::fs::OpenOptionsExt as _};
+
+    use cortexkit_restore::folder::Restored;
+    use tokio::time::{timeout, Duration};
+
+    use super::*;
+
+    fn locked_refusal(data: &Path) -> File {
+        Restored::refuse_in(data, "fixture_refused").unwrap();
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(data.join(REFUSED_NAME))
+            .unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn restore_start_retries_a_sharing_violation_without_ignoring_a_refusal() {
+        let data = tempfile::tempdir().unwrap();
+        let held = locked_refusal(data.path());
+        let status = read_start_status(data.path());
+        tokio::pin!(status);
+        assert!(timeout(Duration::from_millis(1), &mut status)
+            .await
+            .is_err());
+        drop(held);
+        assert_eq!(
+            status.await.unwrap(),
+            RestoredStatus::Refused {
+                code: "fixture_refused".into()
+            }
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn restore_start_reports_the_marker_and_error_if_it_stays_unreadable() {
+        let data = tempfile::tempdir().unwrap();
+        let _held = locked_refusal(data.path());
+        let Err(FolderError::Io { message, .. }) = RestoredStatus::read(data.path()) else {
+            panic!("the marker must be locked for reading");
+        };
+        assert!(message.contains("(os error 32)"), "{message}");
+        let error = read_start_status(data.path()).await.unwrap_err();
+        let causes = error.cause_rows();
+        let cause = &causes[0];
+        assert_eq!(cause.code, "folder_unreadable");
+        let reason = format!("CortexKit waited to read {REFUSED_NAME} after this part started, but Windows still could not read it: {message}");
+        assert_eq!(
+            cause.values["reason"],
+            subc_control::restore::CauseValue::name(reason)
+        );
+    }
 }

@@ -300,6 +300,9 @@ fn reason(row: Option<&str>, cause: &Cause) -> String {
             return occupied;
         }
         if cause.code == "folder_unreadable" {
+            if let Some(reason) = text("reason") {
+                return format!("{}: {reason}", part());
+            }
             return format!(
                 "{}: CortexKit could not verify the prepared backup files or their destination.",
                 part()
@@ -348,6 +351,20 @@ fn restore_names_the_part_that_a_cause_of_ck_stands_at() {
     .unwrap();
     assert!(reason(Some("cingulate"), &cause).starts_with("Approvals: "));
     assert!(reason(None, &cause).starts_with("this part: "));
+}
+
+#[cfg(test)]
+#[test]
+fn restore_reports_which_start_marker_could_not_be_read() {
+    let cause: Cause = serde_json::from_value(serde_json::json!({
+        "code":"folder_unreadable", "group":"disk", "module":"ck",
+        "values":{"reason":"CortexKit waited to read restored.json: Access is denied."}
+    }))
+    .unwrap();
+    assert_eq!(
+        reason(Some("cingulate"), &cause),
+        "Approvals: CortexKit waited to read restored.json: Access is denied."
+    );
 }
 
 #[cfg(test)]

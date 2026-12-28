@@ -217,6 +217,9 @@ fn status_json(status: &MachineStatusReply) -> Result<Value, CkError> {
     let mut value = serde_json::to_value(status)?;
     value["choices"] = json!(view::choices(&status.state));
     value["can"] = json!(view::CAN);
+    if status.state.needs_sign_in() {
+        value["next"] = json!(["sign_in", "undecide"]);
+    }
     Ok(value)
 }
 
@@ -230,11 +233,19 @@ fn print_status(status: &MachineStatusReply, output: JsonOutput) -> Result<(), C
 
 async fn undecide(subc: Option<&Path>, output: JsonOutput) -> Result<(), CkError> {
     let mut service = Running::reach(subc).await?;
+    let before = service.status().await?;
     // It changes nothing where no choice waits.
     service.drop_decision().await?;
     let status = service.status().await?;
     if !output.enabled && Held::from_state(&status.state).is_some() {
-        println!("Your choice is taken back. Nothing else was changed.\n");
+        println!(
+            "{}\n",
+            if before.pending.is_some() {
+                "Your choice is taken back. Nothing else was changed."
+            } else {
+                "There was no choice to take back. Nothing was changed."
+            }
+        );
     }
     print_status(&status, output)
 }
@@ -249,18 +260,21 @@ fn keep_both_not_yet() -> Problem {
 /// What the person reads at the end.
 fn tell(outcome: Outcome) -> Result<(), CkError> {
     match outcome {
-        Outcome::Counts { modules, sign_in } => {
+        Outcome::Counts { modules } => {
             println!("{}\n", view::COUNTS);
             println!("{}", modules.human(false));
-            if sign_in {
-                println!("\n{}", view::SIGN_IN_AGAIN);
-            }
             match modules.exit {
                 0 => Ok(()),
                 exit => Err(CkError::RenderedExit {
                     exit_code: exit.into(),
                 }),
             }
+        }
+        Outcome::SignIn { modules } => {
+            println!("{}\n", view::READY_FOR_SIGN_IN);
+            println!("{}", modules.human(false));
+            println!("\n{}", view::FINISH_SIGN_IN);
+            Ok(())
         }
         Outcome::Refused(problem) | Outcome::Waits(problem) => Err(problem.into()),
         Outcome::TakenBack { reason } => Err(CkError::Message(format!(
@@ -282,6 +296,20 @@ pub(super) fn say_first(modules: &[Value]) -> bool {
         println!("{}", held.line());
     }
     held.is_some()
+}
+
+/// [`say_first`] for a command that another program carries out, such as `ck auth`: it
+/// can't know why no module answers it. Only a person at a terminal reads the line, so
+/// a script doesn't wait for it.
+pub(super) async fn say_before_another_program(subc: Option<&Path>) {
+    use std::io::IsTerminal as _;
+    if !std::io::stderr().is_terminal() {
+        return;
+    }
+    // Before the sign-in, the commands of the vault and of the account do work.
+    if let Some(held @ (Held::Copied | Held::Replaced)) = subc_core::machine::look(subc).await {
+        eprintln!("{}\n", held.line());
+    }
 }
 
 /// [`say_first`] above the health of all modules. The service doesn't name the

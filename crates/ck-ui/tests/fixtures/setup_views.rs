@@ -5,8 +5,10 @@ use ck_ui::setup::{Checklist, ChecklistRow, Mark, PasswordForm, Question, Row, S
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// Every setup frame, by golden name.
-pub const FRAMES: [&str; 29] = [
+pub const FRAMES: [&str; 31] = [
     "setup-confirm-120x36",
+    "setup-uninstall-confirm-80x24",
+    "setup-uninstall-summary-80x24",
     "setup-working-120x36",
     "setup-question-120x36",
     "setup-prompt-120x36",
@@ -83,6 +85,7 @@ fn summary(lines: &[(&str, Tone)]) -> Option<Vec<(String, Tone)>> {
 
 const SETTINGS: &str = "Settings were written to ~/.config/cortexkit/subc.jsonc.";
 const DETAILS: &str = "Details: ~/.local/state/cortexkit/setup/setup-20261204T171500Z.log";
+const KEPT: &str = "Your chats, settings and vault stay on this computer.";
 
 pub fn view(name: &str) -> SetupView {
     use Mark::*;
@@ -95,18 +98,46 @@ pub fn view(name: &str) -> SetupView {
     match name {
         "setup-confirm-120x36" => {
             view.rows = rows([
-                (Planned, "would update 0.24.78 → 0.24.80"),
-                (Planned, "would install"),
-                (Planned, "would install"),
-                (Planned, "would install"),
-                (Planned, "would install"),
-                (Planned, "would install"),
+                (Planned, "will update 0.24.78 → 0.24.80"),
+                (Planned, "will install"),
+                (Planned, "will install"),
+                (Planned, "will install"),
+                (Planned, "will install"),
+                (Planned, "will install"),
             ]);
             view.question = Some(Question::new(
                 "Install CortexKit?",
                 &[],
                 &["Install", "Cancel"],
             ));
+        }
+        "setup-uninstall-confirm-80x24" => {
+            view.header = "This removes CortexKit Stack (5 modules).".into();
+            view.rows = rows([(Planned, "will remove"); 6]);
+            view.question = Some(Question::new(
+                "Remove CortexKit?",
+                &[KEPT],
+                &["Remove", "Cancel"],
+            ));
+        }
+        "setup-uninstall-summary-80x24" => {
+            view.header = "This removes CortexKit Stack (5 modules).".into();
+            view.rows = rows([(Done, "removed"); 6]);
+            view.rows.push(Row {
+                name: "Alfonso".into(),
+                mark: Done,
+                text: "kept: ~/Applications/Alfonso.app".into(),
+            });
+            view.summary = summary(&[
+                ("Done. 6 of 7 parts were removed.", Tone::Plain),
+                (KEPT, Tone::Plain),
+                ("  ~/.local/share/cortexkit", Tone::Plain),
+                ("  ~/.config/cortexkit", Tone::Plain),
+                ("  ~/.local/state/cortexkit", Tone::Plain),
+                ("To delete them too, delete these folders. Your chats and every saved key go with them.", Tone::Plain),
+                ("Kept Alfonso because it was changed: ~/Applications/Alfonso.app", Tone::Plain),
+                (DETAILS, Tone::Quiet),
+            ]);
         }
         "setup-working-120x36" => {
             view.rows = rows([

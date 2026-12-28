@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use subc_config::{Digest, Generation, GenerationState, RecordedValue};
 use subc_protocol::config::ConfigView;
 
+use super::{shared::SharePool, Shared, StoredSnapshot};
+
 mod fleet_settings;
 mod project_files;
 pub use fleet_settings::*;
@@ -46,8 +48,10 @@ pub enum CommitKind {
 
 type ByProject<T> = BTreeMap<String, BTreeMap<String, T>>;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct DeliverySnapshot {
+pub type DeliverySnapshot = Shared<DeliverySnapshotData>;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DeliverySnapshotData {
     pub daemon: Option<subc_protocol::config::ConfigLayerSnapshot>,
     pub modules: BTreeMap<String, subc_protocol::config::ConfigView>,
     pub declarations: BTreeMap<String, subc_protocol::config::ConfigDeclareRequest>,
@@ -59,7 +63,7 @@ pub struct DeliverySnapshot {
     pub project_approval_digests: ByProject<Digest>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProjectCutoffs {
     /// The user view the project view was reviewed against; its generation
     /// names that user approval.
@@ -333,7 +337,8 @@ pub struct StoreBody {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_daemon_version: Option<String>,
     pub approved: super::StoredSnapshot,
-    pub generations: BTreeMap<u64, HistoryEntry>,
+    // Delivery outcomes can change without copying the rest of the history.
+    pub generations: BTreeMap<u64, Shared<HistoryEntry>>,
     pub versions: Vec<(Tuple, Versions)>,
     pub pruned: BTreeMap<u64, PrunedGeneration>,
     pub proposal: Option<Proposal>,
@@ -444,15 +449,47 @@ impl StoreBody {
             .as_ref()
     }
 
-    /// Most generations hold the same approved inputs. Keep one copy of them.
+    /// Once the file has been parsed, keep one copy of each identical payload.
     pub(super) fn share_snapshots(&mut self) {
-        let mut last = self.approved.clone();
+        let mut snapshots = SharePool::new();
+        let mut deliveries = SharePool::new();
+        snapshots.share(&mut self.approved);
         for entry in self.generations.values_mut().rev() {
-            entry.configuration.share_with(&last);
-            last = entry.configuration.clone();
+            snapshots.share(&mut entry.configuration);
+            if let Some(delivery) = &mut entry.delivery {
+                deliveries.share(delivery);
+            }
         }
         if let Some(observed) = &mut self.observed {
-            observed.share_with(&self.approved);
+            snapshots.share(observed);
+        }
+    }
+
+    pub(super) fn share_snapshot(&self, snapshot: &mut StoredSnapshot) {
+        if !snapshot.share_with(&self.approved) {
+            for entry in self.generations.values().rev() {
+                if snapshot.share_with(&entry.configuration) {
+                    break;
+                }
+            }
+        }
+    }
+
+    pub(super) fn share_entry(&self, entry: &mut HistoryEntry, approved: &StoredSnapshot) {
+        if !entry.configuration.share_with(approved) {
+            self.share_snapshot(&mut entry.configuration);
+        }
+        if let Some(delivery) = &mut entry.delivery {
+            for candidate in self
+                .generations
+                .values()
+                .rev()
+                .filter_map(|entry| entry.delivery.as_ref())
+            {
+                if delivery.share_with(candidate) {
+                    break;
+                }
+            }
         }
     }
 
@@ -596,14 +633,15 @@ impl StoreBody {
     pub(super) fn awaits_restart(&self, entry: &HistoryEntry) -> bool {
         let base = self
             .active_daemon_generation()
-            .and_then(|id| self.generations.get(&id));
+            .and_then(|id| self.generations.get(&id))
+            .map(AsRef::as_ref);
         self.daemon.awaiting_restart.is_none() && requires_daemon_restart(base, entry)
     }
 
     /// After a restart activated `active`, find the first later generation
     /// whose changes still wait for another daemon restart.
     pub(super) fn first_awaiting_restart_after(&self, active: u64) -> Option<u64> {
-        let base = self.generations.get(&active);
+        let base = self.generations.get(&active).map(AsRef::as_ref);
         self.generations
             .range(active.saturating_add(1)..)
             .find(|(_, entry)| {
@@ -640,7 +678,9 @@ impl StoreBody {
     }
 
     pub(crate) fn bootable_generation(&self, id: u64) -> bool {
-        self.generations.get(&id).is_some_and(bootable)
+        self.generations
+            .get(&id)
+            .is_some_and(|entry| bootable(entry))
     }
 
     /// Module tuple pointers and distinct approved daemon inputs retain their
@@ -781,9 +821,9 @@ impl StoreBody {
                 PrunedGeneration {
                     generation: id,
                     approval_channel: entry.generation.approval_channel,
-                    plan_digest: entry.generation.plan_digest,
-                    approval_id: entry.approval_id,
-                    outcome: entry.outcome,
+                    plan_digest: entry.generation.plan_digest.clone(),
+                    approval_id: entry.approval_id.clone(),
+                    outcome: entry.outcome.clone(),
                     pruned_at_ms: now_ms,
                 },
             );

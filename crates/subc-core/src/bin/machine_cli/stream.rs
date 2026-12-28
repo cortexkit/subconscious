@@ -223,14 +223,19 @@ impl<W: Write> App<W> {
 
     fn end(&mut self, outcome: Outcome) -> i32 {
         let (word, exit, mut fields) = match outcome {
-            Outcome::Counts { modules, sign_in } => {
+            Outcome::Counts { modules } => {
                 let exit = modules.exit.into();
-                let mut fields = json!({"text": view::COUNTS, "modules": modules});
-                if sign_in {
-                    fields["sign_in"] = json!("ck account login --pair");
-                }
-                ("counts", exit, fields)
+                (
+                    "counts",
+                    exit,
+                    json!({"text": view::COUNTS, "modules": modules}),
+                )
             }
+            Outcome::SignIn { modules } => (
+                "sign_in",
+                0,
+                json!({"text": view::READY_FOR_SIGN_IN, "modules": modules, "sign_in": view::SIGN_IN}),
+            ),
             Outcome::Refused(problem) => {
                 self.error(&problem);
                 ("refused", 2, json!({}))
@@ -320,7 +325,7 @@ impl<W: Write> Person for App<W> {
             ),
             Step::OpeningVault => ("opening_vault", "CortexKit opens your saved keys."),
             Step::Finishing => ("finishing", "This computer takes its place."),
-            Step::StartingModules => ("starting_modules", "CortexKit's parts start."),
+            Step::StartingModules { .. } => ("starting_modules", "CortexKit's parts start."),
         };
         self.emit("phase", json!({"phase": phase, "text": text}));
     }

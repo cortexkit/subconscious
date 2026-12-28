@@ -5,12 +5,16 @@ use serde::{Deserialize, Serialize};
 pub const CAPABILITY: &str = "machine-copy/v1";
 pub const COPIED_COMPUTER: &str = "copied_computer";
 pub const REPLACED_COMPUTER: &str = "replaced_computer";
+pub const COMPUTER_NEEDS_SIGN_IN: &str = "computer_needs_sign_in";
+pub const NEEDS_SIGN_IN: &str = "needs_sign_in";
 /// What a person reads first on a computer that is held, in every program. The
 /// service's causes and refusals say the same.
 pub const COPIED_COMPUTER_SENTENCE: &str =
     "This CortexKit was copied from another computer. Say which one counts: ck machine";
 pub const REPLACED_COMPUTER_SENTENCE: &str =
     "Another computer took this one's place. Say what should happen here: ck machine";
+pub const COMPUTER_NEEDS_SIGN_IN_SENTENCE: &str =
+    "One step is left before CortexKit runs here: sign in with ck account login --pair";
 pub const MACHINE_NOT_COPIED: &str = "machine_not_copied";
 pub const MACHINE_STATE_CHANGED: &str = "machine_state_changed";
 
@@ -21,6 +25,12 @@ open_string_enum! {
         Copied => "copied",
         Replaced => "replaced",
         NoSystemId => "unknown",
+    }
+}
+
+impl MachineState {
+    pub fn needs_sign_in(&self) -> bool {
+        self.wire_name() == NEEDS_SIGN_IN
     }
 }
 

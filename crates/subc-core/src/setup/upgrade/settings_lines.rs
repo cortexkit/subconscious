@@ -65,7 +65,7 @@ impl SystemUpgradeBackend {
         }
         match control.approve_files(None, &[]) {
             Approval::Nothing | Approval::Approved { .. } => None,
-            Approval::Waits | Approval::Refused(_) => Some(
+            Approval::Waits | Approval::SettingsMoved | Approval::Refused(_) => Some(
                 "Some settings of this update wait for your approval. Look at them with ck config plan."
                     .into(),
             ),

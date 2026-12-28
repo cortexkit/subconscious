@@ -39,6 +39,7 @@ use serde::{Deserialize, Serialize};
 
 pub use machine_id::{MachineId, MachineIdError};
 
+pub mod approver;
 pub mod call_mode;
 pub mod claim;
 pub mod config;

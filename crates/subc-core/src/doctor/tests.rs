@@ -3084,7 +3084,7 @@ fn wait_for_probe_pid(probes: &stack_checks::SignatureProbes) -> u32 {
 }
 
 #[test]
-fn blocked_install_and_disk_checks_emit_their_layer_deadlines() {
+fn blocked_install_and_disk_checks_are_notes_and_do_not_fail_doctor() {
     let mut host = Fixture::new("doctor-local-deadlines");
     let gate = Arc::new(Gate::default());
     host.install_gate = Some(gate.clone());
@@ -3093,17 +3093,38 @@ fn blocked_install_and_disk_checks_emit_their_layer_deadlines() {
         host,
         &Limits {
             local: LOCAL_TIMEOUT,
+            modules: LOCAL_TIMEOUT,
             ..fixture_limits()
         },
     );
     gate.open();
     assert_eq!(
         finding(&result, "install.timed_out").severity,
-        Severity::Error
+        Severity::Info
     );
-    assert_eq!(finding(&result, "disk.timed_out").severity, Severity::Error);
+    assert_eq!(finding(&result, "disk.timed_out").severity, Severity::Info);
+    assert!(result.document.ok);
+    assert_eq!(result.exit_code, 0);
     assert!(ids(&result).contains(&"install.versions"));
     assert!(ids(&result).contains(&"daemon.resources"));
+}
+
+#[test]
+fn install_check_can_finish_after_the_local_deadline() {
+    let mut host = Fixture::new("doctor-install-budget");
+    host.versions.insert("ck".into(), "1.2.3".into());
+    let result = execute_with_limits(
+        host,
+        &Limits {
+            local: Duration::ZERO,
+            ..fixture_limits()
+        },
+    );
+    assert!(!ids(&result).contains(&"install.timed_out"));
+    assert_eq!(
+        finding(&result, "install.versions").evidence["binaries"]["ck"],
+        "1.2.3"
+    );
 }
 
 #[test]

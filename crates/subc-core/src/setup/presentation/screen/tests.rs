@@ -148,6 +148,22 @@ fn model_progress_stays_on_its_row_and_interrupt_says_it_continues() {
 }
 
 #[test]
+fn the_first_install_page_keeps_its_text_and_choices() {
+    let scratch = ScratchDir::new("setup-first-install-page");
+    let mut renderer = renderer(&scratch, false);
+    started(&mut renderer, false);
+    let question = confirm_question(false);
+
+    assert_eq!(
+        view(&renderer).header,
+        "This installs CortexKit Stack (2 modules, download about 24 MB)."
+    );
+    assert_eq!(question.title, "Install CortexKit?");
+    assert!(question.body.is_empty());
+    assert_eq!(question.choices, ["Install", "Cancel"]);
+}
+
+#[test]
 fn the_rows_show_the_plan_until_a_part_starts_then_change_in_place() {
     let scratch = ScratchDir::new("setup-screen-rows");
     let mut renderer = renderer(&scratch, false);
@@ -164,8 +180,8 @@ fn the_rows_show_the_plan_until_a_part_starts_then_change_in_place() {
     assert_eq!(confirm.rows[1].name, "Model Runner (broca)");
     assert_eq!(
         rows(&confirm),
-        [(Mark::Planned, "would install"); 3],
-        "before the confirmation, each row says what the plan would do"
+        [(Mark::Planned, "will install"); 3],
+        "before the confirmation, each row says what the plan will do"
     );
 
     renderer.handle(SetupEvent::Part {
@@ -202,6 +218,122 @@ fn the_rows_show_the_plan_until_a_part_starts_then_change_in_place() {
         ],
         "the last page doesn't look as if something still goes on"
     );
+}
+
+#[test]
+fn uninstall_question_names_only_the_vault_that_is_installed() {
+    for (vault, sentence) in [
+        (false, "Your chats and settings stay on this computer."),
+        (
+            true,
+            "Your chats, settings and vault stay on this computer.",
+        ),
+    ] {
+        let question = uninstall_question(vault);
+        assert_eq!(question.title, "Remove CortexKit?");
+        assert_eq!(question.choices, ["Remove", "Cancel"]);
+        assert_eq!(question.body, [sentence]);
+    }
+}
+
+#[test]
+fn uninstall_screen_rows_distinguish_confirmation_and_dry_run() {
+    for (dry_run, expected) in [(false, "will remove"), (true, "would remove")] {
+        let scratch = ScratchDir::new("uninstall-screen-rows");
+        let mut renderer = renderer(&scratch, false);
+        let mut core = part(Component::Core, "CortexKit (subconscious)", 0);
+        core.action = "remove";
+        core.planned = "would remove".into();
+        renderer.handle(SetupEvent::Started {
+            parts: vec![core],
+            total_download_bytes: 0,
+            dry_run,
+            removing: true,
+        });
+        assert_eq!(rows(&view(&renderer)), [(Mark::Planned, expected)]);
+    }
+}
+
+#[test]
+fn uninstall_screen_keeps_the_folders_and_changed_app_on_the_last_page() {
+    let kept = [
+        "  ~/.config/cortexkit",
+        "Kept Alfonso because it was changed: ~/Applications/Alfonso.app",
+    ];
+    for started in [false, true] {
+        let scratch = ScratchDir::new("uninstall-screen-summary");
+        let mut renderer = renderer(&scratch, false);
+        if started {
+            renderer.handle(SetupEvent::Started {
+                parts: vec![],
+                total_download_bytes: 0,
+                dry_run: false,
+                removing: true,
+            });
+        }
+        renderer.handle(SetupEvent::Notice {
+            line: "retained after uninstall:".into(),
+        });
+        renderer.handle(SetupEvent::UninstallSummary {
+            lines: kept.map(str::to_owned).into(),
+        });
+        if started {
+            renderer.handle(SetupEvent::Summary {
+                settings_path: "subc.jsonc".into(),
+            });
+        } else {
+            renderer.ensure_finished();
+        }
+        let shown = view(&renderer);
+        let summary = shown.summary.unwrap();
+        for line in kept {
+            assert!(summary.contains(&(line.into(), Tone::Plain)), "{summary:?}");
+            assert!(renderer.closing_lines(false).contains(&line.into()));
+        }
+        assert!(!summary
+            .iter()
+            .any(|(line, _)| line == "retained after uninstall:"));
+    }
+}
+
+#[test]
+fn uninstall_summary_counts_only_parts_that_were_removed() {
+    let scratch = ScratchDir::new("uninstall-summary-count");
+    let mut renderer = renderer(&scratch, false);
+    renderer.handle(SetupEvent::Started {
+        parts: vec![
+            part(Component::Core, "CortexKit", 0),
+            part(Component::AlfonsoDesktop, "Alfonso", 0),
+            part(Component::Cerebellum, "Browser and Computer Use", 0),
+        ],
+        total_download_bytes: 0,
+        dry_run: false,
+        removing: true,
+    });
+    for (component, result) in [
+        (Component::Core, "removed"),
+        (
+            Component::AlfonsoDesktop,
+            "kept: ~/Applications/Alfonso.app",
+        ),
+        (Component::Cerebellum, "partly removed; kept: /program"),
+    ] {
+        renderer.handle(SetupEvent::Part {
+            component,
+            state: PartState::Done {
+                result: result.into(),
+            },
+        });
+    }
+    renderer.handle(SetupEvent::Summary {
+        settings_path: "subc.jsonc".into(),
+    });
+    let count = "Done. 1 of 3 parts were removed.";
+    assert_eq!(
+        view(&renderer).summary.unwrap()[0],
+        (count.into(), Tone::Plain)
+    );
+    assert!(renderer.closing_lines(false).contains(&count.into()));
 }
 
 #[test]

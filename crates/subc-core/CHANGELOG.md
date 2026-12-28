@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.25.59
+
+- For module authors: subc-protocol 0.40.24 and subc-client-rs 0.52.42 have the types and calls with which Connected Devices tells the service which phones and computers may sign an approval for this computer.
+
+## 0.25.58
+
+- **On Windows, updating from Alfonso works.** When CortexKit had opened Alfonso, the update ended at once and said to check the network. `ck` didn't find Windows PowerShell, which downloads the updates. If a download program really doesn't start, the message says so now.
+- When Settings protection can't go on because CortexKit's own parts have old entries, the message says to run `ck upgrade`. It named the parts by their internal names and told you to edit a file.
+- With Settings protection on, the CortexKit service needs less than half the memory it took before.
+- After `ck machine use-again` on a computer that shares the other computer's key, ask for account sign-in before the rest of CortexKit runs. `ck hub join` waits for the message bus to come up after sign-in.
+- Updates can still repair a computer that needs sign-in. They leave the held parts stopped and do not try to set up the message bus.
+- **After `ck upgrade` on a copied computer, every part starts once you have said which computer counts.** Browser and Computer Use and Local MCP Servers stayed stopped, and `ck machine` waited two minutes for them. `ck upgrade` also no longer says "restarted" of Local MCP Servers when it is stopped.
+- On a copied computer, `ck auth`, `ck callosum` and the other parts' commands say first that nothing runs there and why. `ck doctor` leaves out what the stopped parts' own checks advise. `ck machine undecide` says so when there was no choice to take back.
+- When two of your computers have the same name, Setup puts the start of the fingerprint beside it wherever it names one of them.
+- When several parts ask the service for a newer list of signing keys at the same moment, each gets the answer. On a slow disk, some heard that the refresh had failed.
+- When you run `ck setup` again, the first page says what's still open and what will be updated. The summary still reminds you if you need to unlock your vault after a restart, and counts the same parts as the first Setup.
+- In a terminal, Setup says at its end when nobody is signed in to a CortexKit account, which a phone and other computers need.
+- After you install from the downloaded Alfonso Setup app, new terminal windows can find `ck`.
+- `ck uninstall` says which command removes CortexKit: `ck setup --uninstall`.
+- When CortexKit's settings change while `ck setup` is running, Setup tries the same change again. If it can't go on, it says to run `ck setup` again instead of saying the plan is stale or counting parts it hasn't checked.
+- `ck doctor` gives the installation more time to answer. If checking it or the disk still takes too long, Doctor says to try again, without counting it as a problem.
+- Before `ck setup --uninstall` removes anything, it says what stays. The summary lists the folders you can delete to remove your data too, and names apps it kept because they changed. On a Mac, uninstall also removes the CortexKit menu's login job.
+- On Windows, `ck restore` waits briefly if it cannot read the file that says whether a part has taken over the backup's data. It no longer puts the old files back just because Windows held the status file for a moment.
+
 ## 0.25.57
 
 - `ck machine replaces-old` keeps your choice when the computer's password store is locked, as it is on a Linux computer that signs you in without a password. It says how to unlock it. It gave up and asked for the recovery key.

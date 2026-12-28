@@ -42,26 +42,7 @@ fn apply(manifest: &Path, running: &Path, profile: &Path, fish: bool) -> Result<
     }
     let path = resolve(profile)?;
     let mut inventory = bootstrap::read_inventory(manifest)?;
-    let (before, mode) = match subc_os::open_regular_nofollow(&path) {
-        Ok(mut file) => {
-            use std::io::Read as _;
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes)
-                .map_err(|error| message(&path, error))?;
-            (
-                bytes,
-                file.metadata()
-                    .map_err(|error| message(&path, error))?
-                    .permissions()
-                    .mode()
-                    & 0o777,
-            )
-        }
-        Err(subc_os::OpenRegularError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-            (Vec::new(), 0o600)
-        }
-        Err(error) => return Err(message(&path, error)),
-    };
+    let (before, mode) = read_profile(&path)?.unwrap_or_else(|| (Vec::new(), 0o600));
     let after = path_block(
         &before,
         ck.parent().expect("bootstrap command directory"),
@@ -128,6 +109,47 @@ fn apply(manifest: &Path, running: &Path, profile: &Path, fish: bool) -> Result<
     }
     transaction.commit(&inventory, &mut recovery)?;
     Ok(())
+}
+
+pub(in crate::setup) fn check(
+    profile: &Path,
+    command_dir: &Path,
+    fish: bool,
+) -> Result<(), String> {
+    let path = resolve(profile)?;
+    let before = match read_profile(&path)? {
+        Some((bytes, _)) => bytes,
+        None => match fs::symlink_metadata(profile) {
+            // A dangling link is not a request to create its missing target.
+            Ok(_) => return Err(message(profile, "not a regular file")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(message(profile, error)),
+        },
+    };
+    path_block(&before, command_dir, fish)
+        .map(drop)
+        .map_err(|error| message(&path, error))
+}
+
+fn read_profile(path: &Path) -> Result<Option<(Vec<u8>, u32)>, String> {
+    use std::{io::Read as _, os::unix::fs::PermissionsExt as _};
+    let mut file = match subc_os::open_regular_nofollow(path) {
+        Ok(file) => file,
+        Err(subc_os::OpenRegularError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(None);
+        }
+        Err(error) => return Err(message(path, error)),
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|error| message(path, error))?;
+    let mode = file
+        .metadata()
+        .map_err(|error| message(path, error))?
+        .permissions()
+        .mode()
+        & 0o777;
+    Ok(Some((bytes, mode)))
 }
 
 fn resolve(path: &Path) -> Result<PathBuf, String> {

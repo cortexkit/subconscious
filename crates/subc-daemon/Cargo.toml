@@ -1,6 +1,6 @@
 [package]
 name = "subc-daemon"
-version = "0.80.0"
+version = "0.81.1"
 edition = "2021"
 publish = true
 description = "Embeddable subc daemon: bootstrap, module supervision, and opaque-byte splice routing."
@@ -26,6 +26,11 @@ required-features = ["test-support"]
 [[bin]]
 name = "ckdev-config-store-fixture"
 path = "tests/fixtures/config-store.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "ckdev-config-store-memory"
+path = "tests/config_store_memory.rs"
 required-features = ["test-support"]
 
 [[bin]]
@@ -76,10 +81,10 @@ semver = "1.0.28"
 sha2 = "0.10"
 subtle = "2"
 subc-config = { path = "../subc-config", version = "0.2.19" }
-subc-control = { path = "../subc-control", version = "0.52.31" }
+subc-control = { path = "../subc-control", version = "0.52.33" }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.8" }
-subc-os = { path = "../subc-os", version = "0.1.99", features = ["tokio"] }
-subc-protocol = { path = "../subc-protocol", version = "0.40.23" }
+subc-os = { path = "../subc-os", version = "0.1.100", features = ["tokio"] }
+subc-protocol = { path = "../subc-protocol", version = "0.40.24" }
 subc-transport = { path = "../subc-transport", version = "0.20.4" }
 subc-uptime = { path = "../subc-uptime", version = "0.1.1" }
 tokio = { version = "1", features = ["fs", "net", "rt-multi-thread", "macros", "io-util", "sync", "time", "process", "signal"] }
@@ -113,7 +118,7 @@ sha2 = { version = "0.10", features = ["asm"] }
 rustix = { version = "1", default-features = false, features = ["event", "process", "fs", "net", "system"] }
 
 [dev-dependencies]
-subc-os = { path = "../subc-os", version = "0.1.99", features = ["test-support"] }
+subc-os = { path = "../subc-os", version = "0.1.100", features = ["test-support"] }
 cortexkit-test-support = "0.1.3"
 # Signs fleet setting records in tests with a fixed P-256 device key.
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
@@ -121,4 +126,5 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio = { version = "1", features = ["test-util"] }
 
 [lints.rust]
-unsafe_code = "forbid"
+# The library forbids unsafe code; the isolated allocation test overrides this default.
+unsafe_code = "deny"

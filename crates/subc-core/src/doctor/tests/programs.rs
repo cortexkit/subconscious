@@ -524,6 +524,32 @@ fn classifications_keep_daemon_and_program_findings_separate() {
     assert!(!rig.marker("a").exists());
 }
 
+/// The modules are stopped there on purpose, and only the person's answer changes that.
+#[test]
+fn a_computer_that_waits_for_the_person_gets_no_advice_from_the_modules_own_checks() {
+    let mut rig = Rig::new();
+    rig.program("a", json!({}));
+    rig.program("crash", json!({"check":"crash"}));
+    rig.write_config();
+    let mut stopped = entry("a", true, "stopped");
+    stopped.live = false;
+    stopped.stopped = Some(subc_control::StoppedReason::new("copied_computer", "Why."));
+    rig.host_mut().set_daemon(FakeDaemon {
+        modules: vec![stopped],
+        ..FakeDaemon::default()
+    });
+    rig.declare(&["a", "crash"]);
+    let run = rig.run(false, &NoTerminal).run;
+    let findings = &run.document.findings;
+    assert!(findings
+        .iter()
+        .any(|row| row.id == "service.copied_computer"));
+    assert!(
+        findings.iter().all(|row| row.layer != Layer::ModuleProgram),
+        "{findings:?}"
+    );
+}
+
 #[test]
 #[cfg(unix)]
 fn launch_and_usage_exit_classifications_use_runner_results() {

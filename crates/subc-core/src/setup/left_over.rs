@@ -25,6 +25,8 @@ pub enum LeftOver {
     CutOff,
     /// CortexKit is installed, and its vault isn't.
     NoVault,
+    /// Setup found a release of Alfonso that this computer can use.
+    NoAlfonso,
     VaultLocked,
     /// The vault reports a reason that can't be fixed by entering a password.
     VaultClosed(String),
@@ -77,6 +79,7 @@ impl LeftOver {
             Self::NoVault | Self::VaultLocked | Self::VaultClosed(_) => {
                 Component::Claustrum.label()
             }
+            Self::NoAlfonso => Component::AlfonsoDesktop.label(),
             Self::Confirm(_) | Self::Protection { .. } | Self::Limits | Self::PowerShell => {
                 OPERATOR_PROMPT
             }
@@ -93,6 +96,7 @@ impl LeftOver {
             Self::NoVault | Self::VaultLocked | Self::VaultClosed(_) => {
                 part_plain_name(Component::Claustrum)
             }
+            Self::NoAlfonso => part_plain_name(Component::AlfonsoDesktop),
             Self::Confirm(_) => VERIFY,
             Self::Protection { app: true } => "Alfonso and saved keys",
             Self::Protection { app: false } => "Saved keys",
@@ -110,6 +114,7 @@ impl LeftOver {
         match self {
             Self::CutOff => "Setup was cut off before it was finished, so parts of CortexKit can be missing.",
             Self::NoVault => "The Credential Vault isn't set up yet, so your Fonsos can't sign in or use saved keys on this computer.",
+            Self::NoAlfonso => "Alfonso isn't installed.",
             Self::VaultLocked => VAULT_LOCKED,
             Self::VaultClosed(summary) => return summary.clone(),
             Self::Confirm(missing) if missing.rule && missing.outdated => {

@@ -1349,7 +1349,10 @@ fn config_owner_rollback_retains_raw_layers_and_recaptures_the_restored_program_
         .is_some());
     let commands = owner.approved_rollback_commands(2).unwrap();
     assert_eq!(commands.generation, 2);
-    assert_eq!(commands.daemon.bytes, snapshot.daemon.unwrap().bytes);
+    assert_eq!(
+        commands.daemon.bytes,
+        snapshot.daemon.as_ref().unwrap().bytes
+    );
     assert_eq!(
         commands.programs["a"].path,
         rig.path.join("program").to_string_lossy()

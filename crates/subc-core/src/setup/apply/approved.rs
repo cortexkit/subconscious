@@ -18,7 +18,7 @@ use super::{
 use crate::setup::{
     install_journal::{activation, system::SystemRecovery, JournalKind},
     local_mcp::{self, BeforeApproval},
-    owner_control::protection::{Approval, Protection, WAITS},
+    owner_control::protection::{Approval, Protection, SETTINGS_MOVED, WAITS},
     presentation,
 };
 
@@ -247,7 +247,11 @@ impl SetupBackend {
         let approved = match approval {
             Approval::Refused(reason) => {
                 self.active_part = None;
-                return self.not_approved(&reason);
+                return self.not_approved(&reason, None);
+            }
+            Approval::SettingsMoved => {
+                self.active_part = None;
+                return self.not_approved(SETTINGS_MOVED, Some("Run ck setup again."));
             }
             Approval::Waits => {
                 self.inventory.commit_transaction(&mut recovery!(self))?;
@@ -594,16 +598,20 @@ impl SetupBackend {
         Err(error)
     }
 
-    fn not_approved(&mut self, reason: &str) -> Result<(), String> {
+    fn not_approved(&mut self, reason: &str, action: Option<&str>) -> Result<(), String> {
         self.inventory
             .undo_transaction(&mut recovery!(self))
             .map_err(|undo| format!("{reason}; install recovery stopped: {undo}"))?;
         self.component_steps.clear();
         self.told = true;
         self.unfinished = true;
-        let line = format!("{reason} Nothing was changed.");
+        let mut line = format!("{reason} Nothing was changed.");
+        if let Some(action) = action {
+            line.push(' ');
+            line.push_str(action);
+        }
         presentation::important(&line);
-        presentation::emit(presentation::SetupEvent::Unfinished);
+        presentation::emit(presentation::SetupEvent::HealthUnknown);
         Err(line)
     }
 

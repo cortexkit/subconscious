@@ -126,6 +126,12 @@ impl RealChain {
     }
 
     fn assert_only_adopted_ck(&self) {
+        let committed = self.assert_adopted_ck();
+        let manifest = install_root(self.handoff.root.path()).join("installer-manifest.json");
+        assert_eq!(fs::read(manifest).unwrap(), committed);
+    }
+
+    fn assert_adopted_ck(&self) -> Vec<u8> {
         // Both invocations use the same URL. The archive fetch separates the
         // bootstrap's read from the installed child's read; neither retries.
         assert_eq!(
@@ -134,10 +140,6 @@ impl RealChain {
         );
         let install = install_root(self.handoff.root.path());
         let committed = self.adoption.try_recv().unwrap().unwrap();
-        assert_eq!(
-            fs::read(install.join("installer-manifest.json")).unwrap(),
-            committed
-        );
         let inventory: Value = serde_json::from_slice(&committed).unwrap();
         self.handoff.assert_committed(&inventory);
         assert_eq!(inventory["mutations"].as_array().unwrap().len(), 1);
@@ -154,6 +156,30 @@ impl RealChain {
             (info.dev(), info.ino())
         };
         assert_ne!(inode(&self.bootstrap), inode(&installed));
+        committed
+    }
+
+    fn write_profile(&self, bytes: &[u8]) -> PathBuf {
+        let profile = self.handoff.bash_profile();
+        fs::create_dir_all(profile.parent().unwrap()).unwrap();
+        fs::write(&profile, bytes).unwrap();
+        profile
+    }
+
+    fn assert_recorded_profile(&self) {
+        let manifest = install_root(self.handoff.root.path()).join("installer-manifest.json");
+        let inventory: Value = serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
+        self.handoff.assert_committed(&inventory);
+        // Uninstall needs both markers and the exact file owned by Setup.
+        let owned_profile = json!({
+            "kind": "shell-profile-path",
+            "path": self.handoff.bash_profile(),
+            "begin_marker": "# cortexkit-managed PATH begin",
+            "end_marker": "# cortexkit-managed PATH end",
+        });
+        let mutations = inventory["mutations"].as_array().unwrap();
+        assert_eq!(mutations.len(), 2, "{inventory:#}");
+        assert!(mutations.contains(&owned_profile), "{inventory:#}");
     }
 }
 
@@ -180,28 +206,65 @@ fn same_release_reexecutes_the_real_installed_ck_with_one_setup_stream() {
         events.iter().filter(|event| event["type"] == "end").count(),
         1
     );
-    fixture.assert_only_adopted_ck();
+    fixture.assert_adopted_ck();
+    fixture.assert_recorded_profile();
 }
 
 /// The person closed the small app before anything but `ck` was installed. The
 /// second run used to refuse the folder that the first one had made.
 #[test]
-fn a_run_that_stopped_after_ck_is_continued_by_the_next_one() {
+fn a_run_that_stopped_after_ck_is_continued_without_rewriting_the_path_block() {
     let fixture = RealChain::new(false);
+    let profile = fixture.write_profile(b"# user settings\n");
     let mut first = fixture.run();
     let question = first.question("confirm_plan");
     first.answer(&question, None);
     first.finish(0, None);
+    let original_inode = fs::metadata(&profile).unwrap().ino();
+    let expected = format!(
+        "# user settings\n# cortexkit-managed PATH begin\nexport PATH=\"{}:$PATH\"\n# cortexkit-managed PATH end\n",
+        fixture.handoff.installed().parent().unwrap().display()
+    );
+    assert_eq!(fs::read_to_string(&profile).unwrap(), expected);
 
     let mut second = fixture.run();
     let question = second.question("confirm_plan");
     second.answer(&question, None);
     let events = second.finish(0, None);
     assert!(events[0]["log_path"].is_string(), "{events:?}");
+    assert_eq!(fs::read_to_string(&profile).unwrap(), expected);
+    assert_eq!(fs::metadata(&profile).unwrap().ino(), original_inode);
+    fixture.assert_recorded_profile();
     assert_eq!(
         *fixture.handoff.index.requests.lock().unwrap(),
         ["/index.json", "/ck.zip", "/index.json", "/index.json"]
     );
+}
+
+#[test]
+fn a_damaged_path_block_is_logged_and_does_not_stop_setup() {
+    let fixture = RealChain::new(false);
+    let damaged = b"# user settings\n# cortexkit-managed PATH begin\n";
+    let profile = fixture.write_profile(damaged);
+    let mut run = fixture.run();
+    let question = run.question("confirm_plan");
+    run.answer(&question, None);
+    let events = run.finish(0, None);
+    assert!(!events.iter().any(|event| event["type"] == "error"));
+    assert_eq!(fs::read(&profile).unwrap(), damaged);
+    fixture.assert_only_adopted_ck();
+    let reason = fs::read_dir(fixture.handoff.root.path().join("state/cortexkit/setup"))
+        .unwrap()
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .flat_map(|log| {
+            log.lines()
+                .filter(|line| line.starts_with("Skipped adding ck to PATH:"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(reason.len(), 1, "{reason:?}");
+    assert!(reason[0].contains("malformed CortexKit PATH markers"));
 }
 
 /// Killed between placing `ck` and closing its transaction. Whatever is

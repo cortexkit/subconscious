@@ -1,0 +1,26 @@
+{
+  "can": [
+    "replaces_old",
+    "use_again"
+  ],
+  "choices": [],
+  "counts_again_ms": 1798391000000,
+  "counts_since_ms": 1798391000000,
+  "machine_id": "0123456789abcdef0123456789abcdef",
+  "next": [
+    "sign_in",
+    "undecide"
+  ],
+  "op": "machine.status",
+  "pending": {
+    "at_ms": 1798391000000,
+    "decision": "replaces_old",
+    "step": "account"
+  },
+  "replaced": {
+    "at_ms": 2000,
+    "same_key": true
+  },
+  "state": "needs_sign_in",
+  "system": "243900b36d5d7f0e6576e6db78b6860d85ff4b4ff9b6276a50966895f9ad86cd"
+}

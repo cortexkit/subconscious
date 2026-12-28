@@ -26,6 +26,9 @@ use crate::{
     updates::{UpdateResult, Updates},
 };
 
+#[cfg(target_os = "macos")]
+mod macos_badge;
+
 const TICK: Duration = Duration::from_millis(100);
 const IDLE_TICK: Duration = Duration::from_secs(1);
 /// A menu whose closing nobody reported counts as closed after this time.
@@ -391,7 +394,10 @@ struct NativeTray {
     menu: Menu,
     view: MenuModel,
     login_check: Option<CheckMenuItem>,
+    #[cfg(not(target_os = "macos"))]
     appearance: Theme,
+    #[cfg(target_os = "macos")]
+    badge: objc2::rc::Retained<macos_badge::BadgeView>,
 }
 
 impl NativeTray {
@@ -411,35 +417,46 @@ impl NativeTray {
         }));
         let menu = Menu::new();
         let login_check = fill_menu(&view.items, &|item| menu.append(item))?;
-        let appearance = platform::theme();
-        let asset = appearance.asset(view.icon, cfg!(target_os = "macos"));
         let builder = TrayIconBuilder::new()
             .with_tooltip(TITLE)
             .with_menu(Box::new(menu.clone()))
             .with_menu_on_left_click(false)
             .with_menu_on_right_click(false);
-        let icon = asset.decode()?;
         #[cfg(target_os = "macos")]
-        let builder = if asset.template {
-            builder.with_icon_templated(icon)
-        } else {
-            builder.with_icon(icon)
-        };
+        let asset = MacAsset::for_icon(view.icon);
+        #[cfg(target_os = "macos")]
+        let builder = builder.with_icon_templated(asset.template.decode()?);
         #[cfg(not(target_os = "macos"))]
-        let builder = builder.with_icon(icon);
+        let appearance = platform::theme();
+        #[cfg(not(target_os = "macos"))]
+        let builder = builder.with_icon(appearance.asset(view.icon).decode()?);
         #[cfg(target_os = "linux")]
         let builder = match std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
             Some(dir) if dir.is_absolute() && dir.is_dir() => builder.with_temp_dir_path(dir),
             _ => builder,
         };
         let tray = builder.build().map_err(io::Error::other)?;
+        #[cfg(target_os = "macos")]
+        let badge = {
+            let mtm = objc2::MainThreadMarker::new().expect("main thread");
+            let button = tray
+                .ns_status_item()
+                .and_then(|item| item.button(mtm))
+                .ok_or_else(|| io::Error::other("missing menu bar button"))?;
+            let badge = macos_badge::BadgeView::attach(&button);
+            badge.set_png(asset.badge.map(|badge| badge.png().0))?;
+            badge
+        };
         Ok(Self {
             tray,
             icon_clicked,
             menu,
             view,
             login_check,
+            #[cfg(not(target_os = "macos"))]
             appearance,
+            #[cfg(target_os = "macos")]
+            badge,
         })
     }
 
@@ -448,22 +465,30 @@ impl NativeTray {
     }
 
     fn render(&mut self, view: MenuModel) -> io::Result<()> {
-        let appearance = platform::theme();
-        let mac = cfg!(target_os = "macos");
-        let asset = appearance.asset(view.icon, mac);
-        if asset != self.appearance.asset(self.view.icon, mac) {
-            let icon = Some(asset.decode()?);
-            #[cfg(target_os = "macos")]
-            let result = if asset.template {
-                self.tray.set_icon_templated(icon)
-            } else {
-                self.tray.set_icon(icon)
-            };
-            #[cfg(not(target_os = "macos"))]
-            let result = self.tray.set_icon(icon);
-            result.map_err(io::Error::other)?;
+        #[cfg(target_os = "macos")]
+        {
+            let previous = MacAsset::for_icon(self.view.icon);
+            let asset = MacAsset::for_icon(view.icon);
+            if asset.template != previous.template {
+                self.tray
+                    .set_icon_templated(Some(asset.template.decode()?))
+                    .map_err(io::Error::other)?;
+            }
+            if asset.badge != previous.badge {
+                self.badge.set_png(asset.badge.map(|badge| badge.png().0))?;
+            }
         }
-        self.appearance = appearance;
+        #[cfg(not(target_os = "macos"))]
+        {
+            let appearance = platform::theme();
+            let asset = appearance.asset(view.icon);
+            if asset != self.appearance.asset(self.view.icon) {
+                self.tray
+                    .set_icon(Some(asset.decode()?))
+                    .map_err(io::Error::other)?;
+            }
+            self.appearance = appearance;
+        }
 
         if self.view.items != view.items {
             // AppIndicator exports one GTK menu; update its children without replacing it.
@@ -551,45 +576,30 @@ fn menu_label(label: &str) -> String {
     label.replace('&', "&&")
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 #[derive(Clone, Copy)]
 enum Theme {
     Light,
     Dark,
 }
 
-#[derive(PartialEq, Eq)]
-struct Asset {
-    png: &'static [u8],
-    template: bool,
+#[derive(Debug, PartialEq, Eq)]
+struct Asset(&'static [u8]);
+
+macro_rules! asset {
+    ($name:expr) => {
+        Asset(include_bytes!(concat!("../assets/", $name, ".png")))
+    };
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 impl Theme {
-    fn asset(self, icon: MenuIcon, mac: bool) -> Asset {
-        macro_rules! png {
-            ($name:expr) => {
-                include_bytes!(concat!("../assets/", $name, ".png"))
-            };
-        }
+    fn asset(self, icon: MenuIcon) -> Asset {
         macro_rules! themed {
             ($name:literal) => {
-                Asset {
-                    png: match self {
-                        Self::Light => png!(concat!($name, "-light")),
-                        Self::Dark => png!(concat!($name, "-dark")),
-                    },
-                    template: false,
-                }
-            };
-        }
-        macro_rules! plain {
-            ($name:literal) => {
-                if mac {
-                    Asset {
-                        png: png!(concat!($name, "-template")),
-                        template: true,
-                    }
-                } else {
-                    themed!($name)
+                match self {
+                    Self::Light => asset!(concat!($name, "-light")),
+                    Self::Dark => asset!(concat!($name, "-dark")),
                 }
             };
         }
@@ -598,16 +608,64 @@ impl Theme {
             (IconBase::Running, true) => themed!("running-update"),
             (IconBase::InTransition, true) => themed!("transition-update"),
             (IconBase::Stopped, true) => themed!("stopped-update"),
-            (IconBase::Running, false) => plain!("running"),
-            (IconBase::InTransition, false) => plain!("transition"),
-            (IconBase::Stopped, false) => plain!("stopped"),
+            (IconBase::Running, false) => themed!("running"),
+            (IconBase::InTransition, false) => themed!("transition"),
+            (IconBase::Stopped, false) => themed!("stopped"),
         }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Badge {
+    Update,
+    Attention,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Badge {
+    fn png(self) -> Asset {
+        match self {
+            Self::Update => asset!("update-mark"),
+            Self::Attention => asset!("attention-mark"),
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+struct MacAsset {
+    template: Asset,
+    badge: Option<Badge>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl MacAsset {
+    fn for_icon(icon: MenuIcon) -> Self {
+        let (template, badge) = match (icon.base, icon.update_dot) {
+            (IconBase::Attention, _) => (asset!("running-update-template"), Some(Badge::Attention)),
+            (IconBase::Running, true) => (asset!("running-update-template"), Some(Badge::Update)),
+            (IconBase::InTransition, true) => {
+                (asset!("transition-update-template"), Some(Badge::Update))
+            }
+            (IconBase::Stopped, true) => (asset!("stopped-update-template"), Some(Badge::Update)),
+            (IconBase::Running, false) => (asset!("running-template"), None),
+            (IconBase::InTransition, false) => (asset!("transition-template"), None),
+            (IconBase::Stopped, false) => (asset!("stopped-template"), None),
+        };
+        Self { template, badge }
     }
 }
 
 impl Asset {
     fn decode(&self) -> io::Result<Icon> {
-        let mut reader = png::Decoder::new(io::Cursor::new(self.png))
+        let (bytes, frame) = self.rgba()?;
+        let scale = if cfg!(target_os = "macos") { 2.0 } else { 1.0 };
+        Icon::from_rgba_with_scale(bytes, frame.width, frame.height, scale)
+            .map_err(io::Error::other)
+    }
+
+    fn rgba(&self) -> io::Result<(Vec<u8>, png::OutputInfo)> {
+        let mut reader = png::Decoder::new(io::Cursor::new(self.0))
             .read_info()
             .map_err(io::Error::other)?;
         let mut bytes = vec![
@@ -621,9 +679,7 @@ impl Asset {
             return Err(io::Error::other("tray PNG is not 8-bit RGBA"));
         }
         bytes.truncate(frame.buffer_size());
-        let scale = if cfg!(target_os = "macos") { 2.0 } else { 1.0 };
-        Icon::from_rgba_with_scale(bytes, frame.width, frame.height, scale)
-            .map_err(io::Error::other)
+        Ok((bytes, frame))
     }
 }
 
@@ -896,11 +952,11 @@ mod platform {
     use block2::RcBlock;
     use objc2::{rc::Retained, MainThreadMarker};
     use objc2_app_kit::{
-        NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
-        NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType, NSScreen,
+        NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType,
+        NSScreen,
     };
     use objc2_foundation::{
-        NSArray, NSDate, NSOperationQueue, NSPoint, NSRunLoop, NSRunLoopCommonModes, NSTimer,
+        NSDate, NSOperationQueue, NSPoint, NSRunLoop, NSRunLoopCommonModes, NSTimer,
     };
 
     pub use super::dialogs::{confirm, show_error};
@@ -994,23 +1050,6 @@ mod platform {
         TIMER.take();
         timer.invalidate();
         result.replace(Ok(()))
-    }
-
-    pub fn theme() -> Theme {
-        let app = NSApplication::sharedApplication(MainThreadMarker::new().expect("main thread"));
-        // SAFETY: AppKit exports these immutable appearance name constants.
-        let (dark, light) = unsafe { (NSAppearanceNameDarkAqua, NSAppearanceNameAqua) };
-        let names = NSArray::from_slice(&[dark, light]);
-        if app
-            .effectiveAppearance()
-            .bestMatchFromAppearancesWithNames(&names)
-            .as_deref()
-            == Some(dark)
-        {
-            Theme::Dark
-        } else {
-            Theme::Light
-        }
     }
 }
 
@@ -1297,42 +1336,80 @@ mod tests {
     }
 
     #[test]
-    fn app_assets_resolve_every_state_and_use_templates_only_for_plain_macos_icons() {
-        let mut unique = std::collections::HashSet::new();
-        for base in [
-            IconBase::Running,
-            IconBase::InTransition,
-            IconBase::Stopped,
-            IconBase::Attention,
+    fn app_assets_resolve_every_state_with_macos_templates_and_separate_badges() {
+        for (base, plain, marked, opacity) in [
+            (
+                IconBase::Running,
+                asset!("running-template"),
+                asset!("running-update-template"),
+                255,
+            ),
+            (
+                IconBase::InTransition,
+                asset!("transition-template"),
+                asset!("transition-update-template"),
+                178,
+            ),
+            (
+                IconBase::Stopped,
+                asset!("stopped-template"),
+                asset!("stopped-update-template"),
+                102,
+            ),
+            (
+                IconBase::Attention,
+                asset!("running-update-template"),
+                asset!("running-update-template"),
+                255,
+            ),
         ] {
             for update_dot in [false, true] {
                 let icon = MenuIcon { base, update_dot };
-                for theme in [Theme::Light, Theme::Dark] {
-                    for mac in [false, true] {
-                        let asset = theme.asset(icon, mac);
-                        assert_eq!(
-                            asset.template,
-                            mac && !update_dot && base != IconBase::Attention
-                        );
-                        if unique.insert(asset.png) {
-                            asset.decode().unwrap();
-                        }
-                        if base == IconBase::Attention {
-                            assert!(
-                                asset
-                                    == theme.asset(
-                                        MenuIcon {
-                                            base,
-                                            update_dot: !update_dot
-                                        },
-                                        mac
-                                    )
-                            );
-                        }
+                let expected_badge = if base == IconBase::Attention {
+                    Some(Badge::Attention)
+                } else {
+                    update_dot.then_some(Badge::Update)
+                };
+                let mac = MacAsset::for_icon(icon);
+                assert_eq!(mac.badge, expected_badge);
+                assert_eq!(&mac.template, if update_dot { &marked } else { &plain });
+                mac.template.decode().unwrap();
+                let (pixels, frame) = mac.template.rgba().unwrap();
+                let (pixels, []) = pixels.as_chunks::<4>() else {
+                    panic!("incomplete RGBA pixel");
+                };
+                assert_eq!((frame.width, frame.height), (36, 36));
+                assert!(pixels.iter().all(|p| p[3] == 0 || p[..3] == [0; 3]));
+                assert_eq!(pixels.iter().map(|p| p[3]).max(), Some(opacity));
+
+                let mark_color = expected_badge.map(|badge| match badge {
+                    Badge::Update => [49, 133, 239, 255],
+                    Badge::Attention => [231, 154, 0, 255],
+                });
+                if let Some(badge) = mac.badge {
+                    let (mark, frame) = badge.png().rgba().unwrap();
+                    assert_eq!((frame.width, frame.height), (36, 36));
+                    let center = 7 * 36 + 28;
+                    assert_eq!(mark.as_chunks::<4>().0[center], mark_color.unwrap());
+                    assert_eq!(pixels[center][3], 0);
+                }
+
+                for (theme, ink) in [(Theme::Light, 0), (Theme::Dark, 255)] {
+                    let asset = theme.asset(icon);
+                    asset.decode().unwrap();
+                    let (pixels, frame) = asset.rgba().unwrap();
+                    assert_eq!((frame.width, frame.height), (32, 32));
+                    let (pixels, []) = pixels.as_chunks::<4>() else {
+                        panic!("incomplete RGBA pixel");
+                    };
+                    assert!(pixels.contains(&[ink, ink, ink, opacity]));
+                    let mut colors = pixels.iter().filter(|p| p[3] == 255);
+                    assert_eq!(colors.any(|p| p[..3] != [ink; 3]), mark_color.is_some());
+                    if let Some(mark_color) = mark_color {
+                        assert!(pixels.contains(&mark_color));
                     }
                 }
             }
         }
-        assert_eq!(unique.len(), 17);
     }
 }

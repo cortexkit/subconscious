@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.52.33
+
+- Asks for subc-protocol 0.40.24.
+
+## 0.52.32
+
+- Name the `needs_sign_in` machine state and `computer_needs_sign_in` stop reason. Readers still accept state words they do not recognize.
+
 ## 0.52.31
 
 - Add `restore.backup_seen` and `restore.computers_seen`, with which the modules tell the service which backup was read and which computers the account has.

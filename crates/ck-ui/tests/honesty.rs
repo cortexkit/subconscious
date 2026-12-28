@@ -1584,8 +1584,14 @@ fn a_log_that_cant_be_read_shows_its_error_not_an_empty_log() {
 
 #[test]
 fn a_computer_that_waits_for_an_answer_says_so_instead_of_counting_problems() {
-    use subc_control::machine::{COPIED_COMPUTER_SENTENCE, REPLACED_COMPUTER_SENTENCE};
-    for sentence in [COPIED_COMPUTER_SENTENCE, REPLACED_COMPUTER_SENTENCE] {
+    use subc_control::machine::{
+        COMPUTER_NEEDS_SIGN_IN_SENTENCE, COPIED_COMPUTER_SENTENCE, REPLACED_COMPUTER_SENTENCE,
+    };
+    for (sentence, command) in [
+        (COPIED_COMPUTER_SENTENCE, "ck machine"),
+        (REPLACED_COMPUTER_SENTENCE, "ck machine"),
+        (COMPUTER_NEEDS_SIGN_IN_SENTENCE, "ck account login --pair"),
+    ] {
         let mut snap = Snapshot::fixture();
         for module in &mut snap.modules.data {
             module.status = Status::Stopped;
@@ -1596,6 +1602,6 @@ fn a_computer_that_waits_for_an_answer_says_so_instead_of_counting_problems() {
             assert!(line.contains(sentence), "{w}: {line}");
         }
         let line = row(&render(&App::new(Theme::test()), &snap, 80, 24), 3);
-        assert!(line.contains(": ck machine"), "{line}");
+        assert!(line.contains(command), "{line}");
     }
 }

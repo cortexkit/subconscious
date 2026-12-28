@@ -70,10 +70,15 @@ impl StoredSnapshot {
     }
 
     /// Use the value of `other` if it is the same, instead of a copy of it.
-    pub(super) fn share_with(&mut self, other: &Self) {
-        if self == other {
-            self.0 = other.0.clone();
+    pub(super) fn share_with(&mut self, other: &Self) -> bool {
+        if Arc::ptr_eq(&self.0, &other.0) {
+            return true;
         }
+        if self == other && super::shared::same_wire(self, other) {
+            self.0 = other.0.clone();
+            return true;
+        }
+        false
     }
 
     // Only the Unix tests need it.

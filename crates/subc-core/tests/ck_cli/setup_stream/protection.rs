@@ -232,12 +232,27 @@ fn setup_stream_safety_summary_describes_protection_at_the_end() {
 fn setup_stream_says_at_its_end_that_settings_protection_is_on() {
     let (summary, requests) = run("protection-on", "ready", Ok(()));
     assert_eq!(summary["settings_protection"], json!({"state": "on"}));
-    // The service judges, and setup only applies what it calls standard.
+    // The opening check discards its plan. Setup applies only the final plan,
+    // which the service judges to be standard at the end of the run.
     let config: Vec<_> = requests
         .iter()
-        .filter(|op| matches!(op.as_str(), "config.stamp" | "config.apply"))
+        .filter(|op| {
+            matches!(
+                op.as_str(),
+                "config.stamp" | "config.plan_discard" | "config.apply"
+            )
+        })
         .collect();
-    assert_eq!(config, ["config.stamp", "config.apply"], "{requests:?}");
+    assert_eq!(
+        config,
+        [
+            "config.stamp",
+            "config.plan_discard",
+            "config.stamp",
+            "config.apply"
+        ],
+        "{requests:?}"
+    );
 }
 
 #[test]

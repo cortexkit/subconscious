@@ -260,6 +260,8 @@ fn unfinished_causes(item: &LeftOver, vault_causes: &[Value]) -> Vec<Value> {
     let definition = match item {
         LeftOver::CutOff => hub::UNFINISHED_SETUP_CUT_OFF,
         LeftOver::NoVault => hub::UNFINISHED_VAULT_MISSING,
+        // Only Setup checks the published Alfonso release.
+        LeftOver::NoAlfonso => return Vec::new(),
         LeftOver::VaultLocked => hub::UNFINISHED_VAULT_LOCKED,
         LeftOver::VaultClosed(_) => hub::UNFINISHED_VAULT_CLOSED,
         LeftOver::Confirm(missing) if missing.rule && missing.outdated => {

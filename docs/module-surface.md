@@ -269,6 +269,12 @@ These facts never grant authority. Rust modules read them beside `machine_id`
 as `ModuleHandle::system()`, `counts_since_ms()` and `counts_again_ms()`, also
 on a resumed connection. See [A copied computer](control-plane.md#a-copied-computer).
 
+After a same-key replacement, a computer taking its place back starts only the
+Credential Vault and Connected Devices. Other parts stay stopped until Connected
+Devices acknowledges the decision with `machine.account_told` and the matching
+`counts_since_ms`. For a route to a held part, `route.open` refuses with
+`target_unavailable` and `detail.reason: "computer_needs_sign_in"`.
+
 ### 3.1 The manifest
 
 `ModuleManifest` (`crates/subc-protocol/src/manifest.rs`) declares:

@@ -21,6 +21,9 @@ use super::{
     DesktopBootstrapError as Failure, PlatformObservation, SetupBackend, SetupRequest,
 };
 
+#[cfg(unix)]
+mod shell_profile;
+
 /// `child_argv` builds the installed program's arguments. It gets the digest of
 /// the archive that a first install placed, or none when setup continues on an
 /// existing installation. `on_download` hears how far the download is; after
@@ -44,6 +47,7 @@ pub fn run(
             child_argv(None),
             &sha256,
             allow_test_source,
+            true,
         );
     }
     install_for_the_computers_processor();
@@ -58,7 +62,13 @@ pub fn run(
     let args = child_argv(Some(&metadata.archive_sha256));
     let preserve_test_source = metadata.preserve_test_source;
     prepared.close().map_err(Failure::Partial)?;
-    launch(&installed, args, &executable_sha256, preserve_test_source)
+    launch(
+        &installed,
+        args,
+        &executable_sha256,
+        preserve_test_source,
+        true,
+    )
 }
 
 /// Make sure that an installation of ours has an intact `ck` at least as new as
@@ -153,7 +163,7 @@ pub fn continue_after_setup(
         .flatten()
         .filter(|digest| expected.as_ref() == Some(digest) || is_recorded(&root, digest))
         .ok_or_else(|| other(format!("{} is another ck", installed.display())))?;
-    launch(&installed, args, &digest, preserve_test_source)
+    launch(&installed, args, &digest, preserve_test_source, false)
         .map_err(|error| first_app::refuse(Refusal::OpenFailed, error.to_string()))
 }
 
@@ -172,14 +182,43 @@ fn excluded_environment(preserve_test_source: bool) -> impl Iterator<Item = &'st
     )
 }
 
+#[cfg(unix)]
+fn path_environment(installed: &Path) -> Vec<(&'static str, OsString)> {
+    match shell_profile::checked(installed) {
+        Ok((path, kind)) => vec![
+            ("CK_BOOTSTRAP_PROFILE", path.into_os_string()),
+            ("CK_BOOTSTRAP_PROFILE_KIND", kind.into()),
+        ],
+        Err(error) => {
+            // A shell startup file should not prevent the app from being installed.
+            if let Ok(mut log) = SetupLog::create() {
+                let reason = error.replace(['\n', '\r'], " ");
+                let _ = log.line(&format!("Skipped adding ck to PATH: {reason}"));
+            }
+            Vec::new()
+        }
+    }
+}
+
+#[cfg(windows)]
+fn path_environment(_: &Path) -> Vec<(&'static str, OsString)> {
+    vec![("CK_BOOTSTRAP_WINDOWS_PATH", "1".into())]
+}
+
 fn launch(
     path: &Path,
     args: Vec<OsString>,
     executable_sha256: &str,
     preserve_test_source: bool,
+    add_to_path: bool,
 ) -> Result<i32, Failure> {
-    let command =
-        platform::InstalledCommand::new(path, &args, preserve_test_source).map_err(|error| {
+    let path_env = if add_to_path {
+        path_environment(path)
+    } else {
+        Vec::new()
+    };
+    let command = platform::InstalledCommand::new(path, &args, preserve_test_source, path_env)
+        .map_err(|error| {
             Failure::Partial(BootstrapError::unavailable(format!(
                 "Could not prepare the launch of ck at {}: {error}",
                 path.display()
@@ -218,7 +257,12 @@ mod platform {
     }
 
     impl InstalledCommand {
-        pub(super) fn new(path: &Path, args: &[OsString], preserve: bool) -> io::Result<Self> {
+        pub(super) fn new(
+            path: &Path,
+            args: &[OsString],
+            preserve: bool,
+            path_env: Vec<(&'static str, OsString)>,
+        ) -> io::Result<Self> {
             let executable = CString::new(path.as_os_str().as_bytes())?;
             let argv = std::iter::once(Ok(executable.clone()))
                 .chain(args.iter().map(|arg| CString::new(arg.as_bytes())))
@@ -227,6 +271,7 @@ mod platform {
                 .filter(|(key, _)| {
                     !super::excluded_environment(preserve).any(|name| key == OsStr::new(name))
                 })
+                .chain(path_env.into_iter().map(|(key, value)| (key.into(), value)))
                 .map(|(mut key, value)| {
                     key.push("=");
                     key.push(value);
@@ -267,7 +312,12 @@ mod platform {
     pub(super) struct InstalledCommand(Command);
 
     impl InstalledCommand {
-        pub(super) fn new(path: &Path, args: &[OsString], preserve: bool) -> io::Result<Self> {
+        pub(super) fn new(
+            path: &Path,
+            args: &[OsString],
+            preserve: bool,
+            path_env: Vec<(&'static str, OsString)>,
+        ) -> io::Result<Self> {
             // CreateProcessW needs the verbatim spelling once the path and its
             // terminating NUL no longer fit in MAX_PATH.
             const MAX_PATH: usize = 260;
@@ -283,6 +333,7 @@ mod platform {
             for name in super::excluded_environment(preserve) {
                 command.env_remove(name);
             }
+            command.envs(path_env);
             Ok(Self(command))
         }
 

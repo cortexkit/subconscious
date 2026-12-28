@@ -698,11 +698,13 @@ async fn a_locked_vault_stops_an_update_from_the_app() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_right_password_opens_a_locked_vault_and_the_run_goes_on() {
     let fixtures = Locked::new();
+    loosen_setup_binary_mode(&fixtures.setup);
     for upgrade in [false, true] {
         // Still locked at the first look after the password.
-        let mut daemon = ScriptedDaemon::start_sessions(
+        let mut daemon = ScriptedDaemon::start_sessions_without_modules(
             "vault-locked-open",
             vec![vault_health(true), vault_health(true), vault_health(false)],
+            &["synapse"],
         )
         .await;
         let vault = Vault::with_password("vault-locked-open-folder");
@@ -720,6 +722,8 @@ async fn the_right_password_opens_a_locked_vault_and_the_run_goes_on() {
         if !upgrade {
             assert_eq!(code, 0, "{shown}");
             assert!(shown.contains("Nothing was changed."), "{shown}");
+            let (_, plan) = shown.split_once("CortexKit setup").unwrap();
+            assert!(!plan.contains("Your vault is locked"), "{shown}");
         }
         assert!(
             shown.contains("Your vault is locked since this computer started. Enter its password."),
@@ -736,8 +740,12 @@ async fn the_right_password_opens_a_locked_vault_and_the_run_goes_on() {
 async fn three_wrong_passwords_stop_setup_and_upgrade_before_any_change() {
     let fixtures = Locked::new();
     for upgrade in [false, true] {
-        let mut daemon =
-            ScriptedDaemon::start_sessions("vault-locked-wrong", vec![vault_health(true)]).await;
+        let mut daemon = ScriptedDaemon::start_sessions_without_modules(
+            "vault-locked-wrong",
+            vec![vault_health(true)],
+            &["synapse"],
+        )
+        .await;
         let vault = Vault::with_password("vault-locked-wrong-folder");
         let (command, home) = fixtures.command(upgrade, &daemon, &vault);
         let before = files(&home);
@@ -769,12 +777,18 @@ async fn three_wrong_passwords_stop_setup_and_upgrade_before_any_change() {
 async fn setup_replaces_a_running_vault_that_was_never_used() {
     for holds_something in [false, true] {
         let fixtures = Locked::new();
+        loosen_setup_binary_mode(&fixtures.setup);
         let looks = if holds_something {
             vec![vault_health(true)]
         } else {
             vec![vault_health(true), vault_health(false)]
         };
-        let mut daemon = ScriptedDaemon::start_sessions("vault-locked-replace", looks).await;
+        let mut daemon = ScriptedDaemon::start_sessions_without_modules(
+            "vault-locked-replace",
+            looks,
+            &["synapse"],
+        )
+        .await;
         let list = || {
             (
                 json!({"op": "supervisor.list"}),
@@ -792,7 +806,9 @@ async fn setup_replaces_a_running_vault_that_was_never_used() {
                 list(),
             ]);
         }
-        let control = setup_stream::script_local(&daemon, vec![stop_and_start]).await;
+        let control =
+            setup_stream::script_local_with_opening_reads(&daemon, vec![stop_and_start], true)
+                .await;
         let vault = Vault::with_password("vault-locked-replace-folder");
         fs::write(vault.0.join("never-used"), "true").unwrap();
         if holds_something {
@@ -907,4 +923,53 @@ fn uninstall_keeps_the_vaults_data_and_its_key_together() {
     for path in &kept {
         assert_eq!(fs::read_to_string(path).unwrap(), "kept");
     }
+}
+
+#[test]
+fn setup_uninstall_terminal_shows_kept_data_before_and_after_removal() {
+    let fixture = SetupFixture::installed("uninstall-terminal-data");
+    set_setup_managed_modes(&fixture);
+    let data = fixture.data_home.join("cortexkit");
+    fs::create_dir(data.join("claustrum-key")).unwrap();
+    let key = data.join("claustrum-key/password");
+    fs::write(&key, "kept").unwrap();
+    let index = serve_signed_index(|base| setup_index(base, None));
+    let mut command = fixture.command(&index, &["setup", "--uninstall"]);
+    command
+        .env("TERM", "xterm-256color")
+        .env_remove("XDG_STATE_HOME");
+    let (code, shown) = in_terminal(
+        &command,
+        &[("Remove CortexKit?", "\r"), ("Press Enter to close", "\r")],
+    );
+    assert_eq!(code, 0, "{shown}");
+    let (on_screen, _) = shown.split_once("\x1b[?1049l").expect("full screen closed");
+    let mut terminal = vt100::Parser::new(40, 200, 0);
+    let mut before = None;
+    let mut after = None;
+    for frame in on_screen.split_inclusive("\x1b[?25l") {
+        terminal.process(frame.as_bytes());
+        let page = terminal.screen().contents();
+        if page.contains("Remove CortexKit?") && page.contains("Cancel") {
+            before = Some(page);
+        } else if page.contains("parts were removed.") && page.contains("Press Enter to close") {
+            after = Some(page);
+        }
+    }
+    let before = before.expect("uninstall question page");
+    let after = after.expect("uninstall summary page");
+    let kept = "Your chats, settings and vault stay on this computer.";
+    for line in ["will remove", kept] {
+        assert!(before.contains(line), "missing {line}: {before}");
+    }
+    for line in [
+        kept,
+        "~/.local/share/cortexkit",
+        "~/.config/cortexkit",
+        "~/.local/state/cortexkit",
+        "To delete them too, delete these folders. Your chats and every saved key go with them.",
+    ] {
+        assert!(after.contains(line), "missing {line}: {after}");
+    }
+    assert_eq!(fs::read_to_string(key).unwrap(), "kept");
 }

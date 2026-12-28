@@ -3,7 +3,7 @@
 `control.json` shows [the `machine-copy/v1` operations](../../docs/control-plane.md#a-copied-computer)
 on a test installation. It contains every status, the two decisions and a refusal of
 the `machine.begin` verification question, completing and dropping the vault step, confirmation by the account,
-a replacement notice, and operation refusals. The wrappers name the request and
+a replacement notice, the sign-in hold and its release, and operation refusals. The wrappers name the request and
 the response or error; they are not part of the frame bodies.
 
 The samples come from `ck-subc-under-test`, with an injected computer id and

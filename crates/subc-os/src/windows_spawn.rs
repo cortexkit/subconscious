@@ -7,7 +7,7 @@ mod environment;
 pub mod pending_app;
 mod wait;
 
-pub use environment::{system_locations, Environment};
+pub use environment::{powershell_folder, system_locations, windows_folder, Environment};
 
 use environment::wide_without_nul;
 use std::{

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.81.1
+
+- Asks for subc-protocol 0.40.24. The contract for the keys that may approve is in `docs/control-plane.md`; the service answers those operations from its next version on.
+
+## 0.81.0
+
+- When Settings protection can't go on because entries of CortexKit's own parts are old, the refusal names the parts for people and says that `ck upgrade` writes what is missing. It told the person to edit a file.
+- When a copied or replaced computer counts again, the parts that an update had stopped in the meantime start, too.
+- On Windows, an app that the service opens finds Windows PowerShell in its `PATH`. An update started in Alfonso needs it.
+- **With Settings protection on, the service needs less than half the memory.** In a trial with 25 modules it held 294 MB instead of 725 MB a short while after an update, and 377 MB instead of 883 MB at most. It keeps one copy of what many saved versions have in common, and checks the saved record's file without holding all of it in memory. The record itself and the checks are the same.
+- For Rust callers: the entries of `StoreBody::generations` and `DeliverySnapshot` are shared values now (`Shared<T>`).
+- After taking back a computer with the same account key, start only the Credential Vault and Connected Devices until the account hears the decision. Keep this hold across a restart.
+
 ## 0.80.0
 
 - With Settings protection on, "Verify it's you" can ask about a personal setting that restarts its part or counts only after a restart. The plan carried a second table of these settings in its `review`, and with anything in there the question was refused. The table is gone. The list of the parts that the plan restarts (`module_transitions`) and each field's `apply` say the same. Making such a setting stricter still needs a yes.

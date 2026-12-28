@@ -2548,6 +2548,9 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             return Ok((false, local_mcp::OWN_ENTRY_NOTE.into()));
         }
         self.health_before.ended(local_mcp::MODULE, trouble);
+        if self.module_is_off(local_mcp::MODULE) {
+            self.left_stopped.insert(local_mcp::MODULE.into());
+        }
         let pending = self
             .targets
             .values()

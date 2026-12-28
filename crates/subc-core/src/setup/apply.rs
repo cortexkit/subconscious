@@ -154,6 +154,7 @@ impl ChoiceApply<'_> {
 struct ComponentSteps {
     message_hub_change: Option<config::ConfigChange>,
     message_grants_changed: bool,
+    component_grants_changed: bool,
     message_bus_changed: bool,
     plexus_maintenance_changed: bool,
     nats_migration: Option<super::nats_migration::Migration>,
@@ -1135,6 +1136,22 @@ impl SetupBackend {
         uninstall::unmanaged_uninstall_notes(self.platform, &self.inventory)
     }
 
+    #[doc(hidden)]
+    pub fn show_uninstall_data_summary(&self) {
+        super::presentation::emit(super::presentation::SetupEvent::UninstallSummary {
+            lines: self.kept_folder_lines(),
+        });
+    }
+
+    fn kept_folder_lines(&self) -> Vec<String> {
+        let log_dir = super::presentation::SetupLog::directory().ok();
+        uninstall::kept_folder_lines(
+            &self.paths.data_dir,
+            self.paths.config_path.parent(),
+            log_dir.as_deref().and_then(Path::parent),
+        )
+    }
+
     pub fn print_dry_run(&mut self, plan: &SetupPlan) -> Result<(), String> {
         for operation in &plan.operations {
             if let SetupOperation::InstallComponent { component } = operation {
@@ -1515,7 +1532,16 @@ impl SetupBackend {
         removal_notes
             .into_iter()
             .for_each(super::presentation::summary_note);
-        self.note_vault_key();
+        if applied.is_ok()
+            && !request.choose
+            && !request.first_install
+            && super::planner::kept_account(plan)
+        {
+            self.complete_unchanged_part(Component::Account);
+        }
+        if !request.uninstall {
+            self.note_vault_key();
+        }
         if let Some(choice) = &choice {
             choice.note_remaining_gaps();
         }
@@ -1580,8 +1606,10 @@ impl SetupBackend {
                     &uninstall::kept_data(&self.paths.data_dir),
                 )?,
             };
-            // What uninstall kept is the person's to delete or keep, so it
-            // stays on screen rather than only in the setup log.
+            let mut lines = self.kept_folder_lines();
+            lines.extend(report.kept_app_lines());
+            super::presentation::emit(super::presentation::SetupEvent::UninstallSummary { lines });
+            // Still list individual files in the terminal transcript.
             super::presentation::important("retained after uninstall:");
             for retained in report.retained {
                 super::presentation::important(format!("  {retained}"));
@@ -2277,22 +2305,53 @@ impl SetupBackend {
         }
     }
 
-    /// Says on the last page where the key is that this run created. A vault that
-    /// can't answer, or keeps its key in a keyring, adds nothing.
-    fn note_vault_key(&mut self) {
-        if !std::mem::take(&mut self.created_vault_key) || self.platform != RuntimePlatform::Linux {
+    /// Remind the person if the vault needs its password after a restart.
+    /// A new system credential is worth mentioning only when setup created it.
+    #[doc(hidden)]
+    pub fn note_vault_key(&mut self) {
+        let created = std::mem::take(&mut self.created_vault_key);
+        let auth = self.auth_path();
+        if !created && !owns_binary(&self.inventory, &auth) {
             return;
         }
-        let auth = self.auth_path();
         let status = self.vault_key_status(&auth);
-        let line = match status.as_ref().and_then(|status| status["key_source"].as_str()) {
-            Some("system-credential") => "Your vault's key is encrypted for this computer.",
+        let line = match status
+            .as_ref()
+            .and_then(|status| status["key_source"].as_str())
+        {
+            Some("system-credential") if created && self.platform == RuntimePlatform::Linux => {
+                "Your vault's key is encrypted for this computer."
+            }
+            Some("password") if created => super::presentation::UNLOCK_AFTER_RESTART,
             Some("password") => {
-                "After a restart of this computer, run `ck auth unlock` and enter your vault's password."
+                super::presentation::emit(super::presentation::SetupEvent::UnlockAfterRestart);
+                return;
             }
             _ => return,
         };
         super::presentation::summary_note(line.into());
+    }
+
+    /// What the checks put back, even though no change was known at the start.
+    #[doc(hidden)]
+    pub fn note_repairs_found(&self) {
+        let permissions = self
+            .component_steps
+            .values()
+            .any(|steps| steps.component_grants_changed || steps.message_grants_changed);
+        let messaging = self
+            .component_steps
+            .values()
+            .any(|steps| steps.message_hub_change.is_some() || steps.message_bus_changed);
+        let line = match (permissions, messaging) {
+            (true, true) => {
+                "Setup restored permissions to use the vault and repaired messaging between parts."
+            }
+            (true, false) => "Setup restored permissions to use the vault.",
+            (false, true) => "Setup repaired messaging between parts.",
+            (false, false) => return,
+        };
+        super::presentation::emit(super::presentation::SetupEvent::RepairsFound { line });
     }
 
     fn tighten_existing_permissions(&self) -> Result<(), String> {
@@ -3762,15 +3821,35 @@ mod tests {
             fs::write(root.join("check"), r#"{"key_source":"secret-service"}"#).unwrap();
             if existing {
                 fs::create_dir_all(backend.paths.data_dir.join("claustrum")).unwrap();
+                backend.inventory.record("managed-binary", &backend.auth_path(), Map::new());
             }
             let (_, notes) = setup_log_of(&root, || {
                 backend.bootstrap_claustrum(None).unwrap();
                 backend.note_vault_key();
-                // Once is enough.
-                backend.note_vault_key();
             });
             assert_eq!(notes, expected.into_iter().collect::<Vec<_>>(), "{status}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_password_vault_still_needs_unlocking_after_restart() {
+        let root = ScratchDir::new("setup-kept-vault-key-note");
+        let mut backend = backend_without_user_manager(&root);
+        backend.platform = RuntimePlatform::Linux;
+        backend.runner = Box::new(SystemCommandRunner);
+        password_vault(&backend, &root, 0);
+        backend
+            .inventory
+            .record("managed-binary", &backend.auth_path(), Map::new());
+        fs::write(
+            root.join("key-status"),
+            r#"{"key_source":"password","open":true}"#,
+        )
+        .unwrap();
+
+        let (log, _) = setup_log_of(&root, || backend.note_vault_key());
+        assert!(log.contains("After a restart of this computer, run `ck auth unlock` and enter your vault's password."));
     }
 
     #[test]

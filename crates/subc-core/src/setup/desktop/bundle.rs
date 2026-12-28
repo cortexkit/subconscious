@@ -79,10 +79,7 @@ pub(in crate::setup) fn remove_bundle(
         .and_then(|row| row.get(TREE_DIGEST)?.as_str().map(str::to_owned));
     if let Some(actual) = bundle::tree_digest(bundle)? {
         if recorded != Some(actual) {
-            report.retained.push(format!(
-                "modified managed destination retained: {}",
-                bundle.display()
-            ));
+            report.keep_changed_app(bundle, Some("Alfonso"));
             return Ok(());
         }
         let transaction = inventory

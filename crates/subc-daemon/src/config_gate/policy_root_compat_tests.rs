@@ -205,12 +205,14 @@ fn unstamped_subc_jsonc_with_agent_policy_root_needs_no_special_approval_or_remo
     assert_eq!(status.state, "stamped");
     assert_no_policy_root_warnings(&status);
     let approved: Value = serde_json::from_slice(
-        &owner
+        owner
             .approved_snapshot()
             .unwrap()
             .daemon
+            .as_ref()
             .unwrap()
             .bytes
+            .as_deref()
             .unwrap(),
     )
     .unwrap();
@@ -229,12 +231,14 @@ fn stamped_subc_jsonc_with_agent_policy_root_starts_cleanly_and_removal_goes_thr
     rig.declare(&owner, 10);
     rig.stamp(&owner);
     let approved_with_section: Value = serde_json::from_slice(
-        &owner
+        owner
             .approved_snapshot()
             .unwrap()
             .daemon
+            .as_ref()
             .unwrap()
             .bytes
+            .as_deref()
             .unwrap(),
     )
     .unwrap();
@@ -252,12 +256,14 @@ fn stamped_subc_jsonc_with_agent_policy_root_starts_cleanly_and_removal_goes_thr
     assert_eq!(status.state, "stamped", "{status:?}");
     assert_no_policy_root_warnings(&status);
     let after_restart: Value = serde_json::from_slice(
-        &owner
+        owner
             .approved_snapshot()
             .unwrap()
             .daemon
+            .as_ref()
             .unwrap()
             .bytes
+            .as_deref()
             .unwrap(),
     )
     .unwrap();
@@ -272,14 +278,9 @@ fn stamped_subc_jsonc_with_agent_policy_root_starts_cleanly_and_removal_goes_thr
     assert!(view.refusals.is_empty(), "{view:?}");
     apply_plan(&owner, &view.digest);
 
-    let approved_bytes = owner
-        .approved_snapshot()
-        .unwrap()
-        .daemon
-        .unwrap()
-        .bytes
-        .unwrap();
-    let approved_doc: Value = serde_json::from_slice(&approved_bytes).unwrap();
+    let snapshot = owner.approved_snapshot().unwrap();
+    let approved_bytes = snapshot.daemon.as_ref().unwrap().bytes.as_deref().unwrap();
+    let approved_doc: Value = serde_json::from_slice(approved_bytes).unwrap();
     assert!(
         approved_doc.get("agent_policy_root").is_none(),
         "{approved_doc}"
@@ -387,12 +388,14 @@ fn store_with_old_checkpoint_fields_roundtrip(sealed: bool) {
     assert!(rollback_id > gen2);
 
     let rolled_doc: Value = serde_json::from_slice(
-        &owner
+        owner
             .approved_snapshot()
             .unwrap()
             .daemon
+            .as_ref()
             .unwrap()
             .bytes
+            .as_deref()
             .unwrap(),
     )
     .unwrap();

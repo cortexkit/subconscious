@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.100
+
+- On Windows, `windows_folder` and `powershell_folder` name the folders of the system and of Windows PowerShell without the environment.
+
 ## 0.1.99
 
 - Add moves that do not replace existing entries, and a directory flush for durable local restore operations.

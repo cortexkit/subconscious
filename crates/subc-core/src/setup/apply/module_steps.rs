@@ -364,11 +364,10 @@ impl SetupBackend {
                     wait: std::thread::sleep,
                 };
                 let changed = auth.ensure_component(*component)?;
+                let steps = self.component_steps.entry(*component).or_default();
+                steps.component_grants_changed |= changed;
                 if *component == Component::Plexus {
-                    self.component_steps
-                        .entry(*component)
-                        .or_default()
-                        .plexus_maintenance_changed |= changed;
+                    steps.plexus_maintenance_changed |= changed;
                 }
                 let name = if checking {
                     component.repair_name().to_owned()

@@ -171,7 +171,7 @@ fn help_topic(tail: &[OsString]) -> Early {
     if let Some(spec) = by_path(&topic) {
         Early::Print(render(spec))
     } else if tail.len() == 1
-        && !matches!(topic.as_str(), "window" | "policy-root")
+        && !matches!(topic.as_str(), "window" | "policy-root" | "uninstall")
         && is_builtin_domain(&topic)
     {
         Early::Print(topic_help(Some(&topic)))
@@ -297,7 +297,7 @@ fn operator_request(argv: &[OsString]) -> Early {
         if index != 0 && !is_builtin_domain(domain) {
             return refuse_external_prefix(&argv[..index], &argv[index..]);
         }
-        if !matches!(domain, "window" | "policy-root")
+        if !matches!(domain, "window" | "policy-root" | "uninstall")
             && is_builtin_domain(domain)
             && tail.iter().any(|arg| is_help(&arg.to_string_lossy()))
         {

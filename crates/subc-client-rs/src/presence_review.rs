@@ -76,8 +76,12 @@ impl PresenceReviewRequest {
         let digest = digest
             .clone()
             .expect("decoded presence reviews carry a digest");
-        let outcome = handler.presence_review_request(self, cancel).await;
-        PresenceReviewAnswer::new(id, digest, outcome)
+        let (outcome, proof) = handler
+            .presence_review_request_with_proof(self, cancel)
+            .await;
+        let mut answer = PresenceReviewAnswer::new(id, digest, outcome);
+        answer.proof = proof;
+        answer
     }
 }
 

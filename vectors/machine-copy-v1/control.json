@@ -18,6 +18,19 @@
       "op": "machine.account_told"
     }
   },
+  "after-sign-in": {
+    "request": {
+      "op": "machine.status"
+    },
+    "response": {
+      "counts_again_ms": 1798391000001,
+      "counts_since_ms": 1798391000001,
+      "machine_id": "0123456789abcdef0123456789abcdef",
+      "op": "machine.status",
+      "state": "ok",
+      "system": "243900b36d5d7f0e6576e6db78b6860d85ff4b4ff9b6276a50966895f9ad86cd"
+    }
+  },
   "begin-again": {
     "request": {
       "decision": "replaces_old",
@@ -167,6 +180,28 @@
       "op": "machine.begin"
     }
   },
+  "needs-sign-in": {
+    "request": {
+      "op": "machine.status"
+    },
+    "response": {
+      "counts_again_ms": 1798391000001,
+      "counts_since_ms": 1798391000001,
+      "machine_id": "0123456789abcdef0123456789abcdef",
+      "op": "machine.status",
+      "pending": {
+        "at_ms": 1798391000001,
+        "decision": "replaces_old",
+        "step": "account"
+      },
+      "replaced": {
+        "at_ms": 1798391000000,
+        "same_key": true
+      },
+      "state": "needs_sign_in",
+      "system": "243900b36d5d7f0e6576e6db78b6860d85ff4b4ff9b6276a50966895f9ad86cd"
+    }
+  },
   "not-copied": {
     "error": {
       "code": "machine_not_copied",
@@ -204,7 +239,7 @@
       "op": "machine.status",
       "replaced": {
         "at_ms": 1798391000000,
-        "same_key": false
+        "same_key": true
       },
       "state": "replaced",
       "system": "243900b36d5d7f0e6576e6db78b6860d85ff4b4ff9b6276a50966895f9ad86cd"
@@ -214,7 +249,7 @@
     "request": {
       "at_ms": 1798391000000,
       "op": "machine.replaced",
-      "same_key": false
+      "same_key": true
     },
     "response": {
       "op": "machine.replaced"
@@ -250,6 +285,15 @@
       "machine_id": "0123456789abcdef0123456789abcdef",
       "op": "server.describe",
       "system": "243900b36d5d7f0e6576e6db78b6860d85ff4b4ff9b6276a50966895f9ad86cd"
+    }
+  },
+  "sign-in-account-told": {
+    "request": {
+      "counts_since_ms": 1798391000001,
+      "op": "machine.account_told"
+    },
+    "response": {
+      "op": "machine.account_told"
     }
   },
   "take-its-place-back": {

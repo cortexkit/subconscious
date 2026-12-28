@@ -1,0 +1,25 @@
+# The keys that may approve on this computer
+
+These samples show the operations with which Connected Devices tells the service which keys
+may approve on this computer, and the proof beside a yes. The contract is in
+[`docs/control-plane.md`](../../docs/control-plane.md#keys-that-may-approve). All names,
+keys and digests are invented; the signature is only a form, not a real one.
+[`cortexkit-approval-statement`](https://crates.io/crates/cortexkit-approval-statement) has
+recorded statements with signatures that verify.
+
+| File | Body |
+| --- | --- |
+| `take-over.json` | Connected Devices' first message on each registration: every key it has. |
+| `take-over-empty.json` | The same without any device. It counts as well. |
+| `take-over-taken.json` | The keys were taken over now. `notice` names the devices; it stands in every answer until it was shown. |
+| `take-over-already-taken.json` | The service has its list already. It answers with it and takes nothing from the request. |
+| `offer.json` | A device registers its key at this moment. |
+| `offer-taken.json`, `offer-waits.json` | Its yes counts, or it has to wait until a person says yes to the key. |
+| `end-device.json`, `end-key.json`, `end-reply.json` | A device isn't paired any more, or one key ends. |
+| `announced.json` | The notice was shown. The answer is the same body. |
+| `confirm-pairing.json`, `confirm-own-key.json` | `operator.confirm` for a pairing, and for the key of Alfonso on this computer. |
+| `proof.json` | The member `proof` of `consent.answer`, of the answer to `presence.request` and of `presence.review_answer`. |
+
+The bodies are channel-0 JSON without frame headers. The test
+`approver_samples_are_the_real_bodies` in `crates/subc-protocol/tests/approver_vectors.rs`
+compares them with the types.

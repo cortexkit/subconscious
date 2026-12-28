@@ -13,6 +13,9 @@ as the small downloader.
 | Recording | What happens |
 |---|---|
 | `full-install.jsonl` | Confirm a fresh install, choose the first computer, and choose search and voice models before either download starts. The voice model downloads in the background while setup goes on to the safety level. |
+| `fresh-install-declined.jsonl` | The original confirmation page on a computer without CortexKit. The person cancels. The fixture lists fixed download sizes. |
+| `resume-open-points.jsonl` | Setup opens by naming two points that still need an administrator. The person continues, leaves both for later, and is reminded that the kept vault needs its password after a restart. |
+| `resume-check-restored-grant.jsonl` | Setup opens without a question and checks the installation. It finds and restores a missing permission, which it names in the summary. |
 | `newer-parts-available.jsonl` | Two parts get a newer release during the install. Setup puts neither newer version in place and shows one `newer_parts_available` summary note. |
 | `safety-timeout.jsonl` | Choose a safety level during a fresh install, but leave the approval question unanswered. The summary says so, and Setup can ask for a level next time. `ck safety set --json` reports `safety_level_reason: "timeout"` for the same refusal. |
 | `search-unavailable.jsonl` | Add a computer, defer joining to the app, and acknowledge that local models are unavailable. |
@@ -89,13 +92,16 @@ as the small downloader.
 
 The failure, limitation, and protection recordings include causes beside their original text.
 
-On x86-64 Linux, compare the `choose-*`, `operator-prompt-*` and `protection-*` recordings byte for byte
-from the repository root:
+On x86-64 Linux, compare these first-page, `choose-*`, `operator-prompt-*` and
+`protection-*` recordings byte for byte from the repository root:
 
 ```sh
 cargo test -p subc-core --test ck_cli setup_stream::choose::
 cargo test -p subc-core --test ck_cli setup_stream::operator_prompt::
 cargo test -p subc-core --test ck_cli setup_stream::protection::
+cargo test -p subc-core --test ck_cli setup_stream::unfinished::another_run_opens_with_its_administrator_points
+cargo test -p subc-core --test ck_cli setup_stream::unfinished::setup_reports_a_permission_that_its_checks_restore
+cargo test -p subc-core --test ck_cli setup_stream::a_fresh_setup_stream_keeps_its_original_confirmation
 ```
 
 To record those samples again, run the same filter with

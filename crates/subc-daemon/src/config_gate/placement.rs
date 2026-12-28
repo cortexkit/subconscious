@@ -20,6 +20,7 @@ fn newest_placement<'a>(
                 .contains_key(module)
         })
         .filter(|entry| entry.kind == CommitKind::Development)
+        .map(AsRef::as_ref)
 }
 
 pub(super) fn origin_evidence(

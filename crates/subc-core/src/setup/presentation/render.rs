@@ -111,6 +111,8 @@ pub struct TerminalRenderer<W: Write> {
     removing: bool,
     choosing: bool,
     started: bool,
+    progress_started: bool,
+    opening: Vec<String>,
     parts: Vec<SetupPart>,
     states: BTreeMap<Component, PartState>,
     part_logs: BTreeMap<Component, Vec<String>>,
@@ -121,6 +123,7 @@ pub struct TerminalRenderer<W: Write> {
     epilogue: Vec<String>,
     summary_notes: Vec<String>,
     unfinished: bool,
+    health_unknown: bool,
     details_shown: bool,
     last_prompt: Option<String>,
     error: Option<(io::ErrorKind, String)>,
@@ -139,6 +142,8 @@ impl<W: Write> TerminalRenderer<W> {
             removing: false,
             choosing: false,
             started: false,
+            progress_started: false,
+            opening: Vec::new(),
             parts: Vec::new(),
             states: BTreeMap::new(),
             part_logs: BTreeMap::new(),
@@ -149,6 +154,7 @@ impl<W: Write> TerminalRenderer<W> {
             epilogue: Vec::new(),
             summary_notes: Vec::new(),
             unfinished: false,
+            health_unknown: false,
             details_shown: false,
             last_prompt: None,
             error: None,
@@ -206,6 +212,10 @@ impl<W: Write> TerminalRenderer<W> {
 
     fn try_handle(&mut self, event: SetupEvent) -> io::Result<()> {
         match event {
+            SetupEvent::Opening { lines } => {
+                self.opening = lines;
+                Ok(())
+            }
             SetupEvent::Started {
                 parts,
                 total_download_bytes,
@@ -236,6 +246,23 @@ impl<W: Write> TerminalRenderer<W> {
                 self.summary_notes.push(line);
                 Ok(())
             }
+            SetupEvent::UninstallSummary { lines } => {
+                for line in lines {
+                    if self.started {
+                        self.log.line(&line)?;
+                        self.summary_notes.push(line);
+                    } else {
+                        self.visible_notice(&line)?;
+                    }
+                }
+                Ok(())
+            }
+            SetupEvent::UnlockAfterRestart => self.handle_unlock_hint(),
+            SetupEvent::RepairsFound { line } => {
+                self.log.line(line)?;
+                self.summary_notes.push(line.into());
+                Ok(())
+            }
             SetupEvent::SummaryCommand { line, command } => {
                 self.log.line(&line)?;
                 self.summary_notes.push(command_block(&line, &command));
@@ -243,6 +270,10 @@ impl<W: Write> TerminalRenderer<W> {
             }
             SetupEvent::Unfinished => {
                 self.unfinished = true;
+                Ok(())
+            }
+            SetupEvent::HealthUnknown => {
+                self.health_unknown = true;
                 Ok(())
             }
             SetupEvent::Log { line } => self.log_line(&line),
@@ -259,6 +290,7 @@ impl<W: Write> TerminalRenderer<W> {
         removing: bool,
     ) -> io::Result<()> {
         self.started = true;
+        self.progress_started = false;
         self.dry_run = dry_run;
         self.removing = removing;
         self.total_download_bytes = total_download_bytes;
@@ -281,6 +313,9 @@ impl<W: Write> TerminalRenderer<W> {
     }
 
     fn header_line(&self) -> String {
+        if !self.opening.is_empty() {
+            return self.opening.join("\n");
+        }
         header_line(
             &self.parts,
             self.removing,
@@ -290,10 +325,17 @@ impl<W: Write> TerminalRenderer<W> {
         )
     }
 
+    fn handle_unlock_hint(&mut self) -> io::Result<()> {
+        self.log.line(super::UNLOCK_AFTER_RESTART)?;
+        self.summary_notes.push(super::UNLOCK_AFTER_RESTART.into());
+        Ok(())
+    }
+
     fn change_part(&mut self, component: Component, state: PartState) -> io::Result<()> {
         if !self.started || self.dry_run || !self.states.contains_key(&component) {
             return Ok(());
         }
+        self.progress_started = true;
         match state {
             PartState::Working { .. } | PartState::ModelDownload { .. } => {
                 self.current_part = Some(component);
@@ -379,15 +421,18 @@ impl<W: Write> TerminalRenderer<W> {
             return self.nothing_changed();
         }
         self.freeze();
-        let line = summary_done_line(
-            summary_count(&self.parts, &self.states, self.choosing),
-            self.unfinished || any_failed(self.states.values()),
-            self.removing,
-            self.choosing,
-        );
-        write!(self.out, "\n{line}\n")?;
+        writeln!(self.out)?;
         self.epilogue.push(String::new());
-        self.epilogue.push(line);
+        if !self.health_unknown {
+            let line = summary_done_line(
+                summary_count(&self.parts, &self.states, self.choosing, self.removing),
+                self.unfinished || any_failed(self.states.values()),
+                self.removing,
+                self.choosing,
+            );
+            writeln!(self.out, "{line}")?;
+            self.epilogue.push(line);
+        }
         for part in &self.parts {
             let state = self.states.get(&part.component);
             if matches!(
@@ -475,7 +520,13 @@ impl<W: Write> TerminalRenderer<W> {
             &self.parts,
             &self.states,
             component,
-            self.dry_run,
+            if self.dry_run {
+                PlanRows::DryRun
+            } else if self.live && !self.progress_started {
+                PlanRows::Confirm
+            } else {
+                PlanRows::Progress
+            },
             self.unicode,
             self.frame,
         )
@@ -826,13 +877,20 @@ pub(super) fn working_text(part: &SetupPart, phrase: &str) -> String {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum PlanRows {
+    DryRun,
+    Confirm,
+    Progress,
+}
+
 /// One part's row as plain text: its mark, its name padded to the longest
 /// name, and its state text.
 pub(super) fn plain_part_line(
     parts: &[SetupPart],
     states: &BTreeMap<Component, PartState>,
     component: Component,
-    dry_run: bool,
+    mode: PlanRows,
     unicode: bool,
     frame: usize,
 ) -> String {
@@ -853,7 +911,10 @@ pub(super) fn plain_part_line(
     };
     let state = states.get(&component).unwrap_or(&PartState::Waiting);
     let (mark, text) = match state {
-        _ if dry_run => (mark("-"), part.planned.clone()),
+        _ if matches!(mode, PlanRows::DryRun) => (mark("-"), part.planned.clone()),
+        PartState::Waiting if matches!(mode, PlanRows::Confirm) => {
+            (mark("-"), part.confirmation_text())
+        }
         PartState::Waiting => (mark("-"), "waiting".to_string()),
         PartState::Working { phrase } | PartState::ModelDownload { phrase } => {
             const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];

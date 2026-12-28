@@ -133,6 +133,34 @@ impl ConfigStore {
     pub fn test_support(&self) -> Option<&TestSupport> {
         self.hooks.as_ref()
     }
+
+    /// Exercise publication for a simulated release in an isolated store.
+    pub fn commit_test_release(
+        &mut self,
+        entry: HistoryEntry,
+        snapshot: Snapshot,
+        module: &str,
+        programs: Snapshot,
+    ) -> Result<u64, StoreError> {
+        if self.hooks.is_none() {
+            return Err(StoreError::new(
+                StoreErrorCode::InvalidState,
+                "test hooks not enabled",
+            ));
+        }
+        let mut records = self.envelope.body.releases.clone();
+        records
+            .modules
+            .entry(module.to_owned())
+            .or_default()
+            .admitted = Some(AdmittedPrograms {
+            generation: 0,
+            programs,
+        });
+        let snapshot = StoredSnapshot::from(snapshot);
+        self.commit_admitted_programs(entry, snapshot.clone(), snapshot, module, records)
+    }
+
     #[cfg(test)]
     pub(crate) fn set_test_publication_failure(&mut self, point: PausePoint) {
         let hooks = self.hooks.get_or_insert_with(|| TestSupport {

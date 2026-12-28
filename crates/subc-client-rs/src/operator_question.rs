@@ -12,6 +12,8 @@ pub struct OperatorQuestion {
     kind: Option<OperatorConfirmKind>,
     operation: Option<String>,
     pub(super) at_this_computer: bool,
+    pairing: Option<subc_protocol::approver::ApproverPairing>,
+    key: Option<String>,
 }
 
 impl OperatorQuestion {
@@ -23,6 +25,8 @@ impl OperatorQuestion {
             kind: None,
             operation: None,
             at_this_computer: false,
+            pairing: None,
+            key: None,
         }
     }
 
@@ -59,11 +63,31 @@ impl OperatorQuestion {
         self
     }
 
+    /// The pairing that the person confirms with this enrollment. The yes opens a place for
+    /// the first approval key of this device. Only for a service for which
+    /// [`ModuleHandle::supports_approver_keys`] is true; another one isn't sent it.
+    #[must_use]
+    pub fn approver_pairing(mut self, pairing: subc_protocol::approver::ApproverPairing) -> Self {
+        self.pairing = Some(pairing);
+        self
+    }
+
+    /// The fingerprint of the approval key of an app on this computer that the person
+    /// confirms with this enrollment: the SHA-256 of its bytes, 64 lowercase hex digits.
+    /// Offer the key right after the yes. Rules as for [`Self::approver_pairing`].
+    #[must_use]
+    pub fn approver_key(mut self, fingerprint: String) -> Self {
+        self.key = Some(fingerprint);
+        self
+    }
+
     fn request(self, route: &RouteHandle) -> OperatorConfirmRequest {
         let mut request = OperatorConfirmRequest::new(self.summary, route.channel, route.epoch)
             .with_kind(self.kind)
             .with_operation(self.operation);
         request.words = self.words;
+        request.approver_pairing = self.pairing;
+        request.approver_key = self.key;
         if self.at_this_computer {
             request = request.with_answer_at_this_computer();
         }
@@ -99,6 +123,10 @@ impl ModuleHandle {
         }
         if question.operation.as_deref() == Some("") {
             return Err(OperatorConfirmError::OperationInvalid);
+        }
+        let mut question = question;
+        if !shared.supports_approver_keys {
+            (question.pairing, question.key) = (None, None);
         }
         let request = question.request(caller_route);
         let reply = self

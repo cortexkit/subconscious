@@ -25,6 +25,74 @@ pub(super) fn join_target_after_pairing(computer: &str) -> Action {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn join_waits_for_the_bus_through_sign_in_and_startup() {
+    let mut calls = Calls::default();
+    let mut devices = roster(self_hub(), "established");
+    devices["devices"][0]["hub_conflict"] = json!({"their_hub_fingerprint":PEER});
+    calls.inventory(devices);
+    for (code, detail) in [
+        (
+            "target_unavailable",
+            json!({"reason":"computer_needs_sign_in", "expected_back":false}),
+        ),
+        ("target_unavailable", switched_off_bus()),
+        (
+            "module_warming",
+            json!({"reason":"starting", "expected_back":true}),
+        ),
+    ] {
+        let body = subc_protocol::ErrorBody::new(code, "Not up yet.").with_detail(detail);
+        calls.expect(
+            "ckbus",
+            "ckbus.hub_status",
+            json!({}),
+            Err(CallFailure::RouteRefused(Some(body))),
+        );
+    }
+    calls.join_bus(bus(Some(OLD), "ok"));
+    calls.expect(
+        "callosum",
+        "callosum.hub_set",
+        json!({"fingerprint":PEER}),
+        Err(refusal("fed_operator_confirmation_refused", None)),
+    );
+    let (result, _, _) = calls.run(join_target("Studio"), true).await;
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "Not joined: the change was declined."
+    );
+}
+
+fn switched_off_bus() -> Value {
+    json!({"expected_back":false,"causes":[{"code":"part_switched_off","group":"other","module":"subc"}]})
+}
+
+#[tokio::test(start_paused = true)]
+async fn join_gives_up_after_ten_seconds_if_the_bus_stays_switched_off() {
+    let mut calls = Calls::default();
+    let mut devices = roster(self_hub(), "established");
+    devices["devices"][0]["hub_conflict"] = json!({"their_hub_fingerprint":PEER});
+    calls.inventory(devices);
+    for _ in 0..5 {
+        let body = subc_protocol::ErrorBody::new("target_unavailable", "Switched off.")
+            .with_detail(switched_off_bus());
+        calls.expect(
+            "ckbus",
+            "ckbus.hub_status",
+            json!({}),
+            Err(CallFailure::RouteRefused(Some(body))),
+        );
+    }
+    let before = Instant::now();
+    let (result, _, _) = calls.run(join_target("Studio"), true).await;
+    assert_eq!(before.elapsed(), Duration::from_secs(10));
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "Not joined: ck-bus did not report the old hub ID. Try again shortly."
+    );
+}
+
 pub(super) fn changes() -> Value {
     json!([
         {"kind":"project", "old_id":"project-old", "new_id":"project-new"},

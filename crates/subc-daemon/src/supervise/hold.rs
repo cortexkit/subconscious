@@ -1,21 +1,31 @@
 use super::{SuperviseError, SupervisorHandle};
 use crate::causes;
 
+// Signing in on this computer needs the vault and Connected Devices.
+const SIGN_IN_MODULES: [&str; 2] = ["claustrum", ACCOUNT_BRIDGE];
+pub(crate) const ACCOUNT_BRIDGE: &str = "callosum";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HoldReason {
     Restoring,
     RestoreRecordLost,
     CopiedComputer,
     ReplacedComputer,
+    ComputerNeedsSignIn,
 }
 
 impl HoldReason {
+    pub(crate) fn holds(self, module: &str) -> bool {
+        self != Self::ComputerNeedsSignIn || !SIGN_IN_MODULES.contains(&module)
+    }
+
     pub(crate) fn code(self) -> &'static str {
         match self {
             Self::Restoring => subc_protocol::restore::RESTORING,
             Self::RestoreRecordLost => crate::restore::RECORD_LOST,
             Self::CopiedComputer => subc_control::machine::COPIED_COMPUTER,
             Self::ReplacedComputer => subc_control::machine::REPLACED_COMPUTER,
+            Self::ComputerNeedsSignIn => subc_control::machine::COMPUTER_NEEDS_SIGN_IN,
         }
     }
 
@@ -27,6 +37,7 @@ impl HoldReason {
             }
             Self::CopiedComputer => causes::COPIED_COMPUTER_MESSAGE,
             Self::ReplacedComputer => causes::REPLACED_COMPUTER_MESSAGE,
+            Self::ComputerNeedsSignIn => subc_control::machine::COMPUTER_NEEDS_SIGN_IN_SENTENCE,
         }
     }
 
@@ -63,6 +74,7 @@ impl HoldReason {
             ),
             Self::CopiedComputer => causes::new(causes::COPIED_COMPUTER),
             Self::ReplacedComputer => causes::new(causes::REPLACED_COMPUTER),
+            Self::ComputerNeedsSignIn => causes::new(causes::COMPUTER_NEEDS_SIGN_IN),
         }
     }
 
@@ -79,7 +91,9 @@ impl SupervisorHandle {
     pub(crate) fn module_hold(&self, module: &str) -> Option<HoldReason> {
         self.module_hold_with(
             module,
-            self.machine_copy.as_ref().and_then(|copy| copy.hold()),
+            self.machine_copy
+                .as_ref()
+                .and_then(|copy| copy.module_hold(module)),
         )
     }
 

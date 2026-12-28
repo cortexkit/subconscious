@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.112
+
+- Asks for subc-protocol 0.40.24.
+
+## 0.13.111
+
+- Its tests use the service library 0.81. The program itself is unchanged.
+
 ## 0.13.110
 
 - **Access keys of modules that end are taken back at once again.** On a computer that belongs to no hub, the end of Approvals, Connected Devices or another module that can use a hub stopped the part of the message bus that does this, until the bus restarted. Its regular look for keys that nobody uses any more stopped with it.

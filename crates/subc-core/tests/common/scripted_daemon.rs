@@ -3,7 +3,7 @@ use std::{future::pending, process, time::Duration};
 
 use subc_control::{ClientControlRequest, ClientControlResponse, SupervisorHealthReports};
 use subc_daemon::{read_frame, write_frame, Frame};
-use subc_protocol::{FrameType, PROTOCOL_VERSION};
+use subc_protocol::{FrameType, RouteTarget, PROTOCOL_VERSION};
 use subc_transport::{
     authenticate_server, generate_daemon_id, generate_key, write_atomic, AuthError, AuthStage,
     ConnectionInfo, Endpoint, SCHEMA_VERSION,
@@ -52,7 +52,16 @@ impl ScriptedDaemon {
     }
 
     pub async fn start_sessions(name: &str, sessions: Vec<Vec<ScriptedControlStep>>) -> Self {
-        Self::start_inner(name, sessions.into_iter(), false, false).await
+        Self::start_inner(name, sessions.into_iter(), false, false, &[]).await
+    }
+
+    /// Refuse probes for absent modules without consuming a scripted session.
+    pub async fn start_sessions_without_modules(
+        name: &str,
+        sessions: Vec<Vec<ScriptedControlStep>>,
+        absent: &'static [&'static str],
+    ) -> Self {
+        Self::start_inner(name, sessions.into_iter(), false, false, absent).await
     }
 
     /// [`Self::start_sessions`] by a service that is older than `updates.status`.
@@ -62,7 +71,7 @@ impl ScriptedDaemon {
         name: &str,
         sessions: Vec<Vec<ScriptedControlStep>>,
     ) -> Self {
-        Self::start_inner(name, sessions.into_iter(), false, true).await
+        Self::start_inner(name, sessions.into_iter(), false, true, &[]).await
     }
 
     /// Serve the same script for each connection until the fixture is dropped.
@@ -70,7 +79,7 @@ impl ScriptedDaemon {
         name: &str,
         session: impl FnMut() -> Vec<ScriptedControlStep> + Send + 'static,
     ) -> Self {
-        Self::start_inner(name, std::iter::repeat_with(session), false, false).await
+        Self::start_inner(name, std::iter::repeat_with(session), false, false, &[]).await
     }
 
     /// Lifecycle requests can wait for a drain while another connection reads progress.
@@ -82,7 +91,7 @@ impl ScriptedDaemon {
         name: &str,
         sessions: Vec<Vec<ScriptedControlStep>>,
     ) -> Self {
-        Self::start_inner(name, sessions.into_iter(), true, false).await
+        Self::start_inner(name, sessions.into_iter(), true, false, &[]).await
     }
 
     async fn start_inner(
@@ -90,6 +99,7 @@ impl ScriptedDaemon {
         sessions: impl Iterator<Item = Vec<ScriptedControlStep>> + Send + 'static,
         concurrent: bool,
         refuse_update_checks: bool,
+        absent: &'static [&'static str],
     ) -> Self {
         let temp_dir = ScratchDir::new(name);
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
@@ -122,7 +132,7 @@ impl ScriptedDaemon {
                     tokio::select! {
                         accepted = listener.accept() => {
                             let (stream, _) = accepted.expect("ck connects");
-                            let greeting = greet(stream, connection.clone(), refuse_update_checks);
+                            let greeting = greet(stream, connection.clone(), refuse_update_checks, absent);
                             if concurrent {
                                 // One connection can wait before its first request
                                 // while `ck` already opens the next one.
@@ -289,6 +299,7 @@ async fn greet(
     mut stream: TcpStream,
     connection: ConnectionInfo,
     refuse_update_checks: bool,
+    absent: &[&str],
 ) -> Option<(TcpStream, Option<Frame>)> {
     match authenticate_server(
         &mut stream,
@@ -314,7 +325,9 @@ async fn greet(
     let first = read_frame(&mut stream).await.expect("a valid first frame");
     match first {
         Some(frame)
-            if asks_whether_held(&frame) || (refuse_update_checks && asks_for_updates(&frame)) =>
+            if asks_whether_held(&frame)
+                || (refuse_update_checks && asks_for_updates(&frame))
+                || (!absent.is_empty() && asks_for_absent_module(&frame, absent)) =>
         {
             refuse_unknown(&mut stream, &frame).await;
             if asks_whether_held(&frame) {
@@ -325,6 +338,17 @@ async fn greet(
             None
         }
         first => Some((stream, first)),
+    }
+}
+
+fn asks_for_absent_module(frame: &Frame, absent: &[&str]) -> bool {
+    match serde_json::from_slice::<ClientControlRequest>(&frame.body) {
+        Ok(ClientControlRequest::SupervisorHealthProbe { module_id })
+        | Ok(ClientControlRequest::RouteOpen {
+            target: RouteTarget::ManagementSurface { module_id },
+            ..
+        }) => absent.contains(&module_id.as_str()),
+        _ => false,
     }
 }
 

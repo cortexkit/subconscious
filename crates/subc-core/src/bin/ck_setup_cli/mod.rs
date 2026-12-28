@@ -23,6 +23,7 @@ mod app_offer;
 pub(super) mod interaction;
 mod invocation;
 mod newer_parts;
+mod opening;
 mod operator_prompt;
 mod protection;
 pub(super) mod recovery;
@@ -445,13 +446,52 @@ async fn run_setup(
             .await
             .map_err(CkError::rejected)?;
     }
+    let health = if needs_vault {
+        Some(vault_lock::look_with_causes(connection).await)
+    } else {
+        None
+    };
+    let early_page = may_ask && !json && !request.dry_run;
+    // Let an unattended run refuse a locked vault before looking at other parts.
+    let mut resuming = None;
+    if early_page && stream.is_none() && expected_archive.is_none() && updated.is_none() {
+        if let Some(installation) = opening::installation(request) {
+            let mut left = opening::pending(
+                installation,
+                connection,
+                health.as_ref().map(|(vault, _)| vault),
+            )
+            .await;
+            if opening::asks_about_pending(&left) {
+                let lines = opening::preview(program, connection, request, &mut left).await;
+                if ask_on_terminal(Some(session), &opening::question(&lines)) != Some(0) {
+                    presentation::emit(SetupEvent::NothingChanged);
+                    return Ok(SetupCompletion::Skipped);
+                }
+                presentation::emit(SetupEvent::Opening { lines });
+            }
+            resuming = Some(left);
+        }
+    }
     let mut vault = Vault::Unknown;
-    if needs_vault {
+    if let Some(health) = health {
         let start_again = start_again(&question_prompt, None, &mut wanted);
-        vault = match vault_lock::open(connection, password_prompt.as_ref(), start_again).await {
-            Ok(vault) => vault,
-            Err(refusal) => return locked_vault(session, refusal, wanted, fresh_start),
-        };
+        vault =
+            match vault_lock::open_seen(connection, health, password_prompt.as_ref(), start_again)
+                .await
+            {
+                Ok(vault) => vault,
+                Err(refusal) => return locked_vault(session, refusal, wanted, fresh_start),
+            };
+    }
+    if resuming.is_none() && expected_archive.is_none() && updated.is_none() {
+        if let Some(installation) = opening::installation(request) {
+            resuming = Some(if early_page && stream.is_some() {
+                opening::pending(installation, connection, Some(&vault)).await
+            } else {
+                installation.left_over().into_iter().collect()
+            });
+        }
     }
     let backend = match (expected_archive, stream) {
         (Some(archive), Some(stream)) => setup::SetupBackend::current_for_bootstrap_handoff(
@@ -563,10 +603,17 @@ async fn run_setup(
                 unreachable!("presentation_start always returns Started");
             };
             let confirmed = parts.clone();
+            let mut question = if let Some(left) = &resuming {
+                let lines = opening::for_plan(left, &started, &plan).lines;
+                let question = opening::question(&lines);
+                presentation::emit(SetupEvent::Opening { lines });
+                question
+            } else {
+                presentation::confirm_question(false)
+            };
             backend.show_plan(started);
             // Neither the question nor the update may find the lock taken.
             drop(backend);
-            let mut question = presentation::confirm_question(false);
             question.body.insert(0, needed.sentence(false));
             let meta = presentation::StreamQuestion::new("confirm_plan", "Cancel setup");
             if stream.ask(question, meta) != Some(0) {
@@ -614,6 +661,16 @@ async fn run_setup(
         may_ask && !json,
     )?;
     let request = &request;
+    if let Some(left) = &mut resuming {
+        left.retain(|item| match item {
+            setup::left_over::LeftOver::NoAlfonso => false,
+            setup::left_over::LeftOver::VaultLocked => !matches!(vault, Vault::Open | Vault::New),
+            _ => true,
+        });
+        if early_page && stream.is_none() {
+            left.extend(app.missing_at_opening(request));
+        }
+    }
     if request.with_app {
         plan = setup::plan_setup(&observed, request);
         if let Some(refusal) = setup_plan_refusal(session, &observed, &plan, request) {
@@ -649,6 +706,9 @@ async fn run_setup(
         for line in backend.unmanaged_uninstall_notes() {
             session.important(&line);
         }
+        if !request.dry_run && !json {
+            backend.show_uninstall_data_summary();
+        }
         log_setup_outcomes(&plan);
         if stream.is_some() {
             presentation::emit(SetupEvent::Summary { settings_path });
@@ -667,6 +727,9 @@ async fn run_setup(
         _ => unreachable!("presentation_start always returns Started"),
     };
     let confirmed_before_update = updated.is_some_and(|update| update.confirmed.is_some());
+    let opening_page = resuming
+        .as_ref()
+        .map(|left| opening::for_plan(left, &started, &plan));
     if let Some(update) = updated.filter(|_| confirmed_before_update) {
         // The stream names its plan once. That was before the update.
         if !update.covers(&parts) {
@@ -678,6 +741,11 @@ async fn run_setup(
         backend.show_kept_key_notice();
         update.settle_others(&parts);
     } else {
+        if let Some(page) = &opening_page {
+            presentation::emit(SetupEvent::Opening {
+                lines: page.lines.clone(),
+            });
+        }
         backend.show_plan(started);
     }
     if request.uninstall {
@@ -697,6 +765,25 @@ async fn run_setup(
             });
         }
     }
+    let checks_only = opening_page.as_ref().is_some_and(|page| !page.changes);
+    if let (Some(stream), Some(left), Some(page)) = (stream, &resuming, &opening_page) {
+        if opening::asks_about_pending(left) && early_page && checks_only {
+            let paused = backend
+                .pause_confirmation(&plan, request)
+                .map_err(CkError::Message)?;
+            if stream.ask(
+                opening::question(&page.lines),
+                presentation::StreamQuestion::new("confirm_plan", "Cancel setup"),
+            ) != Some(0)
+            {
+                presentation::emit(SetupEvent::NothingChanged);
+                return Ok(SetupCompletion::Skipped);
+            }
+            backend
+                .resume_confirmation(paused, request, &observed, &plan)
+                .map_err(|error| setup_preflight_error(Some(stream), error))?;
+        }
+    }
     let checks_program_files = plan.checks_program_files();
     if checks_program_files {
         for outcome in &plan.outcomes {
@@ -714,10 +801,18 @@ async fn run_setup(
                 presentation::done(part.component, "matches the installed release");
             }
             if !request.dry_run {
+                backend.note_vault_key();
                 drop(backend);
                 protection::finish(connection, true);
             }
-            app_offer::say_what_is_missing(session, connection, request, &app, false).await;
+            app_offer::say_what_is_missing(
+                session,
+                connection,
+                request,
+                &app,
+                app_offer::Told::default(),
+            )
+            .await;
             presentation::emit(SetupEvent::Summary { settings_path });
             return session
                 .check()
@@ -754,6 +849,9 @@ async fn run_setup(
             backend.complete_unchanged_part(part.component);
         }
         let synapse = has_synapse.then(|| backend.synapse_backend_check());
+        if !request.dry_run {
+            backend.note_vault_key();
+        }
         drop(backend);
         let mut well = true;
         if !request.dry_run {
@@ -801,7 +899,11 @@ async fn run_setup(
         operator_prompt::finish(session, operator_prompt, may_ask && !json).await;
         let protected = !request.dry_run && protection::finish(connection, well);
         safety.finish(connection, protected, session).await;
-        app_offer::say_what_is_missing(session, connection, request, &app, safety.told).await;
+        let told = app_offer::Told {
+            safety: safety.told,
+            ..app_offer::Told::default()
+        };
+        app_offer::say_what_is_missing(session, connection, request, &app, told).await;
         presentation::emit(SetupEvent::Summary { settings_path });
         return session
             .check()
@@ -823,14 +925,16 @@ async fn run_setup(
             .map_err(CkError::Message);
     }
 
-    ckni_refuses_to_ask(ckni, request, stdin_terminal, stdout_terminal)?;
-    let asks =
-        !confirmed_before_update && setup_would_ask(request, stdin_terminal, stdout_terminal);
+    let confirmed = confirmed_before_update || checks_only;
+    if !confirmed {
+        ckni_refuses_to_ask(ckni, request, stdin_terminal, stdout_terminal)?;
+    }
+    let asks = !confirmed && setup_would_ask(request, stdin_terminal, stdout_terminal);
     let paused = asks
         .then(|| backend.pause_confirmation(&plan, request))
         .transpose()
         .map_err(CkError::Message)?;
-    let confirmed = confirmed_before_update
+    let confirmed = confirmed
         || interaction::confirm_setup_if_interactive(
             request,
             stdin_terminal,
@@ -840,14 +944,26 @@ async fn run_setup(
                     let mut meta =
                         presentation::StreamQuestion::new("confirm_plan", "Cancel setup");
                     meta.danger = request.uninstall.then_some(0);
-                    return Ok(
-                        stream.ask(presentation::confirm_question(request.uninstall), meta)
-                            == Some(0),
+                    let question = opening_page.as_ref().map_or_else(
+                        || presentation::confirm_question(request.uninstall),
+                        |page| opening::question(&page.lines),
                     );
+                    return Ok(stream.ask(question, meta) == Some(0));
                 }
+                let question = if request.uninstall {
+                    presentation::uninstall_question(vault_installed)
+                } else if resuming.is_some() || updated.is_some() {
+                    opening::confirm_plan()
+                } else {
+                    presentation::confirm_question(false)
+                };
                 if let Some(screen) = session.screen() {
-                    let question = presentation::confirm_question(request.uninstall);
                     return Ok(screen.ask(question) == Some(0));
+                }
+                if request.uninstall && !json {
+                    for line in question.body {
+                        session.important(&line);
+                    }
                 }
                 let answer = confirm_setup(&mut io::stdin().lock(), &mut io::stdout().lock())
                     .map_err(|error| CkError::Message(format!("could not confirm setup: {error}")));
@@ -904,12 +1020,22 @@ async fn run_setup(
     if checks_program_files {
         drop(backend);
         protection::finish(connection, true);
-        app_offer::say_what_is_missing(session, connection, request, &app, false).await;
+        app_offer::say_what_is_missing(
+            session,
+            connection,
+            request,
+            &app,
+            app_offer::Told::default(),
+        )
+        .await;
         presentation::emit(SetupEvent::Summary { settings_path });
         return session
             .check()
             .map(|()| SetupCompletion::Completed)
             .map_err(CkError::Message);
+    }
+    if checks_only {
+        backend.note_repairs_found();
     }
     if let Some(stream) = stream {
         stream.set_installed_app(backend.installed_app());
@@ -974,7 +1100,12 @@ async fn run_setup(
     operator_prompt::finish(session, operator_prompt, may_ask && !json).await;
     let protected = !request.uninstall && protection::finish(connection, well);
     safety.finish(connection, protected, session).await;
-    app_offer::say_what_is_missing(session, connection, request, &app, safety.told).await;
+    let told = app_offer::Told {
+        safety: safety.told,
+        // The summary of the join names every step that is left.
+        sign_in: computer == Some(setup::SetupComputer::Additional),
+    };
+    app_offer::say_what_is_missing(session, connection, request, &app, told).await;
     newer_parts::say_if_newer(release_recheck).await;
     presentation::emit(SetupEvent::Summary { settings_path });
     session
@@ -1273,7 +1404,14 @@ async fn run_choice_setup(
         return Err(stopped());
     }
     protection::finish(connection, well);
-    app_offer::say_what_is_missing(session, connection, &request, &app, false).await;
+    app_offer::say_what_is_missing(
+        session,
+        connection,
+        &request,
+        &app,
+        app_offer::Told::default(),
+    )
+    .await;
     newer_parts::say_if_newer(release_recheck).await;
     presentation::emit(SetupEvent::Summary { settings_path });
     session.check().map_err(CkError::Message)?;

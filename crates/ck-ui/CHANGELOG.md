@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.61
+
+- Explain on the home screen when a computer needs sign-in before the other parts can start.
+
 ## 0.9.60
 
 - In a short terminal window, Setup's questions show every choice, and a long summary says that the rest follows when you close it. The last choices and the end of the summary fell behind the key line.

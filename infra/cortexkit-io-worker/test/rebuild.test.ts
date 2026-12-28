@@ -1526,6 +1526,31 @@ describe("rebuild", () => {
     expect(JSON.parse(bundle!.body).components.aft).toEqual(previous.doc.components.aft);
   });
 
+  it.each([
+    ["the list of releases", (url: string) => url.includes("/repos/cortexkit/aft/releases")],
+    ["a manifest", (url: string) => url.includes("/aft/") && url.endsWith("release-manifest.json")],
+  ])("publishes the others and asks for another try when GitHub hangs at %s", async (_what, hangsAt) => {
+    const aft = (tag: string) =>
+      ({ repository: "cortexkit/aft", tag, zips: ["ck-aft-linux-x64.zip"], manifest: {} });
+    const insula = (tag: string) => ({ repository: "cortexkit/insula", tag, zips: ["ck-insula-linux-x64.zip"] });
+    await rebuildFixtures([aft("v1.0.0"), insula("v1.0.0")]);
+
+    const { doc, refusals } = await rebuildFixtures([aft("v2.0.0"), aft("v1.0.0"), insula("v2.0.0")], {
+      answerMs: 20,
+      expectResult: { ok: false, error: "github_silent" },
+      wrapFetch: (fetchFn) => (input, init) => hangsAt(new Request(input).url)
+        ? new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+        })
+        : fetchFn(input, init),
+    });
+
+    expect(doc.components.insula.version).toBe("2.0.0");
+    // Neither missing nor refused: nobody knows anything about the new release yet.
+    expect(doc.components.aft.version).toBe("1.0.0");
+    expect(refusals).toEqual([]);
+  });
+
   it("copies valid stores into the signed index, and ignores core's stores", async () => {
     const stores = { "db/index.sqlite": 2_147_483_647, ["__proto__"]: 1 };
     const { doc, refusals } = await rebuildFixtures([

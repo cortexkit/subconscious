@@ -500,7 +500,7 @@ pub(super) async fn follow(
             },
         )
     });
-    let old = status::old_hub_id_with_causes(calls, "Not joined")
+    let old = status::old_hub_id_for_join(calls, LINK_WAIT)
         .await
         .map_err(|(terminal, origin)| {
             refused(terminal, refusal::old_hub_unknown().with_origin(origin))

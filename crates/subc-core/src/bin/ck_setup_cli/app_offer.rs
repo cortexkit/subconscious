@@ -10,9 +10,9 @@ use subc_core::setup::{
     AppOffer, Component, SetupBackend, SetupObserved, SetupRequest,
 };
 
-use super::{ask_on_terminal, safety_cli, setup_preflight_error, CkError};
+use super::{ask_on_terminal, ck_hub_setup, safety_cli, setup_preflight_error, CkError};
 
-const APP_MISSING: &str = "Alfonso isn't installed. To install it, run `ck setup alfonso-desktop`.";
+const SIGN_IN: &str = "Nobody is signed in to a CortexKit account here. Your phone and your other computers need one: `ck account login --pair`";
 
 pub(super) struct App {
     look: AppOffer,
@@ -20,6 +20,10 @@ pub(super) struct App {
 }
 
 impl App {
+    pub(super) fn missing_at_opening(&self, request: &SetupRequest) -> Option<LeftOver> {
+        missing_at_opening(&self.look, request)
+    }
+
     /// Look for the app at the start of a run whose plan is possible, and offer
     /// it if the person named no parts. The answer goes into `request`, and
     /// `observed` then fits it. The app's own setup stream never asks this.
@@ -85,33 +89,52 @@ impl App {
             backend.note_app_declined();
         }
     }
+}
 
-    fn is_missing(&self, request: &SetupRequest) -> bool {
-        self.look.installable
-            && !request.with_app
-            && !request
-                .optional_components
-                .contains(&Component::AlfonsoDesktop)
-    }
+pub(super) fn missing_at_opening(look: &AppOffer, request: &SetupRequest) -> Option<LeftOver> {
+    (!look.declined).then(|| missing(look, request)).flatten()
+}
+
+fn missing(look: &AppOffer, request: &SetupRequest) -> Option<LeftOver> {
+    (look.installable
+        && !request.with_app
+        && !request
+            .optional_components
+            .contains(&Component::AlfonsoDesktop))
+    .then_some(LeftOver::NoAlfonso)
+}
+
+/// What this run has said already.
+#[derive(Default)]
+pub(super) struct Told {
+    /// What became of the safety level.
+    pub(super) safety: bool,
+    /// How to sign in to the account.
+    pub(super) sign_in: bool,
 }
 
 /// Say at the end of a finished run what a person may think is there.
-/// `safety_was_told`: this run has already said what became of the safety level.
 pub(super) async fn say_what_is_missing(
     session: &SetupSession,
     connection: Option<&Path>,
     request: &SetupRequest,
     app: &App,
-    safety_was_told: bool,
+    told: Told,
 ) {
     if session.stream().is_some() || request.dry_run || request.uninstall {
         return;
     }
     let say = |line: &str| presentation::emit(SetupEvent::SummaryNote { line: line.into() });
-    if app.is_missing(request) {
-        say(APP_MISSING);
+    if let Some(item) = missing(&app.look, request) {
+        say(&format!(
+            "{} To install it, run `ck setup alfonso-desktop`.",
+            item.problem()
+        ));
     }
-    if !safety_was_told && safety_cli::nobody_was_asked(connection).await {
+    if !told.sign_in && ck_hub_setup::nobody_is_signed_in(connection).await {
+        say(SIGN_IN);
+    }
+    if !told.safety && safety_cli::nobody_was_asked(connection).await {
         say(&format!(
             "{} `ck safety set balanced` sets the recommended level.",
             LeftOver::SafetyLevel.problem()

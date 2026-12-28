@@ -426,7 +426,8 @@ fn setup_stream_updates_first_and_goes_on_in_the_same_stream() {
         1,
         "one yes is for the whole run: {asked:?}"
     );
-    assert_eq!(confirmed[0]["body"], json!([PAGE]));
+    assert_eq!(confirmed[0]["body"][0], PAGE);
+    assert_eq!(confirmed[0]["choices"][0]["label"], "Continue");
     let vault = row(&events, "claustrum");
     assert_eq!(
         (&vault["action"], &vault["from_version"], &vault["version"]),
@@ -522,7 +523,7 @@ mod unix {
             &[
                 ("Cancel", "\r"),
                 ("Back up before upgrading?", "\n"),
-                ("Install CortexKit?", "\r"),
+                ("Continue setup?", "\r"),
                 ("Details:", "\r"),
             ],
         );

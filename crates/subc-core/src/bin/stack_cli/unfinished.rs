@@ -27,7 +27,7 @@ use super::super::{
 };
 
 /// What the installation's own files say.
-enum Installation {
+pub(in super::super) enum Installation {
     /// There is none, or a setup or an update works on it now.
     NothingToSay,
     CutOff,
@@ -36,7 +36,7 @@ enum Installation {
     },
 }
 
-fn installation() -> Option<Installation> {
+pub(in super::super) fn installation() -> Option<Installation> {
     let root = setup::data_directory().ok()?;
     Some(match setup::unfinished(&root).ok()? {
         Some(Unfinished::CutOff(CutOff::Setup)) => Installation::CutOff,
@@ -64,13 +64,31 @@ pub(super) async fn look(
     vault_health: &mut Option<serde_json::Value>,
 ) -> Option<Vec<LeftOver>> {
     let deadline = Instant::now() + limit;
-    let mut left = Vec::new();
-    match in_time(deadline, on_thread(installation)).await {
-        None | Some(Installation::NothingToSay) => return None,
-        Some(Installation::CutOff) => left.push(LeftOver::CutOff),
-        Some(Installation::Installed { vault: false }) => left.push(LeftOver::NoVault),
-        Some(Installation::Installed { vault: true }) => {}
+    let installation = in_time(deadline, on_thread(installation)).await?;
+    look_at(installation, connection, deadline, vault_health, None).await
+}
+
+impl Installation {
+    pub(in super::super) fn left_over(&self) -> Option<LeftOver> {
+        match self {
+            Self::CutOff => Some(LeftOver::CutOff),
+            Self::Installed { vault: false } => Some(LeftOver::NoVault),
+            _ => None,
+        }
     }
+}
+
+pub(in super::super) async fn look_at(
+    installation: Installation,
+    connection: Option<&Path>,
+    deadline: Instant,
+    vault_health: &mut Option<serde_json::Value>,
+    known_vault: Option<&Vault>,
+) -> Option<Vec<LeftOver>> {
+    if matches!(installation, Installation::NothingToSay) {
+        return None;
+    }
+    let mut left: Vec<_> = installation.left_over().into_iter().collect();
     let protection = (app_protection::read() == Protection::Off).then(|| LeftOver::Protection {
         app: app_protection::app_is_installed(),
     });
@@ -81,7 +99,7 @@ pub(super) async fn look(
             on_thread(|| Some(operator_prompt::missing().and_then(LeftOver::confirm)))
         ),
         in_time(deadline, on_thread(move || limits_within(time_left))),
-        from_service(deadline, connection, vault_health),
+        from_service(deadline, connection, vault_health, known_vault),
     );
     let seen = [
         vault,
@@ -111,6 +129,7 @@ async fn from_service(
     deadline: Instant,
     connection: Option<&Path>,
     vault_health: &mut Option<serde_json::Value>,
+    known_vault: Option<&Vault>,
 ) -> [Seen; 4] {
     let named = connection.map(Path::to_owned);
     // Found once for all, so that each look reaches the same service.
@@ -120,7 +139,7 @@ async fn from_service(
     };
     let for_settings = connection.clone();
     let (vault, no_level, no_models, settings) = tokio::join!(
-        in_time(deadline, vault(&connection, vault_health)),
+        in_time(deadline, vault(&connection, vault_health, known_vault)),
         in_time(deadline, async {
             Some(safety_cli::nobody_was_asked(Some(&connection)).await)
         }),
@@ -152,19 +171,31 @@ fn settings(connection: &Path) -> Seen {
     }
 }
 
-async fn vault(connection: &Path, vault_health: &mut Option<serde_json::Value>) -> Seen {
+async fn vault(
+    connection: &Path,
+    vault_health: &mut Option<serde_json::Value>,
+    known: Option<&Vault>,
+) -> Seen {
     let Some(program) = vault_lock::vault_program() else {
         return Some(None);
     };
-    let found = discover_connection_file_quiet(Some(connection)).ok()?;
-    let mut client = CkClient::connect(found).await.ok()?;
-    let (state, report) = vault_lock::answer_with_health(&mut client).await?;
-    if state.is_closed() {
-        *vault_health = Some(report);
-    }
+    let looked;
+    let state = match known {
+        Some(state) => state,
+        None => {
+            let found = discover_connection_file_quiet(Some(connection)).ok()?;
+            let mut client = CkClient::connect(found).await.ok()?;
+            let (state, report) = vault_lock::answer_with_health(&mut client).await?;
+            if state.is_closed() {
+                *vault_health = Some(report);
+            }
+            looked = state;
+            &looked
+        }
+    };
     match state {
         Vault::PasswordNeeded => Some(Some(LeftOver::VaultLocked)),
-        Vault::Closed(summary) => Some(Some(LeftOver::VaultClosed(summary))),
+        Vault::Closed(summary) => Some(Some(LeftOver::VaultClosed(summary.clone()))),
         Vault::Open | Vault::New => Some(
             recovery::what_is_missing(&program, connection)
                 .await

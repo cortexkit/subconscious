@@ -283,8 +283,26 @@ pub fn linger_hint<R: CommandRunner>(
 
 pub struct SystemCommandRunner;
 
+/// Windows PowerShell by its full path. The app that starts `ck` can have a `PATH`
+/// without its folder, and a folder earlier in `PATH` can have another program of
+/// this name.
+fn powershell_program() -> PathBuf {
+    #[cfg(feature = "test-support")]
+    if let Some(stand_in) = std::env::var_os("CK_TEST_POWERSHELL") {
+        return stand_in.into();
+    }
+    #[cfg(windows)]
+    if let Ok(windows) = subc_os::windows_spawn::windows_folder() {
+        let program = subc_os::windows_spawn::powershell_folder(&windows).join("powershell.exe");
+        if program.is_file() {
+            return program;
+        }
+    }
+    "powershell.exe".into()
+}
+
 pub(super) fn powershell_command() -> Command {
-    let mut command = Command::new("powershell.exe");
+    let mut command = Command::new(powershell_program());
     command.stdin(Stdio::null());
     #[cfg(windows)]
     {
@@ -2595,6 +2613,25 @@ mod login_start_tests {
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
+
+    #[cfg(windows)]
+    #[test]
+    fn powershell_is_started_by_its_full_path() {
+        // The app that starts `ck` can have a `PATH` without PowerShell's folder.
+        let mut command = powershell_command();
+        assert!(Path::new(command.get_program()).is_absolute());
+        let output = command
+            .env("PATH", "")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Write-Output here",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "here");
+    }
 
     use super::*;
     use cortexkit_test_support::ScratchDir;

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.68
+
+- Asks for subc-protocol 0.40.24.
+
+## 0.2.67
+
+- Its tests use the service library 0.81. The program itself is unchanged.
+
 ## 0.2.66
 
 - Refresh the service and client library requirements for the restore protocol changes. The program itself is unchanged.

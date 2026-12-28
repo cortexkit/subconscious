@@ -276,7 +276,11 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
         return Ok(());
     }
     if let Command::External { domain, tail } = &args.command {
-        let cache = ckni || !tail.iter().any(|arg| arg == "--help" || arg == "-h");
+        let help = tail.iter().any(|arg| arg == "--help" || arg == "-h");
+        if !ckni && !help {
+            machine_cli::say_before_another_program(args.subc.as_deref()).await;
+        }
+        let cache = ckni || !help;
         return ck_external::dispatch_external(domain, tail, cache);
     }
     if matches!(&args.command, Command::Dashboard) {
@@ -4464,8 +4468,10 @@ fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<CkArgs, CkErro
     // --subc <file>` is long-standing usage); an external domain's tail is
     // forwarded verbatim so the ck-<domain> tool parses its own flags.
     let tail = if is_builtin_domain(&domain)
-        && !matches!(domain.as_str(), "doctor" | "window" | "policy-root")
-    {
+        && !matches!(
+            domain.as_str(),
+            "doctor" | "window" | "policy-root" | "uninstall"
+        ) {
         let mut positionals = Vec::new();
         let mut iter = raw_tail.into_iter();
         while let Some(arg) = iter.next() {
@@ -4545,6 +4551,10 @@ fn parse_command(domain: &str, tail: &[OsString]) -> Result<Command, CkError> {
         )),
         "window" => Err(CkError::Usage(
             "unknown command 'window'. Run ck --help.".into(),
+        )),
+        // The word that people try first.
+        "uninstall" => Err(CkError::Usage(
+            "There is no ck uninstall. To remove CortexKit, run `ck setup --uninstall`. See what goes with `ck setup --uninstall --dry-run`.".into(),
         )),
         "setup" => ck_setup_cli::parse(tail),
         "safety" => safety_cli::parse(tail),

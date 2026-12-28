@@ -101,15 +101,23 @@ impl ControlHandler {
         // The computer decision does not use approved settings. While it
         // holds the installation, show the hold to route callers and keep
         // the daemon's own update information reachable.
-        if matches!(
-            op,
-            Some(ops::CATALOG_LIST | ops::ROUTE_OPEN | ops::UPDATES_STATUS | ops::UPDATES_WATCH)
-        ) && self
-            .supervisor
-            .machine_copy
-            .as_ref()
-            .is_some_and(|copy| copy.hold().is_some())
-        {
+        let show_computer_hold =
+            self.supervisor
+                .machine_copy
+                .as_ref()
+                .is_some_and(|copy| match op {
+                    Some(ops::CATALOG_LIST | ops::UPDATES_STATUS | ops::UPDATES_WATCH) => {
+                        copy.hold().is_some()
+                    }
+                    Some(ops::ROUTE_OPEN) => {
+                        use crate::control::route_open::target_module_id;
+                        matches!(parse_client_control_request(&frame.body),
+                        Ok(ClientControlRequest::RouteOpen { target, .. })
+                            if copy.module_hold(target_module_id(&target)).is_some())
+                    }
+                    _ => false,
+                });
+        if show_computer_hold {
             return Ok(None);
         }
         let Some(owner) = self.config_runtime.as_ref() else {

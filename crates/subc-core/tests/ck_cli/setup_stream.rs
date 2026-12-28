@@ -430,6 +430,35 @@ fn setup_stream_refuses_bad_args_and_ckni_before_opening_setup() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn a_fresh_setup_stream_keeps_its_original_confirmation() {
+    let fixture = SetupFixture::fresh("setup-stream-fresh-declined");
+    let index = serve_signed_index(|base| {
+        let (mut index, assets) = fresh_setup_index(base, &fixture);
+        // This run never downloads an archive. Use fixed sizes so the recording
+        // doesn't depend on how the fixture programs were built.
+        for component in index["components"].as_object_mut().unwrap().values_mut() {
+            for asset in component["assets"][host_target()]
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+            {
+                asset["bytes"] = json!(1_000_000);
+            }
+        }
+        (index, assets)
+    });
+    let mut run = SetupRun::new(&mut stream_command(
+        &fixture,
+        &index,
+        &["setup", "--stream"],
+    ));
+    let question = run.question("confirm_plan");
+    run.answer(&question, Some(1));
+    run.finish_recording(0, Some("fresh-install-declined"), true);
+}
+
+#[test]
 fn setup_stream_dry_run_decline_and_leave_do_not_apply() {
     let fixture = installed("setup-stream-no-apply");
     let index = mc_index(&fixture);
@@ -1026,6 +1055,14 @@ pub(super) async fn script_local(
     daemon: &ScriptedDaemon,
     sessions: Vec<Vec<(Value, Value)>>,
 ) -> tokio::task::JoinHandle<()> {
+    script_local_with_opening_reads(daemon, sessions, false).await
+}
+
+pub(super) async fn script_local_with_opening_reads(
+    daemon: &ScriptedDaemon,
+    sessions: Vec<Vec<(Value, Value)>>,
+    opening_reads: bool,
+) -> tokio::task::JoinHandle<()> {
     script_local_with_errors(
         daemon,
         sessions
@@ -1037,6 +1074,7 @@ pub(super) async fn script_local(
                     .collect()
             })
             .collect(),
+        opening_reads,
     )
     .await
 }
@@ -1046,6 +1084,7 @@ type LocalStep = (Value, Result<Value, subc_protocol::ErrorBody>);
 async fn script_local_with_errors(
     daemon: &ScriptedDaemon,
     sessions: Vec<Vec<LocalStep>>,
+    opening_reads: bool,
 ) -> tokio::task::JoinHandle<()> {
     use subc_transport::connection_file;
     let socket = daemon.connection_file_path.with_file_name("setup.sock");
@@ -1093,12 +1132,26 @@ async fn script_local_with_errors(
                         break;
                     };
                     let value: Value = serde_json::from_slice(&request.body).unwrap();
-                    // Setup looks for an unfinished restore over a connection of its own
-                    // before it changes programs. When that is has nothing to do with the
-                    // sessions here.
+                    // Setup checks for unfinished restores separately from the other steps.
                     let look = value == json!({"op":"restore.status"});
+                    let opening_read = opening_reads
+                        && steps.front().is_none_or(|(expected, _)| &value != expected)
+                        && matches!(
+                            value["op"].as_str(),
+                            Some(
+                                "config.status"
+                                    | "config.safety_levels"
+                                    | "config.safety_question"
+                                    | "server.describe"
+                            )
+                        );
                     let reply = if look {
                         Ok(json!({"op":"restore.status","recent":[]}))
+                    } else if opening_read {
+                        Err(serde_json::from_value(
+                            json!({"code":"unknown_control_op","message":"not supported"}),
+                        )
+                        .unwrap())
                     } else {
                         let (expected, reply) = steps.pop_front().unwrap();
                         assert_eq!(value, expected);
@@ -1287,7 +1340,7 @@ async fn full_install(pick: speech_models::Pick, timed_out: bool, newer: bool) {
         ));
     }
     local.push(safety_steps);
-    let safety = script_local_with_errors(&daemon, local).await;
+    let safety = script_local_with_errors(&daemon, local, false).await;
     let mut command = stream_command(
         &fixture,
         &index,
@@ -1523,13 +1576,12 @@ esac
     } else {
         2
     };
-    let mut daemon = ScriptedDaemon::start_sessions(
+    let mut daemon = ScriptedDaemon::start_sessions_without_modules(
         "setup-stream-secret",
-        // One before setup changes anything and one before the step with the
-        // recovery key, then one per restart of the vault.
         (0..=attempts + 2)
             .map(|_| vec![health_ok("claustrum")])
             .collect(),
+        &["synapse", "callosum"],
     )
     .await;
     let mut local = vec![no_module_approval()];
@@ -1549,7 +1601,7 @@ esac
             list(),
         ]);
     }
-    let control = script_local(&daemon, vec![local]).await;
+    let control = script_local_with_opening_reads(&daemon, vec![local], true).await;
     let words = ["fixture-word"; 24].join(" ");
     let wrong = ["fixture-mismatch"; 24].join(" ");
     let marker = fixture._root.path().join("fake-import-received");

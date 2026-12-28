@@ -8,7 +8,7 @@ use crate::{
         runtime::RuntimeOwner,
     },
     config_store::{
-        CommitKind, ConfigStore, DeliverySnapshot, HistoryEntry, RestartIntent, StoreRoot,
+        CommitKind, ConfigStore, DeliverySnapshotData, HistoryEntry, RestartIntent, StoreRoot,
         TestStoreKey,
     },
 };
@@ -51,15 +51,18 @@ fn approve(store: &mut ConfigStore, kind: CommitKind, port: u16) {
         tuples: Default::default(),
         project_outcomes: Default::default(),
         configuration: Default::default(),
-        delivery: Some(DeliverySnapshot {
-            daemon: Some(ConfigLayerSnapshot::file(
-                "subc",
-                ConfigLayer::User,
-                "/approved/subc.jsonc",
-                Some(format!(r#"{{"version":1,"port":{port},"modules":{{}}}}"#).into_bytes()),
-            )),
-            ..Default::default()
-        }),
+        delivery: Some(
+            DeliverySnapshotData {
+                daemon: Some(ConfigLayerSnapshot::file(
+                    "subc",
+                    ConfigLayer::User,
+                    "/approved/subc.jsonc",
+                    Some(format!(r#"{{"version":1,"port":{port},"modules":{{}}}}"#).into_bytes()),
+                )),
+                ..Default::default()
+            }
+            .into(),
+        ),
     };
     store
         .commit_generation(

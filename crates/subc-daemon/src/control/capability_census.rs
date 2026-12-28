@@ -154,6 +154,19 @@ impl ControlHandler {
     fn runtime_capability_modules(&self) -> Result<Option<Vec<RuntimeModule>>, RouterError> {
         let mut runtime = Vec::new();
         for module in self.supervisor.list() {
+            if self
+                .supervisor
+                .machine_copy
+                .as_ref()
+                .is_some_and(|copy| copy.module_hold(module.module_id()).is_some())
+            {
+                runtime.push(RuntimeModule {
+                    module_id: module.module_id().into(),
+                    state: crate::supervise::ModuleState::Stopped,
+                    enabled: false,
+                });
+                continue;
+            }
             let lifecycle = module.try_lifecycle().map_err(|err| {
                 RouterError::backend(0, 0, format!("failed to read capability status: {err}"))
             })?;
@@ -186,6 +199,12 @@ impl ControlHandler {
         })?;
         Ok(registrations
             .into_iter()
+            .filter(|registration| {
+                self.supervisor
+                    .machine_copy
+                    .as_ref()
+                    .is_none_or(|copy| copy.module_hold(&registration.manifest.module_id).is_none())
+            })
             .map(|registration| RegisteredModule {
                 module_id: registration.manifest.module_id,
                 module_version: registration.manifest.module_version,

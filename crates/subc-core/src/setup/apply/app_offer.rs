@@ -32,6 +32,8 @@ pub struct AppOffer {
     pub too_old: Option<String>,
     /// The last page names the command, unless this run installs the app.
     pub installable: bool,
+    /// The person asked Setup not to offer this app again.
+    pub declined: bool,
 }
 
 fn row<'a>(inventory: &'a Inventory, app: &Path) -> Option<&'a Value> {
@@ -98,6 +100,7 @@ fn decide(
         offer: (desktop == Desktop::Present && !declined).then_some(bytes),
         too_old: None,
         installable: true,
+        declined,
     }
 }
 
@@ -194,7 +197,8 @@ mod tests {
             AppOffer {
                 offer: Some(7),
                 too_old: None,
-                installable: true
+                installable: true,
+                declined: false,
             }
         );
         assert_eq!(
@@ -202,7 +206,8 @@ mod tests {
             AppOffer {
                 offer: None,
                 too_old: None,
-                installable: true
+                installable: true,
+                declined: false,
             }
         );
         assert_eq!(decide(Desktop::Absent), AppOffer::default());

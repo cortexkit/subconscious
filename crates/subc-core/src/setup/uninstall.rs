@@ -130,6 +130,7 @@ pub(super) fn component_retention_notes(
 pub struct UninstallReport {
     pub removed: Vec<PathBuf>,
     pub retained: Vec<String>,
+    retained_apps: BTreeMap<PathBuf, Option<&'static str>>,
     parts: BTreeMap<Component, PartRemoval>,
 }
 
@@ -140,6 +141,24 @@ struct PartRemoval {
 }
 
 impl UninstallReport {
+    pub(super) fn keep_changed_app(&mut self, path: &Path, name: Option<&'static str>) {
+        self.retained.push(format!(
+            "modified managed destination retained: {}",
+            path.display()
+        ));
+        self.retained_apps.insert(path.to_owned(), name);
+    }
+
+    pub(super) fn kept_app_lines(&self) -> impl Iterator<Item = String> + '_ {
+        self.retained_apps.iter().map(|(path, name)| {
+            let name = name
+                .or_else(|| path.file_stem().and_then(|name| name.to_str()))
+                .unwrap_or("the app");
+            let shown = super::components::display_home_path(path);
+            format!("Kept {name} because it was changed: {shown}")
+        })
+    }
+
     pub(super) fn part_result(&self, component: Component) -> String {
         match self.parts.get(&component) {
             Some(part) if !part.kept.is_empty() => {
@@ -155,7 +174,7 @@ impl UninstallReport {
                 };
                 format!("{prefix}: {}", paths.join(", "))
             }
-            Some(part) if part.removed => "removed".into(),
+            Some(part) if part.removed => super::presentation::REMOVED.into(),
             _ => "no managed program to remove".into(),
         }
     }
@@ -166,26 +185,75 @@ impl UninstallReport {
 #[doc(hidden)]
 pub const BEFORE_REMOVAL: &str = "Sign in to your services on another computer first if you still need them there, and remove this computer from your account with `ck account devices remove`.";
 
+pub(super) fn kept_data_sentence(vault: bool) -> &'static str {
+    if vault {
+        "Your chats, settings and vault stay on this computer."
+    } else {
+        "Your chats and settings stay on this computer."
+    }
+}
+
+pub(super) fn kept_folder_lines(
+    data_dir: &Path,
+    config_dir: Option<&Path>,
+    state_dir: Option<&Path>,
+) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let folders: Vec<_> = [Some(data_dir), config_dir, state_dir]
+        .into_iter()
+        .flatten()
+        .filter(|path| path.is_dir() && seen.insert(*path))
+        .collect();
+    if folders.is_empty() {
+        return Vec::new();
+    }
+    let vault = vault_folders(data_dir)
+        .iter()
+        .any(|(_, path)| path.is_dir());
+    let (these, go) = if folders.len() == 1 {
+        ("this folder", "it")
+    } else {
+        ("these folders", "them")
+    };
+    let what = if vault {
+        "Your chats and every saved key"
+    } else {
+        "Your chats"
+    };
+    let mut lines = vec![kept_data_sentence(vault).into()];
+    lines.extend(
+        folders
+            .into_iter()
+            .map(|path| format!("  {}", super::components::display_home_path(path))),
+    );
+    lines.push(format!(
+        "To delete them too, delete {these}. {what} go with {go}."
+    ));
+    lines
+}
+
 const DOWNLOADED_MODELS: &str = "downloaded models";
 const MODEL_SIZE_LIMIT: Duration = Duration::from_secs(2);
 
-/// The data that an uninstall leaves on this computer, each with its name for the
-/// person. All of it is in the data folder.
-pub(super) fn kept_data(data_dir: &Path) -> Vec<(&'static str, PathBuf)> {
-    let vault = [
+fn vault_folders(data_dir: &Path) -> [(&'static str, PathBuf); 2] {
+    [
         ("Credential Vault", config::claustrum_data_dir(data_dir)),
         (
             "key of the Credential Vault",
             config::claustrum_key_dir(data_dir),
         ),
-    ];
+    ]
+}
+
+/// The data that an uninstall leaves in the data folder, with names for the person.
+pub(super) fn kept_data(data_dir: &Path) -> Vec<(&'static str, PathBuf)> {
     let models = data_dir.join("models");
     let models = models.is_dir().then_some((DOWNLOADED_MODELS, models));
     std::iter::once((
         "all data, with your chats and memories",
         data_dir.to_owned(),
     ))
-    .chain(vault)
+    .chain(vault_folders(data_dir))
     .filter(|(_, path)| fs::symlink_metadata(path).is_ok())
     .chain(models)
     .collect()
@@ -296,6 +364,9 @@ pub fn uninstall<R: CommandRunner>(
     for menu in &menus {
         menu_lifecycle::forget(menu)?;
     }
+    if !menus.is_empty() {
+        menu_lifecycle::deregister_login(platform, runner)?;
+    }
     let mut report = uninstall_user_data(platform, inventory, config_path, kept)?;
     if inventory.owns_path("runtime-registration", &runtime_paths.definition) {
         if let Some(transaction) = inventory.transaction() {
@@ -369,10 +440,7 @@ pub fn uninstall<R: CommandRunner>(
                             .and_then(serde_json::Value::as_str)
                         {
                             if digest_file(&path)? != expected {
-                                report.retained.push(format!(
-                                    "modified managed destination retained: {}",
-                                    bundle.display()
-                                ));
+                                report.keep_changed_app(bundle, None);
                                 continue;
                             }
                         }
@@ -633,10 +701,7 @@ pub(super) fn remove_module_app(
             .zip(row["sha256"].as_str())
             .is_some_and(|(actual, recorded)| actual != recorded);
     if changed {
-        report.retained.push(format!(
-            "modified managed destination retained: {}",
-            installed.bundle.display()
-        ));
+        report.keep_changed_app(&installed.bundle, None);
         return Ok(true);
     }
     let transaction = inventory
@@ -664,17 +729,23 @@ fn remove_owned_path(
         return remove_owned_symlink(kind, path, &targets, inventory, report);
     }
     if path.exists() {
-        if let Some(expected) = inventory
-            .entry_for_path(kind, path)
+        let entry = inventory.entry_for_path(kind, path);
+        if let Some(expected) = entry
             .and_then(|entry| entry.get("sha256"))
             .and_then(|digest| digest.as_str())
         {
             let actual = digest_file(path)?;
             if actual != expected {
-                report.retained.push(format!(
-                    "modified managed destination retained: {}",
-                    path.display()
-                ));
+                if entry.and_then(|row| row["component"].as_str())
+                    == Some(Component::AlfonsoDesktop.label())
+                {
+                    report.keep_changed_app(path, Component::AlfonsoDesktop.display_name());
+                } else {
+                    report.retained.push(format!(
+                        "modified managed destination retained: {}",
+                        path.display()
+                    ));
+                }
                 return Ok(());
             }
         }
@@ -1109,6 +1180,125 @@ mod tests {
         ];
         assert!(kept().starts_with(&lines), "{:?}", kept());
         assert!(!kept().iter().any(|line| line.contains("stores")));
+    }
+
+    #[test]
+    fn uninstall_summary_lists_only_existing_folders_and_warns_about_their_data() {
+        use super::super::components::display_home_path;
+
+        let root = fixture_dir("uninstall-folder-summary");
+        let data = root.join("Data");
+        let settings = root.join("Settings");
+        let state = root.join("State");
+        assert!(kept_folder_lines(&data, Some(&settings), Some(&state)).is_empty());
+
+        fs::create_dir(&data).unwrap();
+        fs::write(&settings, "not a folder").unwrap();
+        assert_eq!(
+            kept_folder_lines(&data, Some(&settings), Some(&data)),
+            [
+                "Your chats and settings stay on this computer.".to_owned(),
+                format!("  {}", display_home_path(&data)),
+                "To delete them too, delete this folder. Your chats go with it.".into(),
+            ]
+        );
+
+        fs::remove_file(&settings).unwrap();
+        for path in [&settings, &state, &data.join("claustrum-key")] {
+            fs::create_dir(path).unwrap();
+        }
+        assert_eq!(kept_folder_lines(&data, Some(&settings), Some(&state)), [
+            "Your chats, settings and vault stay on this computer.".to_owned(),
+            format!("  {}", display_home_path(&data)),
+            format!("  {}", display_home_path(&settings)),
+            format!("  {}", display_home_path(&state)),
+            "To delete them too, delete these folders. Your chats and every saved key go with them.".into(),
+        ]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uninstall_boots_out_the_macos_menus_job_even_after_the_login_file_is_gone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct Launchctl<'a> {
+            login_file: &'a Path,
+            menu: &'a Path,
+            calls: Vec<Vec<String>>,
+            already_gone: bool,
+        }
+
+        impl CommandRunner for Launchctl<'_> {
+            fn run(
+                &mut self,
+                program: &str,
+                args: &[String],
+            ) -> Result<runtime::CommandResult, String> {
+                assert_eq!(program, "launchctl");
+                assert!(!self.login_file.exists(), "--forget removes the file first");
+                assert!(
+                    self.menu.exists(),
+                    "unload the job before removing its program"
+                );
+                self.calls.push(args.to_vec());
+                let (success, stderr) = match (self.already_gone, args[0].as_str()) {
+                    (true, "bootout") => (false, "Boot-out failed: 5: Input/output error"),
+                    (true, "print") => (false, "Could not find service"),
+                    _ => (true, ""),
+                };
+                Ok(runtime::CommandResult {
+                    success,
+                    exit_code: Some(if success { 0 } else { 1 }),
+                    stdout: String::new(),
+                    stderr: stderr.into(),
+                })
+            }
+        }
+
+        for (platform, already_gone) in [
+            (RuntimePlatform::Macos, false),
+            (RuntimePlatform::Macos, true),
+            (RuntimePlatform::Linux, false),
+        ] {
+            let root = fixture_dir("uninstall-menu-job");
+            let menu = root.join("ck-menu");
+            let entry = root.join("io.cortexkit.menu.plist");
+            fs::write(&entry, "login entry").unwrap();
+            fs::write(&menu, "#!/bin/sh\ntest \"$1\" = --forget && /bin/rm \"${0%/*}/io.cortexkit.menu.plist\"\n").unwrap();
+            fs::set_permissions(&menu, fs::Permissions::from_mode(0o700)).unwrap();
+            let mut inventory = mac_inventory(&root.join("installer-manifest.json"));
+            let fields = Map::from_iter([("sha256".into(), digest_file(&menu).unwrap().into())]);
+            inventory.record("managed-binary", &menu, fields);
+            let paths = RuntimePaths {
+                definition: root.join("service"),
+                daemon: root.join("ck-subc"),
+                config_store_root: root.join("config-store"),
+            };
+            let mut runner = Launchctl {
+                login_file: &entry,
+                menu: &menu,
+                calls: Vec::new(),
+                already_gone,
+            };
+            uninstall(
+                platform,
+                &paths,
+                None,
+                &mut runner,
+                &mut inventory,
+                &root.join("subc.jsonc"),
+                &[],
+            )
+            .unwrap();
+            let job = format!("gui/{}/io.cortexkit.menu", runtime::current_uid());
+            let expected = match (platform, already_gone) {
+                (RuntimePlatform::Macos, true) => vec![vec!["bootout", &job], vec!["print", &job]],
+                (RuntimePlatform::Macos, false) => vec![vec!["bootout", &job]],
+                _ => Vec::new(),
+            };
+            assert_eq!(runner.calls, expected);
+            assert!(!entry.exists() && !menu.exists());
+        }
     }
 
     #[test]

@@ -238,6 +238,15 @@ fn choose_computer_question(computers: &[String], more: bool, paired_one: bool) 
     question
 }
 
+/// A name that stands for one computer only: one that repeats gets the start of the
+/// computer's fingerprint.
+fn told_apart(name: &str, fingerprint: &str, repeated: bool) -> String {
+    match fingerprint.get(..8) {
+        Some(start) if repeated => format!("{name} ({start}…)"),
+        _ => name.to_owned(),
+    }
+}
+
 fn pair_question(
     name: &str,
     platform: &str,
@@ -248,11 +257,16 @@ fn pair_question(
     let which = fingerprint.map_or_else(String::new, |fingerprint| {
         format!(" Another computer has the same name; this one's fingerprint is {fingerprint}.")
     });
+    let there = told_apart(
+        name,
+        fingerprint.map_or("", String::as_str),
+        fingerprint.is_some(),
+    );
     Question::new(
         "Pair with a computer",
         &[
             &format!("Pair with {name} ({platform}) now?{which}"),
-            &format!("On {name}, open the Alfonso app's Computers screen or run `ck callosum pair --computer {own_name}`, then confirm the same 6-digit code on both computers."),
+            &format!("On {there}, open the Alfonso app's Computers screen or run `ck callosum pair --computer {own_name}`, then confirm the same 6-digit code on both computers."),
         ],
         &["Pair now", other],
     )
@@ -298,14 +312,8 @@ fn choose_hub_question(paired: &BTreeMap<String, String>) -> Question {
         &[],
     );
     question.choices = paired
-        .iter()
-        .map(|(fingerprint, name)| {
-            if paired.values().filter(|other| *other == name).count() > 1 {
-                format!("{name} ({fingerprint})")
-            } else {
-                name.clone()
-            }
-        })
+        .values()
+        .cloned()
         .chain(std::iter::once("Skip".into()))
         .collect();
     question
@@ -392,7 +400,7 @@ async fn join(flow: &mut impl Join) -> String {
             others.any(|row| row.name == name && own["fingerprint"] != row.fingerprint.as_str())
         })
     });
-    let own_account_name = own.and_then(|own| own["account_name"].as_str());
+    let own_account_name = own.and_then(|own| own["account_name"].as_str().map(str::to_owned));
     let mut paired = BTreeMap::new();
     let mut open = Vec::new();
     for row in rows.iter().flatten() {
@@ -408,7 +416,7 @@ async fn join(flow: &mut impl Join) -> String {
     // A computer that was set up again stays in the account under its old entry,
     // so a name alone can stand for several.
     let repeated = |row: &Candidate| {
-        own_account_name == Some(row.name.as_str())
+        own_account_name.as_ref() == Some(&row.name)
             || rows
                 .iter()
                 .flatten()
@@ -437,6 +445,17 @@ async fn join(flow: &mut impl Join) -> String {
         None => ck_hub::SetupHub::default(),
     };
     paired.extend(hub.paired);
+    let names: Vec<String> = paired.values().cloned().collect();
+    for (fingerprint, name) in &mut paired {
+        let same = |other: &str| terminal_safe_string(other) == *name;
+        let repeated = own_account_name.as_deref().is_some_and(same)
+            || names.iter().filter(|other| *other == name).count() > 1
+            || rows
+                .iter()
+                .flatten()
+                .any(|row| row.fingerprint != *fingerprint && same(&row.name));
+        *name = told_apart(name, fingerprint, repeated);
+    }
     let known = hub
         .target
         .as_ref()
@@ -531,11 +550,7 @@ async fn pair(
         };
         let row = page[index];
         let name = terminal_safe_string(&row.name);
-        let label = if repeated(row) {
-            format!("{name} ({})", row.fingerprint)
-        } else {
-            name.clone()
-        };
+        let label = told_apart(&name, &row.fingerprint, repeated(row));
         let agreed = flow.ask(pair_question(
             &name,
             &terminal_safe_string(ck_ui::computer::platform(&row.platform)),

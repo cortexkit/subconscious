@@ -21,16 +21,24 @@ fn an_app_in_the_way_has_its_own_error() {
 }
 
 #[test]
-fn production_policy_scrubs_all_five_variables_in_the_launched_process() {
+fn production_handoff_replaces_inherited_path_variables_and_scrubs_release_overrides() {
+    let fixture = ScratchDir::new("handoff-environment");
+    let home = fixture.join("home");
     let mut command = Command::new(env::current_exe().unwrap());
     command.args(["--ignored", "--exact", ENV_HELPER, "--nocapture"]);
-    command.env(PHASE, "bootstrap");
+    command
+        .env(PHASE, "bootstrap")
+        .env("HOME", &home)
+        .env("SHELL", "/bin/bash")
+        .env("ZDOTDIR", fixture.join("zdotdir"))
+        .env("XDG_CONFIG_HOME", fixture.join("config"))
+        .env("XDG_STATE_HOME", fixture.join("state"));
     for (index, var) in VARS.into_iter().enumerate() {
         command.env(var, format!("sentinel-{index}"));
     }
     let output = command.output().unwrap();
     assert!(output.status.success(), "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stdout).contains("all five sentinels removed"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("only bootstrap-selected PATH"));
 }
 
 #[test]
@@ -38,10 +46,28 @@ fn production_policy_scrubs_all_five_variables_in_the_launched_process() {
 fn production_environment_helper() {
     assert_eq!(env::var(PHASE).unwrap(), "bootstrap");
     if env::args().any(|arg| arg == "--test-threads=1") {
-        for var in VARS {
+        for var in &VARS[..2] {
             assert!(env::var_os(var).is_none(), "{var} reached the child");
         }
-        println!("all five sentinels removed");
+        #[cfg(unix)]
+        {
+            let home = std::path::PathBuf::from(env::var_os("HOME").unwrap());
+            let name = if cfg!(target_os = "macos") {
+                ".bash_profile"
+            } else {
+                ".bashrc"
+            };
+            assert_eq!(env::var_os(VARS[2]), Some(home.join(name).into_os_string()));
+            assert_eq!(env::var(VARS[3]).as_deref(), Ok("posix"));
+            assert!(env::var_os(VARS[4]).is_none());
+        }
+        #[cfg(windows)]
+        {
+            assert!(env::var_os(VARS[2]).is_none());
+            assert!(env::var_os(VARS[3]).is_none());
+            assert_eq!(env::var(VARS[4]).as_deref(), Ok("1"));
+        }
+        println!("only bootstrap-selected PATH");
         return;
     }
     for (index, var) in VARS.into_iter().enumerate() {
@@ -60,7 +86,7 @@ fn production_environment_helper() {
     ]
     .map(OsString::from)
     .into();
-    assert_eq!(launch(&image, args, &digest, false).unwrap(), 0);
+    assert_eq!(launch(&image, args, &digest, false, true).unwrap(), 0);
 }
 
 #[test]
@@ -71,13 +97,13 @@ fn changed_or_nonregular_destination_is_left_alone_without_execution_guidance() 
         .join(if cfg!(windows) { "ck.exe" } else { "ck" });
     fs::write(&path, b"verified bytes").unwrap();
     let expected = files::digest(&path).unwrap().unwrap();
-    let control = launch(&path, vec![], &expected, false).unwrap_err();
+    let control = launch(&path, vec![], &expected, false, false).unwrap_err();
     assert!(control
         .to_string()
         .contains("Run installed `ck setup --stream`."));
 
     let assert_refused = || {
-        let error = launch(&path, vec![], &expected, false).unwrap_err();
+        let error = launch(&path, vec![], &expected, false, false).unwrap_err();
         assert_eq!(error.exit_code(), 1);
         let sentence = error.to_string();
         assert!(sentence.contains(&path.display().to_string()), "{sentence}");
@@ -114,5 +140,5 @@ fn launches_verified_executable_beyond_legacy_windows_path_limit() {
     let digest = files::digest(&path).unwrap().unwrap();
     // Run the copied test executable without executing any tests in the child.
     let args = ["--list", "--exact", "unused"].map(OsString::from).into();
-    assert_eq!(launch(&path, args, &digest, false).unwrap(), 0);
+    assert_eq!(launch(&path, args, &digest, false, false).unwrap(), 0);
 }

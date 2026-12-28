@@ -1,5 +1,54 @@
 use super::*;
 
+pub(crate) fn supervisor_with_blocked_start(
+    handle: &SupervisorHandle,
+    registry: Arc<Registry>,
+) -> (
+    oneshot::Receiver<()>,
+    oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
+) {
+    let RegisteredConfiguredModule { mut commands, .. } =
+        Supervisor::new(registry, RestartPolicy::default())
+            .with_handle(handle.clone())
+            .register_configured_with_health(
+                ModuleSpec {
+                    module_id: "slow-part".into(),
+                    program: "/unused".into(),
+                    script: None,
+                    args: Vec::new(),
+                    env: Vec::new(),
+                    reserved: false,
+                    reserved_prefixes: Vec::new(),
+                    protocol: ModuleProtocol::None,
+                    overlap: Default::default(),
+                    carry_containment: false,
+                },
+                true,
+                Default::default(),
+                None,
+                Default::default(),
+                DEFAULT_REGISTER_TIMEOUT,
+            )
+            .unwrap();
+    let (begin, starting) = oneshot::channel();
+    let (allow, go) = oneshot::channel();
+    let task = tokio::spawn(async move {
+        let Some(SupervisorCommand::SetEnabled {
+            enabled: true,
+            reply,
+            ..
+        }) = commands.recv().await
+        else {
+            panic!("expected a start request");
+        };
+        begin.send(()).unwrap();
+        go.await.unwrap();
+        reply.send(Ok(true)).unwrap();
+    });
+    (starting, allow, task)
+}
+
 pub(crate) fn supervisor_with_stop_that_fails_once(
     handle: &SupervisorHandle,
     registry: Arc<Registry>,

@@ -272,6 +272,10 @@ impl Computer {
     /// The vault's program, which notes each look at its status. `differs` replaces
     /// members of an answer that otherwise says that there is no key anywhere.
     fn recovery_key(&self, differs: &str) {
+        self.vault_status(differs, "secret-service");
+    }
+
+    fn vault_status(&self, differs: &str, key_source: &str) {
         let mut status = json!({
             "recovery_key_id": null, "recovery_change_pending": false,
             "fleet_recovery_key_id": null, "fleet_recovery_key_conflict": false,
@@ -283,8 +287,10 @@ impl Computer {
         write_executable(
             &self.program("ck-auth"),
             &format!(
-                "#!/bin/sh\nif [ \"$1\" = status ]; then echo x >>'{}'; echo '{status}'; exit 0; fi\nexec '{}' \"$@\"\n",
+                "#!/bin/sh\nif [ \"$1\" = status ]; then echo x >>'{}'; echo '{status}'; exit 0; fi\nif [ \"$1 $2\" = 'key status' ]; then echo '{{\"key_source\":\"{key_source}\",\"open\":true}}'; exit 0; fi\nif [ \"$1 $3\" = 'grant reserved:aft' ] && [ -f '{}' ]; then rm '{}'; echo granted; exit 0; fi\nexec '{}' \"$@\"\n",
                 self.status_looks().display(),
+                self.grant_missing().display(),
+                self.grant_missing().display(),
                 env!("CARGO_BIN_EXE_vault-cli-fixture"),
             ),
         );
@@ -292,6 +298,10 @@ impl Computer {
 
     fn status_looks(&self) -> PathBuf {
         self.fixture._root.path().join("status-looks")
+    }
+
+    fn grant_missing(&self) -> PathBuf {
+        self.fixture._root.path().join("grant-missing")
     }
 
     fn code_tools(&self, check: &str) {
@@ -344,12 +354,22 @@ impl Computer {
     }
 
     /// Another run, as the app starts it, in which nobody answers anything but
-    /// "Install".
+    /// the opening question.
     fn stream(&self, prompt: &str, service: Option<&Service>) -> Vec<Value> {
         self.stream_with(prompt, service, &["setup", "--stream", "--first-computer"])
     }
 
     fn stream_with(&self, prompt: &str, service: Option<&Service>, args: &[&str]) -> Vec<Value> {
+        self.recorded_stream(prompt, service, args, None)
+    }
+
+    fn recorded_stream(
+        &self,
+        prompt: &str,
+        service: Option<&Service>,
+        args: &[&str],
+        sample: Option<&str>,
+    ) -> Vec<Value> {
         let mut run = SetupRun::new(&mut self.command(prompt, service, args));
         loop {
             let event = run.next();
@@ -359,12 +379,191 @@ impl Computer {
                 ("secret_needed", _) => {
                     run.send(json!({"type":"secret", "id":event["id"], "words":null}));
                 }
-                ("summary", _) => return run.finish(0, None),
+                ("summary", _) => {
+                    return run.finish_recording(0, sample, cfg!(target_arch = "x86_64"))
+                }
                 ("end", _) => panic!("ended early: {:?}\n{}", run.captured, run.log()),
                 _ => {}
             }
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_run_opens_with_its_administrator_points() {
+    let computer = Computer::with_index("setup-open-points", |_| {
+        serve_signed_index(|base| setup_index(base, None))
+    });
+    let service = Service::start("setup-open", answers(GOOD)).await;
+    computer.stream("ready", Some(&service));
+    computer.write("proc/sys/kernel/yama/ptrace_scope", "0\n");
+    computer.vault_status(
+        r#""recovery_key_id":"0123456789abcdef0123456789abcdef""#,
+        "password",
+    );
+    let left = computer.status("rule", Some(&service));
+    assert_eq!(
+        rows(&left),
+        [
+            ("operator_prompt", "Verify it's you", true),
+            ("operator_prompt", "Saved keys", true),
+        ]
+    );
+
+    let events = computer.recorded_stream(
+        "rule",
+        Some(&service),
+        &["setup", "--stream", "--first-computer"],
+        Some("resume-open-points"),
+    );
+    let plan = events.iter().find(|line| line["type"] == "plan").unwrap();
+    assert_eq!(
+        plan["opening"],
+        json!([
+            "CortexKit is installed. Still open:",
+            "- Verify it's you",
+            "- Saved keys",
+        ]),
+        "{plan:#?}"
+    );
+    let question = events
+        .iter()
+        .find(|line| line["type"] == "question")
+        .unwrap();
+    assert_eq!(question["kind"], "confirm_plan");
+    assert_eq!(question["title"], "CortexKit is installed. Still open:");
+    assert_eq!(question["choices"][0]["label"], "Continue");
+    let summary = events
+        .iter()
+        .find(|line| line["type"] == "summary")
+        .unwrap();
+    assert_eq!(summary["unlock_after_restart"], true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_terminal_opens_with_the_administrator_points_before_asking_anything_else() {
+    use super::super::vault_password::in_terminal;
+
+    let computer = Computer::with_index("setup-open-terminal", |_| {
+        serve_signed_index(|base| setup_index(base, None))
+    });
+    let service = Service::start("setup-page", answers(GOOD)).await;
+    computer.write("proc/sys/kernel/yama/ptrace_scope", "0\n");
+    let command = computer.command("rule", Some(&service), &["setup", "--first-computer"]);
+    let (code, shown) = in_terminal(&command, &[("Choose an answer [1]:", "2\n")]);
+    assert_eq!(code, 0, "{shown}");
+    let (first_page, _) = shown.split_once("Choose an answer [1]:").unwrap();
+    let expected = [
+        "CortexKit is installed. Still open:",
+        "- Verify it's you",
+        "- Saved keys",
+        "1. Continue",
+        "2. Cancel",
+    ];
+    assert!(
+        expected.iter().all(|line| first_page.contains(line)),
+        "{first_page}"
+    );
+    assert!(!first_page.contains("This installs"), "{first_page}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_up_to_date_setup_opens_without_an_install_or_a_confirmation() {
+    let computer = Computer::with_index("setup-open-current", |_| {
+        serve_signed_index(|base| setup_index(base, None))
+    });
+    let service = Service::start("setup-current", answers(GOOD)).await;
+    computer.stream("ready", Some(&service));
+    let events = computer.stream("ready", Some(&service));
+    let plan = events.iter().find(|line| line["type"] == "plan").unwrap();
+    assert_eq!(
+        plan["opening"],
+        json!(["Everything is installed and up to date. Setup only checks it."]),
+        "{plan:#?}\n{}",
+        events[0]["log_path"]
+            .as_str()
+            .and_then(|path| fs::read_to_string(path).ok())
+            .unwrap_or_default(),
+    );
+    assert!(events.iter().all(|line| line["kind"] != "confirm_plan"));
+    let output = computer
+        .command(
+            "ready",
+            Some(&service),
+            &["setup", "--yes", "--first-computer"],
+        )
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains("Everything is installed and up to date. Setup only checks it.")
+            && !stdout.contains("This installs"),
+        "{stdout}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_says_at_its_end_that_nobody_is_signed_in() {
+    const SIGN_IN: &str = "Nobody is signed in to a CortexKit account here. Your phone and your other computers need one: `ck account login --pair`";
+    let computer = Computer::with_index("setup-signed-out", |_| {
+        serve_signed_index(|base| setup_index(base, None))
+    });
+    // One that can't say it gets no advice.
+    for (state, says) in [
+        ("not_enrolled", true),
+        ("connected", false),
+        ("offline", false),
+    ] {
+        let good = answers(GOOD);
+        let service = Service::start(
+            "setup-account",
+            Arc::new(move |name, body| match name {
+                "callosum.devices_read" => Some(json!({
+                    "hub": "self", "devices": [],
+                    "self": {"fingerprint": "local", "rendezvous": state},
+                })),
+                _ => good(name, body),
+            }),
+        )
+        .await;
+        let args = ["setup", "--yes", "--first-computer"];
+        let output = computer
+            .command("ready", Some(&service), &args)
+            .output()
+            .unwrap();
+        let shown = text(&output.stdout)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(shown.contains(SIGN_IN), says, "{state}: {shown}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_reports_a_permission_that_its_checks_restore() {
+    let computer = Computer::with_index("setup-open-restored", |_| {
+        serve_signed_index(|base| setup_index(base, None))
+    });
+    let service = Service::start("setup-restored", answers(GOOD)).await;
+    computer.stream("ready", Some(&service));
+    fs::write(computer.grant_missing(), "").unwrap();
+    let events = computer.recorded_stream(
+        "ready",
+        Some(&service),
+        &["setup", "--stream", "--first-computer"],
+        Some("resume-check-restored-grant"),
+    );
+    assert!(!computer.grant_missing().exists());
+    assert!(events.iter().all(|line| line["kind"] != "confirm_plan"));
+    let summary = events
+        .iter()
+        .find(|line| line["type"] == "summary")
+        .unwrap();
+    assert_eq!(
+        summary["repairs_found"],
+        "Setup restored permissions to use the vault."
+    );
 }
 
 /// `component`, `name` and `in_setup` of each entry.
@@ -480,6 +679,11 @@ async fn unfinished_settings_protection_is_reported_and_setup_stream_turns_it_on
     assert!(!asked.iter().any(|op| op == "config.apply"), "{asked:?}");
 
     let again = computer.stream_with("ready", Some(&service), &["setup", "--stream"]);
+    let plan = again.iter().find(|line| line["type"] == "plan").unwrap();
+    assert!(plan["opening"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("- Settings protection isn't on yet.")));
     let summary = again.iter().find(|line| line["type"] == "summary").unwrap();
     assert_eq!(
         summary["settings_protection"],

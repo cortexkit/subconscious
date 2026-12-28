@@ -353,8 +353,8 @@ async fn config_one_card_declined_here_goes_away_without_changing_the_file() {
     apply_here(&mut fixture, &card, ProviderResult::Approved)
         .await
         .unwrap();
-    let approved = fixture.owner.approved_snapshot().unwrap().modules;
-    assert_eq!(approved["a"].effective["limit"], 2);
+    let approved = fixture.owner.approved_snapshot().unwrap();
+    assert_eq!(approved.modules["a"].effective["limit"], 2);
     write(&fixture, A, "{\"limit\":4}");
     let (_, updated) = next_card(&mut fixture, Duration::from_secs(60)).await;
     assert_eq!(modules(&updated), ["a"]);
@@ -751,9 +751,9 @@ async fn config_one_card_that_no_device_can_get_stays_for_this_computer() {
     approve_here(&fixture, &renewed);
     tokio::time::sleep(Duration::from_secs(60)).await;
     assert!(shown_here(&fixture).await.is_none());
-    let approved = fixture.owner.approved_snapshot().unwrap().modules;
-    assert_eq!(approved["a"].effective["limit"], 2);
-    assert_eq!(approved["b"].effective["limit"], 3);
+    let approved = fixture.owner.approved_snapshot().unwrap();
+    assert_eq!(approved.modules["a"].effective["limit"], 2);
+    assert_eq!(approved.modules["b"].effective["limit"], 3);
 
     // "Undo" puts the file back.
     let before = read(&fixture, B);

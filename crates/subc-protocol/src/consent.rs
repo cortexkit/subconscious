@@ -296,6 +296,10 @@ pub struct ConsentResponse {
     pub base_revision: u64,
     pub input_vector: InputVector,
     pub decision: ConsentDecision,
+    /// What the device signed for this yes. Only on a yes, and only to a service that lists
+    /// [`TAKE_OVER_OP`](crate::approver::TAKE_OVER_OP).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<crate::approver::ApprovalProof>,
 }
 impl ConsentResponse {
     pub fn new(request: &ConsentRequest, decision: ConsentDecision) -> Self {
@@ -305,6 +309,7 @@ impl ConsentResponse {
             base_revision: request.base_revision,
             input_vector: request.input_vector.clone(),
             decision,
+            proof: None,
         }
     }
 

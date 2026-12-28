@@ -378,7 +378,9 @@ mod cgroup_label;
 #[cfg(all(test, unix))]
 mod config_exit_hold_tests;
 #[cfg(all(test, unix))]
-pub(crate) use config_exit_hold_tests::supervisor_with_stop_that_fails_once;
+pub(crate) use config_exit_hold_tests::{
+    supervisor_with_blocked_start, supervisor_with_stop_that_fails_once,
+};
 pub(crate) mod containment;
 #[cfg(all(test, unix))]
 mod containment_tests;
@@ -1060,7 +1062,7 @@ pub struct SupervisorHandle {
 }
 
 mod hold;
-pub(crate) use hold::HoldReason;
+pub(crate) use hold::{HoldReason, ACCOUNT_BRIDGE};
 
 impl SupervisorHandle {
     pub(crate) fn module_is_gated(&self, module: &str) -> bool {

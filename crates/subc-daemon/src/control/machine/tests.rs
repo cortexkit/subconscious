@@ -93,3 +93,66 @@ async fn repeated_machine_replaced_retries_a_failed_module_stop() {
     assert_eq!(frames[1].header.ty, FrameType::Response);
     responder.await.unwrap();
 }
+
+#[tokio::test]
+async fn machine_account_told_replies_before_starting_the_other_parts() {
+    let scratch = cortexkit_test_support::ScratchDir::new("machine-account-reply");
+    let id = crate::machine_id::MachineId::parse("0123456789abcdef0123456789abcdef").unwrap();
+    let copy = Arc::new(MachineCopy::load(
+        scratch.join("machine-id.system"),
+        id,
+        Ok(Some("here")),
+    ));
+    copy.replaced(1, true).unwrap();
+    copy.begin(MachineDecision::ReplacesOld, 2).unwrap();
+    copy.finish(3).unwrap();
+    let mut supervisor = SupervisorHandle::new();
+    supervisor.machine_copy = Some(copy);
+    let handler = ControlHandler::default().with_supervisor(supervisor);
+    let (mut starting, allow_start, responder) = crate::supervise::supervisor_with_blocked_start(
+        &handler.supervisor,
+        handler.registry.clone(),
+    );
+    let connection_id = ConnectionId::new(1);
+    let nonce = "launch-nonce";
+    handler
+        .supervisor
+        .set_spawn_nonce(ACCOUNT_BRIDGE, nonce.into());
+    handler
+        .supervisor
+        .set_reserved_nonce(ACCOUNT_BRIDGE, nonce.into());
+    handler
+        .hello_launch_nonces
+        .lock()
+        .unwrap()
+        .record(connection_id, Some(nonce));
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<crate::router::OutboundFrame>(8);
+    let ctx = RouteCtx {
+        connection_id,
+        egress: crate::FrameSink::new(tx),
+    };
+    let handling = tokio::spawn(async move {
+        handler
+            .handle_machine(
+                &ctx,
+                request(serde_json::json!({"op":ACCOUNT_TOLD,"counts_since_ms":3})),
+                ACCOUNT_TOLD,
+            )
+            .await
+            .unwrap()
+    });
+    let outbound = tokio::select! {
+        frame = rx.recv() => frame.unwrap(),
+        _ = &mut starting => panic!("a part was started before Connected Devices received the reply"),
+    };
+    assert_eq!(outbound.frame.header.ty, FrameType::Response);
+    outbound.flushed.unwrap().send(()).unwrap();
+    starting.await.unwrap();
+    assert!(tokio::time::timeout(Duration::from_secs(2), handling)
+        .await
+        .unwrap()
+        .unwrap()
+        .is_empty());
+    allow_start.send(()).unwrap();
+    responder.await.unwrap();
+}

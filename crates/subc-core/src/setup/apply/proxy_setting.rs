@@ -11,7 +11,7 @@ use subc_daemon::proxy_setting::{self, ProxySetting};
 use super::{config::ConfigChange, Inventory, SetupBackend};
 use crate::setup::{
     install_journal::bootstrap::FileRecovery,
-    owner_control::protection::{Approval, WAITS},
+    owner_control::protection::{Approval, SETTINGS_MOVED, WAITS},
     presentation,
     proxy::{Found, ToSave, SIGN_IN_ISNT_SAVED},
 };
@@ -171,6 +171,9 @@ impl SetupBackend {
                 match control.map(|control| control.approve_files(Some(&question), &[])) {
                     None => Some("Nobody could be asked about the proxy.".into()),
                     Some(Approval::Refused(reason)) => Some(reason),
+                    Some(Approval::SettingsMoved) => {
+                        Some(format!("{SETTINGS_MOVED} Run ck setup again."))
+                    }
                     Some(Approval::Waits) => {
                         self.inventory.commit_transaction(&mut FileRecovery)?;
                         presentation::important(WAITS);

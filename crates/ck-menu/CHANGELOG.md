@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.11
+
+- The menu shows the CortexKit logo. On macOS, it matches the other menu bar icons even when it shows a blue update dot or an orange attention mark.
+
 ## 0.1.10
 
 - The menu starts one `ck` instead of two each time it reads the state. With an older `ck`, it still starts both.

@@ -58,6 +58,7 @@ impl Drop for Rig {
 fn config_store_disk_reads_normal_file_and_preserves_absence() {
     let rig = Rig::new();
     assert_eq!(read(&rig.path()).unwrap(), None);
+    assert!(matches_digest(&rig.path(), None).unwrap());
     rig.file(super::super::STORE_FILE)
         .write_all(b"ordinary store bytes")
         .unwrap();
@@ -65,6 +66,17 @@ fn config_store_disk_reads_normal_file_and_preserves_absence() {
         read(&rig.path()).unwrap(),
         Some(b"ordinary store bytes".to_vec())
     );
+    assert!(matches_digest(
+        &rig.path(),
+        Some(super::super::hash(b"ordinary store bytes"))
+    )
+    .unwrap());
+    assert!(!matches_digest(
+        &rig.path(),
+        Some(super::super::hash(b"different store bytes"))
+    )
+    .unwrap());
+    assert!(!matches_digest(&rig.path(), None).unwrap());
 }
 
 #[test]
@@ -76,6 +88,10 @@ fn config_store_disk_refuses_symlink_as_unverified() {
     #[cfg(windows)]
     std::os::windows::fs::symlink_file(rig.0.join("target"), rig.path()).unwrap();
     assert!(read(&rig.path()).is_err());
+    assert!(matches!(
+        matches_digest(&rig.path(), None),
+        Err(ReadError::Refused(_))
+    ));
     rig.assert_unverified();
 }
 
@@ -89,7 +105,87 @@ fn config_store_disk_refuses_one_byte_over_limit_as_unverified() {
         .unwrap_err()
         .to_string()
         .contains("64 MiB"));
+    assert!(matches!(
+        matches_digest(&rig.path(), None),
+        Err(ReadError::Refused(_))
+    ));
     rig.assert_unverified();
+}
+
+#[test]
+fn config_store_disk_digest_refuses_length_changed_during_read() {
+    for changed in [2, 8] {
+        let rig = Rig::new();
+        let mut writer = rig.file(super::super::STORE_FILE);
+        writer.write_all(b"store").unwrap();
+        let file = open_checked(&rig.path()).unwrap().unwrap();
+        let result = read_opened(file, |reader| {
+            let result = read_digest(reader)?;
+            writer.set_len(changed)?;
+            Ok(result)
+        });
+        assert!(
+            matches!(result, Err(ReadError::Refused(error)) if error == "store changed or exceeded its read limit")
+        );
+    }
+}
+
+#[test]
+fn config_store_disk_digest_sees_shortened_bytes_on_open_handle() {
+    let rig = Rig::new();
+    let mut writer = rig.file(super::super::STORE_FILE);
+    writer.write_all(b"store").unwrap();
+    let file = open_checked(&rig.path()).unwrap().unwrap();
+    writer.set_len(2).unwrap();
+    let digest = read_opened(file, read_digest).unwrap();
+    assert_eq!(digest, super::super::hash(b"st"));
+    assert!(!matches_digest(&rig.path(), Some(super::super::hash(b"store"))).unwrap());
+}
+
+#[test]
+fn config_store_disk_digest_still_limits_bytes_if_file_grows_after_open() {
+    let rig = Rig::new();
+    let writer = rig.file(super::super::STORE_FILE);
+    let file = open_checked(&rig.path()).unwrap().unwrap();
+    writer.set_len(STORE_BYTE_LIMIT as u64 + 1).unwrap();
+    let result = read_opened(file, |reader| {
+        let result = read_digest(reader)?;
+        assert_eq!(result.0, STORE_BYTE_LIMIT as u64);
+        Ok(result)
+    });
+    assert!(
+        matches!(result, Err(ReadError::Refused(error)) if error == "store changed or exceeded its read limit")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn config_store_disk_digest_uses_open_handle_after_path_replacement() {
+    for replace_with_link in [false, true] {
+        let rig = Rig::new();
+        rig.file(super::super::STORE_FILE)
+            .write_all(b"opened")
+            .unwrap();
+        let file = open_checked(&rig.path()).unwrap().unwrap();
+        fs::rename(rig.path(), rig.0.join("opened")).unwrap();
+        if replace_with_link {
+            std::os::unix::fs::symlink(rig.0.join("opened"), rig.path()).unwrap();
+        } else {
+            rig.file(super::super::STORE_FILE)
+                .write_all(b"replacement")
+                .unwrap();
+        }
+        let digest = read_opened(file, read_digest).unwrap();
+        assert_eq!(digest, super::super::hash(b"opened"));
+        if replace_with_link {
+            assert!(matches!(
+                matches_digest(&rig.path(), Some(digest)),
+                Err(ReadError::Refused(_))
+            ));
+        } else {
+            assert!(!matches_digest(&rig.path(), Some(digest)).unwrap());
+        }
+    }
 }
 
 #[cfg(unix)]

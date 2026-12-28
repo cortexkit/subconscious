@@ -24,6 +24,11 @@ pub(crate) const REPLACED_COMPUTER: Definition = Definition::new(
     Group::OTHER,
     REPLACED_COMPUTER_MESSAGE,
 );
+pub(crate) const COMPUTER_NEEDS_SIGN_IN: Definition = Definition::new(
+    subc_control::machine::COMPUTER_NEEDS_SIGN_IN,
+    Group::OTHER,
+    subc_control::machine::COMPUTER_NEEDS_SIGN_IN_SENTENCE,
+);
 
 pub(crate) const UPDATE_CUT_OFF: Definition = Definition::new(
     "update_cut_off",
@@ -220,6 +225,7 @@ pub(crate) mod tests {
         const LIST: StaticCauseList = StaticCauseList::new(
             OWNER,
             &[
+                COMPUTER_NEEDS_SIGN_IN,
                 CONTINUE_NO_PROGRESS,
                 COPIED_COMPUTER,
                 MODULE_NOT_STOPPED,

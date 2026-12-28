@@ -98,8 +98,10 @@ impl Service for Running {
         match self.local().await?.machine_finish().await {
             Ok(()) => Ok(()),
             Err(error) => {
-                self.after_all(error, |status| status.state == MachineState::Ok)
-                    .await
+                self.after_all(error, |status| {
+                    status.state == MachineState::Ok || status.state.needs_sign_in()
+                })
+                .await
             }
         }
     }
@@ -108,14 +110,21 @@ impl Service for Running {
         match self.local().await?.machine_drop().await {
             Ok(()) => Ok(()),
             Err(error) => {
-                self.after_all(error, |status| !waits_for_the_vault(status))
-                    .await
+                self.after_all(error, |status| {
+                    !waits_for_the_vault(status) && !status.state.needs_sign_in()
+                })
+                .await
             }
         }
     }
 
-    fn wait_for_modules(&mut self, seen: &mut dyn FnMut(&StackResult)) -> StackResult {
+    fn wait_for_modules(
+        &mut self,
+        sign_in: bool,
+        seen: &mut dyn FnMut(&StackResult),
+    ) -> StackResult {
         block_in_place(|| match Stack::current(self.subc.as_deref()) {
+            Ok(stack) if sign_in => stack.wait_for_sign_in_modules(START_TIMEOUT, seen),
             Ok(stack) => stack.wait_for_modules(START_TIMEOUT, seen),
             Err(error) => StackResult::refused(error),
         })

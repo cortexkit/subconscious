@@ -20,6 +20,7 @@ mod parsed_daemons;
 mod records;
 mod release_settings;
 mod releases;
+mod shared;
 mod stored_snapshot;
 #[cfg(feature = "test-support")]
 pub mod testing;
@@ -29,6 +30,7 @@ mod tests;
 pub use records::*;
 pub use release_settings::*;
 pub use releases::*;
+pub use shared::Shared;
 pub use stored_snapshot::StoredSnapshot;
 
 use hmac::{Hmac, Mac};
@@ -635,12 +637,13 @@ impl ConfigStore {
             .is_some_and(|k| k.anchor.current.is_none() && k.anchor.high_water > 0)
         {
             if let Some(bytes) = &bytes {
-                if let Ok(envelope) = serde_json::from_slice::<Envelope>(bytes) {
+                if let Ok(mut envelope) = serde_json::from_slice::<Envelope>(bytes) {
                     if envelope.format_version == STORE_FORMAT_VERSION
                         && !envelope.body.requires_anchor()
                         && envelope.revision == key.as_ref().unwrap().anchor.high_water
                         && envelope.valid_mac(&key.as_ref().unwrap().key, bytes)
                     {
+                        envelope.body.share_snapshots();
                         self.envelope = envelope;
                     }
                 }
@@ -985,8 +988,8 @@ impl ConfigStore {
         }
         #[cfg(test)]
         self.observe_io_thread("store_hash");
-        let unchanged = match disk::read(&self.path()) {
-            Ok(bytes) => bytes.as_deref().map(hash) == self.expected_digest,
+        let unchanged = match disk::matches_digest(&self.path(), self.expected_digest) {
+            Ok(unchanged) => unchanged,
             Err(disk::ReadError::Io(error)) => return Err(StoreError::unread(error)),
             Err(disk::ReadError::Refused(_)) => false,
         };
@@ -1387,7 +1390,10 @@ impl ConfigStore {
             }
             return Err(error.into());
         }
-        self.expected_digest = Some(hash(&bytes));
+        let digest = hash(&bytes);
+        // Anchor retry re-reads the durable file. It does not need the write buffer.
+        drop(bytes);
+        self.expected_digest = Some(digest);
         self.state = if sealed || envelope.body.stamped {
             StoreState::Stamped
         } else {
@@ -1399,7 +1405,7 @@ impl ConfigStore {
             self.pending_anchor = Some((
                 StoreAnchor {
                     revision,
-                    sha256: hash(&bytes),
+                    sha256: digest,
                 },
                 self.envelope.body.requires_anchor(),
             ));
@@ -1521,8 +1527,10 @@ impl ConfigStore {
         entry.generation.id = id;
         entry.bind_project_bases(&self.envelope.body);
         entry.initialize_project_outcomes();
-        entry.configuration.share_with(&approved);
         let mut body = self.envelope.body.clone();
+        let mut approved = approved;
+        body.share_snapshot(&mut approved);
+        body.share_entry(&mut entry, &approved);
         if let Some(floor) = floor {
             body.raise_version_floor(floor);
         }
@@ -1614,11 +1622,13 @@ impl ConfigStore {
             }
             body.releases = records;
         }
-        body.generations.insert(id, entry);
+        body.generations.insert(id, entry.into());
         body.fail_projects_on_rejected_bases();
         body.observed = if kind == CommitKind::Unstamp {
             None
         } else {
+            let mut observed = observed;
+            body.share_snapshot(&mut observed);
             Some(observed)
         };
         if kind == CommitKind::Stamp {
@@ -1712,7 +1722,8 @@ impl ConfigStore {
                 },
             ));
         }
-        body.generations.insert(1, entry);
+        entry.configuration.share_with(&body.approved);
+        body.generations.insert(1, entry.into());
         body.prune(now_ms);
         self.pending_anchor = None;
         self.pending_prior_anchor = None;
@@ -1734,7 +1745,9 @@ impl ConfigStore {
     pub fn observe(&mut self, snapshot: Snapshot) -> Result<bool, StoreError> {
         self.delivery_ready()?;
         let mut body = self.envelope.body.clone();
-        body.observed = Some(snapshot.into());
+        let mut snapshot = snapshot.into();
+        body.share_snapshot(&mut snapshot);
+        body.observed = Some(snapshot);
         let changed = body.rebase_proposal()?;
         let identity_changed = body.proposal != self.envelope.body.proposal;
         if self.state == StoreState::Stamped && identity_changed {
@@ -1811,7 +1824,9 @@ impl ConfigStore {
             adopted = true;
         }
         if adopted {
-            body.observed = Some(observed.to_store()?.into());
+            let mut observed = observed.to_store()?.into();
+            body.share_snapshot(&mut observed);
+            body.observed = Some(observed);
             let changed = body.rebase_proposal()?;
             self.publish(body, false, wall_time_ms())?;
             if changed {

@@ -513,7 +513,7 @@ fn config_placement_release_refuses_op_and_persisted_development_identity() {
         let mut state = owner.lock().unwrap();
         let body = state.store.body().unwrap();
         let approved = body.approved.clone();
-        let mut entry = body.generations[&1].clone();
+        let mut entry = body.generations[&1].as_ref().clone();
         let mut snapshot = GateSnapshot::from_store(&approved).unwrap();
         let key = InputKey::Program {
             module: "a".into(),
@@ -564,7 +564,7 @@ fn config_placement_channel_is_refused_for_non_development_commits() {
     let mut state = owner.lock().unwrap();
     let body = state.store.body().unwrap();
     let approved = body.approved.clone();
-    let mut entry = body.generations[&1].clone();
+    let mut entry = body.generations[&1].as_ref().clone();
     entry.generation.approval_channel = subc_config::ApprovalChannel::DevelopmentPlacement;
     for kind in [
         crate::config_store::CommitKind::Stamp,

@@ -125,6 +125,8 @@ fn run_terminal(command: &Command) -> (u32, String) {
             builder.env(name, value);
         }
     }
+    // These tests are offline, and Windows PowerShell can take ten seconds to say so.
+    builder.env("CK_TEST_POWERSHELL", "no-downloader-here.exe");
     let mut reader = pair.master.try_clone_reader().unwrap();
     #[cfg(windows)]
     let mut writer = pair.master.take_writer().unwrap();

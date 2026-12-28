@@ -406,6 +406,10 @@ pub struct PresenceReply {
     /// Fingerprint of the answering device on an any-device verification or decline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
+    /// What the device signed for this yes. Only on a yes, and only to a service that lists
+    /// [`TAKE_OVER_OP`](crate::approver::TAKE_OVER_OP).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<crate::approver::ApprovalProof>,
 }
 
 impl PresenceReply {
@@ -415,6 +419,7 @@ impl PresenceReply {
             outcome,
             reason,
             device: None,
+            proof: None,
         }
     }
 }
@@ -438,6 +443,10 @@ pub struct PresenceReviewAnswer {
     op: PresenceReviewAnswerOp,
     pub request_id: String,
     pub review_digest: String,
+    /// What the device signed for this yes. Only on a yes, and only to a service that lists
+    /// [`TAKE_OVER_OP`](crate::approver::TAKE_OVER_OP).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<crate::approver::ApprovalProof>,
     #[serde(flatten)]
     pub outcome: PresenceReviewOutcome,
 }
@@ -448,6 +457,7 @@ impl PresenceReviewAnswer {
             op: PresenceReviewAnswerOp::Op,
             request_id,
             review_digest,
+            proof: None,
             outcome,
         }
     }
@@ -1116,6 +1126,15 @@ pub struct OperatorConfirmRequest {
         skip_serializing_if = "Option::is_none"
     )]
     pub review: Option<Value>,
+    /// The pairing that the person confirms with this question. Only from Connected Devices,
+    /// and only to a service that lists [`TAKE_OVER_OP`](crate::approver::TAKE_OVER_OP).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver_pairing: Option<crate::approver::ApproverPairing>,
+    /// The fingerprint of the approval key of Alfonso on this computer that the person
+    /// confirms with this question, 64 lowercase hex digits. After the yes, the service takes
+    /// exactly this key if it is offered within ten minutes. Rules as for `approver_pairing`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver_key: Option<String>,
     /// Where the question must be answered. Absent means wherever the service
     /// may ask, paired devices included.
     ///
@@ -1147,6 +1166,8 @@ impl OperatorConfirmRequest {
             kind: None,
             operation: None,
             review: None,
+            approver_pairing: None,
+            approver_key: None,
             answer_at: None,
         }
     }

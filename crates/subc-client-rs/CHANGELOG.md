@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.42
+
+- **For Connected Devices:** `ModuleHandle::approver_take_over`, `approver_offer`, `approver_end` and `approver_announced` tell the service which keys may approve on this computer, and `supports_approver_keys` says whether it keeps that list. `OperatorQuestion::approver_pairing` and `approver_key` go with the question of a pairing or an enrollment. `ModuleHandler::presence_review_request_with_proof` can add what the device signed; the answers to `presence.request` and to a settings card have the member `proof`.
+
 ## 0.52.41
 
 - Cards that wait until a person answers (`consent/v1` with `waits: true`) have 24 slots of their own in a module. A few open ones no longer keep "Verify it's you" and other questions of the service from being handled.

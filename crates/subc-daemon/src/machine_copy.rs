@@ -142,18 +142,33 @@ impl MachineCopy {
     }
 
     pub(crate) fn hold(&self) -> Option<crate::supervise::HoldReason> {
-        self.launch_hold().1
+        self.computer_hold(self.record().as_ref())
+    }
+
+    fn computer_hold(&self, record: Option<&Record>) -> Option<crate::supervise::HoldReason> {
+        use crate::supervise::HoldReason;
+        match self.state(record) {
+            MachineState::Copied => Some(HoldReason::CopiedComputer),
+            MachineState::Replaced => Some(HoldReason::ReplacedComputer),
+            state if state.needs_sign_in() => Some(HoldReason::ComputerNeedsSignIn),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn module_hold(&self, module: &str) -> Option<crate::supervise::HoldReason> {
+        self.launch_hold(module).1
     }
 
     /// Keep a replacement from being published between the final check and
     /// process creation. Anything already spawned is handled by the drain.
-    pub(crate) fn launch_hold(&self) -> (impl Sized + '_, Option<crate::supervise::HoldReason>) {
+    pub(crate) fn launch_hold(
+        &self,
+        module: &str,
+    ) -> (impl Sized + '_, Option<crate::supervise::HoldReason>) {
         let stored = self.record();
-        let hold = match self.state(stored.as_ref()) {
-            MachineState::Copied => Some(crate::supervise::HoldReason::CopiedComputer),
-            MachineState::Replaced => Some(crate::supervise::HoldReason::ReplacedComputer),
-            _ => None,
-        };
+        let hold = self
+            .computer_hold(stored.as_ref())
+            .filter(|hold| hold.holds(module));
         (stored, hold)
     }
 
@@ -250,38 +265,51 @@ impl MachineCopy {
         .map(drop)
     }
 
-    pub(crate) fn drop_decision(&self) -> Result<(), Refusal> {
-        if self
-            .record()
-            .as_ref()
-            .and_then(Record::vault_step)
-            .is_none()
-        {
-            return Ok(());
+    /// Returns whether dropping the decision put the entire computer back on hold.
+    pub(crate) fn drop_decision(&self) -> Result<bool, Refusal> {
+        let stored = self.record();
+        let held = self.state(stored.as_ref()).needs_sign_in();
+        if !held && stored.as_ref().and_then(Record::vault_step).is_none() {
+            return Ok(false);
         }
+        drop(stored);
         self.change(|record| {
             record.clear_pending();
             Ok(true)
-        })
-        .map(drop)
+        })?;
+        Ok(held)
     }
 
-    pub(crate) fn account_told(&self, counts_since_ms: u64) -> Result<(), Refusal> {
-        self.change(|record| {
+    /// Returns whether the account acknowledgement released the computer hold.
+    pub(crate) fn account_told(&self, counts_since_ms: u64) -> Result<bool, Refusal> {
+        {
+            let stored = self.record();
+            let Some(record) = stored.as_ref() else {
+                return match record::read(&self.path) {
+                    Ok(None) => Err(Refusal::Changed),
+                    _ => Err(Refusal::Unavailable),
+                };
+            };
             if record.counts_since_ms != Some(counts_since_ms) {
                 return Err(Refusal::Changed);
             }
-            if record
+            if !record
                 .pending()
                 .is_some_and(|pending| pending.step == MachineStep::Account)
             {
-                record.clear_pending();
-                Ok(true)
-            } else {
-                Ok(false)
+                return Ok(false);
             }
+        }
+        let mut released = false;
+        self.change(|record| {
+            released = self.state(Some(record)).needs_sign_in();
+            record.clear_pending();
+            if released {
+                record.clear_replaced();
+            }
+            Ok(true)
         })
-        .map(drop)
+        .map(|_| released)
     }
 
     pub(crate) fn replaced(&self, at_ms: u64, same_key: bool) -> Result<bool, Refusal> {
@@ -289,6 +317,13 @@ impl MachineCopy {
             .checked_add(1)
             .ok_or(Refusal::InvalidReplacementTime)?;
         self.change(|record| {
+            if self.state(Some(record)).needs_sign_in()
+                && record
+                    .counts_since_ms
+                    .is_some_and(|current| at_ms <= current)
+            {
+                return Err(Refusal::Changed);
+            }
             if record
                 .replaced()
                 .is_some_and(|previous| previous.at_ms >= at_ms)
@@ -300,6 +335,12 @@ impl MachineCopy {
                 .is_some_and(|current| current > at_ms)
             {
                 return Err(Refusal::Changed);
+            }
+            if record
+                .pending()
+                .is_some_and(|pending| pending.step == MachineStep::Account)
+            {
+                record.clear_pending();
             }
             record.set_replaced(MachineReplacement { at_ms, same_key });
             Ok(true)
@@ -330,6 +371,9 @@ impl MachineCopy {
 fn state(current: Option<&str>, record: Option<&Record>) -> MachineState {
     match (current, record) {
         (Some(current), Some(record)) if record.system != current => MachineState::Copied,
+        (Some(_), Some(record)) if record.needs_sign_in() => {
+            MachineState::Unknown(subc_control::machine::NEEDS_SIGN_IN.into())
+        }
         (_, Some(record)) if record.replaced().is_some() => MachineState::Replaced,
         (None, _) => MachineState::NoSystemId,
         _ => MachineState::Ok,

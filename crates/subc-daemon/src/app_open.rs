@@ -2027,6 +2027,7 @@ pub(crate) fn windows_app_environment(
                 root.join("System32"),
                 root.clone(),
                 root.join("System32").join("Wbem"),
+                subc_os::windows_spawn::powershell_folder(&root),
             ])
             .map_err(std::io::Error::other)
         })

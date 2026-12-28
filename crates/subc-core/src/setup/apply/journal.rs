@@ -2080,6 +2080,205 @@ mod removal_tests {
         }
     }
 
+    fn setup_with_stale_approval(refusals: usize, wider: bool, finishes: bool) -> String {
+        use crate::setup::{
+            owner_control::tests::{
+                exchange_before_reply, exchange_unless_closed, script, ModuleControl,
+            },
+            presentation::{
+                self, ScreenRenderer, SetupEvent, SetupLog, SetupPart, TerminalRenderer,
+            },
+        };
+        use std::{
+            sync::{Arc, Mutex},
+            time::Instant,
+        };
+        use subc_protocol::FrameType;
+
+        let root = ScratchDir::new("setup-replan");
+        let part = Component::Occipital;
+        let mut backend = choice_fixture(&root, &[part]);
+        let before = fs::read(&backend.paths.config_path).unwrap();
+        let connection = root.join("c.json");
+        let service = script(&connection, &root.join("s"), move |mut stream| {
+            Box::pin(async move {
+                let mut stale_since: Option<Instant> = None;
+                for attempt in 0..refusals.saturating_add(usize::from(finishes || wider)) {
+                    let digest = format!("sha256:{:064x}", attempt + 1);
+                    let mut changes = json!({
+                        "fields": [], "affected_projects": [], "policy_changes": [],
+                        "launch_manifests": {"occipital": {"new": null}}, "apply_plan": {}
+                    });
+                    if wider && attempt == refusals {
+                        changes["launch_manifests"]["insula"] = json!({"new": null});
+                    }
+                    let asked = exchange_unless_closed(
+                        &mut stream,
+                        json!({"op": "config.plan"}),
+                        FrameType::Response,
+                        json!({"op": "config.plan", "view": {"digest": digest,
+                            "base_revision": attempt, "plan": {"changeset": changes}}}),
+                        || {
+                            if let Some(sent_stale) = stale_since.filter(|_| finishes) {
+                                assert!(
+                                    sent_stale.elapsed() >= Duration::from_millis(250),
+                                    "Setup did not wait for the settings to settle"
+                                );
+                            }
+                        },
+                    )
+                    .await;
+                    if !asked {
+                        assert!(!finishes && !wider, "Setup gave up after {attempt} plans");
+                        return;
+                    }
+                    let (op, frame, reply) = if wider && attempt == refusals {
+                        (
+                            "config.plan_discard",
+                            FrameType::Response,
+                            json!({"op": "config.plan_discard"}),
+                        )
+                    } else if attempt < refusals {
+                        (
+                            "config.apply",
+                            FrameType::Error,
+                            json!({"code": "plan_stale", "message": "reviewed inputs or generation changed; plan again"}),
+                        )
+                    } else {
+                        (
+                            "config.apply",
+                            FrameType::Response,
+                            json!({"op": "config.apply", "generation": 2}),
+                        )
+                    };
+                    exchange_before_reply(
+                        &mut stream,
+                        json!({"op": op, "digest": digest}),
+                        frame,
+                        reply,
+                        || stale_since = Some(Instant::now()),
+                    )
+                    .await;
+                }
+                assert!(subc_transport::read_frame(&mut stream)
+                    .await
+                    .unwrap()
+                    .is_none());
+            })
+        });
+        backend.module_control = Some(ModuleControl::new(Some(&connection), "ck setup").unwrap());
+        let plan = removal_plan(&[part]);
+        let work = approved::Work {
+            removals: [part].into(),
+            ..Default::default()
+        };
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let collected = events.clone();
+        let result = presentation::with_test_listener(
+            Arc::new(move |event| {
+                collected.lock().unwrap().push(event);
+            }),
+            || {
+                presentation::emit(SetupEvent::Started {
+                    parts: vec![SetupPart {
+                        component: part,
+                        name: part.to_string(),
+                        planned: "remove".into(),
+                        download_bytes: 0,
+                        limit: None,
+                        action: "remove",
+                        version: None,
+                        from_version: None,
+                    }],
+                    total_download_bytes: 0,
+                    dry_run: false,
+                    removing: false,
+                });
+                let result = backend.execute_approved(
+                    &plan,
+                    work,
+                    vec![],
+                    &mut vec![],
+                    &mut || Ok(()),
+                    None,
+                );
+                presentation::emit(SetupEvent::Summary {
+                    settings_path: backend.paths.config_path.clone(),
+                });
+                result
+            },
+        );
+        drop(backend.module_control.take());
+        let mut terminal = TerminalRenderer::new(
+            Vec::new(),
+            SetupLog::at(root.join("setup.log")).unwrap(),
+            false,
+            false,
+            false,
+        );
+        let mut screen = ScreenRenderer::new(SetupLog::at(root.join("screen.log")).unwrap(), false);
+        let events = std::mem::take(&mut *events.lock().unwrap());
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, SetupEvent::Prompt { .. }))
+                .count(),
+            1,
+            "{events:?}"
+        );
+        for event in events {
+            screen.handle(event.clone());
+            terminal.handle(event);
+        }
+        let output = String::from_utf8(terminal.output().clone()).unwrap();
+        assert_eq!(result.is_ok(), finishes, "{result:?}\n{output}");
+        service.join().unwrap();
+        let (_, config) = subc_jsonc::read_document(&backend.paths.config_path).unwrap();
+        assert_eq!(config["modules"].get("occipital").is_none(), finishes);
+        if !finishes {
+            assert_eq!(fs::read(&backend.paths.config_path).unwrap(), before);
+            let closing = screen.closing_lines(false).join("\n");
+            assert!(
+                !closing.contains("parts are installed and healthy"),
+                "{closing}"
+            );
+        }
+        for path in components::installation_binary_paths(part, &backend.paths.binary_home) {
+            assert_eq!(path.exists(), !finishes, "{}", path.display());
+        }
+        assert!(
+            !crate::setup::install_journal::Journal::exists(backend.inventory.manifest()).unwrap()
+        );
+        output
+    }
+
+    #[test]
+    fn setup_finishes_when_an_identical_plan_was_stale_for_a_while() {
+        for refusals in [1, 4] {
+            let output = setup_with_stale_approval(refusals, false, true);
+            assert!(output.contains("Done."), "{output}");
+        }
+    }
+
+    #[test]
+    fn setup_stops_when_plans_stay_stale_and_does_not_count_unchecked_parts() {
+        let output = setup_with_stale_approval(usize::MAX, false, false);
+        assert!(output.contains("CortexKit's settings changed while Setup was running. Nothing was changed. Run ck setup again."), "{output}");
+        assert!(
+            !output.contains("plan_stale") && !output.contains("Not finished:"),
+            "{output}"
+        );
+    }
+
+    #[test]
+    fn setup_discards_a_wider_replan_and_requests_a_new_run_for_approval() {
+        let output = setup_with_stale_approval(1, true, false);
+        assert!(
+            output.contains("Nothing was changed. Run ck setup again."),
+            "{output}"
+        );
+    }
+
     const UNRELATED_ENTRY: &str =
         "    \"insula\": {\"program\": \"retained\", /* keep this too */ \"extra\": true}";
     fn config_fixture() -> String {

@@ -1,0 +1,24 @@
+ ◆ CortexKit setup                                                              
+────────────────────────────────────────────────────────────────────────────────
+                                                                                
+  This removes CortexKit Stack (5 modules).                                     
+                                                                                
+  - CortexKit (subconscious)               will remove                          
+  - Credential Vault (claustrum)           will remove                          
+  - Model Runner (broca)                   will remove                          
+  - Browser and Computer Use (cerebellum)  will remove                          
+  - Agent Coordination (prefrontal)        will remove                          
+  - Service Connections (plexus)           will remove                          
+                                                                                
+  ╭─ Remove CortexKit? ──────────────────────────────────────────────────────╮  
+  │                                                                          │  
+  │  Your chats, settings and vault stay on this computer.                   │  
+  │                                                                          │  
+  │  ❯ Remove                                                                │  
+  │    Cancel                                                                │  
+  │                                                                          │  
+  ╰──────────────────────────────────────────────────────────────────────────╯  
+                                                                                
+                                                                                
+────────────────────────────────────────────────────────────────────────────────
+  ↑↓  choose    ⏎  select                                                       

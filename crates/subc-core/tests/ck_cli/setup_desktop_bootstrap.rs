@@ -57,6 +57,8 @@ fn configure(command: &mut Command, root: &Path, index: &SignedIndex) {
     command
         .env("HOME", root.join("home"))
         .env("USERPROFILE", root.join("home"))
+        .env("SHELL", "/bin/bash")
+        .env("ZDOTDIR", root.join("zdotdir"))
         .env("XDG_DATA_HOME", root.join("data"))
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_STATE_HOME", root.join("state"))

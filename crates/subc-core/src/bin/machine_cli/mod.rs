@@ -296,6 +296,11 @@ async fn held_with_health(client: &mut CkClient, rows: &[Value]) -> Option<Held>
     if rows.iter().all(|row| row["status"] == "ok") {
         return None;
     }
+    held(client).await
+}
+
+/// Whether the service starts nothing on this computer, over an open connection.
+pub(super) async fn held(client: &mut CkClient) -> Option<Held> {
     let request = subc_control::machine::MachineStatusRequest::new();
     let status = client.rpc_value_with_timeout(request, LOOK).await.ok()?;
     Held::from_state(&serde_json::from_value(status["state"].clone()).ok()?)

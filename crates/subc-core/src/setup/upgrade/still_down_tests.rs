@@ -404,12 +404,15 @@ struct CopiedComputer;
 
 impl CommandRunner for CopiedComputer {
     fn run(&mut self, _: &str, args: &[String]) -> Result<CommandResult, String> {
-        assert_eq!(args, ["--json", "module", "list"]);
+        let stdout = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            ["--json", "module", "list"] => json!({"modules": [{"module_id": "claustrum",
+                "state": "stopped", "stopped": {"code": "copied_computer", "message": "Why."}}]}),
+            ["--json", "catalog"] => json!([]),
+            _ => panic!("nothing else is asked or done: {args:?}"),
+        };
         Ok(CommandResult {
             success: true,
-            stdout: json!({"modules": [{"module_id": "claustrum", "state": "stopped",
-                "stopped": {"code": "copied_computer", "message": "Why."}}]})
-            .to_string(),
+            stdout: stdout.to_string(),
             ..Default::default()
         })
     }
@@ -419,6 +422,7 @@ impl CommandRunner for CopiedComputer {
 #[test]
 fn an_update_of_a_copied_computer_gives_no_advice_about_the_vault() {
     let mut update = begun(&[(0, Some(HEALTHY))]);
+    update.backend.health_before = Default::default();
     update.backend.runner = Box::new(CopiedComputer);
     let printed = update.backend.lines.printed.len();
     let target = update.target;

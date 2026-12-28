@@ -289,6 +289,13 @@ async fn a_choice_can_be_taken_back_and_keep_both_changes_nothing_yet() {
         said.out
     );
     assert!(local.machine_status().await.unwrap().pending.is_none());
+    let said = rig.say("machine undecide", "").await;
+    assert_eq!(said.code, 0, "{}", said.err);
+    assert!(
+        said.out.starts_with("There was no choice to take back."),
+        "{}",
+        said.out
+    );
 
     let before = fs::read(record(rig.root.path())).unwrap();
     let said = rig.say("machine keep-both", "").await;
@@ -300,6 +307,27 @@ async fn a_choice_can_be_taken_back_and_keep_both_changes_nothing_yet() {
     );
     assert_eq!(fs::read(record(rig.root.path())).unwrap(), before);
     rig.never_started();
+}
+
+/// The vault's own command can't say it: it only finds no vault that answers.
+#[tokio::test]
+async fn a_person_reads_first_that_nothing_runs_here_also_before_another_programs_words() {
+    for (replaced, line) in [(false, COPIED), (true, REPLACED)] {
+        let rig = Rig::held(replaced).await;
+        let said = rig.say("auth status", "").await;
+        assert_eq!(said.out.trim(), "Vault is reachable");
+        assert_eq!(said.err, "", "a script gets the command's own words only");
+
+        let mut command = isolated(common::ckdev_ck(), rig.root.path());
+        command.args(["auth", "status"]);
+        let screen =
+            tokio::task::spawn_blocking(move || common::terminal::screen(command.as_std()))
+                .await
+                .unwrap();
+        let text = screen.screen().contents();
+        assert!(text.starts_with(line), "{text}");
+        assert!(text.trim_end().ends_with("Vault is reachable"), "{text}");
+    }
 }
 
 #[tokio::test]

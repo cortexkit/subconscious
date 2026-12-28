@@ -276,7 +276,11 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
         return Ok(());
     }
     if let Command::External { domain, tail } = &args.command {
-        let cache = ckni || !tail.iter().any(|arg| arg == "--help" || arg == "-h");
+        let help = tail.iter().any(|arg| arg == "--help" || arg == "-h");
+        if !ckni && !help {
+            machine_cli::say_before_another_program(args.subc.as_deref()).await;
+        }
+        let cache = ckni || !help;
         return ck_external::dispatch_external(domain, tail, cache);
     }
     if matches!(&args.command, Command::Dashboard) {

@@ -233,11 +233,19 @@ fn print_status(status: &MachineStatusReply, output: JsonOutput) -> Result<(), C
 
 async fn undecide(subc: Option<&Path>, output: JsonOutput) -> Result<(), CkError> {
     let mut service = Running::reach(subc).await?;
+    let before = service.status().await?;
     // It changes nothing where no choice waits.
     service.drop_decision().await?;
     let status = service.status().await?;
     if !output.enabled && Held::from_state(&status.state).is_some() {
-        println!("Your choice is taken back. Nothing else was changed.\n");
+        println!(
+            "{}\n",
+            if before.pending.is_some() {
+                "Your choice is taken back. Nothing else was changed."
+            } else {
+                "There was no choice to take back. Nothing was changed."
+            }
+        );
     }
     print_status(&status, output)
 }
@@ -288,6 +296,20 @@ pub(super) fn say_first(modules: &[Value]) -> bool {
         println!("{}", held.line());
     }
     held.is_some()
+}
+
+/// [`say_first`] for a command that another program carries out, such as `ck auth`: it
+/// can't know why no module answers it. Only a person at a terminal reads the line, so
+/// a script doesn't wait for it.
+pub(super) async fn say_before_another_program(subc: Option<&Path>) {
+    use std::io::IsTerminal as _;
+    if !std::io::stderr().is_terminal() {
+        return;
+    }
+    // Before the sign-in, the commands of the vault and of the account do work.
+    if let Some(held @ (Held::Copied | Held::Replaced)) = subc_core::machine::look(subc).await {
+        eprintln!("{}\n", held.line());
+    }
 }
 
 /// [`say_first`] above the health of all modules. The service doesn't name the

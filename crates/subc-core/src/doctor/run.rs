@@ -578,6 +578,11 @@ pub(super) struct Pass {
 impl Pass {
     fn add_program_checks(&mut self, mut checks: ProgramChecks) {
         checks.classify(&self.doctor_declarations);
+        // On a computer that waits for the person, the modules are stopped on purpose.
+        // What their own checks miss there follows from it, and the advice can't be taken.
+        if self.findings.iter().any(module_checks::is_held_computer) {
+            checks.findings.clear();
+        }
         self.findings.append(&mut checks.findings);
         Finding::sort(&mut self.findings);
         self.programs = Some(checks);

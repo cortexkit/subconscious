@@ -565,6 +565,21 @@ impl<'a> Restore<'a> {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn replaced_menu(&self) -> Option<&placement::Undo> {
+        self.steps.iter().find_map(|step| match step {
+            Step::Journal(_, Some(undo))
+                if matches!(
+                    self.final_paths.get(&undo.target),
+                    Some(FileState::Artifact(Kind::File, _))
+                ) && undo.replaces_menu() =>
+            {
+                Some(undo)
+            }
+            _ => None,
+        })
+    }
+
     pub(super) fn restore(
         &mut self,
         locked: &mut Locked,

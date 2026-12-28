@@ -138,6 +138,20 @@ impl Undo {
         })
     }
 
+    pub(super) fn check_current(&self) -> Result<(), String> {
+        files::require_parent(&self.target, &self.parent)?;
+        files::require_reading(self.kind, &self.target, &self.expected)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn replaces_menu(&self) -> bool {
+        self.kind == Kind::File
+            && self.prior.digest.is_some()
+            && self.expected.digest.is_some()
+            && self.prior.digest != self.expected.digest
+            && crate::setup::menu_lifecycle::is_menu_program(&self.target)
+    }
+
     pub(super) fn apply(&self, dir: &Path) -> Result<(), String> {
         let Self {
             index,
@@ -148,8 +162,7 @@ impl Undo {
             parent,
             placed,
         } = self;
-        files::require_parent(target, parent)?;
-        files::require_reading(*kind, target, expected)?;
+        self.check_current()?;
         let mapped = *kind == Kind::File && crate::setup::moves_mapped_image(target);
         if *kind == Kind::Bundle || mapped {
             let aside = aside(dir, *index);

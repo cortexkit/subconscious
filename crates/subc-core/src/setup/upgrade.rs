@@ -1769,6 +1769,11 @@ impl SystemUpgradeBackend {
                 menu_lifecycle::manual_launch(path)
             ))
         } else if let Some(before) = before {
+            #[cfg(target_os = "linux")]
+            {
+                menu_lifecycle::restart_after_quit(path, before)
+            }
+            #[cfg(not(target_os = "linux"))]
             if before.was_running
                 && desktop_session::current() == desktop_session::DesktopSession::Ready
             {

@@ -2,6 +2,7 @@
 
 ## 0.25.58
 
+- With Settings protection on, the CortexKit service needs less than half the memory it took before.
 - After `ck machine use-again` on a computer that shares the other computer's key, ask for account sign-in before the rest of CortexKit runs. `ck hub join` waits for the message bus to come up after sign-in.
 - Updates can still repair a computer that needs sign-in. They leave the held parts stopped and do not try to set up the message bus.
 - On a copied computer, `ck auth`, `ck callosum` and the other parts' commands say first that nothing runs there and why. `ck doctor` leaves out what the stopped parts' own checks advise. `ck machine undecide` says so when there was no choice to take back.

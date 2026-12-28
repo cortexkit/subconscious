@@ -102,7 +102,8 @@ fn body_with(delivery: DeliverySnapshot) -> StoreBody {
             project_outcomes: BTreeMap::new(),
             configuration: Default::default(),
             delivery: Some(delivery),
-        },
+        }
+        .into(),
     );
     body
 }

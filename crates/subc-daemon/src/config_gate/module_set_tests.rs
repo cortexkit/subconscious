@@ -299,7 +299,7 @@ fn last(owner: &RuntimeOwner) -> (u64, HistoryEntry, GateSnapshot) {
     let (_, body) = state.store.loaded_admission_state();
     (
         body.last_generation,
-        body.generations[&body.last_generation].clone(),
+        body.generations[&body.last_generation].as_ref().clone(),
         GateSnapshot::from_store(&body.approved).unwrap(),
     )
 }

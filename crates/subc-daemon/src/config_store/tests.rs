@@ -1045,15 +1045,18 @@ fn daemon_byte_limit_entry(kind: CommitKind, version: &str, padding: usize) -> H
         " ".repeat(padding)
     )
     .into_bytes();
-    entry.delivery = Some(DeliverySnapshot {
-        daemon: Some(ConfigLayerSnapshot::file(
-            "subc",
-            ConfigLayer::User,
-            "/approved/subc.jsonc",
-            Some(bytes),
-        )),
-        ..DeliverySnapshot::default()
-    });
+    entry.delivery = Some(
+        DeliverySnapshotData {
+            daemon: Some(ConfigLayerSnapshot::file(
+                "subc",
+                ConfigLayer::User,
+                "/approved/subc.jsonc",
+                Some(bytes),
+            )),
+            ..Default::default()
+        }
+        .into(),
+    );
     entry
 }
 
@@ -1261,12 +1264,12 @@ fn config_store_byte_limit_groups_daemon_versions_across_rollbacks_and_module_on
         if module_only {
             entry.tuples.insert(tuple());
         }
-        body.generations.insert(id, entry);
+        body.generations.insert(id, entry.into());
     }
     for id in 6..36 {
         let mut entry = daemon_byte_limit_entry(CommitKind::Development, "C", 0);
         entry.generation.id = id;
-        body.generations.insert(id, entry);
+        body.generations.insert(id, entry.into());
     }
     assert_eq!(body.protected_generations(), BTreeSet::from([3, 5]));
     body.prune(50);
@@ -1735,7 +1738,7 @@ fn config_store_fleet_generations_never_push_the_person_s_history_out() {
         if id > 5 {
             entry.generation.approval_channel = subc_config::ApprovalChannel::FleetRecord;
         }
-        body.generations.insert(id, entry);
+        body.generations.insert(id, entry.into());
     }
     body.prune(50);
     for id in 1..=5 {

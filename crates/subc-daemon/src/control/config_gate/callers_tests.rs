@@ -543,8 +543,8 @@ async fn config_a_file_with_an_undeclared_setting_gets_no_question() {
         planned.unwrap_err();
     }
     assert_eq!(counter.count(), 0);
-    let approved = fixture.owner.approved_snapshot().unwrap().modules;
-    assert_eq!(approved["a"].effective["limit"], 1);
+    let approved = fixture.owner.approved_snapshot().unwrap();
+    assert_eq!(approved.modules["a"].effective["limit"], 1);
     fixture.stop().await;
 }
 

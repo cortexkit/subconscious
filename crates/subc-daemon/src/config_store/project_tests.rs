@@ -302,19 +302,22 @@ fn config_store_projects_pre_change_user_only_envelope_loads_unchanged() {
     let rig = Rig::new();
     let mut store = rig.open(true);
     let mut stamp = entry(CommitKind::Stamp);
-    stamp.delivery = Some(DeliverySnapshot {
-        modules: BTreeMap::from([(
-            "sample".into(),
-            ConfigView::new(
-                0,
-                json!({"x":1}),
-                BTreeMap::new(),
-                vec![],
-                ConfigStatus::Unstamped,
-            ),
-        )]),
-        ..DeliverySnapshot::default()
-    });
+    stamp.delivery = Some(
+        DeliverySnapshotData {
+            modules: BTreeMap::from([(
+                "sample".into(),
+                ConfigView::new(
+                    0,
+                    json!({"x":1}),
+                    BTreeMap::new(),
+                    vec![],
+                    ConfigStatus::Unstamped,
+                ),
+            )]),
+            ..Default::default()
+        }
+        .into(),
+    );
     store
         .commit_generation(stamp, snapshot(1, 1), snapshot(1, 1), 1)
         .unwrap();

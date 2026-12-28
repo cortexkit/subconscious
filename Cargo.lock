@@ -634,7 +634,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.110"
+version = "0.13.111"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -2650,7 +2650,7 @@ dependencies = [
 
 [[package]]
 name = "mcp-stdio-adapter"
-version = "0.12.7"
+version = "0.12.8"
 dependencies = [
  "cortexkit-log",
  "cortexkit-sandbox",
@@ -4329,7 +4329,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.80.1"
+version = "0.81.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4406,7 +4406,7 @@ dependencies = [
 
 [[package]]
 name = "subc-mcp"
-version = "0.2.66"
+version = "0.2.67"
 dependencies = [
  "async-trait",
  "cortexkit-doctor",

@@ -3627,15 +3627,20 @@ mod tests {
             tuples: Default::default(),
             project_outcomes: Default::default(),
             configuration: Default::default(),
-            delivery: Some(crate::config_store::DeliverySnapshot {
-                daemon: Some(ConfigLayerSnapshot::file(
-                    "subc",
-                    ConfigLayer::User,
-                    "/approved/subc.jsonc",
-                    Some(format!(r#"{{"version":1,"port":{port},"modules":{{}}}}"#).into_bytes()),
-                )),
-                ..crate::config_store::DeliverySnapshot::default()
-            }),
+            delivery: Some(
+                crate::config_store::DeliverySnapshotData {
+                    daemon: Some(ConfigLayerSnapshot::file(
+                        "subc",
+                        ConfigLayer::User,
+                        "/approved/subc.jsonc",
+                        Some(
+                            format!(r#"{{"version":1,"port":{port},"modules":{{}}}}"#).into_bytes(),
+                        ),
+                    )),
+                    ..Default::default()
+                }
+                .into(),
+            ),
         }
     }
 

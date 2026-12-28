@@ -1,7 +1,9 @@
 # Changelog
 
-## 0.80.1
+## 0.81.0
 
+- **With Settings protection on, the service needs less than half the memory.** In a trial with 25 modules it held 294 MB instead of 725 MB a short while after an update, and 377 MB instead of 883 MB at most. It keeps one copy of what many saved versions have in common, and checks the saved record's file without holding all of it in memory. The record itself and the checks are the same.
+- For Rust callers: the entries of `StoreBody::generations` and `DeliverySnapshot` are shared values now (`Shared<T>`).
 - After taking back a computer with the same account key, start only the Credential Vault and Connected Devices until the account hears the decision. Keep this hold across a restart.
 
 ## 0.80.0

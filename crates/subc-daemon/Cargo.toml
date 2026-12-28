@@ -1,6 +1,6 @@
 [package]
 name = "subc-daemon"
-version = "0.80.1"
+version = "0.81.0"
 edition = "2021"
 publish = true
 description = "Embeddable subc daemon: bootstrap, module supervision, and opaque-byte splice routing."
@@ -26,6 +26,11 @@ required-features = ["test-support"]
 [[bin]]
 name = "ckdev-config-store-fixture"
 path = "tests/fixtures/config-store.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "ckdev-config-store-memory"
+path = "tests/config_store_memory.rs"
 required-features = ["test-support"]
 
 [[bin]]
@@ -121,4 +126,5 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio = { version = "1", features = ["test-util"] }
 
 [lints.rust]
-unsafe_code = "forbid"
+# The library forbids unsafe code; the isolated allocation test overrides this default.
+unsafe_code = "deny"

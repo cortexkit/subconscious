@@ -6,6 +6,8 @@ use std::{
     path::Path,
 };
 
+use sha2::{Digest as _, Sha256};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PausePoint {
     BeforeRename,
@@ -103,7 +105,35 @@ impl From<io::Error> for ReadError {
 }
 
 pub(crate) fn read(path: &Path) -> Result<Option<Vec<u8>>, ReadError> {
-    let mut file = match subc_os::open_regular_nofollow(path) {
+    read_checked(path, |reader| {
+        let mut bytes = Vec::new();
+        let count = reader.read_to_end(&mut bytes)?;
+        Ok((count as u64, bytes))
+    })
+}
+
+/// Verify bytes without retaining a second copy of the authority record.
+pub(super) fn matches_digest(path: &Path, expected: Option<[u8; 32]>) -> Result<bool, ReadError> {
+    Ok(read_checked(path, read_digest)? == expected)
+}
+
+fn read_digest(reader: &mut io::Take<&mut fs::File>) -> io::Result<(u64, [u8; 32])> {
+    let mut digest = Sha256::new();
+    let count = io::copy(reader, &mut digest)?;
+    Ok((count, digest.finalize().into()))
+}
+
+fn read_checked<T>(
+    path: &Path,
+    consume: impl FnOnce(&mut io::Take<&mut fs::File>) -> io::Result<(u64, T)>,
+) -> Result<Option<T>, ReadError> {
+    open_checked(path)?
+        .map(|file| read_opened(file, consume))
+        .transpose()
+}
+
+fn open_checked(path: &Path) -> Result<Option<fs::File>, ReadError> {
+    let file = match subc_os::open_regular_nofollow(path) {
         Ok(file) => file,
         Err(subc_os::OpenRegularError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(None)
@@ -132,17 +162,21 @@ pub(crate) fn read(path: &Path) -> Result<Option<Vec<u8>>, ReadError> {
             ReadError::Io(error)
         }
     })?;
-    let mut bytes = Vec::new();
-    (&mut file)
-        .take(STORE_BYTE_LIMIT as u64)
-        .read_to_end(&mut bytes)?;
+    Ok(Some(file))
+}
+
+fn read_opened<T>(
+    mut file: fs::File,
+    consume: impl FnOnce(&mut io::Take<&mut fs::File>) -> io::Result<(u64, T)>,
+) -> Result<T, ReadError> {
+    let (count, value) = consume(&mut (&mut file).take(STORE_BYTE_LIMIT as u64))?;
     let length = file.metadata()?.len();
-    if length > STORE_BYTE_LIMIT as u64 || length != bytes.len() as u64 {
+    if length > STORE_BYTE_LIMIT as u64 || length != count {
         return Err(ReadError::refused(
             "store changed or exceeded its read limit",
         ));
     }
-    Ok(Some(bytes))
+    Ok(value)
 }
 
 pub(super) fn private_directory(path: &Path) -> io::Result<()> {

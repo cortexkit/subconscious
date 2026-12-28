@@ -1,6 +1,6 @@
 use super::*;
 use crate::config_gate::targets::{ProjectReview, ProjectReviews};
-use crate::config_store::{DeliverySnapshot, ProjectCutoffs, ProjectDeliveryState};
+use crate::config_store::{DeliverySnapshotData, ProjectCutoffs, ProjectDeliveryState};
 use subc_protocol::config::{
     ConfigDeclareRequest, ConfigLayer, ConfigLayerSnapshot, ConfigStatus, ConfigView,
 };
@@ -288,10 +288,11 @@ fn project_commit_targets_mixed_plan_is_sorted_and_digest_bound() {
     rig.gate
         .bind_delivery(
             &view.digest,
-            DeliverySnapshot {
+            DeliverySnapshotData {
                 declarations: BTreeMap::from([("a".into(), user_declaration.clone())]),
-                ..DeliverySnapshot::default()
-            },
+                ..Default::default()
+            }
+            .into(),
         )
         .unwrap();
     let id = rig.approve(&view, &facts(false)).unwrap();

@@ -159,6 +159,7 @@ impl ConfigStore {
                 entry.generation.id = id;
                 entry.bind_project_bases(&body);
                 entry.initialize_project_outcomes();
+                body.share_entry(&mut entry, &body.approved);
                 for tuple in &entry.tuples {
                     let index = body
                         .versions
@@ -174,7 +175,7 @@ impl ConfigStore {
                 if body.awaits_restart(&entry) {
                     body.daemon.awaiting_restart = Some(id);
                 }
-                body.generations.insert(id, entry);
+                body.generations.insert(id, entry.into());
                 ids.push(id);
             }
             body.base_revision =

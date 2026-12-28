@@ -49,6 +49,7 @@ pub(in crate::config_gate::runtime) fn approved_project<'a>(
         .values()
         .rev()
         .find(|entry| entry.tuples.contains(tuple))
+        .map(AsRef::as_ref)
 }
 
 pub(in crate::config_gate::runtime) fn project_view<'a>(

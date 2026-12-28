@@ -602,7 +602,7 @@ fn measure_admission(computer: &Computer, module_count: usize, generations: usiz
         while state.store.body().unwrap().generations.len() < generations {
             let body = state.store.body().unwrap();
             let number = body.generations.len();
-            let mut entry = body.generations[&1].clone();
+            let mut entry = body.generations[&1].as_ref().clone();
             entry.kind = crate::config_store::CommitKind::Approved;
             // Each module keeps twenty generations of its own.
             entry.tuples = [crate::config_store::Tuple {

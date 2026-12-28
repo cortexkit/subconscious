@@ -736,16 +736,20 @@ fn schema_with_digest(declaration: &ConfigDeclareRequest) -> Result<(Schema, Dig
 }
 
 pub(super) fn approved_entry<'a>(body: &'a StoreBody, module: &str) -> Option<&'a HistoryEntry> {
-    body.generations.values().rev().find(|entry| {
-        !matches!(
-            entry.kind,
-            crate::config_store::CommitKind::Development
-                | crate::config_store::CommitKind::DeclarationApproval
-        ) && entry
-            .tuples
-            .iter()
-            .any(|tuple| tuple.module == module && tuple.project.is_none())
-    })
+    body.generations
+        .values()
+        .rev()
+        .find(|entry| {
+            !matches!(
+                entry.kind,
+                crate::config_store::CommitKind::Development
+                    | crate::config_store::CommitKind::DeclarationApproval
+            ) && entry
+                .tuples
+                .iter()
+                .any(|tuple| tuple.module == module && tuple.project.is_none())
+        })
+        .map(AsRef::as_ref)
 }
 
 fn included(layer: Layer, through: Option<ConfigThrough>) -> bool {

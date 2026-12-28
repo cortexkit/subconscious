@@ -19,7 +19,9 @@ use super::{
     ConfigGate, GateError, PlanKind, Result,
 };
 use crate::{
-    config_store::{ConfigStore, DeliverySnapshot, StoreActivity, StoreState},
+    config_store::{
+        ConfigStore, DeliverySnapshot, DeliverySnapshotData, StoreActivity, StoreState,
+    },
     ConnectionId,
 };
 
@@ -2851,7 +2853,7 @@ impl RuntimeOwner {
             project_skips = skipped;
             project_context = Some(context);
         }
-        let delivery = DeliverySnapshot {
+        let delivery: DeliverySnapshot = DeliverySnapshotData {
             daemon: Some(ConfigLayerSnapshot::file(
                 "subc",
                 ConfigLayer::User,
@@ -2873,8 +2875,9 @@ impl RuntimeOwner {
                 })
                 .map(|(module, captured)| (module.clone(), captured.declaration.clone()))
                 .collect(),
-            ..DeliverySnapshot::default()
-        };
+            ..Default::default()
+        }
+        .into();
         let mut handles = prepared.candidate.take_handles();
         let user_restore = if prepared.kind == PlanKind::Change && prepared.edits.is_none() {
             prepared
@@ -2892,12 +2895,15 @@ impl RuntimeOwner {
         };
         handles.append(&mut prepared.observed_handles);
         let previous_delivery = if prepared.edits.as_ref().is_some_and(|edit| edit.unstamped) {
-            Some(DeliverySnapshot {
-                daemon: delivery.daemon.clone(),
-                modules: prepared.bases.clone(),
-                declarations: delivery.declarations.clone(),
-                ..DeliverySnapshot::default()
-            })
+            Some(
+                DeliverySnapshotData {
+                    daemon: delivery.daemon.clone(),
+                    modules: prepared.bases.clone(),
+                    declarations: delivery.declarations.clone(),
+                    ..Default::default()
+                }
+                .into(),
+            )
         } else {
             // Also while protection is off: the inputs that the plan is compared
             // with are those of the last approval then, too. A module that isn't

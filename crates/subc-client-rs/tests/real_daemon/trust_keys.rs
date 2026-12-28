@@ -64,6 +64,8 @@ async fn trust_keys_get_returns_the_real_daemons_list_with_and_without_a_refresh
             // On Windows the key list lives here instead of in XDG_DATA_HOME.
             .env("LOCALAPPDATA", &data_dir)
             .env("CK_TEST_KEY_LIST_BASE_URL", &url)
+            // The check for updates comes before the key list. Nothing answers here.
+            .env("CK_RELEASE_INDEX_URL", "http://127.0.0.1:9/index.json")
             .env("SUBC_PORT", "0")
             .env("SUBC_CGROUP_PLACEMENT", "disabled")
             .stdin(Stdio::null())
@@ -82,9 +84,10 @@ async fn trust_keys_get_returns_the_real_daemons_list_with_and_without_a_refresh
     let (handle, serving) = spawn_inline_module(&daemon.connection_file, manifest).await;
     assert!(handle.daemon_ops().iter().any(|op| op == "trust.keys_get"));
 
-    // The daemon asks for a newer list by itself with its first check for updates.
+    // The daemon asks for a newer list by itself after its first check for updates,
+    // and gives that check up to two minutes.
     let asked = ["GET /.well-known/cortexkit-keys.json HTTP/1.1"];
-    tokio::time::timeout(START_TIMEOUT, async {
+    tokio::time::timeout(Duration::from_secs(150), async {
         while requests.lock().unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

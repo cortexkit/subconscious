@@ -38,6 +38,8 @@ pub(super) const BUILTIN_DOMAINS: &[&str] = &[
     "safety",
     "setup",
     "stack",
+    // No command, but people try it: it answers with the right one.
+    "uninstall",
     "upgrade",
     // Never dispatch the removed built-in domain to a binary on PATH.
     "window",

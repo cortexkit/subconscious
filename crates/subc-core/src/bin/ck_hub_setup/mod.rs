@@ -16,8 +16,8 @@ use subc_protocol::ErrorBody;
 use tokio::time::{self, Instant};
 
 use super::{
-    ck_terminal_confirm::why_not_asked, discover_connection_file, open_management, CkClient,
-    CkError, CONTROL_RESPONSE_TIMEOUT,
+    ck_terminal_confirm::why_not_asked, discover_connection_file, machine_cli, open_management,
+    CkClient, CkError, CONTROL_RESPONSE_TIMEOUT,
 };
 
 mod join;
@@ -83,6 +83,11 @@ impl CallFailure {
 trait ModuleCalls {
     async fn hub_health(&mut self) -> Result<Value, CallFailure>;
 
+    /// Whether the person hasn't said yet which of two computers counts.
+    async fn nothing_runs_here(&mut self) -> bool {
+        false
+    }
+
     async fn call(
         &mut self,
         module: &str,
@@ -92,6 +97,10 @@ trait ModuleCalls {
 }
 
 impl ModuleCalls for CkClient {
+    async fn nothing_runs_here(&mut self) -> bool {
+        machine_cli::held(self).await.is_some()
+    }
+
     async fn hub_health(&mut self) -> Result<Value, CallFailure> {
         // A live probe avoids relying on the supervisor's cached, size-capped metrics.
         Ok(self
@@ -466,6 +475,9 @@ async fn automatic_hub(
         Ok(body) => body,
         // Without Connected Devices there is no hub to set up, and nothing to say.
         Err(_) if !devices_installed => return None,
+        // Nothing runs on a copied computer until the person has said which one counts.
+        // Then the hub is what it was.
+        Err(_) if calls.nothing_runs_here().await => return None,
         Err(_) => return Some(skip(DEVICES_UNAVAILABLE, json)),
     };
     let hub = match read_hub(&body) {
@@ -1099,8 +1111,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_connected_devices_is_only_named_when_it_should_be_there() {
-        struct NoDevices;
+        struct NoDevices {
+            held: bool,
+        }
         impl ModuleCalls for NoDevices {
+            async fn nothing_runs_here(&mut self) -> bool {
+                self.held
+            }
             async fn hub_health(&mut self) -> Result<Value, CallFailure> {
                 panic!("without devices the bus isn't asked")
             }
@@ -1108,11 +1125,16 @@ mod tests {
                 Err(CallFailure::Unavailable)
             }
         }
-        assert!(automatic_hub(&mut NoDevices, false, false, || {})
-            .await
-            .is_none());
+        for (held, devices_installed) in [(false, false), (true, true)] {
+            assert!(
+                automatic_hub(&mut NoDevices { held }, devices_installed, false, || {})
+                    .await
+                    .is_none()
+            );
+        }
+        let mut missing = NoDevices { held: false };
         let Some(HubStep::Skipped { message }) =
-            automatic_hub(&mut NoDevices, true, false, || {}).await
+            automatic_hub(&mut missing, true, false, || {}).await
         else {
             panic!("an installed module that doesn't answer is named");
         };

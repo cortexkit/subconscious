@@ -1730,7 +1730,8 @@ Answer a question with one JSON line on stdin, at most 64 KiB:
 ```
 
 `way:null` means that the person has none of the keys or doesn't want to go on: the
-choice is taken back. The secret goes to the vault's program on a pipe. It's never in
+choice is taken back. With the reason `key_store_unavailable` the choice stays, because the
+person can also unlock the system's password store and go on. The secret goes to the vault's program on a pipe. It's never in
 an argument, a log or an event. When stdin ends while a question is open, the choice
 stays as it is. A closed stdin or stdout ends nothing else: once the keys have opened,
 `ck` goes on to the end.
@@ -1747,7 +1748,9 @@ twice. The code of an `error` is the service's own for its refusals, for example
 `operator_declined`, or one of these causes of `ck`: `machine_bad_args`,
 `machine_needs_person` (also for `ckni`), `machine_not_waiting`,
 `machine_service_unreadable`, `machine_state_changed`, `machine_vault_not_opened`,
-`machine_vault_too_old`, `machine_vault_unsure`.
+`machine_vault_too_old`, `machine_vault_unsure`, `vault_key_store_unavailable`.
+`vault_key_store_unavailable` means that the system's password store is locked or doesn't
+answer, for example on a Linux computer that signs in by itself.
 `machine_vault_not_opened` means that the vault didn't take the key from here, for
 example because it needs a new password from a terminal. Send the person to
 a terminal then, and don't ask for the key again.

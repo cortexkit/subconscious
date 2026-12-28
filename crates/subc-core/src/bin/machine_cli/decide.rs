@@ -231,6 +231,10 @@ async fn open_the_vault(
             };
             let key = match reply {
                 Reply::Use(key) => key,
+                // Unlocking helps without any key, so the choice doesn't need to be made again.
+                Reply::Neither | Reply::Nobody if reason == STORE_UNAVAILABLE => {
+                    return Err(Outcome::Waits(store_unavailable(go_on)));
+                }
                 Reply::Neither => {
                     return Err(match service.drop_decision().await {
                         Ok(()) => Outcome::TakenBack { reason },
@@ -254,6 +258,10 @@ async fn open_the_vault(
     }
 }
 
+/// The vault's word for a password store of the system that is locked or doesn't answer,
+/// such as the login keyring of a Linux computer that signs in by itself.
+pub(super) const STORE_UNAVAILABLE: &str = "key_store_unavailable";
+
 /// Why the saved keys stay closed, for a person.
 pub(super) fn closed_because(reason: &str) -> &'static str {
     match reason {
@@ -261,8 +269,8 @@ pub(super) fn closed_because(reason: &str) -> &'static str {
             "The saved keys don't open on this computer, because their own key didn't come along."
         }
         "password_needed" => "The saved keys are locked with the vault's password.",
-        "key_store_unavailable" => {
-            "The saved keys don't open, because this computer's key store can't be used now."
+        STORE_UNAVAILABLE => {
+            "The saved keys don't open, because this computer's password store is locked or isn't responding."
         }
         _ => "The saved keys don't open on this computer.",
     }
@@ -300,6 +308,24 @@ fn vault_unsure(go_on: &'static str) -> Problem {
     )
     .next(go_on)
 }
+
+fn store_unavailable(go_on: &'static str) -> Problem {
+    Problem::new(
+        causes::doctor::VAULT_KEY_STORE_UNAVAILABLE,
+        format!(
+            "{} {UNLOCK_THE_STORE} Your choice stays, and nothing runs here until it is finished.",
+            closed_because(STORE_UNAVAILABLE)
+        ),
+    )
+    .next(go_on)
+}
+
+/// What the person can do about [`STORE_UNAVAILABLE`].
+pub(super) const UNLOCK_THE_STORE: &str = if cfg!(target_os = "linux") {
+    "Unlock the login keyring, or sign out and sign in again with your password. Then run the command again."
+} else {
+    "Sign out and sign in again. Then run the command again."
+};
 
 fn needs_person(reason: &str, go_on: &'static str) -> Problem {
     Problem::new(

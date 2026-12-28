@@ -61,6 +61,9 @@ pub(super) enum Fitness {
 pub(super) struct HealthBefore {
     /// `None` until the modules' health has been read.
     degraded: Option<BTreeSet<String>>,
+    /// The service starts nothing, because this computer was copied or another one has
+    /// replaced it.
+    pub(super) held: Option<crate::machine::Held>,
     down: BTreeSet<String>,
     /// The modules that ran and weren't ready, and why.
     not_ready: BTreeMap<String, NotReady>,
@@ -79,6 +82,7 @@ impl Default for HealthBefore {
     fn default() -> Self {
         Self {
             degraded: None,
+            held: None,
             down: BTreeSet::new(),
             not_ready: BTreeMap::new(),
             alone: BTreeSet::new(),
@@ -197,6 +201,9 @@ impl SystemUpgradeBackend {
             .into_iter()
             .filter(|(module, _)| running.contains(module))
             .collect();
+        self.health_before.held = list["modules"]
+            .as_array()
+            .and_then(|modules| crate::machine::Held::in_list(modules));
         self.health_before.degraded = Some(modules(&list, |row| row["health"] == "degraded"));
         self.health_before.down = modules(&list, |row| Before::read(row) != Before::Other);
         // Also when every module was well: without the note, that isn't known.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.57
+
+- `ck machine replaces-old` keeps your choice when the computer's password store is locked, as it is on a Linux computer that signs you in without a password. It says how to unlock it. It gave up and asked for the recovery key.
+- `ck upgrade` on a copied computer that waits for your answer no longer advises to run `ck setup` or `ck doctor` for the Credential Vault. Nothing runs there on purpose, and `ck machine` shows what to do.
+
 ## 0.25.56
 
 - Setup stops downloading the same version of Local AI Engine after finding no graphics hardware it can use. You can still ask Setup to try again.

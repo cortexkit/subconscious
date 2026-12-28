@@ -36,6 +36,7 @@ pub(super) fn configure(root: &Path, replaced: bool) -> Value {
             r#"echo "$*" >> '{at}/asked'
 {started}
 if [ -e '{at}/unsure' ]; then exit 1; fi
+if [ -e '{at}/locked' ]; then echo '{{"opens":false,"reason":"key_store_unavailable","ways":[]}}'; exit; fi
 if [ -e '{at}/opens' ]; then echo '{{"opens":true}}'; else
 echo '{{"opens":false,"reason":"key_missing","ways":["recovery_key"]}}'; fi"#
         ),
@@ -361,6 +362,10 @@ async fn ck_machine_samples_come_from_the_command() {
     let said = rig.say(STREAM, "").await;
     samples.add("cannot-tell", said);
     fs::remove_file(rig.root.join("unsure")).unwrap();
+    fs::write(rig.root.join("locked"), "").unwrap();
+    let said = rig.say(STREAM, "").await;
+    samples.add("store-locked", said);
+    fs::remove_file(rig.root.join("locked")).unwrap();
     rig.asked();
     rig.never_started();
 

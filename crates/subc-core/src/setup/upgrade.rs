@@ -2455,6 +2455,11 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             ));
         }
         self.note_health_for_the_bus();
+        // On a copied computer the vault stops until the person has said which computer
+        // counts. Every command says that first, so advice about the vault would mislead.
+        if let Some(held) = self.health_before.held {
+            return Ok((false, held.line().into()));
+        }
         if self.vault_stays_down() {
             let detail = "The Credential Vault isn't running, so the message bus could not be given its keys. Run ck setup when it runs again".to_string();
             self.lines.completed(detail.clone());
@@ -2482,6 +2487,9 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             ));
         }
         self.note_health_for_the_bus();
+        if let Some(held) = self.health_before.held {
+            return Ok((false, held.line().into()));
+        }
         if self.vault_stays_down() {
             return Ok((
                 false,

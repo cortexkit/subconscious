@@ -16,9 +16,16 @@ fn unchanged_list_server() -> (String, Arc<Mutex<Vec<String>>>) {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
-            let mut request = [0; 4096];
-            let read = stream.read(&mut request).unwrap();
-            let request = String::from_utf8_lossy(&request[..read]);
+            // The request can come in pieces. Closing with unread bytes resets the
+            // connection, and the daemon loses the answer.
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut piece = [0; 4096];
+                let read = stream.read(&mut piece).unwrap();
+                assert_ne!(read, 0, "the request ends early");
+                request.extend_from_slice(&piece[..read]);
+            }
+            let request = String::from_utf8_lossy(&request);
             let line = request.lines().next().unwrap_or_default();
             seen.lock().unwrap().push(line.to_owned());
             std::thread::sleep(Duration::from_millis(500));

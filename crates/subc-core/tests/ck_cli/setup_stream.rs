@@ -1055,6 +1055,14 @@ pub(super) async fn script_local(
     daemon: &ScriptedDaemon,
     sessions: Vec<Vec<(Value, Value)>>,
 ) -> tokio::task::JoinHandle<()> {
+    script_local_with_opening_reads(daemon, sessions, false).await
+}
+
+pub(super) async fn script_local_with_opening_reads(
+    daemon: &ScriptedDaemon,
+    sessions: Vec<Vec<(Value, Value)>>,
+    opening_reads: bool,
+) -> tokio::task::JoinHandle<()> {
     script_local_with_errors(
         daemon,
         sessions
@@ -1066,7 +1074,7 @@ pub(super) async fn script_local(
                     .collect()
             })
             .collect(),
-        false,
+        opening_reads,
     )
     .await
 }
@@ -1570,9 +1578,7 @@ esac
     };
     let mut daemon = ScriptedDaemon::start_sessions_without_modules(
         "setup-stream-secret",
-        // The opening page looks at the vault in addition to the checks and
-        // restarts that the recovery step needs.
-        (0..=attempts + 3)
+        (0..=attempts + 2)
             .map(|_| vec![health_ok("claustrum")])
             .collect(),
         &["synapse", "callosum"],
@@ -1595,15 +1601,7 @@ esac
             list(),
         ]);
     }
-    let control = script_local_with_errors(
-        &daemon,
-        vec![local
-            .into_iter()
-            .map(|(request, reply)| (request, Ok(reply)))
-            .collect()],
-        true,
-    )
-    .await;
+    let control = script_local_with_opening_reads(&daemon, vec![local], true).await;
     let words = ["fixture-word"; 24].join(" ");
     let wrong = ["fixture-mismatch"; 24].join(" ");
     let marker = fixture._root.path().join("fake-import-received");

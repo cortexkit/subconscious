@@ -429,23 +429,6 @@ async fn run_setup(
         stream.is_some() || io::stdout().is_terminal(),
     );
     let may_ask = !ckni && setup_would_ask(request, stdin_terminal, stdout_terminal);
-    let mut resuming = if expected_archive.is_none() && updated.is_none() {
-        opening::installed(request, connection).await
-    } else {
-        None
-    };
-    if stream.is_none() && may_ask && !json && !request.dry_run {
-        if let Some(left) = &mut resuming {
-            let lines = opening::preview(program, connection, request, left).await;
-            if !left.is_empty()
-                && ask_on_terminal(Some(session), &opening::question(&lines)) != Some(0)
-            {
-                presentation::emit(SetupEvent::NothingChanged);
-                return Ok(SetupCompletion::Skipped);
-            }
-            presentation::emit(SetupEvent::Opening { lines });
-        }
-    }
     // Only a terminal asks for the vault's password. The stream has none.
     let password_prompt = (may_ask && !json)
         .then(|| session.password_prompt())
@@ -463,13 +446,52 @@ async fn run_setup(
             .await
             .map_err(CkError::rejected)?;
     }
+    let health = if needs_vault {
+        Some(vault_lock::look_with_causes(connection).await)
+    } else {
+        None
+    };
+    let early_page = may_ask && !json && !request.dry_run;
+    // Let an unattended run refuse a locked vault before looking at other parts.
+    let mut resuming = None;
+    if early_page && stream.is_none() && expected_archive.is_none() && updated.is_none() {
+        if let Some(installation) = opening::installation(request) {
+            let mut left = opening::pending(
+                installation,
+                connection,
+                health.as_ref().map(|(vault, _)| vault),
+            )
+            .await;
+            if opening::asks_about_pending(&left) {
+                let lines = opening::preview(program, connection, request, &mut left).await;
+                if ask_on_terminal(Some(session), &opening::question(&lines)) != Some(0) {
+                    presentation::emit(SetupEvent::NothingChanged);
+                    return Ok(SetupCompletion::Skipped);
+                }
+                presentation::emit(SetupEvent::Opening { lines });
+            }
+            resuming = Some(left);
+        }
+    }
     let mut vault = Vault::Unknown;
-    if needs_vault {
+    if let Some(health) = health {
         let start_again = start_again(&question_prompt, None, &mut wanted);
-        vault = match vault_lock::open(connection, password_prompt.as_ref(), start_again).await {
-            Ok(vault) => vault,
-            Err(refusal) => return locked_vault(session, refusal, wanted, fresh_start),
-        };
+        vault =
+            match vault_lock::open_seen(connection, health, password_prompt.as_ref(), start_again)
+                .await
+            {
+                Ok(vault) => vault,
+                Err(refusal) => return locked_vault(session, refusal, wanted, fresh_start),
+            };
+    }
+    if resuming.is_none() && expected_archive.is_none() && updated.is_none() {
+        if let Some(installation) = opening::installation(request) {
+            resuming = Some(if early_page && stream.is_some() {
+                opening::pending(installation, connection, Some(&vault)).await
+            } else {
+                installation.left_over().into_iter().collect()
+            });
+        }
     }
     let backend = match (expected_archive, stream) {
         (Some(archive), Some(stream)) => setup::SetupBackend::current_for_bootstrap_handoff(
@@ -542,13 +564,6 @@ async fn run_setup(
     let mut observed = backend.observe(request).map_err(CkError::Message)?;
     if let Some(stream) = stream {
         stream.start(observed.available_core_version.as_deref());
-    }
-    if let Some(left) = &mut resuming {
-        if let Some(item) = app_offer::missing(&backend.app_offer(), request) {
-            if !left.contains(&item) {
-                left.push(item);
-            }
-        }
     }
     // A first install that has just placed this `ck` has nothing older.
     let mut update = expected_archive
@@ -646,6 +661,16 @@ async fn run_setup(
         may_ask && !json,
     )?;
     let request = &request;
+    if let Some(left) = &mut resuming {
+        left.retain(|item| match item {
+            setup::left_over::LeftOver::NoAlfonso => false,
+            setup::left_over::LeftOver::VaultLocked => !matches!(vault, Vault::Open | Vault::New),
+            _ => true,
+        });
+        if early_page && stream.is_none() {
+            left.extend(app.missing_at_opening(request));
+        }
+    }
     if request.with_app {
         plan = setup::plan_setup(&observed, request);
         if let Some(refusal) = setup_plan_refusal(session, &observed, &plan, request) {
@@ -739,7 +764,7 @@ async fn run_setup(
     }
     let checks_only = opening_page.as_ref().is_some_and(|page| !page.changes);
     if let (Some(stream), Some(left), Some(page)) = (stream, &resuming, &opening_page) {
-        if !left.is_empty() && may_ask && !request.dry_run && checks_only {
+        if opening::asks_about_pending(left) && early_page && checks_only {
             let paused = backend
                 .pause_confirmation(&plan, request)
                 .map_err(CkError::Message)?;

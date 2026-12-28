@@ -2540,7 +2540,8 @@ fn assert_setup_maintenance_summary(output: &Output) {
         "CortexKit setup\n",
         "CortexKit",
         "Credential Vault",
-        "Done. 1 of 2 parts are installed and healthy.",
+        "CortexKit account",
+        "Done. 2 of 3 parts are installed and healthy.",
         "the message hub isn't ready yet: Connected Devices did not answer. Run `ck callosum hub set self` later.",
         if cfg!(windows) {
             r"Settings were written to ~\.config\cortexkit\subc.jsonc."
@@ -4110,7 +4111,7 @@ fn setup_without_a_terminal_or_with_yes_does_not_ask_for_a_hub_choice() {
         assert_exit(&output, 0);
         assert!(output.stderr.is_empty());
         let stdout = text(&output.stdout);
-        assert!(stdout.contains("Done. 2 of 2 parts are installed and healthy."));
+        assert!(stdout.contains("Done. 3 of 3 parts are installed and healthy."));
         assert!(!stdout.contains("Let the message module use"));
         assert!(!stdout.contains("Is this your first CortexKit computer"));
         assert!(!stdout.contains("Message-bus hub:"));
@@ -4287,7 +4288,7 @@ fn setup_adding_a_computer_without_a_terminal_prints_only_the_join_reminder() {
         .unwrap();
     assert_exit(&output, 0);
     let stdout = text(&output.stdout);
-    assert!(stdout.contains("Done. 2 of 2 parts are installed and healthy."));
+    assert!(stdout.contains("Done. 3 of 3 parts are installed and healthy."));
     assert_eq!(
         stdout
             .matches("Join your other computers: run `ck setup join` in a terminal.")
@@ -4395,7 +4396,7 @@ async fn setup_first_computer_finishes_after_hub_approval_is_declined() {
     assert!(!stdout.contains("Waiting for your approval"));
     assert!(!stdout.contains("approve this computer as the message hub"));
     assert!(stdout.contains("the message hub isn't ready yet: hub approval was declined or unavailable. Run `ck callosum hub set self` later."));
-    assert!(stdout.contains("Done. 1 of 2 parts are installed and healthy."));
+    assert!(stdout.contains("Done. 2 of 3 parts are installed and healthy."));
 }
 
 /// Setup and upgrade ask an installed vault whether it is locked before they do
@@ -4862,6 +4863,18 @@ fn set_setup_managed_modes(fixture: &SetupFixture) {
         )
         .unwrap();
     }
+}
+
+/// A pending repair that requires plan confirmation on an installed computer.
+#[cfg(unix)]
+fn loosen_setup_binary_mode(fixture: &SetupFixture) {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::set_permissions(
+        fixture_binary_path(&fixture.data_home.join("cortexkit/bin"), "ck-auth"),
+        fs::Permissions::from_mode(0o777),
+    )
+    .unwrap();
 }
 
 // The executable in the setup archive fixture is a POSIX shell script.
@@ -5537,7 +5550,10 @@ fn bare_setup_dry_run_plans_the_new_stack_modules_from_the_signed_index() {
     let stdout = text(&output.stdout);
     #[cfg(not(windows))]
     assert!(
-        stdout.contains("This would install CortexKit Stack (20 modules, download about 1 MB).")
+        stdout
+            .lines()
+            .any(|line| line.starts_with("Setup installs ") && line.ends_with(" parts (1 MB).")),
+        "{stdout}"
     );
     let bin = fixture.data_home.join("cortexkit/bin");
     for (label, id, binaries, grant) in [

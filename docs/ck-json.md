@@ -1130,7 +1130,9 @@ On an installed computer, `plan` can include `opening`, an array of lines for
 the first page. It says what's still open and what Setup plans to change, or
 that Setup will only check what's installed. The `confirm_plan` choice at index
 0 is labeled **Continue** on that computer. Setup can ask this question even
-when it doesn't need to change any parts, if something is still open. A kept
+when it doesn't need to change any parts, if something is still open. The
+stream does not list the Alfonso desktop app as missing. A vault that needs
+its password ends the run with `vault_locked` before a plan is shown. A kept
 `account` part has an ordinary `keep` row and a `done` result; it counts even
 though it is a command, not a running module.
 

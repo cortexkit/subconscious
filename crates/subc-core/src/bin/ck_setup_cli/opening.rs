@@ -15,31 +15,39 @@ use subc_core::{
 use tokio::time::Instant;
 
 use super::{
-    super::stack_cli::unfinished::{self, Installation},
+    super::{
+        stack_cli::unfinished::{self, Installation},
+        vault_lock::Vault,
+    },
     app_offer, update_first,
 };
 
-pub(super) async fn installed(
-    request: &SetupRequest,
-    connection: Option<&Path>,
-) -> Option<Vec<LeftOver>> {
+pub(super) fn installation(request: &SetupRequest) -> Option<Installation> {
     if request.first_install || request.uninstall || request.choose || request.convert.is_some() {
         return None;
     }
-    let installation = unfinished::installation()?;
-    if matches!(installation, Installation::NothingToSay) {
-        return None;
-    }
-    Some(
-        unfinished::look_at(
-            installation,
-            connection,
-            Instant::now() + STATUS_TIMEOUT,
-            &mut None,
-        )
-        .await
-        .unwrap_or_default(),
+    unfinished::installation().filter(|state| !matches!(state, Installation::NothingToSay))
+}
+
+pub(super) async fn pending(
+    installation: Installation,
+    connection: Option<&Path>,
+    known_vault: Option<&Vault>,
+) -> Vec<LeftOver> {
+    unfinished::look_at(
+        installation,
+        connection,
+        Instant::now() + STATUS_TIMEOUT,
+        &mut None,
+        known_vault,
     )
+    .await
+    .unwrap_or_default()
+}
+
+pub(super) fn asks_about_pending(left: &[LeftOver]) -> bool {
+    left.iter()
+        .any(|item| !matches!(item, LeftOver::NoAlfonso | LeftOver::VaultLocked))
 }
 
 /// A terminal can ask for approval or the vault's password before Setup has an
@@ -57,7 +65,7 @@ pub(super) async fn preview(
     let looked = (|| {
         let mut backend = setup::SetupBackend::current_for_request(program, &preview, connection)?;
         let observed = backend.observe(&preview)?;
-        left.extend(app_offer::missing(&backend.app_offer(), request));
+        left.extend(app_offer::missing_at_opening(&backend.app_offer(), request));
         Ok::<_, String>((backend, observed))
     })();
     let (mut backend, observed) = match looked {
@@ -199,6 +207,23 @@ fn lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_points_with_their_own_question_do_not_need_a_second_answer() {
+        let mut left = vec![LeftOver::NoAlfonso, LeftOver::VaultLocked];
+        assert!(!asks_about_pending(&left));
+        left.push(LeftOver::SettingsProtection);
+        assert!(asks_about_pending(&left));
+        assert_eq!(
+            lines(&left, &[], &BTreeSet::new(), true),
+            [
+                "CortexKit is installed. Still open:",
+                "- Alfonso isn't installed.",
+                "- Your vault is locked since this computer started.",
+                "- Settings protection isn't on yet.",
+            ]
+        );
+    }
 
     #[test]
     fn the_opening_names_updates_only_after_the_open_points() {

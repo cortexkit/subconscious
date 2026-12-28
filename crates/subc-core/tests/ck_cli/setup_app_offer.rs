@@ -125,7 +125,7 @@ fn a_yes_makes_the_app_part_of_the_same_run() {
     assert_eq!(summary(&shown), summary(&without) + 1, "{shown}\n{without}");
 
     // It is there now, so nobody asks again.
-    let shown = install.at_terminal(&["setup"], &[(PLAN, "y\n")]);
+    let shown = install.at_terminal(&["setup"], &[]);
     assert!(
         !shown.contains(QUESTION) && !shown.contains(MISSING),
         "{shown}"
@@ -136,6 +136,7 @@ fn a_yes_makes_the_app_part_of_the_same_run() {
 fn a_no_is_remembered_until_somebody_names_the_app() {
     let install = Install::new("app-offer-no");
     // Cancelling the plan changes nothing, so the "No" isn't kept either.
+    loosen_setup_binary_mode(&install.fixture);
     let shown = install.at_terminal(&["setup"], &[(CHOOSE, "2\n"), (PLAN, "n\n")]);
     assert!(shown.contains("Nothing was changed."), "{shown}");
     assert!(install.rows("app-offer").is_empty());
@@ -145,9 +146,10 @@ fn a_no_is_remembered_until_somebody_names_the_app() {
     assert!(!install.app().exists());
     assert_eq!(install.rows("app-offer")[0]["declined"], true);
 
-    let shown = install.at_terminal(&["setup"], &[(PLAN, "y\n")]);
+    let shown = install.at_terminal(&["setup"], &[]);
     assert!(!shown.contains(QUESTION), "{shown}");
     assert!(shown.contains(MISSING), "{shown}");
+    assert!(!shown.contains("Still open:"), "{shown}");
     let shown = install.run(&["setup", "--yes"]);
     assert!(shown.contains(MISSING), "{shown}");
     assert_eq!(install.app_downloads(), 0);
@@ -161,7 +163,7 @@ fn a_no_is_remembered_until_somebody_names_the_app() {
 #[test]
 fn an_uninstall_forgets_the_no() {
     let install = Install::new("app-offer-uninstall");
-    install.at_terminal(&["setup"], &[(CHOOSE, "2\n"), (PLAN, "y\n")]);
+    install.at_terminal(&["setup"], &[(CHOOSE, "2\n")]);
     assert_eq!(install.rows("app-offer").len(), 1);
     install.run(&["setup", "--uninstall", "--yes"]);
     assert!(install.rows("app-offer").is_empty());
@@ -213,7 +215,7 @@ fn a_named_part_is_never_joined_by_the_app() {
 fn a_computer_without_a_desktop_reads_nothing_about_the_app() {
     let install = Install::new("app-offer-headless").on("absent");
     for shown in [
-        install.at_terminal(&["setup"], &[(PLAN, "y\n")]),
+        install.at_terminal(&["setup"], &[]),
         install.run(&["setup"]),
         install.run(&["setup", "--yes"]),
     ] {
@@ -224,7 +226,7 @@ fn a_computer_without_a_desktop_reads_nothing_about_the_app() {
     // Where nothing says whether there is a desktop, setup only names the command.
     let install = Install::new("app-offer-unknown").on("unknown");
     for shown in [
-        install.at_terminal(&["setup"], &[(PLAN, "y\n")]),
+        install.at_terminal(&["setup"], &[]),
         install.run(&["setup", "--yes"]),
     ] {
         assert!(!shown.contains(QUESTION), "{shown}");
@@ -238,7 +240,7 @@ fn a_release_list_without_the_app_offers_nothing() {
     let index = serve_signed_index(|base| setup_index(base, None));
     let install = Install::with_index("app-offer-unlisted", index);
     for shown in [
-        install.at_terminal(&["setup"], &[(PLAN, "y\n")]),
+        install.at_terminal(&["setup"], &[]),
         install.run(&["setup", "--yes"]),
     ] {
         assert!(!shown.contains("Alfonso"), "{shown}");
@@ -251,7 +253,7 @@ fn an_app_that_setup_did_not_install_stays_and_is_not_missing() {
     fs::create_dir_all(install.app().parent().unwrap()).unwrap();
     fs::write(install.app(), "somebody's own build").unwrap();
     for shown in [
-        install.at_terminal(&["setup"], &[(PLAN, "y\n")]),
+        install.at_terminal(&["setup"], &[]),
         install.run(&["setup", "--yes"]),
     ] {
         assert!(!shown.contains("Alfonso"), "{shown}");
@@ -278,7 +280,7 @@ fn a_system_that_is_too_old_is_asked_once_and_then_told_why() {
     assert!(!shown.contains(MISSING), "{shown}");
     assert_eq!(install.app_downloads(), 1);
     for shown in [
-        install.at_terminal(&["setup"], &[(PLAN, "y\n")]),
+        install.at_terminal(&["setup"], &[]),
         install.run(&["setup", "--yes"]),
     ] {
         assert!(shown.contains(sentence), "{shown}");
@@ -305,6 +307,7 @@ fn a_system_that_is_too_old_is_asked_once_and_then_told_why() {
 #[test]
 fn the_setup_stream_says_nothing_about_a_missing_app() {
     let install = Install::new("app-offer-stream");
+    loosen_setup_binary_mode(&install.fixture);
     let mut command = install.command(&["setup", "--stream"]);
     let mut run = setup_stream::SetupRun::new(&mut command);
     let question = run.question("confirm_plan");

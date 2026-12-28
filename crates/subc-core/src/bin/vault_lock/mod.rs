@@ -199,7 +199,16 @@ pub(super) async fn open(
     prompt: Option<&PasswordPrompt>,
     start_again: Option<StartAgain<'_>>,
 ) -> Result<Vault, Refusal> {
-    let (seen, origin) = look_with_causes(subc).await;
+    open_seen(subc, look_with_causes(subc).await, prompt, start_again).await
+}
+
+/// Use the same health report for Setup's opening page and the decision to unlock.
+pub(super) async fn open_seen(
+    subc: Option<&Path>,
+    (seen, origin): (Vault, Option<Causes>),
+    prompt: Option<&PasswordPrompt>,
+    start_again: Option<StartAgain<'_>>,
+) -> Result<Vault, Refusal> {
     if seen != Vault::PasswordNeeded {
         return Ok(seen);
     }

@@ -215,6 +215,12 @@ fn upgrade_whole_a_fresh_start_leaves_the_old_data_beside_a_finished_setup() {
     let again = in_new_folder(&again, &root).output().unwrap();
     assert_eq!(again.status.code(), Some(0), "{again:?}\n{said}");
     let again = text(&again.stdout);
-    assert_eq!(again.matches("already current").count(), 3, "{again}");
+    assert_eq!(again.matches("already current").count(), 4, "{again}");
+    assert!(
+        again
+            .lines()
+            .any(|line| line.contains("CortexKit account") && line.ends_with("already current")),
+        "{again}"
+    );
     assert!(!again.contains("downloading"), "{again}");
 }

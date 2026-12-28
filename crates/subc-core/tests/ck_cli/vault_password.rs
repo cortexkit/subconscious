@@ -698,11 +698,13 @@ async fn a_locked_vault_stops_an_update_from_the_app() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_right_password_opens_a_locked_vault_and_the_run_goes_on() {
     let fixtures = Locked::new();
+    loosen_setup_binary_mode(&fixtures.setup);
     for upgrade in [false, true] {
         // Still locked at the first look after the password.
-        let mut daemon = ScriptedDaemon::start_sessions(
+        let mut daemon = ScriptedDaemon::start_sessions_without_modules(
             "vault-locked-open",
             vec![vault_health(true), vault_health(true), vault_health(false)],
+            &["synapse"],
         )
         .await;
         let vault = Vault::with_password("vault-locked-open-folder");
@@ -720,6 +722,8 @@ async fn the_right_password_opens_a_locked_vault_and_the_run_goes_on() {
         if !upgrade {
             assert_eq!(code, 0, "{shown}");
             assert!(shown.contains("Nothing was changed."), "{shown}");
+            let (_, plan) = shown.split_once("CortexKit setup").unwrap();
+            assert!(!plan.contains("Your vault is locked"), "{shown}");
         }
         assert!(
             shown.contains("Your vault is locked since this computer started. Enter its password."),
@@ -736,8 +740,12 @@ async fn the_right_password_opens_a_locked_vault_and_the_run_goes_on() {
 async fn three_wrong_passwords_stop_setup_and_upgrade_before_any_change() {
     let fixtures = Locked::new();
     for upgrade in [false, true] {
-        let mut daemon =
-            ScriptedDaemon::start_sessions("vault-locked-wrong", vec![vault_health(true)]).await;
+        let mut daemon = ScriptedDaemon::start_sessions_without_modules(
+            "vault-locked-wrong",
+            vec![vault_health(true)],
+            &["synapse"],
+        )
+        .await;
         let vault = Vault::with_password("vault-locked-wrong-folder");
         let (command, home) = fixtures.command(upgrade, &daemon, &vault);
         let before = files(&home);
@@ -769,12 +777,18 @@ async fn three_wrong_passwords_stop_setup_and_upgrade_before_any_change() {
 async fn setup_replaces_a_running_vault_that_was_never_used() {
     for holds_something in [false, true] {
         let fixtures = Locked::new();
+        loosen_setup_binary_mode(&fixtures.setup);
         let looks = if holds_something {
             vec![vault_health(true)]
         } else {
             vec![vault_health(true), vault_health(false)]
         };
-        let mut daemon = ScriptedDaemon::start_sessions("vault-locked-replace", looks).await;
+        let mut daemon = ScriptedDaemon::start_sessions_without_modules(
+            "vault-locked-replace",
+            looks,
+            &["synapse"],
+        )
+        .await;
         let list = || {
             (
                 json!({"op": "supervisor.list"}),
@@ -792,7 +806,9 @@ async fn setup_replaces_a_running_vault_that_was_never_used() {
                 list(),
             ]);
         }
-        let control = setup_stream::script_local(&daemon, vec![stop_and_start]).await;
+        let control =
+            setup_stream::script_local_with_opening_reads(&daemon, vec![stop_and_start], true)
+                .await;
         let vault = Vault::with_password("vault-locked-replace-folder");
         fs::write(vault.0.join("never-used"), "true").unwrap();
         if holds_something {

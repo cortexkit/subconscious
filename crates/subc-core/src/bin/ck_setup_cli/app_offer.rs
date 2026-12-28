@@ -20,6 +20,10 @@ pub(super) struct App {
 }
 
 impl App {
+    pub(super) fn missing_at_opening(&self, request: &SetupRequest) -> Option<LeftOver> {
+        missing_at_opening(&self.look, request)
+    }
+
     /// Look for the app at the start of a run whose plan is possible, and offer
     /// it if the person named no parts. The answer goes into `request`, and
     /// `observed` then fits it. The app's own setup stream never asks this.
@@ -87,7 +91,11 @@ impl App {
     }
 }
 
-pub(super) fn missing(look: &AppOffer, request: &SetupRequest) -> Option<LeftOver> {
+pub(super) fn missing_at_opening(look: &AppOffer, request: &SetupRequest) -> Option<LeftOver> {
+    (!look.declined).then(|| missing(look, request)).flatten()
+}
+
+fn missing(look: &AppOffer, request: &SetupRequest) -> Option<LeftOver> {
     (look.installable
         && !request.with_app
         && !request

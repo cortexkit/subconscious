@@ -162,8 +162,8 @@ impl ConfigStore {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_test_publication_failure(&mut self, point: PausePoint) {
-        let hooks = self.hooks.get_or_insert_with(|| TestSupport {
+    fn test_publication_hooks(&mut self) -> &mut TestSupport {
+        self.hooks.get_or_insert_with(|| TestSupport {
             root: self.root.0.clone(),
             key_file: None,
             pause_at: None,
@@ -171,8 +171,17 @@ impl ConfigStore {
             fail_anchor: false,
             anchor_failure_file: None,
             deny_key: false,
-        });
-        hooks.fail_at = Some(point);
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_publication_failure(&mut self, point: PausePoint) {
+        self.test_publication_hooks().fail_at = Some(point);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_publication_pause(&mut self, point: PausePoint, path: PathBuf) {
+        self.test_publication_hooks().pause_at = Some((point, path));
     }
     #[cfg(test)]
     pub(crate) fn clear_test_publication_failure(&mut self) {

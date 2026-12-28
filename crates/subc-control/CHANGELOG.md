@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.34
+
+- Configuration status can report how many approval keys are taken and how many are waiting.
+
 ## 0.52.33
 
 - Asks for subc-protocol 0.40.24.

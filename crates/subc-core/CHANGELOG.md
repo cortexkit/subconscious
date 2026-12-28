@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.60
+
+- `ck config status --json` counts the keys that can approve on this computer and those still waiting. The service logs missing or wrong signatures on approvals without refusing them yet.
+
 ## 0.25.59
 
 - For module authors: subc-protocol 0.40.24 and subc-client-rs 0.52.42 have the types and calls with which Connected Devices tells the service which phones and computers may sign an approval for this computer.

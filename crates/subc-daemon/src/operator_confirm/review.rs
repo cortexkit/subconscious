@@ -39,6 +39,10 @@ impl<'a> SensitiveReview<'a> {
         self.0.contains_key("answer_at")
     }
 
+    pub(crate) fn names_approver(&self) -> bool {
+        self.0.contains_key("approver_pairing") || self.0.contains_key("approver_key")
+    }
+
     fn field<T: serde::Deserialize<'a>>(&self, key: &str) -> Option<T> {
         serde_json::from_str(self.0.get(key)?.get()).ok()
     }
@@ -185,6 +189,51 @@ pub(crate) struct FrozenReview {
 pub(crate) enum ReviewTarget {
     Local,
     Device { fingerprint: Option<String> },
+}
+
+pub(super) struct PairedProofQuestion {
+    scope: cortexkit_approval_statement::presence::Scope,
+    device: Option<String>,
+    digest: String,
+    expires_at_ms: u64,
+}
+
+impl PairedProofQuestion {
+    pub(super) fn new(data: &FrozenReview) -> Self {
+        use cortexkit_approval_statement::presence::Scope;
+        let (scope, device) = match &data.route {
+            ReviewTarget::Local => (Scope::Any, None),
+            ReviewTarget::Device { fingerprint } => (Scope::Device, fingerprint.clone()),
+        };
+        Self {
+            scope,
+            device,
+            digest: data.canonical.digest().to_owned(),
+            expires_at_ms: data.expires_at_ms,
+        }
+    }
+
+    pub(super) fn for_yes<'a>(
+        &'a self,
+        id: &'a str,
+        answering_device: &'a str,
+    ) -> super::proof::PresenceQuestion<'a> {
+        super::proof::PresenceQuestion {
+            question: cortexkit_approval_statement::presence::Question::Review {
+                scope: self.scope,
+                review_digest: &self.digest,
+            },
+            device: self
+                .device
+                .as_deref()
+                .map_or(Some(answering_device), |expected| {
+                    (expected == answering_device).then_some(expected)
+                }),
+            kind: None,
+            request_id: id,
+            expires_at_ms: self.expires_at_ms,
+        }
+    }
 }
 
 #[derive(Default)]

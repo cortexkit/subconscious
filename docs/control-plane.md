@@ -5088,15 +5088,15 @@ record or tombstone raises the store's minimum daemon version to 0.66.0.
 
 ### Keys that may approve
 
-The service keeps the list of the keys that may approve on this computer in its own sealed record, and it checks the signature under a yes itself. Connected Devices tells it about keys with four operations. The service accepts them only from the Connected Devices that it started; any other connection gets `approver_sender_not_allowed`.
+The service keeps the list of the keys that may approve on this computer in its own settings record, and it checks the signature under a yes itself. On Windows, Linux and unsigned builds, that record uses digest-only integrity, so the list does not protect against a program that can write the same user's files. Connected Devices tells it about keys with four operations. The service accepts them only from the Connected Devices that it started; any other connection gets `approver_sender_not_allowed`.
 
-A service that has the list names `approver.take_over` among the operations of its hello answer. Connected Devices sends these operations, the member `proof`, and the members `approver_pairing` and `approver_key` of `operator.confirm` only then. An older service refuses a review's answer with a member that it doesn't know. Connected Devices names `approver.keys/v1` in its hello's `control_ops` as soon as each yes carries a proof.
+A service configured with a settings store names `approver.take_over` among the operations of its hello answer. Connected Devices sends these operations, the member `proof`, and the members `approver_pairing` and `approver_key` of `operator.confirm` only then. An older service refuses a review's answer with a member that it doesn't know. Connected Devices names `approver.keys/v1` in its hello's `control_ops` as soon as each yes carries a proof.
 
 The bodies are `subc_protocol::approver`; samples are in [`vectors/approver-v1`](../vectors/approver-v1/README.md).
 
-**`approver.take_over {computer, devices}`** comes first on every registration. `computer` is this computer's static public key, `devices` every approval key that Connected Devices has: `{kind, alg, public_key, device_key?, pairing_id?, name?}`. `pairing_id` is a text of Connected Devices' own, up to 128 bytes. The second key of a phone, for a tap, is never one of them.
+**`approver.take_over {computer, devices}`** comes first on every registration. `computer` is this computer's static public key, `devices` every approval key that Connected Devices has: `{kind, alg, public_key, device_key?, pairing_id?, name?}`. `pairing_id` is opaque text of Connected Devices' own, 1 to 128 bytes without control characters. The second key of a phone, for a tap, is never one of them.
 
-- The first one in the life of the sealed record is taken as it is, and the answer is `taken`. The record remembers that. Every later one is answered with `already_taken`, and the service doesn't look at its `devices`: the store of Connected Devices is a file that other programs of the same user can write.
+- The first take-over request for a settings record is accepted with the supplied keys, and the answer is `taken`. The record remembers that. Every later request is answered with `already_taken`, and the service doesn't look at its `devices`: the store of Connected Devices is a file that other programs of the same user can write.
 - An empty list counts. If Connected Devices can't read its keys, it sends nothing.
 - Both answers name the keys of the service's list with their state, and in `open_devices` the devices whose first key the service still awaits. Connected Devices sends an `approver.end` for each key or device in them that no longer exists there.
 - `notice {id, names}` stands in every answer until `approver.announced {id}`. Connected Devices shows it once: "Phone and Studio can approve settings on this computer."
@@ -5107,13 +5107,17 @@ The bodies are `subc_protocol::approver`; samples are in [`vectors/approver-v1`]
 - The person confirmed exactly this key of Alfonso on this computer within the last ten minutes. `operator.confirm` names its fingerprint in `approver_key`.
 - The list has the key already. The offer changes nothing then.
 
+Only Connected Devices can include `approver_pairing` or `approver_key` in `operator.confirm`, and only on an ordinary question, not together with `review`. An invalid combination is refused as `invalid_control_body` before anybody is asked.
+
 **`approver.end {what}`** with `{"device_key": …}` removes all keys of a device and its open place, with `{"key": …}` one key. The answer says how many keys went. It needs no question, because it only takes authority away.
 
-Errors: `approver_key_invalid` (the bytes don't fit `alg`, or a member is missing or has another form), `approver_computer_changed` (the list belongs to another static key; nothing changed), `approver_take_over_first` (an offer or an end before a take-over was answered on this registration), `approver_list_full` (64 keys), and `approver_store_unavailable` (the sealed record can't be read or written now; send it again at the next registration).
+Errors: `approver_key_invalid` (the bytes don't fit `alg`, or a member is missing or has another form), `approver_computer_changed` (the list belongs to another static key; nothing changed), `approver_take_over_first` (an offer or an end before a take-over was answered on this registration), `approver_list_full` (64 keys), and `approver_store_unavailable` (the settings record can't be read or written now; send it again at the next registration).
 
 **The proof.** The answer to a settings card, to `presence.request` and `presence.review_answer` carry `proof {statement, signature, key}` beside a yes. `statement` is the exact bytes that the device signed, `key` the SHA-256 of the registered key's bytes. `cortexkit-approval-statement` says what a statement holds. The service takes the public key from its own list, never from the answer, and computes every digest from its own text. A no carries no proof.
 
-In core 0.25.59, a missing or wrong proof is only written to the service's log. A later version refuses such a yes.
+In core 0.25.59, a missing or wrong proof is only written to the service's log, and the service records waiting keys without asking about them. A later version asks about those keys and refuses a yes whose proof does not fit.
+
+When a list exists, `config.status` (also `ck config status --json`) includes `"approvers": {"taken": 2, "waiting": 1}` in `status`. An empty list reports both counts as zero. After undoing an update to a service that doesn't know the list, that service drops the list on its next settings-store write; updating again then takes the keys over and shows a new notice.
 
 ## 6. Advertised capabilities
 

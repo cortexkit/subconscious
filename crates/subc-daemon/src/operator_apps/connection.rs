@@ -1482,6 +1482,10 @@ impl ControlHandler {
         use crate::operator_confirm::{
             audit, AnyDeviceContext, Outcome, PhoneContext, PromptNames, ShortcutContext,
         };
+        use crate::{
+            config_store::approvers::{valid_fingerprint, valid_label},
+            control::approver_ops,
+        };
         use subc_protocol::session::OperatorConfirmAnswerAt;
         let review = crate::operator_confirm::review::SensitiveReview::classify(&frame.body);
         let registration = self
@@ -1530,7 +1534,7 @@ impl ControlHandler {
             } else {
                 review
             };
-            if review.names_answer_at() {
+            if review.names_answer_at() || review.names_approver() {
                 return malformed(&frame);
             }
             let not_permitted = || {
@@ -1652,7 +1656,7 @@ impl ControlHandler {
                 })
                 .map_err(RouterError::Forwarding);
         }
-        let request = match serde_json::from_slice::<OperatorConfirmRequest>(&frame.body) {
+        let mut request = match serde_json::from_slice::<OperatorConfirmRequest>(&frame.body) {
             Ok(request) => request,
             Err(_) => return malformed(&frame),
         };
@@ -1664,6 +1668,24 @@ impl ControlHandler {
         ) {
             return malformed(&frame);
         }
+        let question = match (request.approver_pairing.take(), request.approver_key.take()) {
+            (None, None) => None,
+            (Some(pairing), None)
+                if valid_fingerprint(&pairing.device_key)
+                    && pairing.may_add.iter().all(|kind| valid_label(kind)) =>
+            {
+                Some(approver_ops::Question::Pairing(pairing))
+            }
+            (None, Some(key)) if valid_fingerprint(&key) => {
+                Some(approver_ops::Question::OwnKey(key))
+            }
+            _ => return malformed(&frame),
+        };
+        if question.is_some() && !self.approver_sender_allowed(ctx.connection_id) {
+            return malformed(&frame);
+        }
+        let approver_confirmation =
+            question.map(|question| Box::new(self.approver_confirmation(question)));
         let declared = matches!(
             request.kind,
             Some(subc_protocol::session::OperatorConfirmKind::Operation)
@@ -1835,6 +1857,7 @@ impl ControlHandler {
                     any_device,
                     restrict_undeclared && !trusted_opener,
                     self.question_details(),
+                    approver_confirmation,
                 )
             })
             .map_err(RouterError::Forwarding)

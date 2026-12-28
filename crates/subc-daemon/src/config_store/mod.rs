@@ -10,6 +10,7 @@
 //! another well-formed store, while the daemon is stopped, and replaying an
 //! older store file, remain the documented digest-only limitation.
 
+pub(crate) mod approvers;
 pub(crate) mod disk;
 mod fleet;
 #[cfg(test)]
@@ -27,6 +28,7 @@ pub mod testing;
 #[cfg(test)]
 mod tests;
 
+pub use approvers::Approvers;
 pub use records::*;
 pub use release_settings::*;
 pub use releases::*;
@@ -53,7 +55,7 @@ const KEYCHAIN_SERVICE: &str = "com.cortexkit.subc.config-gate";
 // A build-version floor would block undo even to releases that read `no_check_by_setting`.
 const FIRST_RELEASE_READING_NO_CHECK_BY_SETTING: &str = "0.59.0";
 
-fn wall_time_ms() -> u64 {
+pub(crate) fn wall_time_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| {
@@ -1705,6 +1707,7 @@ impl ConfigStore {
             base_revision: revision,
             last_generation: 1,
             min_daemon_version: floor.map(str::to_owned),
+            approvers: self.envelope.body.approvers.clone(),
             approved: snapshot.into(),
             daemon: DaemonPointers {
                 active: 1,

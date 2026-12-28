@@ -247,6 +247,7 @@ fn audit_reason(reason: &str) -> &'static str {
 
 fn remote_answer(
     reply: Option<ModuleControlRpcOutcome>,
+    check_proof: impl FnOnce(&PresenceReply) -> bool,
 ) -> (RemoteAudit, Option<(Outcome, String)>) {
     let bytes = match reply {
         Some(ModuleControlRpcOutcome::RawResponse(bytes)) => bytes,
@@ -284,6 +285,9 @@ fn remote_answer(
         return (RemoteAudit::new("malformed"), None);
     };
     let reason = reply.reason.as_deref().map(audit_reason);
+    if reply.outcome == PresenceOutcome::Verified && !check_proof(&reply) {
+        return (RemoteAudit::new("unavailable"), None);
+    }
     let (outcome, answer) = match reply.outcome {
         PresenceOutcome::Unavailable => ("unavailable", None),
         PresenceOutcome::Verified | PresenceOutcome::Declined => {
@@ -385,7 +389,25 @@ impl OperatorConfirms {
                 _ = cancelled => return,
                 reply = timeout_at(request.question_deadline, phone::exchange(&forwarding, connection, request.question_deadline, &body)) => {
                     match reply {
-                        Ok(reply) => remote_answer(reply),
+                        Ok(reply) => remote_answer(reply, |reply| {
+                            let summary = subc_config::raw_digest(body.summary.as_bytes());
+                            let question = cortexkit_approval_statement::presence::Question::AnyDevice {
+                                summary_sha256: summary.as_str(),
+                            };
+                            super::proof::check_presence(
+                                &this,
+                                &request.any_device.as_ref().expect("any-device request").registry,
+                                connection,
+                                reply.proof.as_ref(),
+                                super::proof::PresenceQuestion {
+                                    question,
+                                    device: reply.device.as_deref(),
+                                    kind: None,
+                                    request_id: &body.request_id,
+                                    expires_at_ms: body.expires_at_ms,
+                                },
+                            )
+                        }),
                         Err(_) => (RemoteAudit::new("timeout"), None),
                     }
                 }

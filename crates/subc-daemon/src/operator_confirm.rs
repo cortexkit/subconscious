@@ -34,6 +34,7 @@ mod any_device;
 pub(crate) use any_device::AnyDeviceContext;
 pub(crate) mod attempt;
 mod phone;
+pub(crate) mod proof;
 pub(crate) use phone::PhoneContext;
 pub(crate) mod program;
 pub use program::LocalProgram;
@@ -1189,6 +1190,7 @@ struct Request {
     any_device: Option<AnyDeviceContext>,
     /// Only this computer's own prompt may answer.
     answer_here: bool,
+    approver_confirmation: Option<Box<crate::control::approver_ops::Confirmation>>,
     review: Option<Mutex<Option<review::ServiceReview>>>,
 }
 
@@ -1333,6 +1335,7 @@ impl State {
 
 pub(crate) struct OperatorConfirms {
     state: Mutex<State>,
+    approver_store: Mutex<std::sync::Weak<crate::config_gate::runtime::RuntimeOwner>>,
     wake: Notify,
     #[cfg(test)]
     answer_processed: Notify,
@@ -1357,6 +1360,7 @@ impl std::fmt::Debug for OperatorConfirms {
 impl Default for OperatorConfirms {
     fn default() -> Self {
         Self {
+            approver_store: Mutex::default(),
             state: Mutex::new(State {
                 provider: Arc::new(OsProvider {
                     prompt_timeout: OperatorLimits::default().prompt_timeout,
@@ -1521,6 +1525,7 @@ impl OperatorConfirms {
             None,
             false,
             false,
+            None,
         )
     }
 
@@ -1539,6 +1544,7 @@ impl OperatorConfirms {
         any_device: Option<AnyDeviceContext>,
         app_only_refusal: bool,
         show_details: bool,
+        approver_confirmation: Option<Box<crate::control::approver_ops::Confirmation>>,
     ) -> Vec<Frame> {
         let principal = binding
             .map(|b| principal_label(&b.principal))
@@ -1551,6 +1557,8 @@ impl OperatorConfirms {
         // computer's prompt: no shortcut can approve it and no device sees it.
         let (shortcut, phone, any_device) = if answer_here {
             (None, None, None)
+        } else if approver_confirmation.is_some() {
+            (None, phone, any_device)
         } else {
             (shortcut, phone, any_device)
         };
@@ -1661,6 +1669,7 @@ impl OperatorConfirms {
             phone,
             any_device,
             answer_here,
+            approver_confirmation,
             review: None,
         });
         state.modules.insert(pending.module_id.clone(), pending.id);
@@ -1974,6 +1983,7 @@ impl OperatorConfirms {
                 phone: None,
                 any_device,
                 answer_here: false,
+                approver_confirmation: None,
                 review: review.map(|review| Mutex::new(Some(review))),
             });
             if let Some(shortcut) = shortcut {
@@ -2113,6 +2123,15 @@ impl OperatorConfirms {
             state.deliveries += 1;
         }
         tokio::spawn(async move {
+            if outcome.code == "confirmed" {
+                if let Some(confirmation) = &request.approver_confirmation {
+                    // Finish the key-list record before Connected Devices can
+                    // act on the confirmation and offer the key.
+                    if let Err(code) = confirmation.record(request.ctx.connection_id).await {
+                        outcome = Outcome::refusal(code);
+                    }
+                }
+            }
             let answer = outcome.frame(&request.frame);
             let deadline = request.question_deadline + ANSWER_MARGIN;
             match timeout_at(deadline, request.ctx.egress.send(answer)).await {
@@ -2379,6 +2398,12 @@ impl OperatorConfirms {
             } else {
                 Outcome::from_provider(result)
             };
+            if active.request.approver_confirmation.is_some()
+                && !interactive
+                && outcome.code == "confirmed"
+            {
+                outcome = Outcome::unavailable(Reason::NoPresence);
+            }
             if active.request.answer_here {
                 outcome.confirmed_here = Some(interactive && outcome.code == "confirmed");
             }

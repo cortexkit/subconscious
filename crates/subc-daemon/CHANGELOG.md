@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.82.0
+
+- The service remembers which devices may approve on this computer and checks the signatures on their answers. A missing or wrong signature is logged; it does not yet change the answer.
+
 ## 0.81.1
 
 - Asks for subc-protocol 0.40.24. The contract for the keys that may approve is in `docs/control-plane.md`; the service answers those operations from its next version on.

@@ -671,6 +671,20 @@ impl ConfigApprovalRecord {
     }
 }
 
+/// Counts from the service's own approval list, without names or keys.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConfigApprovers {
+    pub taken: usize,
+    pub waiting: usize,
+}
+
+impl ConfigApprovers {
+    pub fn new(taken: usize, waiting: usize) -> Self {
+        Self { taken, waiting }
+    }
+}
+
 /// Diagnostic strings are extensible; they never grant approval authority.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -682,6 +696,9 @@ pub struct ConfigStatus {
     /// service, and while the service can't read its approved settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<ConfigApproval>,
+    /// Omitted until the service has an approval list, even if an empty one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approvers: Option<ConfigApprovers>,
     pub state: String,
     pub integrity: String,
     pub revision: u64,
@@ -1664,6 +1681,29 @@ mod tests {
             })
             .unwrap()["restart_required"],
             false
+        );
+    }
+
+    #[test]
+    fn config_wire_status_omits_approvers_until_a_list_exists() {
+        use super::*;
+        let response = |approvers| ConfigControlResponse::Status {
+            status: ConfigStatus {
+                approvers,
+                ..ConfigStatus::default()
+            },
+        };
+        let without_list = serde_json::to_value(response(None)).unwrap();
+        assert!(without_list["status"].get("approvers").is_none());
+        let with_list = response(Some(ConfigApprovers::new(0, 2)));
+        let json = serde_json::to_value(&with_list).unwrap();
+        assert_eq!(
+            json["status"]["approvers"],
+            serde_json::json!({"taken":0,"waiting":2})
+        );
+        assert_eq!(
+            serde_json::from_value::<ConfigControlResponse>(json).unwrap(),
+            with_list
         );
     }
 

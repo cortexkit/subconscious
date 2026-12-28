@@ -130,6 +130,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Permissions on a computer that comes back.** A permission for a key or a sign-in that you took away on another computer meanwhile can count again on it for a while, until your computers have caught up with each other. So turn your other computers on first. Then open *Permissions* in Alfonso on the computer that came back, and take away what you had taken away before. Let its Fonsos and automations work only after that.
 
+**A question for a folder from a Fonso on another computer.** Alfonso, up to 0.2.2, doesn't show which computer the folder is on; the sentence names only the computer that the Fonso works on. If you aren't sure, choose "Don't allow". Both phone apps name the computer.
+
 **Correcting a memory of a Fonso that moved before 27 December 2026.** Each computer numbers its memories itself, and the chat of a Fonso that moved with an older version remembers the numbers of the computer that it came from. If you ask it to correct or remove a memory, it may take the wrong one. Do it on Alfonso's Memories page instead, or ask the Fonso to search for the memory first. Moves between two updated computers don't have this problem.
 
 **Computers in different time zones.** A spending limit for all computers adds them up only while their days start at the same moment. If yours are in different time zones, each one counts only what it spends itself, so together they can spend more than the limit. Give all of them the same time zone: add `"time_zone": "Europe/Madrid"` under `spend_limits` in `cortexkit/astrocyte.jsonc` in the config folder of each computer. Computers in Madrid and Paris, for example, need nothing.
@@ -188,13 +190,15 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Pictures on a Mac.** A Fonso can't take a picture of an app's window while a notification stands at the top right of the screen. Close the notifications first. Reading the app and working in it go on without a picture.
 
-**Typing into apps on Windows.** On a slow or very busy computer, text that a Fonso types into an app can come out wrong. The Fonso notices and says so. Check the text before you use it. And while Task Manager is open, a Fonso can read and press in other apps, but not type into them. Close Task Manager first.
+**Typing into apps on Windows while Task Manager is open.** A Fonso can then read and press in other apps, but not type into them. The same holds for any window with administrator rights at the front. Close Task Manager first.
 
 **Saving a sign-in from the Fonso's browser on Windows.** This can fail in this version: the sign-in window stays empty or behind other windows, and the Fonso says that the page didn't load. Nothing is saved then. Sign in in your own Chrome instead, and let the Fonso use the site there.
 
 **Firefox and some other apps on Linux.** A Fonso can't see Firefox, and probably not Qt apps or apps such as VS Code, until you switch on the desktop's accessibility support. Run `gsettings set org.gnome.desktop.interface toolkit-accessibility true` once in a terminal, then close the app and open it again.
 
 **Apps on Linux after a system update.** When Linux has updated a library that an open app uses, a Fonso can't use that app any more. It says that the app can't be read now and that waiting may help. Waiting doesn't help: close the app and open it again.
+
+**Going back from Browser and Computer Use 0.3 to 0.2.** `ck upgrade --undo` works, and so do your permissions. Version 0.2 can't read a mail account that you allowed as a whole, or more than 64 single mailboxes: choose up to 64 mailboxes again, or update again.
 
 **Several Fonsos that open their browser at the same moment.** One of them may say that Google Chrome couldn't be verified. Nothing is wrong with Chrome. Ask the Fonso to try again.
 

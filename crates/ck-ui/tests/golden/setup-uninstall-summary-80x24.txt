@@ -1,0 +1,24 @@
+ ◆ CortexKit setup                                                              
+────────────────────────────────────────────────────────────────────────────────
+                                                                                
+  This removes CortexKit Stack (5 modules).                                     
+                                                                                
+  ✓ CortexKit (subconscious)               removed                              
+                                                                                
+  ╭─ Summary ────────────────────────────────────────────────────────────────╮  
+  │                                                                          │  
+  │  Done. 6 of 7 parts were removed.                                        │  
+  │  Your chats, settings and vault stay on this computer.                   │  
+  │    ~/.local/share/cortexkit                                              │  
+  │    ~/.config/cortexkit                                                   │  
+  │    ~/.local/state/cortexkit                                              │  
+  │  To delete them too, delete these folders. Your chats and every saved    │  
+  │  key go with them.                                                       │  
+  │  Kept Alfonso because it was changed: ~/Applications/Alfonso.app         │  
+  │  Details: ~/.local/state/cortexkit/setup/setup-20261204T171500Z.log      │  
+  │                                                                          │  
+  │  Press Enter to close                                                    │  
+  │                                                                          │  
+  ╰──────────────────────────────────────────────────────────────────────────╯  
+────────────────────────────────────────────────────────────────────────────────
+  ⏎  close                                                                      

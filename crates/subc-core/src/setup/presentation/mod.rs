@@ -17,6 +17,8 @@ pub use render::{model_download_progress_text, rough_size};
 pub use render::{SetupLog, TerminalRenderer, TerminalSession};
 #[cfg(unix)]
 pub use screen::signal_setup_group;
+#[doc(hidden)]
+pub use screen::uninstall_question;
 pub use screen::{
     app_question, confirm_question, full_screen_wanted, model_download_question,
     ranking_download_question, search_unavailable_question, terminal_for_question, QuestionLender,
@@ -57,6 +59,15 @@ pub struct SetupPart {
     pub from_version: Option<String>,
 }
 
+impl SetupPart {
+    fn confirmation_text(&self) -> String {
+        match self.planned.strip_prefix("would ") {
+            Some(action) => format!("will {action}"),
+            None => self.planned.clone(),
+        }
+    }
+}
+
 /// The presentation state of one planned part.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PartState {
@@ -87,11 +98,14 @@ fn summary_count(
     parts: &[SetupPart],
     states: &BTreeMap<Component, PartState>,
     choosing: bool,
+    removing: bool,
 ) -> (usize, usize) {
     if !choosing {
         let healthy = states
             .values()
-            .filter(|state| matches!(state, PartState::Done { .. }))
+            .filter(|state| {
+                matches!(state, PartState::Done { result } if !removing || result == REMOVED)
+            })
             .count();
         return (healthy, parts.len());
     }
@@ -103,6 +117,8 @@ fn summary_count(
             (healthy + usize::from(done), total + 1)
         })
 }
+
+pub(super) const REMOVED: &str = "removed";
 
 /// Events emitted by the setup engine. The terminal renderer is one consumer;
 /// a later desktop renderer can consume these events without engine changes.
@@ -136,6 +152,8 @@ pub enum SetupEvent {
     Notice { line: String },
     /// An optional follow-up that belongs in the closing summary.
     SummaryNote { line: String },
+    /// What an uninstall kept, in the terminal's closing summary.
+    UninstallSummary { lines: Vec<String> },
     /// The kept vault asks for its password after restarting the computer.
     UnlockAfterRestart,
     /// What Setup put back while checking an installation with no known repairs.
@@ -819,7 +837,7 @@ pub fn done_phrase(component: Component, operations: &[SetupOperation]) -> Strin
             SetupOperation::RemoveComponent { .. } | SetupOperation::RemoveManagedComponent { .. }
         )
     }) {
-        return "removed".into();
+        return REMOVED.into();
     }
     if operations
         .iter()

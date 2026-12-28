@@ -706,6 +706,17 @@ mod module_app {
                 report.retained.iter().any(|note| note.contains(NAME)),
                 changed
             );
+            let shown: Vec<_> = report.kept_app_lines().collect();
+            let path = crate::setup::components::display_home_path(&app.bundle);
+            let name = NAME.strip_suffix(".app").unwrap();
+            assert_eq!(
+                shown,
+                if changed {
+                    vec![format!("Kept {name} because it was changed: {path}")]
+                } else {
+                    Vec::new()
+                }
+            );
         }
     }
 

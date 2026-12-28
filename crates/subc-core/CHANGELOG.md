@@ -13,6 +13,7 @@
 - `ck uninstall` says which command removes CortexKit: `ck setup --uninstall`.
 - When CortexKit's settings change while `ck setup` is running, Setup tries the same change again. If it can't go on, it says to run `ck setup` again instead of saying the plan is stale or counting parts it hasn't checked.
 - `ck doctor` gives the installation more time to answer. If checking it or the disk still takes too long, Doctor says to try again, without counting it as a problem.
+- Before `ck setup --uninstall` removes anything, it says what stays. The summary lists the folders you can delete to remove your data too, and names apps it kept because they changed. On a Mac, uninstall also removes the CortexKit menu's login job.
 
 ## 0.25.57
 

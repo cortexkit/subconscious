@@ -924,3 +924,52 @@ fn uninstall_keeps_the_vaults_data_and_its_key_together() {
         assert_eq!(fs::read_to_string(path).unwrap(), "kept");
     }
 }
+
+#[test]
+fn setup_uninstall_terminal_shows_kept_data_before_and_after_removal() {
+    let fixture = SetupFixture::installed("uninstall-terminal-data");
+    set_setup_managed_modes(&fixture);
+    let data = fixture.data_home.join("cortexkit");
+    fs::create_dir(data.join("claustrum-key")).unwrap();
+    let key = data.join("claustrum-key/password");
+    fs::write(&key, "kept").unwrap();
+    let index = serve_signed_index(|base| setup_index(base, None));
+    let mut command = fixture.command(&index, &["setup", "--uninstall"]);
+    command
+        .env("TERM", "xterm-256color")
+        .env_remove("XDG_STATE_HOME");
+    let (code, shown) = in_terminal(
+        &command,
+        &[("Remove CortexKit?", "\r"), ("Press Enter to close", "\r")],
+    );
+    assert_eq!(code, 0, "{shown}");
+    let (on_screen, _) = shown.split_once("\x1b[?1049l").expect("full screen closed");
+    let mut terminal = vt100::Parser::new(40, 200, 0);
+    let mut before = None;
+    let mut after = None;
+    for frame in on_screen.split_inclusive("\x1b[?25l") {
+        terminal.process(frame.as_bytes());
+        let page = terminal.screen().contents();
+        if page.contains("Remove CortexKit?") && page.contains("Cancel") {
+            before = Some(page);
+        } else if page.contains("parts were removed.") && page.contains("Press Enter to close") {
+            after = Some(page);
+        }
+    }
+    let before = before.expect("uninstall question page");
+    let after = after.expect("uninstall summary page");
+    let kept = "Your chats, settings and vault stay on this computer.";
+    for line in ["will remove", kept] {
+        assert!(before.contains(line), "missing {line}: {before}");
+    }
+    for line in [
+        kept,
+        "~/.local/share/cortexkit",
+        "~/.config/cortexkit",
+        "~/.local/state/cortexkit",
+        "To delete them too, delete these folders. Your chats and every saved key go with them.",
+    ] {
+        assert!(after.contains(line), "missing {line}: {after}");
+    }
+    assert_eq!(fs::read_to_string(key).unwrap(), "kept");
+}

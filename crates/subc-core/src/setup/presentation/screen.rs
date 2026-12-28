@@ -22,7 +22,7 @@ use super::{
     listen, part_name,
     render::{
         any_failed, ask_checklist, command_block, details_line, header_line, plain_part_line,
-        rough_size, settings_line, summary_done_line, unicode_supported, working_text,
+        rough_size, settings_line, summary_done_line, unicode_supported, working_text, PlanRows,
         NOTHING_CHANGED,
     },
     summary_count, EventScope, PartState, SetupEvent, SetupEventSink, SetupLog, SetupPart,
@@ -57,6 +57,15 @@ pub fn confirm_question(removing: bool) -> Question {
     } else {
         Question::new("Install CortexKit?", &[], &["Install", "Cancel"])
     }
+}
+
+#[doc(hidden)]
+pub fn uninstall_question(vault: bool) -> Question {
+    let mut question = confirm_question(true);
+    question
+        .body
+        .push(super::super::uninstall::kept_data_sentence(vault).into());
+    question
 }
 
 /// Asked before the plan in a setup that didn't name the app.
@@ -183,7 +192,7 @@ pub struct ScreenRenderer {
     started: bool,
     opening: Vec<String>,
     /// A part has changed state, so the confirmation is behind us: rows
-    /// not yet started read "waiting" rather than what the plan would do.
+    /// not yet started read "waiting" rather than what the plan says they will do.
     live: bool,
     parts: Vec<SetupPart>,
     states: BTreeMap<Component, PartState>,
@@ -191,6 +200,7 @@ pub struct ScreenRenderer {
     /// Notices and important lines, also printed after the screen closes.
     messages: Vec<String>,
     summary_notes: Vec<String>,
+    uninstall_summary: Vec<String>,
     /// See [`SetupEvent::SummaryCommand`].
     summary_command: Option<(String, String)>,
     unfinished: bool,
@@ -222,6 +232,7 @@ impl ScreenRenderer {
             total_download_bytes: 0,
             messages: Vec::new(),
             summary_notes: Vec::new(),
+            uninstall_summary: Vec::new(),
             summary_command: None,
             unfinished: false,
             health_unknown: false,
@@ -325,6 +336,13 @@ impl ScreenRenderer {
             SetupEvent::SummaryNote { line } | SetupEvent::StreamNote { line, .. } => {
                 self.log.line(&line)?;
                 self.summary_notes.push(line);
+                Ok(())
+            }
+            SetupEvent::UninstallSummary { lines } => {
+                for line in &lines {
+                    self.log.line(line)?;
+                }
+                self.uninstall_summary = lines;
                 Ok(())
             }
             SetupEvent::UnlockAfterRestart => {
@@ -444,7 +462,7 @@ impl ScreenRenderer {
             .unwrap_or(&PartState::Waiting);
         let (mark, text) = match state {
             _ if self.dry_run => (Mark::Planned, part.planned.clone()),
-            PartState::Waiting if !self.live => (Mark::Planned, part.planned.clone()),
+            PartState::Waiting if !self.live => (Mark::Planned, part.confirmation_text()),
             // Nothing works or waits any more on the last page of a run that stopped.
             PartState::Waiting | PartState::Working { .. } if self.finished.is_some() => {
                 (Mark::Waiting, "not finished".to_string())
@@ -466,7 +484,7 @@ impl ScreenRenderer {
     }
 
     fn summary_count(&self) -> (usize, usize) {
-        summary_count(&self.parts, &self.states, self.choosing)
+        summary_count(&self.parts, &self.states, self.choosing, self.removing)
     }
 
     /// The summary panel's lines: how many parts are healthy, each limited
@@ -475,7 +493,13 @@ impl ScreenRenderer {
         let details = (details_line(self.log.path()), Tone::Quiet);
         let lines = match self.finished.as_ref()? {
             Finished::NothingChanged => vec![(NOTHING_CHANGED.to_string(), Tone::Plain), details],
-            Finished::Stopped => vec![details],
+            Finished::Stopped => self
+                .uninstall_summary
+                .iter()
+                .cloned()
+                .map(|line| (line, Tone::Plain))
+                .chain([details])
+                .collect(),
             Finished::Summary { settings_path } => {
                 let mut lines = Vec::new();
                 if !self.health_unknown {
@@ -508,8 +532,9 @@ impl ScreenRenderer {
                     }
                 }
                 lines.extend(
-                    self.summary_notes
+                    self.uninstall_summary
                         .iter()
+                        .chain(&self.summary_notes)
                         .map(|line| (line.clone(), Tone::Plain)),
                 );
                 if let Some((line, _)) = &self.summary_command {
@@ -560,7 +585,12 @@ impl ScreenRenderer {
                         summary.push(self.plain_row(part.component, unicode));
                     }
                 }
-                summary.extend(self.summary_notes.iter().cloned());
+                summary.extend(
+                    self.uninstall_summary
+                        .iter()
+                        .chain(&self.summary_notes)
+                        .cloned(),
+                );
                 if let Some((line, command)) = &self.summary_command {
                     summary.push(command_block(line, command));
                 }
@@ -569,7 +599,8 @@ impl ScreenRenderer {
                 }
                 summary
             }
-            Some(Finished::Stopped) | None => Vec::new(),
+            Some(Finished::Stopped) => self.uninstall_summary.clone(),
+            None => Vec::new(),
         };
         if !lines.is_empty() {
             lines.push(String::new());
@@ -605,7 +636,11 @@ impl ScreenRenderer {
             &self.parts,
             &self.states,
             component,
-            self.dry_run,
+            if self.dry_run {
+                PlanRows::DryRun
+            } else {
+                PlanRows::Progress
+            },
             unicode,
             0,
         )

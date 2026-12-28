@@ -1136,6 +1136,22 @@ impl SetupBackend {
         uninstall::unmanaged_uninstall_notes(self.platform, &self.inventory)
     }
 
+    #[doc(hidden)]
+    pub fn show_uninstall_data_summary(&self) {
+        super::presentation::emit(super::presentation::SetupEvent::UninstallSummary {
+            lines: self.kept_folder_lines(),
+        });
+    }
+
+    fn kept_folder_lines(&self) -> Vec<String> {
+        let log_dir = super::presentation::SetupLog::directory().ok();
+        uninstall::kept_folder_lines(
+            &self.paths.data_dir,
+            self.paths.config_path.parent(),
+            log_dir.as_deref().and_then(Path::parent),
+        )
+    }
+
     pub fn print_dry_run(&mut self, plan: &SetupPlan) -> Result<(), String> {
         for operation in &plan.operations {
             if let SetupOperation::InstallComponent { component } = operation {
@@ -1590,8 +1606,10 @@ impl SetupBackend {
                     &uninstall::kept_data(&self.paths.data_dir),
                 )?,
             };
-            // What uninstall kept is the person's to delete or keep, so it
-            // stays on screen rather than only in the setup log.
+            let mut lines = self.kept_folder_lines();
+            lines.extend(report.kept_app_lines());
+            super::presentation::emit(super::presentation::SetupEvent::UninstallSummary { lines });
+            // Still list individual files in the terminal transcript.
             super::presentation::important("retained after uninstall:");
             for retained in report.retained {
                 super::presentation::important(format!("  {retained}"));

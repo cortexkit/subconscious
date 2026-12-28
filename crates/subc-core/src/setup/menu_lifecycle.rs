@@ -81,6 +81,37 @@ pub(crate) fn forget(path: &Path) -> Result<(), String> {
     Err(format!("The CortexKit menu was left in place: {reason}"))
 }
 
+pub(super) fn deregister_login(
+    platform: super::runtime::RuntimePlatform,
+    runner: &mut impl super::runtime::CommandRunner,
+) -> Result<(), String> {
+    if platform != super::runtime::RuntimePlatform::Macos {
+        return Ok(());
+    }
+    // The menu removes its login file, but launchd keeps the job until asked.
+    let job = format!("gui/{}/io.cortexkit.menu", super::runtime::current_uid());
+    let result = runner.run("launchctl", &["bootout".into(), job.clone()])?;
+    let missing = |stderr: &str| {
+        ["Could not find", "No such file", "No such process"]
+            .iter()
+            .any(|message| stderr.contains(message))
+    };
+    if result.success || missing(&result.stderr) {
+        return Ok(());
+    }
+    // bootout may report a generic error for a menu that wasn't loaded.
+    if runner
+        .run("launchctl", &["print".into(), job])
+        .is_ok_and(|status| !status.success && missing(&status.stderr))
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "Could not remove the CortexKit menu from login: {}",
+        result.stderr.trim()
+    ))
+}
+
 pub(super) fn setup(binary_home: &Path, inventory: &Inventory) {
     if desktop_session::current() != DesktopSession::Ready {
         return;

@@ -929,6 +929,7 @@ impl State {
             SetupEvent::StreamNote { kind, line, lines } => self.note(kind, &line, &lines, causes),
             // The terminal's own. The app has `command` in the part's line.
             SetupEvent::SummaryCommand { .. }
+            | SetupEvent::UninstallSummary { .. }
             | SetupEvent::Log { .. }
             | SetupEvent::Unfinished
             | SetupEvent::HealthUnknown => {}

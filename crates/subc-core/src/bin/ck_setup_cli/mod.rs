@@ -706,6 +706,9 @@ async fn run_setup(
         for line in backend.unmanaged_uninstall_notes() {
             session.important(&line);
         }
+        if !request.dry_run && !json {
+            backend.show_uninstall_data_summary();
+        }
         log_setup_outcomes(&plan);
         if stream.is_some() {
             presentation::emit(SetupEvent::Summary { settings_path });
@@ -947,13 +950,20 @@ async fn run_setup(
                     );
                     return Ok(stream.ask(question, meta) == Some(0));
                 }
+                let question = if request.uninstall {
+                    presentation::uninstall_question(vault_installed)
+                } else if resuming.is_some() || updated.is_some() {
+                    opening::confirm_plan()
+                } else {
+                    presentation::confirm_question(false)
+                };
                 if let Some(screen) = session.screen() {
-                    let question = if resuming.is_some() || updated.is_some() {
-                        opening::confirm_plan()
-                    } else {
-                        presentation::confirm_question(request.uninstall)
-                    };
                     return Ok(screen.ask(question) == Some(0));
+                }
+                if request.uninstall && !json {
+                    for line in question.body {
+                        session.important(&line);
+                    }
                 }
                 let answer = confirm_setup(&mut io::stdin().lock(), &mut io::stdout().lock())
                     .map_err(|error| CkError::Message(format!("could not confirm setup: {error}")));

@@ -428,6 +428,47 @@ fn setup_desktop_app_is_placed_repaired_left_by_upgrade_and_removed() {
     assert!(!icon_path(&fixture).parent().unwrap().exists());
 }
 
+#[test]
+fn setup_uninstall_names_the_changed_alfonso_app_in_the_summary() {
+    let fixture = SetupFixture::installed("desktop-app-uninstall-kept");
+    let index = app_index();
+    assert_exit(&run(&fixture, &index, &["setup", APP]), 0);
+    let app = app_folder(&fixture);
+    let edited = if cfg!(target_os = "macos") {
+        app.join("Contents/Info.plist")
+    } else {
+        app.join(programs()[0])
+    };
+    let mut changed = fs::read(&edited).unwrap();
+    changed.extend(b"\n");
+    fs::write(&edited, &changed).unwrap();
+
+    let output = fixture
+        .command(&index, &["setup", "--uninstall", "--yes"])
+        .env("CK_TEST_SETUP_RUNTIME_MISSING", "1")
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    let shown = text(&output.stdout);
+    let (_, summary) = shown
+        .split_once("parts were removed.")
+        .expect("removal summary");
+    let kept = if cfg!(target_os = "macos") {
+        &app
+    } else {
+        &edited
+    };
+    let path = Path::new("~").join(kept.strip_prefix(&fixture.home).unwrap());
+    assert!(
+        summary.contains(&format!(
+            "Kept Alfonso because it was changed: {}",
+            path.display()
+        )),
+        "{shown}"
+    );
+    assert_eq!(fs::read(edited).unwrap(), changed);
+}
+
 /// The service recognises the app by its program's checksum. A release list
 /// without one would install an app that nobody can open.
 #[test]

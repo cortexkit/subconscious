@@ -237,6 +237,33 @@ fn an_unlisted_part_is_refused_without_holding_up_the_signed_parts() {
     assert!(after.releases.modules[bad].admitted.is_none());
 }
 
+/// The capture of a program happens before the queue. When the approved
+/// program changes in between, the comparison is out of date and starts over.
+#[test]
+fn a_part_compared_with_a_replaced_approval_is_deferred_alone() {
+    let computer = computer!(a_part_compared_with_a_replaced_approval_is_deferred_alone);
+    let specs = configure_parts(&computer, 2);
+    install_parts(&computer, &specs, 1, None);
+    let owner = computer.rig.owner("release-batch-stale");
+    computer.rig.stamp(&owner);
+    install_parts(&computer, &specs, 2, None);
+    let mut requests = capture_all(&owner, &specs);
+    let outdated = Request::capture(&owner, &specs[0]);
+    assert!(requests.remove(0).admit(&owner).unwrap().is_ok());
+    let between = body(&owner);
+
+    requests.insert(0, outdated);
+    let mut replies = waiting_together(&owner, requests).into_iter();
+    let error = replies.next().unwrap().err().unwrap();
+    assert_eq!(error.code, "config_delivery_deferred");
+    assert!(replies.next().unwrap().unwrap().is_ok());
+    let after = body(&owner);
+    assert_eq!(after.last_generation, between.last_generation + 1);
+    let written = &after.generations[&after.last_generation].generation;
+    let parts: Vec<_> = written.changeset.launch_manifests.keys().collect();
+    assert_eq!(parts, [&specs[1].module_id]);
+}
+
 #[test]
 fn parts_arriving_during_the_write_share_the_next_generation() {
     let computer = computer!(parts_arriving_during_the_write_share_the_next_generation);

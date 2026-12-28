@@ -44,7 +44,7 @@ ck machine replaces-old
 
 The second step needs Credential Vault 0.8.1 or later. If the command ends with "Update CortexKit first", run `ck upgrade` and then the command again. See [Known limits](../troubleshooting/known-limits.md#more-than-one-computer).
 
-If you ran `ck upgrade` on the copy with a core older than 0.25.58, it ends with an error about Local MCP Servers, and two parts stay stopped after your choice: the command waits two minutes and then names them as unhealthy. The choice counts all the same. Start the two once:
+If you ran `ck upgrade` on the copy with a core older than 0.25.59, it ends with an error about Local MCP Servers, and two parts stay stopped after your choice: the command waits two minutes and then names them as unhealthy. The choice counts all the same. Start the two once:
 
 ```sh
 ck module start mcp-stdio-adapter

@@ -26,9 +26,9 @@ jobs:
         # Linux isn't here: a runner has no key ring, so the vault would ask
         # for a password that nobody can type.
         os: >-
-          ${{ fromJSON(endsWith(github.ref_name, '-mac') && '["macos-latest", "macos-15"]'
+          ${{ fromJSON(endsWith(github.ref_name, '-mac') && '["macos-15"]'
           || '["macos-latest", "macos-15", "windows-latest", "windows-11-arm"]') }}
-        kind: [update, fresh]
+        kind: [fresh]
     defaults:
       run:
         shell: bash

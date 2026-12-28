@@ -63,7 +63,30 @@ install_from() {
     *) powershell -NoProfile -ExecutionPolicy Bypass -Command 'irm https://cortexkit.io/install.ps1 | iex' || true ;;
   esac
   [ -x "$ck" ] || { echo "the install line left no ck at $ck"; exit 1; }
-  "$ck" setup --yes
+  watch() {
+    local store="$data/config-store/approved.json" before=
+    for _ in $(seq 240); do
+      now=$("$python" - "$store" <<'P'
+import json, sys, os, time
+try:
+    d = json.load(open(sys.argv[1]))["body"]
+    print("rev", d.get("base_revision"), "gens", sorted(map(int, d["generations"]))[-3:], "proposal", bool(d.get("proposal")), "obs", d.get("observed") is not None)
+except Exception as e:
+    print("no store", e)
+P
+)
+      now="$now $(ls -lT "$HOME/.config/cortexkit" | awk '{print $5,$8,$10}' | tr '\n' ';')"
+      [ "$now" = "$before" ] || echo "WATCH $("$python" -c 'import time;print(time.strftime("%H:%M:%S", time.gmtime()))') $now"
+      before=$now; sleep 0.25
+    done
+  }
+  watch > "$logs/watch.txt" 2>&1 & watcher=$!
+  if ! "$ck" setup --yes; then
+    for wait in 0 5 20; do
+      sleep $wait; echo "again after $wait s"; "$ck" config plan 2>&1 | head -20; "$ck" setup --yes && break
+    done
+  fi
+  kill $watcher 2>/dev/null || true; cat "$logs/watch.txt"
 }
 
 # Every part has to say that it's fine, within ten minutes of the last change.

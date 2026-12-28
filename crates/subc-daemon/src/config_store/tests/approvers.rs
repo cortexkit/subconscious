@@ -127,6 +127,35 @@ fn approver_question_refusal_removes_key_until_new_offer_and_yes_is_durable() {
     assert!(next.key.matches_taken(next.current(list).unwrap()));
 }
 
+/// An older Connected Devices didn't record whether the vault holds its key.
+#[test]
+fn approver_key_only_loses_by_a_change_of_its_kind() {
+    let own = |kind| {
+        let mut key = phone(2, 2);
+        (key.kind, key.device_key, key.pairing_id) = (kind, None, None);
+        key
+    };
+    let rig = Rig::new();
+    let mut store = rig.open(true);
+    let reply = take_over(&mut store, vec![own(ApproverKind::Local)]);
+    assert_eq!(reply.keys[0].state, ListedState::Taken);
+    let steps = [
+        (ApproverKind::Local, ListedState::Taken),
+        (ApproverKind::Vault, ListedState::Waits),
+        (ApproverKind::Local, ListedState::Waits),
+    ];
+    for (kind, state) in steps {
+        assert_eq!(store.offer_approver(own(kind), |_| true, 10), Ok(state));
+    }
+    drop(store);
+    let list = take_over(&mut rig.open(true), vec![]).keys;
+    assert_eq!(list.len(), 1);
+    assert_eq!(
+        (list[0].kind, list[0].state),
+        (ApproverKind::Vault, ListedState::Waits)
+    );
+}
+
 #[test]
 fn approver_reset_starts_empty_and_never_takes_over_again() {
     let rig = Rig::new();

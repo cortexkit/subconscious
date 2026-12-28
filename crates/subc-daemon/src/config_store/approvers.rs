@@ -272,7 +272,13 @@ impl Approvers {
         now_ms: u64,
     ) -> Result<ListedState, Refusal> {
         let (fingerprint, mut key) = Key::new(device, now_ms, Origin::Enrollment)?;
-        if let Some(known) = self.keys.get(&fingerprint) {
+        if let Some(known) = self.keys.get_mut(&fingerprint) {
+            // A take-over can have named a key local that the vault holds. The
+            // registration knows better, but only towards less authority.
+            if known.kind == ApproverKind::Local && key.kind == ApproverKind::Vault {
+                known.kind = ApproverKind::Vault;
+                known.state = ListedState::Waits;
+            }
             return Ok(known.listed_state());
         }
         if self.keys.len() >= approver::KEYS_MAX {

@@ -5112,7 +5112,9 @@ The bodies are `subc_protocol::approver`; samples are in [`vectors/approver-v1`]
 
 - The person confirmed this device's pairing within the last 24 hours, and it is the device's first key. `operator.confirm` names the device in `approver_pairing {device_key, may_add?}`; the yes opens a place for one key, and the key closes it.
 - The person confirmed exactly this key of Alfonso on this computer within the last ten minutes. `operator.confirm` names its fingerprint in `approver_key`.
-- The list has the key already. The offer changes nothing then.
+- The list has the key already as taken. The offer changes nothing then, with one exception below.
+
+A key can only lose by a change of its kind. If the list has it as `local` and it is offered as `vault`, it becomes a `vault` key and waits, without a question. If the list has it as `vault` and it is offered as `local`, it stays a `vault` key. A take-over can name a key `local` that the vault holds, because an older Connected Devices didn't record the difference; its next registration corrects that.
 
 Only Connected Devices can include `approver_pairing` or `approver_key` in `operator.confirm`, and only on an ordinary question, not together with `review`. An invalid combination is refused as `invalid_control_body` before anybody is asked.
 

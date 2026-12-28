@@ -3,6 +3,7 @@
 ## 0.82.1
 
 - A device with a waiting key needs permission before its approvals count. An up-to-date Connected Devices must send a fitting signed proof with each yes. The person can still answer on this computer.
+- A key of this computer that turns out to be the Credential Vault's own no longer counts as one that the app keeps. It can only lose by such a correction.
 - After a change of this computer's account identity, the service asks here before replacing its list with an empty one.
 
 ## 0.82.0

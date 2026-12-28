@@ -2,8 +2,14 @@
 
 pub(crate) const SERVICE_DISPLAY_NAME: &str = "CortexKit";
 pub(crate) const GENERIC_MODULE_DISPLAY_NAME: &str = "a module";
-pub(crate) const CORTEXKIT_PROGRAM_ADVICE: &str =
-    "Run ck upgrade to put CortexKit's version back, or approve it on a paired phone.";
+pub(crate) const CORTEXKIT_PROGRAM_ADVICE: &str = "Run ck upgrade to put CortexKit's version back.";
+/// What helps if this computer can't ask about a whole change of a project's or a
+/// workspace's settings. No device gets a card for a change that no Fonso made.
+/// The middle of a sentence, like the ones below.
+pub const PROJECT_WITHOUT_A_QUESTION: &str = "make the change on the part's page in Alfonso with the project selected, change fewer settings at a time, or take it back with ck config revert";
+/// The same for `subc.jsonc`, which `ck config revert` doesn't write and which
+/// never gets a card.
+pub(crate) const STARTUP_WITHOUT_A_QUESTION: &str = "change fewer settings at a time, change subc.jsonc back, or run ck config protect off, keep the change, and turn Settings protection on again in Alfonso";
 
 pub(crate) fn program_approval_advice(id: &str) -> String {
     if display_name(id).is_some() {

@@ -4,7 +4,10 @@ use std::fmt::Write;
 
 use serde_json::Value;
 use subc_control::config::{ConfigStatus, WITHOUT_A_QUESTION_HERE};
-use subc_daemon::{config_gate::settings_file_problem, cortexkit_modules::display_name};
+use subc_daemon::{
+    config_gate::settings_file_problem,
+    cortexkit_modules::{display_name, PROJECT_WITHOUT_A_QUESTION},
+};
 
 use super::{super::safety_cli::plain_text, terminal_safe_string};
 
@@ -98,7 +101,7 @@ fn waiting(status: &ConfigStatus, text: &mut String) {
     if !projects.is_empty() {
         line(
             text,
-            &format!("Settings files of projects. Look at the change with ck config plan, and approve it with ck config apply <digest>. If this computer can't ask you about the whole change, {WITHOUT_A_QUESTION_HERE}."),
+            &format!("Settings files of projects. Look at the change with ck config plan, and approve it with ck config apply <digest>. If this computer can't ask you about the whole change, {PROJECT_WITHOUT_A_QUESTION}."),
         );
         for file in projects {
             line(text, &format!("  {}: {}", name(&file.module_id), file.path));
@@ -235,7 +238,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             shown,
-            "Settings protection is on.\n\n1 change waits:\n  Settings files of projects. Look at the change with ck config plan, and approve it with ck config apply <digest>. If this computer can't ask you about the whole change, make the change on the part's page in Alfonso, approve it on a paired phone, change fewer settings at a time, or take it back with ck config revert.\n    Agent Foundational Toolkit (aft): /home/me/app/.cortexkit/aft.jsonc\n\nEvery detail: ck config status --json\n"
+            "Settings protection is on.\n\n1 change waits:\n  Settings files of projects. Look at the change with ck config plan, and approve it with ck config apply <digest>. If this computer can't ask you about the whole change, make the change on the part's page in Alfonso with the project selected, change fewer settings at a time, or take it back with ck config revert.\n    Agent Foundational Toolkit (aft): /home/me/app/.cortexkit/aft.jsonc\n\nEvery detail: ck config status --json\n"
         );
     }
 

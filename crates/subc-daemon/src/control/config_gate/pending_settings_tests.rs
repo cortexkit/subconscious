@@ -5,11 +5,15 @@ use subc_config::{ApplyKind, FieldChange, Layer, RecordedValue};
 const APPROVED: &[u8] = b"{\"limit\":1}";
 
 #[derive(Default)]
-pub(super) struct CountPresence(std::sync::atomic::AtomicUsize);
+pub(super) struct CountPresence(std::sync::atomic::AtomicUsize, std::sync::Mutex<String>);
 
 impl CountPresence {
     pub(super) fn count(&self) -> usize {
         self.0.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn last_question(&self) -> String {
+        self.1.lock().unwrap().clone()
     }
 }
 
@@ -20,10 +24,11 @@ impl OperatorProvider for CountPresence {
 
     fn prompt(
         &self,
-        _: &str,
+        text: &str,
         _: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
     ) -> ProviderResult {
         self.0.fetch_add(1, Ordering::Relaxed);
+        text.clone_into(&mut self.1.lock().unwrap());
         ProviderResult::Declined
     }
 
@@ -775,14 +780,12 @@ async fn config_pending_settings_waiting_card_is_not_absorbed_into_an_overlarge_
     assert_eq!(reviewed.try_recv().unwrap(), "a");
     let b = fixture.scratch.0.join("cortexkit/b.jsonc");
     std::fs::write(&b, serde_json::to_vec(&values).unwrap()).unwrap();
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(90), reviewed.recv())
-            .await
-            .unwrap()
-            .unwrap(),
-        "b",
-        "B's quiet review must not reselect A"
-    );
+    // For this computer, one plan has everything. It has room for more changes than a card.
+    let mut together = std::collections::BTreeSet::new();
+    while together.len() < 2 {
+        let module = tokio::time::timeout(Duration::from_secs(90), reviewed.recv());
+        together.insert(module.await.unwrap().unwrap());
+    }
     assert!(fixture.frames.try_recv().is_err());
     restore_phone_surface(&fixture);
     let (corr, a, _) = fixture.next_phone_request().await;
@@ -1203,7 +1206,7 @@ async fn config_pending_settings_unreserved_cleanup_cannot_discard_an_explicit_p
     // there is no old reservation to distinguish it from a later Apply.
     fixture
         .owner
-        .claim_automatic_settings_plan(&target, token, None)
+        .claim_automatic_settings_plan(&target, token, None, true)
         .unwrap();
     let presence = install_presence_counter(&fixture);
     let declined = fixture.apply().await.unwrap().unwrap_err();

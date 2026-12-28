@@ -6885,7 +6885,7 @@ async fn supervisor_list_reports_loaded_config_and_omits_unconfigured() {
         );
         let frame = Frame::build(FrameType::Request, control_flags(), 0, 0, 1, Vec::new()).unwrap();
         let replies = handler
-            .handle_supervisor_set_enabled(frame, "drift".into(), false, Principal::Direct)
+            .handle_supervisor_set_enabled(None, frame, "drift".into(), false, Principal::Direct)
             .await
             .unwrap();
         let body: Value = serde_json::from_slice(&replies[0].body).unwrap();

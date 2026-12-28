@@ -1312,3 +1312,42 @@ fn a_short_window_keeps_the_password_fields() {
         assert!(rows.contains(needed), "{needed}:\n{rows}");
     }
 }
+
+fn setup_rows(name: &str, columns: u16, rows: u16) -> Vec<String> {
+    let view = setup_views::view(name);
+    let mut terminal = Terminal::new(TestBackend::new(columns, rows)).unwrap();
+    terminal
+        .draw(|f| ck_ui::screens::setup::render(f.buffer_mut(), &view, Theme::test()))
+        .unwrap();
+    glyph_rows(terminal.backend().buffer())
+}
+
+/// A person can only answer with the choices they see.
+#[test]
+fn a_short_window_keeps_every_choice_of_a_question() {
+    for rows in [19, 16, 12] {
+        let shown = setup_rows("setup-model-question-80x24", 80, rows).join("\n");
+        for needed in [
+            "Search by meaning",
+            "Any language (recommended)",
+            "English only, smaller — about",
+            "Not now",
+            "select",
+        ] {
+            assert!(shown.contains(needed), "{rows} rows, {needed}:\n{shown}");
+        }
+    }
+}
+
+#[test]
+fn a_summary_that_is_too_long_says_so_and_leaves_the_keys_alone() {
+    let shown = setup_rows("setup-summary-120x36", 120, 12);
+    let page = shown.join("\n");
+    assert!(page.contains("The rest shows in the terminal"), "{page}");
+    assert!(
+        page.contains('╰'),
+        "the panel has its lower border:\n{page}"
+    );
+    let keys = shown.last().unwrap().trim();
+    assert!(keys.ends_with("close"), "{page}");
+}

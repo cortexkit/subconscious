@@ -9,6 +9,21 @@ use crate::config_gate::{
 use std::path::{Path, PathBuf};
 
 impl OwnerState {
+    /// No device is asked about contents that the person refused at this computer.
+    pub(super) fn check_not_declined_here(&self, digest: &Digest) -> Result<()> {
+        if self.gate.plans.get(digest).is_some_and(|plan| {
+            plan.changed_files
+                .contents()
+                .any(|(path, contents)| self.settings_declined_here.get(&path) == Some(&contents))
+        }) {
+            return Err(GateError::new(
+                "settings_declined_here",
+                "the person declined these settings at this computer",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn claim_automatic_settings_plan(
         &mut self,
         digest: &Digest,
@@ -156,11 +171,15 @@ fn approval_pending(digest: &Digest) -> GateError {
     .with_wire_detail(serde_json::json!({"digest": digest}))
 }
 
-fn fingerprint_paths(paths: Vec<PathBuf>) -> SettingsFiles {
+fn fingerprint_paths(paths: Vec<PathBuf>, declined: &BTreeSet<PathBuf>) -> SettingsFiles {
     let mut files = SettingsFiles::default();
     for path in paths {
-        if files.capture(&path).is_err() {
+        let file = files.capture(&path);
+        if file.is_err() {
             files.mark_incomplete();
+        }
+        if declined.contains(&path) {
+            files.record_declined_contents(&path, &file);
         }
     }
     files
@@ -1192,17 +1211,24 @@ impl RuntimeOwner {
     pub(crate) async fn pending_settings_fingerprints(
         self: &std::sync::Arc<Self>,
     ) -> Result<Option<(u64, SettingsFiles)>> {
-        let Some(WatchedFiles {
-            base,
-            users,
-            modules,
-            declared,
-            registry_required,
-            daemon_approved,
-        }) = self
+        let Some((
+            WatchedFiles {
+                base,
+                users,
+                modules,
+                declared,
+                registry_required,
+                daemon_approved,
+            },
+            declined,
+        )) = self
             .on_blocking(|owner| {
                 let state = owner.poll_daemon_settings()?;
-                owner.watched_files(&state)
+                Ok(owner.watched_files(&state)?.map(|watched| {
+                    let declined: BTreeSet<_> =
+                        state.settings_declined_here.keys().cloned().collect();
+                    (watched, std::sync::Arc::new(declined))
+                }))
             })
             .await?
         else {
@@ -1212,9 +1238,11 @@ impl RuntimeOwner {
         };
         let users = std::sync::Arc::new(users);
         let (user_files, user_declared) = (users.clone(), declared.clone());
+        let user_declined = declined.clone();
         let mut files = self
             .on_blocking(move |owner| {
-                let mut files = fingerprint_paths(user_files.keys().cloned().collect());
+                let mut files =
+                    fingerprint_paths(user_files.keys().cloned().collect(), &user_declined);
                 for (path, module) in user_files.iter() {
                     if let Some(declared) = user_declared.get(module) {
                         files.declare(path.clone(), declared.clone());
@@ -1224,6 +1252,9 @@ impl RuntimeOwner {
                 let file = CapturedFile::open(&path);
                 if daemon_approved || !file.as_ref().is_ok_and(|file| file.bytes.is_none()) {
                     files.record(&path, &file);
+                    if user_declined.contains(&path) {
+                        files.record_declined_contents(&path, &file);
+                    }
                 }
                 Ok(files)
             })
@@ -1240,7 +1271,9 @@ impl RuntimeOwner {
                     }
                     work.insert(root, paths.into_keys().collect::<Vec<_>>());
                 }
-                let (looks, complete) = self.in_folders(work, fingerprint_paths).await?;
+                let (looks, complete) = self
+                    .in_folders(work, move |paths| fingerprint_paths(paths, &declined))
+                    .await?;
                 for current in looks {
                     files.merge(current);
                 }
@@ -1259,7 +1292,7 @@ impl RuntimeOwner {
     pub(super) async fn in_folders<T: Send + 'static>(
         self: &std::sync::Arc<Self>,
         work: BTreeMap<PathBuf, Vec<PathBuf>>,
-        look: fn(Vec<PathBuf>) -> T,
+        look: impl Fn(Vec<PathBuf>) -> T + Clone + Send + 'static,
     ) -> Result<(Vec<T>, bool)> {
         let mut looks = Vec::new();
         let mut complete = true;
@@ -1273,7 +1306,10 @@ impl RuntimeOwner {
             let batch: Vec<_> = work
                 .by_ref()
                 .take(pool.batch_slots())
-                .map(|(root, paths)| pool.submit(root, move || look(paths)))
+                .map(|(root, paths)| {
+                    let look = look.clone();
+                    pool.submit(root, move || look(paths))
+                })
                 .collect();
             if batch.is_empty() {
                 return Ok((looks, complete));
@@ -1522,6 +1558,48 @@ impl RuntimeOwner {
             .is_some_and(|(open, current, _)| open == digest && current != attempt))
     }
 
+    /// Remember the bytes the person refused, without changing or expiring the plan.
+    pub(crate) fn remember_settings_declined_here(
+        &self,
+        attempt: u64,
+        request: &super::approval_request::ApprovalRequest,
+    ) -> Result<()> {
+        let mut state = self.lock()?;
+        request.ensure_live()?;
+        if state.store.status().state != StoreState::Stamped {
+            return Ok(());
+        }
+        let Some((digest, active, false)) = state.active_settings_approval() else {
+            return Ok(());
+        };
+        if active != attempt {
+            return Ok(());
+        }
+        let plan = &state.gate.plans[digest];
+        let Some(change) = &plan.view.settings_file_change else {
+            return Ok(());
+        };
+        let rejected: Vec<_> = plan
+            .changed_files
+            .contents()
+            .filter(|(path, _)| {
+                change
+                    .files
+                    .iter()
+                    .any(|file| &file.path == path && file.layer != subc_config::Layer::Project)
+            })
+            .collect();
+        state.settings_declined_here.extend(rejected);
+        Ok(())
+    }
+
+    pub(crate) fn settings_declined_here(
+        &self,
+        files: &SettingsFiles,
+    ) -> Result<BTreeSet<PathBuf>> {
+        Ok(files.unchanged_paths(&mut self.lock()?.settings_declined_here))
+    }
+
     /// Reserve a plan for the service's own card. `project` has the project whose
     /// own files the plan is about. Returns the files that the card shows.
     pub(crate) fn claim_automatic_settings_plan(
@@ -1529,8 +1607,14 @@ impl RuntimeOwner {
         digest: &Digest,
         token: u64,
         project: Option<String>,
+        for_a_card: bool,
     ) -> Result<Vec<PathBuf>> {
         let mut state = self.lock()?;
+        // After a "no" at this computer no device is asked, but the person can still
+        // look at the change here.
+        if for_a_card {
+            state.check_not_declined_here(digest)?;
+        }
         state.claim_automatic_settings_plan(digest, token)?;
         let plan = state
             .gate
@@ -1574,6 +1658,29 @@ impl RuntimeOwner {
     pub(crate) fn free_settings_place(&self) {
         self.settings_places_freed
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The plans of the service's own that wait.
+    #[cfg(all(test, unix))]
+    pub(crate) fn plans_here_for_test(&self) -> Vec<subc_control::config::ConfigPlanView> {
+        let state = self.lock().unwrap();
+        let own = |plan: &&crate::config_gate::PendingPlan| plan.settings_attempt_owner.is_some();
+        let plans = state.gate.plans.values().filter(own);
+        plans.map(|plan| plan.view.clone()).collect()
+    }
+
+    /// Whether this plan of the service still stands. One that does is kept for
+    /// another while.
+    pub(crate) fn keep_settings_plan(&self, digest: &Digest, token: u64) -> Result<bool> {
+        let mut state = self.lock()?;
+        let base = state.store.loaded_admission_state().1.base_revision;
+        let stands = state.gate.plans.get(digest).is_some_and(|plan| {
+            plan.settings_attempt_owner == Some(token) && plan.view.base_revision == base
+        });
+        if stands {
+            state.reviewed(digest, std::time::Instant::now());
+        }
+        Ok(stands)
     }
 
     pub(crate) fn withdraw_settings_card(

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.6
+
+- Add kept-generation helpers that read, stage, and retain an optional second release index signature.
+
 ## 0.3.5
 
 - `IndexComponent::restore`: how a release is brought back from a backup, as the release declares it.

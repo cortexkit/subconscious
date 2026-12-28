@@ -9,8 +9,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cortexkit_release_index::{kept, ReleaseIndex};
+use cortexkit_release_index::{
+    kept::{self, KeptPairWithNext, ReadError, SettledError},
+    ReleaseIndex,
+};
 use sha2::{Digest as _, Sha256};
+use subc_daemon::release_trust;
 pub(super) use subc_daemon::waiting_app::{read_record, Record, ARCHIVE, RECORD};
 
 use super::{
@@ -33,35 +37,55 @@ fn lists(root: &Path) -> PathBuf {
 
 /// The current release list of the install at `root`.
 pub(crate) fn current_list(root: &Path) -> Result<ReleaseIndex, String> {
-    kept::read_kept_pair(&lists(root))
-        .map(|kept| kept.index)
+    read_current(&lists(root))
+        .map(|(_, index)| index)
         .map_err(|error| error.to_string())
 }
 
 /// The current release list, if it is the one `pair` names.
 pub(super) fn current_list_named(root: &Path, pair: &str) -> Result<ReleaseIndex, String> {
-    let kept = kept::read_kept_pair(&lists(root)).map_err(|error| error.to_string())?;
+    let (kept, index) = read_current(&lists(root)).map_err(|error| error.to_string())?;
+    let kept = kept.primary;
     if pair_sha256(&kept.bytes, &kept.signature) != pair {
         return Err("the kept release list is another one".into());
     }
-    Ok(kept.index)
+    Ok(index)
 }
 
 /// The kept release list that `pair` names, current or older.
 pub(super) fn list_named(root: &Path, pair: &str) -> Result<SignedIndex, String> {
     let lists = lists(root);
+    let keys = release_trust::keys_for_kept(&lists);
     for name in kept::generation_names(&lists).map_err(|error| error.to_string())? {
-        if let Ok(kept) = kept::read_generation(&lists, &name) {
+        if let Ok(kept) = read_generation(&lists, &name, &keys) {
             if pair_sha256(&kept.bytes, &kept.signature) == pair {
-                return Ok(SignedIndex {
-                    bytes: kept.bytes,
-                    signature: kept.signature,
-                    index: kept.index,
-                });
+                return Ok(kept);
             }
         }
     }
     Err("the release list that names the kept download is gone".into())
+}
+
+pub(crate) fn read_current(lists: &Path) -> Result<(KeptPairWithNext, ReleaseIndex), ReadError> {
+    let (_, pair) = kept::read_current_with_next(lists)?;
+    let index = release_trust::verify_kept(&pair, &release_trust::keys_for_kept(lists))
+        .map_err(SettledError::Verification)?;
+    Ok((pair, index))
+}
+
+pub(super) fn read_generation(
+    root: &Path,
+    name: &Path,
+    keys: &[[u8; 32]],
+) -> Result<SignedIndex, ReadError> {
+    let pair = kept::read_generation_with_next(root, name)?;
+    let index = release_trust::verify_kept(&pair, keys).map_err(SettledError::Verification)?;
+    Ok(SignedIndex {
+        bytes: pair.primary.bytes,
+        signature: pair.primary.signature,
+        next_signature: pair.next_signature,
+        index,
+    })
 }
 
 /// Release lists that kept downloads still need, by their digests.

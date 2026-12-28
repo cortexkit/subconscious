@@ -44,11 +44,23 @@ pub(super) struct SentCard {
     connection: ConnectionId,
     sink: crate::router::FrameSink,
     cancel: Frame,
+    sent_at: Instant,
+    yield_request: Option<tokio::sync::oneshot::Sender<bool>>,
 }
 
 impl SentCard {
     pub(super) fn connection(&self) -> ConnectionId {
         self.connection
+    }
+
+    pub(super) fn sent_at(&self) -> Instant {
+        self.sent_at
+    }
+
+    pub(super) fn give_place(&mut self, keep_for_exchange: bool) -> bool {
+        self.yield_request
+            .take()
+            .is_some_and(|request| request.send(keep_for_exchange).is_ok())
     }
 
     pub(super) fn withdraw(self, owner: &crate::config_gate::runtime::RuntimeOwner) {
@@ -210,6 +222,7 @@ impl ControlHandler {
                 serde_json::to_vec(request).map_err(|_| unavailable())?,
             )
             .map_err(|_| unavailable())?;
+            let (yield_request, yielded) = tokio::sync::oneshot::channel();
             let response = async {
                 module_sink
                     .send_flushed_notifying_enqueue(frame, || card.enqueued = true)
@@ -220,6 +233,8 @@ impl ControlHandler {
                         connection,
                         sink: card.sink.clone(),
                         cancel,
+                        sent_at: Instant::now(),
+                        yield_request: Some(yield_request),
                     }));
                 }
                 let outcome = receiver.await.map_err(|_| unavailable())?;
@@ -254,6 +269,12 @@ impl ControlHandler {
                     response,
                 })
             };
+            let yield_place = async {
+                match yielded.await {
+                    Ok(keep) => keep,
+                    Err(_) => std::future::pending().await,
+                }
+            };
             let lifecycle_invalidated = async {
                 loop {
                     if self.supervisor.current_spawn("callosum").as_ref() != Some(&spawn)
@@ -286,6 +307,11 @@ impl ControlHandler {
                     Ok(reply) => reply,
                     Err(_) => Ok(ApprovalReply::Phone { connection: connection.get(), correlation: corr, response: None }),
                 }),
+                keep = yield_place => {
+                    // A reply already received wins over a project giving up its place.
+                    card.keep &= keep;
+                    return Err(GateError::new(one_card::YIELDED, "the settings card gave its place to another project"));
+                }
             };
             if let Some(ended) = ended {
                 return ended;

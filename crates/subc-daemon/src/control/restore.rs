@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, path::PathBuf, process::Stdio, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
 
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
@@ -7,7 +7,11 @@ use subc_control::restore::*;
 use crate::{
     config_gate::runtime::RuntimeOwner,
     privileged_prompt::Question,
-    restore::{self, Refusal, UNAVAILABLE},
+    restore::{
+        self,
+        seen::{CONNECTED_DEVICES, INVALID_REQUEST},
+        Refusal, UNAVAILABLE,
+    },
     supervise::SupervisorHandle,
 };
 
@@ -18,6 +22,7 @@ use super::{
 
 #[cfg(test)]
 mod tests;
+mod worker;
 
 const BACKUP_MODULE: &str = "engram";
 const CREDENTIAL_VAULT: &str = "claustrum";
@@ -25,8 +30,10 @@ const CREDENTIAL_VAULT: &str = "claustrum";
 const WAIT_MS: u64 = 250;
 /// How often the service looks whether an open restore has lost its worker.
 const WORKER_INTERVAL: Duration = Duration::from_secs(10 * 60);
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const RETENTION_INTERVAL: Duration = Duration::from_secs(60 * 60);
+/// The worker gets time to finish its own stop, including ending a module
+/// command, before the service kills the worker's entire process group.
+const STOP_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const UNDO_TITLE: &str = "Take back a restore";
 const PHONE_BRIDGE: &str = "callosum";
 const NOT_ALLOWED: Refusal = Refusal::new(
@@ -51,6 +58,7 @@ const QUESTION_OPEN: Refusal =
     Refusal::new("restore_open", "A restore is already being confirmed.");
 
 pub(super) const CLIENT_OPS: &[&str] = &[
+    RESTORE_SOURCE,
     RESTORE_BEGIN,
     RESTORE_DRIVE,
     RESTORE_NEXT,
@@ -75,6 +83,8 @@ pub(super) const MODULE_OPS: &[&str] = &[
     RESTORE_FORMATS,
     RESTORE_PREPARED,
     RESTORE_BACKUP_READY,
+    RESTORE_BACKUP_SEEN,
+    RESTORE_COMPUTERS_SEEN,
     RESTORE_TODO,
     RESTORE_STATUS,
     RESTORE_WATCH,
@@ -89,7 +99,7 @@ struct Asked {
     op: &'static str,
     title: &'static str,
     label: &'static str,
-    record: &'static str,
+    record: String,
     text: String,
     more: Vec<subc_protocol::operator_review::OperatorReviewSection>,
 }
@@ -103,6 +113,41 @@ impl Drop for WorkerStarter {
 }
 
 impl ControlHandler {
+    pub(super) async fn confirm_restore_release(
+        &self,
+        ctx: &RouteCtx,
+        frame: &Frame,
+        module: &str,
+        message: &str,
+    ) -> Result<Result<(), Vec<Frame>>, RouterError> {
+        if self
+            .forwarding
+            .module_id_for_connection(ctx.connection_id)
+            .map_err(RouterError::Forwarding)?
+            .is_some()
+            || self
+                .supervisor
+                .registration_spawn(ctx.connection_id)
+                .is_some()
+            || self.claims.binding(ctx.connection_id).is_some()
+        {
+            return Ok(Err(refuse(frame, NOT_ALLOWED)?));
+        }
+        self.ask_restore(
+            ctx,
+            frame,
+            Asked {
+                op: subc_control::ops::SUPERVISOR_SET_ENABLED,
+                title: "Start a module after a lost restore",
+                label: "Start the module with its data as it is",
+                record: "Confirm starting a module after a lost restore".into(),
+                text: format!("{message} Start {module} anyway?"),
+                more: Vec::new(),
+            },
+        )
+        .await
+    }
+
     /// Whether this service offers restores to its callers.
     pub(super) fn offers_restores(&self) -> bool {
         crate::RESTORES_OFFERED && self.config_runtime.is_some()
@@ -123,7 +168,7 @@ impl ControlHandler {
                 let (handler, owner) = (self.clone(), owner.clone());
                 let connection_file = connection_file.clone();
                 WorkerStarter(tokio::spawn(async move {
-                    handler.start_workers(owner, root, connection_file).await;
+                    handler.start_workers(owner, connection_file).await;
                 }))
             });
         let updates = self.updates.start_after_publication(connection_file);
@@ -133,18 +178,20 @@ impl ControlHandler {
     /// The one place that starts the worker of `ck`: after a yes, when the person
     /// lets a restore go on, after a restart of the service, and at once when a
     /// worker has ended without finishing.
-    async fn start_workers(
-        self,
-        owner: Arc<RuntimeOwner>,
-        root: PathBuf,
-        connection_file: PathBuf,
-    ) {
+    async fn start_workers(self, owner: Arc<RuntimeOwner>, connection_file: PathBuf) {
         let mut ticks = tokio::time::interval(WORKER_INTERVAL);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut worker: Option<tokio::process::Child> = None;
+        let mut retention = tokio::time::interval(RETENTION_INTERVAL);
+        retention.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut worker: Option<worker::Worker> = None;
+        let mut stop_timer = None;
+        let mut pending_worker_end = false;
         let mut wanted = false;
         let mut unreadable = false;
         loop {
+            let mut count_time = false;
+            let mut worker_ended = false;
+            let deadline = stop_timer.as_ref().map(|(_, deadline)| *deadline);
             let ended = async {
                 match worker.as_mut() {
                     Some(worker) => drop(worker.wait().await),
@@ -153,43 +200,90 @@ impl ControlHandler {
             };
             tokio::select! {
                 _ = ticks.tick() => wanted = true,
+                _ = retention.tick() => count_time = true,
                 () = owner.restore.wake.notified() => (),
+                () = async {
+                    match deadline {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending().await,
+                    }
+                } => (),
                 () = ended => {
                     worker = None;
+                    worker_ended = true;
                     wanted = true;
                 }
                 () = tokio::time::sleep(Duration::from_secs(5)), if unreadable => (),
             }
             wanted |= owner.restore.worker_wanted();
             let _lifecycle = owner.restore.lifecycle.lock().await;
+            if worker_ended {
+                owner.restore.worker_ended();
+                stop_timer = None;
+                pending_worker_end = true;
+            }
             let now = crate::clock::wall_now_ms();
-            let _ = edit(&owner, move |records| records.expire(now)).await;
-            if owner.restore.driven() {
-                // The connection of a worker that has just ended closes a little later.
-                wanted &= worker.is_none();
+            if count_time {
+                let _ = edit(&owner, move |records| records.expire(now)).await;
+            }
+            if pending_worker_end {
+                unreadable = edit(&owner, |records| records.stopped_worker_ended())
+                    .await
+                    .is_err();
+                pending_worker_end = unreadable;
+                if unreadable {
+                    continue;
+                }
+            }
+            if let Some(child) = worker.as_mut() {
+                let target = blocking_read(&owner, |records| Ok(records.stop_target())).await;
+                if let Ok(target) = target {
+                    match target {
+                        Some(target)
+                            if stop_timer
+                                .as_ref()
+                                .is_some_and(|(active, _)| *active == target) =>
+                        {
+                            if deadline
+                                .is_some_and(|deadline| deadline <= tokio::time::Instant::now())
+                            {
+                                stop_timer = None;
+                                if child.end_group().is_err() {
+                                    tracing::warn!("An unresponsive restore worker could not be stopped; the service will retry.");
+                                    stop_timer = Some((
+                                        target,
+                                        tokio::time::Instant::now() + Duration::from_secs(5),
+                                    ));
+                                }
+                            }
+                        }
+                        Some(target) => {
+                            stop_timer = Some((target, tokio::time::Instant::now() + STOP_TIMEOUT))
+                        }
+                        None => stop_timer = None,
+                    }
+                } else if deadline.is_some_and(|deadline| deadline <= tokio::time::Instant::now()) {
+                    if let Some((_, deadline)) = stop_timer.as_mut() {
+                        *deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                    }
+                }
+                self.replay_restore_starts(&owner).await;
                 continue;
             }
-            // A worker that lost its connection may still be moving a file.
-            let start = wanted && worker.is_none();
-            let install = root.clone();
-            let launch = edit(&owner, move |records| records.launch(&install, start, now)).await;
+            self.replay_restore_starts(&owner).await;
+            let launch = edit(&owner, move |records| records.launch(wanted, now)).await;
             // The store may be readable again soon.
             unreadable = launch.is_err();
             match launch {
                 Ok(restore::Launch::Worker(run)) => {
                     wanted = false;
                     if let Some(program) = self.updates.ck() {
-                        let mut command = tokio::process::Command::new(program);
-                        #[cfg(windows)]
-                        command.creation_flags(CREATE_NO_WINDOW);
-                        command
-                            .arg("--subc")
-                            .arg(&connection_file)
-                            .args(["restore", "--worker", &run])
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null());
-                        worker = subc_os::child_spawn::tokio_spawn(&mut command).ok();
+                        if let Ok((child, secret)) =
+                            worker::Worker::spawn(program, &connection_file, &run).await
+                        {
+                            owner.restore.new_worker(run, secret);
+                            worker = Some(child);
+                        }
                     }
                 }
                 Ok(restore::Launch::Stopped(release)) => {
@@ -233,12 +327,16 @@ impl ControlHandler {
             && self.reserved_module_launched(CREDENTIAL_VAULT, ctx.connection_id);
         let is_phone_bridge = module.as_deref() == Some(PHONE_BRIDGE)
             && self.reserved_module_launched(PHONE_BRIDGE, ctx.connection_id);
-        let direct = module.is_none()
-            && !registered_channel
-            && self.claims.binding(ctx.connection_id).is_none();
+        // A second connection of a module, which it opened with a claim.
+        let claimed = self.claims.binding(ctx.connection_id).is_some();
+        let direct = module.is_none() && !registered_channel && !claimed;
         let allowed = match op {
-            RESTORE_PREPARED | RESTORE_BACKUP_READY => is_backup,
-            RESTORE_RUN | RESTORE_ACTIVE | RESTORE_FORMATS => module.is_some() || direct,
+            RESTORE_PREPARED | RESTORE_BACKUP_READY | RESTORE_BACKUP_SEEN => is_backup,
+            RESTORE_COMPUTERS_SEEN => {
+                module.as_deref() == Some(CONNECTED_DEVICES)
+                    && self.reserved_module_launched(CONNECTED_DEVICES, ctx.connection_id)
+            }
+            RESTORE_RUN | RESTORE_ACTIVE | RESTORE_FORMATS => module.is_some() || claimed || direct,
             RESTORE_STATUS | RESTORE_WATCH => direct || is_phone_bridge,
             RESTORE_TODO => direct || module.is_some(),
             _ => direct,
@@ -252,8 +350,41 @@ impl ControlHandler {
             }
         }
         let Some(owner) = self.config_runtime.as_ref() else {
-            return refuse(&frame, UNAVAILABLE);
+            return refuse(&frame, restore::without_records(root));
         };
+        if matches!(
+            op,
+            RESTORE_BACKUP_SEEN | RESTORE_COMPUTERS_SEEN | RESTORE_SOURCE
+        ) {
+            let result = (|| match op {
+                RESTORE_BACKUP_SEEN => {
+                    let request =
+                        read::<RestoreBackupSeenRequest>(&frame).map_err(|_| INVALID_REQUEST)?;
+                    owner.restore.seen().backup(request.backup)?;
+                    ack(op)
+                }
+                RESTORE_COMPUTERS_SEEN => {
+                    let request =
+                        read::<RestoreComputersSeenRequest>(&frame).map_err(|_| INVALID_REQUEST)?;
+                    owner
+                        .restore
+                        .seen()
+                        .computers(request.account_id, request.computers)?;
+                    ack(op)
+                }
+                _ => {
+                    let request = read::<RestoreSourceRequest>(&frame)?;
+                    let enabled = connected_devices_enabled(&self.supervisor);
+                    let facts = owner.restore.seen().facts(
+                        &request.backup,
+                        self.machine_id.as_ref().map(|id| id.as_str()),
+                        enabled,
+                    )?;
+                    value(facts.source)
+                }
+            })();
+            return restore_response(&frame, result);
+        }
         let Some(root) = root else {
             return refuse(&frame, UNAVAILABLE);
         };
@@ -325,6 +456,15 @@ impl ControlHandler {
             return refuse(frame, QUESTION_OPEN);
         };
         let started_at_ms = crate::clock::wall_now_ms();
+        let enabled = connected_devices_enabled(&self.supervisor);
+        let facts = match owner.restore.seen().confirm(
+            &request.plan,
+            self.machine_id.as_ref().map(|id| id.as_str()),
+            enabled,
+        ) {
+            Ok(facts) => facts,
+            Err(error) => return refuse(frame, error),
+        };
         if let Err(error) = inspect_plan(
             owner.clone(),
             self.supervisor.clone(),
@@ -340,13 +480,18 @@ impl ControlHandler {
                 return refuse(frame, restore::PLAN_FORM);
             }
         }
+        let prior_undo =
+            match blocking_read(owner, |records| Ok(records.prior_undo_confirmed_at_ms())).await {
+                Ok(prior) => prior,
+                Err(error) => return refuse(frame, error),
+            };
         let asked = Asked {
             op: RESTORE_BEGIN,
             title: "Bring back a computer",
             label: "Bring the backup back",
-            record: "Confirm a restore run",
-            text: restore::question(&request.plan),
-            more: restore::review_sections(&request.plan),
+            record: restore::confirmation_record(&facts),
+            text: restore::question(&request.plan, &facts, prior_undo),
+            more: restore::review_sections(&request.plan, &facts),
         };
         if let Err(refused) = self.ask_restore(ctx, frame, asked).await? {
             return Ok(refused);
@@ -372,7 +517,16 @@ impl ControlHandler {
         {
             return refuse(frame, error);
         }
+        let source = owner.clone();
+        let machine_id = self.machine_id.clone();
+        let supervisor = self.supervisor.clone();
         let result = edit(owner, move |records| {
+            let enabled = connected_devices_enabled(&supervisor);
+            source.restore.seen().confirm(
+                &request.plan,
+                machine_id.as_ref().map(|id| id.as_str()),
+                enabled,
+            )?;
             restore::begin_folder(&root)?;
             let mut random = [0; 16];
             getrandom::getrandom(&mut random).map_err(|_| UNAVAILABLE)?;
@@ -429,7 +583,7 @@ impl ControlHandler {
         }
         let question = Question {
             shown: asked.text,
-            record: asked.record.into(),
+            record: asked.record,
             asked_by: None,
             native: Default::default(),
         };
@@ -465,7 +619,7 @@ impl ControlHandler {
                     op: RESTORE_UNDO,
                     title: UNDO_TITLE,
                     label: "Take back the restored data",
-                    record: "Confirm taking back a restore",
+                    record: "Confirm taking back a restore".into(),
                     text,
                     more: Vec::new(),
                 };
@@ -518,7 +672,7 @@ impl ControlHandler {
             }
             RESTORE_STATUS => {
                 read::<RestoreStatusRequest>(frame)?;
-                value(RestoreStatusReply::new(status_snapshot(owner).await?))
+                value(RestoreStatusReply::from(status_snapshot(owner).await?))
             }
             RESTORE_BACKUP_READY => {
                 let request = read::<RestoreBackupReadyRequest>(frame)?;
@@ -559,12 +713,15 @@ impl ControlHandler {
             RESTORE_PROGRESS => {
                 let request = read::<RestoreProgressRequest>(frame)?;
                 require_driver(owner, ctx, &request.run)?;
+                let waiting = request.what.as_deref() == Some(WAITING_FOR_RESTORE_COMMAND);
                 let (module, stop) = blocking_read(owner, move |records| {
                     records.at_work(&request.run, request.opening)
                 })
                 .await?;
                 if let Some(module) = module {
-                    owner.restore.progress(module, request.done, request.total);
+                    owner
+                        .restore
+                        .progress(module, request.done, request.total, waiting);
                 }
                 value(RestoreProgressReply { stop })
             }
@@ -582,7 +739,8 @@ impl ControlHandler {
                         "a restore step ended without its result"
                     );
                 }
-                edit(owner, move |records| records.done(request, &root, now)).await?;
+                edit(owner, move |records| records.done(request, now)).await?;
+                owner.restore.wake.notify_one();
                 ack(op)
             }
             _ => {
@@ -614,13 +772,20 @@ impl ControlHandler {
     ) -> restore::Result<Value> {
         match op {
             RESTORE_DRIVE => {
-                let id = read::<RestoreDriveRequest>(frame)?.run;
+                let request = read::<RestoreDriveRequest>(frame).map_err(|_| NOT_ALLOWED)?;
+                let id = request.run;
+                if !owner.restore.worker_authenticates(&id, &request.secret) {
+                    return Err(NOT_ALLOWED);
+                }
                 if !owner.restore.drives(ctx.connection_id, &id) {
                     if owner.restore.driven() {
                         return Err(ALREADY_DRIVEN);
                     }
                     let run = id.clone();
-                    edit(owner, move |records| records.drive(&run, &root)).await?;
+                    edit(owner, move |records| {
+                        records.drive(&run, request.journal_rows)
+                    })
+                    .await?;
                     owner.restore.bind_driver(ctx.connection_id, &id);
                     // The connection may have ended before it was the driver's.
                     if ctx.egress.is_closed() {
@@ -636,10 +801,13 @@ impl ControlHandler {
             }
             RESTORE_STOP => {
                 let id = read::<RestoreStopRequest>(frame)?.run;
-                let driven = owner.restore.driven();
+                let worker_alive = owner.restore.has_worker(&id);
                 let release =
-                    edit(owner, move |records| records.stop(&id, &root, driven, now)).await?;
-                self.apply_release(owner, release).await;
+                    edit(owner, move |records| records.stop(&id, worker_alive, now)).await?;
+                if !worker_alive {
+                    self.apply_release(owner, release).await;
+                }
+                owner.restore.wake.notify_one();
                 ack(op)
             }
             RESTORE_RESUME => {
@@ -695,7 +863,7 @@ impl ControlHandler {
                 restore::Next::Ready(opening) => return Ok(RestoreNext::Ready { opening }),
                 restore::Next::Step { step, start } => {
                     let start = BTreeSet::from_iter(start);
-                    if self.start_restore_modules(start).await {
+                    if self.start_restore_modules(owner, start).await {
                         return Ok(RestoreNext::Step { step });
                     }
                     // This code stands in `ck`'s list of causes, so the cause names `ck` as its owner.
@@ -706,8 +874,7 @@ impl ControlHandler {
                         causes: subc_protocol::session::Causes::new(vec![cause]).ok(),
                     };
                     let done = RestoreDoneRequest::new(id.clone(), step.opening, refused);
-                    let install = root.clone();
-                    edit(owner, move |records| records.done(done, &install, now)).await?;
+                    edit(owner, move |records| records.done(done, now)).await?;
                 }
                 restore::Next::End(outcome, release) => {
                     self.apply_release(owner, release).await;
@@ -772,17 +939,46 @@ impl ControlHandler {
     }
 
     /// False if a module can't be started at all.
-    async fn start_restore_modules(&self, ids: BTreeSet<String>) -> bool {
+    async fn start_restore_modules(
+        &self,
+        owner: &Arc<RuntimeOwner>,
+        ids: BTreeSet<String>,
+    ) -> bool {
         let mut started = true;
+        let mut running = BTreeSet::new();
         for id in &ids {
             if let Some(module) = self.supervisor.get(id) {
-                started &= module.set_enabled(true).await.is_ok();
+                if self.supervisor.module_hold(id).is_some() {
+                    started = false;
+                    continue;
+                }
+                if !module.status().is_ok_and(|status| status.process_alive) {
+                    started &= module.set_enabled(true).await.is_ok();
+                }
+                if module.status().is_ok_and(|status| status.process_alive) {
+                    running.insert(id.clone());
+                }
             }
+        }
+        if !running.is_empty() {
+            let _ = edit(owner, move |records| {
+                records.modules_started(&running);
+                Ok(())
+            })
+            .await;
         }
         if !ids.is_empty() {
             let _ = self.registry.catalog_authority_changed();
         }
         started
+    }
+
+    async fn replay_restore_starts(&self, owner: &Arc<RuntimeOwner>) {
+        if let Ok(ids) = blocking_read(owner, |records| Ok(records.modules_to_start())).await {
+            if !self.start_restore_modules(owner, ids).await {
+                tracing::warn!("A module couldn't start again after a restore.");
+            }
+        }
     }
 
     async fn apply_release(&self, owner: &Arc<RuntimeOwner>, release: restore::Release) {
@@ -793,9 +989,7 @@ impl ControlHandler {
         if !release.stop.is_empty() {
             let _ = self.stop_restore_modules(release.stop).await;
         }
-        if !self.start_restore_modules(release.start).await {
-            tracing::warn!("A module couldn't start again after a restore.");
-        }
+        self.replay_restore_starts(owner).await;
     }
 
     pub(super) fn restore_restart_refusal(&self) -> Option<subc_protocol::ErrorBody> {
@@ -845,9 +1039,7 @@ impl ControlHandler {
                 changes.borrow_and_update();
                 match status_snapshot(&owner).await {
                     Ok(current) if last.as_ref() != Some(&current) => {
-                        let event = RestoreWatchEvent::Status {
-                            status: current.clone(),
-                        };
+                        let event = serde_json::json!({ "kind": "status", "status": &current });
                         let Ok(bytes) = serde_json::to_vec(&event) else {
                             break;
                         };
@@ -883,6 +1075,13 @@ impl ControlHandler {
         streams.insert(key, task.abort_handle());
         Ok(Vec::new())
     }
+}
+
+fn connected_devices_enabled(supervisor: &SupervisorHandle) -> bool {
+    supervisor.get(CONNECTED_DEVICES).map_or_else(
+        || supervisor.is_configured(CONNECTED_DEVICES),
+        |module| module.configured_enabled().unwrap_or(true),
+    )
 }
 
 fn restore_response(
@@ -937,7 +1136,7 @@ async fn blocking_read<T: Send + 'static>(
         .map_err(|_| UNAVAILABLE)?
 }
 
-async fn status_snapshot(owner: &Arc<RuntimeOwner>) -> restore::Result<RestoreStatus> {
+async fn status_snapshot(owner: &Arc<RuntimeOwner>) -> restore::Result<RestoreStatusNow> {
     let owner = owner.clone();
     tokio::task::spawn_blocking(move || {
         #[cfg(test)]
@@ -946,7 +1145,16 @@ async fn status_snapshot(owner: &Arc<RuntimeOwner>) -> restore::Result<RestoreSt
             .status_reads
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let live = owner.restore.live();
-        owner.read_restore(|records| records.status(&live))
+        let blocks = owner.restore.fence_blocks_update();
+        let mut status = owner
+            .read_restore(|records| records.status(&live))
+            // The settings record can be unreadable on just the computer that an update or
+            // Setup repairs. The mark of a half-done module lies outside of that record.
+            .map_err(|refusal| {
+                refusal.with_detail(serde_json::json!({ "blocks_update": blocks }))
+            })?;
+        status.facts.blocks_update |= blocks;
+        Ok(status)
     })
     .await
     .map_err(|_| UNAVAILABLE)?

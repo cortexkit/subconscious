@@ -639,6 +639,18 @@ async fn a_restore_run_is_asked_about_and_an_older_service_is_told_apart() {
         answer(&consumer, request, FrameType::Response, reply).await;
         assert_eq!(call.await.unwrap().unwrap().as_deref(), active);
     }
+    for reply in [
+        json!({"op": "restore.active", "run": 7}),
+        json!({"op": "restore.status"}),
+        json!([]),
+    ] {
+        let (consumer, mut rx) = fake_consumer();
+        let caller = consumer.clone();
+        let call = tokio::spawn(async move { caller.restore_active(Duration::from_secs(5)).await });
+        let request = rx.recv().await.unwrap();
+        answer(&consumer, request, FrameType::Response, reply.clone()).await;
+        assert!(call.await.unwrap().is_err(), "{reply}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

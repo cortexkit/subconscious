@@ -66,6 +66,36 @@ async fn a_restore_question_gets_one_answer_with_every_member() {
     assert!(rx.try_recv().is_err());
 }
 
+#[tokio::test]
+async fn an_answer_that_cannot_be_read_never_means_that_no_restore_runs() {
+    let (handle, mut rx) = test_module_handle(&[]);
+    for (reply, active) in [
+        (json!({"op": "restore.active"}), Some(None)),
+        (json!({"op": "restore.active", "run": "run-1"}), Some(Some("run-1"))),
+        (json!({"op": "restore.active", "run": 7}), None),
+        (json!({"op": "restore.active", "run": null}), None),
+        (json!({"op": "restore.active", "run": ""}), None),
+        (json!({"op": "restore.status"}), None),
+        (json!({}), None),
+        (json!(["restore.active"]), None),
+    ] {
+        let caller = handle.clone();
+        let call = tokio::spawn(async move { caller.restore_active().await });
+        let (request, _) = sent(&mut rx).await;
+        answer(&handle, FrameType::Response, request.header.corr, reply.clone());
+        match (call.await.unwrap(), active) {
+            (Ok(run), Some(active)) => assert_eq!(run.as_deref(), active, "{reply}"),
+            (Err(ScopeCallError::Protocol(_)), None) => (),
+            (other, _) => panic!("{reply}: {other:?}"),
+        }
+    }
+    let caller = handle.clone();
+    let call = tokio::spawn(async move { caller.restore_own_todo("run-1", "look_through", true).await });
+    let (request, _) = sent(&mut rx).await;
+    answer(&handle, FrameType::Response, request.header.corr, json!({"op": "restore.status"}));
+    assert!(matches!(call.await.unwrap(), Err(ScopeCallError::Protocol(_))));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_restore_question_without_an_answer_times_out_and_is_cancelled() {
     let (handle, mut rx) = test_module_handle(&[]);
@@ -105,4 +135,43 @@ async fn a_restore_watch_gives_each_status_and_ends_with_the_connection() {
     handle.shared().lock_inner().pending_control_streams.clear();
     assert_eq!(watch.next().await, Err(ScopeCallError::ConnectionClosed));
     assert_eq!(watch.next().await, Ok(None));
+}
+
+#[tokio::test]
+async fn what_the_modules_have_seen_reaches_the_service() {
+    use subc_control::restore::{RestoreSeenBackup, RestoreSeenComputer};
+
+    let (handle, mut rx) = test_module_handle(&[]);
+    let backup = json!({"account_id": "a", "device": "d", "manifest_id": "m", "commit_hash": "c",
+        "made_at_ms": 7, "fingerprint": "f", "machine_id": "i"});
+    let computers = json!([{"account_device": "k", "fingerprint": "f", "name": "Study"},
+        {"account_device": "l", "fingerprint": "g", "this_computer": true}]);
+    let seen: RestoreSeenBackup = serde_json::from_value(backup.clone()).unwrap();
+    let listed: Vec<RestoreSeenComputer> = serde_json::from_value(computers.clone()).unwrap();
+    let mut backup_seen = backup;
+    backup_seen["op"] = json!("restore.backup_seen");
+
+    let caller = handle.clone();
+    let calls = tokio::spawn(async move {
+        caller.restore_backup_seen(seen).await.unwrap();
+        caller
+            .restore_computers_seen(Some("a".into()), listed)
+            .await
+            .unwrap();
+        caller.restore_computers_seen(None, Vec::new()).await
+    });
+    let listed = json!({"op": "restore.computers_seen", "account_id": "a", "computers": computers});
+    let signed_out = json!({"op": "restore.computers_seen", "computers": []});
+    for expected in [backup_seen, listed] {
+        let (request, body) = sent(&mut rx).await;
+        assert_eq!(body, expected);
+        let reply = json!({"op": expected["op"]});
+        answer(&handle, FrameType::Response, request.header.corr, reply);
+    }
+    let (request, body) = sent(&mut rx).await;
+    assert_eq!(body, signed_out);
+    let unknown = json!({"code": "unknown_control_op", "message": "An older service."});
+    answer(&handle, FrameType::Error, request.header.corr, unknown);
+    let refused = calls.await.unwrap().unwrap_err();
+    assert_eq!(refused.code(), Some("unknown_control_op"));
 }

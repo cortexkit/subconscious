@@ -371,7 +371,7 @@ pub fn plan_error_sentence(code: &str, detail: &str) -> Cow<'static, str> {
             "The list of updates couldn't be downloaded. Check the network connection, then try again."
         }
         "index_stale" => "The list of updates is out of date. Try again later.",
-        "signature_invalid" | "index_invalid" | "key_list_refresh_failed" => {
+        "signature_invalid" | "index_invalid" => {
             "The list of updates couldn't be verified. Nothing was changed. Try again later."
         }
         "unsupported_platform" => "Updates aren't available for this system.",
@@ -428,7 +428,7 @@ pub(super) fn plan_error_cause(code: &str) -> cortexkit_causes::Cause {
     causes::new(match code {
         "offline" => words::DOWNLOAD_FAILED,
         "index_stale" => words::RELEASE_LIST_TOO_OLD,
-        "signature_invalid" | "index_invalid" | "key_list_refresh_failed" => words::LIST_NOT_USABLE,
+        "signature_invalid" | "index_invalid" => words::LIST_NOT_USABLE,
         "unsupported_platform" => words::COMPUTER_NOT_SUPPORTED,
         "release_incomplete" => words::RELEASE_NOT_PUBLISHED,
         "discovery_failed" => words::INSTALL_RECORDS_UNREADABLE,

@@ -61,6 +61,7 @@ fn release(root: &ScratchDir, version: &str) -> SignedIndex {
     SignedIndex {
         bytes,
         signature,
+        next_signature: None,
         index,
     }
 }
@@ -884,6 +885,7 @@ fn setup_of_the_engine_adds_a_missing_nvidia_part_only_with_the_driver() {
     let index = SignedIndex {
         bytes: Vec::new(),
         signature: String::new(),
+        next_signature: None,
         index,
     };
     let inspect = |driver| {

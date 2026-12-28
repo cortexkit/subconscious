@@ -7,6 +7,7 @@ use subc_control::restore::{
 };
 
 use super::*;
+use std::path::Path;
 
 const RUN: &str = "rr_0123456789abcdef0123456789abcdef";
 const MODULE: &str = "sample-reader";
@@ -33,56 +34,84 @@ fn run(unreadable: bool, state: RestoreStatusState) -> Records {
     run.state = state;
     run.placed = vec![MODULE.into()];
     run.ended_at_ms = Some(ENDED);
+    run.age = Age::new(ENDED);
     let folders = BTreeSet::from(["1:2".into()]);
     records.undo_folders.insert(
         RUN.into(),
         UndoFolders {
             folders,
-            deadline_ms: None,
+            cleanup: None,
         },
     );
     records
 }
 
-fn assert_deadline(records: &Records, deadline: u64) {
-    assert!(records.due(deadline - 1).is_empty());
-    assert_eq!(records.due(deadline).len(), 1);
+fn assert_deadline(records: &mut Records, deadline: u64) {
+    let start = records.undo_folders[RUN].cleanup.unwrap().age.looked_at_ms;
+    for now in (start + DAY_MS..deadline - 1).step_by(DAY_MS as usize) {
+        records.expire(now).unwrap();
+    }
+    records.expire(deadline - 1).unwrap();
+    assert!(records.due().is_empty());
+    records.expire(deadline).unwrap();
+    assert_eq!(records.due().len(), 1);
 }
 
 #[test]
 fn a_finished_restore_can_be_taken_back_for_thirty_days() {
     let mut records = run(false, RestoreStatusState::Done);
+    for day in 1..30 {
+        records.expire(ENDED + day * DAY_MS).unwrap();
+    }
     records.expire(ENDED + RETENTION_MS - 1).unwrap();
     assert!(records.undo_question(RUN).unwrap().is_some());
-    assert!(
-        records.due(u64::MAX).is_empty(),
-        "it can still be asked for"
-    );
+    assert!(records.due().is_empty(), "it can still be asked for");
     let last = ENDED + RETENTION_MS;
     records.expire(last).unwrap();
     assert!(records.undo_question(RUN).is_err());
     // Whoever looked at the last moment still has a day.
-    assert_deadline(&records, last + DAY_MS);
+    assert_deadline(&mut records, last + DAY_MS);
+}
+
+#[test]
+fn a_clock_jump_and_restart_do_not_spend_the_undo_window() {
+    let mut records = run(false, RestoreStatusState::Done);
+    let jump = ENDED + 365 * DAY_MS;
+    records.expire(jump).unwrap();
+    assert!(records.undo_question(RUN).unwrap().is_some());
+    assert!(records.due().is_empty());
+    records.expire(jump - DAY_MS).unwrap();
+    let mut records: Records =
+        serde_json::from_slice(&serde_json::to_vec(&records).unwrap()).unwrap();
+    assert_eq!(records.runs[RUN].age.elapsed_ms, DAY_MS);
+    for day in 0..28 {
+        records.expire(jump + day * DAY_MS).unwrap();
+    }
+    assert!(records.undo_question(RUN).unwrap().is_some());
+    let last = jump + 28 * DAY_MS;
+    records.expire(last).unwrap();
+    assert!(records.undo_question(RUN).is_err());
+    assert_deadline(&mut records, last + DAY_MS);
 }
 
 #[test]
 fn putting_a_finished_restore_away_leaves_a_day() {
     let mut records = run(false, RestoreStatusState::Done);
     records.dismiss(RUN, 20).unwrap();
-    assert_deadline(&records, 20 + DAY_MS);
+    assert_deadline(&mut records, 20 + DAY_MS);
     // The question promised thirty days for a store that nobody could read.
     let mut records = run(true, RestoreStatusState::Done);
     records.dismiss(RUN, 20).unwrap();
-    assert_deadline(&records, ENDED + RETENTION_MS);
+    assert_deadline(&mut records, 20 + RETENTION_MS);
 }
 
 #[test]
 fn an_unfinished_restore_keeps_what_it_set_aside_for_thirty_days() {
     for state in [RestoreStatusState::Partial, RestoreStatusState::Expired] {
         let mut records = run(false, state);
-        assert!(records.due(u64::MAX).is_empty());
+        assert!(records.due().is_empty());
         records.dismiss(RUN, 20).unwrap();
-        assert_deadline(&records, ENDED + RETENTION_MS);
+        assert_deadline(&mut records, 20 + RETENTION_MS);
     }
 }
 

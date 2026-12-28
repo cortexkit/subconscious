@@ -68,7 +68,10 @@ pub(crate) fn next_origin_read_sequence() -> u64 {
 
 pub(crate) fn read_current(root: &Path) -> (u64, Result<VerifiedPair, ReadError>) {
     before_evidence_read(&kept::current_path(root), "a kept release index pair read");
-    (next_origin_read_sequence(), kept::read_kept_pair(root))
+    (
+        next_origin_read_sequence(),
+        crate::release_trust::read_current(root),
+    )
 }
 
 pub(crate) fn read_current_target(root: &Path) -> (u64, Result<PathBuf, ReadError>) {
@@ -142,15 +145,19 @@ pub(crate) fn history_match(
 ) -> Option<ReleaseMatch> {
     let mut matched = None;
     let mut rejected = false;
+    let keys = crate::release_trust::keys_for_kept(root);
     for generation in kept::generation_names(root).ok()? {
         if generation == current {
             continue;
         }
         before_evidence_read(&root.join(&generation), "a kept release index pair read");
-        let Ok(pair) = kept::read_generation(root, &generation) else {
+        let Ok(pair) = kept::read_generation_with_next(root, &generation) else {
             continue;
         };
-        match match_index(&pair.index) {
+        let Ok(index) = crate::release_trust::verify_kept(&pair, &keys) else {
+            continue;
+        };
+        match match_index(&index) {
             GenerationMatch::None => (),
             GenerationMatch::One(candidate) => match &matched {
                 None => matched = Some(candidate),

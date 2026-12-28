@@ -50,6 +50,7 @@ fn proofs_at(
     programs: &[(PermissionSetupProgram, String)],
 ) -> std::collections::HashMap<PermissionSetupProgram, [u8; 32]> {
     use crate::program_origin::unstamped::{self, current_admits, ReleaseMatch};
+    use crate::release_trust;
     use cortexkit_release_index::kept;
 
     let mut verified = std::collections::HashMap::new();
@@ -75,23 +76,30 @@ fn proofs_at(
         })
         .collect();
     if !history.is_empty() {
+        let keys = release_trust::keys_for_kept(root);
         let mut generations = kept::generation_names(root).unwrap_or_default();
         generations.sort_unstable();
         for generation in generations
             .into_iter()
             .filter(|name| *name != current.generation)
         {
-            let Ok(pair) = kept::read_generation(root, &generation) else {
+            let Ok(pair) = kept::read_generation_with_next(root, &generation) else {
+                continue;
+            };
+            let Ok(index) = release_trust::verify_kept(&pair, &keys) else {
                 continue;
             };
             for (program, digest, matched, rejected) in &mut history {
-                match joint_match(&pair.index, target, main_sha256, *program, digest) {
+                match joint_match(&index, target, main_sha256, *program, digest) {
                     GenerationMatch::One(candidate) => match matched {
                         Some((previous, _)) => *rejected |= previous != &candidate,
                         None => {
                             *matched = Some((
                                 candidate,
-                                kept::pair_digest(&pair.bytes, pair.signature.as_bytes()),
+                                kept::pair_digest(
+                                    &pair.primary.bytes,
+                                    pair.primary.signature.as_bytes(),
+                                ),
                             ))
                         }
                     },

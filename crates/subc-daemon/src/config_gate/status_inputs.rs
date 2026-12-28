@@ -227,6 +227,9 @@ mod tests {
             ("prompt_words.rs", 1),
             // LOCALAPPDATA, XDG_DATA_HOME and HOME locate the kept release index.
             ("program_origin/unstamped.rs", 1),
+            // `CK_TEST_KEY_LIST_BASE_URL` and `CK_TEST_RELEASE_INDEX_PUBKEY`, compiled
+            // only with `test-support`.
+            ("release_trust.rs", 2),
             // Ignored benchmark inputs, not startup overrides.
             ("resource_totals/latency_bench.rs", 2),
             // `CK_TEST_RESTORE_CUTS`, compiled only with `test-support`.

@@ -48,6 +48,8 @@ use windows_sys::{
 
 #[path = "windows/security.rs"]
 mod security;
+#[path = "windows/tree.rs"]
+pub(super) mod tree;
 pub(super) fn preserve_metadata(source: &File, destination: &File) -> io::Result<()> {
     security::preserve_metadata(source, destination)
 }

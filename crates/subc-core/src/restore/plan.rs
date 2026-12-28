@@ -11,10 +11,10 @@ use cortexkit_restore::{
     What,
 };
 use serde_json::{json, Value};
+use subc_control::restore::RestoreSourceReply;
 
 use super::{
-    account::Account,
-    backup::{Entry, Inventory, Source},
+    backup::{Entry, Inventory},
     Refusal,
 };
 
@@ -64,6 +64,9 @@ struct Candidate<'a> {
     disk: Option<Disk>,
 }
 
+/// The installed release doesn't say how this part comes back.
+pub(super) const NOT_DECLARED: &str = "restore_not_declared";
+
 #[derive(Debug)]
 pub(super) struct Preview {
     pub plan: Plan,
@@ -85,18 +88,15 @@ impl Preview {
 pub(super) async fn build(
     host: &impl Host,
     machine_id: &str,
-    account: &Account,
-    source: &Source,
-    entry: Option<&str>,
+    source: RestoreSourceReply,
     inventory: &Inventory,
     installed: &BTreeMap<String, Installed>,
 ) -> Result<Preview, Refusal> {
-    let (lost, joined) = account.selection(source, entry, machine_id)?;
     let mut plan = Plan::default();
     plan.this_computer = source.this_computer;
-    plan.lost = lost;
+    plan.lost = source.lost;
     plan.here.machine_id = machine_id.into();
-    plan.joined = joined;
+    plan.joined = source.joined;
     plan.backup = inventory.backup.clone();
     let mut entries: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
     for row in &inventory.entries {
@@ -120,7 +120,7 @@ pub(super) async fn build(
         let declaration = match &release.declaration {
             Ok(Some(declaration)) => declaration,
             Ok(None) => {
-                omit(&mut plan, module, "restore_not_declared");
+                omit(&mut plan, module, NOT_DECLARED);
                 continue;
             }
             Err(()) => {
@@ -128,7 +128,7 @@ pub(super) async fn build(
                 continue;
             }
         };
-        let how = if joined {
+        let how = if plan.joined {
             declaration.how_joined.unwrap_or(declaration.how)
         } else {
             declaration.how

@@ -580,6 +580,7 @@ struct OwnerState {
     settings_review_errors: Vec<subc_control::config::ConfigStatusFileError>,
     /// The last cards that a person said no to, with their attempts' owners.
     settings_declines: VecDeque<(Digest, u64)>,
+    settings_declined_here: BTreeMap<std::path::PathBuf, subc_config::InputState>,
     expired_plans: VecDeque<Digest>,
     // A declaration carries its module's whole schema, and the polls take one
     // for each project they look at, so they share it.
@@ -1036,6 +1037,11 @@ impl<'a> OwnerGuard<'a> {
         // Approving another program identity retires the previous identity's
         // volatile hold, even if that previous identity is later approved again.
         let (_, body) = self.state.store.loaded_admission_state();
+        if crate::RESTORES_OFFERED && self.state.store.checked_delivery_ready().is_ok() {
+            // Recovery may have replaced the settings without the old restore
+            // record. Publish the difference before admitting any module.
+            self.owner.restore.refresh_sealed(&body.restores);
+        }
         let valid: std::collections::BTreeSet<_> = body
             .program_refusals
             .iter()
@@ -1468,6 +1474,9 @@ impl RuntimeOwner {
                     .body()
                     .map(|body| body.restores.clone())
                     .unwrap_or_default(),
+                crate::RESTORES_OFFERED
+                    .then(crate::waiting_app::install_root)
+                    .flatten(),
             ),
             user_file_refusals: Mutex::new(BTreeMap::new()),
             logged_proxy: Mutex::new(None),
@@ -1543,6 +1552,7 @@ impl RuntimeOwner {
                 pending_settings_card_reason: None,
                 settings_review_errors: Vec::new(),
                 settings_declines: VecDeque::new(),
+                settings_declined_here: BTreeMap::new(),
                 expired_plans: VecDeque::new(),
                 declarations: HashMap::new(),
                 live_project_schemas: HashMap::new(),
@@ -1761,7 +1771,7 @@ impl RuntimeOwner {
             .delivery_ready()
             .map_err(|_| crate::restore::UNAVAILABLE)?;
         let body = store.body().map_err(|_| crate::restore::UNAVAILABLE)?;
-        self.restore.publish_if_waiting(&body.restores);
+        self.restore.refresh_sealed(&body.restores);
         read(&body.restores)
     }
 
@@ -1787,25 +1797,51 @@ impl RuntimeOwner {
             .body()
             .map_err(|_| crate::restore::UNAVAILABLE)?
             .restores;
-        self.restore.publish_if_waiting(previous);
+        self.restore.refresh_sealed(previous);
         let mut records = previous.clone();
         let result = edit(&mut records)?;
-        if records == *previous {
-            return Ok(result);
+        records.stage_new_marker(previous);
+        if records.marker_pending() {
+            self.restore.guard_new_restore_marker(previous, &records)?;
         }
+        if records != *previous {
+            self.publish_restore_record(store, &records)?;
+        }
+        if records.marker_pending() {
+            // A settings recovery must be able to distinguish an unfinished
+            // exchange from a service that crashed while opening one.
+            self.restore.write_restore_marker(&records)?;
+            records.confirm_marker();
+            self.publish_restore_record(store, &records)?;
+        }
+        Ok(result)
+    }
+
+    fn publish_restore_record(
+        &self,
+        store: &mut ConfigStore,
+        records: &crate::restore::Records,
+    ) -> crate::restore::Result<()> {
         let before = store.publication_sequence();
         #[cfg(feature = "test-support")]
         crate::restore_cut::pass("service");
         if store.publish_restores(records.clone()).is_err() {
             if store.publication_sequence() != before {
-                self.restore.awaiting_seal(records);
+                self.restore.awaiting_seal(records.clone());
             }
             return Err(crate::restore::UNAVAILABLE);
         }
         #[cfg(feature = "test-support")]
         crate::restore_cut::pass("service");
-        self.restore.publish(records);
-        Ok(result)
+        self.restore.publish(records.clone());
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace_restore_settings_for_test(&self, store: ConfigStore) {
+        let mut state = self.lock().unwrap();
+        state.store = store;
+        state.changed = true;
     }
 
     pub(crate) fn sweep_expired(&self) -> Result<()> {
@@ -1831,7 +1867,9 @@ impl RuntimeOwner {
             return Ok(next);
         }
         if let Ok(body) = state.store.body() {
-            self.restore.publish_if_waiting(&body.restores);
+            if crate::RESTORES_OFFERED {
+                self.restore.refresh_sealed(&body.restores);
+            }
         }
         Ok(next)
     }
@@ -3148,6 +3186,7 @@ impl RuntimeOwner {
         let daemon = facts.caller.is_daemon_settings();
         if let Some((order, _)) = settings_apply {
             if daemon {
+                state.check_not_declined_here(digest)?;
                 state.claim_automatic_settings_plan(digest, order)?;
             }
             if !daemon && order < state.latest_explicit_settings_request {
@@ -3590,6 +3629,7 @@ impl RuntimeOwner {
                 state.pending_settings_card_reason = None;
                 state.settings_review_errors.clear();
                 state.settings_declines.clear();
+                state.settings_declined_here.clear();
                 state.stamp_channel_cutover = false;
                 state.take_over.clear();
                 state.reconciled_entries.clear();

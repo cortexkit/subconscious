@@ -6,13 +6,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-#[cfg(test)]
-use base64::Engine;
-#[cfg(not(all(feature = "key-list", feature = "test-support")))]
-use cortexkit_release_index::release_index_pubkey;
-#[cfg(any(test, not(all(feature = "key-list", feature = "test-support"))))]
-use cortexkit_release_index::RELEASE_INDEX_KEY_GENERATION;
-use cortexkit_release_index::{verify_and_parse_with_key, VerifyError};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use cortexkit_release_index::VerifyError;
 pub(super) use cortexkit_release_index::{IndexAsset, ReleaseIndex};
 #[cfg(test)]
 use cortexkit_release_index::{IndexComponent, RELEASE_INDEX_PUBKEY};
@@ -40,6 +35,7 @@ pub const INDEX_FRESHNESS: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 pub struct SignedIndex {
     pub bytes: Vec<u8>,
     pub signature: String,
+    pub next_signature: Option<String>,
     pub index: ReleaseIndex,
 }
 
@@ -57,6 +53,7 @@ impl SignedIndex {
         Self {
             bytes: Vec::new(),
             signature: String::new(),
+            next_signature: None,
             index,
         }
     }
@@ -145,30 +142,10 @@ impl ReleaseIndexStores for ReleaseIndex {
 /// Typed refusals for a signed index. None of them install anything.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IndexRefusal {
-    Unreachable {
-        url: String,
-        reason: String,
-    },
-    SignatureInvalid {
-        url: String,
-        key_generation: u32,
-    },
-    Malformed {
-        url: String,
-        reason: String,
-    },
-    Stale {
-        url: String,
-        generated_at_ms: u64,
-    },
-    #[cfg(all(feature = "key-list", feature = "test-support"))]
-    KeyListRefreshFailed,
-    #[cfg(all(feature = "key-list", feature = "test-support"))]
-    SigningKeyUnrecognized,
-    #[cfg(all(feature = "key-list", feature = "test-support"))]
-    ListSignatureInvalid {
-        url: String,
-    },
+    Unreachable { url: String, reason: String },
+    SignatureInvalid { url: String },
+    Malformed { url: String, reason: String },
+    Stale { url: String, generated_at_ms: u64 },
 }
 
 impl fmt::Display for IndexRefusal {
@@ -177,13 +154,7 @@ impl fmt::Display for IndexRefusal {
             Self::Unreachable { url, reason } => {
                 write!(formatter, "index_unreachable: {url}: {reason}")
             }
-            Self::SignatureInvalid {
-                url,
-                key_generation,
-            } => write!(
-                formatter,
-                "index_signature_invalid: {url} (expected key generation {key_generation})"
-            ),
+            Self::SignatureInvalid { url } => write!(formatter, "index_signature_invalid: {url}"),
             Self::Malformed { url, reason } => {
                 write!(formatter, "index_malformed: {url}: {reason}")
             }
@@ -194,18 +165,6 @@ impl fmt::Display for IndexRefusal {
                 formatter,
                 "index_stale: {url} (generated_at_ms={generated_at_ms})"
             ),
-            #[cfg(all(feature = "key-list", feature = "test-support"))]
-            Self::KeyListRefreshFailed => {
-                formatter.write_str(super::key_list::index::INSTALL_REFUSAL)
-            }
-            #[cfg(all(feature = "key-list", feature = "test-support"))]
-            Self::SigningKeyUnrecognized => {
-                formatter.write_str("Signing key not recognized. Check for updates.")
-            }
-            #[cfg(all(feature = "key-list", feature = "test-support"))]
-            Self::ListSignatureInvalid { url } => {
-                write!(formatter, "index_signature_invalid: {url}")
-            }
         }
     }
 }
@@ -222,20 +181,7 @@ pub fn index_url() -> String {
 
 /// Download and authenticate the index before it can authorize installation.
 pub fn fetch_index(url: &str, deadline: Duration) -> Result<SignedIndex, IndexRefusal> {
-    #[cfg(all(feature = "key-list", feature = "test-support"))]
-    {
-        super::key_list::index::system_index(url, deadline, unix_now_ms(), false)
-            .map(|(index, _)| index)
-    }
-    #[cfg(not(all(feature = "key-list", feature = "test-support")))]
-    {
-        fetch_index_with_verifying_key(
-            url,
-            &release_index_pubkey(),
-            RELEASE_INDEX_KEY_GENERATION,
-            deadline,
-        )
-    }
+    fetch_system_index(url, deadline, unix_now_ms(), true)
 }
 
 /// How long an installer may wait for the index. Generous: an install is an
@@ -244,155 +190,151 @@ pub const INSTALL_INDEX_DEADLINE: Duration = Duration::from_secs(30);
 
 /// Same resolver `ck` uses, with an injected verifying key so tests can
 /// exercise the accept path without the production private key.
-#[cfg(any(test, not(all(feature = "key-list", feature = "test-support"))))]
-pub fn fetch_index_with_verifying_key(
+#[cfg(test)]
+pub(super) fn fetch_index_with_verifying_key(
     url: &str,
     pubkey: &[u8; 32],
-    key_generation: u32,
     deadline: Duration,
 ) -> Result<SignedIndex, IndexRefusal> {
-    fetch_index_at(url, pubkey, key_generation, unix_now_ms(), deadline, true)
+    let (bytes, signatures) = download_index(url, deadline, true)?;
+    let index = verify_fresh_index(&bytes, &signatures, url, &[*pubkey], unix_now_ms())?;
+    Ok(signatures.with_index(bytes, index))
 }
 
 pub(super) fn fetch_index_for_report(
     url: &str,
     deadline: Duration,
     now_ms: u64,
-) -> Result<(SignedIndex, bool), IndexRefusal> {
-    #[cfg(all(feature = "key-list", feature = "test-support"))]
-    {
-        super::key_list::index::system_index(url, deadline, now_ms, true)
-    }
-    #[cfg(not(all(feature = "key-list", feature = "test-support")))]
-    {
-        fetch_index_at(
-            url,
-            &release_index_pubkey(),
-            RELEASE_INDEX_KEY_GENERATION,
-            now_ms,
-            deadline,
-            false,
-        )
-        .map(|index| (index, false))
-    }
+) -> Result<SignedIndex, IndexRefusal> {
+    fetch_system_index(url, deadline, now_ms, false)
 }
 
-/// With a list of signing keys, only a download says which key counts.
-#[cfg(all(feature = "key-list", feature = "test-support"))]
-pub(super) fn verify_stored(_: Vec<u8>, _: String, _: u64) -> Option<SignedIndex> {
-    None
+fn fetch_system_index(
+    url: &str,
+    deadline: Duration,
+    now_ms: u64,
+    follow_redirects: bool,
+) -> Result<SignedIndex, IndexRefusal> {
+    let started = Instant::now();
+    let (bytes, signatures) = download_index(url, deadline, follow_redirects)?;
+    verify_using_local_keys(bytes, signatures, url, now_ms, remaining(started, deadline))
 }
 
 /// A list from a file, if this `ck` would accept it from the network as well.
-#[cfg(not(all(feature = "key-list", feature = "test-support")))]
-pub(super) fn verify_stored(bytes: Vec<u8>, signature: String, now_ms: u64) -> Option<SignedIndex> {
-    let index = verify_fresh_index(
-        &bytes,
-        &signature,
-        "",
-        &release_index_pubkey(),
-        RELEASE_INDEX_KEY_GENERATION,
-        now_ms,
-    )
-    .ok()?;
-    Some(SignedIndex {
+pub(super) fn verify_stored(
+    bytes: Vec<u8>,
+    signature: String,
+    next_signature: Option<String>,
+    now_ms: u64,
+) -> Option<SignedIndex> {
+    verify_using_local_keys(
         bytes,
-        signature,
-        index,
-    })
+        Signatures {
+            signature,
+            next_signature,
+        },
+        "",
+        now_ms,
+        INSTALL_INDEX_DEADLINE,
+    )
+    .ok()
+}
+
+fn verify_using_local_keys(
+    bytes: Vec<u8>,
+    signatures: Signatures,
+    url: &str,
+    now_ms: u64,
+    remaining: Duration,
+) -> Result<SignedIndex, IndexRefusal> {
+    #[cfg(feature = "test-support")]
+    if let Some(key) = subc_daemon::release_trust::fixture_key() {
+        let index = verify_fresh_index(&bytes, &signatures, url, &[key], now_ms)?;
+        return Ok(signatures.with_index(bytes, index));
+    }
+    super::key_list::index::verify_system(bytes, signatures, url, now_ms, remaining)
 }
 
 pub(super) const SIGNATURE_HEADER: &str = "X-CortexKit-Signature-Ed25519";
+pub(super) const NEXT_SIGNATURE_HEADER: &str = "X-CortexKit-Next-Signature-Ed25519";
 
-#[cfg(any(test, not(all(feature = "key-list", feature = "test-support"))))]
-fn fetch_index_at(
-    url: &str,
-    pubkey: &[u8; 32],
-    key_generation: u32,
-    now_ms: u64,
-    deadline: Duration,
-    follow_redirects: bool,
-) -> Result<SignedIndex, IndexRefusal> {
-    let workspace = temporary_path("index");
-    file_modes::create_private_directory(&workspace).map_err(|reason| {
-        IndexRefusal::Unreachable {
-            url: url.to_string(),
-            reason,
-        }
-    })?;
-    let _workspace = IndexWorkspace(workspace.clone());
-    let index_path = workspace.join("index.json");
-    let header_path = workspace.join("index.headers");
-    #[cfg(unix)]
-    for path in [&index_path, &header_path] {
-        file_modes::create_new_file(path, 0o600).map_err(|reason| IndexRefusal::Unreachable {
-            url: url.to_string(),
-            reason,
-        })?;
-    }
-    let signature = download_index(url, &index_path, &header_path, deadline, follow_redirects)
-        .map_err(|reason| IndexRefusal::Unreachable {
-            url: url.to_string(),
-            reason,
-        })?;
-    for path in [&index_path, &header_path] {
-        if path.exists() {
-            file_modes::set_new_file_mode(path, 0o600).map_err(|reason| {
-                IndexRefusal::Unreachable {
-                    url: url.to_string(),
-                    reason,
-                }
-            })?;
-        }
-    }
-    let index_bytes = fs::read(&index_path).map_err(|error| IndexRefusal::Unreachable {
-        url: url.to_string(),
-        reason: error.to_string(),
-    })?;
-    let Some(signature) = signature.filter(|value| !value.is_empty()) else {
-        return Err(IndexRefusal::SignatureInvalid {
-            url: url.to_string(),
-            key_generation,
-        });
-    };
-    let index = verify_fresh_index(
-        &index_bytes,
-        &signature,
-        url,
-        pubkey,
-        key_generation,
-        now_ms,
-    )?;
-    Ok(SignedIndex {
-        bytes: index_bytes,
-        signature,
-        index,
-    })
+pub(super) struct Signatures {
+    pub signature: String,
+    pub next_signature: Option<String>,
 }
 
-/// The transport enforces `deadline` itself. A caller that merely stops
-/// waiting (the dashboard's 800 ms budget) would leave the child fetching a
-/// hanging source until the source gives up; on Windows a child that
-/// outlives `ck` also keeps the inherited stdio handles open, so whoever ran
-/// `ck` waits with it. Bounding the child bounds everything downstream.
-#[cfg(any(test, not(all(feature = "key-list", feature = "test-support"))))]
-fn download_index(
+impl Signatures {
+    pub(super) fn with_index(self, bytes: Vec<u8>, index: ReleaseIndex) -> SignedIndex {
+        SignedIndex {
+            bytes,
+            signature: self.signature,
+            next_signature: self.next_signature,
+            index,
+        }
+    }
+
+    pub(super) fn from_headers<'a>(
+        headers: impl IntoIterator<Item = (&'a str, &'a str)>,
+        url: &str,
+    ) -> Result<Self, IndexRefusal> {
+        let invalid = || IndexRefusal::SignatureInvalid { url: url.into() };
+        let mut signature = None;
+        let mut next_signature = None;
+        for (name, value) in headers {
+            let slot = if name.eq_ignore_ascii_case(SIGNATURE_HEADER) {
+                &mut signature
+            } else if name.eq_ignore_ascii_case(NEXT_SIGNATURE_HEADER) {
+                &mut next_signature
+            } else {
+                continue;
+            };
+            let value = value.trim_matches([' ', '\t']);
+            if slot.is_some() || !STANDARD.decode(value).is_ok_and(|bytes| bytes.len() == 64) {
+                return Err(invalid());
+            }
+            *slot = Some(value.to_owned());
+        }
+        Ok(Self {
+            signature: signature.ok_or_else(invalid)?,
+            next_signature,
+        })
+    }
+}
+
+pub(super) fn remaining(started: Instant, deadline: Duration) -> Duration {
+    // On Windows the network timeout starts inside PowerShell, not at launch.
+    if cfg!(windows) {
+        deadline
+    } else {
+        deadline.saturating_sub(started.elapsed())
+    }
+}
+
+pub(super) fn download_index(
     url: &str,
-    body_path: &Path,
-    header_path: &Path,
     deadline: Duration,
     follow_redirects: bool,
-) -> Result<Option<String>, String> {
-    let body = body_path.to_string_lossy().into_owned();
-    let headers = header_path.to_string_lossy().into_owned();
-    let command = if cfg!(windows) {
-        windows_index_download_command(url, &body, &headers, deadline, follow_redirects)
-    } else {
-        unix_index_download_command(url, &body, &headers, deadline, follow_redirects)
+) -> Result<(Vec<u8>, Signatures), IndexRefusal> {
+    let unreachable = |reason| IndexRefusal::Unreachable {
+        url: url.into(),
+        reason,
     };
-    run_download(command, url, deadline)?;
-    let header_text = fs::read_to_string(header_path).unwrap_or_default();
-    Ok(signature_from_dump_header(&header_text))
+    let response =
+        key_list_http::get_index(url, deadline, follow_redirects).map_err(unreachable)?;
+    if response.status != 200 {
+        return Err(unreachable(format!(
+            "unexpected index HTTP status {}",
+            response.status
+        )));
+    }
+    let signatures = Signatures::from_headers(
+        response
+            .headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str())),
+        url,
+    )?;
+    Ok((response.body, signatures))
 }
 
 /// Runs a downloader and collects its output. `input` goes to its standard input.
@@ -582,15 +524,6 @@ fn tell_powershell(command: &mut Command, url: &str) -> Result<(), proxy::ProxyF
     Ok(())
 }
 
-/// Fixed PowerShell script texts: every value that can contain a quote or a
-/// space reaches the child through its environment, never through
-/// interpolation into the script. An apostrophe in a Windows profile path
-/// (a user named `O'Neil` puts one in every temp path) would otherwise end
-/// a `'...'` segment early, and a value containing `'; ...` would run as
-/// PowerShell.
-#[cfg(any(test, not(all(feature = "key-list", feature = "test-support"))))]
-const INDEX_DOWNLOAD_SCRIPT: &str = "$opts = @{}; if ($env:CK_INDEX_SINGLE_REQUEST -eq '1') { $opts.MaximumRedirection = 0 }; $r = Invoke-WebRequest @opts -Uri $env:CK_URL -OutFile $env:CK_BODY -PassThru -UseBasicParsing -TimeoutSec ([int]$env:CK_TIMEOUT_SECS); $lines = @(); foreach ($key in $r.Headers.Keys) { $lines += \"${key}: $($r.Headers[$key])\" }; Set-Content -LiteralPath $env:CK_HEADERS -Value ($lines -join \"`n\")";
-
 /// `Invoke-WebRequest` waits five minutes for the next byte and doesn't try
 /// again, so this asks the class below it. Like `curl --retry`, it takes an
 /// answer such as "not found" as final. Each try writes the file anew.
@@ -654,7 +587,6 @@ fn powershell_download(script: &str) -> Command {
     command
 }
 
-#[cfg(any(test, not(all(feature = "key-list", feature = "test-support"))))]
 fn windows_index_download_command(
     url: &str,
     body: &str,
@@ -663,7 +595,7 @@ fn windows_index_download_command(
     follow_redirects: bool,
 ) -> Command {
     let mut command =
-        windows_header_download_command(url, body, headers, deadline, INDEX_DOWNLOAD_SCRIPT);
+        windows_header_download_command(url, body, headers, deadline, key_list_http::SCRIPT);
     command.env(
         "CK_INDEX_SINGLE_REQUEST",
         if follow_redirects { "0" } else { "1" },
@@ -720,57 +652,26 @@ fn unix_index_download_command(
     command
 }
 
-/// Last matching header wins so a redirected dump still yields the final
-/// response's signature rather than an intermediate hop's.
-#[cfg(any(test, not(all(feature = "key-list", feature = "test-support"))))]
-fn signature_from_dump_header(contents: &str) -> Option<String> {
-    let mut found = None;
-    for line in contents.lines() {
-        let line = line.trim();
-        let Some((name, value)) = line.split_once(':') else {
-            continue;
-        };
-        if name.eq_ignore_ascii_case(SIGNATURE_HEADER) {
-            found = Some(value.trim().to_string());
-        }
-    }
-    found.filter(|value| !value.is_empty())
-}
-
 pub(super) fn verify_fresh_index(
     index_bytes: &[u8],
-    signature_base64: &str,
+    signatures: &Signatures,
     url: &str,
-    pubkey: &[u8; 32],
-    key_generation: u32,
+    keys: &[[u8; 32]],
     now_ms: u64,
 ) -> Result<ReleaseIndex, IndexRefusal> {
-    verify_fresh_index_with_refusal(index_bytes, signature_base64, url, pubkey, now_ms, || {
-        IndexRefusal::SignatureInvalid {
+    let index = subc_daemon::release_trust::verify_release(
+        index_bytes,
+        &signatures.signature,
+        signatures.next_signature.as_deref(),
+        keys,
+    )
+    .map_err(|error| match error {
+        VerifyError::SignatureInvalid => IndexRefusal::SignatureInvalid { url: url.into() },
+        VerifyError::Malformed(error) => IndexRefusal::Malformed {
             url: url.to_string(),
-            key_generation,
-        }
-    })
-}
-
-pub(super) fn verify_fresh_index_with_refusal(
-    index_bytes: &[u8],
-    signature_base64: &str,
-    url: &str,
-    pubkey: &[u8; 32],
-    now_ms: u64,
-    invalid_signature: impl FnOnce() -> IndexRefusal,
-) -> Result<ReleaseIndex, IndexRefusal> {
-    let index =
-        verify_and_parse_with_key(index_bytes, signature_base64, pubkey).map_err(|error| {
-            match error {
-                VerifyError::SignatureInvalid => invalid_signature(),
-                VerifyError::Malformed(error) => IndexRefusal::Malformed {
-                    url: url.to_string(),
-                    reason: error.to_string(),
-                },
-            }
-        })?;
+            reason: error.to_string(),
+        },
+    })?;
     if now_ms.saturating_sub(index.generated_at_ms) > INDEX_FRESHNESS.as_millis() as u64 {
         return Err(IndexRefusal::Stale {
             url: url.to_string(),
@@ -1001,10 +902,12 @@ mod tests {
     ) -> Result<ReleaseIndex, IndexRefusal> {
         verify_fresh_index(
             bytes,
-            signature,
+            &Signatures {
+                signature: signature.into(),
+                next_signature: None,
+            },
             "https://cortexkit.io/releases/v1/index.json",
-            pubkey,
-            RELEASE_INDEX_KEY_GENERATION,
+            &[*pubkey],
             now_ms,
         )
     }
@@ -1258,13 +1161,7 @@ mod tests {
         bytes[0] ^= 0x01;
         let error = parse_with(&bytes, &signature, &test_pubkey(&key), fresh_ms()).unwrap_err();
         assert!(
-            matches!(
-                error,
-                IndexRefusal::SignatureInvalid {
-                    key_generation: 1,
-                    ..
-                }
-            ),
+            matches!(error, IndexRefusal::SignatureInvalid { .. }),
             "{error}"
         );
         assert!(
@@ -1287,18 +1184,11 @@ mod tests {
         let error = fetch_index_with_verifying_key(
             &format!("{base}/index.json"),
             &test_pubkey(&key),
-            RELEASE_INDEX_KEY_GENERATION,
             Duration::from_secs(10),
         )
         .unwrap_err();
         assert!(
-            matches!(
-                error,
-                IndexRefusal::SignatureInvalid {
-                    key_generation: 1,
-                    ..
-                }
-            ),
+            matches!(error, IndexRefusal::SignatureInvalid { .. }),
             "{error}"
         );
     }
@@ -1348,7 +1238,6 @@ mod tests {
         let index = fetch_index_with_verifying_key(
             &format!("{base}/index.json"),
             &test_pubkey(&key),
-            RELEASE_INDEX_KEY_GENERATION,
             Duration::from_secs(10),
         )
         .expect("signed fixture");
@@ -1356,9 +1245,8 @@ mod tests {
     }
 
     /// A valid Ed25519 signature over `{"schema":1}` made by the RFC 8032
-    /// test key, not the production index key. Proves this binary verifies
-    /// against the embedded generation-1 public key rather than accepting
-    /// any well-formed signature.
+    /// test key, not the production index key. Well-formed signatures do not
+    /// count unless made by an eligible key.
     #[test]
     fn embedded_production_key_refuses_a_hardcoded_foreign_signature() {
         let message = b"{\"schema\":1}";
@@ -1366,26 +1254,25 @@ mod tests {
             "fjYZ87Tka7M+yJ+lmjD7vjSjflypCGi2KIvmSktgssO79FN8/mntGhobmTCwYDeQRAEAu7oDdv7zrAkI9N9uDA==";
         let error = verify_fresh_index(
             message,
-            signature,
+            &Signatures {
+                signature: signature.into(),
+                next_signature: None,
+            },
             "https://cortexkit.io/releases/v1/index.json",
-            &RELEASE_INDEX_PUBKEY,
-            RELEASE_INDEX_KEY_GENERATION,
+            &[RELEASE_INDEX_PUBKEY],
             fresh_ms(),
         )
         .unwrap_err();
         assert!(
-            matches!(
-                error,
-                IndexRefusal::SignatureInvalid {
-                    key_generation: 1,
-                    ..
-                }
-            ),
+            matches!(error, IndexRefusal::SignatureInvalid { .. }),
             "{error}"
         );
         let rendered = error.to_string();
         assert!(rendered.contains("index_signature_invalid"), "{rendered}");
-        assert!(rendered.contains("generation 1"), "{rendered}");
+        assert_eq!(
+            rendered,
+            "index_signature_invalid: https://cortexkit.io/releases/v1/index.json"
+        );
     }
 
     /// The transport, not the caller, owns the deadline: a source that
@@ -1411,7 +1298,6 @@ mod tests {
         let error = fetch_index_with_verifying_key(
             &format!("http://{addr}/index.json"),
             &test_pubkey(&key),
-            RELEASE_INDEX_KEY_GENERATION,
             Duration::from_millis(800),
         )
         .unwrap_err();

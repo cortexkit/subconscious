@@ -1,5 +1,6 @@
 {
   "op": "restore.status",
+  "prior_undo_confirmed_at_ms": 1798290000000,
   "recent": [
     {
       "changed": true,

@@ -1616,6 +1616,24 @@ impl Drop for LaunchedWindowsApp {
     }
 }
 
+/// The app is Notepad, which on GitHub's Windows servers sometimes ends by itself
+/// right after its start.
+#[cfg(windows)]
+async fn launch_that_lives(
+    f: &ShortcutFixture,
+    client: &RouteCtx,
+    open: impl Fn() -> Frame,
+) -> crate::app_open::LiveLaunch {
+    for _ in 0..10 {
+        let answer = f.f.handler.handle_control_frame(client, open()).await;
+        assert_eq!(body(&answer.unwrap()[0])["status"], "launched");
+        if let Some(live) = f.context.launches.live_entry("app") {
+            return live;
+        }
+    }
+    panic!("ten launches in a row ended at once")
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn windows_app_open_replacement_while_paused_after_revalidation_never_grants() {
@@ -1681,13 +1699,7 @@ async fn windows_app_open_replacement_while_paused_after_revalidation_never_gran
                 serde_json::json!({"op":"app.open","app":"app"}),
             )
         };
-        let first =
-            f.f.handler
-                .handle_control_frame(&client, open())
-                .await
-                .unwrap();
-        assert_eq!(body(&first[0])["status"], "launched");
-        let old = f.context.launches.live_entry("app").unwrap();
+        let old = launch_that_lives(&f, &client, open).await;
         let old_process = LaunchedWindowsApp(subc_os::Process::open(old.pid).unwrap().unwrap());
         f.context.stamp = Some(launch_stamp(old.incarnation));
         f.context.stamp.as_mut().unwrap().app.pid = old.pid;
@@ -1698,13 +1710,7 @@ async fn windows_app_open_replacement_while_paused_after_revalidation_never_gran
         // launched by app.open must not make the original connection's old
         // launch stamp valid again.
         old_process.stop();
-        let replacement =
-            f.f.handler
-                .handle_control_frame(&client, open())
-                .await
-                .unwrap();
-        assert_eq!(body(&replacement[0])["status"], "launched");
-        let new = f.context.launches.live_entry("app").unwrap();
+        let new = launch_that_lives(&f, &client, open).await;
         let _replacement_process =
             LaunchedWindowsApp(subc_os::Process::open(new.pid).unwrap().unwrap());
         assert_ne!(old.incarnation, new.incarnation);

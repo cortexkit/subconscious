@@ -19,13 +19,33 @@ impl ModuleHandler for Fixture {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let root = PathBuf::from(std::env::var_os("RESTORE_MODULE_FIXTURE").ok_or("no fixture root")?);
+    if let [_, subc, connection, restore, worker, run] =
+        std::env::args_os().collect::<Vec<_>>().as_slice()
+    {
+        if subc == "--subc" && restore == "restore" && worker == "--worker" {
+            return drive(
+                PathBuf::from(connection),
+                run.to_string_lossy().into_owned(),
+                root,
+            )
+            .await;
+        }
+    }
     let id = std::env::var(subc_protocol::SUBC_MODULE_ID_ENV)?;
     let (module, serving) = subc_client_rs::serve_from_env_with_handle(
-        ModuleManifest::builder(id, "0.1.0").build(),
+        ModuleManifest::builder(&id, "0.1.0").build(),
         Fixture,
     )
     .await?;
     let serving = tokio::spawn(serving);
+    match id.as_str() {
+        "engram" => {
+            let backup = serde_json::from_slice(&fs::read(root.join("backup.json"))?)?;
+            module.restore_backup_seen(backup).await?;
+        }
+        "callosum" => module.restore_computers_seen(None, vec![]).await?,
+        _ => (),
+    }
     fs::write(
         root.join("machine-id.tmp"),
         module.machine_id().ok_or("no machine ID")?.as_str(),
@@ -57,6 +77,33 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     fs::write(root.join("reply.tmp"), serde_json::to_vec(&outcome)?)?;
     fs::rename(root.join("reply.tmp"), root.join("reply.json"))?;
     serving.await??;
+    Ok(())
+}
+
+async fn drive(
+    connection: PathBuf,
+    run: String,
+    root: PathBuf,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    use subc_client_rs::{ConsumerOptions, SubcConsumer};
+    let mut secret = String::new();
+    std::io::stdin().read_line(&mut secret)?;
+    let client = SubcConsumer::connect_local(&connection, ConsumerOptions::default()).await?;
+    client
+        .restore_drive_run(
+            &RestoreDriveRequest::new(run.clone()).with_worker(secret.trim_end().into(), 0),
+        )
+        .await?;
+    let add = serde_json::from_value(json!({"op":RESTORE_TODO_ADD,"run":run,"rows":[
+        {"id":"review-settings","module":"ck","code":"review_settings","group":"settings","values":{},"done":false},
+        {"id":"review-other-settings","module":"ck","code":"review_settings","group":"settings","values":{},"done":false}
+    ]}))?;
+    client.restore_todo_add(&add).await?;
+    fs::write(root.join("todo-added"), b"yes")?;
+    let until = tokio::time::Instant::now() + Duration::from_secs(30);
+    while root.join("keep-worker").is_file() && tokio::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     Ok(())
 }
 

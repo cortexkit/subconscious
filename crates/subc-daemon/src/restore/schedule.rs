@@ -7,8 +7,9 @@ use serde_json::{json, Value};
 use subc_control::restore::{
     manifest::How,
     plan::{Plan, PlanModule},
-    Cause, Phase, RestoreDoneRequest, RestoreDoneResult, RestoreDriveReply, RestoreOpenStep,
-    RestoreOutcome, Step, MAX_RESTORE_REFUSAL_VALUES_BYTES, STEP_REMOVE_LOST, STEP_SETTINGS,
+    Cause, Phase, RestoreDoneRequest, RestoreDoneResult, RestoreDriveAnswer, RestoreDriveReply,
+    RestoreOpenStep, RestoreOutcome, Step, MAX_RESTORE_REFUSAL_VALUES_BYTES, STEP_REMOVE_LOST,
+    STEP_SETTINGS,
 };
 
 use super::{
@@ -16,7 +17,6 @@ use super::{
     paths::Folders,
     plan::sha256,
     record::{ClosedStep, Hold, Opening, Records, Run},
-    retention::folder_id,
     Refusal, Result, UNKNOWN,
 };
 
@@ -88,6 +88,7 @@ impl Records {
                 run.open = Some(Opening {
                     number: run.openings,
                     step: None,
+                    marker_pending: false,
                 });
                 return Ok(Next::Ready(run.openings));
             }
@@ -99,6 +100,7 @@ impl Records {
             ..Step::default()
         };
         let mut start = None;
+        let mut undo_folder = None;
         if let Some(part) = run.parts.get_mut(&module) {
             step.storage = storage(&module);
             if matches!(phase, Phase::Prepare | Phase::Check | Phase::Place) {
@@ -110,6 +112,12 @@ impl Records {
             }
             if matches!(phase, Phase::Check | Phase::Place) {
                 step.document_sha256 = part.document.clone();
+                // The check looks at the undo folder as well: a program compares the folder
+                // named in `restore.json` with this step's, and measures the room on its disk.
+                let (identity, removed) =
+                    folders.new_undo(&module, run.openings + 1, part.undo_identity.as_deref())?;
+                part.undo_identity = Some(identity.clone());
+                undo_folder = Some((identity, removed));
             }
             match phase {
                 Phase::Place => {
@@ -125,7 +133,9 @@ impl Records {
                 }
                 Phase::Start => {
                     run.holds.remove(&module);
-                    start = Some(module.clone());
+                    if !part.stopped_waiting_for_start {
+                        start = Some(module.clone());
+                    }
                 }
                 _ => (),
             }
@@ -138,11 +148,16 @@ impl Records {
         run.open = Some(Opening {
             number: run.openings,
             step: Some(step),
+            marker_pending: false,
         });
-        if phase == Phase::Place {
-            // What earlier restores set aside no longer belongs to what's here.
-            self.supersede(id, now_ms)?;
+        if let Some((identity, removed)) = undo_folder {
+            let folders = &mut self.undo_folders.entry(id.into()).or_default().folders;
+            if let Some(removed) = removed {
+                folders.remove(&removed);
+            }
+            folders.insert(identity);
         }
+        self.pending_starts.extend(start.iter().cloned());
         Ok(Next::Step {
             step: Box::new(opened),
             start,
@@ -150,12 +165,7 @@ impl Records {
     }
 
     /// Close an opening. Repeating the last result changes nothing.
-    pub(crate) fn done(
-        &mut self,
-        request: RestoreDoneRequest,
-        root: &Path,
-        now_ms: u64,
-    ) -> Result<()> {
+    pub(crate) fn done(&mut self, request: RestoreDoneRequest, now_ms: u64) -> Result<()> {
         let run = self.run_mut(&request.run)?;
         let Some(open) = run
             .open
@@ -172,6 +182,10 @@ impl Records {
             };
         };
         let step = open.step.clone();
+        let placed = step
+            .as_ref()
+            .is_some_and(|step| step.phase == Phase::Place && step.module != STEP_REMOVE_LOST)
+            && request.result == RestoreDoneResult::Done;
         let refused = match &request.result {
             RestoreDoneResult::Done => {
                 if step.is_none() && !run.backup_ready {
@@ -193,6 +207,7 @@ impl Records {
         }
         run.open = None;
         run.closed = Some((request.opening, request.result));
+        run.journal_rows = run.journal_rows.max(request.journal_rows);
         let undone = match (step, refused) {
             (None, None) => None,
             (None, Some((code, causes))) => {
@@ -200,34 +215,39 @@ impl Records {
                 None
             }
             (Some(step), None) => {
-                run.close(&step, None);
+                run.close(request.opening, &step, None);
                 run.last_finished_at_ms = now_ms;
                 run.launches_without_progress = 0;
                 run.finish_step(&step)
             }
             (Some(step), Some((code, causes))) => {
-                run.close(&step, Some(&code));
+                run.close(request.opening, &step, Some(&code));
                 run.refuse_step(&step, &code, causes);
                 None
             }
         };
-        self.note_undo_folder(&request.run, root);
         if let Some(todo) = self.todo.as_mut().filter(|todo| todo.run == request.run) {
             // Tasks of a module whose data has left again would be untrue.
             todo.rows.retain(|row| Some(&row.module) != undone.as_ref());
+        }
+        if placed {
+            // Only a completed placement makes the earlier undo incompatible.
+            self.supersede(&request.run, now_ms)?;
         }
         Ok(())
     }
 
     /// A new driver takes the run over. What the last one left open is over.
-    pub(crate) fn drive(&mut self, id: &str, root: &Path) -> Result<()> {
+    pub(crate) fn drive(&mut self, id: &str, journal_rows: u64) -> Result<()> {
         let run = self.run_mut(id)?;
         if !run.running() {
             return Err(UNKNOWN);
         }
-        run.interrupt();
+        if !run.open.as_ref().is_some_and(|open| open.marker_pending) {
+            run.interrupt();
+        }
+        run.record_lost |= journal_rows < run.journal_rows;
         run.backup_ready = false;
-        self.note_undo_folder(id, root);
         Ok(())
     }
 
@@ -237,17 +257,73 @@ impl Records {
         let open = run.open.as_ref().filter(|open| open.number == opening);
         let open = open.ok_or_else(|| step_finished(opening))?;
         let module = open.step.as_ref().map(|step| step.module.clone());
-        Ok((module, run.stop_requested))
+        let recovering = open.step.as_ref().is_some_and(|step| {
+            step.phase == Phase::Undo
+                && (run.stop_recovery.as_ref() == Some(&step.module)
+                    || run.rollback.as_ref() == Some(&step.module))
+        });
+        Ok((module, run.stop_requested && !recovering))
     }
 
-    pub(crate) fn drive_reply(&self, id: &str) -> Result<RestoreDriveReply> {
+    pub(crate) fn stop_target(&self) -> Option<(String, Option<u64>)> {
+        let id = self.active_id()?;
+        let run = self.runs.get(id)?;
+        run.stop_requested.then(|| {
+            (
+                id.to_owned(),
+                run.open.as_ref().map(|opening| opening.number),
+            )
+        })
+    }
+
+    /// The unresponsive child has ended. A subsequent worker may repair only
+    /// the exchange that was in progress when it died.
+    pub(crate) fn stopped_worker_ended(&mut self) -> Result<()> {
+        let Some((id, _)) = self.stop_target() else {
+            return Ok(());
+        };
+        let run = self.run_mut(&id)?;
+        run.stop_recovery = None;
+        run.rollback = None;
+        let Some(Opening {
+            number,
+            step: Some(step),
+            ..
+        }) = run.open.take()
+        else {
+            return Ok(());
+        };
+        run.close(number, &step, Some(STOPPED));
+        match step.phase {
+            Phase::Start => {
+                if let Some(part) = run.parts.get_mut(&step.module) {
+                    part.stopped_waiting_for_start = true;
+                }
+            }
+            Phase::Place if run.holds.contains(&step.module) && !run.stop_recovery_used => {
+                run.stop_recovery = Some(step.module);
+                run.stop_recovery_used = true;
+            }
+            Phase::Undo if !run.stop_recovery_used => {
+                run.stop_recovery = Some(step.module);
+                run.stop_recovery_used = true;
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn drive_reply(&self, id: &str) -> Result<RestoreDriveAnswer> {
         let run = self.runs.get(id).ok_or(UNKNOWN)?;
-        Ok(RestoreDriveReply {
-            run: id.into(),
-            plan: run.plan()?,
-            plan_sha256: run.plan_sha256.clone(),
-            undoing: run.undoing,
-            installed_check: !run.undoing,
+        Ok(RestoreDriveAnswer {
+            drive: RestoreDriveReply {
+                run: id.into(),
+                plan: run.plan()?,
+                plan_sha256: run.plan_sha256.clone(),
+                undoing: run.undoing,
+                installed_check: !run.undoing,
+            },
+            record_lost: run.record_lost,
         })
     }
 
@@ -306,32 +382,6 @@ impl Records {
         run.parts.get_mut(module).ok_or(UNKNOWN)?.document = Some(digest);
         Ok(())
     }
-
-    /// Remember which folder lies at `undo/<module>` now, so that the clean-up
-    /// deletes that one and nothing that somebody puts in its place.
-    fn note_undo_folder(&mut self, id: &str, root: &Path) {
-        let Some(run) = self.runs.get(id) else {
-            return;
-        };
-        let Some(last) = run
-            .finished
-            .last()
-            .filter(|step| matches!(step.phase, Phase::Place | Phase::Undo))
-            .filter(|step| run.parts.contains_key(&step.module))
-        else {
-            return;
-        };
-        let Ok(folders) = Folders::new(root, id) else {
-            return;
-        };
-        if let Some(identity) = folder_id(&folders.undo(&last.module)) {
-            self.undo_folders
-                .entry(id.into())
-                .or_default()
-                .folders
-                .insert(identity);
-        }
-    }
 }
 
 pub(super) fn holds(row: &PlanModule) -> bool {
@@ -344,13 +394,19 @@ impl Run {
             return Want::End(RestoreOutcome::Stopped);
         }
         // A module that failed is put back even when the person wants to stop.
-        if self.stop_requested && (self.undoing || self.rollback.is_none()) {
+        if self.stop_requested
+            && self.stop_recovery.is_none()
+            && (self.undoing || self.rollback.is_none())
+        {
             return Want::End(RestoreOutcome::Stopped);
         }
         match self.hold {
             Hold::Wanted => return Want::Hold,
             Hold::Stopping => return Want::Stop,
             Hold::Stopped => (),
+        }
+        if let Some(module) = &self.stop_recovery {
+            return Want::Step(module, Phase::Undo);
         }
         if let Some(module) = &self.rollback {
             return Want::Step(module, Phase::Undo);
@@ -467,8 +523,9 @@ impl Run {
         }
     }
 
-    fn close(&mut self, step: &Step, code: Option<&str>) {
+    fn close(&mut self, opening: u64, step: &Step, code: Option<&str>) {
         self.finished.push(ClosedStep {
+            opening,
             module: step.module.clone(),
             phase: step.phase,
             counts: true,
@@ -479,6 +536,9 @@ impl Run {
     /// Returns the module that has its old data again, if this step was an undo.
     fn finish_step(&mut self, step: &Step) -> Option<String> {
         let module = &step.module;
+        if step.phase == Phase::Undo && self.stop_recovery.as_ref() == Some(module) {
+            self.stop_recovery = None;
+        }
         let Some(part) = self.parts.get_mut(module) else {
             match (module.as_str(), step.phase) {
                 (STEP_REMOVE_LOST, _) => self.lost_removed = true,
@@ -503,11 +563,15 @@ impl Run {
                     self.holds.remove(module);
                 }
             }
-            Phase::Start => part.back = true,
+            Phase::Start => {
+                part.back = true;
+                part.stopped_waiting_for_start = false;
+            }
             Phase::Undo => {
                 part.placed = false;
                 part.back = false;
                 part.undone = true;
+                part.stopped_waiting_for_start = false;
                 self.placed.retain(|placed| placed != module);
                 self.rollback = None;
                 self.withdraw(module, &[Phase::Check, Phase::Place, Phase::Start]);
@@ -519,6 +583,10 @@ impl Run {
 
     fn refuse_step(&mut self, step: &Step, code: &str, causes: Vec<Cause>) {
         let module = &step.module;
+        if step.phase == Phase::Undo && self.stop_recovery.as_ref() == Some(module) {
+            self.stop_recovery = None;
+            self.rollback = None;
+        }
         if !self.parts.contains_key(module) {
             return self.refuse_run(code, causes);
         }
@@ -550,10 +618,15 @@ impl Run {
 
     /// Close what a driver left open when it ended.
     pub(super) fn interrupt(&mut self) {
-        let Some(step) = self.open.take().and_then(|open| open.step) else {
+        let Some(Opening {
+            number,
+            step: Some(step),
+            ..
+        }) = self.open.take()
+        else {
             return;
         };
-        self.close(&step, Some("interrupted"));
+        self.close(number, &step, Some("interrupted"));
         // Every other phase simply comes again.
         if step.phase == Phase::Place && self.parts.contains_key(&step.module) {
             let last = self.parts[&step.module].placements >= MAX_PLACEMENTS;

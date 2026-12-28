@@ -126,6 +126,8 @@ pub use retained_file::{
     retained_file_index, retained_file_information, retained_file_version,
     WindowsFileIndexIdentity, WindowsFileInformation, WindowsFileVersion,
 };
+#[cfg(windows)]
+pub use retained_replace::remove_retained_trees;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use retained_replace::{
     create_directory_nofollow_at, move_file_aside_nofollow_at, move_file_to_noreplace_at,
@@ -181,6 +183,10 @@ pub use glibc_version::glibc_version;
 pub use macos_version::macos_version;
 pub use windows_on_arm::windows_on_arm;
 mod private_directory;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod restore_fs;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub use restore_fs::{rename_noreplace, sync_directory};
 #[cfg(unix)]
 pub mod process_group;
 pub mod process_identity;

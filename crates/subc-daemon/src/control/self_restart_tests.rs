@@ -558,6 +558,7 @@ async fn another_module_can_be_started_while_a_reload_waits() {
     tokio::time::timeout(
         Duration::from_secs(5),
         fixture.handler.handle_supervisor_set_enabled(
+            None,
             start,
             "other".into(),
             true,

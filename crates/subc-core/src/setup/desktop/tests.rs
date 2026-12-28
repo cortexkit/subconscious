@@ -20,7 +20,7 @@ use crate::setup::{
 use base64::Engine as _;
 use cortexkit_release_index::{
     linux::{current_generation, current_path, read_kept_pair, LinuxPaths, LINUX_APP_ID},
-    verify_and_parse_with_key, RELEASE_INDEX_KEY_GENERATION,
+    verify_and_parse_with_key,
 };
 use cortexkit_test_support::ScratchDir;
 use ed25519_dalek::{Signer, SigningKey};
@@ -133,7 +133,6 @@ fn release(
     let fetched = fetch_index_with_verifying_key(
         &format!("http://{addr}/index.json"),
         &key.verifying_key().to_bytes(),
-        RELEASE_INDEX_KEY_GENERATION,
         Duration::from_secs(10),
     )
     .unwrap();

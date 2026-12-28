@@ -125,6 +125,7 @@ async fn digest_includes_a_current_catalog_refreshed_for_a_plexus_program_update
     let index = SignedIndex {
         bytes: bytes.into_bytes(),
         signature: STANDARD.encode(signature),
+        next_signature: None,
         index: parsed,
     };
     let (rows, targets) =

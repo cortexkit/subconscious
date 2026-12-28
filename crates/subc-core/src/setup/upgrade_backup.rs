@@ -595,7 +595,8 @@ impl UpgradeBackupPlan {
         let is = |field: &str, listed: Option<&str>| {
             listed.is_some() && row.get(field).and_then(Value::as_str) == listed
         };
-        listed_formats::of_program(&[&self.root.join("release-index")], |_, asset| {
+        let lists = self.root.join("release-index");
+        listed_formats::of_program(&lists, &[&lists], |_, asset| {
             is("archive_sha256", Some(&asset.sha256))
                 || is("sha256", asset.executable_sha256.as_deref())
         })

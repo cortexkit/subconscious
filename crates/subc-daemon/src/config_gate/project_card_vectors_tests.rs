@@ -49,7 +49,7 @@ async fn project_card_samples_match_the_daemons_bytes() {
     let view = finish(owner, look.plan.unwrap());
     let token = owner.next_settings_request_order();
     let shown = owner
-        .claim_automatic_settings_plan(&view.digest, token, Some("A".into()))
+        .claim_automatic_settings_plan(&view.digest, token, Some("A".into()), true)
         .unwrap();
     assert_eq!(shown, [path]);
 

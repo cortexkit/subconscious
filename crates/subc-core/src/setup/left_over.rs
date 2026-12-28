@@ -40,6 +40,8 @@ pub enum LeftOver {
     /// Windows has no shell that keeps commands within their limits.
     PowerShell,
     SafetyLevel,
+    /// Settings protection has never been on and setup can turn it on.
+    SettingsProtection,
     RecoveryKey(RecoveryKey),
     /// Local AI Engine runs but has no model for finding results by meaning.
     SearchModels,
@@ -79,6 +81,7 @@ impl LeftOver {
                 OPERATOR_PROMPT
             }
             Self::SafetyLevel => "safety_level",
+            Self::SettingsProtection => "settings_protection",
             Self::RecoveryKey(_) => "recovery_key",
             Self::SearchModels | Self::RankingModel => Component::Synapse.label(),
         }
@@ -96,6 +99,7 @@ impl LeftOver {
             Self::Limits => LIMITS,
             Self::PowerShell => "PowerShell 7",
             Self::SafetyLevel => "Safety level",
+            Self::SettingsProtection => "Settings protection",
             Self::RecoveryKey(_) => "Recovery key",
             Self::SearchModels | Self::RankingModel => part_plain_name(Component::Synapse),
         }
@@ -122,6 +126,7 @@ impl LeftOver {
             Self::Limits => return sentence(WITHOUT_LIMITS),
             Self::PowerShell => "Fonsos can't run commands on this computer.",
             Self::SafetyLevel => "No safety level is chosen yet, so only each module's own settings limit what your Fonsos do.",
+            Self::SettingsProtection => "Settings protection isn't on yet.",
             Self::RecoveryKey(RecoveryKey::ChangePending) => "A recovery key change isn't finished yet.",
             Self::RecoveryKey(RecoveryKey::Conflict) => "Your computers keep different recovery keys.",
             Self::RecoveryKey(_) => "This computer has no recovery key yet, which opens your vault again when the key kept on this computer is lost.",
@@ -274,6 +279,7 @@ mod tests {
             LeftOver::Limits,
             LeftOver::PowerShell,
             LeftOver::SafetyLevel,
+            LeftOver::SettingsProtection,
             LeftOver::RecoveryKey(RecoveryKey::Nowhere),
             LeftOver::RecoveryKey(RecoveryKey::Elsewhere("ab".repeat(16))),
             LeftOver::RecoveryKey(RecoveryKey::Unheard),

@@ -306,3 +306,15 @@ async fn a_carried_module_that_exits_under_the_new_daemon_is_revoked_at_once() {
     settle().await;
     assert_eq!(rig.census.revoked(), [("carried".to_string(), 7)]);
 }
+
+/// Most computers belong to no hub, so these modules have no hub entry in the census.
+#[tokio::test(start_paused = true)]
+async fn the_exit_of_a_hub_module_without_a_hub_entry_does_not_end_the_consumer() {
+    let rig = Rig::start().await;
+    assert!(cortexkit_bus_naming::federation::is_hub_module("cingulate"));
+    rig.daemon.send(Ok(Some(exited("old", "cingulate", 3))));
+    settle().await;
+    rig.daemon.send(Ok(Some(exited("old", "stopped", 9))));
+    settle().await;
+    assert_eq!(rig.census.revoked(), [("stopped".to_string(), 9)]);
+}

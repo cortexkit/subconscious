@@ -23,7 +23,6 @@ use crate::{
 };
 
 use super::{
-    account,
     backup::{self, Inventory, Route},
     control::error_body,
     plan::{Disk, Host, Installed, Release},
@@ -37,12 +36,38 @@ pub(super) struct Local {
 
 impl Local {
     pub async fn connect(connection: Option<&Path>) -> Result<Self, Refusal> {
-        let options = ConsumerOptions::default();
-        let client = match connection {
-            Some(path) => SubcConsumer::connect_local(path, options).await,
-            None => SubcConsumer::connect_default_local(options).await,
-        }.map_err(|_| Refusal::new("service_unavailable", "CortexKit could not reach its service on this computer. Open CortexKit and try again."))?;
+        use tokio::time::{sleep, timeout_at, Instant};
+
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut last_error = None;
+        let client = loop {
+            let connect = async {
+                let options = ConsumerOptions::default();
+                match connection {
+                    Some(path) => SubcConsumer::connect_local(path, options).await,
+                    None => SubcConsumer::connect_default_local(options).await,
+                }
+            };
+            match timeout_at(deadline, connect).await {
+                Ok(Ok(client)) => break client,
+                Ok(Err(error)) => last_error = Some(error.to_string()),
+                Err(_) => (),
+            }
+            if Instant::now() >= deadline {
+                let error = last_error.unwrap_or_else(|| "connection deadline elapsed".into());
+                tracing::warn!(%error, "could not connect to CortexKit for a restore");
+                let mut refusal = Refusal::new("service_unavailable", "CortexKit could not reach its service on this computer. Open CortexKit and try again.");
+                refusal.values.insert(
+                    "connection_error".into(),
+                    json!(subc_control::restore::CauseValue::thing(&error)),
+                );
+                return Err(refusal);
+            }
+            sleep(Duration::from_millis(100)).await;
+        };
         let root = setup::data_directory().map_err(|_| destination_unreadable())?;
+        #[cfg(unix)]
+        let root = root.canonicalize().map_err(|_| destination_unreadable())?;
         Ok(Self { client, root })
     }
 
@@ -120,6 +145,7 @@ impl Local {
                     .map(|StorageConfig::Sqlite { data_home }| {
                         data_home.join("cortexkit").join(&id)
                     });
+                let data = data.as_deref().map(resolve_data_root).transpose()?;
                 let component = Component::ALL
                     .into_iter()
                     .find(|component| component.module_id() == Some(id.as_str()));
@@ -183,9 +209,9 @@ impl Local {
                     live: live.get(&id).copied().unwrap_or(false),
                     release,
                 };
-                (id, installed)
+                Ok((id, installed))
             })
-            .collect();
+            .collect::<Result<_, Refusal>>()?;
         Ok((machine_id, rows))
     }
 
@@ -208,6 +234,26 @@ impl Local {
             .in_module(module));
         }
         Ok(entry.live)
+    }
+}
+
+/// A storage base may be reached through a link. The module's own directory is
+/// not followed, and it need not exist before a restore.
+pub(super) fn resolve_data_root(path: &Path) -> Result<PathBuf, Refusal> {
+    #[cfg(unix)]
+    {
+        let (parent, name) = path
+            .parent()
+            .zip(path.file_name())
+            .ok_or_else(destination_unreadable)?;
+        let parent = parent
+            .canonicalize()
+            .map_err(|_| destination_unreadable())?;
+        Ok(parent.join(name))
+    }
+    #[cfg(windows)]
+    {
+        Ok(path.to_owned())
     }
 }
 
@@ -265,7 +311,6 @@ impl Route for Local {
             .await;
         match result {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| match module {
-                "callosum" => account::account_refusal("", None),
                 "engram" => backup::bad_reply(),
                 _ => here_unreadable(module),
             }),
@@ -289,7 +334,6 @@ fn route_refusal(module: &str, error: CallError) -> Refusal {
     };
     let refusal = match module {
         "engram" => backup::backup_refusal(code),
-        "callosum" => account::account_refusal(code, detail),
         _ => here_unreadable(module),
     };
     refusal.with_causes_from(detail)

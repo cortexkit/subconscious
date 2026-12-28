@@ -460,6 +460,11 @@ impl SetupBackend {
             self.inventory.undo_transaction(&mut recovery!(self))?;
         }
         let check = tried?;
+        if reason.is_some() {
+            self.remember_skipped_synapse(&check)?;
+        } else {
+            crate::setup::synapse::forget_unsupported(&mut self.inventory);
+        }
         self.component_steps
             .entry(component)
             .or_default()

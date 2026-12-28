@@ -104,12 +104,13 @@ impl RuntimeOwner {
                     .cloned(),
             );
         }
+        let base_revision = state.store.loaded_admission_state().1.base_revision;
         let pending = known
             .iter()
             .filter_map(|module| {
                 state
                     .gate
-                    .pending_file_plan(module)
+                    .pending_file_plan(module, base_revision)
                     .map(|digest| (module.clone(), digest))
             })
             .collect();

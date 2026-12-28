@@ -208,6 +208,34 @@ pub(super) fn assert_texts_are_for_people(lines: &[Value]) {
 }
 
 #[test]
+fn a_plan_can_run_when_only_the_second_signature_proves_the_index() {
+    let install = Install::new();
+    let index = serve_index_with_signatures(
+        Duration::ZERO,
+        |base| (release(base, true, true), None),
+        |_| {},
+        None,
+        true,
+    );
+    let report = install.json(&index, &["--json", "upgrade", "--check", "--report"]);
+    let digest = install.digest(&index);
+    assert_eq!(report["plan_digest"], digest.as_str());
+    let output = install
+        .stream(&index, &digest, "--backup")
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(install.companion().is_file());
+    let lists = install.root.join("release-index");
+    let (_, pair) = cortexkit_release_index::kept::read_current_with_next(&lists).unwrap();
+    assert_ne!(pair.primary.signature, index.signature);
+    assert_eq!(
+        pair.next_signature.as_deref(),
+        Some(index.signature.as_str())
+    );
+}
+
+#[test]
 fn upgrade_run_does_what_the_review_said_and_everyone_can_read_it() {
     let install = Install::new();
     let index = release_with_app(true);

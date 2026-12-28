@@ -256,10 +256,6 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
     let index = source
         .cloned_index()
         .map_err(|error| Stopped::new("index_invalid", CkError::Message(error.to_string())))?;
-    #[cfg(all(feature = "key-list", feature = "test-support"))]
-    if source.key_list_refresh_failed() {
-        out.line(setup::KEY_LIST_REFRESH_WARNING);
-    }
     let supervised = roster
         .as_ref()
         .map(|roster| roster.modules.clone())

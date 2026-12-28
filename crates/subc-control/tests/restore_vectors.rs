@@ -49,6 +49,19 @@ fn control_samples(plan: &plan::Plan) -> BTreeMap<&'static str, Value> {
     let digest = plan.canonical_digest().unwrap();
     let mut samples = BTreeMap::from([
         (
+            "source.json",
+            json!({"request": RestoreSourceRequest::new(plan.backup.clone()),
+                "response": RestoreSourceReply::new(plan.this_computer, plan.lost.clone(), plan.joined)}),
+        ),
+        (
+            "source-plan-not-confirmed.json",
+            json!({"request": RestoreSourceRequest::new(plan.backup.clone()),
+            "error": ErrorBody::new("plan_not_confirmed", "Connected Devices hasn't sent your account's list of computers yet.").with_detail(json!({
+                "module": "callosum",
+                "causes": [Cause::new("plan_not_confirmed", "connection").with_module("callosum")],
+            }))}),
+        ),
+        (
             "begin-yes.json",
             json!({"request": begin, "response": RestoreBeginReply { run: RUN.into(), plan_sha256: digest.clone() }}),
         ),
@@ -84,10 +97,20 @@ fn control_samples(plan: &plan::Plan) -> BTreeMap<&'static str, Value> {
             ),
         ]),
     );
+    let drive = |record_lost| RestoreDriveAnswer {
+        drive: RestoreDriveReply {
+            run: RUN.into(),
+            plan: plan.clone(),
+            plan_sha256: digest.clone(),
+            undoing: record_lost,
+            installed_check: !record_lost,
+        },
+        record_lost,
+    };
     samples.insert("drive.json", json!({
-        "request": RestoreDriveRequest::new(RUN.into()),
-        "response": RestoreDriveReply { run: RUN.into(), plan: plan.clone(),
-            plan_sha256: digest.clone(), undoing: false, installed_check: true },
+        "request": RestoreDriveRequest::new(RUN.into()).with_worker("12".repeat(32), 7),
+        "response": drive(false),
+        "record_lost": drive(true),
         "driven_already": ErrorBody::new("restore_running", "Another connection already drives this restore."),
         "without_drive": {"request": RestoreNextRequest::new(RUN.into()),
             "error": ErrorBody::new("not_the_driver", "This connection doesn't drive the restore.")},
@@ -118,9 +141,9 @@ fn control_samples(plan: &plan::Plan) -> BTreeMap<&'static str, Value> {
         };
         let opening = index as u64 + 1;
         let open = RestoreOpenStep { opening, attempt: 1, how: is_data.then_some(manifest::How::Copy),
-            undo_exists: matches!(phase, Phase::Check | Phase::Place | Phase::Undo) && is_data, step };
+            undo_exists: matches!(phase, Phase::Place | Phase::Undo) && is_data, step };
         let mut sample = next(RestoreNext::Step { step: Box::new(open) });
-        sample["done"] = json!({"request": RestoreDoneRequest::new(RUN.into(), opening, RestoreDoneResult::Done),
+        sample["done"] = json!({"request": RestoreDoneRequest::new(RUN.into(), opening, RestoreDoneResult::Done).with_journal_rows(opening * 5),
             "response": mutation(RESTORE_DONE)});
         sample
     }).collect();
@@ -134,9 +157,9 @@ fn control_samples(plan: &plan::Plan) -> BTreeMap<&'static str, Value> {
             "response": RestoreProgressReply { stop: true }},
         "refused": {"request": RestoreDoneRequest::new(RUN.into(), 3, RestoreDoneResult::Refused {
                 code: "no_room".into(), values: BTreeMap::from([("free_bytes".into(), json!(1024))]),
-                causes: Causes::new(vec![Cause::new("no_room", "disk").with_module("ck")]).ok() }),
+                causes: Causes::new(vec![Cause::new("no_room", "disk").with_module("ck")]).ok() }).with_journal_rows(15),
             "response": mutation(RESTORE_DONE)},
-        "closed": {"request": RestoreDoneRequest::new(RUN.into(), 1, RestoreDoneResult::Done),
+        "closed": {"request": RestoreDoneRequest::new(RUN.into(), 1, RestoreDoneResult::Done).with_journal_rows(5),
             "error": ErrorBody::new("step_finished", "This opening has already closed.").with_detail(json!({"opening": 1}))},
     }));
     let check: RestoreOpenStep =
@@ -368,6 +391,24 @@ fn status_samples() -> BTreeMap<&'static str, Value> {
         }),
         run: Some(done),
     };
+    let done = RestoreStatusNow {
+        facts: RestoreStatusFacts {
+            blocks_update: false,
+            prior_undo_confirmed_at_ms: Some(START),
+        },
+        status: done,
+    };
+    // A program that knows only the published type still reads what the service sends.
+    let watched = |status: &RestoreStatusNow| {
+        let event = json!({"kind": "status", "status": status});
+        let RestoreWatchEvent::Status { status: read } =
+            serde_json::from_value(event.clone()).unwrap()
+        else {
+            panic!("another event")
+        };
+        assert_eq!(read, status.status);
+        event
+    };
     let cases = [
         ("status-running.json", active),
         ("status-cut.json", cut),
@@ -380,17 +421,26 @@ fn status_samples() -> BTreeMap<&'static str, Value> {
     let mut samples = BTreeMap::new();
     let mut events = Vec::new();
     for (name, run) in cases {
-        let status = RestoreStatus {
-            run: Some(run),
-            ..Default::default()
+        let status = RestoreStatusNow {
+            facts: RestoreStatusFacts {
+                blocks_update: matches!(
+                    run.state,
+                    RestoreStatusState::Running
+                        | RestoreStatusState::Stopped
+                        | RestoreStatusState::Expired
+                ),
+                ..Default::default()
+            },
+            status: RestoreStatus {
+                run: Some(run),
+                ..Default::default()
+            },
         };
-        samples.insert(name, body(RestoreStatusReply::new(status.clone())));
-        events.push(RestoreWatchEvent::Status { status });
+        events.push(watched(&status));
+        samples.insert(name, body(RestoreStatusReply::from(status)));
     }
-    events.push(RestoreWatchEvent::Status {
-        status: done.clone(),
-    });
-    samples.insert("status-done.json", body(RestoreStatusReply::new(done)));
+    events.push(watched(&done));
+    samples.insert("status-done.json", body(RestoreStatusReply::from(done)));
     samples.insert(
         "watch.json",
         json!({"request": RestoreWatchRequest::new(), "events": events}),

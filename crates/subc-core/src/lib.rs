@@ -15,12 +15,16 @@ pub mod machine;
 pub mod prompt_words;
 mod refusal_text;
 pub mod restore;
+#[doc(hidden)]
+pub mod secret;
 pub mod setup;
 #[doc(hidden)]
 pub use refusal_text::refusal_text;
 
 #[doc(hidden)]
 pub mod stack;
+#[doc(hidden)]
+pub mod terminal_text;
 
 #[doc(hidden)]
 pub mod window;

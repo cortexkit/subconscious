@@ -74,4 +74,6 @@ pub mod codes {
     pub const REGISTRATION_CHANNEL_UNSUPPORTED: &str = crate::REGISTRATION_CHANNEL_UNSUPPORTED;
     /// The service can't read its approved settings, so no module starts.
     pub const STORE_UNREADABLE: &str = "store_unreadable";
+    /// The service lost the settings record for an unfinished restore.
+    pub const RESTORE_RECORD_LOST: &str = "restore_record_lost";
 }

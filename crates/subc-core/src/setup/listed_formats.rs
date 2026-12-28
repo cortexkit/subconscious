@@ -19,13 +19,15 @@ use super::{
 /// and checksums that a list gives, and has to compare the checksum: a version
 /// alone doesn't say that it's the same program. `None` means that no list names it.
 pub(crate) fn of_program(
+    current: &Path,
     lists: &[&Path],
     is_program: impl Fn(&str, &IndexAsset) -> bool,
 ) -> Option<NamedFormats> {
+    let keys = subc_daemon::release_trust::keys_for_kept(current);
     lists.iter().find_map(|root| {
         let names = kept::generation_names(root).ok()?;
         names.iter().find_map(|name| {
-            let pair = kept::read_generation(root, name).ok()?;
+            let pair = super::kept_app::read_generation(root, name, &keys).ok()?;
             in_list(&pair.index, &is_program)
         })
     })

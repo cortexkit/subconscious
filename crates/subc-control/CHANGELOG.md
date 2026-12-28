@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.52.31
+
+- Add `restore.backup_seen` and `restore.computers_seen`, with which the modules tell the service which backup was read and which computers the account has.
+- In the unreleased restore protocol, `restore.drive` takes a worker secret and journal length (`RestoreDriveRequest::with_worker`); `restore.done` also acknowledges the length (`RestoreDoneRequest::with_journal_rows`). The published types stay as they are: read `restore.status` and the event of `restore.watch` as `RestoreStatusNow` to learn whether an update is blocked and when the previous undoable run was confirmed, and `restore.drive` as `RestoreDriveAnswer` to learn that the record is lost.
+- Add typed `restore.source` requests and replies for the source computer and account effects of one backup.
+
 ## 0.52.30
 
 - Add typed `machine-copy/v1` operations and optional computer facts for `server.describe` and module registration, without changing the existing control enums or registration body.

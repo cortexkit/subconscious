@@ -476,6 +476,20 @@ pub(super) fn classify(
         Finding::new(key, Layer::Module, severity, one_line(&summary), evidence).for_module(id)
     };
 
+    if let Some(stopped) = module
+        .stopped
+        .as_ref()
+        .filter(|reason| reason.code == subc_control::stopped_codes::RESTORE_RECORD_LOST)
+    {
+        return vec![finding(
+            "module.restore_record_lost",
+            Severity::Error,
+            stopped.message.clone(),
+            json!({
+                "code": stopped.code,
+            }),
+        )];
+    }
     if Held::of_entry(module).is_some() {
         // One finding speaks for all of them.
         return Vec::new();

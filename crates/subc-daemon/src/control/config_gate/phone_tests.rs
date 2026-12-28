@@ -310,11 +310,6 @@ impl Fixture {
         projects: Option<Arc<dyn crate::config_gate::project_registry::ProjectRegistry>>,
         any_device: bool,
     ) -> Self {
-        let layers = if projects.is_some() {
-            json!(["user", "workspace", "project"])
-        } else {
-            json!(["user"])
-        };
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/scratch")
@@ -373,47 +368,8 @@ impl Fixture {
         .unwrap();
         std::fs::write(path.join("cortexkit/a.jsonc"), b"{\"limit\":1}").unwrap();
         let with_projects = projects.is_some();
-        let owner = RuntimeOwner::new(
-            "phone-adapter".into(),
-            ConfigStore::open_digest_only_for_tests(
-                StoreRoot::from_service_definition(path.join("store")).unwrap(),
-            ),
-            ConfigCapturer {
-                fleet: Default::default(),
-                daemon_path: path.join("subc.jsonc"),
-                config_home: path.clone(),
-                projects: projects.unwrap_or_else(|| Arc::new(OfflineProjectRegistry)),
-            },
-        );
-        let owner = Arc::new(if with_projects {
-            owner.enable_project_settings()
-        } else {
-            owner
-        });
-        for (id, connection) in [("a", ConnectionId::new(20)), ("callosum", PHONE)] {
-            let mut properties = if id == "a" || any_device {
-                json!({"limit":{"type":"integer","description":"Limit","default":1}})
-            } else {
-                json!({})
-            };
-            if id == "a" && any_device {
-                for key in ["first", "second", "third"] {
-                    properties[key] = json!({"type":"string","description":key,"default":"before"});
-                }
-            }
-            owner.declare(connection, id, ConfigDeclareRequest::new(json!({
-                "$schema":"https://json-schema.org/draft/2020-12/schema","type":"object",
-                "properties":properties,
-                "unevaluatedProperties":false,"x-ck-layers":layers,"x-ck-apply":"live"
-            }), path.join(format!("cortexkit/{id}.jsonc")).to_string_lossy(), vec![]), true).unwrap();
-        }
-        if let Some(properties) = extra {
-            owner.declare(ConnectionId::new(21), "b", ConfigDeclareRequest::new(json!({
-                "$schema":"https://json-schema.org/draft/2020-12/schema", "type":"object",
-                "properties":properties, "unevaluatedProperties":false,
-                "x-ck-layers":layers, "x-ck-apply":"live"
-            }), path.join("cortexkit/b.jsonc").to_string_lossy(), vec![]), true).unwrap();
-        }
+        let owner = Self::open_owner(&path, "phone-adapter", projects);
+        Self::declare_modules(&path, &owner, with_projects, any_device, extra);
         let view = owner
             .finish_plan(owner.prepare(PlanKind::Stamp).unwrap(), daemon_review)
             .unwrap();
@@ -459,6 +415,79 @@ impl Fixture {
                 )
                 .unwrap();
         }
+        Self::attach(Scratch(path), owner, any_device, None).await
+    }
+
+    fn open_owner(
+        path: &std::path::Path,
+        incarnation: &str,
+        projects: Option<Arc<dyn crate::config_gate::project_registry::ProjectRegistry>>,
+    ) -> Arc<RuntimeOwner> {
+        let with_projects = projects.is_some();
+        let owner = RuntimeOwner::new(
+            incarnation.into(),
+            ConfigStore::open_digest_only_for_tests(
+                StoreRoot::from_service_definition(path.join("store")).unwrap(),
+            ),
+            ConfigCapturer {
+                fleet: Default::default(),
+                daemon_path: path.join("subc.jsonc"),
+                config_home: path.to_path_buf(),
+                projects: projects.unwrap_or_else(|| Arc::new(OfflineProjectRegistry)),
+            },
+        );
+        Arc::new(if with_projects {
+            owner.enable_project_settings()
+        } else {
+            owner
+        })
+    }
+
+    fn declare_modules(
+        path: &std::path::Path,
+        owner: &RuntimeOwner,
+        with_projects: bool,
+        any_device: bool,
+        extra: Option<serde_json::Value>,
+    ) {
+        let layers = if with_projects {
+            json!(["user", "workspace", "project"])
+        } else {
+            json!(["user"])
+        };
+        for (id, connection) in [("a", ConnectionId::new(20)), ("callosum", PHONE)] {
+            let mut properties = if id == "a" || any_device {
+                json!({"limit":{"type":"integer","description":"Limit","default":1}})
+            } else {
+                json!({})
+            };
+            if id == "a" && any_device {
+                for key in ["first", "second", "third"] {
+                    properties[key] = json!({"type":"string","description":key,"default":"before"});
+                }
+            }
+            owner.declare(connection, id, ConfigDeclareRequest::new(json!({
+                "$schema":"https://json-schema.org/draft/2020-12/schema","type":"object",
+                "properties":properties,
+                "unevaluatedProperties":false,"x-ck-layers":layers,"x-ck-apply":"live"
+            }), path.join(format!("cortexkit/{id}.jsonc")).to_string_lossy(), vec![]), true).unwrap();
+        }
+        if let Some(properties) = extra {
+            owner.declare(ConnectionId::new(21), "b", ConfigDeclareRequest::new(json!({
+                "$schema":"https://json-schema.org/draft/2020-12/schema", "type":"object",
+                "properties":properties, "unevaluatedProperties":false,
+                "x-ck-layers":layers, "x-ck-apply":"live"
+            }), path.join("cortexkit/b.jsonc").to_string_lossy(), vec![]), true).unwrap();
+        }
+    }
+
+    async fn attach(
+        scratch: Scratch,
+        owner: Arc<RuntimeOwner>,
+        any_device: bool,
+        earlier_plan: Option<subc_control::config::ConfigPlanView>,
+    ) -> Self {
+        let path = &scratch.0;
         let registry = Arc::new(Registry::default());
         let forwarding = Arc::new(crate::ForwardingTable::default());
         // A Mac always has a prompt of its own, a Linux build server none. A test
@@ -564,12 +593,14 @@ impl Fixture {
             );
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        std::fs::write(path.join("cortexkit/a.jsonc"), b"{\"limit\":2}").unwrap();
-        let plan = owner
-            .finish_plan(owner.prepare(PlanKind::Change).unwrap(), daemon_review)
-            .unwrap();
+        let plan = earlier_plan.unwrap_or_else(|| {
+            std::fs::write(path.join("cortexkit/a.jsonc"), b"{\"limit\":2}").unwrap();
+            owner
+                .finish_plan(owner.prepare(PlanKind::Change).unwrap(), daemon_review)
+                .unwrap()
+        });
         Self {
-            scratch: Scratch(path),
+            scratch,
             owner,
             handler,
             module,
@@ -577,6 +608,33 @@ impl Fixture {
             sink,
             plan,
         }
+    }
+
+    async fn restart_with_projects(
+        self,
+        projects: Arc<dyn crate::config_gate::project_registry::ProjectRegistry>,
+    ) -> Self {
+        let Self {
+            scratch,
+            owner,
+            handler,
+            module,
+            frames,
+            sink,
+            plan,
+        } = self;
+        handler.registry.deregister_connection(PHONE).unwrap();
+        module.stop().await.unwrap();
+        drop((owner, handler, module, frames, sink));
+        let owner = Self::open_owner(&scratch.0, "phone-adapter-restarted", Some(projects));
+        Self::declare_modules(
+            &scratch.0,
+            &owner,
+            true,
+            false,
+            Some(one_card_tests::limit()),
+        );
+        Self::attach(scratch, owner, false, Some(plan)).await
     }
 
     fn apply(

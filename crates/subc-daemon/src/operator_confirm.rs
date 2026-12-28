@@ -787,6 +787,12 @@ impl Outcome {
         }
     }
 
+    pub(crate) fn declined_here(&self) -> bool {
+        self.code == error_codes::OPERATOR_DECLINED
+            && self.reason() == Some("person")
+            && self.service_answered_on != Some("paired_device")
+    }
+
     pub(crate) fn unavailable(reason: Reason) -> Self {
         Self {
             code: error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
@@ -2028,6 +2034,9 @@ impl OperatorConfirms {
     ) {
         if let Some(unanswered) = presence.any_device.unanswered(&outcome) {
             outcome = unanswered;
+        }
+        if presence.winning_device.is_some() {
+            outcome.service_answered_on = Some("paired_device");
         }
         let now = Instant::now();
         let wait = started.unwrap_or(now).duration_since(request.arrived);

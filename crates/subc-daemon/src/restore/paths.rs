@@ -6,7 +6,7 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
-use super::{plan::sha256, Refusal, Result};
+use super::{plan::sha256, retention::identity, Refusal, Result};
 
 const BAD_FOLDER: Refusal = Refusal::new(
     "invalid_restore_folder",
@@ -17,9 +17,13 @@ const CHANGED_DOCUMENT: Refusal = Refusal::new(
     "The restore document doesn't match the prepared folder.",
 );
 const MAX_DOCUMENT_BYTES: u64 = 1024 * 1024;
+const UNKNOWN_UNDO_FOLDER: Refusal = Refusal::new(
+    "undo_folder_unknown",
+    "The folder for this part's data from before the restore isn't the one CortexKit made.",
+);
 
 /// The private folders of one restore. A module's own folder in `prepared` is
-/// made by Backup and Restore, and its folder in `undo` by the driver.
+/// made by Backup and Restore, and its folder in `undo` by the service.
 pub(super) struct Folders {
     restores: PathBuf,
     run: PathBuf,
@@ -53,6 +57,57 @@ impl Folders {
         make_private(&self.run)?;
         make_private(&self.run.join("prepared"))?;
         make_private(&self.run.join("undo"))
+    }
+
+    pub(super) fn new_undo(
+        &self,
+        module: &str,
+        opening: u64,
+        known: Option<&str>,
+    ) -> Result<(String, Option<String>)> {
+        use std::{fs, io::ErrorKind};
+
+        let path = self.undo(module);
+        let mut removed = None;
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => (),
+            Err(_) => return Err(BAD_FOLDER),
+            Ok(_) => {
+                let old =
+                    subc_os::open_directory_nofollow_all(&path).map_err(|_| UNKNOWN_UNDO_FOLDER)?;
+                let old_id = identity(&old).ok_or(UNKNOWN_UNDO_FOLDER)?;
+                let used = fs::read_dir(&path)
+                    .map_err(|_| BAD_FOLDER)?
+                    .next()
+                    .is_some();
+                // Windows keeps the name from being renamed while opened this way.
+                drop(old);
+                if used {
+                    if known != Some(&old_id) {
+                        return Err(UNKNOWN_UNDO_FOLDER);
+                    }
+                    let kept = path.with_file_name(format!("{module}.{opening}"));
+                    if kept.symlink_metadata().is_ok() {
+                        return Err(UNKNOWN_UNDO_FOLDER);
+                    }
+                    let parent = path.parent().ok_or(BAD_FOLDER)?;
+                    subc_os::sync_directory(parent).map_err(|_| BAD_FOLDER)?;
+                    subc_os::rename_noreplace(&path, &kept).map_err(|_| BAD_FOLDER)?;
+                    subc_os::sync_directory(parent).map_err(|_| BAD_FOLDER)?;
+                } else {
+                    fs::remove_dir(&path).map_err(|_| BAD_FOLDER)?;
+                    removed = Some(old_id);
+                }
+            }
+        }
+        subc_os::create_private_directory_exclusive(&path).map_err(|_| BAD_FOLDER)?;
+        private_dir(&path)?;
+        let folder = subc_os::open_directory_nofollow_all(&path).map_err(|_| BAD_FOLDER)?;
+        let id = identity(&folder).ok_or(BAD_FOLDER)?;
+        for directory in path.ancestors().take(5) {
+            subc_os::sync_directory(directory).map_err(|_| BAD_FOLDER)?;
+        }
+        Ok((id, removed))
     }
 }
 

@@ -243,6 +243,18 @@ impl Named {
 }
 
 impl ChangedFiles {
+    pub(super) fn contents(&self) -> impl Iterator<Item = (PathBuf, InputState)> + '_ {
+        self.files.iter().map(|file| {
+            let contents = match &file.now {
+                Some(digest) => InputState::Present {
+                    digest: digest.clone(),
+                },
+                None => InputState::Absent,
+            };
+            (file.path.clone(), contents)
+        })
+    }
+
     pub(super) fn paths(&self) -> Vec<PathBuf> {
         self.files.iter().map(|file| file.path.clone()).collect()
     }

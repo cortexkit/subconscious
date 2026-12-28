@@ -154,6 +154,8 @@ async fn serve(
                 let id = "0123456789abcdef0123456789abcdef";
                 json!({"op":"machine.status","state":"ok","machine_id":id})
             }
+            // Setup asks whether a restore is unfinished before it changes a program.
+            "restore.status" => json!({"op":"restore.status","recent":[]}),
             // Setup asks whether the vault is locked before it changes anything.
             "supervisor.health_probe" => {
                 assert_eq!(module, "claustrum");

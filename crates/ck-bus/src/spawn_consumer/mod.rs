@@ -426,7 +426,7 @@ impl SpawnConsumer {
             });
         let mut complete = true;
         for key in std::iter::once(event.module_id.as_str()).chain(hub_key.as_deref()) {
-            let mut outcome = match self
+            let outcome = match self
                 .census
                 .revoke(key, Fence::Exited(event.spawn_generation))
                 .await
@@ -437,10 +437,11 @@ impl SpawnConsumer {
                     json!({ "deferred": error, "retry": "reconciliation" })
                 }
             };
+            let mut entry = fields(outcome);
             if key != event.module_id {
-                outcome["census_key"] = json!(key);
+                entry["census_key"] = json!(key);
             }
-            log_event("ckbus.spawn.event", fields(outcome));
+            log_event("ckbus.spawn.event", entry);
         }
         complete
     }

@@ -13,7 +13,7 @@ use subc_control::restore::{
 
 use super::{Refusal, Result, UNAVAILABLE, UNKNOWN};
 
-const WEEK_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+pub(super) const WEEK_MS: u64 = 7 * super::retention::DAY_MS;
 pub(super) const RECENT_LIMIT: usize = 10;
 
 /// Each participant in removal needs to read the confirmed account entry
@@ -34,6 +34,8 @@ pub(crate) struct Records {
     pub(super) undo_folders: BTreeMap<String, super::retention::UndoFolders>,
     #[serde(default)]
     pub(super) todo: Option<RestoreTodoList>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) pending_starts: BTreeSet<String>,
 }
 
 impl fmt::Debug for Records {
@@ -56,11 +58,15 @@ pub(super) struct Run {
     pub(super) confirmed_at_ms: u64,
     pub(super) last_finished_at_ms: u64,
     pub(super) ended_at_ms: Option<u64>,
+    pub(super) age: super::retention::Age,
     /// How many openings there have been. The next one gets the next number.
     pub(super) openings: u64,
     pub(super) open: Option<Opening>,
     /// The last closed opening, for a driver that repeats its result.
     pub(super) closed: Option<(u64, RestoreDoneResult)>,
+    /// Complete journal rows acknowledged with a closed step.
+    pub(super) journal_rows: u64,
+    pub(super) record_lost: bool,
     pub(super) finished: Vec<ClosedStep>,
     pub(super) parts: BTreeMap<String, Part>,
     /// Modules whose files are, or may be, the restored ones; the first placed first.
@@ -78,6 +84,9 @@ pub(super) struct Run {
     pub(super) enabled: BTreeSet<String>,
     pub(super) undoing: bool,
     pub(super) stop_requested: bool,
+    /// The module whose interrupted Place or Undo a replacement worker may finish on Stop.
+    pub(super) stop_recovery: Option<String>,
+    pub(super) stop_recovery_used: bool,
     /// Something went wrong that ends the run, not only one module's part.
     pub(super) broken: bool,
     pub(super) failed: BTreeMap<String, Vec<Cause>>,
@@ -90,6 +99,8 @@ pub(super) struct Opening {
     pub(super) number: u64,
     /// None while Backup and Restore gets the backup ready.
     pub(super) step: Option<Step>,
+    /// Until the unfinished file is synced, nobody gets this opening.
+    pub(super) marker_pending: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,10 +129,14 @@ pub(super) struct Part {
     pub(super) undone: bool,
     /// Openings of `place` since the person last said that the run goes on.
     pub(super) placements: u8,
+    pub(super) undo_identity: Option<String>,
+    /// The process was let go before Stop interrupted the wait for its answer.
+    pub(super) stopped_waiting_for_start: bool,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct ClosedStep {
+    pub(super) opening: u64,
     pub(super) module: String,
     pub(super) phase: Phase,
     pub(super) counts: bool,
@@ -145,11 +160,94 @@ impl ClosedStep {
 }
 
 impl Records {
+    pub(super) fn data_opening(&self) -> Option<(String, super::Marker)> {
+        let run = self.runs.get(self.active_id()?)?;
+        let open = run.open.as_ref()?;
+        let step = open.step.as_ref()?;
+        (matches!(step.phase, Phase::Place | Phase::Undo) && run.parts.contains_key(&step.module))
+            .then(|| {
+                (
+                    step.module.clone(),
+                    super::Marker {
+                        run: run.id.clone(),
+                        opening: open.number,
+                    },
+                )
+            })
+    }
+
+    pub(crate) fn marker_pending(&self) -> bool {
+        self.active_id()
+            .and_then(|id| self.runs[id].open.as_ref())
+            .is_some_and(|open| open.marker_pending)
+    }
+
+    pub(crate) fn stage_new_marker(&mut self, previous: &Self) {
+        if let Some((_, marker)) = self
+            .data_opening()
+            .filter(|open| Some(open) != previous.data_opening().as_ref())
+        {
+            if let Some(open) = self
+                .runs
+                .get_mut(&marker.run)
+                .and_then(|run| run.open.as_mut())
+            {
+                open.marker_pending = true;
+            }
+        }
+    }
+
+    pub(crate) fn confirm_marker(&mut self) {
+        let Some(id) = self.active_id().map(str::to_owned) else {
+            return;
+        };
+        if let Some(open) = self.runs.get_mut(&id).and_then(|run| run.open.as_mut()) {
+            open.marker_pending = false;
+        }
+    }
+
+    fn closed_marker(&self, module: &str, marker: &super::Marker) -> Option<&ClosedStep> {
+        let finished = self
+            .runs
+            .get(&marker.run)
+            .map(|run| &run.finished)
+            .or_else(|| self.recent_finished.get(&marker.run))?;
+        finished
+            .iter()
+            .find(|step| step.opening == marker.opening && step.module == module)
+    }
+
+    pub(super) fn knows(&self, module: &str, marker: &super::Marker) -> bool {
+        self.data_opening()
+            .is_some_and(|(part, open)| part == module && open == *marker)
+            || self.closed_marker(module, marker).is_some()
+    }
+
+    pub(super) fn closed_whole(&self, module: &str, marker: &super::Marker) -> bool {
+        self.closed_marker(module, marker).is_some_and(|step| {
+            step.code.is_none() && matches!(step.phase, Phase::Place | Phase::Undo)
+        })
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.runs.is_empty()
             && self.recent.is_empty()
             && self.todo.is_none()
             && self.undo_folders.is_empty()
+            && self.pending_starts.is_empty()
+    }
+
+    pub(crate) fn modules_to_start(&self) -> BTreeSet<String> {
+        self.pending_starts
+            .iter()
+            .filter(|module| !self.holds(module))
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn modules_started(&mut self, started: &BTreeSet<String>) {
+        self.pending_starts
+            .retain(|module| !started.contains(module));
     }
 
     pub(crate) fn active_id(&self) -> Option<&str> {
@@ -206,9 +304,12 @@ impl Records {
             confirmed_at_ms,
             last_finished_at_ms: confirmed_at_ms,
             ended_at_ms: None,
+            age: super::retention::Age::new(confirmed_at_ms),
             openings: 0,
             open: None,
             closed: None,
+            journal_rows: 0,
+            record_lost: false,
             finished: Vec::new(),
             parts: plan
                 .modules
@@ -226,6 +327,8 @@ impl Records {
             enabled: BTreeSet::new(),
             undoing: false,
             stop_requested: false,
+            stop_recovery: None,
+            stop_recovery_used: false,
             broken: false,
             failed: BTreeMap::new(),
             causes: Vec::new(),
@@ -290,7 +393,9 @@ impl Records {
                     run.running().then_some(plan),
                     run.step()
                         .filter(|step| {
-                            run.running() && (removal || module.is_none_or(|id| id == step.module))
+                            run.running()
+                                && run.open.as_ref().is_some_and(|open| !open.marker_pending)
+                                && (removal || module.is_none_or(|id| id == step.module))
                         })
                         .cloned(),
                     run.finished.as_slice(),
@@ -347,6 +452,12 @@ impl Run {
         !self.placed.is_empty() || self.settings_applied
     }
 
+    pub(super) fn has_half_module(&self) -> bool {
+        self.placed.iter().any(|module| {
+            self.holds.contains(module) && self.parts.get(module).is_some_and(|part| !part.back)
+        })
+    }
+
     pub(super) fn running(&self) -> bool {
         self.state == RestoreStatusState::Running
     }
@@ -356,7 +467,13 @@ impl Run {
     }
 
     pub(super) fn expires_at_ms(&self) -> u64 {
-        self.last_finished_at_ms.saturating_add(WEEK_MS)
+        if self.running() {
+            self.last_finished_at_ms.saturating_add(WEEK_MS)
+        } else {
+            self.age
+                .looked_at_ms
+                .saturating_add(WEEK_MS.saturating_sub(self.age.elapsed_ms))
+        }
     }
 }
 

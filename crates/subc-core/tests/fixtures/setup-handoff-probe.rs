@@ -35,15 +35,16 @@ fn main() {
         .to_string_lossy()
         .starts_with("ck-bootstrap-")));
 
-    let vars: Vec<_> = [
+    let vars: serde_json::Map<String, Value> = [
         "CK_RELEASE_INDEX_URL",
         "CK_TEST_RELEASE_INDEX_PUBKEY",
         "CK_BOOTSTRAP_PROFILE",
         "CK_BOOTSTRAP_PROFILE_KIND",
         "CK_BOOTSTRAP_WINDOWS_PATH",
     ]
-    .map(|name| env::var(name).ok())
-    .into();
+    .into_iter()
+    .filter_map(|name| env::var(name).ok().map(|value| (name.into(), json!(value))))
+    .collect();
     let observation = json!({
         "pid": process::id(), "exe": exe, "inventory": inventory,
         "args": env::args().skip(1).collect::<Vec<_>>(), "vars": vars,

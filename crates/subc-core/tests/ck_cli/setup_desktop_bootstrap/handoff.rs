@@ -74,6 +74,15 @@ impl HandoffFixture {
             .join(platform_binary("ck"))
     }
 
+    #[cfg(unix)]
+    fn bash_profile(&self) -> PathBuf {
+        self.root.path().join(if cfg!(target_os = "macos") {
+            "home/.bash_profile"
+        } else {
+            "home/.bashrc"
+        })
+    }
+
     fn assert_committed(&self, inventory: &Value) {
         let installed = self.installed();
         let expected = json!({
@@ -94,11 +103,21 @@ impl HandoffFixture {
     }
 
     fn run(&self, input: &str, extra: &[&str]) -> (u32, Output) {
+        self.run_with(input, extra, |_| {})
+    }
+
+    fn run_with(
+        &self,
+        input: &str,
+        extra: &[&str],
+        edit: impl FnOnce(&mut Command),
+    ) -> (u32, Output) {
         let (reader, mut writer) = std::io::pipe().unwrap();
         writer.write_all(input.as_bytes()).unwrap();
         drop(writer);
-        let child = self
-            .command(Path::new(env!("CARGO_BIN_EXE_ck-under-test")))
+        let mut command = self.command(Path::new(env!("CARGO_BIN_EXE_ck-under-test")));
+        edit(&mut command);
+        let child = command
             .args(extra)
             .stdin(reader)
             .stdout(Stdio::piped())
@@ -183,7 +202,7 @@ fn end(code: i32) -> String {
 }
 
 #[test]
-fn signed_probe_gets_fixed_argv_clean_environment_and_the_original_pipes() {
+fn signed_probe_gets_fixed_argv_selected_path_environment_and_the_original_pipes() {
     let fixture = HandoffFixture::probe();
     let extra: &[&str] = if cfg!(windows) {
         &["--parent-window", "0042"]
@@ -211,21 +230,48 @@ fn signed_probe_gets_fixed_argv_clean_environment_and_the_original_pipes() {
     ]
     .concat();
     assert_eq!(recorded["args"], json!(args));
-    assert_eq!(
-        recorded["vars"],
-        json!([
-            fixture.index.url,
-            fixture.index.public_key,
-            null,
-            null,
-            null
-        ])
-    );
+    let mut vars = json!({
+        "CK_RELEASE_INDEX_URL": fixture.index.url,
+        "CK_TEST_RELEASE_INDEX_PUBKEY": fixture.index.public_key,
+    });
+    #[cfg(unix)]
+    {
+        vars["CK_BOOTSTRAP_PROFILE"] = json!(fixture.bash_profile());
+        vars["CK_BOOTSTRAP_PROFILE_KIND"] = json!("posix");
+    }
+    #[cfg(windows)]
+    {
+        vars["CK_BOOTSTRAP_WINDOWS_PATH"] = json!("1");
+    }
+    assert_eq!(recorded["vars"], vars);
     fixture.assert_committed(&recorded["inventory"]);
     assert_eq!(
         *fixture.index.requests.lock().unwrap(),
         ["/index.json", "/ck.zip"]
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn real_zsh_reports_the_zdotdir_from_zshenv() {
+    let fixture = HandoffFixture::probe();
+    let inherited = fixture.root.path().join("zdotdir");
+    let startup = fixture.root.path().join("from .zshenv");
+    fs::create_dir(&inherited).unwrap();
+    fs::write(
+        inherited.join(".zshenv"),
+        b"print 'startup noise'\nZDOTDIR=${HOME:h}'/from .zshenv'\n",
+    )
+    .unwrap();
+    let (_, output) = fixture.run_with("", &[], |command| {
+        command.env("SHELL", "/bin/zsh");
+    });
+    assert_exit(&output, 0);
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_eq!(text(&output.stdout), format!("{START}{}", end(0)));
+    let vars = &fixture.observation()["vars"];
+    assert_eq!(vars["CK_BOOTSTRAP_PROFILE"], json!(startup.join(".zshrc")));
+    assert_eq!(vars["CK_BOOTSTRAP_PROFILE_KIND"], "posix");
 }
 
 #[test]

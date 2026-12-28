@@ -1297,6 +1297,11 @@ their `sentence` and `retry` fields. Setup keeps the same install lock behavior
 as terminal setup, including releasing it while waiting for a checklist answer
 or confirmation and checking for changes when it takes the lock again.
 
+`ck setup --stream --bootstrap-desktop` uses the same shell startup file or
+Windows user PATH as the terminal installer so new terminals can find `ck`.
+If the shell file cannot be used safely, Setup leaves it alone and records why
+in a setup log without changing the event stream.
+
 Before the installed `ck` takes over, `ck setup --stream --bootstrap-desktop`
 uses these error codes, besides `macos_too_old` from the list above. The technical
 cause is in `detail`; the person-facing sentence is exactly the text below, with

@@ -159,7 +159,7 @@ subc-cgroup = { path = "../subc-cgroup", version = "0.1.12" }
 tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.28", default-features = false, features = ["hostname", "process"] }
+nix = { version = "0.28", default-features = false, features = ["hostname", "process", "user"] }
 # Safe descriptor and readiness operations without unsafe code in ck.
 rustix = { version = "1", default-features = false, features = ["event", "fs", "process"] }
 

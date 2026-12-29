@@ -2,6 +2,7 @@
 
 ## 0.25.65
 
+- CortexKit's own programs have a new icon, the coloured brain on night blue: in System Settings, in macOS's questions, and in Windows' Task Manager. Until now "Subconscious" had none, and the menu bar app a blurry one.
 - Connected Devices can check which devices may approve settings on this computer and learn when a device is allowed or refused.
 - During an update or restart, `ck` says what a part of CortexKit is finishing and how long it may take. In a terminal, press **R** to restart it now instead of waiting. An unfinished answer starts again from the beginning.
 

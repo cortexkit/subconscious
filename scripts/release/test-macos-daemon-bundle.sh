@@ -115,6 +115,7 @@ assert plistlib.loads((contents / "Info.plist").read_bytes()) == {
     "CFBundleName": "Subconscious",
     "CFBundleDisplayName": "Subconscious",
     "CFBundlePackageType": "APPL",
+    "CFBundleIconFile": "CortexKit.icns",
     "CFBundleVersion": "1.2.3",
     "CFBundleShortVersionString": "1.2.3",
     "LSUIElement": True,
@@ -122,6 +123,7 @@ assert plistlib.loads((contents / "Info.plist").read_bytes()) == {
     "NSLocalNetworkUsageDescription": "CortexKit looks for updates through the proxy that's set on this Mac.",
 }
 assert (contents / "Resources/THIRD-PARTY-NOTICES.md").read_text() == "daemon notices\n"
+assert (contents / "Resources/CortexKit.icns").read_bytes()[:4] == b"icns"
 log = (root / "sign.log").read_text()
 assert "--options runtime" in log and "--timestamp --entitlements" in log
 assert "--verify --strict --deep" in log

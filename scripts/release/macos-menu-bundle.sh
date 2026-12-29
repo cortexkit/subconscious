@@ -11,11 +11,12 @@ out_dir=$2
 notices=$3
 bundle="$out_dir/CortexKit.app"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-icon="$root/crates/ck-menu/assets/running-light.png"
+icon="$root/scripts/release/assets/CortexKit.icns"
 
 fail() { echo "$*" >&2; exit 1; }
 [[ -f "$binary" && -x "$binary" ]] || fail "menu binary is not executable: $binary"
 [[ -s "$notices" ]] || fail "missing third-party notices: $notices"
+[[ -s "$icon" ]] || fail "missing icon: $icon"
 [[ ! -e "$bundle" && ! -L "$bundle" ]] || fail "refusing to overwrite existing bundle: $bundle"
 version=$("$binary" --version)
 minimum=$("$root/scripts/release/macos-minimum-version.sh" "$binary")
@@ -37,6 +38,7 @@ contents="$scratch/CortexKit.app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
 cp -p "$binary" "$contents/MacOS/ck-menu"
 cp "$notices" "$contents/Resources/THIRD-PARTY-NOTICES.md"
+cp "$icon" "$contents/Resources/CortexKit.icns"
 
 python3 - "$version" "$contents/Info.plist" "$minimum" <<'PY'
 import plistlib
@@ -61,14 +63,6 @@ with open(sys.argv[2], "wb") as dest:
     }, dest)
 PY
 
-iconset="$scratch/CortexKit.iconset"
-mkdir "$iconset"
-for size in 16 32 128 256 512; do
-  sips -z "$size" "$size" "$icon" --out "$iconset/icon_${size}x${size}.png" >/dev/null
-  retina=$((size * 2))
-  sips -z "$retina" "$retina" "$icon" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns "$iconset" -o "$contents/Resources/CortexKit.icns"
 mv "$scratch/CortexKit.app" "$out_dir/"
 printf 'Built %s\n' "$bundle"
 finished=1

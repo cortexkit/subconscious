@@ -1831,6 +1831,8 @@ impl ScopeTable {
                     }
                 })?;
             }
+            // The limits of the single attributes are reached first; this holds for all of
+            // them together, also for one that is added without a limit of its own.
             let attribute_bytes = serde_json::to_vec(&record.attributes)
                 .map(|bytes| bytes.len())
                 .unwrap_or(usize::MAX);
@@ -4784,20 +4786,20 @@ mod tests {
     }
 
     #[test]
-    fn the_attribute_bound_refuses_the_whole_sync() {
+    fn an_attribute_over_its_limit_refuses_the_whole_sync() {
         let mut table = table();
         sync(&mut table, PREFRONTAL, conn(1), 1, vec![head("keep", 1)]);
         let mut large = head("large", 1);
-        large.attributes.agent_id = Some("a".repeat(MAX_SCOPE_ATTRIBUTE_BYTES));
+        large.attributes.agent_id = Some("a".repeat(257));
         let refusal = table
             .sync(PREFRONTAL, conn(1), any_current, 2, vec![large])
             .unwrap_err();
-        assert_eq!(refusal.code, error_codes::SCOPE_ATTRIBUTES_TOO_LARGE);
+        assert_eq!(refusal.code, INVALID_CONTROL_BODY);
         assert_eq!(live_epoch(&table, PREFRONTAL, "keep"), Some(1));
 
         // Control: attributes that fit are accepted.
         let mut fits = head("fits", 1);
-        fits.attributes.agent_id = Some("a".repeat(MAX_SCOPE_ATTRIBUTE_BYTES - 64));
+        fits.attributes.agent_id = Some("a".repeat(256));
         sync(&mut table, PREFRONTAL, conn(1), 3, vec![fits]);
     }
 

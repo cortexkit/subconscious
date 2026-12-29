@@ -536,7 +536,13 @@ async fn updates_ck_vectors_match_recordings() {
         if update {
             fs::write(path, bytes).unwrap();
         } else {
-            assert_eq!(bytes, fs::read(path).unwrap(), "changed {name}");
+            let recorded = fs::read(path).unwrap();
+            // As text, so that a failure can be read.
+            assert_eq!(
+                String::from_utf8_lossy(&bytes),
+                String::from_utf8_lossy(&recorded),
+                "changed {name}"
+            );
             let entries: Vec<_> = sums
                 .lines()
                 .filter(|line| line.ends_with(&format!("  {name}")))

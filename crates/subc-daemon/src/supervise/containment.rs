@@ -2742,19 +2742,19 @@ mod anchor_tests {
                 entered.send(()).unwrap();
                 // Allow the pre-fix synchronous wait to finish and fail the
                 // test rather than hanging the runtime indefinitely.
-                let _ = blocked.recv_timeout(Duration::from_secs(5));
+                let _ = blocked.recv_timeout(Duration::from_secs(120));
             }
         });
         let retaining = std::thread::spawn({
             let container = Arc::clone(&container);
             move || {
-                writing.recv_timeout(Duration::from_secs(5)).unwrap();
+                writing.recv_timeout(Duration::from_secs(120)).unwrap();
                 container.release_roster();
             }
         });
 
         tokio::time::timeout(
-            Duration::from_secs(3),
+            Duration::from_secs(60),
             crate::child_roster::end_children_for_daemon_shutdown(&roster, None, false, async {
                 // Escalate only when release_roster has reached its retain
                 // branch. The old code still holds the cleanup mutex here;

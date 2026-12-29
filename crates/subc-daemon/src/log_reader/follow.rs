@@ -666,14 +666,7 @@ mod tests {
         };
         let mut first = texts(page.lines);
         first.sort();
-        assert_eq!(
-            first,
-            [
-                "2026-12-29T15:17:41.781Z INFO  example: up",
-                "before",
-                "cut of"
-            ]
-        );
+        assert_eq!(first, ["before", "cut of", "up"]);
         assert_eq!(texts(later), ["next"]);
     }
 

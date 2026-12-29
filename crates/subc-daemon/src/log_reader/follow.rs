@@ -648,6 +648,35 @@ mod tests {
         file.write_all(text.as_bytes()).unwrap();
     }
 
+    #[test]
+    fn the_zero_bytes_of_a_power_cut_are_in_no_line() {
+        let root = ScratchDir::new("log-follow-power-cut");
+        let log = root.join("example.log");
+        let query = LogQuery::new("example", SupervisorLogOptions::default(), None).unwrap();
+        let gap = "\0".repeat(1500);
+        append(
+            &log,
+            &format!("before\ncut of{gap}2026-12-29T15:17:41.781Z INFO  example: up\n"),
+        );
+        let (page, mut follower) = read("example", dirs(&root), &query, true).unwrap();
+        append(&log, &format!("{gap}next\n"));
+        let later = poll(&mut follower, &query).unwrap();
+        let texts = |lines: Vec<subc_control::SupervisorLogLine>| -> Vec<_> {
+            lines.into_iter().map(|line| line.text).collect()
+        };
+        let mut first = texts(page.lines);
+        first.sort();
+        assert_eq!(
+            first,
+            [
+                "2026-12-29T15:17:41.781Z INFO  example: up",
+                "before",
+                "cut of"
+            ]
+        );
+        assert_eq!(texts(later), ["next"]);
+    }
+
     /// Two files of a log can begin with the same lines, and the newer one can
     /// already be as long as the other was at the last poll. The log can also
     /// have been rotated more than once since then.

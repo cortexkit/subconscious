@@ -7,6 +7,7 @@
 - When Settings protection kept an update from being installed, `ck upgrade --undo` no longer offers to undo "message bus" and restarts everything for nothing. It goes to the update before that one.
 - `ck upgrade` and `ck upgrade --undo` leave a module's data alone unless CortexKit can confirm that the programs that used its old data have ended. An ordinary update that keeps the same store formats leaves those programs running. To ask for the check directly, use `ck module stop <id> --for-update --end-helpers`.
 - During an update or restart, `ck` says what a part of CortexKit is finishing and how long it may take. In a terminal, press **R** to restart it now instead of waiting. An unfinished answer starts again from the beginning.
+- `ck module logs` and the reports of `ck doctor` skip the zero bytes that a power cut leaves in a log.
 
 ## 0.25.64
 

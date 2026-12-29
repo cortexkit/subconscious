@@ -55,9 +55,7 @@ If it was cut off, run it again. To take back a choice that isn't finished, run 
 
 **Don't use CortexKit on the old computer again after that.** The two would harm each other.
 
-The way back isn't finished yet. `ck machine use-again` on the old computer lets CortexKit run there again, but a Fonso there may refuse your messages. So keep the old computer as it is until the new one works as you want, and [report it](../troubleshooting/send-a-report.md) if you have to go back.
-
-If the command then says that one step is left, run `ck account login --pair` there. Until you have signed in, the other computer goes on. Then it stops, and the rest of CortexKit starts here. If you change your mind before that, run `ck machine undecide`: the other computer stays the one that counts.
+**Don't run `ck machine use-again` or `ck callosum keep-as-new` on the old computer.** They aren't ready yet and can delete the Fonsos and their chats there. That can't be undone. `ck machine` offers the first one; core 0.25.62 and later refuse it. A later version brings a way back that works. Until then, go on using the computer that you chose, keep the old one as it is, and [report it](../troubleshooting/send-a-report.md) if you have to go back.
 
 ### You want to keep both
 

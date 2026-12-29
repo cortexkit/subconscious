@@ -6,7 +6,8 @@
 
 ## 0.2.72
 
-- Claude Code, Codex and Cursor no longer get tools marked as duplicating the app's own tools by default. You can turn them on in your user settings; a project cannot.
+- Outside apps do not get tools marked as file, command or search tools by default. User settings can replace groups or show single tools. Project settings cannot show more tools.
+- A forwarded tool call tells its provider which of its tools the gateway did not offer to the session.
 
 ## 0.2.71
 

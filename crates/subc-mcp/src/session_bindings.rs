@@ -2,6 +2,59 @@
 
 use super::*;
 
+pub(super) fn not_offered(manifest: &[ManifestTool], offered: &[DesiredTool]) -> Arc<[String]> {
+    let offered: std::collections::BTreeSet<_> = offered
+        .iter()
+        .map(|tool| tool.bare_tool.name.as_str())
+        .collect();
+    manifest
+        .iter()
+        .filter(|tool| !offered.contains(tool.name.as_str()))
+        .map(|tool| tool.name.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>()
+        .into()
+}
+
+impl ForwardBinding {
+    pub(super) fn call_body(
+        &self,
+        arguments: JsonObject,
+        progress_token: Option<ProgressToken>,
+    ) -> std::result::Result<Vec<u8>, ErrorData> {
+        #[derive(Serialize)]
+        struct Call<'a> {
+            #[serde(flatten)]
+            request: ToolCallRequest,
+            #[serde(skip_serializing_if = "<[String]>::is_empty")]
+            tools_not_offered: &'a [String],
+        }
+
+        let progress_token = progress_token
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(mcp_internal_error)?;
+        // The provider receives the bare manifest name and the unchanged
+        // arguments. MCP does not supply a stable call key or a schema pin.
+        serde_json::to_vec(&Call {
+            request: ToolCallRequest {
+                name: self.bare_tool_name.clone(),
+                arguments: serde_json::Value::Object(arguments),
+                progress_token,
+                tool_call_id: None,
+                call_key: None,
+                schema_pin: None,
+                preset: None,
+                origin: None,
+                output_refs: None,
+            },
+            tools_not_offered: &self.tools_not_offered,
+        })
+        .map_err(mcp_internal_error)
+    }
+}
+
 /// An ack-only binding carries no route: the call's effect is applied on a
 /// separate transport, so it must not write to the provider route.
 #[derive(Debug, Clone)]

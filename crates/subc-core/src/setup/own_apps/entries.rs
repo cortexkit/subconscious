@@ -10,7 +10,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use subc_jsonc::{array_layout, ArrayChange, ArrayFragment, ArrayLayout, TextEdit};
 
-mod file;
+pub(crate) mod file;
 mod source;
 #[cfg(test)]
 mod tests;

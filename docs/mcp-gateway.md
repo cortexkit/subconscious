@@ -27,9 +27,9 @@ global  <  harness  <  project  <  agent-role  <  model  <  session
 ```
 
 - **global** — user baseline: which MCP servers/tools are enabled at all
-  (`~/.config/cortexkit/mcp.jsonc`).
+  (`~/.config/cortexkit/subc-mcp.jsonc`).
 - **harness** — per-harness surface (opencode vs pi vs CK-app may differ).
-- **project** — per-project (`<root>/.cortexkit/mcp.jsonc`).
+- **project** — per-project (`<root>/.cortexkit/subc-mcp.jsonc`).
 - **agent-role** — the logical role the caller assigns (a `research` agent gets
   web tools; a `coding` agent gets edit tools). NOT the process identity (§2.4).
 - **model** — the caller, knowing the model, folds a model layer (a weaker model

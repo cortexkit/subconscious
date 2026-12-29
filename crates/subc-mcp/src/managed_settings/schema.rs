@@ -30,10 +30,16 @@ pub(super) fn document() -> Value {
         }))),
     });
     let mut properties = layer.clone();
+    let mut app = layer;
+    app["replace_groups"] = leaf(
+        json!({"type":"array", "items": leaf(json!({"type":"string"}), "Tool group", "Name of an app tool group.")}),
+        "Groups to replace",
+        "Use CortexKit tools instead of these groups of app tools. Set this in user settings only.",
+    );
     properties["harness"] = map(
         "App overlays",
         "Settings for one app, by its name, for example claude-code",
-        object("App", "App settings overlay", layer),
+        object("App", "App settings overlay", app),
     );
     let mut root = object("MCP Gateway", "MCP gateway settings", properties);
     root["$schema"] = json!("https://json-schema.org/draft/2020-12/schema");
@@ -236,6 +242,26 @@ mod title_tests {
         untitled(&document(), "", &mut missing);
         assert!(missing.is_empty(), "settings without a title: {missing:?}");
         assert_eq!(document()["title"], "MCP Gateway");
+    }
+
+    #[test]
+    fn replacement_groups_are_valid_gateway_settings() {
+        use super::*;
+
+        let schema = Schema::new(document()).unwrap();
+        let settings = json!({"harness":{"claude-code":{"replace_groups":["files"]}}});
+        let tuple = schema
+            .review_tuple(
+                &[LayerValue::new(Layer::User, settings)],
+                &ValidationContext::new("subc-mcp", None),
+            )
+            .unwrap();
+        assert_eq!(
+            tuple
+                .effective
+                .pointer("/harness/claude-code/replace_groups"),
+            Some(&json!(["files"]))
+        );
     }
 }
 

@@ -236,6 +236,9 @@ pub(crate) trait DoctorDaemon: Send + Sync + 'static {
     fn config_modules(&self, _deadline: Instant) -> RpcResult<ConfigModulesResponse> {
         Err(RpcError::Failed("unsupported".into()))
     }
+    fn mcp_settings(&self, _deadline: Instant) -> RpcResult<serde_json::Value> {
+        Err(RpcError::Failed("unsupported".into()))
+    }
     /// `setting_notes` of `config.status`, by module.
     fn setting_notes(&self, _deadline: Instant) -> RpcResult<SettingNotes> {
         Ok(SettingNotes::new())
@@ -729,6 +732,16 @@ impl SystemDaemon {
 }
 
 impl DoctorDaemon for SystemDaemon {
+    fn mcp_settings(&self, deadline: Instant) -> RpcResult<serde_json::Value> {
+        self.settings_read(deadline, |local| async move {
+            local
+                .config_show(crate::mcp_apps::SETTINGS_MODULE, None, None)
+                .await
+                .map(|view| view.effective)
+                .map_err(|error| error.to_string())
+        })
+    }
+
     fn list(&self, deadline: Instant) -> RpcResult<SupervisorListResponse> {
         self.request(deadline, |consumer| async move {
             consumer.supervisor_list().await

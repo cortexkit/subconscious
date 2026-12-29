@@ -1018,6 +1018,12 @@ fn online(
         let daemon = daemon.clone();
         move |deadline| daemon.setting_notes(deadline)
     });
+    let mcp = local.then(|| {
+        launch_rpc(limits.rpc, {
+            let daemon = daemon.clone();
+            move |deadline| daemon.mcp_settings(deadline)
+        })
+    });
 
     let safety = launch_rpc(limits.rpc, {
         let daemon = daemon.clone();
@@ -1127,6 +1133,11 @@ fn online(
         module
             .findings
             .extend(module_checks::unused_project_settings(notes));
+    }
+    if let Some(Ok(settings)) = mcp.map(|rpc| check_rpc(rpc.receive())) {
+        module
+            .findings
+            .extend(super::mcp_checks::findings(&settings));
     }
     // A service that is too old or too slow to answer doesn't lack a level.
     let safety = check_rpc(safety.receive()).unwrap_or_default();

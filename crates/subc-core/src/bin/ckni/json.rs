@@ -38,6 +38,13 @@ pub(crate) enum JsonForm {
 pub(crate) fn json_form(command: &Command) -> JsonForm {
     match command {
         Command::Config(_) | Command::App(_) => JsonForm::Exempt,
+        Command::Mcp(super::super::mcp_cli::Action::List) => JsonForm::Schema("ck.mcp.apps/v1"),
+        Command::Mcp(super::super::mcp_cli::Action::Change { replace: true, .. }) => {
+            JsonForm::Schema("ck.mcp.replace/v1")
+        }
+        Command::Mcp(super::super::mcp_cli::Action::Change { replace: false, .. }) => {
+            JsonForm::Schema("ck.mcp.give-back/v1")
+        }
         Command::Safety(safety_cli::Action::Show) => JsonForm::Schema("ck.safety.status/v1"),
         Command::Safety(safety_cli::Action::Set(_)) => JsonForm::Schema("ck.safety.set/v1"),
         Command::Stack(action) => match action {
@@ -135,6 +142,7 @@ impl JsonOutput {
                         | Command::UpgradeRecord(_)
                         | Command::Doctor(_)
                         | Command::Safety(_)
+                        | Command::Mcp(_)
                 )) {
             match json_form(command) {
                 JsonForm::Schema(schema) => Some(schema),

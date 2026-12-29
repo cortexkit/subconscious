@@ -5,7 +5,7 @@ use std::{collections::HashMap, path::Path};
 use serde::{de, Deserialize, Deserializer};
 use subc_jsonc::jsonc_to_json;
 
-use super::{host_tool_baseline, other_error, prompts, Result};
+use super::{app_tool_groups, host_tool_baseline, other_error, prompts, Result};
 
 const FACADE_DEFAULT_DISABLED: &[&str] = &["magic-context", "llm-runner"];
 
@@ -78,7 +78,14 @@ pub(super) struct GatewayConfig {
     pub(super) refresh: RefreshMode,
     prompts: PromptConfig,
     providers: HashMap<String, ProviderConfig>,
-    host_tool_user_choices: Option<HashMap<String, ToolConfig>>,
+    outside_app: Option<OutsideApp>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OutsideApp {
+    app: Option<&'static app_tool_groups::ToolGroupApp>,
+    replaced: std::collections::BTreeSet<app_tool_groups::Group>,
+    user_choices: HashMap<String, ToolConfig>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -134,6 +141,7 @@ struct RawGatewayLayer {
     refresh: MaybeSet<RefreshMode>,
     prompts: MaybeSet<RawPromptConfig>,
     providers: HashMap<String, RawProviderConfig>,
+    replace_groups: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -171,6 +179,7 @@ struct RawGatewayOverlayConfig {
     prompts: MaybeSet<RawPromptConfig>,
     #[serde(default)]
     providers: HashMap<String, RawProviderConfig>,
+    replace_groups: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -363,17 +372,26 @@ impl GatewayConfig {
     }
 
     pub(super) fn host_tool_allowed(&self, entry: &subc_control::CatalogEntry, tool: &str) -> bool {
-        let Some(choices) = &self.host_tool_user_choices else {
+        let Some(outside) = &self.outside_app else {
             return true;
         };
         !entry
             .tool_tags
             .get(tool)
-            .is_some_and(|tags| host_tool_baseline::is_host_tool(tags))
-            || choices
+            .is_some_and(|tags| !host_tool_baseline::allowed(tags, outside.app, &outside.replaced))
+            || outside
+                .user_choices
                 .get(&entry.module_id)
                 .and_then(|tools| tools.enabled_choice(tool))
                 == Some(true)
+    }
+
+    pub(super) fn keep_managed_tools(&mut self) {
+        self.outside_app = None;
+    }
+
+    pub(super) fn uses_outside_app_baseline(&self) -> bool {
+        self.outside_app.is_some()
     }
 
     #[cfg(test)]
@@ -418,23 +436,31 @@ pub(super) fn compose_gateway_config(
 ) -> (GatewayConfig, Vec<ProjectNote>) {
     let mut effective = GatewayConfig::facade_default();
     let mut notes = Vec::new();
+    let mut requested = Vec::new();
+    let app = app_tool_groups::for_harness(harness_name);
     if let Some(raw) = user {
         let (top_level, harness_layers) = raw.into_parts();
         merge_gateway_config(&mut effective, top_level);
-        for harness_layer in matching_harness_layers(harness_layers, harness_name) {
+        for mut harness_layer in matching_harness_layers(harness_layers, harness_name) {
+            if let Some(groups) = harness_layer.replace_groups.take() {
+                requested = groups;
+            }
             merge_gateway_config(&mut effective, harness_layer);
         }
     }
 
     // Tags come from the live catalog, after these settings are composed. Keep
     // the user's choices separately so a project setting cannot override a tag.
-    let host_tool_user_choices = host_tool_baseline::applies_to(harness_name).then(|| {
-        effective
+    let (replaced, _) = app_tool_groups::resolve(app, &requested, cfg!(windows));
+    let outside = OutsideApp {
+        app,
+        replaced,
+        user_choices: effective
             .providers
             .iter()
             .map(|(id, provider)| (id.clone(), provider.tools.clone()))
-            .collect()
-    });
+            .collect(),
+    };
     if let Some(raw) = project {
         let (top_level, harness_layers) = raw.into_parts();
         merge_project_gateway_config(&mut effective, top_level, &mut notes);
@@ -442,7 +468,7 @@ pub(super) fn compose_gateway_config(
             merge_project_gateway_config(&mut effective, harness_layer, &mut notes);
         }
     }
-    effective.host_tool_user_choices = host_tool_user_choices;
+    effective.outside_app = Some(outside);
 
     (effective, notes)
 }
@@ -602,6 +628,18 @@ impl RawGatewayConfig {
         self.harness.keys().map(String::as_str)
     }
 
+    pub(super) fn warn_ignored_replacements(&self) {
+        for (harness, overlay) in &self.harness {
+            let Some(groups) = &overlay.replace_groups else {
+                continue;
+            };
+            let app = app_tool_groups::for_harness(harness);
+            for group in app_tool_groups::resolve(app, groups, cfg!(windows)).1 {
+                tracing::warn!(target: "catalog", %harness, %group, "ignoring MCP replacement group");
+            }
+        }
+    }
+
     fn into_parts(self) -> (RawGatewayLayer, HashMap<String, RawGatewayOverlayConfig>) {
         (
             RawGatewayLayer {
@@ -609,6 +647,7 @@ impl RawGatewayConfig {
                 refresh: RawRefreshMode::effective(self.refresh),
                 prompts: self.prompts,
                 providers: self.providers,
+                replace_groups: None,
             },
             self.harness,
         )
@@ -622,6 +661,7 @@ impl From<RawGatewayOverlayConfig> for RawGatewayLayer {
             refresh: RawRefreshMode::effective(raw.refresh),
             prompts: raw.prompts,
             providers: raw.providers,
+            replace_groups: raw.replace_groups,
         }
     }
 }
@@ -691,6 +731,13 @@ fn merge_project_gateway_config(
     raw: RawGatewayLayer,
     notes: &mut Vec<ProjectNote>,
 ) {
+    if raw.replace_groups.is_some() {
+        note_project_drop(
+            notes,
+            "replace_groups",
+            "only user settings can replace app tool groups",
+        );
+    }
     match raw.surface_mode {
         MaybeSet::Missing => {}
         MaybeSet::Value(SurfaceMode::Search) => effective.surface_mode = SurfaceMode::Search,

@@ -149,6 +149,7 @@ subc-protocol = { path = "../subc-protocol", version = "0.40.30" }
 subc-transport = { path = "../subc-transport", version = "0.20.7" }
 subc-uptime = { path = "../subc-uptime", version = "0.1.1" }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "io-util", "sync", "time", "process", "signal"] }
+toml_edit = "0.25.17"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ureq = { version = "3.4", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }

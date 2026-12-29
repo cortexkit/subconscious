@@ -1,0 +1,15 @@
+{
+  "schema": "ck.mcp.apps/v1",
+  "entries": [
+    {
+      "app": "codex",
+      "installed": true,
+      "connection": "connected",
+      "groups": [
+        {"name": "files", "owner": "app", "replaceable": false, "with": null},
+        {"name": "commands", "owner": "cortexkit", "replaceable": true, "with": "search"},
+        {"name": "search", "owner": "cortexkit", "replaceable": true, "with": "commands"}
+      ]
+    }
+  ]
+}

@@ -20,53 +20,63 @@ pub(super) fn apply(
     expected_bytes: Option<&[u8]>,
     new_text: &str,
 ) -> Result<(), Refusal> {
-    check_size(new_text.len())?;
     let target = Target::open(path, expected_bytes.is_none())?;
-    let current = target.current()?;
-    match (expected_bytes, current) {
-        (Some(expected), Some(file)) => {
-            target.verify(&file, expected)?;
-            if expected == new_text.as_bytes() {
-                return Ok(());
-            }
-            let mut stage = RetainedTempFile::create(&target.parent).map_err(|_| Refusal::Io)?;
-            stage
-                .file_mut()
-                .write_all(new_text.as_bytes())
-                .map_err(|_| Refusal::Io)?;
-            let identity = retained_file_identity(&file).map_err(|_| Refusal::Io)?;
-            let mut refused = None;
-            let result = stage.replace_checked(target.leaf, &file, || {
-                let check = (|| {
-                    let current = target.current()?.ok_or(Refusal::Changed)?;
-                    if retained_file_identity(&current).map_err(|_| Refusal::Io)? != identity {
-                        return Err(Refusal::Changed);
+    let staged = target.stage(expected_bytes, new_text)?;
+    staged.publish()
+}
+
+pub(crate) struct Staged<'a> {
+    target: &'a Target<'a>,
+    expected: Option<&'a [u8]>,
+    original: Option<File>,
+    staged: Option<RetainedTempFile<'a>>,
+}
+
+impl Staged<'_> {
+    pub(crate) fn publish(self) -> Result<(), Refusal> {
+        let Self {
+            target,
+            expected,
+            original,
+            staged,
+        } = self;
+        match (expected, original, staged) {
+            (Some(expected), Some(file), Some(stage)) => {
+                let identity = retained_file_identity(&file).map_err(|_| Refusal::Io)?;
+                let mut refused = None;
+                let result = stage.replace_checked(target.leaf, &file, || {
+                    let check = (|| {
+                        let current = target.current()?.ok_or(Refusal::Changed)?;
+                        if retained_file_identity(&current).map_err(|_| Refusal::Io)? != identity {
+                            return Err(Refusal::Changed);
+                        }
+                        target.verify(&current, expected)
+                    })();
+                    refused = check.err();
+                    if refused.is_some() {
+                        Err(io::Error::other(
+                            "settings changed or are no longer writable",
+                        ))
+                    } else {
+                        Ok(())
                     }
-                    target.verify(&current, expected)
-                })();
-                refused = check.err();
-                if refused.is_some() {
-                    Err(io::Error::other(
-                        "settings changed or are no longer writable",
-                    ))
-                } else {
-                    Ok(())
-                }
-            });
-            result.map_err(|error| refused.unwrap_or_else(|| replace_error(error, &target)))
-        }
-        (None, None) => {
-            let mut stage =
-                RetainedTempFile::create_for_publish(&target.parent).map_err(|_| Refusal::Io)?;
-            stage
-                .file_mut()
-                .write_all(new_text.as_bytes())
-                .map_err(|_| Refusal::Io)?;
-            stage
+                });
+                result.map_err(|error| refused.unwrap_or_else(|| replace_error(error, target)))
+            }
+            (None, None, Some(stage)) => stage
                 .publish(target.leaf)
-                .map_err(|error| replace_error(error, &target))
+                .map_err(|error| replace_error(error, target)),
+            (Some(expected), Some(file), None) => {
+                let current = target.current()?.ok_or(Refusal::Changed)?;
+                if retained_file_identity(&file).map_err(|_| Refusal::Io)?
+                    != retained_file_identity(&current).map_err(|_| Refusal::Io)?
+                {
+                    return Err(Refusal::Changed);
+                }
+                target.verify(&current, expected)
+            }
+            _ => Err(Refusal::Changed),
         }
-        _ => Err(Refusal::Changed),
     }
 }
 
@@ -112,14 +122,14 @@ pub(super) fn apply_delete(path: &Path, expected: &[u8]) -> Result<(), Refusal> 
     Ok(())
 }
 
-struct Target<'a> {
+pub(crate) struct Target<'a> {
     parent: File,
     parent_path: PathBuf,
     leaf: &'a OsStr,
 }
 
 impl<'a> Target<'a> {
-    fn open(path: &'a Path, create_parent: bool) -> Result<Self, Refusal> {
+    pub(crate) fn open(path: &'a Path, create_parent: bool) -> Result<Self, Refusal> {
         let leaf = path.file_name().ok_or(Refusal::NotRegular)?;
         let parent = path
             .parent()
@@ -144,8 +154,86 @@ impl<'a> Target<'a> {
         })
     }
 
-    fn current(&self) -> Result<Option<File>, Refusal> {
+    pub(crate) fn current(&self) -> Result<Option<File>, Refusal> {
         open_single_link_file_nofollow_at(&self.parent, self.leaf).map_err(open_error)
+    }
+
+    pub(crate) fn bytes(&self) -> Result<Option<Vec<u8>>, Refusal> {
+        let Some(file) = self.current()? else {
+            return Ok(None);
+        };
+        verify_owner(&file, &self.parent_path.join(self.leaf))?;
+        let mut bytes = Vec::new();
+        file.take((MAX_FILE + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Refusal::Io)?;
+        check_size(bytes.len())?;
+        Ok(Some(bytes))
+    }
+
+    pub(crate) fn stage(
+        &'a self,
+        expected: Option<&'a [u8]>,
+        text: &str,
+    ) -> Result<Staged<'a>, Refusal> {
+        self.stage_with_mode(expected, text, false)
+    }
+
+    pub(crate) fn stage_private(
+        &'a self,
+        expected: Option<&'a [u8]>,
+        text: &str,
+    ) -> Result<Staged<'a>, Refusal> {
+        self.stage_with_mode(expected, text, true)
+    }
+
+    fn stage_with_mode(
+        &'a self,
+        expected: Option<&'a [u8]>,
+        text: &str,
+        private: bool,
+    ) -> Result<Staged<'a>, Refusal> {
+        check_size(text.len())?;
+        let original = self.current()?;
+        let mut staged = match (expected, &original) {
+            (Some(expected), Some(file)) => {
+                self.verify(file, expected)?;
+                if expected == text.as_bytes() {
+                    None
+                } else {
+                    Some(RetainedTempFile::create(&self.parent).map_err(|_| Refusal::Io)?)
+                }
+            }
+            (None, None) => {
+                Some(RetainedTempFile::create_for_publish(&self.parent).map_err(|_| Refusal::Io)?)
+            }
+            _ => return Err(Refusal::Changed),
+        };
+        if let Some(stage) = &mut staged {
+            #[cfg(unix)]
+            if private && original.is_none() {
+                use std::os::unix::fs::PermissionsExt;
+                stage
+                    .file_mut()
+                    .set_permissions(fs::Permissions::from_mode(0o600))
+                    .map_err(|_| Refusal::Io)?;
+            }
+            #[cfg(windows)]
+            let _ = private;
+            stage
+                .file_mut()
+                .write_all(text.as_bytes())
+                .map_err(|_| Refusal::Io)?;
+            if private {
+                stage.file_mut().sync_all().map_err(|_| Refusal::Io)?;
+            }
+        }
+        Ok(Staged {
+            target: self,
+            expected,
+            original,
+            staged,
+        })
     }
 
     fn verify(&self, file: &File, expected: &[u8]) -> Result<(), Refusal> {

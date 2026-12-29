@@ -1,0 +1,7 @@
+{
+  "schema": "ck.mcp.give-back/v1",
+  "app": "claude-code",
+  "groups": ["files"],
+  "restart_required": true,
+  "message": "Start the app again to use the new tools."
+}

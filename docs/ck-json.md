@@ -18,7 +18,7 @@ status`, `module logs`, `module stderr`, `module terminals`, `module rescan`,
 `module release`, `module restart` (including `--swap`), `module stop`, `module
 start`, `routes`, `catalog`, `provenance`, `daemon`, `daemon triage`, `daemon
 lint`, `doctor`, `machine`, `machine show`, `machine adopt`, `quota`, `setup`, `upgrade`, `hub`,
-`stack`, help and version. These are not covered by the
+`stack`, `mcp`, help and version. These are not covered by the
 three-table formatting guarantees.
 Under ckni, setup refuses where ck would ask, and
 `doctor --agent` is refused because it can ask for a login and runs Pi's
@@ -87,6 +87,37 @@ The following outputs are exceptions to the versioned JSON forms:
   On operational failure `ck --json` can instead emit
   `{schema:"ck.error/v1", code:string|null, message:string, exit:number}`.
   Invalid flag combinations remain usage errors with no stdout.
+
+### Tools in outside apps
+
+`ck mcp --json` writes one `ck.mcp.apps/v1` object. `entries` lists known
+installed apps and apps with a CortexKit MCP connection. Each row has:
+
+| Field | Type and meaning |
+| --- | --- |
+| `app` | App harness name. |
+| `installed` | Boolean. A local app or its settings were found. |
+| `connection` | `connected`, `not connected` or `can't tell`. A live session or a matching MCP entry counts as connected. |
+| `groups` | Rows with `name` (`files`, `commands`, `search`), `owner` (`app`, `cortexkit`, `both`, `neither` or `unknown`), `replaceable` (boolean) and `with` (the name of a group that must go with this one, or null). |
+
+`ck mcp replace <app> <group>[,<group>...] --json` writes `ck.mcp.replace/v1`.
+`ck mcp give-back <app> [<group>...] --json` writes `ck.mcp.give-back/v1`.
+Both include `app`, `groups` (an array of group names), `restart_required`
+(boolean) and `message` (text for the person). They include `files_notice`
+only when the app is set to use CortexKit's file tools.
+
+An invalid app, group or group pair is a usage error (exit 2). A refusal
+or error changing settings also uses the usual `ck.error/v1` contract.
+`mcp_app_not_connected` means the app must be connected before replacement.
+`mcp_app_is_running` means the app must be closed before replacement.
+`mcp_app_activity_unknown` means the gateway could not confirm that the app is closed.
+`mcp_both_tool_sets` means one side changed and the command can be run again.
+`ck doctor` reports `mcp.replacement_disagrees` with `app`, `both`, `neither`
+and the repair `command`, or `mcp.replacement_ignored` with `app` and `groups`.
+
+Recorded samples: [list](../vectors/ck-mcp-v1/apps.json),
+[replace](../vectors/ck-mcp-v1/replace.json),
+[give back](../vectors/ck-mcp-v1/give-back.json).
 
 ### Settings for all computers
 

@@ -58,6 +58,7 @@ mod inline_views;
 mod log_tail;
 mod machine_cli;
 mod management_route;
+mod mcp_cli;
 mod module_list_cli;
 mod module_status;
 mod quota_cli;
@@ -378,6 +379,9 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
     if let Command::App(action) = args.command {
         return app_cli::run(action, args.subc.as_deref(), json_output).await;
     }
+    if let Command::Mcp(action) = args.command {
+        return mcp_cli::run(action, args.subc.as_deref(), json_output).await;
+    }
 
     let connected = async {
         let resolved = discover_connection_file(args.subc.as_deref())?;
@@ -440,7 +444,7 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
 
     let result = match args.command {
         Command::Config(request) => config_cli::run(&mut client, request, json_output).await,
-        Command::Dashboard | Command::App(_) => unreachable!("handled before connecting"),
+        Command::Dashboard | Command::App(_) | Command::Mcp(_) => unreachable!("handled before connecting"),
         Command::Module(ModuleCommand::CheckScript { .. }) => unreachable!("handled before connecting"),
         Command::Module(ModuleCommand::List) => {
             module_list_cli::module_list(
@@ -1052,6 +1056,7 @@ struct CkArgs {
 }
 
 enum Command {
+    Mcp(mcp_cli::Action),
     DaemonAnnounceRestart,
     DaemonUpgradeInPlace,
     /// Prints the compile-time test-support state so integration tests reject a
@@ -4557,6 +4562,7 @@ fn parse_command(domain: &str, tail: &[OsString]) -> Result<Command, CkError> {
         "app" => app_cli::parse(tail),
         "hub" => ck_hub::parse(tail),
         "config" => config_cli::parse(tail),
+        "mcp" => mcp_cli::parse(tail),
         "stack" => stack_cli::parse(tail),
         // Reject retired domains here rather than searching PATH for their binaries.
         "policy-root" => Err(CkError::Usage(

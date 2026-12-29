@@ -1,6 +1,6 @@
 use super::ck_external::{external_domain_candidates, probe_external_domains, ExternalDomain};
 use super::{
-    activity, app_cli, ck_hub, config_cli, doctor_cli, machine_cli, safety_cli, stack_cli,
+    activity, app_cli, ck_hub, config_cli, doctor_cli, machine_cli, mcp_cli, safety_cli, stack_cli,
     CATALOG_HELP, DAEMON_HELP, HEALTH_HELP, MODULE_HELP, PROVENANCE_HELP, QUOTA_HELP, ROUTES_HELP,
     SETUP_HELP, UPGRADE_HELP,
 };
@@ -28,6 +28,7 @@ pub(super) const BUILTIN_DOMAINS: &[&str] = &[
     "help",
     "hub",
     "machine",
+    "mcp",
     "module",
     // Retired domains stay listed so they are refused locally, never run from PATH.
     "policy-root",
@@ -52,6 +53,7 @@ const TOP_HELP_BASE: &str = "ck — CortexKit operator CLI\n\nusage:\n  ck [--su
   hub       move or inspect the message-bus hub
   activity  consequential Fonso and module events
   app       open desktop apps or manage trusted development builds
+  mcp       list outside apps and replace groups of their tools
   stack     stop, start, and check the stack
   safety    show or set the safety level";
 
@@ -77,6 +79,7 @@ pub(super) fn topic_help(topic: Option<&str>) -> String {
         Some("daemon") => DAEMON_HELP,
         Some("doctor") => doctor_cli::HELP,
         Some("machine") => machine_cli::HELP,
+        Some("mcp") => mcp_cli::HELP,
         Some("activity") => activity::HELP,
         Some("app") => app_cli::HELP,
         Some("stack") => stack_cli::HELP,

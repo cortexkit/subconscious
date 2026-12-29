@@ -6,7 +6,7 @@ The MCP Gateway lets AI apps such as Claude Code, Codex and OpenCode use the too
 
 The gateway collects the tools of all running modules, passes each call to the right module, and returns the answer. A tool's name starts with the module's id, for example `aft_read` for the file reader of the [Agent Foundational Toolkit](https://docs.cortexkit.io/modules/aft). You can hide modules and single tools.
 
-Claude Code, Codex and Cursor don't get tools that modules mark as duplicates of tools the app already has. They still get the other tools. This default doesn't apply to other apps.
+Outside apps keep their own file, command and search tools by default. CortexKit gives them its other tools. This does not change the tools available in a session started through Third-Party Harnesses.
 
 CortexKit can also run other people's MCP servers on your computer. A separate module does that: **Local MCP Servers** (`mcp-stdio-adapter`), which comes with [Service Connections](https://docs.cortexkit.io/modules/plexus). The gateway doesn't list the tools of these servers itself. Service Connections decides how they reach your agents.
 
@@ -45,6 +45,26 @@ args = ["subc-mcp", "shim", "--harness", "codex"]
 Then start a new session in the app. If the app can't find `ck`, use the full path: `cortexkit/cmd/ck` in `~/.local/share` on macOS and Linux, or `%LOCALAPPDATA%\cortexkit\cmd\ck.exe` on Windows.
 
 To disconnect an app, remove the entry from its settings. In Claude Code, run `claude mcp remove ck`.
+
+### CortexKit's tools in Claude Code, Codex and Cursor
+
+Run `ck mcp` to see which installed or connected apps can replace their tools.
+
+| App | Groups you can replace |
+| --- | --- |
+| Claude Code | Files, commands and search. On macOS, Linux and WSL, replace commands and search together. |
+| Codex | Commands and search together. Codex keeps its own patch tool. |
+| Cursor and other apps | None. Keep the app's own tools for these groups. |
+
+Connect the app before replacing its tools. For example, run `ck mcp replace claude-code files` to use CortexKit's file tools in Claude Code. Run `ck mcp replace codex commands,search` to replace both groups in Codex.
+
+Close Claude Code before you replace its tools. A running window reads changes to its own tools at once, but it does not get the new CortexKit tools until it starts again.
+
+Run `ck mcp give-back claude-code files` to return that group to the app. Leave out the groups to give back all groups that CortexKit supplies to the app. If Settings protection is on, approve the change when asked. After either command, start the app again.
+
+Undo and backups cover only changes made with CortexKit's file tools.
+
+If the command cannot finish both changes, the app can have both sets of tools. Run the same command again to finish. Run `ck doctor` to see which settings disagree.
 
 ### Add a local MCP server
 
@@ -190,6 +210,10 @@ Settings for one app only. They take the same values as above and win over the g
 
 `/refresh` for one app.
 
+### `/harness/replace_groups`
+
+The groups that use CortexKit's tools instead of the app's own tools. This setting works only in the user file. Use `ck mcp replace` or `ck mcp give-back` to change it together with the app's settings.
+
 ### `/harness/prompts/default_enabled`
 
 `/prompts/default_enabled` for one app.
@@ -231,13 +255,16 @@ Settings for one app only. They take the same values as above and win over the g
 | Command | When to use it |
 | --- | --- |
 | `ck subc-mcp shim --harness <name>` | In an AI app's settings. The app runs it to connect. |
+| `ck mcp` | List outside apps and the tool groups they can replace. |
+| `ck mcp replace <app> <group>[,<group>...]` | Switch groups to CortexKit's tools. |
+| `ck mcp give-back <app> [<group>...]` | Give groups back to the app. |
 | `ck health subc-mcp` | Check the gateway |
 | `ck module logs subc-mcp` | Read its log |
 | `ck health mcp-stdio-adapter --verbose` | See under `access_choices` which limited access works on this computer |
 
 ## Troubleshooting
 
-`ck doctor` checks one thing for this module: whether an old and a new settings file are in each other's way.
+`ck doctor` checks for conflicting old and new settings files, groups the gateway ignores, and differences between the gateway's settings and the app's settings.
 
 **The app shows no CortexKit tools.** Run `ck health subc-mcp`. If the CortexKit service isn't running, run `ck stack start`. If the gateway is missing, run `ck setup`. Then start a new session in the app.
 

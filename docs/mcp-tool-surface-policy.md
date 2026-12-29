@@ -1,8 +1,7 @@
 # MCP-Facade Tool-Surface Policy — Implementation Spec (v2)
 
-Implements §2/§3 of `docs/mcp-gateway.md` for the generic-MCP-host
-path. Scope: `crates/subc-mcp` only. subc-core is untouched (thin-core §5 of the
-design doc holds).
+Implements §2/§3 of `docs/mcp-gateway.md` for the generic-MCP-host path.
+The gateway resolves the tool surface; the daemon still routes opaque bodies.
 
 
 ## 1. What v1 builds
@@ -35,23 +34,20 @@ host-unspoofable. No wire change needed — the field already exists.
 
 ## 3. Raw config schema (normative)
 
-Both files (`~/.config/cortexkit/mcp.jsonc` global, `<root>/.cortexkit/mcp.jsonc`
-project) share one schema. This EXTENDS the existing `RawGatewayConfig`
-(version + providers) — existing fields keep their exact semantics.
+The user and project `subc-mcp.jsonc` files share one schema. The service
+delivers these settings to the gateway. The user file is in the CortexKit
+settings folder. The project file is `<root>/.cortexkit/subc-mcp.jsonc`.
 
 ```jsonc
 {
-  "version": 1,
-  "surfaceMode": "full",             // "full" | "search"; absent = "full"; null = reset to absent
-  "refresh": "on-attach",            // "on-attach" | "immediate"; absent = "on-attach"; null = reset
-                                     // "on-hard" | "on-soft" = RESERVED: parse error with
-                                     // "requires a bust-signal source; not available on the MCP path"
+  "surface_mode": "full",            // "full" | "search"; absent = "full"
+  "refresh": "on_attach",            // "on_attach" | "immediate"; absent = "on_attach"
   "providers": {
     "<module_id>": {
       "enabled": true,               // tri-state: absent | null (delete tier's setting) | bool (existing)
       "namespace": "aft",            // exposed-name prefix (existing)
       "tools": {
-        "defaultEnabled": true,      // existing (camelCase, matches shipped RawToolConfig)
+        "default_enabled": true,
         "overrides": {
           // Existing bool shorthand AND the new object form are both valid
           // (serde untagged). bool = enable/disable; null = delete this
@@ -72,17 +68,17 @@ project) share one schema. This EXTENDS the existing `RawGatewayConfig`
   },
   "harness": {                       // NEW: per-harness overlay sections
     "<harness_name>": {              // the app, for example "claude-code"; "mcp:claude-code" works too
-      "surfaceMode": "search",       // may override top-level
+      "surface_mode": "search",      // may override top-level
       "refresh": "immediate",
+      "replace_groups": ["files"],  // user settings only; see §4.1
       "providers": { /* same provider schema */ }
     }
   }
 }
 ```
 
-Spelling and shape are NORMATIVE and match the shipped `RawGatewayConfig` /
-`RawToolConfig` (camelCase `defaultEnabled`; overrides accept the existing
-`bool | null` shorthand, extended with the object form via untagged deserialize).
+Use the spelling shown here for Settings. The legacy file converter accepts
+older spellings and shorthand.
 
 Unknown fields: rejected — an IMPLEMENTATION REQUIREMENT of this spec, not
 current behavior (the shipped Raw structs do not carry `deny_unknown_fields`;
@@ -108,14 +104,24 @@ Steps 1-2 use the existing later-wins merge (`merge_gateway_config` semantics:
 `Missing` no-op, `Null` deletes/resets, `Value` sets). Both are user-authored
 files in the user's home — full trust, may grant or narrow.
 
-For `claude-code`, `codex` and `cursor` (also with the `mcp:` prefix), step 0
-turns off any tool with a tag named `host_basics` or starting with `stands_in.`,
-regardless of the tag's namespace or version. These tools duplicate tools the
-app already has. Without a matching app or tag, tool defaults are unchanged.
-An explicit user enable overrides this default, either for the tool itself or
-with `defaultEnabled: true` for its provider in a global tier. The built-in
-provider default does not count as an explicit enable. Project settings can
-still narrow the result but cannot turn a duplicate back on.
+Every outside app starts without tools marked `host_group.files/v1`,
+`host_group.commands/v1` or `host_group.search/v1`. It also starts without
+tools in future `host_group.*` groups. The gateway uses the tag after the
+namespace separator when there is one. An untagged tool keeps its usual
+default. A managed session keeps its existing tool surface.
+
+A user can replace groups under `harness.<app>.replace_groups`. Claude Code
+supports `files`, `commands` and `search`. On macOS, Linux and WSL, commands
+and search go together. Codex supports commands and search only as a pair.
+Other apps do not support group replacement. A tool tagged for both files and
+search counts as files in Claude Code and as search in Codex. The gateway
+logs ignored groups, and `ck doctor` names them. A project cannot replace a
+group.
+
+An explicit user choice still wins, either for the tool itself or with
+`default_enabled` for its provider in a user tier. The built-in provider
+default does not count as an explicit enable. Project settings can still
+narrow the result but cannot show a group tool the user has not enabled.
 
 ### 4.2 Project tier is narrowing-only (v2, closes the grant hole)
 
@@ -151,6 +157,7 @@ global baseline is fully composed:
   own revocations (a global disable would not apply until next attach) — an
   in-repo file must not weaken revocation latency. `refresh` is global/harness
   tier only.
+- `harness.<app>.replace_groups`: DROPPED at project tier entirely (WARN).
 
 The result is monotone over the PROVIDER-CALLABLE SET: for every provider
 tool, callable(project applied) ⊆ callable(global baseline), and no
@@ -273,8 +280,18 @@ If a provider's resolved callable tool set is empty (all tools policy-disabled
 or provider disabled), `desired_session_from_catalog` EXCLUDES it: no route is
 opened, so it can never send reverse requests into the session. The reverse
 relay's surface is thereby policy-bounded: only providers with at least one
-exposed tool hold a route. (Today an all-tools-filtered provider still gets a
-route; v2 closes that.)
+exposed tool hold a route.
+
+### 7.1 Tools not offered
+
+On a provider's route, the gateway adds `tools_not_offered` beside `name`
+and `arguments` in each forwarded call body. It is the sorted list of bare
+tool names from that provider that the session cannot call. Search mode's
+deferred tools are callable, so the list does not include them. If the list
+is empty, the member is absent. Its contents follow the live catalog and
+the session's policy. Readers can ignore unknown members.
+
+See the [recorded request](../vectors/mcp-tools-not-offered-v1/request.json).
 
 ## 8. Trust invariants (restated, load-bearing)
 

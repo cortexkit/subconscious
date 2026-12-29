@@ -1,0 +1,8 @@
+{
+  "schema": "ck.mcp.replace/v1",
+  "app": "claude-code",
+  "groups": ["files"],
+  "restart_required": true,
+  "message": "Start the app again to use the new tools.",
+  "files_notice": "Undo and backups cover only changes made with CortexKit's file tools."
+}

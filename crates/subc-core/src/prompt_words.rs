@@ -47,6 +47,7 @@ fn approver_question(phrase: &Phrase, form: PromptForm) -> Option<String> {
         "ask_approver_key" => {
             let Value::Quote { text: name, .. } = phrase.values.get("device")? else { return None };
             let Value::String(kind) = phrase.values.get("kind")? else { return None };
+            let kind = kind.replace('_', " ");
             let Value::String(fingerprint) = phrase.values.get("fingerprint")? else { return None };
             let tail = " If you did not expect this, don’t approve it.";
             Some(match form {

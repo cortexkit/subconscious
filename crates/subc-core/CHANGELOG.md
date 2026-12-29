@@ -2,6 +2,7 @@
 
 ## 0.25.62
 
+- After a power cut, your message hub still has everything that it confirmed to your other computers. It could lose the last two minutes: a permission you had just taken back could go on counting on another computer, or no computer watched GitHub any more. On every computer, a power cut now costs at most the last second of messages between CortexKit's parts.
 - The service tells Connected Devices when a device's presence answer did not count, so it can tell the person who answered.
 - With Settings protection on, the service no longer keeps a processor core busy for minutes after a start or an update. That was worst on Windows.
 - If Setup or an update stops, the next run reuses the downloads that were verified and could be kept on disk.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.12
+
+- After a power cut, your message hub still has everything that it confirmed to your other computers. It could lose what it had confirmed in the last two minutes: a permission you had just taken back could go on counting on another computer, and GitHub could stay without a computer that watches it, for good.
+- On every computer, a power cut now costs at most the last second of messages between CortexKit's parts instead of the last two minutes.
+
 ## 0.1.11
 
 - The message server takes the name of a reader only from the request's subject, which is what permissions see. A computer that is linked to your message hub could give another computer's reader as the name in the request's body, and so end or pause it.

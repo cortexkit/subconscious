@@ -2,6 +2,7 @@
 
 ## 0.82.7
 
+- A module's question is found in the word list as one whole sentence, and straight and curly quotes count as the same. Until now no module's question could be shown in another language.
 - `scope.sync` and `scope.apply` check `agent_id` like `on_behalf_of_agent`: 1 to 256 visible ASCII bytes.
 - The catalog serves module tool tags. Registration logs each invalid entry without dropping the other entries or rejecting the module.
 

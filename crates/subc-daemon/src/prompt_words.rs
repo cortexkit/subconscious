@@ -67,8 +67,7 @@ pub(crate) fn module_phrase(
             && phrase.values.values().all(safe_value)
             && catalog
                 .render(&phrase, owner, ENGLISH, PromptForm::Reason)
-                .as_deref()
-                == Some(summary)
+                .is_some_and(|text| straight_quotes(&text) == straight_quotes(summary))
         {
             return Some(phrase.with_module(owner));
         }
@@ -76,6 +75,11 @@ pub(crate) fn module_phrase(
     tracing::warn!(target: "subc_daemon::operator_confirm", module_id = owner,
         "operator confirmation words could not be matched to the English summary");
     None
+}
+
+/// The catalog writes curly quotes, and a module may write straight ones in the same sentence.
+fn straight_quotes(text: &str) -> String {
+    text.replace(['“', '”'], "\"").replace(['‘', '’'], "'")
 }
 
 fn safe_value(value: &Value) -> bool {
@@ -240,6 +244,7 @@ pub(crate) mod tests {
         ) -> Option<String> {
             match (phrase.code.as_str(), language, form) {
                 ("oversize", _, _) => Some("x".repeat(201)),
+                ("ask_pair", "en", _) => Some("Pair “Ada’s phone”?".into()),
                 ("ask_reset_cache", "en", PromptForm::Reason) => Some("reset the cache".into()),
                 ("ask_reset_cache", "en", PromptForm::Question) => Some("Reset the cache?".into()),
                 ("ask_reset_cache", "de", PromptForm::Question) => Some("Den Cache leeren?".into()),
@@ -284,6 +289,8 @@ pub(crate) mod tests {
             validate("reset the cache", &raw).unwrap().module.as_deref(),
             Some("fixture")
         );
+        // The catalog's curly quotes and a module's straight ones are the same words.
+        assert!(validate("Pair \"Ada's phone\"?", &json!({"code":"ask_pair"})).is_some());
         for summary in ["reset the caches", "Reset the cache?"] {
             assert!(validate(summary, &raw).is_none(), "{summary}");
         }

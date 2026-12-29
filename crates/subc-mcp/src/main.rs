@@ -8,6 +8,7 @@ mod conversation_routes;
 mod doctor;
 mod gateway_process;
 mod held_call;
+mod host_tool_baseline;
 mod managed_settings;
 mod manifest;
 mod meta_tools;
@@ -42,7 +43,7 @@ use provider_routes::{
 };
 use relay_link::{await_terminal, subc_writer_loop, Liveness, WaitingFrames};
 use restart_wait::{unsent_attempt, CallContext, RelayNotSent, NO_ANSWER_MESSAGE};
-use session_bindings::ProviderTool;
+use session_bindings::{ProviderTool, ToolBinding};
 use session_scope::{LocalSessionScope, ScopeOwner};
 use settings::{ConfigSnapshot, GatewayConfig, RefreshMode, SurfaceMode, ToolMode};
 use tasks::Tasks;
@@ -1303,16 +1304,6 @@ struct SessionInner {
     displaced: HashMap<String, ProviderTool>,
 }
 
-/// Ack-only calls must not write to the provider route because their effect is
-/// applied on a separate transport path. The binding is a sum type so an
-/// ack-only tool carries no route at all: only the forward payload can
-/// type-check into the route writer.
-#[derive(Debug, Clone)]
-enum ToolBinding {
-    Forward(ForwardBinding),
-    AckOnly { acks: Arc<AtomicU64> },
-}
-
 #[derive(Debug, Clone)]
 struct ForwardBinding {
     route: RouteHandle,
@@ -2464,7 +2455,7 @@ fn desired_session_from_catalog(
                 );
                 continue;
             }
-            if !config.tool_enabled(&entry.module_id, &tool.name) {
+            if !config.catalog_tool_enabled(entry, &tool.name) {
                 continue;
             }
 
@@ -2568,9 +2559,11 @@ fn session_inner_from_desired(
                     module_id: provider.module_id.clone(),
                     conversation_binding: provider.conversation_binding,
                 }),
-                ToolMode::AckOnly => ToolBinding::AckOnly {
-                    acks: subc.relay().ack_only_counter(&exposed_name),
-                },
+                ToolMode::AckOnly => ToolBinding::ack_only(
+                    &provider.module_id,
+                    &desired_tool.bare_tool.name,
+                    subc.relay().ack_only_counter(&exposed_name),
+                ),
             };
             bindings.insert(exposed_name.clone(), binding);
             tools.push(desired_tool.exposed_tool);
@@ -2814,9 +2807,11 @@ async fn reconcile_session_reporting_refusals(
             return Err(error);
         }
     };
-    let mut changed = state.replace_inner_keeping(inner, |name, owner| {
-        owner.permitted(name, config) && catalog.may_restore_tool(owner)
-    });
+    let mut changed = state.replace_inner_keeping(
+        inner,
+        |name, owner| owner.permitted(name, config) && catalog.may_restore_tool(owner, config),
+        |owner| catalog.host_tool_allowed(owner, config),
+    );
     relay_session.late_opens.hand_over(&late_routes);
     // A module can close its route while the others are opening. That event finds
     // nothing to remove if it comes before the route is part of the session.
@@ -4456,7 +4451,7 @@ impl SubcMcpServer {
         context: CallContext,
     ) -> std::result::Result<ToolCallOutcome, ErrorData> {
         match binding {
-            ToolBinding::AckOnly { acks } => {
+            ToolBinding::AckOnly { acks, .. } => {
                 acks.fetch_add(1, Ordering::Relaxed);
                 ack_only_tool_result().map(ToolCallOutcome::Done)
             }
@@ -6737,7 +6732,7 @@ mod tests {
 
     fn ack_counter(state: &SessionState, tool_name: &str) -> Arc<AtomicU64> {
         match state.direct_binding(tool_name) {
-            Some(ToolBinding::AckOnly { acks }) => acks,
+            Some(ToolBinding::AckOnly { acks, .. }) => acks,
             Some(ToolBinding::Forward(_)) => {
                 panic!("{tool_name} should have an ack-only binding")
             }
@@ -6747,7 +6742,7 @@ mod tests {
 
     fn call_ack_only_binding(binding: ToolBinding) -> CallToolResult {
         match binding {
-            ToolBinding::AckOnly { acks } => {
+            ToolBinding::AckOnly { acks, .. } => {
                 acks.fetch_add(1, Ordering::Relaxed);
                 ack_only_tool_result().expect("ack-only tool result should be valid")
             }
@@ -7194,7 +7189,10 @@ mod tests {
             &["aft_read", "mc_reduce"],
             HashMap::from([
                 ("aft_read".to_owned(), ToolBinding::Forward(forward)),
-                ("mc_reduce".to_owned(), ToolBinding::AckOnly { acks }),
+                (
+                    "mc_reduce".to_owned(),
+                    ToolBinding::ack_only("mc", "reduce", acks),
+                ),
             ]),
         );
         inner.routes.insert("aft".to_owned(), own);
@@ -7225,9 +7223,7 @@ mod tests {
             &[TOOL_NAME],
             HashMap::from([(
                 TOOL_NAME.to_owned(),
-                ToolBinding::AckOnly {
-                    acks: Arc::clone(&removed_counter),
-                },
+                ToolBinding::ack_only("aft", "read", Arc::clone(&removed_counter)),
             )]),
         ));
 
@@ -7243,9 +7239,7 @@ mod tests {
             &[TOOL_NAME],
             HashMap::from([(
                 TOOL_NAME.to_owned(),
-                ToolBinding::AckOnly {
-                    acks: Arc::clone(&readded_ack_counter),
-                },
+                ToolBinding::ack_only("aft", "read", Arc::clone(&readded_ack_counter)),
             )]),
         )));
         assert_eq!(
@@ -7409,9 +7403,7 @@ mod tests {
             &[TOOL_NAME],
             HashMap::from([(
                 TOOL_NAME.to_owned(),
-                ToolBinding::AckOnly {
-                    acks: Arc::clone(&counter),
-                },
+                ToolBinding::ack_only("aft", "read", Arc::clone(&counter)),
             )]),
         ));
 
@@ -7435,9 +7427,7 @@ mod tests {
             &[TOOL_NAME],
             HashMap::from([(
                 TOOL_NAME.to_owned(),
-                ToolBinding::AckOnly {
-                    acks: Arc::clone(&counter),
-                },
+                ToolBinding::ack_only("aft", "read", Arc::clone(&counter)),
             )]),
         )));
         let readded_counter = ack_counter(&state, TOOL_NAME);

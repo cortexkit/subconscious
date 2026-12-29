@@ -97,6 +97,7 @@ lowercase-compared).
 ### 4.1 Order
 
 ```
+0. app defaults from the tool's manifest tags
 1. global top-level
 2. global harness.<h> section
 3. project top-level          (narrowing-only, §4.2)
@@ -106,6 +107,15 @@ lowercase-compared).
 Steps 1-2 use the existing later-wins merge (`merge_gateway_config` semantics:
 `Missing` no-op, `Null` deletes/resets, `Value` sets). Both are user-authored
 files in the user's home — full trust, may grant or narrow.
+
+For `claude-code`, `codex` and `cursor` (also with the `mcp:` prefix), step 0
+turns off any tool with a tag named `host_basics` or starting with `stands_in.`,
+regardless of the tag's namespace or version. These tools duplicate tools the
+app already has. Without a matching app or tag, tool defaults are unchanged.
+An explicit user enable overrides this default, either for the tool itself or
+with `defaultEnabled: true` for its provider in a global tier. The built-in
+provider default does not count as an explicit enable. Project settings can
+still narrow the result but cannot turn a duplicate back on.
 
 ### 4.2 Project tier is narrowing-only (v2, closes the grant hole)
 
@@ -199,6 +209,8 @@ that refuses the watch, it fetches the catalog every two seconds. Without a
 session it does neither. Tests:
 `a_quiet_session_asks_for_nothing_and_still_hears_of_a_change` (`crates/subc-mcp/src/catalog_feed/tests.rs`) and
 `sessions_with_different_rights_filter_the_same_fetched_catalog` (`crates/subc-mcp/src/catalog_feed/tests.rs`).
+
+Tool tags are live like tool declarations: each refresh applies the session's frozen settings to the latest tags and sends no tool-list notice if its tool list stays the same.
 
 ### 5.3 Refresh modes
 

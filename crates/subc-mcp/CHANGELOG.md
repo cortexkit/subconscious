@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.72
+
+- Claude Code, Codex and Cursor no longer get tools marked as duplicating the app's own tools by default. You can turn them on in your user settings; a project cannot.
+
 ## 0.2.71
 
 - `--help` or `--manifest` whose reader stops early ends with one plain sentence instead of a crash report.

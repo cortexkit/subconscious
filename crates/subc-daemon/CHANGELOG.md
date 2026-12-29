@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.82.7
+
+- The catalog serves module tool tags. Registration logs each invalid entry without dropping the other entries or rejecting the module.
+
 ## 0.82.6
 
 - Connected Devices can read the approval list after take-over and receive a notice when a person's decision changes it.

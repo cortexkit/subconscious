@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.29
+
+- Module manifests can declare capability tags by tool name. Readers drop bad entries without discarding the other tags or refusing the module.
+
 ## 0.40.28
 
 - `approver.read` returns the approval list and its revision. `approver.changed` carries only the revision to a module that opted in.

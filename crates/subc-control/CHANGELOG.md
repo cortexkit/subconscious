@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.37
+
+- Catalog entries include a module's accepted tool capability tags when present.
+
 ## 0.52.36
 
 - `supervisor.stop_for_update` accepts `end_helpers` on services that advertise `stop-ends-helpers/v1`, and reports whether the carried container was proven empty or there was none.

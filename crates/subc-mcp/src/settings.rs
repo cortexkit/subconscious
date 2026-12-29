@@ -5,7 +5,7 @@ use std::{collections::HashMap, path::Path};
 use serde::{de, Deserialize, Deserializer};
 use subc_jsonc::jsonc_to_json;
 
-use super::{other_error, prompts, Result};
+use super::{host_tool_baseline, other_error, prompts, Result};
 
 const FACADE_DEFAULT_DISABLED: &[&str] = &["magic-context", "llm-runner"];
 
@@ -78,6 +78,7 @@ pub(super) struct GatewayConfig {
     pub(super) refresh: RefreshMode,
     prompts: PromptConfig,
     providers: HashMap<String, ProviderConfig>,
+    host_tool_user_choices: Option<HashMap<String, ToolConfig>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -99,6 +100,15 @@ struct ToolOverride {
     description: Option<String>,
     mode: Option<ToolMode>,
     upfront: Option<bool>,
+}
+
+impl ToolConfig {
+    fn enabled_choice(&self, tool_name: &str) -> Option<bool> {
+        self.overrides
+            .get(tool_name)
+            .and_then(|config| config.enabled)
+            .or(self.default_enabled)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -338,15 +348,32 @@ impl GatewayConfig {
     }
 
     pub(super) fn tool_enabled(&self, module_id: &str, tool_name: &str) -> bool {
-        let Some(provider) = self.providers.get(module_id) else {
+        self.providers
+            .get(module_id)
+            .and_then(|provider| provider.tools.enabled_choice(tool_name))
+            .unwrap_or(true)
+    }
+
+    pub(super) fn catalog_tool_enabled(
+        &self,
+        entry: &subc_control::CatalogEntry,
+        tool: &str,
+    ) -> bool {
+        self.tool_enabled(&entry.module_id, tool) && self.host_tool_allowed(entry, tool)
+    }
+
+    pub(super) fn host_tool_allowed(&self, entry: &subc_control::CatalogEntry, tool: &str) -> bool {
+        let Some(choices) = &self.host_tool_user_choices else {
             return true;
         };
-        provider
-            .tools
-            .overrides
-            .get(tool_name)
-            .and_then(|override_config| override_config.enabled)
-            .unwrap_or_else(|| provider.tools.default_enabled.unwrap_or(true))
+        !entry
+            .tool_tags
+            .get(tool)
+            .is_some_and(|tags| host_tool_baseline::is_host_tool(tags))
+            || choices
+                .get(&entry.module_id)
+                .and_then(|tools| tools.enabled_choice(tool))
+                == Some(true)
     }
 
     #[cfg(test)]
@@ -399,6 +426,15 @@ pub(super) fn compose_gateway_config(
         }
     }
 
+    // Tags come from the live catalog, after these settings are composed. Keep
+    // the user's choices separately so a project setting cannot override a tag.
+    let host_tool_user_choices = host_tool_baseline::applies_to(harness_name).then(|| {
+        effective
+            .providers
+            .iter()
+            .map(|(id, provider)| (id.clone(), provider.tools.clone()))
+            .collect()
+    });
     if let Some(raw) = project {
         let (top_level, harness_layers) = raw.into_parts();
         merge_project_gateway_config(&mut effective, top_level, &mut notes);
@@ -406,6 +442,7 @@ pub(super) fn compose_gateway_config(
             merge_project_gateway_config(&mut effective, harness_layer, &mut notes);
         }
     }
+    effective.host_tool_user_choices = host_tool_user_choices;
 
     (effective, notes)
 }

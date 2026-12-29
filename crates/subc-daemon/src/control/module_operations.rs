@@ -565,6 +565,16 @@ impl ControlHandler {
             let module_id = &hello.manifest.module_id;
             warn!(module_id, %reason, "the module's hooks list can't be read; the catalog serves it as malformed");
         }
+        for (tool_name, reason) in hello
+            .manifest
+            .rejected_tool_tags(hello_value["manifest"].get("tool_tags"))
+        {
+            let module_id = &hello.manifest.module_id;
+            warn!(
+                module_id,
+                tool_name, reason, "dropping tool_tags entry from HELLO"
+            );
+        }
 
         if hello.protocol_ver != hello.manifest.protocol_ver {
             return Ok(vec![control_error_frame(

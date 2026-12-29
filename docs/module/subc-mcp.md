@@ -6,6 +6,8 @@ The MCP Gateway lets AI apps such as Claude Code, Codex and OpenCode use the too
 
 The gateway collects the tools of all running modules, passes each call to the right module, and returns the answer. A tool's name starts with the module's id, for example `aft_read` for the file reader of the [Agent Foundational Toolkit](https://docs.cortexkit.io/modules/aft). You can hide modules and single tools.
 
+Claude Code, Codex and Cursor don't get tools that modules mark as duplicates of tools the app already has. They still get the other tools. This default doesn't apply to other apps.
+
 CortexKit can also run other people's MCP servers on your computer. A separate module does that: **Local MCP Servers** (`mcp-stdio-adapter`), which comes with [Service Connections](https://docs.cortexkit.io/modules/plexus). The gateway doesn't list the tools of these servers itself. Service Connections decides how they reach your agents.
 
 The gateway asks [Fonsos and Projects](https://docs.cortexkit.io/modules/entorhinal) which project a folder belongs to, so that modules know where an agent is working.
@@ -122,11 +124,19 @@ The gateway's settings are in `subc-mcp.jsonc` in the CortexKit settings folder.
 
 A project can have its own `.cortexkit/subc-mcp.jsonc`. It can hide more, but it can't show what you have hidden, rename tools, or change descriptions or `refresh`.
 
+To give Claude Code the CortexKit file reader too, add this to your user `subc-mcp.jsonc`, not the project's file:
+
+```json
+{
+  "harness": { "claude-code": { "providers": { "aft": { "tools": { "overrides": { "read": true } } } } } }
+}
+```
+
 **When a change applies:** an app that is already connected keeps its old tools until it starts a new session or the gateway restarts, unless `/refresh` is `immediate`. This is the same for every setting below.
 
 ### `/surface_mode`
 
-`full` (default) lists every tool. `search` lists only two tools, one to search for tools and one to call them, plus the tools marked `upfront`.
+`full` (default) lists every enabled tool. `search` lists only two tools, one to search for enabled tools and one to call them, plus the enabled tools marked `upfront`.
 
 ### `/refresh`
 

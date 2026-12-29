@@ -433,6 +433,19 @@ Devices acknowledges the decision with `machine.account_told` and the matching
 - Optional `hooks`: what the module does in chats. A module that doesn't declare
   it takes no part in them; see [below](#32-what-a-module-does-in-chats).
 
+#### Tool tags
+
+Use the optional `tool_tags` object to attach capability tags to bare tool names.
+For example, `"tool_tags": {"read": ["code.read/v1", "sample:stands_in.read/v1"]}`.
+Use a defined shared tag such as `code.read/v1`, or a custom tag of the form
+`<namespace>:<name>/v<number>`. A tool can have up to 16 different tags.
+
+Use `host_basics` or `stands_in.<name>` in your own namespace for a tool that
+duplicates a common app tool. The MCP gateway uses these tags to hide duplicates
+by default in some apps. Other consumers can use the tags for discovery. An
+invalid entry is logged and left out of the catalog; it doesn't affect registration
+or other entries. Older daemons ignore the member.
+
 ### 3.2 What a module does in chats
 
 A module can take part in chats: read messages, add to them or change them, see

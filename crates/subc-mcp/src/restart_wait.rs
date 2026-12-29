@@ -129,7 +129,7 @@ impl CatalogSnapshot {
 
     /// The owner's old tool may still come back. A restarting module's
     /// installed catalog entry need not have its live list of tools yet.
-    pub(super) fn may_restore_tool(&self, owner: &ProviderTool) -> bool {
+    pub(super) fn may_restore_tool(&self, owner: &ProviderTool, config: &GatewayConfig) -> bool {
         let Some(module) = self
             .modules
             .iter()
@@ -137,7 +137,9 @@ impl CatalogSnapshot {
         else {
             return self.complete == Some(false);
         };
-        if module.configured_enabled == Some(false) {
+        if module.configured_enabled == Some(false)
+            || !config.host_tool_allowed(module, &owner.bare_name)
+        {
             return false;
         }
         match module.state {
@@ -147,6 +149,13 @@ impl CatalogSnapshot {
                 matches!(role, ProviderRole::ToolProvider { tools, .. } if tools.iter().any(|tool| tool.name == owner.bare_name))
             }),
         }
+    }
+
+    pub(super) fn host_tool_allowed(&self, owner: &ProviderTool, config: &GatewayConfig) -> bool {
+        self.modules
+            .iter()
+            .find(|module| module.module_id == owner.module_id)
+            .is_none_or(|module| config.host_tool_allowed(module, &owner.bare_name))
     }
 }
 
@@ -305,7 +314,7 @@ impl SubcMcpServer {
                     ) || config.tool_upfront(&owner.module_id, &owner.bare_name))
                     && catalog
                         .as_ref()
-                        .is_none_or(|catalog| catalog.may_restore_tool(owner))
+                        .is_none_or(|catalog| catalog.may_restore_tool(owner, config))
             };
             let was_known = displaced.is_some();
             // Until the service says otherwise, a name from the old tool list

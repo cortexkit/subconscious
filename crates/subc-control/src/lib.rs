@@ -37,6 +37,7 @@ use subc_protocol::{
 mod activity;
 pub use activity::*;
 
+mod catalog_tool_metadata;
 mod scope_served_by;
 pub use scope_served_by::*;
 
@@ -2900,6 +2901,9 @@ pub struct CatalogEntry {
         deserialize_with = "subc_protocol::hooks::deserialize_present"
     )]
     pub hooks: Option<ModuleHooks>,
+    /// Valid capability tags from the manifest, keyed by bare tool name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_tags: BTreeMap<String, Vec<String>>,
 }
 
 impl CatalogEntry {
@@ -2996,14 +3000,8 @@ impl CatalogEntry {
             requested_declarations: None,
             effective_declarations: None,
             hooks: None,
+            tool_tags: BTreeMap::new(),
         }
-    }
-
-    /// Mirrors the module's `hooks` declaration, also one that can't be read.
-    #[must_use]
-    pub fn with_hooks(mut self, hooks: Option<ModuleHooks>) -> Self {
-        self.hooks = hooks;
-        self
     }
 
     /// Set raw request payload limits mirrored from the registered manifest.

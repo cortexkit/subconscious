@@ -777,6 +777,7 @@ fn catalog_manifest_fields(
         .with_rich_ui(manifest.rich_ui)
         .with_role_declarations(manifest.role_declarations)
         .with_hooks(manifest.hooks)
+        .with_tool_tags(manifest.tool_tags)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.82.4
+
+- A module's observed health ends "no replies" with its next reply, not two minutes later.
+
 ## 0.82.3
 
 - A computer whose place another one took can't be used again yet: `machine.begin` and `machine.finish` answer `machine_use_again_not_yet`, and a pending decision of that kind is discarded at the start.

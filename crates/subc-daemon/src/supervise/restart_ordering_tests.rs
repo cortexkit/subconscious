@@ -1303,6 +1303,15 @@ mod accepting_drain {
     /// clients see a restart, but the module stays down until it is started.
     #[tokio::test]
     async fn a_stop_for_an_update_drains_like_a_restart_and_starts_nothing() {
+        check_update_stop_notices(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_store_update_tells_the_module_disable_but_tells_clients_restart() {
+        check_update_stop_notices(true).await;
+    }
+
+    async fn check_update_stop_notices(end_helpers: bool) {
         let mut rig = Rig::new(true).await;
         let home = cortexkit_test_support::ScratchDir::new("accepting-drain-for-update");
         let spec = ModuleSpec {
@@ -1322,13 +1331,18 @@ mod accepting_drain {
             let module = module.clone();
             async move {
                 module
-                    .stop_for_update(Duration::from_secs(1800), None)
+                    .begin_stop_for_update(Duration::from_secs(1800), None, end_helpers)
                     .await
+                    .await
+                    .unwrap()
             }
         });
         let notice = next(&mut rig.module_rx).await;
         assert_eq!(body(&notice)["op"], "module.draining");
-        assert_eq!(body(&notice)["reason"], "restart");
+        assert_eq!(
+            body(&notice)["reason"],
+            if end_helpers { "disable" } else { "restart" }
+        );
         assert_eq!(body(&notice)["accepting"], true);
         assert_eq!(limit_ms(&notice), 600_000);
         rig.ready(&rig.module, 3).await;
@@ -1352,12 +1366,16 @@ mod accepting_drain {
             .deregister_connection(rig.module.connection_id)
             .unwrap();
         rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
-        let (applied, _) = timeout(Duration::from_secs(10), stop)
+        let (outcome, _) = timeout(Duration::from_secs(10), stop)
             .await
             .unwrap()
             .unwrap()
             .unwrap();
-        assert!(applied);
+        assert!(outcome.applied);
+        assert_eq!(
+            outcome.helpers,
+            end_helpers.then_some(subc_control::StopForUpdateHelpers::None)
+        );
 
         // The backoff is zero, so a start that anything asked for would have
         // come by now.

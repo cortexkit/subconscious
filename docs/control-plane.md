@@ -3679,7 +3679,7 @@ use a new one that it doesn't know. The daemon then:
    clients nothing differs from an ordinary stop for an update: `restart`, `terminal: false`, `expected_back: true`. The
    drain keeps its limit, also the long one of `accepting-drain/v1`;
 2. ends the module's container with everything in it, after the module has ended;
-3. checks that nothing of it runs any more, and only then answers, with `helpers: "ended"`, or `"none"` if the module had none.
+3. checks that nothing of it runs any more, and only then answers. `helpers: "ended"` means the module had a container for carried programs and it was proven empty, whether or not something was still in it. `helpers: "none"` means there was no such container.
 
 If something of it still runs, or the daemon can't tell, the answer is the refusal `helpers_not_ended` with
 `detail.remaining`, the number of processes as far as it's known. The module stays stopped, its update window stays open, and the caller
@@ -3687,7 +3687,7 @@ must leave the stored data alone. A stopped module is checked the same way, so a
 refusal can succeed. On macOS and on Linux without cgroup placement the check covers the
 module's process group; a helper that left it is out of sight, as for the container itself (see [`daemon-config.md`](daemon-config.md)).
 
-The daemon advertises `stop-ends-helpers/v1` in `server.describe`. An older one refuses the member.
+The daemon advertises `stop-ends-helpers/v1` in `server.describe`. An older one ignores the member, so check the capability first, and take only a reply with `helpers` as the proof.
 
 Until the module has stopped, other operations on it wait, and so does a rescan that
 changes or removes it. Operations on other modules go on.

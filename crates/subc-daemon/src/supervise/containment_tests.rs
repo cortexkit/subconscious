@@ -319,6 +319,109 @@ async fn carried_stop_for_update_keeps_holder_and_starts_nothing_until_asked() {
 }
 
 #[tokio::test]
+async fn carried_stop_for_store_update_proves_the_holder_gone_before_replying() {
+    let fixture = Fixture::new("carried-store-update", 3, Duration::ZERO).await;
+    let module = &fixture.module;
+    let (stopped, _) = module
+        .begin_stop_for_update(Duration::from_secs(60), None, false)
+        .await
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stopped.applied);
+    assert!(stopped.helpers.is_none());
+    assert!(fixture.holder.alive());
+
+    let (proof, _) = module
+        .begin_stop_for_update(Duration::from_secs(60), None, true)
+        .await
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !fixture.holder.alive(),
+        "the reply must not race the helper's exit"
+    );
+    assert!(!proof.applied);
+    assert_eq!(
+        proof.helpers,
+        Some(subc_control::StopForUpdateHelpers::Ended)
+    );
+    assert_eq!(module.state().unwrap(), ModuleState::Disabled);
+}
+
+#[tokio::test]
+async fn carried_stop_for_store_update_refuses_unverified_helpers_and_can_repeat() {
+    let fixture = Fixture::new("unverified-store-update", 3, Duration::ZERO).await;
+    let module = &fixture.module;
+    let roster = &fixture.supervisor.child_roster;
+    // Admission's unfinished identity fence means the supervisor cannot prove
+    // this is the only container, even after its active container ends.
+    roster.begin_pending_admission(module.module_id(), fixture.first_leader.process.pid());
+    let refusal = module
+        .begin_stop_for_update(Duration::from_secs(60), None, true)
+        .await
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(
+        refusal,
+        SuperviseError::HelpersNotEnded { remaining: None }
+    ));
+    assert_eq!(module.state().unwrap(), ModuleState::Disabled);
+    assert!(module.update_hold_until_ms().is_some());
+
+    roster.finish_pending_admission(module.module_id());
+    let (proof, _) = module
+        .begin_stop_for_update(Duration::from_secs(60), None, true)
+        .await
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!proof.applied);
+    assert_eq!(
+        proof.helpers,
+        Some(subc_control::StopForUpdateHelpers::None)
+    );
+}
+
+#[tokio::test]
+async fn carried_stop_for_store_update_does_not_start_over_a_retained_instance() {
+    let fixture = Fixture::new("retained-store-update", 3, Duration::ZERO).await;
+    let module = &fixture.module;
+    let roster = &fixture.supervisor.child_roster;
+    let before = module.status().unwrap().spawn_generation;
+    roster.begin_pending_admission(module.module_id(), fixture.first_leader.process.pid());
+    assert!(matches!(
+        module
+            .begin_stop_for_update(Duration::from_secs(60), None, true)
+            .await
+            .await
+            .unwrap(),
+        Err(SuperviseError::HelpersNotEnded { .. })
+    ));
+    assert!(module.set_enabled(true).await.unwrap());
+    let waiting = module.status().unwrap();
+    assert!(!waiting.process_alive);
+    assert_eq!(waiting.spawn_generation, before);
+    roster.finish_pending_admission(module.module_id());
+    fixture
+        .status(|status| status.process_alive && status.spawn_generation > before)
+        .await;
+    module.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn restore_stop_proves_its_carried_holder_gone_before_replying() {
+    let fixture = Fixture::new("carried-restore", 3, Duration::ZERO).await;
+    assert!(fixture.holder.alive());
+    fixture.module.stop_for_restore().await.unwrap();
+    assert!(!fixture.holder.alive());
+    assert_eq!(fixture.module.state().unwrap(), ModuleState::Disabled);
+    assert!(fixture.module.update_hold_until_ms().is_none());
+}
+
+#[tokio::test]
 async fn carried_crash_restart_keeps_holder() {
     let fixture = Fixture::new("carried-crash", 3, Duration::from_millis(5)).await;
     let generation = fixture.module.status().unwrap().spawn_generation;

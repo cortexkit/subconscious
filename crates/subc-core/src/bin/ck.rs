@@ -174,7 +174,8 @@ const MODULE_HELP: &str = "ck module — inspect and control supervised modules\
     --tag <tag>             show one canonical tag
     --level <level>         show this level and more severe levels
     --lane <source>         select module, stderr, daemon, or a harness lane
-  ck module stderr <id>     retained stderr for a module (-n <count> to limit)\n  ck module terminals <id>  retained terminal exits for a module\n  ck module restart <id>    drain-restart a module\n    --now                   restart without waiting for in-flight requests\n    --drain-ms <n>          wait up to <n> ms for in-flight requests (this restart only)\n    --drain-timeout-ms <n>  same as --drain-ms\n    --wait                  follow to healthy or stopped, even when piped\n    --no-wait               return at the acknowledgement\n    --swap                  blue/green: start the replacement beside the running process,\n                            cut over when it is ready, then drain the old one (needs\n                            overlap: \"safe\" in the module's config)\n    --ready-ms <n>          with --swap: how long the replacement may take to be ready\n  ck module stop <id>       disable and stop a module; start re-enables it\n    --for-update            tell callers it is coming back while its program is replaced\n    --within <dur>          with --for-update: how long, such as 10m (default 10m, at most 30m)\n    A service restart or rescan re-applies the configured enabled value\n  ck module start <id>      enable and spawn a module\n  ck module rescan          re-read subc.jsonc and reconcile the module set\n  ck module rescan --dry-run  show what a rescan would change, without changing it\n  ck module release <id>    forget a removed module's reserved id so another module may use it\n\nexit codes:\n  1  operation refused or failed (including read-only timeout)\n  4  mutating operation timed out; outcome unknown, verify before retrying";
+
+  ck module stderr <id>     retained stderr for a module (-n <count> to limit)\n  ck module terminals <id>  retained terminal exits for a module\n  ck module restart <id>    drain-restart a module\n    --now                   restart without waiting for in-flight requests\n    --drain-ms <n>          wait up to <n> ms for in-flight requests (this restart only)\n    --drain-timeout-ms <n>  same as --drain-ms\n    --wait                  follow to healthy or stopped, even when piped\n    --no-wait               return at the acknowledgement\n    --swap                  blue/green: start the replacement beside the running process,\n                            cut over when it is ready, then drain the old one (needs\n                            overlap: \"safe\" in the module's config)\n    --ready-ms <n>          with --swap: how long the replacement may take to be ready\n  ck module stop <id>       disable and stop a module; start re-enables it\n    --for-update            tell callers it is coming back while its program is replaced\n    --end-helpers           with --for-update: end the programs the module carries and verify that none remain\n    --within <dur>          with --for-update: how long, such as 10m (default 10m, at most 30m)\n    A service restart or rescan re-applies the configured enabled value\n  ck module start <id>      enable and spawn a module\n  ck module rescan          re-read subc.jsonc and reconcile the module set\n  ck module rescan --dry-run  show what a rescan would change, without changing it\n  ck module release <id>    forget a removed module's reserved id so another module may use it\n\nexit codes:\n  1  operation refused or failed (including read-only timeout)\n  4  mutating operation timed out; outcome unknown, verify before retrying";
 
 const CATALOG_HELP: &str = "ck catalog — what is registered with the CortexKit service right now\n\nusage: ck [--json] catalog [<module-id>]\n\n  ck catalog         every module registered on the wire\n  ck catalog <id>    one module and what it declares that it does in chats,\n                     exit 1 if it is not registered\n\nThis is the REGISTRY, not the supervisor roster: a module that connected and\nregistered itself appears here even though the service did not spawn it, so\n'ck module list' will not show it. Harnesses waiting for a module to come up\nshould poll this.";
 
@@ -493,7 +494,8 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
             module_id,
             for_update: true,
             within_ms,
-        }) => stop_for_update::run(&mut client, &module_id, within_ms, json_output).await,
+            end_helpers,
+        }) => stop_for_update::run(&mut client, &module_id, within_ms, end_helpers, json_output).await,
         Command::Module(ModuleCommand::Stop { module_id, .. }) => {
             module_set_enabled(&mut client, &module_id, false, json_output).await
         }
@@ -1158,6 +1160,7 @@ enum ModuleCommand {
         /// `--within <duration>` with `--for-update`; `None` sends no field and
         /// takes the daemon's default window.
         within_ms: Option<u64>,
+        end_helpers: bool,
     },
     Start {
         module_id: String,
@@ -4658,11 +4661,12 @@ fn parse_command(domain: &str, tail: &[OsString]) -> Result<Command, CkError> {
                     },
                 },
                 "stop" => {
-                    let (for_update, within_ms) = stop_for_update::parse(tail)?;
+                    let (for_update, within_ms, end_helpers) = stop_for_update::parse(tail)?;
                     ModuleCommand::Stop {
                         module_id: id(1)?,
                         for_update,
                         within_ms,
+                        end_helpers,
                     }
                 }
                 "start" => ModuleCommand::Start { module_id: id(1)? },

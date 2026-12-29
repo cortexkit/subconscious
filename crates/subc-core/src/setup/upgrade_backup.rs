@@ -51,6 +51,7 @@ pub struct UpgradeBackupPlan {
     root: PathBuf,
     files: BTreeMap<PathBuf, File>,
     stores: Vec<(String, store_snapshot::StorePlan)>,
+    helpers_before_stores: BTreeSet<String>,
     native_stores: BTreeMap<String, NativeStores>,
     data_changes: BTreeMap<String, DataChange>,
     capture_error: Option<String>,
@@ -112,6 +113,10 @@ impl UpgradeBackupPlan {
             .filter(|(_, plan)| backup && plan.changes_a_format())
             .cloned()
             .collect()
+    }
+
+    pub(super) fn helpers_before_stores(&self) -> BTreeSet<String> {
+        self.helpers_before_stores.clone()
     }
 
     /// Why the files or databases to back up couldn't be read.
@@ -204,6 +209,11 @@ impl UpgradeBackupPlan {
             }
         }
         for (index, (module, plan)) in self.stores.iter().filter(|_| backup).enumerate() {
+            // These stores must not even be copied until the supervisor has
+            // proved that the programs started by the module have ended.
+            if self.helpers_before_stores.contains(module) {
+                continue;
+            }
             let capture = plan.capture(&stage.directory().join(format!("store-{index}")))?;
             for store in &capture.stores {
                 if let Some(path) = &store.snapshot {
@@ -356,6 +366,7 @@ pub(super) fn plan_backup_at(
         root,
         files: BTreeMap::new(),
         stores: Vec::new(),
+        helpers_before_stores: BTreeSet::new(),
         native_stores: BTreeMap::new(),
         data_changes: BTreeMap::new(),
         bytes: 0,
@@ -632,6 +643,19 @@ impl UpgradeBackupPlan {
                 (!formats.is_empty()).then_some(formats)
             })
             .unwrap_or_default();
+        let declared_formats = index.data_formats_for(found.target.component).transpose()?;
+        if declared_formats
+            .as_ref()
+            .and_then(|formats| formats.stores.as_ref())
+            .is_some_and(|declared| {
+                declared
+                    .iter()
+                    .any(|(path, number)| installed.get(path) != Some(number))
+            })
+            && carries_helpers(config, module)?
+        {
+            self.helpers_before_stores.insert(module.into());
+        }
         // The module can still make its first database before it is replaced, so
         // this folder is only checked for the last copies.
         let Some(folder) = data_folder(config, module, |homes| homes.data_home(module, false))?
@@ -647,7 +671,7 @@ impl UpgradeBackupPlan {
             },
         );
         self.data_changes.insert(module.into(), DataChange::Unknown);
-        let Some(formats) = index.data_formats_for(found.target.component).transpose()? else {
+        let Some(formats) = declared_formats else {
             return Ok(());
         };
         let Some(declared) = formats.stores else {
@@ -667,6 +691,21 @@ impl UpgradeBackupPlan {
         self.bytes = self.bytes.saturating_add(plan.backup_bytes);
         self.stores.push((module.into(), plan));
         Ok(())
+    }
+}
+
+pub(crate) fn carries_helpers(config: &Path, module: &str) -> Result<bool, String> {
+    let Some((_, document)) = super::config::read_registration_config(config)? else {
+        return Ok(false);
+    };
+    match document["modules"][module].get("carry_containment") {
+        None => Ok(false),
+        Some(value) => value.as_bool().ok_or_else(|| {
+            format!(
+                "CortexKit's settings do not say whether {} carries programs over a restart.",
+                Component::module_name(None, module)
+            )
+        }),
     }
 }
 

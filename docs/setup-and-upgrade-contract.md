@@ -215,6 +215,10 @@ Rules:
   ([control-plane.md](control-plane.md)) and waits for the proof that nothing of it runs, before it
   copies the store or places anything. Undo and restore do the same before they put a store back. Without
   the proof nothing is changed: `ck` starts the module's old version again and says which part couldn't be updated and why.
+  Undo checks with CortexKit before stopping the service. When the service doesn't answer,
+  `ck` checks the recorded process and container identities instead. If it can't show that
+  they are gone, it leaves the update in place. Close the named programs or restart the
+  computer, then run `ck upgrade --undo` again.
 - **`formats`** declares named data formats, not paths to files.
   The owner publishes it in `release-manifest.json` (`{"formats":{"grants":2}}`)
   and the ingester copies it into the component entry. An absent field, `null`,

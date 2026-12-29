@@ -81,7 +81,8 @@ pub(super) enum SupervisorCommand {
         enabled: bool,
         /// A stop after which the module comes back with another program.
         for_update: bool,
-        reply: oneshot::Sender<Result<bool, SuperviseError>>,
+        helper_stop: HelperStop,
+        reply: oneshot::Sender<Result<EnabledOutcome, SuperviseError>>,
     },
     UpdateConfiguration {
         spec: ModuleSpec,
@@ -1064,7 +1065,7 @@ pub(super) async fn handle_supervisor_command(
         } else {
             Ok(false)
         };
-        let _ = reply.send(result);
+        let _ = reply.send(result.map(EnabledOutcome::from));
         return true;
     }
     let starts = matches!(
@@ -1156,8 +1157,31 @@ pub(super) async fn handle_supervisor_command(
                     if result.is_ok() && changed {
                         runtime.start_requester = requester;
                     }
-                    let _ = reply.send(result);
+                    let _ = reply.send(result.map(EnabledOutcome::from));
                     return true;
+                }
+                if matches!(error, SuperviseError::Spawn { .. })
+                    && runtime.hosts_wait_for_update
+                    && lock_snapshot(snapshot).is_ok_and(|state| !state.enabled)
+                {
+                    if let Some((pid, reason)) =
+                        runtime.child_roster.previous_instance(&spec.module_id)
+                    {
+                        // An upgrade that could not end the old container may
+                        // ask for the old program back. Remember the request,
+                        // but do not launch anything until that container is gone.
+                        let result = update_snapshot(snapshot, Some(&spec.module_id), |state| {
+                            state.enabled = true;
+                            state.state = ModuleState::Starting;
+                            state.waiting_for_previous_pid = Some(pid);
+                            state.waiting_for_previous_detail = Some(reason.waiting_message(pid));
+                        });
+                        if result.is_ok() {
+                            runtime.start_requester = requester;
+                        }
+                        let _ = reply.send(result.map(|()| EnabledOutcome::from(true)));
+                        return true;
+                    }
                 }
                 let _ = reply.send(Err(error));
                 return true;
@@ -1859,20 +1883,29 @@ pub(super) async fn handle_supervisor_command(
             reply,
             reset_budget,
             for_update,
+            helper_stop,
         } => {
             let previous_requester = runtime.start_requester.clone();
             let for_update = for_update && !enabled;
+            let end_helpers = match helper_stop {
+                HelperStop::Keep => false,
+                HelperStop::End => true,
+                HelperStop::ForRestore => {
+                    spec.carry_containment
+                        || containment::current(&runtime.child_roster.containment).is_some()
+                }
+            };
             runtime.hosts_wait_for_update = for_update;
             if enabled {
                 runtime.start_requester = requester.clone();
-            } else if !for_update {
+            } else if !for_update || end_helpers {
                 containment::note_end_reason(
                     &runtime.child_roster.containment,
                     ContainerEndReason::Disable,
                 );
             }
             let result = if for_update {
-                stop_child_for_update(spec, runtime, registry, snapshot, child).await
+                stop_child_for_update(spec, runtime, registry, snapshot, child, end_helpers).await
             } else {
                 set_child_enabled_with_budget_policy(
                     spec,
@@ -1905,6 +1938,17 @@ pub(super) async fn handle_supervisor_command(
             } else {
                 runtime.start_requester = previous_requester;
             }
+            let result = match result {
+                Ok(applied) if end_helpers => {
+                    let roster = &runtime.child_roster;
+                    let proof = containment::end_helpers(roster, spec).await;
+                    proof.map(|helpers| EnabledOutcome {
+                        applied,
+                        helpers: Some(helpers),
+                    })
+                }
+                other => other.map(EnabledOutcome::from),
+            };
             let _ = reply.send(result);
             true
         }

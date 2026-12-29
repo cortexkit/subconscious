@@ -5,6 +5,7 @@
 - CortexKit's own programs have a new icon, the coloured brain on night blue: in System Settings, in macOS's questions, and in Windows' Task Manager. Until now "Subconscious" had none, and the menu bar app a blurry one.
 - Connected Devices can check which devices may approve settings on this computer and learn when a device is allowed or refused.
 - When Settings protection kept an update from being installed, `ck upgrade --undo` no longer offers to undo "message bus" and restarts everything for nothing. It goes to the update before that one.
+- `ck upgrade` and `ck upgrade --undo` leave a module's data alone unless CortexKit can confirm that the programs that used its old data have ended. An ordinary update that keeps the same store formats leaves those programs running. To ask for the check directly, use `ck module stop <id> --for-update --end-helpers`.
 - During an update or restart, `ck` says what a part of CortexKit is finishing and how long it may take. In a terminal, press **R** to restart it now instead of waiting. An unfinished answer starts again from the beginning.
 
 ## 0.25.64

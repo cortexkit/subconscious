@@ -153,6 +153,11 @@ pub enum RollbackDecision {
 }
 
 pub trait UpgradeExecutionBackend {
+    /// A part with a pre-placement refusal has no remaining steps to run.
+    fn defer_unchanged_part(&self, _target: UpgradeTarget) -> bool {
+        false
+    }
+
     fn module_left_stopped(&self, _target: UpgradeTarget) -> bool {
         false
     }
@@ -340,6 +345,12 @@ fn run_operations<B: UpgradeExecutionBackend>(
     let mut deferred = Vec::new();
     let mut skipped_menu = None;
     for operation in &plan.operations {
+        if operation
+            .target()
+            .is_some_and(|target| backend.defer_unchanged_part(target))
+        {
+            continue;
+        }
         if let Some((target, left)) = replaced_target(operation)
             .and_then(|target| Some((target, backend.needs_approval(target)?)))
         {
@@ -544,6 +555,14 @@ fn run_operations<B: UpgradeExecutionBackend>(
                     stage,
                     detail,
                 });
+            }
+            Err(reason) if backend.defer_unchanged_part(target) => {
+                report.evidence.push(UpgradeEvidence {
+                    target,
+                    stage,
+                    detail: format!("{FAILED}{reason}"),
+                });
+                deferred.push((target, stage, reason));
             }
             Err(reason) if backend.module_control_stopped() => {
                 if let Some(undone) = backend.undo_unstarted() {

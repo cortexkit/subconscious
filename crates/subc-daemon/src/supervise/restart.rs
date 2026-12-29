@@ -92,9 +92,11 @@ impl SupervisedModule {
     }
 
     pub(crate) async fn stop_for_restore(&self) -> Result<(), SuperviseError> {
-        // A restore stops the main process as a restart, leaving carried hosts
-        // in place, but the sealed hold (not an update timer) decides when to start it.
-        let answer = self.send_set_enabled(false, None, true, true).await?;
+        // The sealed restore hold, not an update timer, decides when to start
+        // the module again. The worker must not place data over a carried host.
+        let answer = self
+            .send_set_enabled(false, None, true, true, HelperStop::ForRestore)
+            .await?;
         self.set_enabled_answer(answer).await.map(|_| ())
     }
 }
@@ -110,7 +112,7 @@ impl SupervisedModule {
         reset_budget: bool,
     ) -> Result<bool, SuperviseError> {
         let answer = self
-            .send_set_enabled(enabled, requester, reset_budget, false)
+            .send_set_enabled(enabled, requester, reset_budget, false, HelperStop::Keep)
             .await?;
         let applied = self.set_enabled_answer(answer).await?;
         self.end_update_hold();
@@ -125,7 +127,8 @@ impl SupervisedModule {
         requester: Option<Principal>,
         reset_budget: bool,
         for_update: bool,
-    ) -> Result<oneshot::Receiver<Result<bool, SuperviseError>>, SuperviseError> {
+        helper_stop: HelperStop,
+    ) -> Result<oneshot::Receiver<Result<EnabledOutcome, SuperviseError>>, SuperviseError> {
         if !enabled {
             self.inner.self_restart.forget();
         }
@@ -137,6 +140,7 @@ impl SupervisedModule {
                 enabled,
                 reset_budget,
                 for_update,
+                helper_stop,
                 reply: reply_tx,
             })
             .await
@@ -149,11 +153,42 @@ impl SupervisedModule {
     /// Whether a queued start or stop changed anything, once it has ended.
     pub(super) async fn set_enabled_answer(
         &self,
-        answer: oneshot::Receiver<Result<bool, SuperviseError>>,
+        answer: oneshot::Receiver<Result<EnabledOutcome, SuperviseError>>,
     ) -> Result<bool, SuperviseError> {
+        self.enabled_outcome(answer)
+            .await
+            .map(|outcome| outcome.applied)
+    }
+
+    pub(super) async fn enabled_outcome(
+        &self,
+        answer: oneshot::Receiver<Result<EnabledOutcome, SuperviseError>>,
+    ) -> Result<EnabledOutcome, SuperviseError> {
         answer.await.map_err(|_| SuperviseError::CommandClosed {
             module_id: self.inner.module_id.clone(),
         })?
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct EnabledOutcome {
+    pub(crate) applied: bool,
+    pub(crate) helpers: Option<subc_control::StopForUpdateHelpers>,
+}
+
+#[derive(Debug)]
+pub(super) enum HelperStop {
+    Keep,
+    End,
+    ForRestore,
+}
+
+impl From<bool> for EnabledOutcome {
+    fn from(applied: bool) -> Self {
+        Self {
+            applied,
+            helpers: None,
+        }
     }
 }
 
@@ -656,15 +691,16 @@ pub(super) async fn set_child_enabled_with_budget_policy(
 }
 
 /// Stop the module because its program is about to be replaced. Everybody is
-/// treated as in a restart: running work gets the module's own drain limit,
-/// clients are told that it comes back, and the hosts it carries live on. The
-/// second half of a restart is left out: only a request starts it again.
+/// treated as in a restart, except that an update to stored data tells the
+/// module to close the work of its carried hosts before they are ended. Only
+/// a request starts the module again.
 pub(super) async fn stop_child_for_update(
     spec: &ModuleSpec,
     runtime: &SupervisorRuntimeConfig,
     registry: &Registry,
     snapshot: &SharedSnapshot,
     child: &mut Option<SupervisedChild>,
+    end_helpers: bool,
 ) -> Result<bool, SuperviseError> {
     if !lock_snapshot(snapshot)?.enabled {
         return Ok(false);
@@ -674,15 +710,8 @@ pub(super) async fn stop_child_for_update(
         state.config_hold_daemon_initiated = false;
         state.config_hold_approval = None;
     })?;
-    let stop_notice = begin_forwarding_drain_if_configured(
-        spec,
-        runtime,
-        registry,
-        snapshot,
-        None,
-        RouteCloseReason::Restart,
-    )
-    .await?;
+    let stop_notice =
+        drain::begin_update_drain(spec, runtime, registry, snapshot, end_helpers).await?;
     if stop_notice == StopNotice::DaemonShutdown {
         return Err(SuperviseError::CommandClosed {
             module_id: spec.module_id.clone(),

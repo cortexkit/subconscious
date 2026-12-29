@@ -23,6 +23,9 @@
 
 use serde::{Deserialize, Serialize};
 
+/// A `server.describe` capability, not a handshake capability.
+pub const STOP_ENDS_HELPERS_CAPABILITY: &str = "stop-ends-helpers/v1";
+
 /// The update window `supervisor.stop_for_update` holds when the request names
 /// none: ten minutes.
 pub const STOP_FOR_UPDATE_DEFAULT_WITHIN_MS: u64 = 10 * 60 * 1000;
@@ -45,6 +48,10 @@ pub struct SupervisorStopForUpdateRequest {
     /// [`STOP_FOR_UPDATE_DEFAULT_WITHIN_MS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub within_ms: Option<u64>,
+    /// End the carried container and verify that it is empty before replying.
+    /// Send only if the daemon advertises [`STOP_ENDS_HELPERS_CAPABILITY`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub end_helpers: bool,
 }
 
 impl SupervisorStopForUpdateRequest {
@@ -57,7 +64,13 @@ impl SupervisorStopForUpdateRequest {
             op: StopForUpdateOp::StopForUpdate,
             module_id: module_id.into(),
             within_ms,
+            end_helpers: false,
         }
+    }
+
+    pub fn with_end_helpers(mut self, end_helpers: bool) -> Self {
+        self.end_helpers = end_helpers;
+        self
     }
 }
 
@@ -71,6 +84,9 @@ pub struct SupervisorStopForUpdateReply {
     pub applied: bool,
     /// The window's deadline in Unix milliseconds.
     pub until_ms: u64,
+    /// Proof reported only when `end_helpers` was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helpers: Option<StopForUpdateHelpers>,
 }
 
 impl SupervisorStopForUpdateReply {
@@ -80,8 +96,29 @@ impl SupervisorStopForUpdateReply {
             module_id: module_id.into(),
             applied,
             until_ms,
+            helpers: None,
         }
     }
+
+    pub fn with_helpers(mut self, helpers: Option<StopForUpdateHelpers>) -> Self {
+        self.helpers = helpers;
+        self
+    }
+
+    /// An older service can stop the leader without ending its helpers. Only a
+    /// typed acknowledgement for the requested module proves they are gone.
+    pub fn proves_helpers_ended(&self, module_id: &str) -> bool {
+        self.module_id == module_id && self.helpers.is_some()
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StopForUpdateHelpers {
+    /// There was a carried container and it was proven empty.
+    Ended,
+    /// There was no carried container to end.
+    None,
 }
 
 // A required, single-valued field both emits the op and refuses a missing or
@@ -121,5 +158,28 @@ mod tests {
             json!({"module_id": "m", "applied": true, "until_ms": 9})
         )
         .is_err());
+    }
+
+    #[test]
+    fn helper_proof_is_opt_in() {
+        let request = SupervisorStopForUpdateRequest::new("m", None).with_end_helpers(true);
+        let wire = json!({"op":"supervisor.stop_for_update","module_id":"m","end_helpers":true});
+        assert_eq!(serde_json::to_value(&request).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_value::<SupervisorStopForUpdateRequest>(wire).unwrap(),
+            request
+        );
+        for (proof, word) in [
+            (StopForUpdateHelpers::Ended, "ended"),
+            (StopForUpdateHelpers::None, "none"),
+        ] {
+            let reply = SupervisorStopForUpdateReply::new("m", false, 9).with_helpers(Some(proof));
+            let wire = json!({"op":"supervisor.stop_for_update","module_id":"m","applied":false,"until_ms":9,"helpers":word});
+            assert_eq!(serde_json::to_value(&reply).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<SupervisorStopForUpdateReply>(wire).unwrap(),
+                reply
+            );
+        }
     }
 }

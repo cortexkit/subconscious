@@ -389,7 +389,7 @@ impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
     fn stop_for_update(&mut self, module: &str) -> Result<StopAnswer, String> {
         match &self.module_control {
             Some(control) => control
-                .stop_for_update(module)
+                .stop_for_update(module, false)
                 .map_err(|error| error.failed(&format!("module stop {module}"))),
             None => self.stop(Some(module)).map(|()| StopAnswer::Stopped),
         }

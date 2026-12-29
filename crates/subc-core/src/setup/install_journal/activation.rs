@@ -53,6 +53,10 @@ pub(in crate::setup) enum StopAnswer {
     WasOff,
     /// The request was sent, and its answer got lost.
     Unknown,
+    /// An older service cannot prove that a carried container ended.
+    HelpersUnsupported,
+    /// The stop was sent, but did not prove that the helpers ended.
+    HelpersNotEnded,
 }
 
 pub(in crate::setup) trait Control {
@@ -259,6 +263,12 @@ pub(in crate::setup) fn stop_for_update(
                     "no answer to the stop of {module} for its update; it counts as stopped by the update"
                 ));
                 true
+            }
+            StopAnswer::HelpersUnsupported | StopAnswer::HelpersNotEnded => {
+                return Err(
+                    "CortexKit could not confirm that the programs the module started have ended."
+                        .into(),
+                );
             }
         }
     };

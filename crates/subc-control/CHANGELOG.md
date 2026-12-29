@@ -2,6 +2,7 @@
 
 ## 0.52.36
 
+- `supervisor.stop_for_update` accepts `end_helpers` on services that advertise `stop-ends-helpers/v1`, and reports whether the carried container was proven empty or there was none.
 - `supervisor.list` can say what a module is waiting for and how much time is left before restart. `supervisor.drain_now` shortens that wait without starting another restart.
 
 ## 0.52.35

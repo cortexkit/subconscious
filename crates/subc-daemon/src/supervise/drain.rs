@@ -1455,6 +1455,54 @@ pub(super) async fn begin_forwarding_drain_with(
     reason: RouteCloseReason,
     drain_limit: DrainLimit,
 ) -> Result<StopNotice, SuperviseError> {
+    begin_forwarding_drain_with_notice(
+        forwarding,
+        context,
+        snapshot,
+        enabled,
+        reason,
+        drain_limit,
+        None,
+    )
+    .await
+}
+
+pub(super) async fn begin_update_drain(
+    spec: &ModuleSpec,
+    runtime: &SupervisorRuntimeConfig,
+    registry: &Registry,
+    snapshot: &SharedSnapshot,
+    end_helpers: bool,
+) -> Result<StopNotice, SuperviseError> {
+    let Some(forwarding) = runtime.forwarding.as_ref() else {
+        return Ok(StopNotice::NotSent);
+    };
+    begin_forwarding_drain_with_notice(
+        forwarding,
+        ForwardingDrainContext {
+            spec,
+            runtime,
+            registry,
+            scope: DrainScope::Active,
+        },
+        snapshot,
+        None,
+        RouteCloseReason::Restart,
+        runtime.drain_limit,
+        end_helpers.then_some(RouteCloseReason::Disable),
+    )
+    .await
+}
+
+async fn begin_forwarding_drain_with_notice(
+    forwarding: &ForwardingTable,
+    context: ForwardingDrainContext<'_>,
+    snapshot: &SharedSnapshot,
+    enabled: Option<bool>,
+    reason: RouteCloseReason,
+    drain_limit: DrainLimit,
+    module_notice: Option<RouteCloseReason>,
+) -> Result<StopNotice, SuperviseError> {
     use crate::forwarding::{AcceptingDrainEnd, AcceptingDrainFinish};
     let ForwardingDrainContext {
         spec,
@@ -1526,7 +1574,15 @@ pub(super) async fn begin_forwarding_drain_with(
     if let Some((target, phase_ended)) = &mut accepting_drain {
         set_draining()?;
         info!(module_id = %spec.module_id, budget_ms = drain_timeout.as_millis() as u64, "module accepting drain began");
-        send_module_draining(&spec.module_id, reason, deadline_ms, target, false, true).await;
+        send_module_draining(
+            &spec.module_id,
+            module_notice.unwrap_or(reason),
+            deadline_ms,
+            target,
+            false,
+            true,
+        )
+        .await;
         let _ = tokio::time::timeout_at(drain_deadline, phase_ended.wait_for(|ended| *ended)).await;
     }
 
@@ -1558,7 +1614,7 @@ pub(super) async fn begin_forwarding_drain_with(
                 unix_ms_now().saturating_add(ACCEPTING_DRAIN_IN_FLIGHT_WINDOW.as_millis() as u64);
             send_module_draining(
                 &spec.module_id,
-                reason,
+                module_notice.unwrap_or(reason),
                 short_deadline,
                 &target,
                 false,
@@ -1612,7 +1668,7 @@ pub(super) async fn begin_forwarding_drain_with(
                     reason,
                 )
             } else {
-                reason
+                module_notice.unwrap_or(reason)
             };
             send_module_draining(
                 &spec.module_id,

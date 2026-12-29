@@ -1568,6 +1568,7 @@ impl ControlHandler {
         frame: Frame,
         module_id: String,
         within_ms: Option<u64>,
+        end_helpers: bool,
         requester: Principal,
     ) -> Result<Vec<Frame>, RouterError> {
         let within_ms = within_ms.unwrap_or(subc_control::STOP_FOR_UPDATE_DEFAULT_WITHIN_MS);
@@ -1595,7 +1596,11 @@ impl ControlHandler {
 
         self.route_outages.mark_operator_action(&module_id);
         let stop = module
-            .begin_stop_for_update(Duration::from_millis(within_ms), Some(requester))
+            .begin_stop_for_update(
+                Duration::from_millis(within_ms),
+                Some(requester),
+                end_helpers,
+            )
             .await;
         // Running work can get ten minutes. Until then only the operations on
         // this module wait, and not those on all others.
@@ -1605,8 +1610,21 @@ impl ControlHandler {
                 module_id: module_id.clone(),
             })
         });
-        let (applied, until_ms) = match stopped {
+        let (outcome, until_ms) = match stopped {
             Ok(stopped) => stopped,
+            Err(err @ crate::supervise::SuperviseError::HelpersNotEnded { remaining }) => {
+                self.capability_evaluator.wake_deadline_loop();
+                self.refresh_capability_requirements();
+                return Ok(vec![control_error_body_frame(
+                    &frame,
+                    ErrorBody {
+                        code: "helpers_not_ended".into(),
+                        message: err.to_string(),
+                        detail: remaining
+                            .map(|remaining| serde_json::json!({"remaining": remaining})),
+                    },
+                )?]);
+            }
             Err(err) => {
                 self.route_outages
                     .operator_action_ended_unrefused(&module_id);
@@ -1621,7 +1639,7 @@ impl ControlHandler {
                 )?]);
             }
         };
-        if !applied {
+        if !outcome.applied {
             self.route_outages
                 .operator_action_ended_unrefused(&module_id);
         }
@@ -1629,7 +1647,8 @@ impl ControlHandler {
         self.capability_evaluator.wake_deadline_loop();
         self.refresh_capability_requirements();
         let response =
-            subc_control::SupervisorStopForUpdateReply::new(module_id, applied, until_ms);
+            subc_control::SupervisorStopForUpdateReply::new(module_id, outcome.applied, until_ms)
+                .with_helpers(outcome.helpers);
         Ok(vec![control_response_body_frame(
             &frame,
             &response,

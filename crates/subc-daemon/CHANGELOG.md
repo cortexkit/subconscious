@@ -5,6 +5,7 @@
 - Connected Devices can read the approval list after take-over and receive a notice when a person's decision changes it.
 - Report whether the process behind a direct connection is confined to providers declaring `peer-confined/v1`.
 - Keep personal chats separate from managed scopes, and send their stamps only to providers that declare `scope-personal/v1`.
+- When a module is stopped to replace its data, CortexKit ends the programs it carries over a restart and checks that none are still running. A restore waits for the same check. Ordinary stops for an update still keep those programs running.
 - Listen for the kinds of work a module is finishing before restart. A client can end the wait early without asking for a second restart.
 
 ## 0.82.5

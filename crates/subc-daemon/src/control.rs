@@ -2407,6 +2407,7 @@ impl ControlHandler {
                 frame,
                 request.module_id,
                 request.within_ms,
+                request.end_helpers,
                 requester,
             )
             .await;

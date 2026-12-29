@@ -326,11 +326,105 @@ fn a_stop_for_an_update_falls_back_only_where_the_service_does_not_offer_it() {
         let control = ModuleControl::new(Some(&conn), "ck upgrade").unwrap();
         preflight(&control, &root).unwrap();
         assert!(control
-            .stop_for_update("first")
+            .stop_for_update("first", false)
             .is_ok_and(|answer| answer == meaning));
         drop(control);
         worker.join().unwrap();
     }
+}
+
+#[test]
+fn a_store_update_requires_both_advertisement_and_helper_proof() {
+    let reply =
+        json!({"op":"supervisor.stop_for_update","module_id":"first","applied":true,"until_ms":1});
+    let mut proved = reply.clone();
+    proved["helpers"] = json!("ended");
+    for (offers_proof, frame, reply, expected) in [
+        (
+            false,
+            FrameType::Response,
+            reply.clone(),
+            StopAnswer::HelpersUnsupported,
+        ),
+        (
+            true,
+            FrameType::Response,
+            reply,
+            StopAnswer::HelpersNotEnded,
+        ),
+        (true, FrameType::Response, proved, StopAnswer::Stopped),
+        (
+            true,
+            FrameType::Error,
+            json!({"code":"helpers_not_ended", "message":"Programs are still running."}),
+            StopAnswer::HelpersNotEnded,
+        ),
+    ] {
+        let root = ScratchDir::new("oc-stop-for-store-update");
+        let conn = root.join("connection.json");
+        let worker = script(&conn, &root.join("s.sock"), move |mut stream| {
+            Box::pin(async move {
+                auth(&mut stream, false, 0).await;
+                let capabilities = if offers_proof {
+                    json!(["stop-ends-helpers/v1"])
+                } else {
+                    json!([])
+                };
+                exchange(&mut stream, json!({"op":"server.describe"}), FrameType::Response,
+                    json!({"op":"server.describe", "subc_ops":["supervisor.stop_for_update"], "capabilities":capabilities})).await;
+                if offers_proof {
+                    list(&mut stream).await;
+                    exchange(&mut stream, json!({"op":"supervisor.stop_for_update","module_id":"first","within_ms":1_800_000,"end_helpers":true}), frame, reply).await;
+                }
+                assert!(
+                    read_frame(&mut stream).await.unwrap().is_none(),
+                    "a missing proof must not fall back to a plain stop"
+                );
+            })
+        });
+        let control = ModuleControl::new(Some(&conn), "ck upgrade").unwrap();
+        preflight(&control, &root).unwrap();
+        assert!(control
+            .stop_for_update("first", true)
+            .is_ok_and(|answer| answer == expected));
+        drop(control);
+        worker.join().unwrap();
+    }
+}
+
+#[test]
+fn undo_prefers_the_service_proof_and_only_uses_the_roster_when_it_cannot_answer() {
+    let root = ScratchDir::new("oc-undo-helpers");
+    let conn = root.join("connection.json");
+    let modules = std::collections::BTreeSet::from(["first".into()]);
+    let worker = script(&conn, &root.join("s.sock"), |mut stream| {
+        Box::pin(async move {
+            let description = json!({"op":"server.describe", "subc_ops":["supervisor.stop_for_update"], "capabilities":["stop-ends-helpers/v1"]});
+            exchange(
+                &mut stream,
+                json!({"op":"server.describe"}),
+                FrameType::Response,
+                description.clone(),
+            )
+            .await;
+            list(&mut stream).await;
+            auth(&mut stream, false, 0).await;
+            exchange(
+                &mut stream,
+                json!({"op":"server.describe"}),
+                FrameType::Response,
+                description,
+            )
+            .await;
+            list(&mut stream).await;
+            exchange(&mut stream, json!({"op":"supervisor.stop_for_update","module_id":"first","within_ms":1_800_000,"end_helpers":true}), FrameType::Response,
+                json!({"op":"supervisor.stop_for_update","module_id":"first","applied":true,"until_ms":1,"helpers":"ended"})).await;
+            assert!(read_frame(&mut stream).await.unwrap().is_none());
+        })
+    });
+    assert!(stop_helpers_for_undo(Some(&conn), &modules).unwrap());
+    worker.join().unwrap();
+    assert!(!stop_helpers_for_undo(Some(&conn), &modules).unwrap());
 }
 
 #[test]

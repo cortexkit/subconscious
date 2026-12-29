@@ -18,7 +18,6 @@ pub(crate) struct CarriedContainment {
     end_log: Mutex<Option<ContainerEnd>>,
     #[cfg(unix)]
     counters: crate::observability::DaemonCounters,
-    #[cfg(unix)]
     cleanup_block: Mutex<Option<crate::live_children::RetainedReason>>,
     #[cfg(all(test, unix))]
     group_signals: Mutex<Option<Arc<Mutex<Vec<rustix::process::Signal>>>>>,
@@ -378,6 +377,12 @@ impl CarriedContainment {
     }
 
     fn release_roster(&self) {
+        #[cfg(windows)]
+        if self.terminal_block().is_some() {
+            // Until the job is known empty, keep its identity in the durable
+            // roster as well as its handle in the running supervisor.
+            return;
+        }
         let guard = self.roster.lock().unwrap_or_else(|p| p.into_inner()).take();
         #[cfg(unix)]
         // Retaining can wait for a record write. Shutdown's hard kill must
@@ -386,7 +391,7 @@ impl CarriedContainment {
             .cleanup_block
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .take();
+            .clone();
         #[cfg(unix)]
         if let Some(reason) = reason {
             if let Some(guard) = guard {
@@ -669,7 +674,10 @@ impl CarriedContainment {
                 self.end_cgroup(placement, path).await;
             }
             #[cfg(windows)]
-            Resource::Job(_) => self.hard_kill(),
+            Resource::Job(_) => {
+                self.hard_kill();
+                self.await_empty_job().await;
+            }
         }
         self.finish_end_log();
         self.release_roster();
@@ -679,17 +687,45 @@ impl CarriedContainment {
     }
 
     pub(crate) fn finish_end_log(&self) {
-        #[cfg(unix)]
-        {
-            let retained = self.cleanup_block.lock().unwrap_or_else(|p| p.into_inner());
-            if retained
-                .as_ref()
-                .is_some_and(crate::live_children::RetainedReason::blocks_fresh_copy)
-            {
-                self.update_end_log(|end| end.failed = true);
-            }
+        if self.terminal_block().is_some() {
+            self.update_end_log(|end| end.failed = true);
         }
         self.log_end();
+    }
+
+    fn terminal_block(&self) -> Option<crate::live_children::RetainedReason> {
+        self.cleanup_block
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .filter(|reason| reason.blocks_fresh_copy())
+            .cloned()
+    }
+
+    #[cfg(windows)]
+    fn job_members(&self, deadline: std::time::Instant) -> std::io::Result<Vec<u32>> {
+        self.job()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .query()?
+            .process_ids(deadline)
+    }
+
+    #[cfg(windows)]
+    async fn await_empty_job(&self) {
+        use crate::live_children::{RetainedReason, SweepBounds};
+        let deadline = std::time::Instant::now() + SweepBounds::default().kill_bound;
+        let reason = loop {
+            match self.job_members(deadline) {
+                Ok(pids) if pids.is_empty() => break None,
+                Ok(pids) if std::time::Instant::now() >= deadline => {
+                    break Some(RetainedReason::ContainerSurvivors(pids));
+                }
+                Ok(_) => sleep(Duration::from_millis(10)).await,
+                Err(error) => break Some(RetainedReason::ContainerUnverifiable(error.to_string())),
+            }
+        };
+        *self.cleanup_block.lock().unwrap_or_else(|p| p.into_inner()) = reason;
     }
 
     #[cfg(unix)]
@@ -745,9 +781,77 @@ pub(super) fn note_end_reason(slot: &Slot, reason: ContainerEndReason) {
 }
 
 pub(super) async fn terminate(slot: &Slot) {
+    let _ = terminate_and_report(slot).await;
+}
+
+async fn terminate_and_report(slot: &Slot) -> (bool, Option<crate::live_children::RetainedReason>) {
     let owned = slot.lock().unwrap_or_else(|p| p.into_inner()).take();
-    if let Some(container) = owned {
-        container.terminate().await;
+    let Some(container) = owned else {
+        return (false, None);
+    };
+    #[cfg(windows)]
+    if container
+        .terminated
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        container.hard_kill();
+        container.await_empty_job().await;
+    }
+    container.terminate().await;
+    let blocked = container.terminal_block();
+    #[cfg(windows)]
+    if blocked.is_some() {
+        // Keep the handle to this exact job so no fresh job can hide survivors.
+        *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(container);
+    }
+    (true, blocked)
+}
+
+pub(super) async fn end_helpers(
+    roster: &ChildRoster,
+    spec: &ModuleSpec,
+) -> Result<subc_control::StopForUpdateHelpers, SuperviseError> {
+    use crate::live_children::RetainedReason;
+    use subc_control::StopForUpdateHelpers;
+    let (had_container, blocked) = terminate_and_report(&roster.containment).await;
+    if (spec.carry_containment || had_container) && roster.recovery_block().is_some() {
+        return Err(SuperviseError::HelpersNotEnded { remaining: None });
+    }
+    if let Some(reason) = blocked.or_else(|| {
+        roster
+            .previous_instance(&spec.module_id)
+            .map(|(_, reason)| reason)
+    }) {
+        let remaining = match reason {
+            RetainedReason::ContainerSurvivors(pids) => Some(pids.len()),
+            _ => None,
+        };
+        return Err(SuperviseError::HelpersNotEnded { remaining });
+    }
+    Ok(if had_container {
+        StopForUpdateHelpers::Ended
+    } else {
+        StopForUpdateHelpers::None
+    })
+}
+
+#[cfg(windows)]
+pub(crate) fn retained_job(slot: &Slot) -> Option<crate::live_children::RetainedReason> {
+    let mut slot = slot.lock().unwrap_or_else(|p| p.into_inner());
+    let container = slot.as_ref()?;
+    let reason = container.terminal_block()?;
+    if container
+        .job_members(std::time::Instant::now() + Duration::from_millis(10))
+        .is_ok_and(|pids| pids.is_empty())
+    {
+        *container
+            .cleanup_block
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+        slot.take();
+        None
+    } else {
+        Some(reason)
     }
 }
 
@@ -1189,6 +1293,7 @@ fn adopt_suspended_job(
 ) -> Result<Arc<CarriedContainment>, SuperviseError> {
     let owned = Arc::new(CarriedContainment {
         module_id: spec.module_id.clone(),
+        cleanup_block: Mutex::new(None),
         resource: Resource::Job(
             child
                 .job

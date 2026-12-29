@@ -925,6 +925,10 @@ pub(super) fn execute_with<'a>(
 }
 
 impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
+    fn defer_unchanged_part(&self, target: UpgradeTarget) -> bool {
+        self.inner.defer_unchanged_part(target)
+    }
+
     fn module_control_stopped(&self) -> bool {
         self.inner.module_control_stopped()
     }

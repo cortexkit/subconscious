@@ -141,6 +141,11 @@ impl Windows {
         let plan = &update.snapshot;
         let mut how = How {
             person_stopped: env.person_stopped_for_upgrade()?,
+            carried_stores: if plan.restored.is_none() {
+                env.carrying_modules(&update.modules_with_stores_to_put_back())?
+            } else {
+                Default::default()
+            },
             ..How::default()
         };
         if !how.person_stopped {
@@ -149,6 +154,7 @@ impl Windows {
             // An undo that was cut off finishes the simple way.
             how.takes_back = !plan.put_back_began
                 && plan.restored.is_none()
+                && how.carried_stores.is_empty()
                 && how.earlier.as_ref().is_some_and(|it| env.takes_back(it));
         }
         Ok(how)
@@ -257,6 +263,7 @@ impl Windows {
             person_stopped,
             earlier,
             takes_back,
+            carried_stores,
         } = match update {
             Some(update) => {
                 let how = self.how_to_undo(update, env)?;
@@ -295,7 +302,10 @@ impl Windows {
         }
         check_state(&current, env)?;
         let data = env.roster().map_err(|error| {
-            let message = error.message.clone();
+            let message = carried_stores.first().map_or_else(
+                || error.message.clone(),
+                |module| crate::setup::owner_control::undo_helpers_unproven(module),
+            );
             result.report.roster_error = Some(error);
             message
         })?;
@@ -343,6 +353,17 @@ impl Windows {
                 Asked::NotConfirmed => return Err(in_place::NOT_CONFIRMED.into()),
             },
         };
+        if !carried_stores.is_empty() {
+            if person_stopped && !matches!(stack.daemon_live(), Ok(false)) {
+                placement::remove_empty_homes(&current);
+                return Err(crate::setup::owner_control::undo_helpers_unproven(
+                    carried_stores.first().unwrap(),
+                ));
+            }
+            stack
+                .stop_helpers_for_undo(&carried_stores)
+                .inspect_err(|_| placement::remove_empty_homes(&current))?;
+        }
         env.checkpoint("before-revert-start")?;
         let owner = env.owner()?;
         // Append rereads the count under this lock, without truncating a torn
@@ -681,6 +702,7 @@ struct How {
     person_stopped: bool,
     earlier: Option<in_place::Earlier>,
     takes_back: bool,
+    carried_stores: std::collections::BTreeSet<String>,
 }
 
 impl How {
@@ -884,6 +906,12 @@ fn append(locked: &mut Locked, record: Record, result: &mut RevertResult) -> Res
 }
 
 trait Environment {
+    fn carrying_modules(
+        &self,
+        _modules: &std::collections::BTreeSet<String>,
+    ) -> Result<std::collections::BTreeSet<String>, String> {
+        Ok(Default::default())
+    }
     fn platform(&self) -> RuntimePlatform;
     fn confirm(&self, text: &str) -> Result<(), String>;
     fn lock(&self) -> Result<Box<dyn StackOps + '_>, String>;
@@ -944,6 +972,12 @@ trait Environment {
 }
 
 trait StackOps {
+    fn stop_helpers_for_undo(
+        &self,
+        _modules: &std::collections::BTreeSet<String>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
     fn stop(&self, intent: StopIntent) -> StackResult;
     fn daemon_live(&self) -> Result<bool, Box<StackResult>>;
     fn running_health(&self) -> StackResult;
@@ -967,6 +1001,18 @@ struct System<'a> {
 }
 
 impl Environment for System<'_> {
+    fn carrying_modules(
+        &self,
+        modules: &std::collections::BTreeSet<String>,
+    ) -> Result<std::collections::BTreeSet<String>, String> {
+        if modules.is_empty() {
+            return Ok(Default::default());
+        }
+        self.stack
+            .as_ref()
+            .map_err(Clone::clone)?
+            .carrying_modules(modules)
+    }
     fn progress(&self, step: UndoStep) {
         (self.progress)(step);
     }
@@ -1143,6 +1189,12 @@ impl StackOps for FixtureStack<'_> {
 }
 
 impl StackOps for LockedStack<'_> {
+    fn stop_helpers_for_undo(
+        &self,
+        modules: &std::collections::BTreeSet<String>,
+    ) -> Result<(), String> {
+        self.stop_helpers_for_undo(modules)
+    }
     fn stop(&self, intent: StopIntent) -> StackResult {
         self.stop(
             stack::STOP_TIMEOUT,

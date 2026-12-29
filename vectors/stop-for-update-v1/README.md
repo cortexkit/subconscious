@@ -8,6 +8,7 @@ invented.
 | --- | --- |
 | `stop-for-update.jsonl` | A request with no `within_ms`, which takes the daemon's ten-minute default, and its reply. |
 | `stop-for-update-within.jsonl` | A request for a five-minute window and its reply. |
+| `stop-ends-helpers.jsonl` | A stop that asks CortexKit to end the carried container and a reply that proves it is empty. |
 | `route-open-updating.error.json` | The ERROR body for a `route.open` to the stopped module while the window is open: `target_unavailable` with `detail.expected_back: true`, `detail.reason: "updating"` and `detail.until_ms`. |
 
 Each `.jsonl` file has two lines: the client control request body and its reply

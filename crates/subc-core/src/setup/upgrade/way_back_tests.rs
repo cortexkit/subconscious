@@ -278,6 +278,70 @@ exit 1
     }
 }
 
+fn declare_carried_writers(world: &World) {
+    let path = &world.fixture.backend.config_path;
+    let mut document: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    document["modules"]["aft"] = json!({
+        "program": world.fixture.root.join("bin/ck-aft"), "carry_containment": true
+    });
+    fs::write(path, document.to_string()).unwrap();
+}
+
+#[test]
+fn store_update_without_helper_proof_leaves_program_and_store_unchanged() {
+    let world = World::new();
+    declare_carried_writers(&world);
+    let program = world.fixture.root.join("bin/ck-aft");
+    let store = world.fixture.root.join("data/cortexkit/aft/state.db");
+    let before = (fs::read(&program).unwrap(), fs::read(&store).unwrap());
+    world.update(Keeps::Backup, |plan, mut backend| {
+        let failure = execute_upgrade(plan, &mut backend).unwrap_err();
+        assert!(
+            failure
+                .reason
+                .contains("wasn't updated: this version of CortexKit can't check"),
+            "{failure:?}"
+        );
+        assert_eq!(fs::read(&program).unwrap(), before.0);
+        assert_eq!(fs::read(&store).unwrap(), before.1);
+    });
+}
+
+#[test]
+fn helper_proof_is_planned_only_for_carrying_modules_with_a_changed_store() {
+    for (carries, changed) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut world = World::new();
+        if carries {
+            declare_carried_writers(&world);
+        }
+        let plan = world.plan();
+        let backend = &mut world.fixture.backend;
+        if !changed {
+            backend.assets = ReleaseUpgradeAssetFetcher::from_index(
+                serde_json::from_value(json!({
+                    "schema": 1, "channel": "alpha", "generated_at_ms": 0,
+                    "components":{"aft":{"release":"v0.2.0","version":"0.2.0","stores":{"state.db":1}}}
+                })).unwrap()
+            );
+        }
+        let targets = backend.targets.values().cloned().collect::<Vec<_>>();
+        let backup = upgrade_backup::plan_backup_at(
+            world.fixture.root.path().to_owned(),
+            &backend.inventory,
+            &plan,
+            &targets,
+            &backend.assets.signed_index().index,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            backup.helpers_before_stores().contains("aft"),
+            carries && changed
+        );
+    }
+}
+
 impl After {
     pub(in crate::setup) fn data(&self, name: &str) -> PathBuf {
         self.root.join("data/cortexkit/aft").join(name)

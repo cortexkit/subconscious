@@ -2488,6 +2488,17 @@ fn copy_executable(from: &std::path::Path, to: &std::path::Path) {
 #[cfg(unix)]
 #[tokio::test]
 async fn carried_holder_survives_a_real_hello_reload() {
+    check_carried_holder_after_real_hello_reload(false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn carried_holder_survives_a_program_update_but_not_a_store_update() {
+    check_carried_holder_after_real_hello_reload(true).await;
+}
+
+#[cfg(unix)]
+async fn check_carried_holder_after_real_hello_reload(end_for_store_update: bool) {
     struct OwnedHolder {
         process: subc_os::Process,
         birth: u64,
@@ -2506,9 +2517,10 @@ async fn carried_holder_survives_a_real_hello_reload() {
             }
         }
     }
-    let server = TestServer::start().await;
-    let supervisor = supervisor(&server, 3, Duration::from_millis(10))
-        .with_forwarding(Arc::clone(&server.forwarding));
+    let SpawnEventHarness {
+        server, supervisor, ..
+    } = SpawnEventHarness::start("carried-real-hello", None).await;
+    let supervisor = supervisor.with_forwarding(Arc::clone(&server.forwarding));
     let holder_path = server.temp_dir.join("carried-socket-holder.pid");
     let module_id = "carried-real-hello-reload";
     let mut spec = stub_spec(
@@ -2573,6 +2585,55 @@ async fn carried_holder_survives_a_real_hello_reload() {
         pid
     );
     assert_eq!(subc_os::process_group::pgid(pid).unwrap(), original.pid);
+    if end_for_store_update {
+        use subc_control::{
+            StopForUpdateHelpers, SupervisorStopForUpdateReply, SupervisorStopForUpdateRequest,
+        };
+        let mut client = connect_authed_client(&server.connection_file_path)
+            .await
+            .unwrap();
+        for (corr, end_helpers, applied, helpers) in [
+            (1, false, true, None),
+            (2, true, false, Some(StopForUpdateHelpers::Ended)),
+        ] {
+            let body = serde_json::to_vec(
+                &SupervisorStopForUpdateRequest::new(module_id, None).with_end_helpers(end_helpers),
+            )
+            .unwrap();
+            let request = subc_protocol::Frame::build(
+                FrameType::Request,
+                Flags::new(false, Priority::Interactive, false),
+                0,
+                0,
+                corr,
+                body,
+            )
+            .unwrap();
+            write_frame(&mut client, &request).await.unwrap();
+            client.flush().await.unwrap();
+            let reply = timeout(Duration::from_secs(10), read_frame(&mut client))
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(reply.header.corr, corr);
+            assert_eq!(
+                reply.header.ty,
+                FrameType::Response,
+                "{}",
+                String::from_utf8_lossy(&reply.body)
+            );
+            let reply: SupervisorStopForUpdateReply = serde_json::from_slice(&reply.body).unwrap();
+            assert_eq!(reply.applied, applied);
+            assert_eq!(reply.helpers, helpers);
+            assert_eq!(
+                holder.alive(),
+                !end_helpers,
+                "a proof must be sent only after the holder exited"
+            );
+        }
+        return;
+    }
     module.stop().await.unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while holder.alive() {

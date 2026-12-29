@@ -1316,6 +1316,31 @@ pub enum UpgradeOperation {
 }
 
 impl UpgradeOperation {
+    pub(super) const fn target(&self) -> Option<UpgradeTarget> {
+        match self {
+            Self::ObservePlatform => None,
+            Self::ConfigureMessageHub { target }
+            | Self::AddRegistrationChannel { target }
+            | Self::RepairDesktop { target }
+            | Self::GrantMessageKeys { target }
+            | Self::ConfigureMessageBus { target }
+            | Self::DownloadAndVerify { target }
+            | Self::CreateRollbackCopy { target }
+            | Self::StopModule { target }
+            | Self::ReplaceDestination { target }
+            | Self::WarmExecute { target }
+            | Self::RefreshPlexusCatalog { target }
+            | Self::InitiateModuleRestart { target }
+            | Self::StartModule { target }
+            | Self::PollModuleRestartCompletion { target }
+            | Self::RestartDaemonViaServiceManager { target }
+            | Self::PollDaemonServiceReady { target }
+            | Self::PostVerify { target }
+            | Self::InstallLocalMcp { target }
+            | Self::KeepApp { target } => Some(*target),
+        }
+    }
+
     pub const fn mutates(&self) -> bool {
         !matches!(self, Self::ObservePlatform)
     }

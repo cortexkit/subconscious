@@ -467,6 +467,7 @@ impl ControlHandler {
         }
         capabilities.push(super::server_describe::CAP_HUB_COMMANDS.to_string());
         capabilities.push(super::server_describe::CAP_OPERATOR_PROMPT_SETUP.to_string());
+        capabilities.push(subc_control::STOP_ENDS_HELPERS_CAPABILITY.into());
         if capabilities
             .iter()
             .any(|capability| capability == subc_control::config::CONFIG_SETTINGS_CAPABILITY)

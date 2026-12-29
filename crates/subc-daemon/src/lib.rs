@@ -135,8 +135,9 @@ pub use control::{
 };
 pub use identity::{IdentityError, ProjectRootId, RequestIdentity, SessionId};
 pub use live_children::{
-    read_live_children_roster, ContainerIdentity, ExecutableIdentity, LiveChild,
-    LiveChildrenRoster, RecordReadError, RetainedReason,
+    quarantine_block as live_children_quarantine_reason, read_live_children_roster,
+    ContainerIdentity, ExecutableIdentity, LiveChild, LiveChildrenRoster, RecordReadError,
+    RetainedReason,
 };
 pub use observability::{ConnectedClients, DaemonCounters};
 pub use registry::{ChannelState, ConnectionId, ModuleRegistration, Registry, RegistryError};

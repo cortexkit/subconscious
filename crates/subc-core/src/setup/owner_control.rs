@@ -13,7 +13,7 @@ use serde_json::Value;
 use subc_control::{
     operator_prompt::NOT_AUTHENTICATED, ClientControlRequest as Request,
     SupervisorAuthorizeModuleControlReply, SupervisorAuthorizeModuleControlRequest,
-    SupervisorStopForUpdateRequest,
+    SupervisorStopForUpdateReply, SupervisorStopForUpdateRequest, STOP_ENDS_HELPERS_CAPABILITY,
 };
 use subc_protocol::{error_codes, ErrorBody, Flags, Frame, FrameType, Priority};
 use subc_transport::{
@@ -486,11 +486,15 @@ impl ModuleControl {
     /// answers when the module has ended, which can take longer than this waits,
     /// so the caller has to look whether it runs. Only the answer says who has
     /// stopped it: the person can have done it just before.
-    pub(super) fn stop_for_update(&self, module: &str) -> Result<StopAnswer, StepError> {
+    pub(super) fn stop_for_update(
+        &self,
+        module: &str,
+        end_helpers: bool,
+    ) -> Result<StopAnswer, StepError> {
         let mut session = self.session.lock().expect("module control state");
-        self.block(session.stop_for_update(module, self.rerun))
+        self.block(session.stop_for_update(module, self.rerun, end_helpers))
             .or_else(|error| {
-                if error.exit == TIMED_OUT {
+                if error.exit == TIMED_OUT && !end_helpers {
                     Ok(StopAnswer::Unknown)
                 } else {
                     Err(error)
@@ -781,6 +785,7 @@ impl Session {
         &mut self,
         module: &str,
         rerun: &str,
+        end_helpers: bool,
     ) -> Result<StopAnswer, StepError> {
         let read = |answer: Value| match answer["applied"].as_bool() {
             Some(true) => StopAnswer::Stopped,
@@ -796,6 +801,27 @@ impl Session {
             ops.iter()
                 .any(|op| op == SupervisorStopForUpdateRequest::OP)
         });
+        let timeout = if end_helpers {
+            if !offered
+                || !service["capabilities"]
+                    .as_array()
+                    .is_some_and(|caps| caps.iter().any(|cap| cap == STOP_ENDS_HELPERS_CAPABILITY))
+            {
+                return Ok(StopAnswer::HelpersUnsupported);
+            }
+            let list = client
+                .request(Request::SupervisorList {}, CONTROL_RESPONSE_TIMEOUT)
+                .await?;
+            module_rows(&list)
+                .iter()
+                .find(|row| row["module_id"].as_str() == Some(module))
+                .and_then(|row| row["drain_timeout_ms"].as_u64())
+                .map(Duration::from_millis)
+                .unwrap_or(subc_daemon::DEFAULT_ACCEPTING_DRAIN_TIMEOUT)
+                .saturating_add(Duration::from_secs(5))
+        } else {
+            CONTROL_RESPONSE_TIMEOUT
+        };
         if !offered {
             let request = Request::SupervisorSetEnabled {
                 module_id: module.into(),
@@ -811,12 +837,30 @@ impl Session {
         let within = Some(subc_control::STOP_FOR_UPDATE_MAX_WITHIN_MS);
         let answer = client
             .request(
-                SupervisorStopForUpdateRequest::new(module, within),
-                CONTROL_RESPONSE_TIMEOUT,
+                SupervisorStopForUpdateRequest::new(module, within).with_end_helpers(end_helpers),
+                timeout,
             )
             .await;
         match answer {
+            Ok(answer) if end_helpers => Ok(
+                match serde_json::from_value::<SupervisorStopForUpdateReply>(answer) {
+                    Ok(reply) if reply.proves_helpers_ended(module) => {
+                        if reply.applied {
+                            StopAnswer::Stopped
+                        } else {
+                            StopAnswer::WasOff
+                        }
+                    }
+                    _ => StopAnswer::HelpersNotEnded,
+                },
+            ),
             Ok(answer) => Ok(read(answer)),
+            Err(RpcError::Refusal(Some(body), _))
+                if end_helpers && body.code == "helpers_not_ended" =>
+            {
+                Ok(StopAnswer::HelpersNotEnded)
+            }
+            Err(RpcError::Timeout(_)) if end_helpers => Ok(StopAnswer::HelpersNotEnded),
             Err(RpcError::Timeout(_)) => Ok(StopAnswer::Unknown),
             Err(error) => Err(error.into()),
         }
@@ -980,6 +1024,70 @@ fn module_control_in_layer(bytes: &[u8]) -> Result<bool, String> {
 
 pub(crate) fn update_undo_needs_confirmation(connection: Option<&Path>) -> bool {
     service_setting(connection, "confirm_update_undo") != Some(false)
+}
+
+/// A service reply is better than a disk record: the service still owns the
+/// container it is checking. A missing reply allows the caller to inspect the
+/// durable roster; an explicit refusal is not an invitation to bypass it.
+pub(crate) fn stop_helpers_for_undo(
+    connection: Option<&Path>,
+    modules: &std::collections::BTreeSet<String>,
+) -> Result<bool, String> {
+    let owner = ModuleControl::new(connection, "ck upgrade --undo")?;
+    let enabled = {
+        let answered = owner.block(async {
+            let found = connection_file::discover(connection).ok()?;
+            let mut client = Client::connect(&found.path).await.ok()?;
+            client
+                .request(Request::ServerDescribe {}, CONTROL_RESPONSE_TIMEOUT)
+                .await
+                .ok()?;
+            let enabled = client
+                .request(Request::SupervisorList {}, CONTROL_RESPONSE_TIMEOUT)
+                .await
+                .ok()?;
+            Some((found.path, client, enabled))
+        });
+        let Some((path, client, enabled)) = answered else {
+            return Ok(false);
+        };
+        let mut session = owner.session.lock().expect("module control state");
+        session.path = Some(path);
+        session.client = Some(client);
+        enabled
+    };
+    let mut stopped = Vec::new();
+    for module in modules {
+        match owner.stop_for_update(module, true) {
+            Ok(StopAnswer::Stopped) => stopped.push(module),
+            Ok(StopAnswer::WasOff) => {}
+            result => {
+                if matches!(
+                    result,
+                    Ok(StopAnswer::Unknown | StopAnswer::HelpersNotEnded)
+                ) && module_rows(&enabled).iter().any(|row| {
+                    row["module_id"].as_str() == Some(module.as_str())
+                        && row["enabled"].as_bool() == Some(true)
+                }) {
+                    stopped.push(module);
+                }
+                for previous in stopped {
+                    let _ = owner.set_enabled(previous, true);
+                }
+                let mut reason = undo_helpers_unproven(module);
+                if matches!(result, Ok(StopAnswer::HelpersUnsupported)) {
+                    reason.push_str(" This version of CortexKit cannot check the programs itself.");
+                }
+                return Err(reason);
+            }
+        }
+    }
+    Ok(true)
+}
+
+pub(crate) fn undo_helpers_unproven(module: &str) -> String {
+    let name = super::Component::module_name(None, module);
+    format!("Nothing was undone: CortexKit could not confirm that the programs {name} had started have ended. Close those programs or restart this computer, then run ck upgrade --undo again.")
 }
 
 /// Whether the service asks the person before it stops or starts a module. A

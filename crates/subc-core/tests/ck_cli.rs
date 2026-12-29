@@ -3423,7 +3423,7 @@ fn setup_core_drift_floor_refusal_is_actionable_and_never_mutates() {
         assert_exit(&output, 1);
         assert_eq!(
             text(&output.stdout),
-            "aft needs CortexKit 0.17.20 or later; CortexKit 0.17.19 is installed. Run `ck upgrade` first.\n"
+            "Agent Foundational Toolkit needs CortexKit 0.17.20 or later; CortexKit 0.17.19 is installed. Run `ck upgrade` first.\n"
         );
         assert_eq!(fs::read(&config_path).unwrap(), config_bytes);
         assert_eq!(fs::read(&manifest_path).unwrap(), manifest_before);

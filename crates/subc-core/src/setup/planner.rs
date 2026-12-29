@@ -3844,7 +3844,7 @@ mod tests {
         )));
         assert!(preview_plan.outcomes.iter().any(|outcome| {
             outcome.to_string()
-                == "refusal: aft needs CortexKit 0.17.20 or later; CortexKit 0.17.19 is installed. Run `ck upgrade` first."
+                == "refusal: Agent Foundational Toolkit needs CortexKit 0.17.20 or later; CortexKit 0.17.19 is installed. Run `ck upgrade` first."
         }));
 
         let mut preview_executor = RecordingExecutor::default();
@@ -3928,7 +3928,7 @@ mod tests {
         )));
         assert!(plan.outcomes.iter().any(|outcome| {
             outcome.to_string().contains(
-                "aft needs CortexKit 0.17.20 or later, but the installed CortexKit version could not be read",
+                "Agent Foundational Toolkit needs CortexKit 0.17.20 or later, but the installed CortexKit version could not be read",
             )
         }));
     }
@@ -4014,7 +4014,7 @@ mod tests {
             .expect("configuration refusal");
         assert_eq!(
             reason,
-            "core settings need review. See the log, then try again."
+            "CortexKit settings need review. See the log, then try again."
         );
         assert!(!reason.contains(RAW));
     }
@@ -4502,7 +4502,7 @@ mod tests {
         assert!(plan.is_authorized(), "other targets must remain executable");
         assert!(plan.outcomes.iter().any(|outcome| {
             outcome.to_string()
-                == "refusal: aft needs CortexKit 0.18.0 or later, but the plan leaves CortexKit 0.17.34"
+                == "refusal: Agent Foundational Toolkit needs CortexKit 0.18.0 or later, but the plan leaves CortexKit 0.17.34"
         }));
     }
 
@@ -4595,7 +4595,7 @@ mod tests {
         assert!(!updates_target(&below_plan, upgrade_target("ck-aft")));
         assert!(below_plan.outcomes.iter().any(|outcome| {
             outcome.to_string().contains(
-                "aft needs CortexKit 0.17.20 or later, but the plan leaves CortexKit 0.17.19",
+                "Agent Foundational Toolkit needs CortexKit 0.17.20 or later, but the plan leaves CortexKit 0.17.19",
             )
         }));
 

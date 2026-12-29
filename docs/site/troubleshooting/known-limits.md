@@ -94,6 +94,10 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Large updates on Linux with 4 GB of memory.** Where `/tmp` is in memory, as on Ubuntu 26.04 and Fedora, a large update from core 0.25.53 or older can stop with "The download failed, so nothing was changed". Your network is fine. Run `TMPDIR=/var/tmp ck upgrade --backup` instead. Later versions keep their downloads on the disk.
 
+**Alfonso says "There is a newer version now", but shows the same versions.** Any part that is published while you look at the update renews the list, and then CortexKit refuses your press. Nothing was changed. Press **Update** again. This ends after CortexKit 0.25.63.
+
+**CortexKit is slow on Windows.** Windows starts it with a lower priority than your other programs, so starts and commands take longer, above all while the computer is busy. This ends after CortexKit 0.25.63.
+
 ## Networks
 
 **Antivirus programs and company networks that inspect encrypted connections.** CortexKit works there when the inspecting program's certificate is on your computer's own list, but whoever runs the inspection can read what CortexKit sends to the internet, including your sign-ins. See [Company networks and antivirus programs](./inspected-connections.md).
@@ -181,6 +185,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **Shutting the computer down while an answer is being written.** It goes on by itself only if CortexKit starts again within an hour. After that, send a message such as "go on".
 
 **An approval that a Claude Code chat waits for.** It ends after about 28 hours, and the chat goes on without it. In the other programs it waits.
+
+**Coding workers on Windows.** A Fonso can't start a coding worker in a project that is a Git repository: the start ends with `not_canonical`, and `ck projects approve` doesn't help. The Fonso can still edit the files itself. Agent Coordination repairs this after 0.1.10.
 
 ## Archiving and retiring a Fonso
 

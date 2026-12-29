@@ -236,7 +236,7 @@ fn a_plan_can_run_when_only_the_second_signature_proves_the_index() {
 }
 
 #[test]
-fn a_successful_upgrade_empties_the_download_cache_but_checks_leave_it_alone() {
+fn a_successful_upgrade_removes_the_download_cache_but_checks_leave_it_alone() {
     let install = Install::new();
     let index = release_with_app(true);
     let cache = install.root.join("release-archives");
@@ -258,7 +258,7 @@ fn a_successful_upgrade_empties_the_download_cache_but_checks_leave_it_alone() {
         .unwrap();
     assert_exit(&output, 0);
     assert!(install.companion().is_file());
-    assert_eq!(fs::read_dir(cache).unwrap().count(), 0);
+    assert!(!cache.exists());
 }
 
 #[test]

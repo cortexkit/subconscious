@@ -86,10 +86,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Work that runs during your first update on Windows.** The update from CortexKit 0.25.47 or older ends the tool calls that are running at that moment. The Fonso notices and can try again. Later updates and restarts let them finish first.
 
-**Going back from Third-Party Harnesses 0.1.1 to 0.1.0.** `ck upgrade --undo` works. A message or an answer that waits for your plan's reset ends with it, and you send it again.
-
-**Going back to a version that doesn't know a setting.** After `ck upgrade --undo`, a part skips settings it doesn't know and uses the rest. Alfonso, `ck config status`, and `ck doctor` name the file and setting. You don't need to remove the line to use the older version. If you approved the setting with a version that knew it, it counts again when that version returns.
-
 **Linux before 6.5.** When the CortexKit service updates itself there, its modules start again instead of going on without a pause. On newer kernels they keep running.
 
 **Large updates on Linux with 4 GB of memory.** Where `/tmp` is in memory, as on Ubuntu 26.04 and Fedora, a large update from core 0.25.53 or older can stop with "The download failed, so nothing was changed". Your network is fine. Run `TMPDIR=/var/tmp ck upgrade --backup` instead. Later versions keep their downloads on the disk.
@@ -135,8 +131,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **Joining two computers that were each used on their own.** From then on, the main computer's list of installed plugins, skills and personas counts for both, even when Alfonso says that nothing is deleted. Your Fonsos keep the persona that they have. A plugin that only the other computer had is gone, with its connection and your permissions for it. When you install it again on that computer, your sign-in is still there, and you choose again which Fonsos may use it. To hire new Fonsos with a persona that only the other computer had, install it again, too. With Agent Coordination 0.1.10 or older, such a Fonso became a Software Head: choose its persona again on its page.
 
 **Unpairing a phone.** The phone then says that it can't reach your computer. It doesn't say yet that you unpaired it. It has no access any more; to use it again, pair it anew.
-
-**Undoing an update of Connected Devices.** `ck upgrade --undo` also brings back its data from before the update. A permission that you took away since then counts again, and a device that you paired since then is gone. Look at your devices after an undo.
 
 **Your second computer doesn't show in Alfonso.** On its Computers page, Alfonso, up to 0.2.2, tells you to run `ck account login` on it. That signs the computer in to your account, but your other computers don't see it yet. Run `ck account login --pair` there instead, or after it. The computer then shows within a minute, and you can [pair the two](../getting-started/second-computer.md).
 
@@ -223,8 +217,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **Firefox and some other apps on Linux.** A Fonso can't see Firefox, and probably not Qt apps or apps such as VS Code, until you switch on the desktop's accessibility support. Run `gsettings set org.gnome.desktop.interface toolkit-accessibility true` once in a terminal, then close the app and open it again.
 
 **Apps on Linux after a system update.** When Linux has updated a library that an open app uses, a Fonso can't use that app any more. It says that the app can't be read now and that waiting may help. Waiting doesn't help: close the app and open it again.
-
-**Going back from Browser and Computer Use 0.3 to 0.2.** `ck upgrade --undo` works, and so do your permissions. Version 0.2 can't read a mail account that you allowed as a whole, or more than 64 single mailboxes: choose up to 64 mailboxes again, or update again.
 
 **Several Fonsos that open their browser at the same moment.** One of them may say that Google Chrome couldn't be verified. Nothing is wrong with Chrome. Ask the Fonso to try again.
 

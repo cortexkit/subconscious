@@ -119,7 +119,13 @@ fn archive_fallback_after_connection_refused_skips_that_origin_for_the_next_file
     let files = alternate_files(&targets[..2], &primary, &mirror);
     let (_held, failed) = download_on(&files, false, false, |_| 1, &mut |_, _| ());
     assert!(failed.is_none(), "{failed:?}");
-    assert_eq!(primary.asked(), [PROGRAMS[0]]);
+    // PowerShell retries a refused connection; curl's retries do not cover it.
+    let attempts = if cfg!(windows) {
+        download_watch::RETRIES as usize + 1
+    } else {
+        1
+    };
+    assert_eq!(primary.asked(), vec![PROGRAMS[0]; attempts]);
     assert_eq!(mirror.asked(), PROGRAMS[..2]);
 }
 

@@ -8,6 +8,7 @@ pub(crate) use daemon_bundle::exchange;
 mod app_glibc;
 mod app_lock;
 mod apply;
+mod archive_cache;
 #[doc(hidden)]
 pub mod bootstrap_archive;
 mod bootstrap_error;

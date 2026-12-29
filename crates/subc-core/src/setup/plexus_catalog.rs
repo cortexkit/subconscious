@@ -205,7 +205,13 @@ fn ensure_with_mode(
     }
     let workspace = Scratch::new()?;
     let archive = workspace.0.join("catalog.zip");
-    download(&archive)?;
+    let cache = inventory.archive_cache();
+    let cached = cache
+        .as_ref()
+        .is_some_and(|cache| cache.reuse(sha256, &archive).is_some());
+    if !cached {
+        download(&archive)?;
+    }
     let mut file = subc_os::open_regular_nofollow(&archive).map_err(|error| error.to_string())?;
     let mut hash = Sha256::new();
     io::copy(&mut file, &mut hash).map_err(|error| error.to_string())?;
@@ -214,6 +220,9 @@ fn ensure_with_mode(
         return Err(format!(
             "{ASSET} SHA-256 mismatch: expected {sha256}, found {actual}"
         ));
+    }
+    if let Some(cache) = cache.filter(|_| !cached) {
+        cache.keep(&archive, sha256);
     }
     file.rewind().map_err(|error| error.to_string())?;
     let candidate = workspace.0.join("catalog");

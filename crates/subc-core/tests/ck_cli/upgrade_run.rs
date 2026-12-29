@@ -236,6 +236,32 @@ fn a_plan_can_run_when_only_the_second_signature_proves_the_index() {
 }
 
 #[test]
+fn a_successful_upgrade_empties_the_download_cache_but_checks_leave_it_alone() {
+    let install = Install::new();
+    let index = release_with_app(true);
+    let cache = install.root.join("release-archives");
+    subc_os::create_private_directory_exclusive(&cache).unwrap();
+    let earlier = cache.join("aa".repeat(32));
+    fs::write(&earlier, b"a download left by a previous run").unwrap();
+
+    assert_exit(&install.run(&index, &["upgrade", "--check"]), 0);
+    let digest = install.digest(&index);
+    assert!(
+        earlier.is_file(),
+        "an update check or dry run cleared the cache"
+    );
+
+    let _app = install.open_app();
+    let output = install
+        .stream(&index, &digest, "--backup")
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(install.companion().is_file());
+    assert_eq!(fs::read_dir(cache).unwrap().count(), 0);
+}
+
+#[test]
 fn upgrade_run_does_what_the_review_said_and_everyone_can_read_it() {
     let install = Install::new();
     let index = release_with_app(true);

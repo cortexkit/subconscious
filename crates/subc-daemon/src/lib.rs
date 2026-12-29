@@ -79,6 +79,8 @@ pub mod prompt_words;
 #[allow(dead_code)]
 mod provenance;
 pub mod proxy_setting;
+#[cfg(test)]
+mod registration_cost;
 pub mod registry;
 #[doc(hidden)]
 pub mod release_trust;

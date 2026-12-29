@@ -558,3 +558,19 @@ fn record_sample(sample: &Value) {
         assert_eq!(&recorded, sample);
     }
 }
+
+#[tokio::test]
+async fn the_status_names_the_day_of_the_confirmed_backup() {
+    let f = Fixture::new();
+    placed_and_stopped(&f);
+    let made = serde_json::to_value(placement_plan()).unwrap()["backup"]["made_at_ms"].clone();
+    let (direct, _rx) = f.connection(1, None, false);
+    let status = f.restore(&direct, json!({"op": "restore.status"})).await;
+    let status: Value = serde_json::from_slice(&status[0].body).unwrap();
+    assert_eq!(status["run"]["backup_made_at_ms"], made);
+    assert!(status["recent"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["backup_made_at_ms"] == made));
+}

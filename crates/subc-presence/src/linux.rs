@@ -374,7 +374,7 @@ fn prompt_as_user(
         finished: Condvar::new(),
     });
     publish(pending.clone());
-    let text = polkit::shown_text(text);
+    let text = polkit::shown_text(&crate::own_sentence(text));
     let result = authority(&pending.connection)
         .and_then(|proxy| {
             ask(

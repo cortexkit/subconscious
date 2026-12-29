@@ -531,8 +531,8 @@ dependencies = [
 
 [[package]]
 name = "cause-words"
-version = "0.29.0"
-source = "git+https://github.com/cortexkit/alfonso-rules?tag=v0.29.0#e9b9e0608e8e1a74b3c4e936b8327c2401b76b17"
+version = "0.37.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?tag=v0.37.0#125436fe9dae856d8de34e8b83a2e69fc764258e"
 dependencies = [
  "cortexkit-causes",
  "sentences",
@@ -698,7 +698,7 @@ dependencies = [
 
 [[package]]
 name = "ck-menu"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "block2",
  "cortexkit-log",
@@ -3904,16 +3904,16 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "sentences"
-version = "0.29.0"
-source = "git+https://github.com/cortexkit/alfonso-rules?tag=v0.29.0#e9b9e0608e8e1a74b3c4e936b8327c2401b76b17"
+version = "0.37.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?tag=v0.37.0#125436fe9dae856d8de34e8b83a2e69fc764258e"
 dependencies = [
  "chrono",
 ]
 
 [[package]]
 name = "sentences-build"
-version = "0.29.0"
-source = "git+https://github.com/cortexkit/alfonso-rules?tag=v0.29.0#e9b9e0608e8e1a74b3c4e936b8327c2401b76b17"
+version = "0.37.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?tag=v0.37.0#125436fe9dae856d8de34e8b83a2e69fc764258e"
 dependencies = [
  "fluent-syntax",
  "sentences",
@@ -4228,7 +4228,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.52.44"
+version = "0.52.45"
 dependencies = [
  "async-trait",
  "cortexkit-paths",
@@ -4276,7 +4276,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.25.61"
+version = "0.25.62"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4325,7 +4325,7 @@ dependencies = [
  "subc-jobobject",
  "subc-jsonc",
  "subc-os",
- "subc-presence 0.2.17",
+ "subc-presence 0.2.18",
  "subc-protocol",
  "subc-transport",
  "subc-uptime",
@@ -4342,7 +4342,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.82.1"
+version = "0.82.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4379,7 +4379,7 @@ dependencies = [
  "subc-jobobject",
  "subc-jsonc",
  "subc-os",
- "subc-presence 0.2.17",
+ "subc-presence 0.2.18",
  "subc-protocol",
  "subc-transport",
  "subc-uptime",
@@ -4450,7 +4450,7 @@ dependencies = [
 
 [[package]]
 name = "subc-os"
-version = "0.1.100"
+version = "0.1.101"
 dependencies = [
  "cortexkit-test-support",
  "libc",
@@ -4483,7 +4483,7 @@ dependencies = [
 
 [[package]]
 name = "subc-presence"
-version = "0.2.17"
+version = "0.2.18"
 dependencies = [
  "block2",
  "objc2",
@@ -4499,7 +4499,7 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.40.26"
+version = "0.40.27"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-causes",

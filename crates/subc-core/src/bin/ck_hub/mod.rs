@@ -42,6 +42,11 @@ const HUB_SET: &str = "callosum.hub_set";
 const REGISTRY: &str = "entorhinal";
 const ADMIT: &str = "hub.admit_move";
 const CANCEL: &str = "hub.cancel_move";
+/// Connected Devices moves the hub as one step: it asks, holds back Fonso moves,
+/// and writes the choice only if the main computer is still the one that was shown.
+const MOVE_CAPABILITY: &str = "hub-move/v1";
+const HUB_MOVE: &str = "callosum.hub_move";
+const HUB_MOVE_READ: &str = "callosum.hub_move_read";
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const DEFAULT_WAIT: Duration = Duration::from_secs(15 * 60);
 const TIMEOUT_EXIT_CODE: i32 = 2;
@@ -178,7 +183,7 @@ impl ModuleCalls for CkClient {
         params: Value,
     ) -> Result<Value, CallFailure> {
         let route = open_hub_route(self, module).await?;
-        let timeout = if matches!(method, HUB_SET | join::APPLY | join::CANCEL) {
+        let timeout = if matches!(method, HUB_SET | HUB_MOVE | join::APPLY | join::CANCEL) {
             CONTROL_RESPONSE_TIMEOUT + response_budget::operator()
         } else {
             CONTROL_RESPONSE_TIMEOUT
@@ -287,6 +292,9 @@ fn admit_failure(error: CallFailure) -> CkError {
             }
             "backfill_incomplete" => {
                 "This computer hasn't caught up with the shared registry yet; retry shortly."
+            }
+            "hub_move_held" => {
+                "The main computer is being changed already. Check `ck hub status`, and try again in a few minutes."
             }
             "invalid_request" | "invalid_params" => {
                 "Fonsos and Projects rejected the move request. Check that ck and Fonsos and Projects are up to date."
@@ -439,6 +447,94 @@ async fn run_with(
     }
 
     let old_hub_id = status::old_hub_id(calls, "Not moved").await?;
+    let selector = if target.this_computer {
+        json!({"self": true})
+    } else {
+        json!({"fingerprint": target.fingerprint})
+    };
+    let moved = calls.provides(callosum::MODULE, MOVE_CAPABILITY).await
+        && move_in_one_step(calls, &roster, current_hub, &selector).await?;
+    if !moved {
+        move_in_three_steps(calls, selector, err).await?;
+    }
+
+    let output = Output {
+        json_output,
+        out,
+        err,
+    };
+    monitor(calls, target, old_hub_id.as_deref(), wait, &roster, output).await
+}
+
+/// Lets Connected Devices do all of the move. `false` means that it can't, and
+/// that it has neither asked anybody nor started anything.
+async fn move_in_one_step(
+    calls: &mut impl ModuleCalls,
+    roster: &status::Roster,
+    shown: Option<&str>,
+    selector: &Value,
+) -> Result<bool, CkError> {
+    let changed = |now: Option<&str>| {
+        let now = now
+            .and_then(|fingerprint| roster.computer_by_fingerprint(fingerprint))
+            .map_or_else(String::new, |computer| {
+                format!(" It is {} now.", computer.display_name())
+            });
+        message(format!(
+            "Not moved: the main computer was changed in the meantime.{now} Run the command again if you still want to move the hub."
+        ))
+    };
+    let choice = calls
+        .call(callosum::MODULE, HUB_MOVE_READ, json!({}))
+        .await
+        .map_err(|error| switch_failure("Not moved", &error))?;
+    let now = choice["fingerprint"].as_str();
+    let Some(shown_main) = choice["shown_main"].as_str() else {
+        return Err(message(
+            "Not moved: Connected Devices did not say which computer is the hub.",
+        ));
+    };
+    // Without a shown hub, the recorded choice may be one that can't be used now.
+    if shown.is_some() && now != shown {
+        return Err(changed(now));
+    }
+    let mut params = selector.clone();
+    params["shown_main"] = json!(shown_main);
+    let refusal = match calls.call(callosum::MODULE, HUB_MOVE, params).await {
+        Ok(reply) if reply.as_object().is_some_and(serde_json::Map::is_empty) => return Ok(true),
+        Ok(_) => return Err(switch_failure("Not moved", &CallFailure::NoReply)),
+        Err(CallFailure::Refused(refusal)) => refusal,
+        Err(error) => return Err(switch_failure("Not moved", &error)),
+    };
+    match refusal.code.as_str() {
+        "hub_move_unavailable" => Ok(false),
+        "hub_choice_changed" => Err(changed(
+            refusal
+                .detail
+                .as_ref()
+                .and_then(|detail| detail["fingerprint"].as_str()),
+        )),
+        "agent_move_open" | "backfill_incomplete" | "hub_move_held" => {
+            Err(admit_failure(CallFailure::Refused(refusal)))
+        }
+        // These sentences say why nobody confirmed, and whether the main computer is unchanged or
+        // may have changed, which the code alone doesn't tell.
+        "fed_operator_confirmation_refused"
+        | "fed_operator_confirmation_backoff"
+        | "fed_operator_app_only"
+        | "fed_target_unavailable" => Err(message(subc_core::terminal_text::one_line(
+            &refusal.message,
+        ))),
+        _ => Err(switch_failure("Not moved", &CallFailure::Refused(refusal))),
+    }
+}
+
+/// The move with a Connected Devices that has no operation for all of it.
+async fn move_in_three_steps(
+    calls: &mut impl ModuleCalls,
+    selector: Value,
+    err: &mut impl Write,
+) -> Result<(), CkError> {
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random)
         .map_err(|_| message("Could not generate a hub move request key."))?;
@@ -454,12 +550,7 @@ async fn run_with(
             "Fonsos and Projects did not confirm that the hub move was admitted.",
         ));
     }
-    let params = if target.this_computer {
-        json!({"self": true})
-    } else {
-        json!({"fingerprint": target.fingerprint})
-    };
-    let switch = switch_hub(calls, params).await;
+    let switch = switch_hub(calls, selector).await;
     if let Err(error) = switch {
         // Only a refusal tells us that the switch didn't take place. If the
         // answer was lost, keep the hold so Fonso moves cannot race the switch.
@@ -475,13 +566,7 @@ async fn run_with(
         }
         return Err(switch_failure("Not moved", &error));
     }
-
-    let output = Output {
-        json_output,
-        out,
-        err,
-    };
-    monitor(calls, target, old_hub_id.as_deref(), wait, &roster, output).await
+    Ok(())
 }
 
 struct Output<'a, O, E> {

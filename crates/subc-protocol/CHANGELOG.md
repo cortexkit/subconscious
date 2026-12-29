@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.27
+
+- `PresenceResult` describes the `presence.result` push for a relay that advertises `presence-result/v1`.
+
 ## 0.40.26
 
 - `consent::NOTE_RESTORES_THE_FILE`: the code of a card whose "no" puts the approved contents back.

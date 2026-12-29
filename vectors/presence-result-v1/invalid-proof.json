@@ -1,0 +1,1 @@
+{"op":"presence.result","request_id":"00000000000000000000000000000004","device":"0123456789abcdef0123456789abcdef","counted":false,"causes":[{"code":"approval_proof_invalid","group":"permission","module":"subc"}]}

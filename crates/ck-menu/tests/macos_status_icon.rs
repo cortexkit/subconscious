@@ -2,23 +2,48 @@
 #[path = "../src/app/macos_badge.rs"]
 mod macos_badge;
 
+#[cfg(target_os = "macos")]
+#[path = "../src/app/dots.rs"]
+mod dots;
+#[cfg(target_os = "macos")]
+mod menu_dots;
+#[cfg(target_os = "macos")]
+#[path = "../src/app/native_menu.rs"]
+mod native_menu;
+/// The files included above name the model as they do in the program.
+#[cfg(target_os = "macos")]
+mod model {
+    pub use ck_menu::model::*;
+}
+
 // AppKit requires the process's main thread, which the default test harness does not use.
 fn main() {
     #[cfg(target_os = "macos")]
     {
-        const NAME: &str = "macos_status_icon_follows_appearance_without_tinting_the_dot";
+        const TESTS: [(&str, fn()); 2] = [
+            (
+                "macos_status_icon_follows_appearance_without_tinting_the_dot",
+                appearance::check,
+            ),
+            (
+                "macos_module_rows_show_their_dot_in_color_with_its_word",
+                module_dots::check,
+            ),
+        ];
         let args: Vec<_> = std::env::args().skip(1).collect();
         if args.iter().any(|arg| arg == "--ignored") {
             return;
         }
-        if args.iter().any(|arg| arg == "--list") {
-            println!("{NAME}: test");
-            return;
-        }
-        if args.iter().all(|arg| arg.starts_with('-')) || args.iter().any(|arg| NAME.contains(arg))
-        {
-            appearance::check();
-            println!("test {NAME} ... ok");
+        let list = args.iter().any(|arg| arg == "--list");
+        for (name, check) in TESTS {
+            if list {
+                println!("{name}: test");
+            } else if args.iter().all(|arg| arg.starts_with('-'))
+                || args.iter().any(|arg| name.contains(arg))
+            {
+                check();
+                println!("test {name} ... ok");
+            }
         }
     }
 }
@@ -108,7 +133,7 @@ mod appearance {
         pixels
     }
 
-    fn pixels(png: &[u8]) -> (Vec<u8>, png::OutputInfo) {
+    pub(super) fn pixels(png: &[u8]) -> (Vec<u8>, png::OutputInfo) {
         let mut reader = png::Decoder::new(Cursor::new(png)).read_info().unwrap();
         let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
         let frame = reader.next_frame(&mut pixels).unwrap();
@@ -137,5 +162,60 @@ mod appearance {
             .filter(|p| p[2].saturating_sub(p[0]) > 120)
             .max_by_key(|p| p[3])
             .expect("blue update dot should be drawn")
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod module_dots {
+    use muda::{ContextMenu, Menu};
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSMenu};
+    use objc2_foundation::NSDictionary;
+
+    use super::{appearance::pixels, menu_dots, native_menu};
+
+    pub(super) fn check() {
+        let mtm = MainThreadMarker::new().expect("AppKit test must run on the main thread");
+        let _app = NSApplication::sharedApplication(mtm);
+        let menu = Menu::new();
+        native_menu::fill(&menu, &menu_dots::items()).unwrap();
+        // SAFETY: `menu` owns this NSMenu and lives to the end of the function.
+        let native = unsafe { &*menu.ns_menu().cast::<NSMenu>() };
+        let modules = native
+            .itemArray()
+            .iter()
+            .find(|item| item.title().to_string() == "Modules")
+            .unwrap();
+        assert!(modules.image().is_none());
+        let rows = modules.submenu().unwrap().itemArray();
+        assert_eq!(rows.len(), menu_dots::ROWS.len());
+        for (row, expected) in rows.iter().zip(menu_dots::ROWS) {
+            assert_eq!(row.title().to_string(), expected.name);
+            let first = row.submenu().unwrap().itemAtIndex(0).unwrap();
+            assert_eq!(first.title().to_string(), expected.line);
+
+            let image = row.image().expect("a dot");
+            assert!(!image.isTemplate(), "macOS draws a template without color");
+            assert_eq!(
+                image.accessibilityDescription().unwrap().to_string(),
+                expected.word
+            );
+            let size = image.size();
+            assert_eq!((size.width, size.height), (18.0, 18.0));
+            let bitmap =
+                NSBitmapImageRep::imageRepWithData(&image.TIFFRepresentation().unwrap()).unwrap();
+            // SAFETY: An empty dictionary supplies no format-specific properties.
+            let data = unsafe {
+                bitmap.representationUsingType_properties(
+                    NSBitmapImageFileType::PNG,
+                    &NSDictionary::new(),
+                )
+            }
+            .unwrap();
+            let (pixels, frame) = pixels(&data.to_vec());
+            assert_eq!(frame.color_type, png::ColorType::Rgba);
+            assert_eq!((frame.width, frame.height), (36, 36));
+            expected.check_picture(&pixels, 2);
+        }
     }
 }

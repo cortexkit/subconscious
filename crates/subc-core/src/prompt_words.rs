@@ -48,7 +48,7 @@ fn approver_question(phrase: &Phrase, form: PromptForm) -> Option<String> {
             let Value::Quote { text: name, .. } = phrase.values.get("device")? else { return None };
             let Value::String(kind) = phrase.values.get("kind")? else { return None };
             let Value::String(fingerprint) = phrase.values.get("fingerprint")? else { return None };
-            let tail = " If you did not expect this, choose ‘Don’t allow’.";
+            let tail = " If you did not expect this, don’t approve it.";
             Some(match form {
                 PromptForm::Reason => format!("allow “{name}” ({kind}, {fingerprint}) to approve on this computer.{tail}"),
                 PromptForm::Question => format!("Allow “{name}” ({kind}, {fingerprint}) to approve on this computer?{tail}"),
@@ -69,7 +69,7 @@ mod tests {
         let cases = [
             ("ask_add_parts", "add “Usage Limits” to CortexKit.", "Add “Usage Limits” to CortexKit?"),
             ("ask_approve_review", "approve the request from Ada’s laptop. First check that Ada’s laptop shows the same code: ABC-DEF", "Approve the request from Ada’s laptop? First check that Ada’s laptop shows the same code: ABC-DEF"),
-            ("ask_approver_key", "allow “Example Phone” (phone, 01234567) to approve on this computer. If you did not expect this, choose ‘Don’t allow’.", "Allow “Example Phone” (phone, 01234567) to approve on this computer? If you did not expect this, choose ‘Don’t allow’."),
+            ("ask_approver_key", "allow “Example Phone” (phone, 01234567) to approve on this computer. If you did not expect this, don’t approve it.", "Allow “Example Phone” (phone, 01234567) to approve on this computer? If you did not expect this, don’t approve it."),
             ("ask_change_level", "change the safety level from “Open” to “Balanced”. 3 settings change.", "Change the safety level from “Open” to “Balanced”? 3 settings change."),
             ("ask_control_parts", "allow up to 30 min: stop, start and replace parts of CortexKit and apply changed settings.", "Allow up to 30 min: stop, start and replace parts of CortexKit and apply changed settings?"),
             ("ask_delete_account", "delete your CortexKit account. Once the deletion starts, it can’t be undone", "Delete your CortexKit account? Once the deletion starts, it can’t be undone."),

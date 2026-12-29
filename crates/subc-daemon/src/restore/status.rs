@@ -32,6 +32,15 @@ impl Records {
             .max()
     }
 
+    /// When the backup of each kept run was made. The published status types can't get
+    /// another member, so the service adds this while it writes the JSON.
+    pub(crate) fn backup_days(&self) -> Result<BTreeMap<String, u64>> {
+        self.runs
+            .values()
+            .map(|run| Ok((run.id.clone(), run.plan()?.backup.made_at_ms)))
+            .collect()
+    }
+
     pub(crate) fn status(&self, live: &Live) -> Result<RestoreStatusNow> {
         // First the one that needs somebody: it runs, or it holds modules.
         let chosen = self.runs.values().max_by_key(|run| {

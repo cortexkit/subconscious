@@ -82,6 +82,8 @@ export type RestoreRecentRun = {
   run: string;
   state: RestoreStatusState;
   lost: { name: string };
+  /** When the confirmed backup was made. Older services leave it out, and so do the short rows kept for earlier runs. */
+  backup_made_at_ms?: number;
   started_at_ms: number;
   ended_at_ms: number;
   changed: boolean;

@@ -225,6 +225,10 @@ impl Envelope {
     /// member, and it covers exactly the bytes without it. That binds the mode
     /// and format as well as the body in the crash window before anchoring.
     fn sealed_bytes(&mut self, key: Option<&StoreKey>) -> Result<Vec<u8>, StoreError> {
+        #[cfg(test)]
+        crate::registration_cost::count(|cost| cost.encodes += 1);
+        #[cfg(test)]
+        let _encode = crate::registration_cost::time(crate::registration_cost::Stage::StoreEncode);
         self.mac = None;
         let mut bytes = serde_json::to_vec(self).map_err(StoreError::serialization)?;
         if let Some(key) = key {
@@ -403,6 +407,15 @@ struct IntegrityFingerprint {
     anchor: Option<disk::Fingerprint>,
 }
 
+/// How long an unchanged store file counts as verified without reading it again.
+const FULL_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+struct VerifiedBytes {
+    file: disk::Fingerprint,
+    digest: [u8; 32],
+    at: tokio::time::Instant,
+}
+
 /// One instance per daemon, serialized by its gate lock. No method reads live
 /// configuration files. Diagnostic snapshots are validated and redacted; approved
 /// delivery bytes may contain vault reference names, never literal secret values.
@@ -414,6 +427,8 @@ pub struct ConfigStore {
     publication_sequence: u64,
     expected_digest: Option<[u8; 32]>,
     last_integrity_poll: Option<(IntegrityFingerprint, tokio::time::Instant)>,
+    /// The file as it was before its bytes last had the expected digest.
+    verified_bytes: std::sync::Mutex<Option<VerifiedBytes>>,
     pending_anchor: Option<(StoreAnchor, bool)>,
     pending_prior_anchor: Option<AnchorState>,
     warnings: Vec<String>,
@@ -586,6 +601,7 @@ impl ConfigStore {
             publication_sequence: 0,
             expected_digest: None,
             last_integrity_poll: None,
+            verified_bytes: Default::default(),
             pending_anchor: None,
             pending_prior_anchor: None,
             warnings: Vec::new(),
@@ -626,6 +642,8 @@ impl ConfigStore {
         };
         let bytes = disk::read(&self.path())?;
         self.expected_digest = bytes.as_deref().map(hash);
+        #[cfg(test)]
+        let _parse = crate::registration_cost::time(crate::registration_cost::Stage::StoreParse);
         if let Some((key, bytes)) = key.as_ref().zip(bytes.as_deref()) {
             if let Some(envelope) = stamped_before_anchor(key, bytes) {
                 self.await_anchor(envelope, key.anchor);
@@ -848,7 +866,6 @@ impl ConfigStore {
     pub(crate) fn check_recent(&mut self) -> Result<(), StoreError> {
         // The native keychain item has no file fingerprint, so verify it at
         // least every 5 min even when all watched files stay unchanged.
-        const FULL_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
         let now = tokio::time::Instant::now();
         let fingerprint = self.integrity_fingerprint().ok();
         if self.degraded_key.is_none()
@@ -881,7 +898,8 @@ impl ConfigStore {
         })
     }
 
-    /// Re-check before every write, every start of a module and every approval.
+    /// Check before every write, every start of a module and every approval. An unchanged file
+    /// isn't read again each time (see `bytes_match`); a write reads all of it.
     pub fn check(&mut self) -> Result<(), StoreError> {
         self.usable()?;
         if let Some(previous) = self.degraded_key.take() {
@@ -990,7 +1008,7 @@ impl ConfigStore {
         }
         #[cfg(test)]
         self.observe_io_thread("store_hash");
-        let unchanged = match disk::matches_digest(&self.path(), self.expected_digest) {
+        let unchanged = match self.bytes_match() {
             Ok(unchanged) => unchanged,
             Err(disk::ReadError::Io(error)) => return Err(StoreError::unread(error)),
             Err(disk::ReadError::Refused(_)) => false,
@@ -1003,6 +1021,43 @@ impl ConfigStore {
         }
         Ok(())
     }
+
+    /// Whether the file still holds the approved bytes. A store with a long history has tens of
+    /// megabytes, and a start of all modules asks here over a thousand times, so an unchanged
+    /// file isn't read again for a while. The service works from what it holds in memory: a
+    /// change that shows in none of the file's attributes takes effect nowhere, is found by the
+    /// next full read and can't survive the next start or write.
+    fn bytes_match(&self) -> Result<bool, disk::ReadError> {
+        let path = self.path();
+        let now = tokio::time::Instant::now();
+        // Taken before the read, so that a change during the read is seen next time.
+        let file = disk::fingerprint(&path).ok().flatten();
+        let mut verified = self
+            .verified_bytes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let (Some(last), Some(file), Some(digest)) = (&*verified, &file, self.expected_digest) {
+            if last.file == *file
+                && last.digest == digest
+                && now.duration_since(last.at) < FULL_CHECK_INTERVAL
+            {
+                return Ok(true);
+            }
+        }
+        *verified = None;
+        let same = disk::matches_digest(&path, self.expected_digest)?;
+        if same {
+            *verified = file
+                .zip(self.expected_digest)
+                .map(|(file, digest)| VerifiedBytes {
+                    file,
+                    digest,
+                    at: now,
+                });
+        }
+        Ok(same)
+    }
+
     pub fn body(&mut self) -> Result<&StoreBody, StoreError> {
         self.check()?;
         Ok(self
@@ -1242,6 +1297,8 @@ fn stamped_before_anchor(key: &KeychainState, bytes: &[u8]) -> Option<Envelope> 
 }
 
 fn hash(bytes: &[u8]) -> [u8; 32] {
+    #[cfg(test)]
+    let _hash = crate::registration_cost::time(crate::registration_cost::Stage::StoreHash);
     Sha256::digest(bytes).into()
 }
 
@@ -1310,6 +1367,11 @@ impl ConfigStore {
         let previous_digest = if fresh {
             disk::read(&self.path())?.as_deref().map(hash)
         } else {
+            // This write replaces the file, so all of it is read once more.
+            *self
+                .verified_bytes
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             self.check()?;
             self.expected_digest
         };
@@ -1904,6 +1966,18 @@ impl ConfigStore {
         ack: bool,
     ) -> Result<(), StoreError> {
         self.check()?;
+        self.record_checked_delivery(tuple, generation, ack)
+    }
+
+    /// Record the outcome after checking the store without releasing the lock
+    /// that protects the loaded generation and delivery state. A durable
+    /// publication still verifies the original bytes on disk before writing.
+    pub(crate) fn record_checked_delivery(
+        &mut self,
+        tuple: &Tuple,
+        generation: u64,
+        ack: bool,
+    ) -> Result<(), StoreError> {
         let mut body = self
             .deferred_failure
             .as_ref()

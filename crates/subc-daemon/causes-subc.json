@@ -3,6 +3,11 @@
   "owner": "subc",
   "causes": [
     {
+      "code": "answered_elsewhere",
+      "group": "other",
+      "about": "The question was answered somewhere else or had already ended. This answer did not count."
+    },
+    {
       "code": "approval_key_unknown",
       "group": "permission",
       "about": "This device's approval key is not on this computer's list. Use another device or answer on this computer."

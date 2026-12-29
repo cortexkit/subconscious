@@ -407,6 +407,8 @@ fn status_samples() -> BTreeMap<&'static str, Value> {
             panic!("another event")
         };
         assert_eq!(read, status.status);
+        let mut event = event;
+        with_backup_day(&mut event["status"]);
         event
     };
     let cases = [
@@ -418,6 +420,11 @@ fn status_samples() -> BTreeMap<&'static str, Value> {
         ("status-expired.json", expired),
         ("status-undoing.json", undoing),
     ];
+    let reply = |status: RestoreStatusNow| {
+        let mut reply = body(RestoreStatusReply::from(status));
+        with_backup_day(&mut reply);
+        reply
+    };
     let mut samples = BTreeMap::new();
     let mut events = Vec::new();
     for (name, run) in cases {
@@ -437,10 +444,11 @@ fn status_samples() -> BTreeMap<&'static str, Value> {
             },
         };
         events.push(watched(&status));
-        samples.insert(name, body(RestoreStatusReply::from(status)));
+        samples.insert(name, reply(status));
     }
     events.push(watched(&done));
-    samples.insert("status-done.json", body(RestoreStatusReply::from(done)));
+    samples.insert("status-done-unnamed.json", reply(unnamed(&done)));
+    samples.insert("status-done.json", reply(done));
     samples.insert(
         "watch.json",
         json!({"request": RestoreWatchRequest::new(), "events": events}),
@@ -455,6 +463,40 @@ fn status_samples() -> BTreeMap<&'static str, Value> {
             "response": {"code": "run_unknown", "message": "The restore run is unknown."}},
     ]));
     samples
+}
+
+/// The service writes this member into the JSON of a run; the published types don't have it.
+/// A finished run whose backup doesn't say which computer it came from: no name, nothing
+/// removed from the account, and a task that asks the person to do that.
+fn unnamed(done: &RestoreStatusNow) -> RestoreStatusNow {
+    let mut now = done.clone();
+    let status = &mut now.status;
+    let run = status.run.as_mut().unwrap();
+    run.lost.name.clear();
+    run.lost_removed = false;
+    for run in &mut status.recent {
+        run.lost.name.clear();
+        run.lost_removed = false;
+    }
+    let row = |number: u8, code: &str| RestoreTodoRow {
+        id: format!("todo_{number}"),
+        module: "ck".into(),
+        code: code.into(),
+        group: "sign_in".into(),
+        values: Default::default(),
+        done: false,
+    };
+    status.todo.as_mut().unwrap().rows = vec![row(1, "pair_phone"), row(2, "remove_lost_computer")];
+    now
+}
+
+fn with_backup_day(status: &mut Value) {
+    if let Some(run) = status.get_mut("run") {
+        run["backup_made_at_ms"] = json!(START - 60_000);
+    }
+    for run in status["recent"].as_array_mut().unwrap() {
+        run["backup_made_at_ms"] = json!(START - 60_000);
+    }
 }
 
 #[test]
@@ -526,6 +568,9 @@ fn restore_roundtrip_keeps_the_confirmed_digest_and_open_words() {
     status["run"]["can"][0] = json!("future_action");
     status["run"]["modules"][0]["state"] = json!("future_module_state");
     let reply: RestoreStatusReply = serde_json::from_value(status.clone()).unwrap();
+    // The published type passes over what it doesn't know, here the backup's day.
+    let run = status["run"].as_object_mut().unwrap();
+    assert!(run.remove("backup_made_at_ms").is_some());
     assert_eq!(body(reply), status);
     let mut plan = body(RestoreBeginRequest::new(plan));
     plan["plan"]["modules"][0]["comes_back"][0]["what"] = json!("future_kind");

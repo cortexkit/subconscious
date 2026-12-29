@@ -698,7 +698,8 @@ pub(super) fn prompt(
         },
         None => None,
     };
-    after_precheck(precheck, text, parent, before_prompt, publish)
+    let text = crate::own_sentence(text);
+    after_precheck(precheck, &text, parent, before_prompt, publish)
 }
 
 fn after_precheck(

@@ -201,6 +201,35 @@ fn ready_registration_without_nonce_proof_is_ineligible() {
 }
 
 #[tokio::test]
+async fn presence_result_follows_both_paired_review_routes() {
+    use subc_protocol::session::PRESENCE_RESULT_CAPABILITY;
+    for (capability, targeted) in [(SINGLE, true), (ANY, false)] {
+        let f = fixture();
+        let mut relay =
+            Relay::register(&f, &[capability, REVIEW, PRESENCE_RESULT_CAPABILITY], true).await;
+        let mut asker = f.module("fixture-tools", 51, "fixture-nonce").await;
+        if targeted {
+            device_route(&f, &asker, "fed-phone");
+        }
+        ask(&f, &asker, 3).await;
+        let offer = relay.offer().await;
+        let who = if targeted { DEVICE } else { OTHER_DEVICE };
+        relay
+            .reply(
+                &f,
+                offer.header.corr,
+                answer(&body(&offer), "declined", who),
+            )
+            .await;
+        assert_reason(&receive(&mut asker.rx).await, "person");
+        let result = super::phone_tests::result(&mut relay.rx).await;
+        assert_eq!(result.request_id, body(&offer)["request_id"]);
+        assert_eq!(result.device, who);
+        assert!(result.counted);
+    }
+}
+
+#[tokio::test]
 async fn local_review_binds_answer_to_original_relay_and_correlation() {
     let f = fixture();
     let mut relay = Relay::register(&f, &[ANY, REVIEW], true).await;

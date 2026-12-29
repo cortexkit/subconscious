@@ -7,8 +7,10 @@ use crate::cli_output::println;
 
 use super::{
     super::{
+        archive_cache::ArchiveCache,
         download_batch::{self, Batch, Failure, Report},
         download_watch::{self, Seen, STANDS_STILL},
+        install_lock::InstallHold,
         messages, presentation,
         runtime::SystemCommandRunner,
     },
@@ -20,6 +22,13 @@ pub(super) struct InstallFile {
     job: Result<Option<(&'static str, IndexAsset)>, String>,
 }
 
+pub(in crate::setup) enum PrefetchInstall {
+    /// Downloads must precede removals or a request for settings approval.
+    Required,
+    /// Ordinary Setup leaves downloads at their install steps on a small disk.
+    IfParallel,
+}
+
 impl ReleaseArtifactSource {
     pub(in crate::setup) fn prefetch_install(
         &mut self,
@@ -28,7 +37,8 @@ impl ReleaseArtifactSource {
         inventory: &Inventory,
         stopping: &dyn Fn() -> bool,
         announce: impl FnMut(Component),
-    ) -> Result<(), String> {
+        mode: PrefetchInstall,
+    ) -> Result<bool, String> {
         self.prefetch_install_on(
             components,
             binary_home,
@@ -36,10 +46,18 @@ impl ReleaseArtifactSource {
             stopping,
             announce,
             |plan| {
-                upgrade_workspace::download_lanes(
-                    plan.iter()
-                        .filter_map(|file| file.asset().map(|asset| asset.bytes)),
-                )
+                let mut sizes = plan
+                    .iter()
+                    .filter_map(|file| file.asset().map(|asset| asset.bytes))
+                    .peekable();
+                if matches!(mode, PrefetchInstall::IfParallel) && sizes.peek().is_none() {
+                    return None;
+                }
+                let lanes = upgrade_workspace::download_lanes(sizes);
+                match mode {
+                    PrefetchInstall::Required => Some(lanes),
+                    PrefetchInstall::IfParallel => (lanes == 4).then_some(lanes),
+                }
             },
         )
     }
@@ -51,9 +69,12 @@ impl ReleaseArtifactSource {
         inventory: &Inventory,
         stopping: &dyn Fn() -> bool,
         mut announce: impl FnMut(Component),
-        lanes: impl FnOnce(&[InstallFile]) -> usize,
-    ) -> Result<(), String> {
+        lanes: impl FnOnce(&[InstallFile]) -> Option<usize>,
+    ) -> Result<bool, String> {
         let plan = self.install_files(components, binary_home, inventory);
+        let Some(lanes) = lanes(&plan) else {
+            return Ok(false);
+        };
         let files: Vec<_> = plan
             .iter()
             .map(|file| download_batch::File {
@@ -62,8 +83,12 @@ impl ReleaseArtifactSource {
                 required: true,
             })
             .collect();
-        let lanes = lanes(&plan);
         let target = self.target;
+        let lock = self
+            .cache_manifest
+            .as_deref()
+            .and_then(InstallHold::current_lock);
+        let cache = lock.as_ref().map(|lock| lock.archive_cache());
         let mut outcome = Ok(());
         let mut staged = BTreeMap::<_, BTreeMap<_, _>>::new();
         let mut reports = OrderedProgress::new(&plan);
@@ -82,8 +107,16 @@ impl ReleaseArtifactSource {
                     .map_err(|why| DownloadError::File(why.clone()).failure())?;
                 job.as_ref()
                     .map(|(binary, asset)| {
-                        download_checked(binary, target, asset, stop, || Ok(()), seen)
-                            .map_err(DownloadError::failure)
+                        download_checked(
+                            binary,
+                            target,
+                            asset,
+                            cache.as_ref(),
+                            stop,
+                            || Ok(()),
+                            seen,
+                        )
+                        .map_err(DownloadError::failure)
                     })
                     .transpose()
             },
@@ -170,7 +203,7 @@ impl ReleaseArtifactSource {
                 .or_default()
                 .extend(programs);
         }
-        Ok(())
+        Ok(true)
     }
 
     fn install_files(
@@ -235,10 +268,16 @@ impl ReleaseArtifactSource {
                 return Err(error);
             }
         };
+        let lock = self
+            .cache_manifest
+            .as_deref()
+            .and_then(InstallHold::current_lock);
+        let cache = lock.as_ref().map(|lock| lock.archive_cache());
         let (fetched, bytes) = download_checked(
             binary,
             self.target,
             &asset,
+            cache.as_ref(),
             &AtomicBool::new(false),
             || meanwhile(self),
             &mut |seen| match seen {
@@ -378,6 +417,7 @@ fn download_checked(
     binary: &str,
     target: AlphaTarget,
     asset: &IndexAsset,
+    cache: Option<&ArchiveCache<'_>>,
     stop: &AtomicBool,
     meanwhile: impl FnOnce() -> Result<(), String>,
     seen: &mut dyn FnMut(Seen),
@@ -400,6 +440,9 @@ fn download_checked(
     let expected = asset.sha256.to_ascii_lowercase();
     let download = || {
         let mut said = Vec::new();
+        if cache.is_some_and(|cache| cache.reuse(&expected, archive).is_some()) {
+            return (said, Ok(expected.clone()));
+        }
         let digest = release_index::download_beside(&asset.url, archive, stop, &mut said)
             .map_err(DownloadError::Network)
             .and_then(|()| {
@@ -407,6 +450,11 @@ fn download_checked(
                     .and_then(|()| digest_file(archive))
                     .map_err(DownloadError::File)
             });
+        if let Some(cache) = cache {
+            if digest.as_ref().is_ok_and(|actual| actual == &expected) {
+                cache.keep(archive, &expected);
+            }
+        }
         (said, digest)
     };
     let finish = |(said, digest): (Vec<release_index::Said>, Result<String, DownloadError>)| {

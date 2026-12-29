@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.18
+
+- Windows and Linux: a question that a caller wrote to go on behind the words of macOS begins with a capital letter.
+
 ## 0.2.17
 
 - Read the display languages on macOS and Windows. Preserve the wording of a macOS reason already written for the system’s sentence.

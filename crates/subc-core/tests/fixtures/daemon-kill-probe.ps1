@@ -265,7 +265,10 @@ public static class DaemonKillProbe {
                     }
                     if (survivors != 0) Dump("survivor", harnessPid, false);
                     Line("result|survivors=" + survivors + "|identities=" + tree.Count);
-                    File.WriteAllText(Path.Combine(root, "probe.done"), survivors.ToString());
+                    // The test reads this file as soon as it exists, so it has to appear with its content.
+                    string done = Path.Combine(root, "probe.done");
+                    File.WriteAllText(done + ".tmp", survivors.ToString());
+                    File.Move(done + ".tmp", done);
                     return;
                 }
                 Thread.Sleep(10);

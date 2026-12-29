@@ -181,7 +181,7 @@ fn waiting_question(waiting: &WaitingKey) -> Question {
             .with_value("fingerprint", Value::name(fingerprint))
     });
     Question::new(false, |_| {
-        format!("Allow “{name}” ({kind}, {fingerprint}) to approve on this computer? If you did not expect this, choose ‘Don’t allow’.")
+        format!("Allow “{name}” ({kind}, {fingerprint}) to approve on this computer? If you did not expect this, don’t approve it.")
     }).with_words(words)
 }
 

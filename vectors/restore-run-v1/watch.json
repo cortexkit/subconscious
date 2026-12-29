@@ -7,6 +7,7 @@
         "recent": [],
         "run": {
           "alive": true,
+          "backup_made_at_ms": 1798289940000,
           "can": [
             "stop"
           ],
@@ -48,6 +49,7 @@
         "recent": [],
         "run": {
           "alive": false,
+          "backup_made_at_ms": 1798289940000,
           "can": [
             "stop"
           ],
@@ -89,6 +91,7 @@
         "recent": [],
         "run": {
           "alive": false,
+          "backup_made_at_ms": 1798289940000,
           "can": [
             "try_again",
             "dismiss"
@@ -134,6 +137,7 @@
         "recent": [],
         "run": {
           "alive": false,
+          "backup_made_at_ms": 1798289940000,
           "can": [
             "try_again",
             "dismiss"
@@ -179,6 +183,7 @@
         "recent": [],
         "run": {
           "alive": false,
+          "backup_made_at_ms": 1798289940000,
           "can": [
             "try_again",
             "undo",
@@ -227,6 +232,7 @@
         "recent": [],
         "run": {
           "alive": false,
+          "backup_made_at_ms": 1798289940000,
           "can": [
             "undo",
             "dismiss"
@@ -274,6 +280,7 @@
         "recent": [],
         "run": {
           "alive": true,
+          "backup_made_at_ms": 1798289940000,
           "can": [
             "stop"
           ],
@@ -322,6 +329,7 @@
         "prior_undo_confirmed_at_ms": 1798290000000,
         "recent": [
           {
+            "backup_made_at_ms": 1798289940000,
             "changed": true,
             "ended_at_ms": 1798290180000,
             "lost": {
@@ -335,6 +343,7 @@
         ],
         "run": {
           "alive": false,
+          "backup_made_at_ms": 1798289940000,
           "can": [
             "undo",
             "dismiss"

@@ -25,8 +25,10 @@ An approval protects you against an action nobody intended. It can't protect you
 For a request that fits in a short summary, CortexKit asks you to verify it's you, with your operating system's own prompt. The prompt names the module and the request, in this form:
 
 ```text
-approve a request from <module>: <what it wants to do> (requested by <caller>)
+Approve a request from <module>: <what it wants to do> (requested by <caller>)
 ```
+
+macOS puts "Subconscious is trying to" in front of it.
 
 When the CortexKit service itself asks, the prompt says what will happen and shows the path of the program that asks. `~` stands for your home folder:
 

@@ -1896,6 +1896,11 @@
       "about": "The waiting version is no longer offered. The next update brings the current release."
     },
     {
+      "code": "remove_lost_computer",
+      "group": "sign_in",
+      "about": "The backup does not say which computer it came from, so the person may have to remove the old computer from the account."
+    },
+    {
       "code": "remove_lost_unavailable",
       "group": "sign_in",
       "about": "The lost computer must be removed under Computers before this version can restore its backup."

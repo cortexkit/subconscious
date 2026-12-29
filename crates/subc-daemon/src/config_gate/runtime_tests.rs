@@ -25,6 +25,9 @@ mod plan_rows;
 mod policy_root_compat;
 #[path = "route_recovery_tests.rs"]
 mod route_recovery;
+#[cfg(any(unix, windows))]
+#[path = "startup_cost_tests.rs"]
+mod startup_cost;
 #[path = "status_placement_tests.rs"]
 mod status_placement;
 #[cfg(all(

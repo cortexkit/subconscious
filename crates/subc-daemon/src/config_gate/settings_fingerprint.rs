@@ -157,6 +157,10 @@ pub(super) fn normalized_schema(
     };
     static SCHEMAS: OnceLock<Mutex<BTreeMap<subc_config::Digest, subc_config::Schema>>> =
         OnceLock::new();
+    #[cfg(test)]
+    crate::registration_cost::count(|cost| cost.schema_digests += 1);
+    #[cfg(test)]
+    let _schema = crate::registration_cost::time(crate::registration_cost::Stage::Schema);
     let key = subc_config::raw_digest(&serde_json::to_vec(schema).expect("schema is JSON"));
     let mut schemas = SCHEMAS.get_or_init(Mutex::default).lock().unwrap();
     if let Some(schema) = schemas.get(&key) {

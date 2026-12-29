@@ -1,0 +1,70 @@
+{
+  "op": "restore.status",
+  "prior_undo_confirmed_at_ms": 1798290000000,
+  "recent": [
+    {
+      "backup_made_at_ms": 1798289940000,
+      "changed": true,
+      "ended_at_ms": 1798290180000,
+      "lost": {
+        "name": ""
+      },
+      "lost_removed": false,
+      "run": "rr_9da95001c17845e88500869270afb3aa",
+      "started_at_ms": 1798289999000,
+      "state": "done"
+    }
+  ],
+  "run": {
+    "alive": false,
+    "backup_made_at_ms": 1798289940000,
+    "can": [
+      "undo",
+      "dismiss"
+    ],
+    "causes": [],
+    "changed": true,
+    "confirmed_at_ms": 1798290000000,
+    "ended_at_ms": 1798290180000,
+    "expires_at_ms": 1798894800000,
+    "lost": {
+      "name": "",
+      "this_computer": false
+    },
+    "lost_removed": false,
+    "modules": [
+      {
+        "module": "example",
+        "state": "back"
+      },
+      {
+        "module": "astrocyte",
+        "state": "back"
+      }
+    ],
+    "run": "rr_9da95001c17845e88500869270afb3aa",
+    "started_at_ms": 1798289999000,
+    "state": "done"
+  },
+  "todo": {
+    "rows": [
+      {
+        "code": "pair_phone",
+        "done": false,
+        "group": "sign_in",
+        "id": "todo_1",
+        "module": "ck",
+        "values": {}
+      },
+      {
+        "code": "remove_lost_computer",
+        "done": false,
+        "group": "sign_in",
+        "id": "todo_2",
+        "module": "ck",
+        "values": {}
+      }
+    ],
+    "run": "rr_9da95001c17845e88500869270afb3aa"
+  }
+}

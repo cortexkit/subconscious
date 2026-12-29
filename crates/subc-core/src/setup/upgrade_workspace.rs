@@ -47,6 +47,10 @@ pub(super) fn temporary_folder() -> PathBuf {
 }
 
 pub(super) fn download_lanes(sizes: impl Iterator<Item = u64>) -> usize {
+    #[cfg(all(test, unix))]
+    if let Some(free) = TEST_FREE.get() {
+        return download_lanes_for(sizes, Some(free));
+    }
     let temp = temporary_folder();
     #[cfg(target_os = "linux")]
     if in_memory(&temp) {
@@ -58,9 +62,28 @@ pub(super) fn download_lanes(sizes: impl Iterator<Item = u64>) -> usize {
     )
 }
 
+#[cfg(all(test, unix))]
+thread_local! {
+    static TEST_FREE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(all(test, unix))]
+pub(super) fn with_download_space<T>(free: u64, run: impl FnOnce() -> T) -> T {
+    struct Reset(Option<u64>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_FREE.set(self.0);
+        }
+    }
+    let _reset = Reset(TEST_FREE.replace(Some(free)));
+    run()
+}
+
 pub(super) fn download_lanes_for(mut sizes: impl Iterator<Item = u64>, free: Option<u64>) -> usize {
-    // The release list has no unpacked sizes. The extra three archives are
-    // bounded; leave room for extraction too, without treating it as guaranteed.
+    // Reserve room for a full set of verified archives, plus three times that
+    // much for the unpacked programs Setup may hold together. A 755 MB set has
+    // about 2.2 GB for extraction. The list has no unpacked sizes, so this is
+    // headroom for the current releases, not a bound on ZIP expansion.
     const EXTRACTION_HEADROOM: u64 = 4;
     let needed = sizes
         .try_fold(0_u64, |sum, bytes| {

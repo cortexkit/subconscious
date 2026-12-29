@@ -113,6 +113,73 @@ fn workspace(asset: &IndexAsset) -> Option<PathBuf> {
 }
 
 #[test]
+fn a_second_update_only_requests_archives_not_verified_before_the_stop() {
+    let _alone = alone();
+    let (targets, server) = programs(None);
+    let mut assets = assets(&targets[..2], &server);
+    let root = cortexkit_test_support::ScratchDir::new("upgrade-archive-retry");
+    let manifest = root.join("installer-manifest.json");
+    let acquire = || {
+        crate::setup::install_lock::InstallLock::acquire_within(&manifest, "test", Duration::ZERO)
+            .unwrap()
+    };
+
+    let good = std::mem::replace(&mut assets[1].sha256, "0".repeat(64));
+    {
+        let lock = acquire();
+        let cache = lock.archive_cache().with_free(|_| Some(u64::MAX));
+        let (staged, failed) =
+            download_with_cache(&assets, false, false, |_| 1, &mut |_, _| (), Some(&cache));
+        assert!(matches!(
+            failed,
+            Some((_, UpgradeAssetError::DigestMismatch { .. }))
+        ));
+        assert_eq!(server.asked(), [PROGRAMS[0], PROGRAMS[1]]);
+        drop(staged);
+    }
+
+    assets[1].sha256 = good;
+    let lock = acquire();
+    let cache = lock.archive_cache().with_free(|_| Some(u64::MAX));
+    let mut reported = Vec::new();
+    let (_staged, failed) = download_with_cache(
+        &assets,
+        false,
+        false,
+        |_| 1,
+        &mut |part, seen| reported.push((part, seen)),
+        Some(&cache),
+    );
+    assert!(failed.is_none());
+    assert_eq!(server.asked(), [PROGRAMS[0], PROGRAMS[1], PROGRAMS[1]]);
+    assert!(
+        reported.contains(&(0, Seen::Bytes(assets[0].bytes))),
+        "a hit counts as downloaded"
+    );
+}
+
+#[test]
+fn a_full_disk_keeps_no_archives_but_the_update_download_succeeds() {
+    let _alone = alone();
+    let (targets, server) = programs(None);
+    let assets = assets(&targets[..1], &server);
+    let root = cortexkit_test_support::ScratchDir::new("upgrade-archive-full");
+    let lock = crate::setup::install_lock::InstallLock::acquire_within(
+        &root.join("installer-manifest.json"),
+        "test",
+        Duration::ZERO,
+    )
+    .unwrap();
+    let cache = lock.archive_cache().with_free(|_| Some(1));
+    let (_staged, failed) =
+        download_with_cache(&assets, true, false, |_| 1, &mut |_, _| (), Some(&cache));
+    assert!(failed.is_none());
+    assert_eq!(server.asked(), [PROGRAMS[0]]);
+    assert!(workspace(listed(&server, &targets[0])).is_some());
+    assert!(!root.join("release-archives").exists());
+}
+
+#[test]
 fn unpacked_programs_wait_beside_two_archives_at_most() {
     let _alone = alone();
     let peak = Arc::new(AtomicU64::new(0));

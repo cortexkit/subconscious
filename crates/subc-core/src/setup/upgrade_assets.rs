@@ -253,13 +253,15 @@ impl UpgradeAssetFetcher for ReleaseUpgradeAssetFetcher {
             missing_asset: format!("{}-{}.zip", binary, platform.label()),
         };
         let asset = self.asset(target, platform).ok_or_else(missing)?;
-        release_index::download(&asset.url, destination).map_err(|reason| {
-            UpgradeAssetError::Download {
+        let lock = super::archive_cache::upgrade_lock();
+        let cache = lock.as_ref().map(|lock| lock.archive_cache());
+        let expected = asset.sha256.to_ascii_lowercase();
+        super::archive_cache::download(cache.as_ref(), &asset.url, &expected, destination)
+            .map_err(|reason| UpgradeAssetError::Download {
                 asset: format!("{}-{}.zip", binary, platform.label()),
                 reason,
-            }
-        })?;
-        Ok(asset.sha256.to_ascii_lowercase())
+            })?;
+        Ok(expected)
     }
 }
 

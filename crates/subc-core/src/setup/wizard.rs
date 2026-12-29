@@ -466,6 +466,7 @@ impl SetupUpgradeService {
             return stopped(refusal);
         }
         let Some(ready) = ready else {
+            hold.clear_downloads();
             if let Some(run) = run {
                 run.up_to_date(details.app_needs_newer_system.as_deref());
             }
@@ -559,6 +560,9 @@ impl SetupUpgradeService {
             super::messages::notice(line.into());
         }
         if let Ok(report) = &result {
+            if error.is_none() {
+                backend.finish_downloads(report);
+            }
             let app = report.app_failure().map(app_download_failed);
             let refused = report.app_needs_newer_system().map(str::to_owned);
             let settings = backend.approve_settings_lines();

@@ -81,27 +81,34 @@ fn open_nofollow_all(
     if !path.is_absolute() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "absolute path required").into());
     }
-    let mut directory = open(
-        "/",
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(io::Error::from)?;
+    // A folder on the way needs only the permission to pass through it: on some computers
+    // nobody but root may list `/home`. The last part is opened for reading.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let pass_through = OFlags::PATH | OFlags::DIRECTORY;
+    #[cfg(target_vendor = "apple")]
+    let pass_through = OFlags::from_bits_retain(libc::O_SEARCH as _);
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+    let pass_through = OFlags::RDONLY | OFlags::DIRECTORY;
     let parts = path
         .components()
         .filter(|part| !matches!(part, Component::RootDir | Component::CurDir))
         .collect::<Vec<_>>();
+    let root = if parts.is_empty() {
+        OFlags::RDONLY | OFlags::DIRECTORY
+    } else {
+        pass_through
+    };
+    let mut directory =
+        open("/", root | OFlags::CLOEXEC, Mode::empty()).map_err(io::Error::from)?;
     for (index, part) in parts.iter().enumerate() {
         let name = part.as_os_str();
         let leaf = index + 1 == parts.len();
-        let flags = OFlags::RDONLY
-            | OFlags::CLOEXEC
+        let flags = OFlags::CLOEXEC
             | OFlags::NOFOLLOW
-            | OFlags::NONBLOCK
-            | if leaf && !want_directory {
-                OFlags::empty()
-            } else {
-                OFlags::DIRECTORY
+            | match (leaf, want_directory) {
+                (false, _) => pass_through,
+                (true, true) => OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NONBLOCK,
+                (true, false) => OFlags::RDONLY | OFlags::NONBLOCK,
             };
         directory = openat(&directory, name, flags, Mode::empty()).map_err(|error| {
             if error == rustix::io::Errno::LOOP
@@ -379,6 +386,38 @@ pub fn retained_file_identity(file: &File) -> io::Result<RetainedFileIdentity> {
 #[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_on_the_way_needs_no_permission_to_list_it() {
+        use std::{io::Read, os::unix::fs::PermissionsExt};
+        // On a Mac, the temporary folder is behind a link.
+        let scratch = cortexkit_test_support::ScratchDir::new("passed-folder");
+        let root = scratch.canonicalize().unwrap();
+        let (passed, target) = (root.join("passed"), root.join("passed/target"));
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("file"), b"text").unwrap();
+        std::os::unix::fs::symlink("target", passed.join("link")).unwrap();
+        let mode = |mode| {
+            std::fs::set_permissions(&passed, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        mode(0o311);
+        let listed = std::fs::read_dir(&passed).is_ok();
+        let folder = open_directory_nofollow_all(&target);
+        let file = open_regular_nofollow_all(&target.join("file"));
+        let last = open_directory_nofollow_all(&passed);
+        let link = open_directory_nofollow_all(&passed.join("link"));
+        let through = open_regular_nofollow_all(&passed.join("link/file"));
+        mode(0o700);
+        assert!(folder.unwrap().metadata().unwrap().is_dir());
+        let mut text = String::new();
+        file.unwrap().read_to_string(&mut text).unwrap();
+        assert_eq!(text, "text");
+        assert!(matches!(link, Err(OpenRegularError::Symlink)));
+        assert!(matches!(through, Err(OpenRegularError::Symlink)));
+        // Root may list every folder.
+        assert_eq!(last.is_ok(), listed);
+    }
 
     #[cfg(windows)]
     #[test]

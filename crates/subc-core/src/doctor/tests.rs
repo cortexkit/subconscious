@@ -3092,8 +3092,9 @@ fn blocked_install_and_disk_checks_are_notes_and_do_not_fail_doctor() {
     let result = execute_with_limits(
         host,
         &Limits {
-            local: LOCAL_TIMEOUT,
-            modules: LOCAL_TIMEOUT,
+            // Long enough for the checks that aren't held, on a busy computer too.
+            local: Duration::from_secs(3),
+            modules: Duration::from_secs(3),
             ..fixture_limits()
         },
     );

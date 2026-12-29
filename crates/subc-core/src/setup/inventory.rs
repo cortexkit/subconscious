@@ -103,6 +103,10 @@ impl Inventory {
         Ok(inventory)
     }
 
+    pub(super) fn archive_cache(&self) -> Option<super::archive_cache::ArchiveCache<'_>> {
+        self._lock.as_ref().map(InstallLock::archive_cache)
+    }
+
     /// A writable load without the lock, for tests that stand in for one
     /// installer command; production writers use [`load_locked`](Self::load_locked).
     #[cfg(test)]

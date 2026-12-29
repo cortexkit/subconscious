@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.82.2
+
+- Connected Devices can receive the service's verdict on each presence answer, including when a device's yes could not be verified or another answer came first.
+- With Settings protection on, the service reads its approval store again only when the file has changed or five minutes have passed, and before each write. A start of all modules read a long store over a thousand times, which took minutes of processor time on Windows.
+- `restore.status` and `restore.watch` name the time of the backup that comes back (`backup_made_at_ms`), so that a phone can say which one it is when the lost computer has no name.
+- The question whether a new device may approve here no longer names a button that the system's own window doesn't have.
+
 ## 0.82.1
 
 - A card for changed personal, workspace or service settings says as a code, too, that a "no" puts the approved contents back (`note_code: "restores_the_file"`).

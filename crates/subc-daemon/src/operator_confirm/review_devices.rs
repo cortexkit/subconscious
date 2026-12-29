@@ -1,7 +1,7 @@
 //! Directed review RPCs to the registered Connected Devices module.
 
 use super::{
-    phone::{ready_presence_connection_with, PresenceRpc},
+    phone::{ready_presence_connection_with, PresenceRpc, Verdict},
     review::{
         FrozenReview, PairedProofQuestion, PairedReviewDecision, ReviewSurface, ReviewTarget,
     },
@@ -73,14 +73,10 @@ pub(super) fn start(
             return;
         }
 
-        let reply = tokio::select! {
-            biased;
-            _ = cancelled => return,
-            reply = reply => reply.ok(),
+        let target = rpc.result_target(&registry);
+        let Ok(reply) = rpc.receive(reply, cancelled, target.is_some()).await else {
+            return;
         };
-        if let Some(reply) = &reply {
-            rpc.received(reply);
-        }
         let answer = match reply {
             Some(ModuleControlRpcOutcome::RawResponse(bytes))
                 if ready_connection(&registry, capability) == Some(connection) =>
@@ -89,11 +85,16 @@ pub(super) fn start(
             }
             _ => None,
         };
+        let question = question.as_ref().expect("delivered review has a question");
         let decision = answer.as_ref().and_then(decision);
+        let device = decision
+            .as_ref()
+            .and_then(|answer| question.answer_device(&id, answer));
+        let decision = decision.filter(|_| device.is_some());
         let list = confirms.approver_list();
         let proof = answer.as_ref().and_then(|answer| answer.proof.as_ref());
-        let device = decision.as_ref().map(|decision| decision.device);
-        confirms.finish_paired_review_checked(
+        let mut refusal = None;
+        let counted = confirms.finish_paired_review_checked(
             surface,
             &id,
             attempt.expect("delivered paired review has an attempt"),
@@ -102,13 +103,11 @@ pub(super) fn start(
                 let result = super::proof::check_presence(
                     list.as_deref(),
                     proof,
-                    question
-                        .as_ref()
-                        .expect("delivered review has a question")
-                        .for_yes(&id, device.expect("decision has a device")),
+                    question.for_yes(&id, device.expect("decision has a device")),
                     proves,
                 );
                 if let Err(judgement) = result {
+                    refusal = Some(judgement);
                     if let Some(waiting) =
                         super::proof::waiting_key(judgement, list.as_deref(), proof)
                     {
@@ -118,6 +117,14 @@ pub(super) fn start(
                 result
             },
         );
+        if let (Some(target), Some(device)) = (target, device) {
+            let verdict = if counted {
+                Verdict::Counted
+            } else {
+                refusal.map_or(Verdict::AnsweredElsewhere, Verdict::Refused)
+            };
+            target.send(&registry, id, device.to_owned(), verdict);
+        }
     });
     Some((surface, cancel))
 }

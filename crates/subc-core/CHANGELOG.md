@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.25.62
+
+- The service tells Connected Devices when a device's presence answer did not count, so it can tell the person who answered.
+- With Settings protection on, the service no longer keeps a processor core busy for minutes after a start or an update. That was worst on Windows.
+- If Setup or an update stops, the next run reuses the downloads that were verified and could be kept on disk.
+- Setup downloads up to four files at once when there is enough room to unpack them before installing the parts in order.
+- In the CortexKit menu, a dot in front of each module's name shows how it is: green is running, yellow is starting, stopping or has a problem, red isn't working, and a grey ring is off. The first line says how many modules have a problem.
+- On a Linux computer without a screen, joining a message hub right after pairing asks for the password in the terminal. Until now the join stopped there, saying that nobody could be asked.
+- On Windows and Linux, the question "Verify it's you" begins with a capital letter.
+- `ck hub move` lets Connected Devices do the whole move in one step when both parts know how. A hub that was changed in the meantime is then never overwritten.
+
 ## 0.25.61
 
 - `ck upgrade` downloads up to four files at once when there is room, and goes back to one at a time if the network won't allow several connections. With Settings protection on, Setup does the same.

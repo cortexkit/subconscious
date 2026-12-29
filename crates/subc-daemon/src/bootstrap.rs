@@ -1363,66 +1363,6 @@ fn prepare_cgroup_placement(config: &CgroupPlacementConfig) -> Option<subc_cgrou
     }
 }
 
-/// Target soft limit for open file descriptors, applied to the daemon before any
-/// module is spawned so children inherit it. Multi-root modules (one process
-/// aggregating every project root's sqlite stores, index caches, watchers, and
-/// LSP pipes) trivially exceed the macOS default soft limit of 256; a launchd
-/// user agent does not pass login-shell ulimits through, so the raise must
-/// happen in-process.
-#[cfg(unix)]
-const NOFILE_TARGET: u64 = 65536;
-
-/// Raise RLIMIT_NOFILE to `NOFILE_TARGET` (clamped to the hard limit).
-/// Best-effort: failure is logged and never fatal, since the daemon can run
-/// under the inherited limit — modules with few roots just have less headroom.
-#[cfg(unix)]
-fn raise_nofile_limit() {
-    #[cfg(target_os = "macos")]
-    let ceiling = subc_os::child_spawn::output(
-        std::process::Command::new("/usr/sbin/sysctl").args(["-n", "kern.maxfilesperproc"]),
-    )
-    .ok()
-    .filter(|output| output.status.success())
-    .and_then(|output| String::from_utf8(output.stdout).ok())
-    .and_then(|value| value.trim().parse::<u64>().ok())
-    .filter(|value| *value > 0);
-    #[cfg(not(target_os = "macos"))]
-    let ceiling = None;
-    raise_nofile_limit_with_ceiling(ceiling);
-}
-
-#[cfg(unix)]
-fn raise_nofile_limit_with_ceiling(kernel_ceiling: Option<u64>) {
-    match rlimit::Resource::NOFILE.get() {
-        Ok((soft, hard)) => {
-            // On XNU an infinite hard limit does not remove the separate
-            // per-process kernel ceiling. Exceeding it makes setrlimit fail
-            // without raising the inherited (often 256) soft limit at all.
-            let target = NOFILE_TARGET
-                .min(hard)
-                .min(kernel_ceiling.unwrap_or(u64::MAX));
-            if soft >= target {
-                return;
-            }
-            match rlimit::Resource::NOFILE.set(target, hard) {
-                Ok(()) => info!(
-                    previous_soft = soft,
-                    new_soft = target,
-                    hard,
-                    "raised open-file soft limit for daemon and module children"
-                ),
-                Err(err) => warn!(
-                    soft,
-                    hard,
-                    error = %err,
-                    "could not raise open-file soft limit; multi-root modules may exhaust descriptors"
-                ),
-            }
-        }
-        Err(err) => warn!(error = %err, "could not read open-file limit"),
-    }
-}
-
 /// CRT stdio-stream target on Windows (the `_setmaxstdio` maximum). Win32
 /// HANDLEs — what Rust `File`, tokio sockets, and SQLite's Win32 VFS actually
 /// consume — have a per-process quota in the millions and need no raise; the
@@ -1448,9 +1388,6 @@ fn raise_nofile_limit() {
         ),
     }
 }
-
-#[cfg(not(any(unix, windows)))]
-fn raise_nofile_limit() {}
 
 pub async fn run_with_daemon_config_path(
     config: BootstrapConfig,
@@ -1502,6 +1439,7 @@ async fn serve_bound_daemon(
         .map_err(BootstrapError::Signal)?;
     // Windows has no SIGTERM. Ctrl-C is a different event, not an equivalent
     // service-stop contract, so this shutdown handler is intentionally Unix-only.
+    #[cfg(windows)]
     raise_nofile_limit();
     #[cfg(windows)]
     if let Err(error) = subc_jobobject::ensure_root_job() {
@@ -4902,39 +4840,6 @@ mod tests {
         assert!(message.contains(&path.display().to_string()), "{message}");
         assert!(message.contains("panicked"), "{message}");
         assert!(!path.exists(), "no connection file may be published");
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn nofile_raise_worker() {
-        let Some(path) = std::env::var_os("SUBC_NOFILE_TEST_FILE") else {
-            return;
-        };
-        let (_, hard) = rlimit::Resource::NOFILE.get().unwrap();
-        rlimit::Resource::NOFILE.set(256, hard).unwrap();
-        raise_nofile_limit_with_ceiling(Some(10240));
-        std::fs::write(path, rlimit::Resource::NOFILE.get().unwrap().0.to_string()).unwrap();
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_nofile_raise_clamps_to_kernel_ceiling() {
-        let dir = ScratchDir::new("nofile-ceiling");
-        let result = dir.join("soft");
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "bootstrap::tests::nofile_raise_worker"])
-            .env("SUBC_NOFILE_TEST_FILE", &result)
-            .env("XDG_DATA_HOME", dir.path())
-            .env("XDG_RUNTIME_DIR", dir.path())
-            .env("XDG_CONFIG_HOME", dir.path())
-            .status()
-            .unwrap();
-        assert!(status.success());
-        let soft: u64 = std::fs::read_to_string(result).unwrap().parse().unwrap();
-        assert!(
-            soft > 256 && soft <= 10240,
-            "the inherited limit must be raised within the kernel ceiling; got {soft}"
-        );
     }
 
     #[tokio::test]

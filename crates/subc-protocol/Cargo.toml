@@ -20,4 +20,4 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 base64 = "0.22"
 sha2 = "0.10"
-subc-config = { path = "../subc-config", version = "0.2.20" }
+subc-config = { path = "../subc-config", version = "0.2.21" }

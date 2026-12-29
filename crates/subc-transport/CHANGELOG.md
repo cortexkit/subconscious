@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20.7
+
+- No change in behaviour: its dependencies are newer.
+
 ## 0.20.6
 
 - Check the connection-file candidate order against the same examples as the TypeScript client. Discovery behavior is unchanged.

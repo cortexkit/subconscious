@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.119
+
+- No change in behaviour: its dependencies are newer.
+
+## 0.13.118
+
+- No change in behaviour: its dependencies are newer.
+
 ## 0.13.116
 
 - A computer whose join of another message hub came to nothing can go back to its own hub, with its id and its stored messages. If that hub is gone, no empty one takes its place. Connected Devices uses this from its next version on.

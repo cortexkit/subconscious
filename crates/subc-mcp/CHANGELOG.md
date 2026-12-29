@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.73
+
+- No change in behaviour: its dependencies are newer.
+
 ## 0.2.72
 
 - Claude Code, Codex and Cursor no longer get tools marked as duplicating the app's own tools by default. You can turn them on in your user settings; a project cannot.

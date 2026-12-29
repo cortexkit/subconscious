@@ -579,7 +579,7 @@ fn setup_stops_when_the_terminal_names_other_folders_than_the_service_uses() {
             let (next, lines) = if cfg!(target_os = "macos") {
                 (
                     "<key>RunAtLoad</key>",
-                    format!("<key>AssociatedBundleIdentifiers</key><array><string>io.cortexkit.menu</string></array><key>EnvironmentVariables</key><dict><key>XDG_CONFIG_HOME</key><string>{folder}</string></dict>"),
+                    format!("<key>AssociatedBundleIdentifiers</key><array><string>io.cortexkit.menu</string></array><key>ProcessType</key><string>Interactive</string><key>EnvironmentVariables</key><dict><key>XDG_CONFIG_HOME</key><string>{folder}</string></dict>"),
                 )
             } else {
                 (

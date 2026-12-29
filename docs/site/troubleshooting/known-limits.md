@@ -164,6 +164,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Switching a Fonso to another harness.** A Fonso can change from OpenCode to Claude Code and back, from either of them to Antigravity, and from OpenCode to Model Runner. There's no way back from Antigravity or Model Runner yet. All other changes, such as to or from Pi, aren't possible yet: CortexKit refuses them, and nothing is lost. Choose the harness when you hire the Fonso.
 
+**A Fonso on OpenCode can't be moved to Model Runner.** The move is refused and nothing is changed: the Fonso goes on working in OpenCode, with its whole chat. The other changes aren't affected. The repair comes with a later version of Model Runner.
+
 **A change to another harness that stops.** The notice says only that it stopped before it finished, not why. The reason stands on the Fonso's page in Alfonso.
 
 **Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, with their summaries, memories and notes. The old chat stays as it was. Chats from Pi and Oh My Pi can't be brought in yet.

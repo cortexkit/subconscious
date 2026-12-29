@@ -94,6 +94,56 @@ fn user(value: Value) -> Vec<LayerValue> {
     vec![LayerValue::new(Layer::User, value)]
 }
 
+#[test]
+fn fitting_a_user_file_does_not_hide_missing_required_members_or_wrong_values() {
+    let schema = schema();
+    for (document, path, code) in [
+        (
+            json!({"pair":{"from":"somewhere","future":true}}),
+            "/pair/to",
+            RefusalCode::ValueInvalid,
+        ),
+        (
+            json!({"limit":101,"future":true}),
+            "/limit",
+            RefusalCode::ValueInvalid,
+        ),
+        (
+            json!({"limit":"wrong","future":true}),
+            "/limit",
+            RefusalCode::ValueInvalid,
+        ),
+    ] {
+        let fit = schema
+            .fit_local_layer(Layer::User, &[], &document, &context())
+            .unwrap();
+        assert_eq!(fit.left_out.len(), 1);
+        assert_eq!(fit.left_out[0].kind, MisfitKind::Unknown);
+        let refusal = schema
+            .review_tuple(&user(fit.document), &context())
+            .unwrap_err();
+        assert_eq!(refusal.path, path);
+        assert_eq!(refusal.code, code);
+    }
+}
+
+#[test]
+fn fitting_a_user_file_counts_unnamed_members_without_including_their_values() {
+    let schema = schema();
+    let document = Value::Object(
+        (0..MOST_NAMED_MISFITS + 3)
+            .map(|index| (format!("unknown_{index:04}"), json!("private value")))
+            .collect(),
+    );
+    let fit = schema
+        .fit_local_layer(Layer::User, &[], &document, &context())
+        .unwrap();
+    assert_eq!(fit.left_out.len(), MOST_NAMED_MISFITS);
+    assert_eq!(fit.unnamed, 3);
+    assert_eq!(fit.document, json!({}));
+    assert!(!format!("{fit:?}").contains("private value"));
+}
+
 /// The check that knows nothing about leaving out.
 fn strict(
     schema: &Schema,

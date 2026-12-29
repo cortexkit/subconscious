@@ -820,6 +820,14 @@ impl OneCard {
             self.history.each(new, result(current, Review::Ready));
         } else if view.plan.changeset.fields.is_empty()
             && view.plan.changeset.launch_manifests.is_empty()
+            // The file still needs approval even when its only changed line
+            // is unused. The plan names the line without showing its value.
+            && (self.project.is_some() || view.skipped.iter().all(|row| {
+                row.project_id.is_some() || !matches!(row.code.as_str(),
+                    subc_control::config::left_out_codes::UNKNOWN
+                    | subc_control::config::left_out_codes::WAITING
+                    | subc_control::config::setting_note_codes::MORE)
+            }))
             && view
                 .plan
                 .changeset

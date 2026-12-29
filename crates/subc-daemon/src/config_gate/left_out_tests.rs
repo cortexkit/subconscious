@@ -122,8 +122,7 @@ async fn left_out_lines_are_named_by_show_and_status_with_a_warning_for_a_limit(
     project_vectors::assert_left_out_samples(shown, status, &get(&rig).await.unwrap(), &rig);
 }
 
-/// A file that isn't JSONC or no object, a loosened bound, and any mistake in
-/// the person's own file or the workspace's are refused as a whole.
+/// A malformed file or an invalid known value still refuses the whole file.
 #[tokio::test]
 async fn left_out_changes_nothing_for_files_that_are_refused_as_a_whole() {
     let (rig, file) = unstamped("not jsonc");
@@ -137,7 +136,7 @@ async fn left_out_changes_nothing_for_files_that_are_refused_as_a_whole() {
     std::fs::write(&file, br#"{"limit":9}"#).unwrap();
     get(&rig).await.unwrap();
     let user = &rig.rig.declaration.user_file;
-    std::fs::write(user, br#"{"limit":2,"later":1}"#).unwrap();
+    std::fs::write(user, br#"{"limit":"wrong","later":1}"#).unwrap();
     assert_eq!(get(&rig).await.unwrap_err().code, "value_invalid");
     std::fs::write(user, br#"{"limit":2}"#).unwrap();
     get(&rig).await.unwrap();
@@ -146,8 +145,203 @@ async fn left_out_changes_nothing_for_files_that_are_refused_as_a_whole() {
     rig.set_projects(vec![member("P", Some("W"), &[&project])]);
     let workspace = write_layer(&rig.workspace, 5);
     get(&rig).await.unwrap();
-    std::fs::write(workspace, br#"{"limit":5,"later":1}"#).unwrap();
+    std::fs::write(workspace, br#"{"limit":"wrong","later":1}"#).unwrap();
     assert_eq!(get(&rig).await.unwrap_err().code, "value_invalid");
+}
+
+fn user_get(rig: &CaptureRig, connection: u64) -> Result<ConfigGetReply> {
+    rig.owner
+        .module_get(ConnectionId::new(connection), "a", ConfigGetRequest::new())
+}
+
+fn user_show(rig: &CaptureRig) -> Value {
+    let response = rig
+        .owner
+        .settings_show(
+            BTreeSet::from(["a".into()]),
+            "a".into(),
+            None,
+            &BTreeSet::new(),
+            "linux",
+        )
+        .unwrap();
+    serde_json::to_value(response).unwrap()
+}
+
+fn user_file(rig: &CaptureRig, text: &str) {
+    std::fs::write(&rig.rig.declaration.user_file, text).unwrap();
+}
+
+#[tokio::test]
+async fn left_out_an_unknown_user_setting_does_not_stop_delivery_and_is_named_without_its_value() {
+    let rig = CaptureRig::with_state(true, RootIoPool::new().unwrap(), false);
+    user_file(&rig, r#"{"limit":8,"future":"never-display-this"}"#);
+    let view = user_get(&rig, 10).unwrap().active.unwrap();
+    assert_eq!(view.effective, json!({"limit":8}));
+    let layer = crate::config_gate::fleet::layers::user_layer(&view).unwrap();
+    assert_eq!(layer.bytes.as_deref(), Some(br#"{"limit":8}"#.as_slice()));
+    assert_eq!(
+        layer.digest,
+        Some(subc_config::raw_digest(br#"{"limit":8}"#))
+    );
+    let shown = user_show(&rig);
+    let status = config_status(&status_handler(&rig)).await;
+    let notes = &shown["notes"];
+    assert_eq!(
+        notes,
+        &json!([{"path":"/future", "layer":"user", "code":"unknown",
+        "message":"This version doesn't know this setting, so it isn't used. A newer version may know it."}])
+    );
+    assert_eq!(&status["status"]["setting_notes"]["a"], notes);
+    assert!(status["status"].get("file_errors").is_none());
+    assert!(!shown.to_string().contains("never-display-this"));
+    assert!(!status.to_string().contains("never-display-this"));
+    #[cfg(target_os = "linux")]
+    project_vectors::assert_local_left_out_samples("user", shown, status, &rig);
+}
+
+#[tokio::test]
+async fn left_out_an_unknown_workspace_setting_is_named_once_with_the_workspace_id() {
+    let rig = CaptureRig::with_state(true, RootIoPool::new().unwrap(), false);
+    let first = root(&rig.project_scratch, "first");
+    let second = root(&rig.project_scratch, "second");
+    rig.set_projects(vec![
+        member("P", Some("W"), &[&first]),
+        member("Q", Some("W"), &[&second]),
+    ]);
+    let file = write_layer(&rig.workspace, 6);
+    std::fs::write(file, br#"{"limit":6,"future":"never-display-this"}"#).unwrap();
+    let view = get(&rig).await.unwrap();
+    assert_eq!(view.effective["limit"], 6);
+    let shown = show(&rig, "P", None).await.unwrap();
+    let status = config_status(&status_handler(&rig)).await;
+    let notes = shown["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1);
+    let note = &notes[0];
+    assert_eq!(note["layer"], "workspace");
+    assert_eq!(note["workspace_id"], "W");
+    assert_eq!(note["path"], "/future");
+    assert_eq!(note["code"], "unknown");
+    assert!(note.get("project_id").is_none());
+    assert!(note.get("warning").is_none());
+    assert_eq!(status["status"]["setting_notes"]["a"], shown["notes"]);
+    assert!(!shown.to_string().contains("never-display-this"));
+    assert!(!status.to_string().contains("never-display-this"));
+    #[cfg(target_os = "linux")]
+    project_vectors::assert_local_left_out_samples("workspace", shown, status, &rig);
+}
+
+#[tokio::test]
+async fn left_out_unknown_members_in_groups_map_entries_and_list_items_keep_their_known_siblings() {
+    let rig = CaptureRig::with_declaration(
+        true,
+        RootIoPool::new().unwrap(),
+        false,
+        |declaration| {
+            let group = json!({"type":"object", "unevaluatedProperties":false,"description":"A group","properties":{"known":number(1)}});
+            declaration.schema["properties"]["group"] = group.clone();
+            declaration.schema["properties"]["map"] = json!({"type":"object","unevaluatedProperties":false,"description":"A map", "patternProperties":{"^.+$":group.clone()}});
+            declaration.schema["properties"]["list"] =
+                json!({"type":"array","description":"A list","default":[], "items":group});
+        },
+    );
+    user_file(
+        &rig,
+        r#"{"group":{"known":2,"later":5},"map":{"entry":{"known":3,"later":5}},"list":[{"known":4,"later":5}]}"#,
+    );
+    let view = user_get(&rig, 10).unwrap().active.unwrap();
+    assert_eq!(
+        view.effective,
+        json!({"limit":1,"group":{"known":2},"map":{"entry":{"known":3}},"list":[{"known":4}]})
+    );
+    assert_eq!(
+        view.left_out
+            .iter()
+            .map(|row| row.path.as_str())
+            .collect::<Vec<_>>(),
+        ["/group/later", "/list/0/later", "/map/entry/later"]
+    );
+    user_file(&rig, r#"{"list":[{"known":"wrong","later":5}]}"#);
+    assert_eq!(user_get(&rig, 10).unwrap_err().code, "value_invalid");
+}
+
+#[tokio::test]
+async fn left_out_a_group_replacement_keeps_its_unused_members_but_a_new_list_does_not() {
+    let rig = CaptureRig::with_declaration(
+        true,
+        RootIoPool::new().unwrap(),
+        false,
+        |declaration| {
+            let group = json!({"type":"object", "unevaluatedProperties":false,"description":"A group","properties":{"known":number(1)}});
+            declaration.schema["properties"]["group"] = group.clone();
+            declaration.schema["properties"]["list"] =
+                json!({"type":"array","description":"A list","default":[], "items":group});
+        },
+    );
+    user_file(
+        &rig,
+        r#"{"group":{"known":2,"later":"keep me"},"list":[{"known":2,"later":"discard me"}]}"#,
+    );
+    let edits = serde_json::from_value(json!([
+        {"module_id":"a","layer":"user","path":"/group","set":{"known":3}},
+        {"module_id":"a","layer":"user","path":"/list","set":[{"known":4}]}
+    ]))
+    .unwrap();
+    let prepared = rig
+        .owner
+        .prepare_control_edits(BTreeMap::from([("a".into(), 0)]), edits)
+        .await
+        .unwrap();
+    let accepted = finish(&rig.owner, prepared);
+    assert!(accepted.refusals.is_empty());
+    assert_eq!(
+        rig.owner.apply_unstamped_edits(&accepted.digest).unwrap(),
+        Some(0)
+    );
+    let raw = crate::config_gate::capture::parse_layer(
+        &std::fs::read(&rig.rig.declaration.user_file).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        raw,
+        json!({"group":{"known":3,"later":"keep me"},"list":[{"known":4}]})
+    );
+    assert_eq!(
+        user_get(&rig, 10).unwrap().active.unwrap().effective,
+        json!({"group":{"known":3},"list":[{"known":4}],"limit":1})
+    );
+}
+
+#[tokio::test]
+async fn left_out_existing_unknown_user_lines_survive_service_edits_but_new_unknown_edits_are_refused(
+) {
+    let rig = CaptureRig::with_state(true, RootIoPool::new().unwrap(), false);
+    user_file(&rig, r#"{"limit":2,"future":"keep this exactly"}"#);
+    let plan = |path: &str| {
+        let edit =
+            serde_json::from_value(json!({"module_id":"a","layer":"user","path":path,"set":4}))
+                .unwrap();
+        rig.owner
+            .prepare_control_edits(BTreeMap::from([("a".into(), 0)]), vec![edit])
+    };
+    let refused = plan("/future").await.unwrap();
+    let view = finish(&rig.owner, refused);
+    assert_eq!(view.refusals[0].code, "value_invalid");
+    assert_eq!(
+        view.refusals[0].message,
+        "the path is not declared by the admitted schema"
+    );
+    let prepared = plan("/limit").await.unwrap();
+    let accepted = finish(&rig.owner, prepared);
+    assert!(accepted.refusals.is_empty());
+    assert_eq!(
+        rig.owner.apply_unstamped_edits(&accepted.digest).unwrap(),
+        Some(0)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&rig.rig.declaration.user_file).unwrap(),
+        r#"{"limit":4,"future":"keep this exactly"}"#
+    );
 }
 
 /// Somebody who sets a value in the app is told at once that it doesn't fit.
@@ -227,6 +421,161 @@ fn update(rig: &CaptureRig, connection: u64, restored: bool, settings: Value) ->
             .unwrap();
     }
     generation != before
+}
+
+#[tokio::test]
+async fn left_out_a_stamped_user_setting_counts_again_after_undo_without_another_approval() {
+    let wide = json!({"limit":number(1), "extra":number(2)});
+    let rig = CaptureRig::with_declaration(true, RootIoPool::new().unwrap(), true, |declaration| {
+        declaration.schema["properties"] = wide.clone();
+    });
+    rig.set_projects(vec![]);
+    user_file(&rig, r#"{"limit":4,"extra":9}"#);
+    let prepared = rig.owner.prepare_pending_settings().await.unwrap().unwrap();
+    let plan = finish(&rig.owner, prepared);
+    let generation = rig.apply(&plan).await.unwrap();
+    rig.owner
+        .lock()
+        .unwrap()
+        .store
+        .record_delivery(&tuple(None), generation, true)
+        .unwrap();
+
+    assert!(update(&rig, 20, false, json!({"limit":number(1)})));
+    let delivered = user_get(&rig, 20).unwrap().active.unwrap();
+    assert_eq!(delivered.effective, json!({"limit":4}));
+    assert_eq!(delivered.left_out[0].code, "unknown");
+    assert!(update(&rig, 30, true, wide));
+    let delivered = user_get(&rig, 30).unwrap().active.unwrap();
+    assert_eq!(delivered.effective, json!({"limit":4,"extra":9}));
+    assert!(delivered.left_out.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(&rig.rig.declaration.user_file).unwrap(),
+        r#"{"limit":4,"extra":9}"#
+    );
+}
+
+#[tokio::test]
+async fn left_out_a_user_line_without_approval_provenance_waits_after_an_older_service_rewrites_the_record(
+) {
+    let wide = json!({"limit":number(1), "extra":number(2)});
+    let rig = CaptureRig::with_declaration(true, RootIoPool::new().unwrap(), true, |declaration| {
+        declaration.schema["properties"] = wide.clone();
+    });
+    rig.set_projects(vec![]);
+    user_file(&rig, r#"{"limit":4,"extra":9}"#);
+    let prepared = rig.owner.prepare_pending_settings().await.unwrap().unwrap();
+    let plan = finish(&rig.owner, prepared);
+    let generation = rig.apply(&plan).await.unwrap();
+    rig.owner
+        .lock()
+        .unwrap()
+        .store
+        .record_delivery(&tuple(None), generation, true)
+        .unwrap();
+    assert!(update(&rig, 20, false, json!({"limit":number(1)})));
+    {
+        let mut state = rig.owner.lock().unwrap();
+        let mut releases = state.store.body().unwrap().releases.clone();
+        let settings = releases
+            .modules
+            .get_mut("a")
+            .unwrap()
+            .settings
+            .as_mut()
+            .unwrap();
+        assert_eq!(settings.suspended_local.len(), 1);
+        // An older reader can rewrite the record but does not keep this member.
+        settings.suspended_local.clear();
+        state.store.record_releases(releases).unwrap();
+    }
+    assert!(update(&rig, 30, true, wide));
+    let delivered = user_get(&rig, 30).unwrap().active.unwrap();
+    assert_eq!(delivered.effective, json!({"limit":4,"extra":2}));
+    assert_eq!(delivered.left_out[0].code, "waiting");
+}
+
+#[tokio::test]
+async fn left_out_an_unknown_user_file_change_gets_a_plan_and_waits_when_the_setting_becomes_known()
+{
+    let rig = CaptureRig::with_declaration(true, RootIoPool::new().unwrap(), true, |declaration| {
+        declaration.schema["properties"] = json!({"limit":number(1)});
+    });
+    rig.set_projects(vec![]);
+    user_file(&rig, r#"{"limit":4,"later":"never-display-this"}"#);
+    let prepared = rig.owner.prepare_pending_settings().await.unwrap().unwrap();
+    let plan = finish(&rig.owner, prepared);
+    assert!(plan.refusals.is_empty());
+    assert!(plan
+        .skipped
+        .iter()
+        .any(|row| row.path == "/later" && row.code == "unknown"));
+    assert!(!serde_json::to_string(&plan)
+        .unwrap()
+        .contains("never-display-this"));
+    let generation = rig.apply(&plan).await.unwrap();
+    rig.owner
+        .lock()
+        .unwrap()
+        .store
+        .record_delivery(&tuple(None), generation, true)
+        .unwrap();
+    let schema = json!({"limit":number(1),"later":{"type":"string","description":"New text","default":"built in"}});
+    assert!(update(&rig, 20, false, schema));
+    let delivered = user_get(&rig, 20).unwrap().active.unwrap();
+    assert_eq!(delivered.effective, json!({"limit":4,"later":"built in"}));
+    assert_eq!(delivered.left_out[0].code, "waiting");
+    let shown = user_show(&rig);
+    let status = config_status(&status_handler(&rig)).await;
+    for (body, notes) in [
+        (&shown, &shown["notes"]),
+        (&status, &status["status"]["setting_notes"]["a"]),
+    ] {
+        assert!(
+            notes
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|note| note["path"] == "/later"
+                    && note["code"] == "waiting"
+                    && note["layer"] == "user"),
+            "{body}"
+        );
+        assert!(!body.to_string().contains("never-display-this"));
+    }
+}
+
+#[tokio::test]
+async fn left_out_an_approved_unknown_workspace_line_waits_when_the_setting_becomes_known() {
+    let rig = CaptureRig::with_declaration(true, RootIoPool::new().unwrap(), true, |declaration| {
+        declaration.schema["properties"] = json!({"limit":number(1)});
+    });
+    let project = root(&rig.project_scratch, "project");
+    rig.set_projects(vec![member("P", Some("W"), &[&project])]);
+    let file = write_layer(&rig.workspace, 6);
+    std::fs::write(&file, br#"{"limit":6,"later":42}"#).unwrap();
+    let prepared = rig.owner.prepare_pending_settings().await.unwrap().unwrap();
+    let plan = finish(&rig.owner, prepared);
+    assert!(plan.refusals.is_empty());
+    assert!(
+        plan.skipped.iter().any(|row| row.path == "/later"
+            && row.code == "unknown"
+            && row.workspace_id.as_deref() == Some("W")),
+        "{plan:?}"
+    );
+    let generation = rig.apply(&plan).await.unwrap();
+    rig.ack("P", generation);
+    assert!(update(
+        &rig,
+        20,
+        false,
+        json!({"limit":number(1), "later":number(2)})
+    ));
+    let delivered = rig.get("P", 20).pending.unwrap();
+    assert_eq!(delivered.effective, json!({"limit":6,"later":2}));
+    assert_eq!(delivered.left_out[0].code, "waiting");
+    assert_eq!(delivered.left_out[0].layer, ConfigLayer::Workspace);
+    assert_eq!(std::fs::read(&file).unwrap(), br#"{"limit":6,"later":42}"#);
 }
 
 async fn approve(rig: &CaptureRig) {

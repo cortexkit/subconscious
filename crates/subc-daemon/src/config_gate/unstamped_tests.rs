@@ -1088,7 +1088,7 @@ fn config_gate_unstamped_user_file_refusal_logs_once_and_reports_path() {
     let (logs, _guard) = log_capture(tracing::Level::INFO);
     let mut watch = UserFileWatch::default();
     let path = &rig.declaration.user_file;
-    let refused = br#"{"limit":2,"not/declared":true}"#;
+    let refused = br#"{"limit":"wrong"}"#;
     std::fs::write(path, refused).unwrap();
     for _ in 0..3 {
         // Run the same blocking poll as the delivery worker on this thread so
@@ -1102,14 +1102,14 @@ fn config_gate_unstamped_user_file_refusal_logs_once_and_reports_path() {
         .filter(|line| line.contains("user settings file refused"))
         .collect();
     assert_eq!(warnings.len(), 1, "{text}");
-    for part in ["WARN", "module_id=a", path, "reason=a: /not~1declared"] {
+    for part in ["WARN", "module_id=a", path, "reason=a: /limit"] {
         assert!(warnings[0].contains(part), "{}", warnings[0]);
     }
     assert_eq!(
         serde_json::to_value(owner.polled_status().unwrap()).unwrap()["file_errors"],
         json!([{
-            "module_id":"a", "code":"value_invalid", "message":"a: /not~1declared", "path":path,
-            "pointer":"/not~1declared"
+            "module_id":"a", "code":"value_invalid", "message":"a: /limit", "path":path,
+            "pointer":"/limit"
         }])
     );
     assert_eq!(
@@ -1130,7 +1130,7 @@ fn config_gate_unstamped_user_file_refusal_logs_once_and_reports_path() {
         1
     );
 
-    std::fs::write(path, br#"{"limit":3,"not/declared":true}"#).unwrap();
+    std::fs::write(path, br#"{"limit":"still wrong"}"#).unwrap();
     owner.poll_user_file(INCUMBENT, "a", &mut watch).unwrap();
     assert_eq!(
         captured_logs(&logs)

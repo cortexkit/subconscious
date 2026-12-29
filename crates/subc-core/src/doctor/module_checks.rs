@@ -123,18 +123,24 @@ pub(super) fn settings_view_problems(
     findings
 }
 
-/// The report names this many lines of a module's project files. The rest is in
+/// The report names this many lines of a module's settings files. The rest is in
 /// `ck config status`.
 const MOST_UNUSED_LINES: usize = 10;
 
-/// Lines of projects' settings files that this computer leaves out. A lost limit
+/// Lines of settings files that this computer leaves out. A lost limit
 /// is a warning; the others only say why a setting has no effect here.
 pub(super) fn unused_project_settings(notes: SettingNotes) -> Vec<Finding> {
+    use subc_config::Layer as SettingsLayer;
     let mut findings = Vec::new();
     for (module, notes) in notes {
         let mut notes: Vec<_> = notes
             .into_iter()
-            .filter(|note| note.layer == Some(subc_config::Layer::Project))
+            .filter(|note| {
+                matches!(
+                    note.layer,
+                    Some(SettingsLayer::User | SettingsLayer::Workspace | SettingsLayer::Project)
+                )
+            })
             .collect();
         notes.sort_by_key(|note| !note.warning);
         let name = Component::module_name(None, &module);
@@ -147,7 +153,28 @@ pub(super) fn unused_project_settings(notes: SettingNotes) -> Vec<Finding> {
         };
         let rest = notes.split_off(notes.len().min(MOST_UNUSED_LINES));
         for note in notes {
-            let project = note.project_id.as_deref().unwrap_or("a project");
+            let (code, file) = match note.layer {
+                Some(SettingsLayer::User) => (
+                    "module.user_setting_unused",
+                    format!("your {module}.jsonc file"),
+                ),
+                Some(SettingsLayer::Workspace) => (
+                    "module.workspace_setting_unused",
+                    match &note.workspace_id {
+                        Some(id) => {
+                            format!("the .cortexkit/{module}.jsonc file for workspace {id}")
+                        }
+                        None => format!("a workspace's .cortexkit/{module}.jsonc file"),
+                    },
+                ),
+                _ => (
+                    "module.project_setting_unused",
+                    format!(
+                        "the settings file of project {}",
+                        note.project_id.as_deref().unwrap_or("a project")
+                    ),
+                ),
+            };
             let place = if note.path.is_empty() {
                 String::new()
             } else {
@@ -155,26 +182,35 @@ pub(super) fn unused_project_settings(notes: SettingNotes) -> Vec<Finding> {
             };
             findings.push(
                 Finding::new(
-                    "module.project_setting_unused",
+                    code,
                     Layer::Module,
                     severity(note.warning),
-                    format!(
-                        "{name}: in the settings file of project {project}{place}: {}",
-                        note.message
-                    ),
+                    format!("{name}: in {file}{place}: {}", note.message),
                     &note,
                 )
                 .for_module(&module),
             );
         }
         if !rest.is_empty() {
+            let projects_only = rest
+                .iter()
+                .all(|note| note.layer == Some(SettingsLayer::Project));
+            let files = if projects_only {
+                "projects' settings files"
+            } else {
+                "settings files"
+            };
             findings.push(
                 Finding::new(
-                    "module.project_settings_unused_partial",
+                    if projects_only {
+                        "module.project_settings_unused_partial"
+                    } else {
+                        "module.settings_unused_partial"
+                    },
                     Layer::Module,
                     severity(rest.iter().any(|note| note.warning)),
                     format!(
-                        "{name}: this computer doesn't use {} more lines of projects' settings files. See `ck config status`.",
+                        "{name}: this computer doesn't use {} more lines of {files}. See `ck config status`.",
                         rest.len()
                     ),
                     json!({"more_unused_lines": rest.len()}),

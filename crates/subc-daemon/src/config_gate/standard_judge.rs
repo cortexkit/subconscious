@@ -609,6 +609,38 @@ fn judge_settings(
     };
     let schema = &captured.schema;
     let Some((written, mut effective)) = own_settings(module, schema, &captured.file) else {
+        // A module can still use the file, but automatic protection must not
+        // treat a line nobody reviewed as a standard settings file.
+        let unused = (module != DAEMON_SETTINGS_MODULE)
+            .then(|| {
+                let document = captured.file.parse().ok()?;
+                let fit = schema
+                    .fit_local_layer(
+                        Layer::User,
+                        &[],
+                        &document,
+                        &ValidationContext::new(module, None),
+                    )
+                    .ok()?;
+                fit.left_out.into_iter().next()
+            })
+            .flatten();
+        if let Some(part) = unused {
+            let file = crate::privileged_prompt::path_from_home(
+                &captured.file.path,
+                crate::privileged_prompt::home_folders(),
+            );
+            report(
+                codes::SETTINGS_FILE_REFUSED,
+                &part.path,
+                format!(
+                    "CortexKit doesn't accept `{}` in {}.",
+                    part.path.trim_start_matches('/'),
+                    file.display()
+                ),
+            );
+            return;
+        }
         let reason = format!("CortexKit can't read the settings of {}.", name(module));
         report(codes::SETTINGS_FILE_REFUSED, "", reason);
         return;

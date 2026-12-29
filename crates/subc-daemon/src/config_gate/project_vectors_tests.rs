@@ -601,6 +601,34 @@ pub(super) fn assert_left_out_samples(
     ]);
 }
 
+pub(super) fn assert_local_left_out_samples(
+    layer: &'static str,
+    shown: Value,
+    status: Value,
+    rig: &CaptureRig,
+) {
+    let (show_name, status_name, request) = if layer == "workspace" {
+        (
+            "workspace-show-unknown.json",
+            "workspace-status-unknown.json",
+            json!({"op":"config.show","module_id":"a","project_id":"P"}),
+        )
+    } else {
+        (
+            "user-show-unknown.json",
+            "user-status-unknown.json",
+            json!({"op":"config.show","module_id":"a"}),
+        )
+    };
+    assert_samples([
+        (
+            show_name,
+            normalize(json!({"request":request,"reply":shown}), rig, false),
+        ),
+        (status_name, normalize_status(status, rig)),
+    ]);
+}
+
 fn normalize_status(mut reply: Value, rig: &CaptureRig) -> Value {
     // The samples are older than this member and keep their bytes.
     assert!(reply["status"]

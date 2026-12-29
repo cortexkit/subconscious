@@ -749,11 +749,11 @@ pub(super) fn live_view(
                 Layer::Project
             };
             schema
-                .record_layer(
+                .record_file(
                     kind,
                     layer.bytes.as_deref().expect("only present project layers"),
-                    module,
                 )
+                .map(|recorded| recorded.for_workspace(layer.workspace_id.as_deref()))
                 .map_err(|error| {
                     error
                         .at_settings_layer(kind)
@@ -798,9 +798,6 @@ pub(super) fn live_view(
         }
         Some(_) => return Ok(view),
         None => {}
-    }
-    if let Some(fit) = &reviewed.fit {
-        crate::config_gate::left_out::record(&mut view, fit);
     }
     view.effective = reviewed.tuple.effective;
     view.sources = reviewed.tuple.sources;

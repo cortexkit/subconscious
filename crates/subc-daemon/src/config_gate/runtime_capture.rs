@@ -301,11 +301,35 @@ impl PreparedPlan {
             &review.approval.view,
             reply,
         )?;
-        let review = self
+        let plan = self
             .project_capture
             .as_mut()
-            .and_then(|plan| plan.reviews.remove(tuple))
+            .expect("there was a project plan");
+        let review = plan
+            .reviews
+            .remove(tuple)
             .expect("the checked review is still present");
+        let schema = crate::config_gate::project_layers::ProjectLayerSchema::new(review.schema);
+        for note in schema.notes(
+            &tuple.module,
+            &review.approval.view,
+            crate::config_gate::left_out::MOST_IN_STATUS,
+        ) {
+            if note.layer != Some(subc_config::Layer::Workspace)
+                || !plan.files.iter().any(|file| {
+                    file.target().module == tuple.module
+                        && matches!(&file.target().layer,
+                        crate::config_store::ProjectFileLayer::Workspace { workspace_id }
+                            if note.workspace_id.as_ref() == Some(workspace_id))
+                })
+            {
+                continue;
+            }
+            let row = super::unused_plan_row(&tuple.module, note);
+            if !plan.skipped.contains(&row) {
+                plan.skipped.push(row);
+            }
+        }
         self.projects
             .get_or_insert_with(Default::default)
             .tuples

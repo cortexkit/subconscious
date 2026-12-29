@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.35
+
+- A note about an unused setting can name a user or workspace file instead of a project. Workspace notes carry `workspace_id`; neither kind carries `project_id`.
+
 ## 0.52.34
 
 - Configuration status can report how many approval keys are taken and how many are waiting.

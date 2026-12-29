@@ -1156,12 +1156,12 @@ pub(super) fn rebuild_tuple_view(
         };
         match layer.layer {
             ConfigLayer::User => user = Some(crate::config_gate::capture::parse_layer(bytes)?),
-            ConfigLayer::Workspace => {
-                recorded.push(schema.record_layer(Layer::Workspace, bytes, module)?)
-            }
-            ConfigLayer::Project => {
-                recorded.push(schema.record_layer(Layer::Project, bytes, module)?)
-            }
+            ConfigLayer::Workspace => recorded.push(
+                schema
+                    .record_file(Layer::Workspace, bytes)?
+                    .for_workspace(layer.workspace_id.as_deref()),
+            ),
+            ConfigLayer::Project => recorded.push(schema.record_file(Layer::Project, bytes)?),
             _ => {}
         }
     }

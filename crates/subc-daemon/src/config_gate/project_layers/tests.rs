@@ -67,7 +67,7 @@ fn project_review(
         .review_tuple("module", "p", None, Some(user), &[layer], None)
         .unwrap();
     let mut view = ConfigView::new(0, json!({}), BTreeMap::new(), vec![], ConfigStatus::Active);
-    super::super::left_out::record(&mut view, &reviewed.fit.unwrap());
+    super::super::left_out::record(&mut view, ConfigLayer::Project, &reviewed.fit.unwrap());
     let rows = view
         .left_out
         .into_iter()
@@ -268,7 +268,7 @@ fn project_layers_check_a_hostile_file_quickly() {
             vec![],
             ConfigStatus::Active,
         );
-        super::super::left_out::record(&mut view, &reviewed.fit.unwrap());
+        super::super::left_out::record(&mut view, ConfigLayer::Project, &reviewed.fit.unwrap());
         let took = started.elapsed();
         println!("{used} used, {unused} unused: {took:?}");
         let map = view.effective.get("map").and_then(Value::as_object);

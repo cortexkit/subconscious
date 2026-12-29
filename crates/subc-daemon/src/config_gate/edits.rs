@@ -115,7 +115,11 @@ pub(super) fn refused(edit: &ConfigEdit, code: &str, message: &str) -> ConfigPla
     }
 }
 
-fn patch(document: &mut Value, keys: &[String], action: &ConfigEditAction) -> Result<()> {
+pub(in crate::config_gate) fn patch(
+    document: &mut Value,
+    keys: &[String],
+    action: &ConfigEditAction,
+) -> Result<()> {
     let (key, parents) = keys
         .split_last()
         .ok_or_else(|| invalid("an edit must name a key"))?;
@@ -145,6 +149,62 @@ fn patch(document: &mut Value, keys: &[String], action: &ConfigEditAction) -> Re
         _ => return Err(invalid("remove must be true")),
     }
     Ok(())
+}
+
+/// A reader setting a known group hasn't seen the unused members of it. Keep
+/// them in the file but don't move hidden members to new positions in a list.
+fn keep_unused_members(raw: &Value, fitted: &Value, set: &mut Value) {
+    let (Some(raw), Some(fitted), Some(set)) =
+        (raw.as_object(), fitted.as_object(), set.as_object_mut())
+    else {
+        return;
+    };
+    for (key, value) in raw {
+        match fitted.get(key) {
+            None => {
+                set.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+            Some(fitted) => {
+                if let Some(set) = set.get_mut(key) {
+                    keep_unused_members(value, fitted, set);
+                }
+            }
+        }
+    }
+}
+
+pub(in crate::config_gate) fn preserve_local_group(
+    raw: &Value,
+    fitted: &Value,
+    edit: &ConfigEdit,
+    fit: &impl Fn(&Value) -> Result<Value>,
+) -> Result<ConfigEdit> {
+    let mut preserved = edit.clone();
+    if let (ConfigEditAction::Set { set }, Some(raw_group), Some(fitted_group)) = (
+        &mut preserved.action,
+        raw.pointer(&edit.path),
+        fitted.pointer(&edit.path),
+    ) {
+        keep_unused_members(raw_group, fitted_group, set);
+    }
+    let ConfigEditAction::Set { set } = &preserved.action else {
+        return Ok(preserved);
+    };
+    let ConfigEditAction::Set { set: explicit } = &edit.action else {
+        unreachable!()
+    };
+    if set != explicit {
+        let keys = pointer(&edit.path)?;
+        let mut proposed = raw.clone();
+        patch(&mut proposed, &keys, &preserved.action)?;
+        let mut from_edit = raw.clone();
+        patch(&mut from_edit, &keys, &edit.action)?;
+        // Keeping the hidden members must not make any of them effective.
+        if fit(&proposed)? != fit(&from_edit)? {
+            return Ok(edit.clone());
+        }
+    }
+    Ok(preserved)
 }
 
 /// The user-layer edits of each module that has more than one in this plan.
@@ -202,6 +262,28 @@ fn take_user_edits(
         )
     })?;
     let mut document = captured.file.parse()?;
+    let fleet = crate::config_gate::fleet::layers::view_document(&captured.view);
+    let mut inputs: Vec<_> = crate::config_gate::fleet::layers::input(fleet.as_ref())
+        .into_iter()
+        .collect();
+    let context = ValidationContext::new(module, None);
+    let fit = |document: &Value| -> Result<Value> {
+        if module == DAEMON_SETTINGS_MODULE {
+            return Ok(document.clone());
+        }
+        captured
+            .schema
+            .fit_local_file(Layer::User, Some(module), &inputs, document, &context)
+            .map_err(|error| {
+                GateError::new(
+                    super::super::capture::refusal_code(error.refusal.code),
+                    super::super::refusal_rule::describe(&error.refusal, "user"),
+                )
+            })
+            .map(|fit| fit.document)
+    };
+    let mut review_document = fit(&document)?;
+    let mut raw_edits = Vec::with_capacity(edits.len());
     for edit in edits {
         let keys = pointer(&edit.path)?;
         for binding in crate::config_gate::fleet::binding::for_edit(
@@ -220,27 +302,49 @@ fn take_user_edits(
             &keys,
             true,
         )?;
-        patch(&mut document, &keys, &edit.action)?;
+        let raw = preserve_local_group(&document, &review_document, edit, &fit)?;
+        patch(&mut document, &keys, &raw.action)?;
+        patch(&mut review_document, &keys, &edit.action)?;
+        raw_edits.push(raw);
     }
     crate::config_gate::value_diagnostics::check_canonical(&document, "")?;
     if let Some(error) = crate::config_gate::daemon_settings::check_proxy(module, &document) {
         return Err(error);
     }
-    let fleet = crate::config_gate::fleet::layers::view_document(&captured.view);
-    let mut inputs: Vec<_> = crate::config_gate::fleet::layers::input(fleet.as_ref())
-        .into_iter()
-        .collect();
-    inputs.push(LayerValue::new(Layer::User, document.clone()));
-    let reviewed = captured
+    inputs.push(LayerValue::new(Layer::User, review_document));
+    let refused = |refusal: subc_config::Refusal| {
+        GateError::new(
+            super::super::capture::refusal_code(refusal.code),
+            super::super::refusal_rule::describe(&refusal, "user"),
+        )
+    };
+    let mut reviewed = captured
         .schema
-        .review_tuple(&inputs, &ValidationContext::new(module, None))
-        .map_err(|refusal| {
-            GateError::new(
-                super::super::capture::refusal_code(refusal.code),
-                super::super::refusal_rule::describe(&refusal, "user"),
+        .review_tuple(&inputs, &context)
+        .map_err(refused)?;
+    if module != DAEMON_SETTINGS_MODULE {
+        // Explicit edits were checked before fitting. A set of the exact old
+        // value still isn't a change to a line that waits for approval.
+        let last = inputs.len() - 1;
+        let fit = captured
+            .schema
+            .fit_local_file(
+                Layer::User,
+                Some(module),
+                &inputs[..last],
+                &inputs[last].value,
+                &context,
             )
-        })?;
-    let bytes = edit_text(captured.file.bytes.as_deref(), edits)?;
+            .map_err(|error| refused(error.refusal))?;
+        if !fit.is_complete() {
+            inputs[last].value = fit.document;
+            reviewed = captured
+                .schema
+                .review_tuple(&inputs, &context)
+                .map_err(refused)?;
+        }
+    }
+    let bytes = edit_text(captured.file.bytes.as_deref(), &raw_edits)?;
     let view = ConfigView::new(
         0,
         reviewed.effective,

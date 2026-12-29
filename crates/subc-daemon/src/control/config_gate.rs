@@ -2002,7 +2002,18 @@ impl ControlHandler {
                     GateError::new("config_unavailable", "could not encode an empty review")
                 })
             } else {
-                self.review_config_tuple(runtime, module, base, &captured.view)
+                use crate::config_gate::project_layers::ProjectLayerSchema;
+                let schema = ProjectLayerSchema::new(captured.schema.clone());
+                let candidate = schema.for_module(module, captured.view.clone());
+                let base = base.map(|view| {
+                    prepared.base_schemas.get(module).map_or_else(
+                        || schema.for_module(module, view.clone()),
+                        |base| {
+                            ProjectLayerSchema::new(base.clone()).for_module(module, view.clone())
+                        },
+                    )
+                });
+                self.review_config_tuple(runtime, module, base.as_ref(), &candidate)
                     .await
             };
             let reply = match reply {

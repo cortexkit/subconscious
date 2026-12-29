@@ -25,7 +25,7 @@ rmcp = { version = "3.8", default-features = false, features = ["server", "trans
 cortexkit-paths = "0.1.1"
 cortexkit-store-types = "0.2.3"
 subc-client-rs = { path = "../subc-client-rs", version = "0.52.42" }
-subc-control = { path = "../subc-control", version = "0.52.34" }
+subc-control = { path = "../subc-control", version = "0.52.35" }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.8" }
 subc-os = { path = "../subc-os", version = "0.1.102" }
 subc-protocol = { path = "../subc-protocol", version = "0.40.19" }
@@ -40,7 +40,7 @@ cortexkit-windows-program-info = "0.1"
 cortexkit-doctor-conformance = "=0.7.8"
 cortexkit-test-support = "0.1.3"
 rmcp = { version = "3.8", default-features = false, features = ["client", "transport-async-rw"] }
-subc-config = { path = "../subc-config", version = "0.2.18" }
-subc-daemon = { path = "../subc-daemon", version = "0.82.4", features = ["dev-desktop-approval", "test-support"] }
+subc-config = { path = "../subc-config", version = "0.2.20" }
+subc-daemon = { path = "../subc-daemon", version = "0.82.5", features = ["dev-desktop-approval", "test-support"] }
 # test-util: the catalog feed's tests run on tokio's paused clock.
 tokio = { version = "1", features = ["test-util"] }

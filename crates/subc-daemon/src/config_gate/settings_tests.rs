@@ -500,12 +500,10 @@ async fn declared_stamped_view_diagnoses_approved_bytes_not_live_file_or_old_def
     let mut declaration = ConfigDeclareRequest::clone(
         &rig.owner.lock().unwrap().declarations[&ConnectionId::new(10)].1,
     );
-    declaration.schema["properties"]
-        .as_object_mut()
-        .unwrap()
-        .remove("limit");
-    // The disk proposal already removed the key but the approved file has it.
-    rig.write(br#"{"group":{"enabled":true},"credential":{"vault_ref":"sample-reference"}}"#);
+    declaration.schema["properties"]["limit"] =
+        json!({"type":"string","description":"A limit","default":"small"});
+    // The live file has the new type, but the approved file still has a number.
+    rig.write(br#"{"limit":"small","group":{"enabled":true},"credential":{"vault_ref":"sample-reference"}}"#);
     let connection = ConnectionId::new(11);
     rig.owner
         .declare(connection, "sample-reader", declaration.clone(), true)

@@ -292,8 +292,10 @@ repository, opened once per offending tag). The serving path is
 an admin `POST /releases/v1/reingest` (bearer) exists for bootstrap and
 operator repair.
 
-Bytes stay on GitHub release assets for alpha (CDN, sidecars, no new
-storage); mirroring archives to R2 is a later, independent step.
+Mirrored downloads are served at `https://cortexkit.io/releases/v1/files/<sha256>/<name>`;
+GitHub remains the source. `GET` and `HEAD https://cortexkit.io/download/<name>` redirect to
+the Alfonso Setup archive for the Alfonso release in the public list, or to GitHub's latest
+download if no copy is available. Alfonso Setup archives are not part of the signed index.
 
 ### Kept index and first-party launches
 

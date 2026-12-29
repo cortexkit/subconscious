@@ -1333,7 +1333,7 @@ the values for what stands in `<…>`. A code can have more than one sentence.
 | `other_ck` | true | An existing `ck` is not owned by CortexKit; nothing is changed. `detail` names it. | A program named ck that CortexKit didn't install is in the way. Move it aside, then try again. Setup changed nothing. |
 | `other_app` | true | An Alfonso app that CortexKit didn't install stands where setup places its own; nothing is changed. `detail` names it. | An Alfonso app that CortexKit didn't install is in the way. Move it aside, then try again. Setup changed nothing. |
 | `setup_running` | true | Another installer command held the install lock for 30 seconds. | Another installer is changing this installation. Wait for it to finish, then try again. |
-| `setup_unavailable` | false | The install folder isn't empty and isn't an installation that setup can continue: there is no install record of the person's own, the record or the journal can't be read, or `ck` isn't a regular file of the person. | CortexKit's folder on this computer holds files that Setup doesn't know, so it changed nothing. |
+| `setup_unavailable` | false | The install folder holds an installation that setup can't continue: there is no install record of the person's own, the record or the journal can't be read, or `ck` isn't a regular file of the person. | CortexKit's folder on this computer holds files that Setup doesn't know, so it changed nothing. |
 | `setup_unavailable` | false | An uncommon refusal fits none of the classes above. | Setup couldn't start on this computer. Restart the computer, then open Alfonso Setup again. |
 
 Failures after the installed `ck` takes over use that program's own events. Its

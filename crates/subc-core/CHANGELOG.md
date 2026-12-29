@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.25.65
+## 0.25.66
 
 - An update can be stopped with `ck upgrade --stop` until it changes something; Alfonso shows a button for it with one of its next versions.
 - If a join is still waiting or was refused, `ck hub join --cancel` can bring back this computer's own message hub.
@@ -14,6 +14,10 @@
 - `ck upgrade` ends as soon as the update is done. With a large Agent Foundational Toolkit, it went on looking through the command output of all chats for minutes after "Done".
 - Module authors: the TypeScript client finds the service's connection file by itself.
 - Alfonso's Updates page shows every part's name. Context and Memory Manager stood there as "mc".
+
+## 0.25.65
+
+- Alfonso Setup installs CortexKit on a computer that already has our plugins for OpenCode or Pi, such as Magic Context. Those keep their data in CortexKit's folder. Setup ended there with "Setup couldn't save its files on this computer" or "CortexKit's folder on this computer holds files that Setup doesn't know". It now leaves the plugins' folders alone, and closes CortexKit's folder for other people who use the same computer. The installer for the terminal didn't have this problem.
 
 ## 0.25.64
 

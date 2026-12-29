@@ -313,6 +313,9 @@ public struct AskRequest: Codable, Equatable, Identifiable {
     /// form revision, the entire history is set to nil while the ask remains readable.
     public var revisions: [AskFormRevision]?
 
+    /// The person's reviews of the attached documents, so that a list of asks can say that a Fonso answered their notes. Absent when there is none.
+    public var reviews: [AskDocumentReview]?
+
     private enum CodingKeys: String, CodingKey {
         case requestID
         case purpose
@@ -357,6 +360,7 @@ public struct AskRequest: Codable, Equatable, Identifiable {
         case round
         case rounds
         case revisions
+        case reviews
     }
 
     public var id: String { requestID }
@@ -447,6 +451,33 @@ extension AskRequest {
         round = try container.decodeIfPresent(Int.self, forKey: .round)
         rounds = try container.decodeIfPresent([AskFormRound].self, forKey: .rounds)
         revisions = try? container.decode([AskFormRevision].self, forKey: .revisions)
+        // A review that can't be read only costs its own mark, never the ask.
+        reviews = (try? container.decode([ReadableReview].self, forKey: .reviews))?.compactMap(\.review)
+    }
+}
+
+private struct ReadableReview: Decodable {
+    let review: AskDocumentReview?
+    init(from decoder: Decoder) throws { review = try? AskDocumentReview(from: decoder) }
+}
+
+/// A review that the person wrote on a document of an ask, as the ask names it. The notes themselves come from `review.get`.
+public struct AskDocumentReview: Codable, Equatable, Hashable, Sendable {
+    public var id: String
+    /// The version of the document that the notes are on. It can be one that the asker has replaced since, and it is absent for a review that
+    /// was filed together with its ask.
+    public var artifact: String?
+    public var openNotes: Int?
+    public var agentReplies: Int?
+    /// When the Fonso last answered a note, by the computer's clock. Absent before the first answer.
+    public var lastAgentReplyAtMs: Int64?
+
+    public init(id: String, artifact: String? = nil, openNotes: Int? = nil, agentReplies: Int? = nil, lastAgentReplyAtMs: Int64? = nil) {
+        self.id = id
+        self.artifact = artifact
+        self.openNotes = openNotes
+        self.agentReplies = agentReplies
+        self.lastAgentReplyAtMs = lastAgentReplyAtMs
     }
 }
 

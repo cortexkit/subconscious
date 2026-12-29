@@ -892,6 +892,22 @@
       "about": "The available release is older than this installer can use. Try again later."
     },
     {
+      "code": "intel_local_ai_unavailable",
+      "group": "provider",
+      "about": "The Local AI Engine needs a Mac with Apple silicon. Search finds words here, and speech goes to a provider."
+    },
+    {
+      "code": "intel_packages_pending",
+      "group": "provider",
+      "about": "CortexKit for Intel Macs is coming, but some parts do not have downloads yet.",
+      "values": [
+        {
+          "name": "parts",
+          "type": "names"
+        }
+      ]
+    },
+    {
       "code": "interrupted",
       "group": "other",
       "about": "The worker ended while placing a module's data."

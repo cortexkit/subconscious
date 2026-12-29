@@ -1291,7 +1291,11 @@ pub fn definition_state<R: CommandRunner>(
     let policy_only = platform == RuntimePlatform::Macos
         && status.live
         && status.registered
-        && current == without_macos_process_type(&desired);
+        && same_desired_semantics(
+            platform,
+            &parsed,
+            &canonical(platform, &without_macos_process_type(&desired))?,
+        );
     if !policy_only && !same_desired_semantics(platform, &parsed, &canonical(platform, &desired)?) {
         Ok(RuntimeState::Outdated {
             restart: platform == RuntimePlatform::Macos && status.registered && status.live,
@@ -1456,7 +1460,10 @@ pub fn ensure<R: CommandRunner>(
         && !(platform == RuntimePlatform::Macos
             && status.live
             && status.registered
-            && current.as_deref() == Some(&without_macos_process_type(&desired)));
+            && current_semantics.as_ref().is_some_and(|current| {
+                canonical(platform, &without_macos_process_type(&desired))
+                    .is_ok_and(|previous| same_desired_semantics(platform, current, &previous))
+            }));
     if needs_definition && platform == RuntimePlatform::Macos && status.registered && status.live {
         let old = current.as_deref().unwrap_or("<missing definition>");
         let (line, before, after) = first_definition_difference(old, &desired);

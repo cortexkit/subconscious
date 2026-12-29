@@ -255,8 +255,9 @@ pub(super) fn acknowledgement_refused(
     let Some(record) = spawn.and_then(DeliverySpawn::authority) else {
         return;
     };
-    if record.mark_facts().unmarked {
-        record.set_unmarked_status(MarkStatus::AcknowledgementRefused);
+    let facts = record.mark_facts();
+    if facts.unmarked {
+        record.set_unmarked_status(MarkStatus::AcknowledgementRefused, facts);
         tracing::warn!(
             module_id = record.module_id(),
             spawn = record.spawn_number(),
@@ -307,7 +308,8 @@ fn evaluate(owner: &RuntimeOwner, state: &OwnerState, spawn: &DeliverySpawn) -> 
         owner.mark_publisher().lower(record);
         return false;
     }
-    let status = blocker(state, spawn, record, view);
+    let facts = record.mark_facts();
+    let status = blocker(state, spawn, record, facts, view);
     match status {
         None => {
             if owner.mark_publisher().activate(record) {
@@ -320,7 +322,7 @@ fn evaluate(owner: &RuntimeOwner, state: &OwnerState, spawn: &DeliverySpawn) -> 
             }
         }
         Some(status) => {
-            if record.set_unmarked_status(status) {
+            if record.set_unmarked_status(status, facts) {
                 tracing::warn!(
                     module_id = record.module_id(),
                     spawn = record.spawn_number(),
@@ -338,9 +340,9 @@ fn blocker(
     state: &OwnerState,
     spawn: &DeliverySpawn,
     record: &SpawnAuthorityRecord,
+    facts: crate::spawn_authority::MarkFacts,
     view: MarkView,
 ) -> Option<MarkStatus> {
-    let facts = record.mark_facts();
     let (store, body) = state.store.loaded_admission_state();
     if store == StoreState::Unstamped {
         return if !facts.launch_origin_qualifies {

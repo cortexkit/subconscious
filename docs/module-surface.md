@@ -563,7 +563,11 @@ on `RouteBindRequest.peer`, and the TypeScript SDK directly on `RouteBindRequest
   app under its platform policy. It records recognition, not permission to act
   on the person's behalf. See [Linux operator-app trust and limits](#linux-operator-app-trust-and-limits).
 - `caller` requires `caller-attestation/v1`. An absent or incomplete attestation
-  does not establish the opener as first-party. On binds to the vault, the
+  does not establish the opener as first-party. For a proven supervised caller,
+  the daemon can hold the open while registration and the first-party mark are
+  still pending, including after an in-place upgrade. If the wait reaches its
+  limit of up to five seconds, the daemon binds with the facts it has.
+  On binds to the vault, the
   daemon also stamps `caller.settings_credentials` for a reserved module opener
   when settings approval is switched on (the configuration store has been
   stamped with `config.stamp`, see [control-plane.md](control-plane.md)). `refs` contains the sorted, unique

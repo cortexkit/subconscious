@@ -90,6 +90,7 @@ type Preparing = Arc<Mutex<HashMap<String, PreparingChild>>>;
 struct PreparingChild {
     witness: ProcessIdentity,
     hash: TokenHash,
+    launch_nonce_sha256: Option<TokenHash>,
     declarations: Option<String>,
     deadline: Instant,
     done: tokio::sync::watch::Receiver<()>,
@@ -133,6 +134,7 @@ impl PendingAdoptions {
                 start_time: child.start_time,
             },
             hash: child.resume_token_sha256.0,
+            launch_nonce_sha256: child.launch_nonce_sha256.map(|hash| hash.0),
             declarations: child.provider_declarations.clone(),
             deadline,
             done,
@@ -149,6 +151,21 @@ impl PendingAdoptions {
             return;
         };
         let _ = tokio::time::timeout_at(deadline, done.changed()).await;
+    }
+
+    pub(crate) fn nonce_consumer_preparation(
+        &self,
+        module: &str,
+        nonce: &str,
+    ) -> Option<tokio::sync::watch::Receiver<()>> {
+        let hash = sha256(nonce.as_bytes());
+        let preparing = self.1.lock().unwrap_or_else(|p| p.into_inner());
+        let child = preparing.get(module)?;
+        (Instant::now() < child.deadline
+            && child
+                .launch_nonce_sha256
+                .is_some_and(|nonce| bool::from(nonce.ct_eq(&hash))))
+        .then(|| child.done.clone())
     }
 
     fn preparation_for(
@@ -181,6 +198,23 @@ impl std::fmt::Debug for PendingAdoptions {
 // Bootstrap owns insertion, exit and timeout handling, not the HELLO path.
 #[allow(dead_code)]
 impl PendingAdoptions {
+    /// Identify a carried launch before its resume HELLO. This is only a wait
+    /// handle; route admission still needs the ordinary consumer attestation.
+    pub(crate) fn pending_nonce_consumer(
+        &self,
+        module: &str,
+        nonce: &str,
+    ) -> Option<Arc<crate::spawn_authority::SpawnAuthorityRecord>> {
+        let hash = sha256(nonce.as_bytes());
+        let pending = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = pending.get(module)?;
+        (Instant::now() < entry.deadline
+            && entry
+                .launch_nonce_sha256
+                .is_some_and(|nonce| bool::from(nonce.ct_eq(&hash))))
+        .then(|| entry.spawn.authority.clone())
+    }
+
     pub(crate) fn insert_pending(&self, entry: PendingAdoption) -> Result<(), &'static str> {
         use std::collections::hash_map::Entry;
         let mut pending = self.0.lock().unwrap_or_else(|p| p.into_inner());
@@ -195,6 +229,7 @@ impl PendingAdoptions {
                 {
                     return Err("adopted registration has a different process identity");
                 }
+                entry.spawn.authority.note_attestation_resume();
                 slot.insert(entry);
                 Ok(())
             }
@@ -463,7 +498,7 @@ impl SupervisorHandle {
     /// A resumed primary can attest consumers with the launch nonce carried
     /// for its spawn, regardless of how it first registered. The carried hash
     /// never authorizes an ordinary HELLO.
-    pub(super) fn resumed_nonce_consumer(
+    pub(crate) fn resumed_nonce_consumer(
         &self,
         module: &str,
         nonce: &str,

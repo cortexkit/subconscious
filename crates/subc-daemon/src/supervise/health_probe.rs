@@ -296,6 +296,17 @@ impl HealthProbeRuntime {
                         .map(|delay| now + delay)
                         .take_while(|early| *early < normal),
                 );
+                if runtime
+                    .supervisor_handle
+                    .as_ref()
+                    .and_then(|handle| handle.registration_spawn(registration.connection_id))
+                    .is_some_and(|spawn| spawn.authority.has_attestation_waiters())
+                {
+                    // Move the first readiness probe forward, rather than send a
+                    // second probe or change the ordinary health cadence.
+                    self.readiness_times.pop_front();
+                    self.readiness_times.push_front(now);
+                }
             }
             let _ = update_snapshot(snapshot, Some(&spec.module_id), |state| {
                 state.health.status = SupervisorHealthStatus::Unknown;

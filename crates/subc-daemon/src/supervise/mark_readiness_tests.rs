@@ -15,6 +15,11 @@ async fn first_party_mark_healthy_probe_marks_only_the_childs_own_registration()
 }
 
 #[tokio::test]
+async fn caller_attestation_wait_brings_forward_the_first_readiness_probe() {
+    check_readiness_mark(ProbeCase::HeldOpen).await;
+}
+
+#[tokio::test]
 async fn first_party_mark_readiness_answer_does_not_cross_a_registration_change() {
     check_readiness_mark(ProbeCase::ReplacedRegistration).await;
 }
@@ -39,6 +44,7 @@ async fn a_degraded_module_earns_the_mark_and_a_failing_one_does_not() {
 #[derive(Clone, Copy)]
 enum ProbeCase {
     Ordinary,
+    HeldOpen,
     NotWell,
     ReplacedRegistration,
     DrainBeforeSend,
@@ -199,11 +205,32 @@ async fn check_readiness_mark(case: ProbeCase) {
     tokio::time::pause();
     let mut health = HealthProbeRuntime::default();
     let hello = Instant::now();
+    let attestation_wait = record.wait_for_attestation();
+    tokio::pin!(attestation_wait);
+    if matches!(case, ProbeCase::HeldOpen) {
+        record.set_origin_for_test(CallerOrigin::Development);
+        record.set_development_daemon_for_test(true);
+        child
+            .as_ref()
+            .unwrap()
+            .registration_spawn
+            .as_ref()
+            .unwrap()
+            .bind(OWN);
+        tokio::select! {
+            biased;
+            _ = &mut attestation_wait => panic!("the caller is still waiting for its mark"),
+            () = std::future::ready(()) => {}
+        }
+    }
     health.refresh_registration(&spec, &runtime, &registry, &snapshot, swap_ready);
     let before = lock_snapshot(&snapshot).unwrap().health.clone();
     let early = health.next_readiness_at().unwrap();
     let normal = health.next_probe_at.unwrap();
     assert!(early - hello < Duration::from_secs(1));
+    if matches!(case, ProbeCase::HeldOpen) {
+        assert_eq!(early, hello, "the first probe should be due immediately");
+    }
     tokio::time::advance(early - hello).await;
     health.start_due_readiness(&spec.module_id, &runtime, &registry);
 

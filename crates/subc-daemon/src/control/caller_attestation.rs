@@ -12,6 +12,14 @@ use crate::spawn_authority::{CallerCapture, SpawnAuthorityRecord};
 use subc_control::ClaimPurpose;
 use subc_protocol::peer::{CallerAttestation, CallerClaim, CALLER_ATTESTATION_CAPABILITY};
 
+pub(super) fn target_receives_caller(capabilities: Option<&CapabilityDeclarations>) -> bool {
+    capabilities.is_some_and(|caps| {
+        caps.provides
+            .iter()
+            .any(|cap| cap == CALLER_ATTESTATION_CAPABILITY)
+    })
+}
+
 /// What a `route.open`'s connection and `consumer_identity` attest about the
 /// opener.
 #[derive(Debug, Clone)]
@@ -51,6 +59,58 @@ impl ConsumerAttestation {
 }
 
 impl ControlHandler {
+    /// Wait before capturing authority or reserving a bind. A carried nonce can
+    /// identify a launch to wait for, but only an accepted resume HELLO can
+    /// authorize the nonce as an opener in this daemon.
+    pub(super) async fn settle_route_open_caller(
+        &self,
+        connection: ConnectionId,
+        identity: Option<&ConsumerIdentity>,
+        attested: &mut Option<ConsumerAttestation>,
+        target: &str,
+        budget: Duration,
+    ) -> bool {
+        let deadline = Instant::now() + budget;
+        let mut waited = false;
+        if let Some(identity) =
+            identity.filter(|_| attested.is_none() && self.claims.binding(connection).is_none())
+        {
+            let module = &identity.module_id;
+            let nonce = &identity.launch_nonce;
+            let adoptions = &self.supervisor.pending_adoptions;
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if let Some(mut prepared) = adoptions.nonce_consumer_preparation(module, nonce) {
+                waited = true;
+                if timeout_at(deadline, prepared.changed()).await.is_err() {
+                    log_caller_mark_wait_limit(module, target);
+                    return true;
+                }
+            }
+            if let Some(record) = adoptions.pending_nonce_consumer(module, nonce) {
+                wait_for_caller_mark(&record, deadline, target).await;
+                *attested = self.attest_route_open_consumer(connection, Some(identity));
+                return true;
+            }
+            // Resume can commit between the initial identity check and the
+            // pending lookup. Check the published carried nonce in that case.
+            if self
+                .supervisor
+                .resumed_nonce_consumer(module, nonce)
+                .is_some()
+            {
+                *attested = self.attest_route_open_consumer(connection, Some(identity));
+                waited = true;
+            }
+        }
+        if let Some((record, _)) = attested
+            .as_ref()
+            .and_then(|attested| attested.spawn.as_ref())
+        {
+            waited |= wait_for_caller_mark(record, deadline, target).await;
+        }
+        waited
+    }
+
     /// Attest the opener's captured daemon launch only to targets that declare
     /// `caller-attestation/v1`.
     pub(super) fn caller_for_target(
@@ -61,12 +121,9 @@ impl ControlHandler {
         principal: &Principal,
         project: Option<&str>,
     ) -> Option<CallerAttestation> {
-        let declared = capabilities.is_some_and(|caps| {
-            caps.provides
-                .iter()
-                .any(|cap| cap == CALLER_ATTESTATION_CAPABILITY)
-        });
-        let mut caller = caller.filter(|_| declared)?.attestation(target_module)?;
+        let mut caller = caller
+            .filter(|_| target_receives_caller(capabilities))?
+            .attestation(target_module)?;
         if target_module == "claustrum" {
             if let (Principal::Reserved { module_id }, Some(runtime)) =
                 (principal, &self.config_runtime)
@@ -78,6 +135,30 @@ impl ControlHandler {
         }
         Some(caller)
     }
+}
+
+async fn wait_for_caller_mark(
+    record: &SpawnAuthorityRecord,
+    deadline: Instant,
+    target: &str,
+) -> bool {
+    if !record.attestation_pending() {
+        return false;
+    }
+    if timeout_at(deadline, record.wait_for_attestation())
+        .await
+        .is_err()
+    {
+        log_caller_mark_wait_limit(record.module_id(), target);
+    }
+    true
+}
+
+fn log_caller_mark_wait_limit(module_id: &str, target_module: &str) {
+    info!(
+        module_id,
+        target_module, "route.open wait ended before the caller's first-party mark was decided"
+    );
 }
 
 /// Whether a route admitted under `stamp` acts for someone other than the

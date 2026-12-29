@@ -4,9 +4,10 @@
 
 <<<<<<< ours
 - **Remote Builds is optional.** Add it with `ck setup motor`, or select it in `ck setup --choose`. It needs a CortexKit account with access to the build servers.
-=======
 - CortexKit's own programs come for Intel Macs, too. A whole installation there has to wait until every part has an Intel download; until then Setup names the missing parts and changes nothing.
->>>>>>> theirs
+=======
+- After a start or an update, a part that reads its keys from the vault gets them at the first try. Until now one could be refused and stay without its keys until it was restarted.
+>>>>>>> 27d3a1623 (mason: wait for caller attestation at startup)
 - An update can be stopped with `ck upgrade --stop` until it changes something; Alfonso shows a button for it with one of its next versions.
 - If a join is still waiting or was refused, `ck hub join --cancel` can bring back this computer's own message hub.
 - CortexKit's own programs have a new icon, the coloured brain on night blue: in System Settings, in macOS's questions, and in Windows' Task Manager. Until now "Subconscious" had none, and the menu bar app a blurry one.

@@ -47,8 +47,9 @@
 //! A record starts unmarked. The configuration gate activates it at most once,
 //! when the spawn has acknowledged its module's active generation and reported
 //! ready ([`SpawnAuthorityRecord::activate`]). Activation publishes the mark
-//! without bumping the epoch and closes no route: a bind captured before it
-//! keeps its `first_party: false`, which under-claims and is harmless. After
+//! without bumping the epoch and closes no route. A bind captured before
+//! activation keeps its `first_party: false`, so an open can wait for an
+//! attestation that is still being decided. After
 //! activation the mark can only be lowered ([`SpawnAuthorityRecord::lower`]),
 //! which bumps the epoch and closes the spawn's routes. A lowered record is
 //! never activated again, and neither is a record lowered before it was
@@ -294,6 +295,14 @@ enum FrozenHello {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttestationRegistration {
+    Pending,
+    Resuming,
+    Accepted { probes_health: bool },
+    Refused,
+}
+
 impl LaunchEvidence {
     #[cfg(all(test, feature = "test-support"))]
     pub(crate) fn image_proof_pending(&self) -> bool {
@@ -355,9 +364,43 @@ struct AuthorityState {
     approved_digests: std::collections::BTreeMap<String, String>,
     requested: Option<ProviderDeclarations>,
     hello: Option<FrozenHello>,
+    attestation_registration: AttestationRegistration,
+    attestation_evidence: u64,
+    attestation_not_eligible: Option<u64>,
 }
 
 impl AuthorityState {
+    fn stored_origin_qualifies_for_mark(&self) -> bool {
+        self.alive
+            && matches!(
+                self.origin,
+                CallerOrigin::Development | CallerOrigin::Release
+            )
+            && !self.hosts_third_party_code
+    }
+
+    /// Origin can still qualify while the running image proof is on its way.
+    /// A proof with no matching origin is not a reason to hold an open.
+    fn attestation_mark_possible(&self) -> bool {
+        let approved_origin = !self.launch.admitted_unstamped
+            && self.origin == CallerOrigin::Development
+            && self.development_daemon
+            && !self.hosts_third_party_code;
+        let candidate = match self.launch.image_proof {
+            ImageProof::Pending(origin) => origin,
+            _ => self.launch_origin(),
+        };
+        let launch_origin = self.launch.admitted
+            && match candidate {
+                CallerOrigin::Release => true,
+                CallerOrigin::Development => {
+                    self.launch.admitted_unstamped && self.development_daemon
+                }
+                _ => false,
+            };
+        approved_origin || launch_origin && (self.hello.is_none() || self.hosts_no_foreign_code())
+    }
+
     /// The origin proven at the launch, unless the spawn lost it since.
     fn launch_origin(&self) -> CallerOrigin {
         if self.stage == MarkStage::Lowered
@@ -416,6 +459,7 @@ pub(crate) struct SpawnAuthorityRecord {
     spawn: u64,
     module_id: String,
     state: Mutex<AuthorityState>,
+    attestation_changes: tokio::sync::watch::Sender<()>,
     warned_health_causes: std::sync::atomic::AtomicBool,
     #[cfg(target_os = "macos")]
     setup_image: std::sync::OnceLock<crate::supervise::SetupMainImage>,
@@ -516,6 +560,7 @@ impl SpawnAuthorityRecord {
             #[cfg(target_os = "macos")]
             setup_image: std::sync::OnceLock::new(),
             warned_health_causes: std::sync::atomic::AtomicBool::new(false),
+            attestation_changes: tokio::sync::watch::Sender::new(()),
             state: Mutex::new(AuthorityState {
                 origin: CallerOrigin::Other,
                 launch: LaunchEvidence::default(),
@@ -535,6 +580,9 @@ impl SpawnAuthorityRecord {
                 approved_digests: Default::default(),
                 requested: None,
                 hello: None,
+                attestation_registration: AttestationRegistration::Pending,
+                attestation_evidence: 0,
+                attestation_not_eligible: None,
             }),
         })
     }
@@ -600,6 +648,7 @@ impl SpawnAuthorityRecord {
         state.origin = origin;
         state.hosts_third_party_code = hosts_third_party_code != Some(false);
         state.approved_digests = digests;
+        state.attestation_evidence += 1;
     }
 
     /// Enroll the spawn's origin evidence before admission, without waiting for
@@ -764,6 +813,7 @@ impl SpawnAuthorityRecord {
         state.launch.release = Some(release);
         state.launch.image_proof = ImageProof::Verified(CallerOrigin::Release);
         state.origin_read = Some(crate::program_origin::recheck::ReadState::new(sequence));
+        state.attestation_evidence += 1;
         drop(state);
         rechecks.enroll(self, sequence);
         true
@@ -910,6 +960,10 @@ impl SpawnAuthorityRecord {
         } else {
             ImageProof::Other
         };
+        // The gate is about to evaluate again using the new proof. A prior
+        // eligibility result cannot decide an open in the meantime.
+        state.attestation_evidence += 1;
+        self.attestation_changes.send_replace(());
         true
     }
 
@@ -950,13 +1004,7 @@ impl SpawnAuthorityRecord {
     /// placements retain their origin, but cannot receive the first-party mark.
     /// Missing hosting evidence is deliberately ineligible.
     pub(crate) fn origin_qualifies_for_mark(&self) -> bool {
-        let state = self.lock();
-        state.alive
-            && matches!(
-                state.origin,
-                CallerOrigin::Development | CallerOrigin::Release
-            )
-            && !state.hosts_third_party_code
+        self.lock().stored_origin_qualifies_for_mark()
     }
 
     /// [`Self::freeze_declarations`], with nothing differing when this call
@@ -1010,6 +1058,9 @@ impl SpawnAuthorityRecord {
         } else {
             FrozenHello::LegacyPendingPublication
         });
+        // The gate may have checked an image before its own HELLO said whether
+        // it hosts other code. That negative result predates this declaration.
+        state.attestation_evidence += 1;
         Some(differing)
     }
 
@@ -1021,6 +1072,7 @@ impl SpawnAuthorityRecord {
         state.requested = None;
         state.hello = None;
         state.approved = ApprovedDeclarations::none_approved();
+        state.attestation_evidence += 1;
     }
 
     /// Authority state precedes forwarding. Only entries
@@ -1092,6 +1144,71 @@ impl SpawnAuthorityRecord {
 
     pub(crate) fn alive(&self) -> bool {
         self.lock().alive
+    }
+
+    pub(crate) fn note_attestation_hello(&self, probes_health: bool) {
+        self.lock().attestation_registration = AttestationRegistration::Accepted { probes_health };
+        self.attestation_changes.send_replace(());
+    }
+
+    pub(crate) fn note_attestation_resume(&self) {
+        self.lock().attestation_registration = AttestationRegistration::Resuming;
+    }
+
+    pub(crate) fn note_attestation_hello_refused(&self) {
+        let mut state = self.lock();
+        if matches!(
+            state.attestation_registration,
+            AttestationRegistration::Pending | AttestationRegistration::Resuming
+        ) {
+            state.attestation_registration = AttestationRegistration::Refused;
+            self.attestation_changes.send_replace(());
+        }
+    }
+
+    /// Only the open tasks waiting on this record subscribe. The supervisor uses
+    /// this to bring forward the first readiness probe when HELLO registers
+    /// the spawn.
+    pub(crate) fn has_attestation_waiters(&self) -> bool {
+        self.attestation_changes.receiver_count() != 0
+    }
+
+    #[cfg(all(test, feature = "test-support"))]
+    pub(crate) fn attestation_waiter_count(&self) -> usize {
+        self.attestation_changes.receiver_count()
+    }
+
+    pub(crate) fn attestation_pending(&self) -> bool {
+        let state = self.lock();
+        if !state.alive || state.stage == MarkStage::Lowered {
+            return false;
+        }
+        match state.attestation_registration {
+            AttestationRegistration::Pending => state.attestation_mark_possible(),
+            // The daemon checks the carried launch's proof after publishing its resume HELLO.
+            AttestationRegistration::Resuming => true,
+            AttestationRegistration::Refused => false,
+            AttestationRegistration::Accepted { probes_health } => {
+                if state.stage == MarkStage::Marked
+                    || state.status == MarkStatus::AcknowledgementRefused
+                    || (!probes_health && !state.ready)
+                {
+                    return false;
+                }
+                state.attestation_mark_possible()
+                    && (state.attestation_not_eligible != Some(state.attestation_evidence)
+                        || matches!(state.launch.image_proof, ImageProof::Pending(_)))
+            }
+        }
+    }
+
+    pub(crate) async fn wait_for_attestation(&self) {
+        let mut changes = self.attestation_changes.subscribe();
+        while self.attestation_pending() {
+            if changes.changed().await.is_err() {
+                break;
+            }
+        }
     }
 
     /// Whether the spawn carries the mark now.
@@ -1168,12 +1285,12 @@ impl SpawnAuthorityRecord {
     /// uses admission evidence; every origin proven at the launch uses the
     /// image proof and the spawn's own HELLO.
     pub(crate) fn mark_facts(&self) -> MarkFacts {
-        let origin_qualifies = self.origin_qualifies_for_mark();
         let state = self.lock();
         MarkFacts {
+            attestation_evidence: state.attestation_evidence,
             unmarked: state.alive && state.stage == MarkStage::Unmarked,
             marked: state.alive && state.stage == MarkStage::Marked,
-            origin_qualifies: origin_qualifies
+            origin_qualifies: state.stored_origin_qualifies_for_mark()
                 && (state.origin != CallerOrigin::Development || state.development_daemon),
             launch_origin_qualifies: state.hosts_no_foreign_code()
                 && match state.launch_origin() {
@@ -1192,12 +1309,18 @@ impl SpawnAuthorityRecord {
 
     /// Record why an unmarked spawn is not yet marked. Returns `true` the first
     /// time the spawn is found waiting for readiness, so that is logged once.
-    pub(crate) fn set_unmarked_status(&self, status: MarkStatus) -> bool {
+    pub(crate) fn set_unmarked_status(&self, status: MarkStatus, facts: MarkFacts) -> bool {
         let mut state = self.lock();
         if state.stage != MarkStage::Unmarked {
             return false;
         }
-        state.status = status;
+        let not_eligible =
+            (status == MarkStatus::NotEligible).then_some(facts.attestation_evidence);
+        if state.status != status || state.attestation_not_eligible != not_eligible {
+            state.status = status;
+            state.attestation_not_eligible = not_eligible;
+            self.attestation_changes.send_replace(());
+        }
         let first_report = status == MarkStatus::AwaitingReadiness && !state.readiness_reported;
         if first_report {
             state.readiness_reported = true;
@@ -1239,6 +1362,7 @@ impl SpawnAuthorityRecord {
         }
         state.stage = MarkStage::Marked;
         state.status = MarkStatus::Marked;
+        self.attestation_changes.send_replace(());
         Ok(true)
     }
 
@@ -1255,6 +1379,7 @@ impl SpawnAuthorityRecord {
         let came_with_mark = state.declarations_come_with_mark();
         state.stage = MarkStage::Lowered;
         state.status = MarkStatus::Lowered;
+        self.attestation_changes.send_replace(());
         if came_with_mark {
             state.approved = ApprovedDeclarations::none_approved();
             state.approved_digests.clear();
@@ -1289,6 +1414,7 @@ impl SpawnAuthorityRecord {
             return None;
         }
         state.alive = false;
+        self.attestation_changes.send_replace(());
         Some(RetirementFence { state })
     }
 
@@ -1321,6 +1447,8 @@ pub(crate) struct ReleaseDeclarations {
 /// A spawn's mark facts for the gate's decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MarkFacts {
+    /// Proof and HELLO evidence used for this eligibility check.
+    attestation_evidence: u64,
     /// Alive and not yet activated or lowered.
     pub(crate) unmarked: bool,
     /// Alive and carrying the mark.

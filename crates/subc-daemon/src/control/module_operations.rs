@@ -271,6 +271,31 @@ impl ControlHandler {
                 )?]);
             }
         }
+        // A refused HELLO may leave a nonce-backed child alive. Wake its
+        // pending opens without treating the refused connection as its primary.
+        struct WakeAttestationOnRefusal(Option<Arc<crate::supervise::RegistrationSpawn>>);
+        impl Drop for WakeAttestationOnRefusal {
+            fn drop(&mut self) {
+                if let Some(spawn) = &self.0 {
+                    spawn.authority.note_attestation_hello_refused();
+                }
+            }
+        }
+        let _attestation_attempt = WakeAttestationOnRefusal(
+            channel_spawn
+                .clone()
+                .or_else(|| resume.as_ref().map(|resume| resume.spawn.clone()))
+                .or_else(|| {
+                    if prefix_binding.is_some() {
+                        return None;
+                    }
+                    let value = hello_value.as_ref().ok()?;
+                    self.supervisor.nonce_hello_spawn(
+                        value["manifest"]["module_id"].as_str()?,
+                        value["launch_nonce"].as_str()?,
+                    )
+                }),
+        );
         struct RefuseUnregisteredChannel {
             spawn: Option<Arc<crate::supervise::RegistrationSpawn>>,
             sink: Option<crate::FrameSink>,
@@ -901,6 +926,9 @@ impl ControlHandler {
                 },
             );
         let control_ops = effective_module_control_ops(hello.control_ops);
+        let probes_health = control_ops
+            .iter()
+            .any(|op| op == MODULE_CONTROL_OP_HEALTH_CHECK);
         let prefix_submodule = verification.prefix_owner.is_some();
         let nonce_spawn = (!prefix_submodule && channel_spawn.is_none())
             .then(|| {
@@ -1092,6 +1120,9 @@ impl ControlHandler {
                 .flatten()
                 .is_some()
             {
+                if let Some(authority) = &hello_authority {
+                    authority.record.note_attestation_hello(probes_health);
+                }
                 self.file_development_widening(
                     hello_authority.map(|authority| authority.record),
                     differing_declarations,
@@ -1341,7 +1372,9 @@ impl ControlHandler {
                 .retire_unused_registration_channel(&registration.manifest.module_id, false);
         }
         self.file_development_widening(
-            hello_authority.map(|authority| authority.record),
+            hello_authority
+                .as_ref()
+                .map(|authority| authority.record.clone()),
             differing_declarations,
         );
         #[cfg(windows)]
@@ -1365,6 +1398,9 @@ impl ControlHandler {
             // to this exact spawn and cannot revive it if retirement wins.
             drop(_registration_publication);
             origin.publish(owner);
+        }
+        if let Some(authority) = hello_authority {
+            authority.record.note_attestation_hello(probes_health);
         }
 
         Ok(reply)

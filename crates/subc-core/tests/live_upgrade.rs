@@ -96,6 +96,7 @@ enum UpgradeFixture {
     ReleaseOrigin {
         signed_at_launch: bool,
         format_3_recipient: bool,
+        wait_for_attestation: bool,
         /// The program lies in the module's app, and the settings name the
         /// link to it, as on macOS.
         in_app: bool,
@@ -223,13 +224,22 @@ impl Rig {
             UpgradeFixture::ReleaseOrigin {
                 signed_at_launch,
                 in_app,
+                wait_for_attestation,
                 ..
             } => {
                 // A module that starts before this computer has any list gets
                 // its mark with the first one, also while it runs. So the list
                 // exists from the start, and only what it names differs.
                 publish_release_origin(root.path(), *signed_at_launch);
-                let mut carried = module("release-carry", true, true);
+                let mut carried = module(
+                    if *wait_for_attestation {
+                        "release-attestation"
+                    } else {
+                        "release-carry"
+                    },
+                    true,
+                    true,
+                );
                 // The mark requires a health answer from this registration.
                 carried["health"] = json!({ "cadence_ms": 100 });
                 if *in_app {
@@ -627,6 +637,7 @@ async fn assert_carried_release_origin(
         signed_at_launch,
         format_3_recipient,
         in_app: false,
+        wait_for_attestation: false,
     })
     .await;
     let pid = rig.registered_pid(CARRY, None).await;
@@ -707,6 +718,48 @@ async fn live_upgrade_carried_release_origin_is_marked_on_resume() {
 }
 
 #[tokio::test]
+async fn live_upgrade_first_own_bind_waits_for_the_carried_mark() {
+    let rig = Rig::start_with(UpgradeFixture::ReleaseOrigin {
+        signed_at_launch: true,
+        format_3_recipient: false,
+        in_app: false,
+        wait_for_attestation: true,
+    })
+    .await;
+    let pid = rig.registered_pid(CARRY, None).await;
+    rig.wait_for_event(CARRY, "connected", 1).await;
+    let binds = rig.wait_for_event(CARRY, "bind", 1).await;
+    assert_eq!(
+        binds[0]["caller"]["first_party"],
+        true,
+        "first bind after start: {}; daemon log: {}",
+        binds[0],
+        rig.logs(),
+    );
+    rig.stage().await;
+
+    let hold = rig.root.join("hold-resume-health");
+    fs::write(&hold, "").unwrap();
+    let (output, ()) = tokio::join!(rig.upgrade_when_idle(), async {
+        rig.wait_for_event(CARRY, "reconnected_opening", 1).await;
+        sleep(Duration::from_millis(300)).await;
+        fs::remove_file(hold).unwrap();
+    });
+    let result = report(output, 0);
+    assert_eq!(result["carried"], json!([CARRY]));
+    let acks = rig.wait_for_event(CARRY, "hello_ack", 2).await;
+    assert_eq!(acks[1]["pid"], pid);
+
+    let binds = rig.wait_for_event(CARRY, "bind", 2).await;
+    let caller = &binds[1]["caller"];
+    assert_eq!(caller["claim"], "own", "{caller}");
+    assert_eq!(caller["origin"], "release", "{caller}");
+    assert_eq!(caller["first_party"], true, "{caller}");
+    assert_eq!(caller["declaration"], json!({"items": ["test"]}));
+    rig.wait_for_event(CARRY, "reconnected", 1).await;
+}
+
+#[tokio::test]
 async fn live_upgrade_carried_release_origin_is_other_after_withdrawal() {
     assert_carried_release_origin(true, false, false).await;
 }
@@ -734,6 +787,7 @@ async fn live_upgrade_carries_a_module_in_an_app() {
         signed_at_launch: true,
         format_3_recipient: false,
         in_app: true,
+        wait_for_attestation: false,
     })
     .await;
     let pid = rig.registered_pid(CARRY, None).await;

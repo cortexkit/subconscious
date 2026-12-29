@@ -177,7 +177,7 @@ so over a second, client connection. Test:
 | `supervisor.swap` | Blue/green restart: start a replacement beside the running process and cut over when it reports ready. Optional `ready_timeout_ms` (default 100 s). | Privileged. Refused unless the module is configured `overlap: "safe"`. Test: `swap_of_an_exclusive_module_is_refused_and_spawns_nothing` (`crates/subc-core/tests/forwarding.rs`). |
 | `supervisor.reload` | Drain a running module's routes, stop its process and spawn it again; routes close with reason `reload`. The answer comes when the new process has registered, or after the module's `register_timeout_s` at the latest. | Privileged. Refused for a disabled module. |
 | `supervisor.set_enabled` | Stop and disable, or enable and start, a module. Enabling a module that is down after its crash budget ran out starts it again. | Privileged. Held in memory only, not written to `subc.jsonc`. Unstamped, an applying rescan restores configured enabled for every module. Stamped rescans cannot apply configuration. |
-| `supervisor.stop_for_update` | `{module_id, within_ms?}`. Stop a module as a restart does, without starting it again, and open an update window of `within_ms` (default 600000, 10 minutes). Replies `{op: "supervisor.stop_for_update", module_id, applied, until_ms}`, where `until_ms` is the window's end in Unix milliseconds; `applied` is false when the module was already stopped, and the window opens either way. While the window is open, `route.open` refusals say the module is coming back (section 2.1), and `supervisor.list` and `supervisor.health` entries carry `update_hold_until_ms`. | Privileged, with the same approval as `supervisor.set_enabled`. `within_ms` of 0 or above 1800000 (30 minutes) is refused `invalid_params` before anything stops. The window ends at any successful `supervisor.set_enabled` for the module (start or plain stop) or at its deadline; at the deadline the module stays stopped and the daemon logs one warning. Held in memory only: a daemon restart drops it. A new op rather than a field on `supervisor.set_enabled`, so a daemon without it refuses the request instead of doing a plain stop; check `subc_ops` first. |
+| `supervisor.stop_for_update` | `{module_id, within_ms?, end_helpers?}`. Stop a module as a restart does, without starting it again, and open an update window of `within_ms` (default 600000, 10 minutes). Replies `{op: "supervisor.stop_for_update", module_id, applied, until_ms}`, where `until_ms` is the window's end in Unix milliseconds; `applied` is false when the module was already stopped, and the window opens either way. While the window is open, `route.open` refusals say the module is coming back (section 2.1), and `supervisor.list` and `supervisor.health` entries carry `update_hold_until_ms`. | Privileged, with the same approval as `supervisor.set_enabled`. `within_ms` of 0 or above 1800000 (30 minutes) is refused `invalid_params` before anything stops. The window ends at any successful `supervisor.set_enabled` for the module (start or plain stop) or at its deadline; at the deadline the module stays stopped and the daemon logs one warning. Held in memory only: a daemon restart drops it. A new op rather than a field on `supervisor.set_enabled`, so a daemon without it refuses the request instead of doing a plain stop; check `subc_ops` first. |
 | `supervisor.rescan` | Unstamped, re-read `subc.jsonc` and reconcile the supervised set. `preview: true` computes changes without applying them. A module that can't be changed or started doesn't stop the others: every other change is applied, and `rescan_failed` then names each module that failed and why. | Privileged unless preview. An unstamped preview does not open module programs or record a proposal. Stamped apply returns `config_gated` without asking you to verify your presence. Stamped file previews and rejected applying rescans still record file changes as a proposal; previews compare against approved entries. |
 | `supervisor.rescan_checked` | Preview client-supplied candidate text, or apply a file whose hash and staged generation match a preview. | Privileged unless preview. Candidate preview records nothing. Stamped checked apply returns `config_gated` before the legacy prompt, with the existing request shape unchanged. |
 | `supervisor.authorize_module_control` | Ask for approval to perform module-control operations on this connection. | No request fields beyond `op`. See [Module-control approval](#module-control-approval). |
@@ -3671,6 +3671,24 @@ limit to finish running work. Hosts that the module carries over a restart live
 on. An older service used the reason `disable` with `terminal: true` here, gave
 running work 30 seconds, and ended the hosts.
 
+**`end_helpers: true`** is for a stop after which the module's stored data is replaced. A program that the
+module carries over a restart (`carry_containment`) could otherwise go on writing into the old file, or
+use a new one that it doesn't know. The daemon then:
+
+1. tells the module `module.draining` with the reason `disable`, so that it closes its helpers' work properly. For
+   clients nothing differs from an ordinary stop for an update: `restart`, `terminal: false`, `expected_back: true`. The
+   drain keeps its limit, also the long one of `accepting-drain/v1`;
+2. ends the module's container with everything in it, after the module has ended;
+3. checks that nothing of it runs any more, and only then answers, with `helpers: "ended"`, or `"none"` if the module had none.
+
+If something of it still runs, or the daemon can't tell, the answer is the refusal `helpers_not_ended` with
+`detail.remaining`, the number of processes as far as it's known. The module stays stopped, its update window stays open, and the caller
+must leave the stored data alone. A stopped module is checked the same way, so a repeat is safe, and one after the
+refusal can succeed. On macOS and on Linux without cgroup placement the check covers the
+module's process group; a helper that left it is out of sight, as for the container itself (see [`daemon-config.md`](daemon-config.md)).
+
+The daemon advertises `stop-ends-helpers/v1` in `server.describe`. An older one refuses the member.
+
 Until the module has stopped, other operations on it wait, and so does a rescan that
 changes or removes it. Operations on other modules go on.
 
@@ -5253,6 +5271,7 @@ only in `server.describe`.
 | `hub-commands/v1` | `server.describe` only, never `HELLO_ACK`. The `ck` installed with this daemon has `ck hub status`, `ck hub move` and `ck hub join`; `ck` and the daemon ship and are placed together. An app checks it before telling the person to run one of them. |
 | `operator-prompt-setup/v1` | `server.describe` only, never `HELLO_ACK`, on every system. The `ck` installed with this daemon has [`ck setup operator-prompt --stream`](ck-json.md#only-what-an-administrator-has-to-allow), with which an app sets up what only an administrator can allow, and on Windows PowerShell 7. An app checks it before it shows a button for that. |
 | `settings-protection/v1` | `server.describe` only, never `HELLO_ACK`, and only beside `config.settings/v1`. Turning Settings protection on leaves running modules alone where a new start would change nothing, and every module starts again after a restart. An app offers "Turn on" only with it. Services before 0.25.41 could keep modules off. |
+| `stop-ends-helpers/v1` | `server.describe` only, never `HELLO_ACK`. `supervisor.stop_for_update` takes `end_helpers`. |
 | `config-level-all/v1` | `server.describe` only, never `HELLO_ACK`. Supports `config.plan_level_all` so that choosing a safety level writes matching defaults too. |
 
 A client checks for a capability before sending a field or op that depends on

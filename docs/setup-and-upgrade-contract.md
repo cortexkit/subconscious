@@ -209,6 +209,12 @@ Rules:
   has to rise should recognise at its start what it already did, where it can.
   A test should run the public release on a migrated store before the number
   stays the same.
+  **Programs that a module carries over its restart** (`carry_containment`, for example the
+  chat programs of Third-Party Harnesses) go on running through an ordinary update of the module. When a
+  store's number changes, they end first: `ck` stops the module with `end_helpers`
+  ([control-plane.md](control-plane.md)) and waits for the proof that nothing of it runs, before it
+  copies the store or places anything. Undo and restore do the same before they put a store back. Without
+  the proof nothing is changed: `ck` starts the module's old version again and says which part couldn't be updated and why.
 - **`formats`** declares named data formats, not paths to files.
   The owner publishes it in `release-manifest.json` (`{"formats":{"grants":2}}`)
   and the ingester copies it into the component entry. An absent field, `null`,

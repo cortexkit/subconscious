@@ -22,6 +22,10 @@ use crate::{
 
 pub const CALLOSUM_MODULE_ID: &str = "callosum";
 
+/// A callosum that provides this takes `resume_hub` in `callosum.hub_read` and
+/// `callosum.hub_watch`. An older one refuses every parameter there.
+const HUB_LEAVE_CAPABILITY: &str = "hub-leave/v1";
+
 /// The module id callosum gives a paired computer's re-exported ck-bus ops.
 pub fn peer_ckbus_module(hub_fingerprint: &str) -> String {
     format!("fed:{hub_fingerprint}:ckbus")
@@ -159,9 +163,42 @@ fn unwrap_result(value: Value) -> Value {
     }
 }
 
+/// Says that this ck-bus understands `resume_hub_id`. Callosum leaves a row that waits for
+/// this computer's own hub out for a reader that doesn't say so, because an older ck-bus
+/// would take such a row for a finished choice.
+fn hub_params(catalog: &[subc_control::CatalogEntry]) -> Value {
+    let understood = catalog.iter().any(|module| {
+        module.module_id == CALLOSUM_MODULE_ID
+            && module.capabilities.as_ref().is_some_and(|declared| {
+                declared
+                    .provides
+                    .iter()
+                    .any(|name| name == HUB_LEAVE_CAPABILITY)
+            })
+    });
+    if understood {
+        json!({ "resume_hub": true })
+    } else {
+        json!({})
+    }
+}
+
+impl SubcFederation {
+    async fn hub_params(&self) -> Result<Value, String> {
+        let catalog = self
+            .consumer()
+            .await?
+            .catalog_list()
+            .await
+            .map_err(|error| format!("cannot read the daemon's catalog: {error}"))?;
+        Ok(hub_params(&catalog.modules))
+    }
+}
+
 #[async_trait]
 impl Callosum for SubcFederation {
     async fn hub_watch(&self) -> Result<mpsc::Receiver<Vec<u8>>, String> {
+        let params = self.hub_params().await?;
         let consumer = self.consumer().await?;
         let method = "callosum.hub_watch";
         let mut subscription = consumer
@@ -170,7 +207,7 @@ impl Callosum for SubcFederation {
                     module_id: CALLOSUM_MODULE_ID.to_string(),
                 },
                 self.bind.clone(),
-                body(method, json!({})),
+                body(method, params),
                 SubscribeOptions::default(),
             )
             .await
@@ -187,8 +224,9 @@ impl Callosum for SubcFederation {
     }
 
     async fn hub_read(&self) -> Result<Vec<u8>, String> {
+        let params = self.hub_params().await?;
         let value = self
-            .call(CALLOSUM_MODULE_ID, "callosum.hub_read", json!({}))
+            .call(CALLOSUM_MODULE_ID, "callosum.hub_read", params)
             .await?;
         Ok(serde_json::to_vec(&value).expect("a JSON value encodes"))
     }
@@ -353,6 +391,31 @@ mod tests {
             peer_ckbus_module("0123456789abcdef0123456789abcdef"),
             "fed:0123456789abcdef0123456789abcdef:ckbus"
         );
+    }
+
+    /// Only this capability of callosum itself counts: a callosum without it refuses the call
+    /// when it has a parameter.
+    #[test]
+    fn asks_for_a_row_that_waits_only_where_callosum_knows_the_parameter() {
+        let module = |id: &str, provides: &[&str]| -> subc_control::CatalogEntry {
+            serde_json::from_value(json!({
+                "module_id": id, "ready": true, "roles": [],
+                "capabilities": { "provides": provides },
+            }))
+            .expect("a catalog entry")
+        };
+        let with = [
+            module("entorhinal", &[]),
+            module(CALLOSUM_MODULE_ID, &["fed/v1", "hub-leave/v1"]),
+        ];
+        assert_eq!(hub_params(&with), json!({"resume_hub": true}));
+        for without in [
+            vec![],
+            vec![module(CALLOSUM_MODULE_ID, &["fed/v1"])],
+            vec![module("entorhinal", &["hub-leave/v1"])],
+        ] {
+            assert_eq!(hub_params(&without), json!({}));
+        }
     }
 
     /// The first two bodies are the ones callosum publishes for a computer that has no

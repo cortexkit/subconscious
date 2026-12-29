@@ -654,8 +654,11 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
     `hub_id`. Callosum
     leaves the member out again when the return is complete, and keeps the generation;
     otherwise the hub would stop when its key is rotated later. An earlier ck-bus ignores
-    the member and makes a new, empty hub, so Callosum sends it only after
-    `ckbus.own_hub_read` answered.
+    the member and makes a new, empty hub. So a ck-bus that understands it says so: where
+    Callosum provides `hub-leave/v1`, it calls `callosum.hub_read` and `callosum.hub_watch`
+    with `{"resume_hub": true}`. Callosum never shows a row with this member to a reader that
+    called without it (what it shows instead is its own contract), and starts a return only
+    after `ckbus.own_hub_read` answered.
 - Revocation is NATS state, never a vault delete. Three ordered steps, the
   foundation's four minus the dropped vault delete.
   1. Read `user_jwt_id` and the user public key from the census value. Add the user

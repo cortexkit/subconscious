@@ -166,7 +166,7 @@ sends in a day. That number isn't linked to any report, and we delete it within 
 <li><strong>Face ID or your passcode:</strong> before an approval. The app only learns that it worked.</li>
 </ul>
 <h2>The Alfonso app on Android</h2>
-<p>Like on the iPhone, nothing runs on the phone itself. The app shows what your own computers send
+<p>Your Fonsos run on your computers, not on this phone. The app shows what your own computers send
 it, and sends them what you write, tap or attach, over a link that only your phone and your
 computers can read.</p>
 <p><strong>What the app keeps on your phone:</strong></p>
@@ -179,8 +179,9 @@ computers can read.</p>
   deleted after 24 hours;</li>
 <li>a password or key that waits to be saved in your computer's vault. The phone encrypts its value
   for that vault, and keeps its name, its destination and the rules for its use beside it, until
-  the save is finished or you choose "Start over". It's sent for at most 24 hours. An expired one
-  goes the next time the app runs;</li>
+  the save is finished or you choose "Start over". For up to 24 hours, the app can send the same
+  request again when you reopen the page or reconnect. An expired request can stay on the phone until
+  the app runs again and checks the vault;</li>
 <li>your phone's own keys and its sign-in, encrypted with a key in Android's key store. The key that
   signs your approvals is made in the phone's secure hardware and can't leave it. All of them go
   with the app;</li>
@@ -202,7 +203,8 @@ computers can read.</p>
   the camera's picture while you have it on, directly from the phone;</li>
 <li><strong>speech recognition:</strong> one of your computers turns a recorded message, answer or note into text
   or, if your speech settings allow it, sends it to an online provider. If you also allow spelling
-  hints, that provider gets a list of names and words from your work, which helps it spell them;</li>
+  hints, that provider can receive a list of names and words from your work, to spell them
+  correctly. The question you answer isn't sent along, but a name from it can be in the list;</li>
 <li><strong>the CortexKit catalog:</strong> a request for the public list of packages and their pictures. It
   doesn't say who asks;</li>
 <li><strong>pages that your agents made:</strong> when you open one that uses the internet, it loads its parts

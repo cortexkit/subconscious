@@ -141,6 +141,7 @@ mod observed_health_monitor;
 #[cfg(test)]
 use activity::ActivityRequestPause;
 
+mod peer_confinement;
 mod scopes;
 #[cfg(test)]
 use scopes::ScopeOutcomeCounts;
@@ -331,6 +332,7 @@ pub struct ControlHandler {
     /// from the daemon's own socket, so a privileged request can name its caller.
     caller_endpoints: Arc<Mutex<HashMap<ConnectionId, (SocketAddr, SocketAddr)>>>,
     route_openers: Arc<Mutex<HashMap<ConnectionId, RouteOpenerConnection>>>,
+    route_confinement: peer_confinement::ConfinementChecks,
     build_class_warned: Arc<Mutex<HashSet<ConnectionId>>>,
     observed_peers: Arc<Mutex<HashMap<ConnectionId, ObservedPeer>>>,
     captured_peers: Arc<Mutex<HashMap<ConnectionId, Arc<peer_identity::PeerCapture>>>>,
@@ -549,6 +551,7 @@ impl ControlHandler {
                 CAP_ADMISSION_FACTS_RELAY.to_string(),
                 CAP_SCOPES_V1.to_string(),
                 subc_protocol::scope::SCOPE_FEDERATED_CAPABILITY.to_string(),
+                subc_protocol::scope::SCOPE_PERSONAL_CAPABILITY.to_string(),
                 subc_protocol::scope::SCOPE_FEDERATED_V2_CAPABILITY.to_string(),
                 subc_protocol::peer::CALLER_ATTESTATION_CAPABILITY.to_string(),
                 PEER_BUILD_CAPABILITY.to_string(),
@@ -593,6 +596,7 @@ impl ControlHandler {
             scope_expiry_requested: Arc::default(),
             caller_endpoints: Arc::new(Mutex::new(HashMap::new())),
             route_openers: Arc::new(Mutex::new(HashMap::new())),
+            route_confinement: peer_confinement::ConfinementChecks::default(),
             build_class_warned: Arc::new(Mutex::new(HashSet::new())),
             observed_peers: Arc::new(Mutex::new(HashMap::new())),
             captured_peers: Arc::new(Mutex::new(HashMap::new())),
@@ -731,6 +735,11 @@ impl ControlHandler {
     /// must be called before any module can sync.
     pub fn with_flow_scope_authority_owners(self, owners: Vec<String>) -> Self {
         self.change_start_settings(|settings| settings.flow_scope_authority_owners = owners)
+            .with_empty_scope_table()
+    }
+
+    pub fn with_personal_scope_owners(self, owners: Vec<String>) -> Self {
+        self.change_start_settings(|settings| settings.personal_scope_owners = owners)
             .with_empty_scope_table()
     }
 
@@ -933,6 +942,7 @@ impl ControlHandler {
         connection: ConnectionId,
         opener: RouteOpenerConnection,
     ) {
+        self.route_confinement.record(connection);
         self.route_openers
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -1909,6 +1919,7 @@ impl ControlHandler {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(&connection_id);
+        self.route_confinement.forget(connection_id);
         self.build_class_warned
             .lock()
             .unwrap_or_else(|p| p.into_inner())

@@ -3,6 +3,8 @@
 ## 0.40.28
 
 - `approver.read` returns the approval list and its revision. `approver.changed` carries only the revision to a module that opted in.
+- Add the optional `confined` peer fact to route binds, preserving unfamiliar status words.
+- Add `attributes.personal` to scope records and stamps, with terminal refusal codes for personal scope capability and epoch mismatches.
 - `module.drain_waiting` reports anonymous steps to a service that advertises `drain-waiting/v1`.
 
 ## 0.40.27

@@ -56,28 +56,20 @@ pub(in crate::local_peer) fn advisory_bundle_identifier(token: AuditToken) -> Op
 }
 
 fn advisory_executable(mut token: AuditToken) -> Option<PathBuf> {
-    type PidPath = unsafe extern "C" fn(*mut AuditToken, *mut c_void, u32) -> libc::c_int;
-    static PID_PATH: OnceLock<Option<PidPath>> = OnceLock::new();
-    // SAFETY: RTLD_DEFAULT searches already loaded system libraries. The SDK's
-    // libproc.h declares this function with the signature above.
-    let audited = PID_PATH
-        .get_or_init(|| unsafe { function(libc::RTLD_DEFAULT, c"proc_pidpath_audittoken") });
     let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    // SAFETY: token and path are writable buffers of the indicated size.
-    let result = unsafe {
-        if let Some(audited) = audited {
-            audited(&mut token, path.as_mut_ptr().cast(), path.len() as u32)
-        } else {
-            // Before macOS 11 only numeric PID lookup is available. If the PID
-            // was reused, a positive hint can only trigger verification of
-            // the original audit token, not verify the replacement process.
+    let result = audit_token_pid_path(&mut token, &mut path).unwrap_or_else(|| {
+        // Before macOS 11 only numeric PID lookup is available. If the PID
+        // was reused, a positive hint can only trigger verification of
+        // the original audit token, not verify the replacement process.
+        // SAFETY: path is a writable buffer of the indicated size.
+        unsafe {
             libc::proc_pidpath(
                 audit_token_to_pid(token),
                 path.as_mut_ptr().cast(),
                 path.len() as u32,
             )
         }
-    };
+    });
     (result > 0).then_some(())?;
     let path = CStr::from_bytes_until_nul(&path).ok()?.to_bytes();
     (!path.is_empty()).then(|| PathBuf::from(OsString::from_vec(path.to_vec())))

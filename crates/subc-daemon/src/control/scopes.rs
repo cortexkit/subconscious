@@ -385,6 +385,18 @@ impl ControlHandler {
         }
         let mut description = scopes.describe(&owner, &scope_ref);
         drop(scopes);
+        if description.stamp.as_ref().is_some_and(|stamp| {
+            !crate::scopes::personal::reader_permitted(
+                stamp,
+                registered.manifest.capabilities.as_ref(),
+            )
+        }) {
+            return Ok(vec![control_error_frame(
+                &frame,
+                error_codes::SCOPE_PERSONAL_UNSUPPORTED,
+                "scope.describe of a personal scope requires scope-personal/v1",
+            )?]);
+        }
         if owner
             != (Principal::Reserved {
                 module_id: registered.manifest.module_id.clone(),

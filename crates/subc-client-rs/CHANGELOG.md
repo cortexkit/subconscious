@@ -3,6 +3,7 @@
 ## 0.52.46
 
 - `ModuleHandle::approver_read` reads the service's approval list. `ModuleHandler::approver_changed` receives change notices without blocking the connection.
+- Expose a direct opener's confinement status on `RouteBindRequest.peer` for providers declaring `peer-confined/v1`.
 - `ModuleHandle::drain_waiting` reports the kinds of work a module is finishing and does nothing on older services.
 
 ## 0.52.45

@@ -124,6 +124,10 @@ pub(super) fn unverified_release_route_body() -> subc_protocol::ErrorBody {
 }
 
 impl PeerCapture {
+    pub(super) fn confined(&self) -> subc_os::local_peer::Confinement {
+        self.peer.confined()
+    }
+
     pub(super) fn observed_pid(&self) -> Option<u32> {
         match self.peer.observation() {
             subc_os::local_peer::ObservedPeer::Observed(peer) => Some(peer.pid),

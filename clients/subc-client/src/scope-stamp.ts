@@ -207,7 +207,7 @@ function federated(value: unknown, field: string): FederatedAttributes {
 
 function scopeAttributes(value: unknown, field: string): ScopeAttributes {
   const from = object(value, field, ["federated", "agent_id", "on_behalf_of_agent", "delegates", "flow_id",
-    "flow_version", "flow_code_hash", "flow_install_id", "run_id"]);
+    "flow_version", "flow_code_hash", "flow_install_id", "run_id", "personal"]);
   const attributes: ScopeAttributes = {};
   optional(from, attributes, "federated", field, federated);
   optional(from, attributes, "agent_id", field, text);
@@ -218,6 +218,7 @@ function scopeAttributes(value: unknown, field: string): ScopeAttributes {
   optional(from, attributes, "flow_code_hash", field, text);
   optional(from, attributes, "flow_install_id", field, text);
   optional(from, attributes, "run_id", field, text);
+  if (from.personal !== undefined && flag(from.personal, `${field}.personal`)) attributes.personal = true;
   return attributes;
 }
 

@@ -48,6 +48,7 @@ use crate::registry::ConnectionId;
 
 pub(crate) mod admission;
 mod billing;
+pub(crate) mod personal;
 
 use billing::{BillingIdentity, BillingLink, EndedBilling};
 
@@ -474,6 +475,7 @@ pub(crate) fn check_target_flow_support(
     capabilities: Option<&CapabilityDeclarations>,
 ) -> Result<(), ScopeAdmissionRefusal> {
     check_target_federated_support(stamp, target_module, capabilities)?;
+    personal::check_target_support(stamp, target_module, capabilities)?;
     if stamp.attributes.flow_id.is_none() {
         return Ok(());
     }
@@ -823,6 +825,7 @@ pub(crate) struct ScopeTable {
     /// Module ids with authority over flow identity and its optional author,
     /// but over no other gated attributes or scope kinds.
     flow_authority_owners: BTreeSet<String>,
+    personal_scope_owners: BTreeSet<String>,
     owners: HashMap<String, OwnerScopes>,
     /// Source of every `version`. One counter for the whole table, so a version
     /// is never reused within an incarnation even across an epoch change.
@@ -874,6 +877,9 @@ impl ScopeTable {
             federated_owner: crate::daemon_config::default_federated_scope_owner(),
             authority_owners: authority_owners.into_iter().collect(),
             flow_authority_owners: BTreeSet::new(),
+            personal_scope_owners: crate::daemon_config::default_personal_scope_owners()
+                .into_iter()
+                .collect(),
             owners: HashMap::new(),
             last_version: 0,
             watches: Vec::new(),
@@ -1114,7 +1120,9 @@ impl ScopeTable {
 
     fn has_gated_attributes(record: &ScopeRecord) -> bool {
         record.attributes
-            != ScopeAttributes::new().with_federated(record.attributes.federated.clone())
+            != ScopeAttributes::new()
+                .with_federated(record.attributes.federated.clone())
+                .with_personal(personal::marked(record))
     }
 
     fn next_version(&mut self) -> u64 {
@@ -1334,6 +1342,7 @@ impl ScopeTable {
             let held = state.live.get(&record.scope_ref);
             let refusal = refusals
                 .remove(&index)
+                .or_else(|| self.personal_refusal(owner, record, held))
                 .or_else(|| state.billing_record_refusal(record))
                 .or_else(|| self.federated_refusal(owner, record, held))
                 .or_else(|| {
@@ -1419,7 +1428,7 @@ impl ScopeTable {
                 // parent's owner's syncs. Re-checking it would refuse the child
                 // record on every later sync once its parent ended, although
                 // the link was valid when it was made.
-                match self.check_new_link(owner, parent, &next) {
+                match self.check_new_link(owner, record, parent, &next) {
                     Ok(link_state) => {
                         new_link_states.insert(record.scope_ref.clone(), link_state);
                     }
@@ -2211,12 +2220,16 @@ impl ScopeTable {
     fn check_new_link(
         &self,
         owner: &str,
+        child: &ScopeRecord,
         parent: &ScopeParent,
         next: &BTreeMap<String, ScopeRecord>,
     ) -> Result<ParentState, String> {
         let Some(parent_owner) = reserved_module_id(&parent.owner) else {
             return Err("a parent's owner must be a supervised module".to_string());
         };
+        if personal::marked(child) && owner != parent_owner {
+            return Err("a personal scope's parent must have the same owner".to_string());
+        }
         if (owner == self.federated_owner || parent_owner == self.federated_owner)
             && owner != parent_owner
         {
@@ -2244,6 +2257,9 @@ impl ScopeTable {
                 "parent {parent_owner}/{} is live at scope_epoch {}, not {}",
                 parent.scope_ref, parent_record.scope_epoch, parent.scope_epoch
             ));
+        }
+        if !personal::allows_parent(owner, child, parent_owner, parent_record) {
+            return Err("personal and managed scopes cannot share a parent link".to_string());
         }
         if parent_owner != owner && !parent_record.child_owners.contains(&reserved(owner)) {
             return Err(format!(
@@ -2382,6 +2398,12 @@ impl ScopeTable {
                         let permitted = child_owner == parent_owner
                             || parent_record.child_owners.contains(&reserved(child_owner));
                         if permitted
+                            && personal::allows_parent(
+                                child_owner,
+                                &scope.record,
+                                parent_owner,
+                                parent_record,
+                            )
                             && !self.link_closes_cycle(None, child_owner, child_ref, parent)
                         {
                             ParentState::Linked

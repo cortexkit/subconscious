@@ -554,11 +554,14 @@ impl ControlHandler {
             capabilities,
             ready,
         ) {
-            Err(crate::registry::RegistryError::FederatedCapabilityChanged) => {
+            Err(
+                error @ (crate::registry::RegistryError::FederatedCapabilityChanged
+                | crate::registry::RegistryError::PersonalCapabilityChanged),
+            ) => {
                 return Ok(vec![control_error_frame(
                     &frame,
                     error_codes::CATALOG_UPDATE_FROZEN_CAPABILITY,
-                    "scope-federated/v1 is fixed at HELLO; restart the module to change it",
+                    error.to_string(),
                 )?])
             }
             Err(crate::registry::RegistryError::CallerAttestationCapabilityChanged) => {

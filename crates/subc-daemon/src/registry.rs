@@ -1137,18 +1137,25 @@ impl Registry {
             .registration_mut(slot, connection_id)
             .expect("registration discovered under the same registry lock must still exist");
         if let Some(capabilities) = capabilities.as_ref() {
-            let declares_federated = |caps: Option<&CapabilityDeclarations>| {
-                caps.is_some_and(|caps| {
-                    caps.provides
-                        .iter()
-                        .any(|cap| cap == subc_protocol::scope::SCOPE_FEDERATED_CAPABILITY)
-                })
-            };
             // Pending binds rely on this declaration while the target module's outbound queue is full.
-            if declares_federated(registration.manifest.capabilities.as_ref())
-                != declares_federated(Some(capabilities))
-            {
-                return Err(RegistryError::FederatedCapabilityChanged);
+            for (capability, error) in [
+                (
+                    subc_protocol::scope::SCOPE_FEDERATED_CAPABILITY,
+                    RegistryError::FederatedCapabilityChanged,
+                ),
+                (
+                    subc_protocol::scope::SCOPE_PERSONAL_CAPABILITY,
+                    RegistryError::PersonalCapabilityChanged,
+                ),
+            ] {
+                let declares = |caps: Option<&CapabilityDeclarations>| {
+                    caps.is_some_and(|caps| caps.provides.iter().any(|cap| cap == capability))
+                };
+                if declares(registration.manifest.capabilities.as_ref())
+                    != declares(Some(capabilities))
+                {
+                    return Err(error);
+                }
             }
             // Pending binds also decide from this declaration whether to
             // carry `caller`, so routes bound before and after an update
@@ -1413,6 +1420,7 @@ pub(crate) use installed_catalog::{CatalogLifecycle, CatalogModule};
 #[non_exhaustive]
 pub enum RegistryError {
     FederatedCapabilityChanged,
+    PersonalCapabilityChanged,
     /// A `catalog.update` tried to add or drop `caller-attestation/v1`, which
     /// decides whether binds carry `caller` and so is fixed at HELLO.
     CallerAttestationCapabilityChanged,
@@ -1443,6 +1451,10 @@ impl fmt::Display for RegistryError {
             Self::FederatedCapabilityChanged => write!(
                 f,
                 "scope-federated/v1 is fixed at HELLO; restart the module to change it"
+            ),
+            Self::PersonalCapabilityChanged => write!(
+                f,
+                "scope-personal/v1 is fixed at HELLO; restart the module to change it"
             ),
             Self::CallerAttestationCapabilityChanged => write!(
                 f,

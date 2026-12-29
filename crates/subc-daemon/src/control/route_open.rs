@@ -897,6 +897,7 @@ impl ControlHandler {
                 _,
                 error_codes::TARGET_FLOW_UNSUPPORTED
                 | error_codes::TARGET_FEDERATED_UNSUPPORTED
+                | error_codes::TARGET_PERSONAL_UNSUPPORTED
                 | error_codes::TARGET_AGENT_RUN_UNSUPPORTED,
             ) => Some(PART_NEEDS_UPDATE),
             ("daemon_upgrade" | "reloading" | "relay_timed_out" | "relay_send_timed_out", _)
@@ -2146,6 +2147,14 @@ impl ControlHandler {
         let relay_capabilities = relay_registration
             .as_ref()
             .and_then(|registration| registration.capabilities.as_ref());
+        let confined = self
+            .route_peer_confinement(
+                ctx.connection_id,
+                &principal,
+                relay_capabilities,
+                relay_deadline,
+            )
+            .await;
         // The same captured endpoint governs stamp verification and wire
         // delivery. The opener's earlier by-id registration can be stale.
         let operator_app = self
@@ -2385,7 +2394,8 @@ impl ControlHandler {
                         caps.provides.iter().any(|cap| cap == PEER_BUILD_CAPABILITY)
                     }))
                 .then(|| subc_protocol::BUILD_CLASS_PRODUCTION.to_owned()),
-            );
+            )
+            .with_confined(confined);
         let relay_body = crate::bind_compat::encode_bind(
             &relay,
             &peer,

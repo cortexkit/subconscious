@@ -1785,6 +1785,16 @@ describe("SubcProvider bind stamps", () => {
     }
     expect("admission_facts" in plain).toBe(false);
   });
+
+  test("direct bind confinement keeps future words readable and old binds unchanged", async () => {
+    const body = protocolGolden("module_control_request_route_bind_with_confined");
+    expect((await acceptedBind(body)).confined).toBe("yes");
+    for (const confined of ["no", "unknown", "future-status"]) {
+      expect((await acceptedBind({ ...body, confined })).confined).toBe(confined);
+    }
+    expect("confined" in await acceptedBind({ ...body, confined: true })).toBe(false);
+    expect("confined" in await acceptedBind(protocolGolden("module_control_request_route_bind_without_consumer_capabilities"))).toBe(false);
+  });
 });
 
 // The POSIX descriptor launch path (SUBC_LAUNCH_NONCE_FD). On Windows the

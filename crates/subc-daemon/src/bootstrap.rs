@@ -167,6 +167,7 @@ pub struct BootstrapConfig {
     /// Module ids whose scopes may carry the attributes that grant authority.
     scope_authority_owners: Vec<String>,
     flow_scope_authority_owners: Vec<String>,
+    personal_scope_owners: Vec<String>,
     federated_scope_owner: String,
     privileged_operator_prompt: daemon_config::PrivilegedOperatorPrompt,
     activity_config: daemon_config::ActivityConfig,
@@ -344,6 +345,7 @@ impl BootstrapConfig {
             admission_facts: AdmissionFactsConfig::default(),
             scope_authority_owners: daemon_config::default_scope_authority_owners(),
             flow_scope_authority_owners: daemon_config::default_flow_scope_authority_owners(),
+            personal_scope_owners: daemon_config::default_personal_scope_owners(),
             federated_scope_owner: daemon_config::default_federated_scope_owner(),
             privileged_operator_prompt: daemon_config::PrivilegedOperatorPrompt::default(),
             activity_config: daemon_config::ActivityConfig::default(),
@@ -573,6 +575,10 @@ impl BootstrapConfig {
             .as_ref()
             .map(|config| config.flow_scope_authority_owners.clone())
             .unwrap_or_else(daemon_config::default_flow_scope_authority_owners);
+        let personal_scope_owners = daemon_config
+            .as_ref()
+            .map(|config| config.personal_scope_owners.clone())
+            .unwrap_or_else(daemon_config::default_personal_scope_owners);
         let federated_scope_owner = daemon_config
             .as_ref()
             .map(|config| config.federated_scope_owner.clone())
@@ -617,6 +623,7 @@ impl BootstrapConfig {
             .with_admission_facts_config(admission_facts_carrier_module_id, admission_facts_targets)
             .with_scope_authority_owners(scope_authority_owners)
             .with_flow_scope_authority_owners(flow_scope_authority_owners)
+            .with_personal_scope_owners(personal_scope_owners)
             .with_federated_scope_owner(federated_scope_owner)
             .with_privileged_operator_prompt(privileged_operator_prompt)
             .with_activity_config(activity_config)
@@ -679,6 +686,10 @@ impl BootstrapConfig {
             .as_ref()
             .map(|config| config.flow_scope_authority_owners.clone())
             .unwrap_or_else(daemon_config::default_flow_scope_authority_owners);
+        let personal_scope_owners = daemon_config
+            .as_ref()
+            .map(|config| config.personal_scope_owners.clone())
+            .unwrap_or_else(daemon_config::default_personal_scope_owners);
         let federated_scope_owner = daemon_config
             .as_ref()
             .map(|config| config.federated_scope_owner.clone())
@@ -702,6 +713,7 @@ impl BootstrapConfig {
             .with_admission_facts_config(admission_facts_carrier_module_id, admission_facts_targets)
             .with_scope_authority_owners(scope_authority_owners)
             .with_flow_scope_authority_owners(flow_scope_authority_owners)
+            .with_personal_scope_owners(personal_scope_owners)
             .with_federated_scope_owner(federated_scope_owner)
             .with_privileged_operator_prompt(privileged_operator_prompt)
             .with_activity_config(activity_config)
@@ -755,6 +767,12 @@ impl BootstrapConfig {
 
     pub fn with_federated_scope_owner(mut self, owner: String) -> Self {
         self.federated_scope_owner = owner;
+        self
+    }
+
+    /// Set which module ids may register personal chat scopes.
+    pub fn with_personal_scope_owners(mut self, owners: Vec<String>) -> Self {
+        self.personal_scope_owners = owners;
         self
     }
 
@@ -1066,6 +1084,7 @@ async fn run_with_config_inner(
     let admission_facts = config.admission_facts.clone();
     let scope_authority_owners = config.scope_authority_owners.clone();
     let flow_scope_authority_owners = config.flow_scope_authority_owners.clone();
+    let personal_scope_owners = config.personal_scope_owners.clone();
     let federated_scope_owner = config.federated_scope_owner.clone();
     let privileged_operator_prompt = config.privileged_operator_prompt;
     let activity_config = config.activity_config;
@@ -1172,6 +1191,7 @@ async fn run_with_config_inner(
                 admission_facts,
                 scope_authority_owners,
                 flow_scope_authority_owners,
+                personal_scope_owners,
                 federated_scope_owner,
                 privileged_operator_prompt,
                 activity_config,
@@ -1407,6 +1427,7 @@ async fn serve_bound_daemon(
     admission_facts: AdmissionFactsConfig,
     scope_authority_owners: Vec<String>,
     flow_scope_authority_owners: Vec<String>,
+    personal_scope_owners: Vec<String>,
     federated_scope_owner: String,
     privileged_operator_prompt: daemon_config::PrivilegedOperatorPrompt,
     activity_config: daemon_config::ActivityConfig,
@@ -1810,6 +1831,7 @@ async fn serve_bound_daemon(
         .with_admission_facts_config(admission_facts.carrier_module_id, admission_facts.targets)
         .with_scope_authority_owners(scope_authority_owners)
         .with_flow_scope_authority_owners(flow_scope_authority_owners)
+        .with_personal_scope_owners(personal_scope_owners)
         .with_federated_scope_owner(federated_scope_owner)
         .with_privileged_operator_prompt(privileged_operator_prompt)
         .with_route_bind_relay_timeouts(route_bind_relay_timeouts)

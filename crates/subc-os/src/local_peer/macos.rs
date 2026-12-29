@@ -44,6 +44,78 @@ extern "C" {
     fn audit_token_to_pid(token: AuditToken) -> libc::pid_t;
 }
 
+#[link(name = "sandbox")]
+extern "C" {
+    fn sandbox_check(
+        pid: libc::pid_t,
+        operation: *const libc::c_char,
+        filter: libc::c_int,
+        ...
+    ) -> libc::c_int;
+    fn sandbox_check_by_audit_token(
+        token: AuditToken,
+        operation: *const libc::c_char,
+        filter: libc::c_int,
+        ...
+    ) -> libc::c_int;
+}
+
+const SANDBOX_FILTER_NONE: libc::c_int = 0;
+
+fn sandbox_result(result: libc::c_int) -> Option<bool> {
+    match result {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+pub(super) fn audit_token_confined(mut token: AuditToken) -> Option<bool> {
+    // SAFETY: token was captured by the kernel on accept. A null operation
+    // with no filter checks for a profile, not whether an operation is allowed.
+    let result = sandbox_result(unsafe {
+        sandbox_check_by_audit_token(token, std::ptr::null(), SANDBOX_FILTER_NONE)
+    })?;
+    // The sandbox check can return 1 for a stale token. Verify that the
+    // original process is still there, not a zombie or a reused numeric PID.
+    // SAFETY: token is a kernel-issued audit token.
+    let pid = u32::try_from(unsafe { audit_token_to_pid(token) }).ok()?;
+    crate::start_time(pid)?;
+    let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    (audit_token_pid_path(&mut token, &mut path)? > 0).then_some(result)
+}
+
+fn audit_token_pid_path(token: &mut AuditToken, path: &mut [u8]) -> Option<libc::c_int> {
+    type PidPath = unsafe extern "C" fn(*mut AuditToken, *mut c_void, u32) -> libc::c_int;
+    static PID_PATH: OnceLock<Option<PidPath>> = OnceLock::new();
+    // SAFETY: RTLD_DEFAULT searches already loaded system libraries. The SDK's
+    // libproc.h declares this function with the signature above.
+    let audited = (*PID_PATH
+        .get_or_init(|| unsafe { function(libc::RTLD_DEFAULT, c"proc_pidpath_audittoken") }))?;
+    // SAFETY: token and path are writable buffers of the indicated size.
+    Some(unsafe { audited(token, path.as_mut_ptr().cast(), path.len().try_into().ok()?) })
+}
+
+pub(super) fn loopback_confined(
+    local: std::net::SocketAddr,
+    peer: std::net::SocketAddr,
+) -> Option<bool> {
+    use crate::socket_peer::loopback_socket_peer;
+    let process = loopback_socket_peer(local, peer)?;
+    let pid = process.pid;
+    let started = crate::start_time(pid)?;
+    if loopback_socket_peer(local, peer)? != process {
+        return None;
+    }
+    // SAFETY: no string or filter argument is read for a profile presence check.
+    let result =
+        unsafe { sandbox_check(pid.try_into().ok()?, std::ptr::null(), SANDBOX_FILTER_NONE) };
+    // A numeric PID is only safe if the same process held it across the query.
+    (crate::start_time(pid) == Some(started))
+        .then(|| sandbox_result(result))
+        .flatten()
+}
+
 /// The Core Foundation and Security entry points used here, loaded on first
 /// use instead of linked. Every program linking this crate (module SDKs and
 /// test fixtures included) would otherwise load both frameworks at startup,

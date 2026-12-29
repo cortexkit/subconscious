@@ -3104,6 +3104,8 @@ pub struct RouteBindRequest {
     /// - `peer_build` is sent only for `peer-build/v1`, when the opener is
     ///   `reserved:callosum` and its phone build claim was exactly `production`.
     ///   Otherwise it is absent; the opener's raw `build_class` is never relayed.
+    /// - `confined` is sent on direct binds to targets declaring `peer-confined/v1`.
+    ///   `No` does not prove who started the opener. An unavailable check is `Unknown`.
     ///
     /// The peer keys decode together. If they don't decode, the bind still
     /// reaches [`ModuleHandler::on_bind`] with all absent and a warning is

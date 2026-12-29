@@ -73,6 +73,7 @@ export {
   type VaultGrantInput,
 } from "./provider.js";
 export { prepareHelperClaim, type HelperClaimHandoff } from "./registration-channel.js";
+export type { PeerConfinement } from "./attestation.js";
 export type { ModuleHookInput } from "./hooks.js";
 export type {
   OperatorReview, OperatorReviewSection, OperatorReviewEntry, OperatorReviewConfirmation, OperatorReviewReadyReply,

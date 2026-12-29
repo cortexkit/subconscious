@@ -10316,6 +10316,9 @@ mod scopes {
     mod federated {
         include!("../scope_federated_tests.rs");
     }
+    mod personal {
+        include!("../scope_personal_tests.rs");
+    }
     mod authorize {
         include!("../route_authorize_tests.rs");
     }

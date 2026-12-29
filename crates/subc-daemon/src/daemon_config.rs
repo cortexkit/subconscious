@@ -54,18 +54,20 @@ pub enum RestartRequiredSection {
     AdmissionFactsTargets,
     ScopeAuthorityOwners,
     FlowScopeAuthorityOwners,
+    PersonalScopeOwners,
     FederatedScopeOwner,
     PrivilegedOperatorPrompt,
 }
 
 impl RestartRequiredSection {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Port,
         Self::Storage,
         Self::AdmissionFactsCarrierModuleId,
         Self::AdmissionFactsTargets,
         Self::ScopeAuthorityOwners,
         Self::FlowScopeAuthorityOwners,
+        Self::PersonalScopeOwners,
         Self::FederatedScopeOwner,
         Self::PrivilegedOperatorPrompt,
     ];
@@ -78,6 +80,7 @@ impl RestartRequiredSection {
             Self::AdmissionFactsTargets => "admission_facts_targets",
             Self::ScopeAuthorityOwners => "scope_authority_owners",
             Self::FlowScopeAuthorityOwners => "flow_scope_authority_owners",
+            Self::PersonalScopeOwners => "personal_scope_owners",
             Self::FederatedScopeOwner => "federated_scope_owner",
             Self::PrivilegedOperatorPrompt => "privileged_operator_prompt",
         }
@@ -112,6 +115,11 @@ pub fn default_scope_authority_owners() -> Vec<String> {
 /// automations module. Without it, no automation on a computer can act.
 pub fn default_flow_scope_authority_owners() -> Vec<String> {
     vec!["basal".to_string()]
+}
+
+/// By default only the module that owns personal chats can mark their scopes.
+pub fn default_personal_scope_owners() -> Vec<String> {
+    vec!["thalamus-harness".to_string()]
 }
 
 pub fn default_federated_scope_owner() -> String {
@@ -224,6 +232,8 @@ pub struct DaemonConfig {
     /// Restart-required for the same live-stamp reason as
     /// `scope_authority_owners`.
     pub flow_scope_authority_owners: Vec<String>,
+    /// Owners allowed to register personal chat scopes. Restart-required.
+    pub personal_scope_owners: Vec<String>,
     /// Exact reserved module id allowed to own federated scopes. Restart-required.
     pub federated_scope_owner: String,
     /// Capability names reserved to one module id. The binding may name a module
@@ -456,6 +466,8 @@ struct RawDaemonConfig {
     scope_authority_owners: Option<Vec<String>>,
     #[serde(default)]
     flow_scope_authority_owners: Option<Vec<String>>,
+    #[serde(default = "default_personal_scope_owners")]
+    personal_scope_owners: Vec<String>,
     #[serde(default = "default_federated_scope_owner")]
     federated_scope_owner: String,
     #[serde(default)]
@@ -1211,6 +1223,28 @@ fn parse_doc_with_activity(
         });
     }
 
+    for owner in &raw.personal_scope_owners {
+        subc_protocol::manifest::validate_module_id(owner).map_err(|error| {
+            DaemonConfigError::InvalidValue {
+                path: path.to_path_buf(),
+                message: format!("personal_scope_owners: {error}"),
+            }
+        })?;
+        for (key, owners) in [
+            ("scope_authority_owners", &scope_authority_owners),
+            ("flow_scope_authority_owners", &flow_scope_authority_owners),
+        ] {
+            if owners.contains(owner) {
+                return Err(DaemonConfigError::InvalidValue {
+                    path: path.to_path_buf(),
+                    message: format!(
+                        "module '{owner}' appears in both {key} and personal_scope_owners; a module may appear in only one"
+                    ),
+                });
+            }
+        }
+    }
+
     let storage = raw
         .storage
         .map(|s| match s {
@@ -1262,6 +1296,7 @@ fn parse_doc_with_activity(
             admission_facts_targets: raw.admission_facts_targets,
             scope_authority_owners,
             flow_scope_authority_owners,
+            personal_scope_owners: raw.personal_scope_owners,
             federated_scope_owner: raw.federated_scope_owner,
             reserved_capabilities: raw.reserved_capabilities,
         },
@@ -2096,6 +2131,7 @@ mod tests {
                 "admission_facts_targets",
                 "scope_authority_owners",
                 "flow_scope_authority_owners",
+                "personal_scope_owners",
                 "federated_scope_owner",
                 "privileged_operator_prompt",
             ]
@@ -2149,6 +2185,48 @@ mod tests {
             .unwrap_err();
             assert!(matches!(error, DaemonConfigError::InvalidJson { .. }));
         }
+    }
+
+    #[test]
+    fn personal_scope_owners_validate_the_effective_lists() {
+        let config = parse_doc(r#"{"version":1}"#, Path::new("/fixture/subc.jsonc")).unwrap();
+        assert_eq!(config.personal_scope_owners, ["thalamus-harness"]);
+        for (setting, id, other) in [
+            (
+                "scope_authority_owners",
+                "thalamus-harness",
+                "scope_authority_owners",
+            ),
+            (
+                "flow_scope_authority_owners",
+                "thalamus-harness",
+                "flow_scope_authority_owners",
+            ),
+            (
+                "personal_scope_owners",
+                "prefrontal",
+                "scope_authority_owners",
+            ),
+            (
+                "personal_scope_owners",
+                "basal",
+                "flow_scope_authority_owners",
+            ),
+        ] {
+            let body = serde_json::json!({"version": 1, (setting): [id]});
+            let error = parse_doc(&body.to_string(), Path::new("/fixture/subc.jsonc"))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(id)
+                    && error.contains(other)
+                    && error.contains("personal_scope_owners"),
+                "{error}"
+            );
+        }
+        let disabled = parse_doc(r#"{"version":1,"personal_scope_owners":[],"scope_authority_owners":["thalamus-harness"]}"#, Path::new("/fixture/subc.jsonc")).unwrap();
+        assert!(disabled.personal_scope_owners.is_empty());
+        assert!(RestartRequiredSection::ALL.contains(&RestartRequiredSection::PersonalScopeOwners));
     }
 
     #[test]

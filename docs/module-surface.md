@@ -570,15 +570,16 @@ on `RouteBindRequest.peer`, and the TypeScript SDK directly on `RouteBindRequest
   process behind the opener's connection runs inside a sandbox: `"yes"`, `"no"` or `"unknown"` (the process couldn't be found or
   examined). A program that a Fonso starts under AFT's sandbox is `"yes"`, and it can't leave the sandbox by starting
   another program or by letting its parent end. The daemon looks once, when the connection first opens a route to such a module.
+  A check that does not finish within two seconds is `"unknown"`.
   - macOS: a Seatbelt profile applies to the process (`sandbox_check`).
-  - Linux: the process has another user or mount namespace than the daemon, or stands in a cgroup that the sandbox made for a command.
+  - Linux: `NoNewPrivs: 1` is set on the process, it has another user or mount namespace than the daemon, or its cgroup path has an `aft.slice` component.
   - Windows: the process has an AppContainer token.
 
-  `"no"` proves nothing about who started the program: a command that the person allowed outside the sandbox is `"no"`, too.
+  `"no"` proves nothing about who started the program: a command that the person allowed outside the sandbox can be `"no"`, too.
   An app that the system itself confines, such as a terminal inside a Flatpak, is `"yes"`; tell the person to start it from an ordinary terminal.
 
-Absent peer facts are omitted, never `null`. Targets that do not declare
-`peer-build/v1` retain their existing bind bytes. A daemon advertises support
+Absent peer facts are omitted, never `null`. Targets that do not opt in to a
+peer fact retain their existing bind bytes. A daemon advertises support
 for peer-build delivery as `peer-build/v1` in HELLO_ACK `subc_capabilities`.
 Tests: `peer_build_production_reaches_opted_in_target` (`crates/subc-daemon/src/peer_manifest_tests.rs`),
 `peer_build_requires_opt_in_and_callosums_exact_production_claim` (`crates/subc-daemon/src/peer_manifest_tests.rs`), and

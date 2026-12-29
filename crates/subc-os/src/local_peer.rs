@@ -37,8 +37,10 @@ mod linux;
 pub(crate) use linux::pidfd_alive;
 #[cfg(target_os = "linux")]
 pub use linux::{peer_handle_unsupported, socket_peer};
+mod confinement;
 #[cfg(target_os = "macos")]
 mod macos;
+pub use confinement::{loopback_peer_confined, Confinement};
 #[cfg(windows)]
 mod windows;
 

@@ -28,6 +28,9 @@ pub const OPERATOR_APP_CAPABILITY: &str = "operator-app/v1";
 /// `route.bind` opened by an attested production phone session.
 pub const PEER_BUILD_CAPABILITY: &str = "peer-build/v1";
 
+/// A target declares this to receive [`RouteBindPeer::confined`] for direct openers.
+pub const PEER_CONFINED_CAPABILITY: &str = "peer-confined/v1";
+
 /// A target declares this to receive [`RouteBindPeer::caller`] on `route.bind`.
 pub const CALLER_ATTESTATION_CAPABILITY: &str = "caller-attestation/v1";
 
@@ -385,6 +388,41 @@ impl OperatorApp {
     }
 }
 
+/// Whether the daemon found a sandbox on a direct opener's process.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PeerConfinement {
+    Yes,
+    No,
+    #[default]
+    Unknown,
+    /// A future status; only the exact word `no` means no sandbox was found.
+    Other(String),
+}
+
+impl Serialize for PeerConfinement {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match self {
+            Self::Yes => "yes",
+            Self::No => "no",
+            Self::Unknown => "unknown",
+            Self::Other(value) => value,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for PeerConfinement {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Ok(match value.as_str() {
+            "yes" => Self::Yes,
+            "no" => Self::No,
+            "unknown" => Self::Unknown,
+            _ => Self::Other(value),
+        })
+    }
+}
+
 /// The `route.bind` keys carried beside [`ModuleControlRequest::RouteBind`].
 ///
 /// Keys are absent unless the target declared the matching capability, and an
@@ -414,6 +452,10 @@ pub struct RouteBindPeer {
     /// or `null`; otherwise the key is absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_build: Option<String>,
+    /// Sent to targets declaring [`PEER_CONFINED_CAPABILITY`] on direct binds.
+    /// `No` is not proof of who started the opener.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confined: Option<PeerConfinement>,
 }
 
 impl RouteBindPeer {
@@ -450,12 +492,20 @@ impl RouteBindPeer {
         self
     }
 
+    /// Set or clear `confined`.
+    #[must_use]
+    pub fn with_confined(mut self, confined: Option<PeerConfinement>) -> Self {
+        self.confined = confined;
+        self
+    }
+
     /// Whether no peer key is present.
     pub fn is_empty(&self) -> bool {
         self.observed_peer.is_none()
             && self.operator_app.is_none()
             && self.caller.is_none()
             && self.peer_build.is_none()
+            && self.confined.is_none()
     }
 }
 

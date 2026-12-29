@@ -3,6 +3,8 @@
 ## 0.82.6
 
 - Connected Devices can read the approval list after take-over and receive a notice when a person's decision changes it.
+- Report whether the process behind a direct connection is confined to providers declaring `peer-confined/v1`.
+- Keep personal chats separate from managed scopes, and send their stamps only to providers that declare `scope-personal/v1`.
 - Listen for the kinds of work a module is finishing before restart. A client can end the wait early without asking for a second restart.
 
 ## 0.82.5

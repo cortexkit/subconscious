@@ -3275,6 +3275,7 @@ export function isRetryableRouteOpenCode(code: string | undefined): boolean {
   if (code === "target_flow_unsupported") return false;
   if (code === "operator_carrier_required") return false;
   if (code === "target_federated_unsupported") return false;
+  if (code === "target_personal_unsupported" || code === "scope_personal_unsupported" || code === "scope_personal_changed") return false;
   if (code === "target_agent_run_unsupported") return false;
   if (code === "scope_bind_proof_required" || code === "scope_bind_proof_mismatch") return false;
   if (code === "scope_epoch_in_use") return false;

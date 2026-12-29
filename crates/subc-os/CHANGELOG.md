@@ -2,6 +2,7 @@
 
 ## 0.1.102
 
+- Check a connection opener's process for Seatbelt, Linux confinement markers or an AppContainer token without trusting a reused PID.
 - On Windows, `process_priority::leave_background_priority` raises a process that Task Scheduler started below normal to the processor, disk and memory priority of an ordinary program.
 - On macOS and Linux, the service can raise the open-file limit inherited by its modules without changing the system's hard limit.
 

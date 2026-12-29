@@ -984,6 +984,29 @@ async fn flow_scope_authority_changes_are_restart_required_and_not_applied() {
 }
 
 #[tokio::test]
+async fn personal_scope_owner_changes_are_restart_required_and_not_applied() {
+    let dir = ScratchDir::new("rescan-checked-personal-scope");
+    let rig = Rig::new(&dir.join("subc.jsonc"), "personal-scope");
+    let candidate =
+        json!({"version": 1, "personal_scope_owners": ["chat-owner"], "modules": {}}).to_string();
+    let preview = rig
+        .preview(&candidate)
+        .await
+        .expect("the candidate previews");
+    assert_eq!(preview.restart_required, ["personal_scope_owners"]);
+    rig.write(&candidate);
+    let applied = rig
+        .apply(preview.expect.unwrap())
+        .await
+        .expect("the rescan applies ordinary changes");
+    assert_eq!(applied.restart_required, ["personal_scope_owners"]);
+    assert_eq!(
+        rig.handler.start_settings.get().personal_scope_owners,
+        ["thalamus-harness"]
+    );
+}
+
+#[tokio::test]
 async fn disabling_the_only_provider_of_a_required_capability_reports_a_warning() {
     const CAPABILITY: &str = "credentials-provider/v1";
     let dir = ScratchDir::new("rescan-checked-capability");

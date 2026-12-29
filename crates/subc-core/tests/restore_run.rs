@@ -16,6 +16,7 @@ use std::{
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use cortexkit_release_index::{current_target, kept};
+use cortexkit_restore::folder::UNDONE_NAME;
 use ed25519_dalek::{Signer as _, SigningKey};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
@@ -792,7 +793,8 @@ fn collect(root: &Path, folder: &Path, files: &mut Files) {
         let path = entry.unwrap().path();
         if path.is_dir() {
             collect(root, &path, files);
-        } else {
+        // A started module soon deletes this one, and it's no data.
+        } else if !path.ends_with(UNDONE_NAME) {
             let name = path.strip_prefix(root).unwrap().to_string_lossy();
             files.insert(name.replace('\\', "/"), fs::read_to_string(&path).unwrap());
         }
@@ -911,6 +913,9 @@ async fn a_backup_comes_back_and_can_be_taken_back() {
     assert_eq!(rig.files(), taken_back(before));
     rig.modules_run(|_| true).await;
     rig.nothing_ran_at_once();
+    for part in ["copier", "keeper"] {
+        assert!(written(part, &done.run), "{part} is told of the undo");
+    }
     // Nothing is left to take back, so nothing is announced either.
     let again = rig.ck(&["--undo", &done.run]);
     assert!(!again.status.success());
@@ -1307,6 +1312,8 @@ async fn a_module_that_was_switched_off_gets_its_data_and_stays_off() {
     assert_eq!(rig.files(), expected);
     assert!(rig.ck(&["--undo", &done.run]).status.success());
     assert_eq!(rig.files(), taken_back(before));
+    // It never ran on the backup's data, so nothing due can have been done there.
+    assert!(!rig.data("copier").join(UNDONE_NAME).exists());
     rig.modules_run(|module| module != "copier").await;
 }
 

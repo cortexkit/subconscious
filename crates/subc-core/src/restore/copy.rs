@@ -22,10 +22,11 @@ mod tests;
 
 /// What a module writes beside its data to answer a restore. The files belong to
 /// one attempt: the next one must never read the last one's answer.
-pub(super) const ANSWERS: [&str; 3] = [
+pub(super) const ANSWERS: [&str; 4] = [
     folder::RESTORED_NAME,
     folder::REFUSED_NAME,
     folder::PROGRESS_NAME,
+    folder::UNDONE_NAME,
 ];
 
 #[derive(Clone, Copy)]
@@ -215,7 +216,7 @@ impl Checked {
             // The empty folder that the service made.
             undo.to_path_buf()
         };
-        write_marker(&self.handoff, &new, &before).map_err(|_| bad())?;
+        let restored_at_ms = write_marker(&self.handoff, &new, &before).map_err(|_| bad())?;
         let mut moves = MoveSet::default();
         let mut absent = Vec::new();
         if whole {
@@ -261,7 +262,7 @@ impl Checked {
         moves.run(journal, id, &roots)?;
         journal.event(
             "absent",
-            serde_json::json!({"placement":id,"places":absent}),
+            serde_json::json!({"placement":id,"places":absent,"restored_at_ms":restored_at_ms}),
         )?;
         journal.clean_stage(id, &roots)
     }
@@ -445,6 +446,23 @@ pub(super) fn roots(data: &Path, undo: &Path, run: &str, placement: u64) -> Resu
     })
 }
 
+/// Whether the module took the restored data over, so that it may have done work on
+/// it. It deletes the document when it has.
+pub(super) fn was_taken_over(data: &Path) -> io::Result<bool> {
+    Ok(present(data)? && !present(&data.join(folder::RESTORED_NAME))?)
+}
+
+/// Tell the module at its next start that its old data came back. Data that wasn't
+/// there before the restore has nothing that could be due.
+pub(super) fn leave_undone(data: &Path, run: &str, restored_at_ms: u64) -> io::Result<()> {
+    if !present(data)? {
+        return Ok(());
+    }
+    let now = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or_default();
+    folder::Undone::write(data, run, restored_at_ms, now).map_err(io::Error::other)?;
+    sync_directory(data)
+}
+
 /// After a module's own program took its data back: what the module answered to
 /// this attempt goes with it.
 pub(super) fn put_answers_aside(data: &Path, undo: &Path) -> io::Result<()> {
@@ -574,7 +592,7 @@ fn copy_mode(old: &Path, destination: &Path, directory: bool) -> io::Result<()> 
 /// The module's note about the restore. Its `undo` is the folder that has what was
 /// here before under the same relative paths, because a module puts the two together
 /// at its first start: a chat that read private content here has to go on counting.
-fn write_marker(handoff: &Handoff, fresh: &Path, before: &Path) -> io::Result<()> {
+fn write_marker(handoff: &Handoff, fresh: &Path, before: &Path) -> io::Result<i64> {
     let restored = chrono::Utc::now().timestamp_millis();
     let mut document = serde_json::to_value(handoff)?;
     document["restored_at_ms"] = restored.into();
@@ -583,7 +601,8 @@ fn write_marker(handoff: &Handoff, fresh: &Path, before: &Path) -> io::Result<()
     let mut file = create_file(&fresh.join(folder::RESTORED_NAME))?;
     serde_json::to_writer(&mut file, &document)?;
     file.sync_all()?;
-    sync_directory(fresh)
+    sync_directory(fresh)?;
+    Ok(restored)
 }
 
 fn sync_directory(path: &Path) -> io::Result<()> {

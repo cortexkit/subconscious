@@ -541,6 +541,28 @@ impl Journal {
             .flatten()
     }
 
+    /// When the data of a finished placement was put in place.
+    pub fn restored_at(&self, placement: u64) -> Option<u64> {
+        self.rows
+            .iter()
+            .find(|row| row["type"] == "absent" && row["placement"] == placement)
+            .and_then(|row| row["restored_at_ms"].as_u64())
+    }
+
+    /// The time of the restore that this module still has to be told is undone.
+    pub fn untold_undo(&self, module: &str) -> Option<u64> {
+        self.rows
+            .iter()
+            .rev()
+            .filter(|row| row["module"] == module)
+            .find_map(|row| match row["type"].as_str() {
+                Some("undo_to_tell") => Some(row["restored_at_ms"].as_u64()),
+                Some("undo_told") => Some(None),
+                _ => None,
+            })
+            .flatten()
+    }
+
     pub fn checked_bytes(&self, module: &str) -> Option<u64> {
         self.rows
             .iter()

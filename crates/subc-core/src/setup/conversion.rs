@@ -28,12 +28,13 @@ pub fn selected_components(request: &SetupRequest) -> BTreeSet<Component> {
         return BTreeSet::new();
     }
     if is_bare_setup(request) {
-        return Component::ALL
-            .into_iter()
-            .filter(|component| {
-                request.first_install || request.with_app || *component != Component::AlfonsoDesktop
-            })
-            .collect();
+        let selected = |component: &Component| {
+            request.first_install || request.with_app || *component != Component::AlfonsoDesktop
+        };
+        return match &request.installation_parts {
+            Some(parts) => parts.components().filter(selected).collect(),
+            None => Component::ALL.into_iter().filter(selected).collect(),
+        };
     }
     needs_closure(
         REQUIRED_COMPONENTS

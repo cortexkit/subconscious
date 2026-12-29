@@ -322,7 +322,9 @@ fn options(tail: &[OsString], removing: bool) -> Option<StreamOptions> {
                 parent_window = true;
             }
             "--choose" | "--dry-run" | "--uninstall" => args.push(arg.clone()),
-            "--with" | "--safety-level" | "--key-path" if !removing => {
+            "--with" | "--safety-level" | "--key-path" | "--for"
+                if !removing && (arg != "--for" || setup::installation_use::OWN_APPS_OFFERED) =>
+            {
                 let value = tail.next()?;
                 if value.is_empty() || value.to_string_lossy().starts_with('-') {
                     return None;

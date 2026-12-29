@@ -325,12 +325,17 @@ fn with_warning(summary: Summary) -> (SetupEvent, SetupEvent) {
     (SetupEvent::SummaryNote { line }, stream)
 }
 
-fn vault_intro() -> Question {
+fn vault_intro(own_apps_only: bool) -> Question {
+    let access = if own_apps_only {
+        "from this computer"
+    } else {
+        "from your phone or this computer"
+    };
     Question::paragraphs(
         "Your Credential Vault",
         &[
             "CortexKit keeps your AI subscriptions, API keys, website logins and other secrets in one encrypted vault on this computer. It works like a password manager, built for Fonsos.",
-            "Your Fonsos use these secrets without ever seeing them. The vault gives each Fonso only what you allowed, signs in and refreshes logins for it, and signs or unlocks with keys that never leave the vault. You approve new access from your phone or this computer, and the vault keeps a tamper-evident log of every change and approval.",
+            &format!("Your Fonsos use these secrets without ever seeing them. The vault gives each Fonso only what you allowed, signs in and refreshes logins for it, and signs or unlocks with keys that never leave the vault. You approve new access {access}, and the vault keeps a tamper-evident log of every change and approval."),
         ],
         &["Continue"],
     )
@@ -339,8 +344,12 @@ fn vault_intro() -> Question {
 /// `passkeys` is true on macOS, where the app can keep the key as a passkey file.
 /// `password` is true where a password locks the vault. Nothing but this key helps
 /// somebody who forgets it, so the page says that right above the choices.
-fn recovery_question(passkeys: bool, password: bool) -> Question {
-    let later = "Not now? Skip this step and make your recovery key later, in the Alfonso app (Sign-ins & keys) or with ck auth recovery-key create.";
+fn recovery_question(passkeys: bool, password: bool, own_apps_only: bool) -> Question {
+    let later = if own_apps_only {
+        "Not now? Skip this step and make your recovery key later with ck auth recovery-key create."
+    } else {
+        "Not now? Skip this step and make your recovery key later, in the Alfonso app (Sign-ins & keys) or with ck auth recovery-key create."
+    };
     let later = if passkeys {
         format!("{later} The app can also keep it as a passkey file that opens with Face ID or Touch ID, which you can save in iCloud Drive.")
     } else {
@@ -390,13 +399,18 @@ enum NewKey {
 
 fn offer_create<T, E>(
     password: bool,
+    own_apps_only: bool,
     mut ask: impl FnMut(Question) -> Result<Option<usize>, E>,
     create: impl FnOnce(NewKey) -> Result<T, E>,
 ) -> Result<Option<T>, E> {
-    if ask(vault_intro())? != Some(0) {
+    if ask(vault_intro(own_apps_only))? != Some(0) {
         return Ok(None);
     }
-    match ask(recovery_question(cfg!(target_os = "macos"), password))? {
+    match ask(recovery_question(
+        cfg!(target_os = "macos") && !own_apps_only,
+        password,
+        own_apps_only,
+    ))? {
         Some(0) => create(NewKey::Words).map(Some),
         Some(1) => create(NewKey::File).map(Some),
         _ => Ok(None),
@@ -614,6 +628,7 @@ pub(super) struct Offer<'a> {
     connection: Option<&'a Path>,
     control: Option<ModuleControl>,
     may_ask: bool,
+    own_apps_only: bool,
     pub(super) interrupted: bool,
 }
 
@@ -624,6 +639,7 @@ impl<'a> Offer<'a> {
         connection: Option<&'a Path>,
         control: Option<ModuleControl>,
         may_ask: bool,
+        own_apps_only: bool,
     ) -> Self {
         Self {
             session,
@@ -631,6 +647,7 @@ impl<'a> Offer<'a> {
             connection,
             control,
             may_ask,
+            own_apps_only,
             interrupted: false,
         }
     }
@@ -876,6 +893,7 @@ impl<'a> Offer<'a> {
         let Some(id) = id else {
             let summary = offer_create(
                 self.vault_has_password(),
+                self.own_apps_only,
                 |question| Self::ask_on_terminal(session, question),
                 |kind| {
                     // The person has read a page meanwhile, and another computer may have

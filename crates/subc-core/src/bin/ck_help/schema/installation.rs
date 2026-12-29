@@ -1,4 +1,5 @@
 use super::{flag, hidden_value, value, CommandSpec, OptionSpec};
+use subc_core::setup::installation_use::OWN_APPS_OFFERED;
 use subc_core::stack::{RESTART_HELP, START_HELP, STOP_HELP};
 
 const VERBOSE: OptionSpec = flag("--verbose", "show detailed outcomes and diagnostics");
@@ -22,6 +23,36 @@ const TARGET: OptionSpec = value("--target", "target", "record the destination (
 const NEW: OptionSpec = value("--new", "path", "record the replacement path");
 const MODULE: OptionSpec = value("--module", "id", "associate the step with a module ID");
 
+const SETUP_OPTIONS: &[OptionSpec] = &[
+    value(
+        "--with",
+        "component,...",
+        "choose components by name instead of a positional component",
+    ),
+    flag("--choose", "choose which modules to add or remove"),
+    // The vault's key in plain text, for installations that have such a file.
+    hidden_value("--key-path"),
+    DRY_RUN,
+    VERBOSE,
+    flag("--yes|-y", "skip the confirmation prompt"),
+    value(
+        "--safety-level",
+        "open|balanced|careful|locked",
+        "apply this level after setup; incompatible with --dry-run or --uninstall",
+    ),
+    flag("--first-computer", "set up this computer as the first one"),
+    flag("--add-computer", "add this computer to an existing setup"),
+    UNINSTALL,
+    flag("--convert", "plan conversion for aft"),
+    flag("--confirm", "apply the requested conversion"),
+    // Keep this last: released builds take the schema without the final option.
+    value(
+        "--for",
+        "alfonso|own-apps|both",
+        "choose where to use CortexKit in a bare setup",
+    ),
+];
+
 pub(super) const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         path: "restore",
@@ -41,20 +72,21 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
         hidden: true,
         detail: "Without an option, choose a computer from the list and restore it here. You confirm it on this computer or on one of your devices.\n\nTaking a restore back also takes back work done with the restored data. An undo already underway continues without asking again.\n\nA restore, --continue, or --undo exits with code 1 if it stops or only partly finishes. A successful --stop exits with code 0.",
     },
-    command!("setup", "[<component>]", "plan and apply the managed CortexKit installation", false, [
-        value("--with", "component,...", "choose components by name instead of a positional component"),
-        flag("--choose", "choose which modules to add or remove"),
-        // The vault's key in plain text, for installations that have such a file.
-        hidden_value("--key-path"),
-        DRY_RUN, VERBOSE,
-        flag("--yes|-y", "skip the confirmation prompt"),
-        value("--safety-level", "open|balanced|careful|locked", "apply this level after setup; incompatible with --dry-run or --uninstall"),
-        flag("--first-computer", "set up this computer as the first one"),
-        flag("--add-computer", "add this computer to an existing setup"),
-        UNINSTALL,
-        flag("--convert", "plan conversion for aft"),
-        flag("--confirm", "apply the requested conversion"),
-    ], detail = "With no component specified, install core and all available components, and offer the Alfonso app on a computer with a desktop. Explicit picks also install their requirements."),
+    CommandSpec {
+        path: "setup",
+        arguments: "[<component>]",
+        summary: "plan and apply the managed CortexKit installation",
+        options: if OWN_APPS_OFFERED {
+            SETUP_OPTIONS
+        } else {
+            match SETUP_OPTIONS.split_last() {
+                Some((_, legacy)) => legacy,
+                None => &[],
+            }
+        },
+        detail: "With no component specified, install core and all available components, and offer the Alfonso app on a computer with a desktop. Explicit picks also install their requirements.",
+        ..super::DEFAULT_SPEC
+    },
     command!("setup operator-prompt", "", "set up Verify it's you on Linux, with administrator approval, or PowerShell 7 on Windows", false, [
         flag("--uninstall", "take back what this command set up"),
         flag("--stream", "ask in an app, which reads JSON lines"),

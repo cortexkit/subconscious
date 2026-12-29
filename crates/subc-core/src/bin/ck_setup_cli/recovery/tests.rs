@@ -395,6 +395,7 @@ fn answer_first_computer(input: &str, runner: &mut Fake) -> (Option<Attempt>, Ve
     let mut transcript = Vec::new();
     let result = offer_create(
         false,
+        false,
         |question| {
             let mut out = Vec::new();
             let choice =
@@ -593,15 +594,19 @@ fn first_computer_frames_match_golden() {
     );
 
     for (name, question, sizes) in [
-        ("vault-intro", vault_intro(), &[(100, 30), (160, 40)][..]),
+        (
+            "vault-intro",
+            vault_intro(false),
+            &[(100, 30), (160, 40)][..],
+        ),
         (
             "recovery-key",
-            recovery_question(true, false),
+            recovery_question(true, false, false),
             &[(80, 24), (100, 30), (160, 40)],
         ),
         (
             "recovery-key-password",
-            recovery_question(false, true),
+            recovery_question(false, true, false),
             &[(80, 24), (100, 30)],
         ),
         ("vault-forgotten", forgotten, &[(80, 24)]),
@@ -645,15 +650,16 @@ fn only_a_vault_with_a_password_warns_beside_the_choice_to_skip() {
     const WARNING: &str =
         "If you forget your password, everything saved in CortexKit on this computer is lost.";
     for passkeys in [false, true] {
-        let with = recovery_question(passkeys, true);
+        let with = recovery_question(passkeys, true, false);
         assert_eq!(with.body.last().unwrap(), WARNING);
         assert_eq!(with.choices[2], "Skip for now");
-        let without = recovery_question(passkeys, false);
+        let without = recovery_question(passkeys, false, false);
         assert!(!without.body.contains(&WARNING.to_owned()), "{without:?}");
     }
     let mut transcript = Vec::new();
     let asked = offer_create(
         true,
+        false,
         |question| {
             transcript.push(question.body.join("\n"));
             Ok::<_, io::Error>(Some(2 * (transcript.len() - 1)))
@@ -832,7 +838,7 @@ fn the_page_promises_only_what_the_recovery_key_does_today() {
             "If that key is lost or you forget your password, your",
         ),
     ] {
-        let page = recovery_question(false, password).body.join(" ");
+        let page = recovery_question(false, password, false).body.join(" ");
         assert!(page.contains(reasons), "{page}");
         for promise in ["backup", "new computer", "replaced"] {
             assert!(!page.contains(promise), "{promise}: {page}");

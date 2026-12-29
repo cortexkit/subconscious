@@ -109,7 +109,12 @@ impl SetupBackend {
     /// fails says nothing about the app.
     #[doc(hidden)]
     pub fn app_offer(&mut self) -> AppOffer {
-        self.look_for_app().unwrap_or_else(|error| {
+        self.app_offer_for(false)
+    }
+
+    #[doc(hidden)]
+    pub fn app_offer_for(&mut self, consented: bool) -> AppOffer {
+        self.look_for_app(consented).unwrap_or_else(|error| {
             log(format!(
                 "could not look whether Alfonso can be installed: {error}"
             ));
@@ -117,7 +122,7 @@ impl SetupBackend {
         })
     }
 
-    fn look_for_app(&mut self) -> Result<AppOffer, String> {
+    fn look_for_app(&mut self, consented: bool) -> Result<AppOffer, String> {
         let app = Component::AlfonsoDesktop;
         if self.artifacts.release_availability(app)? != ReleaseAvailability::Available {
             return Ok(AppOffer::default());
@@ -129,13 +134,19 @@ impl SetupBackend {
             return Ok(AppOffer::default());
         }
         let asset = self.artifacts.lookup_app_asset()?;
-        Ok(decide(
-            desktop_computer::look(&mut self.runner),
+        let desktop = desktop_computer::look(&mut self.runner);
+        let mut offer = decide(
+            desktop,
             &self.inventory,
             &place.app,
             &asset.sha256,
             asset.bytes,
-        ))
+        );
+        if consented && offer.declined && desktop == Desktop::Present {
+            offer.offer = Some(asset.bytes);
+            offer.declined = false;
+        }
+        Ok(offer)
     }
 
     /// Let other installer commands work while a question is open that comes

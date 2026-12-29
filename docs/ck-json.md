@@ -1195,6 +1195,21 @@ that password. Titles and choice
 labels are at most 80 characters. Sentences are plain text, at most 500
 characters; truncation ends in `…`.
 
+Not offered in released programs yet: on a first bare Setup, if OpenCode or Pi
+is found, Setup asks a `choice` question with `kind: "use"` before the plan.
+It names only the apps it finds. In Alfonso Setup the choices are `Yes` and
+`Not now` (preselected); otherwise they are `With Alfonso.`, `In my own OpenCode
+and Pi.` (or just the app found) and `Both`, with `With Alfonso.` preselected. A client that doesn't handle
+the new kind can use the selected index. `ck setup --for alfonso|own-apps|both`
+supplies the answer without the question. Use it without `--choose`,
+`--with`, a named part or `--uninstall`. `--for both` can add the rest later;
+`--for own-apps` does not remove anything from a full installation.
+
+A small installation can also get a `choice` question with
+`kind: "search_by_meaning"` before the plan, with the Local AI Engine download
+size. Choosing the engine adds it to the plan; `Search for exact words` is
+preselected. This does not replace the later `search_models` question.
+
 When Setup offers both `search_models` and `speech_models`, it asks about search
 first and waits for both answers before starting either download. In
 `speech_models`, `Not now` is the last choice, is preselected, and is the answer

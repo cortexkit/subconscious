@@ -99,12 +99,17 @@ impl SetupBackend {
 
     /// The files that must stay the same while a question is open.
     pub(super) fn prompt_snapshot(&self) -> Result<crate::setup::prompt::PromptSnapshot, String> {
+        let use_file = (crate::setup::installation_use::OWN_APPS_OFFERED
+            && self.read_use().is_ok())
+        .then(|| crate::setup::installation_use::use_path(&self.paths.data_dir));
         crate::setup::prompt::PromptSnapshot::capture(
             self.inventory.manifest(),
             [
                 self.paths.config_path.clone(),
                 self.paths.runtime_paths.definition.clone(),
-            ],
+            ]
+            .into_iter()
+            .chain(use_file),
         )
     }
 

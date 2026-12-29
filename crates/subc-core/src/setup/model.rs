@@ -610,6 +610,10 @@ impl SetupObserved {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SetupRequest {
     pub optional_components: Vec<Component>,
+    #[doc(hidden)]
+    pub use_for: Option<super::installation_use::UseFor>,
+    #[doc(hidden)]
+    pub installation_parts: Option<super::installation_use::InstallationParts>,
     /// The small downloaded Alfonso started this first install, so a bare
     /// request also installs the regular app.
     pub first_install: bool,
@@ -655,6 +659,8 @@ impl SetupRequest {
         Self {
             optional_components,
             first_install: false,
+            use_for: None,
+            installation_parts: None,
             with_app: false,
             check_installed_program_files: false,
             choose: false,

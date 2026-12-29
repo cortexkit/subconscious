@@ -61,6 +61,8 @@ pub mod internet;
 mod interrupted;
 #[doc(hidden)]
 pub use interrupted::{unfinished, waits_for_setup, CutOff, Unfinished};
+#[doc(hidden)]
+pub mod installation_use;
 mod inventory;
 pub(crate) mod kept_app;
 mod key_list;

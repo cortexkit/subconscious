@@ -108,13 +108,28 @@ pub(in super::super) async fn look_at(
         app: app_protection::app_is_installed(),
     });
     let time_left = deadline.saturating_duration_since(Instant::now());
-    let (confirm, limits, [vault, safety, models, settings]) = tokio::join!(
+    let (confirm, limits, [vault, safety, models, settings], missing_parts) = tokio::join!(
         in_time(
             deadline,
             on_thread(|| Some(operator_prompt::missing().and_then(LeftOver::confirm)))
         ),
         in_time(deadline, on_thread(move || limits_within(time_left))),
         from_service(deadline, connection, vault_health, known_vault),
+        async {
+            if setup::installation_use::OWN_APPS_OFFERED {
+                in_time(
+                    deadline,
+                    on_thread(|| {
+                        let root = setup::data_directory().ok()?;
+                        setup::installation_use::missing_small_parts(&root).ok()
+                    }),
+                )
+                .await
+                .unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        },
     );
     let seen = [
         vault,
@@ -127,6 +142,13 @@ pub(in super::super) async fn look_at(
     ];
     let everything = seen.iter().all(Option::is_some);
     left.extend(seen.into_iter().flatten().flatten());
+    let has_vault_missing = left.contains(&LeftOver::NoVault);
+    left.extend(
+        missing_parts
+            .into_iter()
+            .filter(|part| !has_vault_missing || *part != setup::Component::Claustrum)
+            .map(LeftOver::MissingPart),
+    );
     (everything || !left.is_empty()).then_some(left)
 }
 

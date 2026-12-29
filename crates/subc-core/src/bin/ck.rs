@@ -4250,6 +4250,12 @@ fn setup_no_change_summary(
 
     let mut installed = setup::Component::ALL
         .into_iter()
+        .filter(|component| {
+            request
+                .installation_parts
+                .as_ref()
+                .is_none_or(|parts| parts.includes(*component))
+        })
         .filter(|component| *component != setup::Component::Core)
         .filter(|component| observed.component_state(*component) == setup::ComponentState::Correct)
         .map(|component| component.module_id().unwrap_or(component.label()))

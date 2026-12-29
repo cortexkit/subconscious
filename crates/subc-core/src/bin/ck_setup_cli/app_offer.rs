@@ -13,6 +13,8 @@ use subc_core::setup::{
 use super::{ask_on_terminal, ck_hub_setup, safety_cli, setup_preflight_error, CkError};
 
 const SIGN_IN: &str = "Nobody is signed in to a CortexKit account here. Your phone and your other computers need one: `ck account login --pair`";
+const SIGN_IN_OWN_APPS: &str =
+    "Nobody is signed in to a CortexKit account here. To sign in, run `ck account login`.";
 
 pub(super) struct App {
     look: AppOffer,
@@ -20,6 +22,27 @@ pub(super) struct App {
 }
 
 impl App {
+    /// The use question or flag already answered whether to install Alfonso.
+    /// Check the desktop and release before observation so its plan has the app.
+    pub(super) fn chosen(backend: &mut SetupBackend, request: &mut SetupRequest) -> Option<Self> {
+        let parts = request.installation_parts.as_ref()?;
+        let look = if parts.own_apps_only() {
+            AppOffer::default()
+        } else if parts.chose_alfonso() && !request.first_install {
+            backend.app_offer_for(true)
+        } else {
+            return None;
+        };
+        if let Some(line) = &look.too_old {
+            presentation::emit(SetupEvent::SummaryNote { line: line.clone() });
+        }
+        request.with_app = look.offer.is_some();
+        Some(Self {
+            look,
+            declined: false,
+        })
+    }
+
     pub(super) fn missing_at_opening(&self, request: &SetupRequest) -> Option<LeftOver> {
         missing_at_opening(&self.look, request)
     }
@@ -132,7 +155,11 @@ pub(super) async fn say_what_is_missing(
         ));
     }
     if !told.sign_in && ck_hub_setup::nobody_is_signed_in(connection).await {
-        say(SIGN_IN);
+        say(if super::installation_use::small(request) {
+            SIGN_IN_OWN_APPS
+        } else {
+            SIGN_IN
+        });
     }
     if !told.safety && safety_cli::nobody_was_asked(connection).await {
         say(&format!(

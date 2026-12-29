@@ -302,6 +302,11 @@ pub(super) fn install(
         Ok(apps) => findings.extend(apps.into_iter().map(app_finding)),
         Err(error) => findings.push(check_failed(Layer::Install, "inventory", error)),
     }
+    if crate::setup::installation_use::OWN_APPS_OFFERED {
+        if let Ok(root) = host.data_directory() {
+            findings.extend(setup_use_findings(&root));
+        }
+    }
     let versions = match host.versions() {
         Ok(versions) => versions,
         Err(error) => {
@@ -336,6 +341,82 @@ pub(super) fn install(
         }
     }
     findings
+}
+
+fn setup_use_findings(root: &Path) -> Vec<Finding> {
+    use crate::setup::{installation_use, presentation::part_name};
+
+    match installation_use::missing_small_parts(root) {
+        Ok(parts) => parts
+            .into_iter()
+            .map(|part| {
+                let name = part_name(part);
+                Finding::new(
+                    "install.part_missing",
+                    Layer::Install,
+                    Severity::Warning,
+                    format!("This installation is missing {name}."),
+                    json!({"component": part.label(), "name": name}),
+                )
+                .for_subject(part.label())
+            })
+            .collect(),
+        Err(error) => {
+            let path = installation_use::use_path(root);
+            vec![Finding::new(
+                "install.setup_choices_unreadable",
+                Layer::Install,
+                Severity::Warning,
+                error,
+                json!({"path": path}),
+            )
+            .for_subject(path.to_string_lossy())]
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn setup_use_doctor_names_missing_small_parts_and_an_unreadable_setup_choice() {
+    use crate::setup::installation_use::use_path;
+    use cortexkit_test_support::ScratchDir;
+
+    let root = ScratchDir::new("doctor-setup-use");
+    let path = use_path(root.path());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        r#"{"schema":"ck.use/v1","alfonso":false,"own_apps":true}"#,
+    )
+    .unwrap();
+    let missing = setup_use_findings(root.path());
+    assert!(missing
+        .iter()
+        .any(|finding| finding.evidence["component"] == "striatum"));
+    for outside in [
+        "broca",
+        "prefrontal",
+        "colliculus",
+        "synapse",
+        "alfonso-desktop",
+    ] {
+        assert!(
+            !missing
+                .iter()
+                .any(|finding| finding.evidence["component"] == outside),
+            "{outside}"
+        );
+    }
+
+    fs::write(
+        &path,
+        r#"{"schema":"ck.use/v2","alfonso":false,"own_apps":true}"#,
+    )
+    .unwrap();
+    let findings = setup_use_findings(root.path());
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].id, "install.setup_choices_unreadable");
+    assert!(findings[0].summary.contains(&*path.to_string_lossy()));
 }
 
 /// A macOS that CortexKit doesn't support explains many other findings. No

@@ -321,6 +321,10 @@ fn planned_components(observed: &SetupObserved, request: &SetupRequest) -> BTree
     // still add the engine explicitly, and existing installs still need setup.
     if is_bare_setup(request)
         && !request.choose
+        && !request
+            .installation_parts
+            .as_ref()
+            .is_some_and(|parts| parts.own_apps_only())
         && observed.listed_synapse_is_known_unsupported
         && !observed.is_installed_for_selection(Component::Synapse)
     {

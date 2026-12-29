@@ -497,6 +497,32 @@ pub(super) fn stopped_by_operator(module: &SupervisorEntry) -> bool {
     !module.enabled && module.configured_enabled == Some(true)
 }
 
+pub(super) fn bus_server_failed(modules: &[SupervisorEntry]) -> bool {
+    modules.iter().any(|module| {
+        module.module_id == crate::setup::NATS_SERVER_MODULE
+            && module.enabled
+            && !module.live
+            && matches!(module.state.as_str(), "failed" | "restarting")
+            && module.admission_refused.is_none()
+            && module.waiting_for_previous_pid.is_none()
+    })
+}
+
+pub(super) fn bus_port_in_use(port: u16, program: Option<String>) -> Finding {
+    let cause = match program.as_deref() {
+        Some(program) => format!("{program} uses port {port}"),
+        None => format!("port {port} is in use"),
+    };
+    Finding::new(
+        "module.bus_port_in_use",
+        Layer::Module,
+        Severity::Error,
+        format!("The message bus cannot start: {cause}. Run `ck setup` again."),
+        json!({"port": port, "program": program}),
+    )
+    .for_module(crate::setup::NATS_SERVER_MODULE)
+}
+
 pub(super) fn classify(
     module: &SupervisorEntry,
     health: Option<&SupervisorHealthReport>,

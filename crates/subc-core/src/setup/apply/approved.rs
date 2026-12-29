@@ -175,7 +175,12 @@ impl SetupBackend {
                 check_stop(stopping)?;
                 match operation {
                     SetupOperation::ConfigureMessageHub => {}
-                    SetupOperation::ConfigureMessageBus => bus = Some(self.prepare_bus()?),
+                    SetupOperation::ConfigureMessageBus => {
+                        bus = Some(
+                            self.prepare_bus()
+                                .inspect_err(|error| self.message_bus_failed(error))?,
+                        );
+                    }
                     _ => self.apply(operation)?,
                 }
             }
@@ -323,9 +328,8 @@ impl SetupBackend {
                 self.apply_message_plane_step(operation, &|| false)?;
             }
         } else if let Some(bus) = bus {
-            self.active_part = Some(Component::Core);
-            self.activate_bus(bus)?;
-            self.active_part = None;
+            self.activate_bus(bus)
+                .inspect_err(|error| self.message_bus_failed(error))?;
         }
         for start in starts {
             self.start_approved(start, plan, &mut choice, &mut unfinished);
@@ -571,8 +575,15 @@ impl SetupBackend {
             }
             if let Some(bus) = bus {
                 self.with_bus(|backend, paths, server, connection| {
-                    bus.write_entries(paths, server, connection, &mut backend.inventory)
-                })?;
+                    bus.write_entries(
+                        paths,
+                        server,
+                        connection,
+                        &mut backend.inventory,
+                        &mut *backend.bus_control,
+                    )
+                })
+                .inspect_err(|error| self.message_bus_failed(error))?;
             }
         }
         if let Some(fetched) = mcp {

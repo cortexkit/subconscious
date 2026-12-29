@@ -1062,6 +1062,12 @@ fn online(
             Vec::new()
         }
     };
+    let bus_port = (local && module_checks::bus_server_failed(&modules)).then(|| {
+        let host = host.clone();
+        launch(cutoff.min(Instant::now() + limits.rpc), move || {
+            host.message_bus_port_in_use()
+        })
+    });
     let hub = modules
         .iter()
         .any(|module| module.enabled && module.module_id == crate::setup::callosum::MODULE)
@@ -1101,6 +1107,9 @@ fn online(
     };
     module_findings.extend(module_checks::held_computer(&modules));
     module_findings.extend(module_checks::locked_vault(&modules, &health));
+    if let Some(Check::Finished(Some((port, program)))) = bus_port.map(Pending::receive) {
+        module_findings.push(module_checks::bus_port_in_use(port, program));
+    }
     let mut module = reads.findings(&modules, &health, now_ms());
     // Findings and their stderr previews above never read log_file tails; only
     // the private report's log_tails list carries them.

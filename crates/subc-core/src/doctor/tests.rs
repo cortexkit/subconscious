@@ -277,6 +277,10 @@ impl DoctorHost for Fixture {
         self.port_in_use.clone()
     }
 
+    fn message_bus_port_in_use(&self) -> Option<(u16, Option<String>)> {
+        crate::setup::occupied_message_bus_port(&self.data)
+    }
+
     fn process_entry(&self, _: u32) -> Option<ProcessEntry> {
         self.process.clone()
     }
@@ -2001,6 +2005,40 @@ fn a_named_port_in_use_explains_a_stopped_service_but_not_one_that_a_person_stop
             assert!(cause.get("values").is_none());
         }
     }
+}
+
+#[test]
+fn doctor_names_the_occupied_port_of_a_failed_message_bus() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    for (state, live) in [("failed", false), ("running", true)] {
+        let mut host = Fixture::new("doctor-bus-port-in-use");
+        let nats = host.data.join("nats");
+        fs::create_dir(&nats).unwrap();
+        fs::write(
+            nats.join("server.conf"),
+            format!("listen: \"127.0.0.1:{port}\"\n"),
+        )
+        .unwrap();
+        let mut bus = module(crate::setup::NATS_SERVER_MODULE, state);
+        bus.live = live;
+        host.set_daemon(FakeDaemon {
+            modules: vec![bus],
+            ..Default::default()
+        });
+        let result = execute(host);
+        if live {
+            assert!(!ids(&result).contains(&"module.bus_port_in_use"));
+        } else {
+            let found = finding(&result, "module.bus_port_in_use");
+            assert_eq!(found.evidence["port"], port);
+            assert!(found.summary.contains(&format!("port {port}")));
+        }
+    }
+    let named = module_checks::bus_port_in_use(port, Some("another-listener".into()));
+    assert!(named
+        .summary
+        .contains(&format!("another-listener uses port {port}")));
 }
 
 #[test]

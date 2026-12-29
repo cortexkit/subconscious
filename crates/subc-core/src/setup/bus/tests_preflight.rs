@@ -272,7 +272,7 @@ fn flag<'a>(args: &'a [String], name: &str) -> &'a str {
 /// The two listener lines of the `server.conf` that ck-bus writes for these arguments.
 pub(super) fn listeners(args: &[String]) -> String {
     format!(
-        "listen: \"127.0.0.1:{}\"\nhttp: \"127.0.0.1:{}\"\n",
+        "{SERVER_CONF_HEADER}\nlisten: \"127.0.0.1:{}\"\nhttp: \"127.0.0.1:{}\"\n",
         flag(args, "--port"),
         flag(args, "--monitor-port")
     )
@@ -578,6 +578,8 @@ impl Scenario {
             signer_pub: SIGNER_PUB.into(),
             sysaccount_pub: SYSACCOUNT_PUB.into(),
             activation_pending: prior,
+            chosen_ports: None,
+            staged_ports: None,
         };
         record.persist(&mut self.inventory, &self.nats).unwrap();
         self.runner.lists.push_back(listing(&[
@@ -895,7 +897,7 @@ fn binary_key_state_and_port_stops_leave_no_row() {
     scenario.control.busy = (14222..=19212).collect();
     let every_client_port: Vec<u16> = (14222..=15212).step_by(10).collect();
     scenario.preflight_stop(
-        "ports 14222 and 18222 are in use, and so is a port of every other pair up to 15212 and 19212; free a pair and rerun ck setup",
+        "The message bus found no free pair from ports 14222 and 18222 up to 15212 and 19212. Free a pair, then run `ck setup` again.",
         &["list"],
         &every_client_port,
     );
@@ -914,7 +916,7 @@ fn every_account_starts_at_its_own_pair_and_wraps_around_the_list() {
         assert_eq!(
             fs::read_to_string(scenario.nats.join("server.conf")).unwrap(),
             format!(
-                "listen: \"127.0.0.1:{}\"\nhttp: \"127.0.0.1:{}\"\n",
+                "{SERVER_CONF_HEADER}\nlisten: \"127.0.0.1:{}\"\nhttp: \"127.0.0.1:{}\"\n",
                 pair.0, pair.1
             ),
             "account {account}, busy {busy:?}"
@@ -957,7 +959,9 @@ fn a_taken_port_moves_the_bus_to_the_next_free_pair_for_good() {
         assert_eq!(scenario.ports(), seen);
         assert_eq!(prepared.env["CKBUS_NATS_URL"], "nats://127.0.0.1:14232");
         let conf = scenario.nats.join("server.conf");
-        let installed = "listen: \"127.0.0.1:14232\"\nhttp: \"127.0.0.1:18232\"\n";
+        let installed = format!(
+            "{SERVER_CONF_HEADER}\nlisten: \"127.0.0.1:14232\"\nhttp: \"127.0.0.1:18232\"\n"
+        );
         assert_eq!(fs::read_to_string(&conf).unwrap(), installed);
 
         scenario.control.busy.clear();
@@ -977,7 +981,7 @@ fn a_taken_port_moves_the_bus_to_the_next_free_pair_for_good() {
                 .extend([PlanReply::CheckNeedsOne, PlanReply::Full]);
             let prepared = scenario.run_prepared();
             assert_eq!(prepared.env["CKBUS_NATS_URL"], "nats://127.0.0.1:14232");
-            assert!(fs::read_to_string(&conf).unwrap().starts_with(installed));
+            assert!(fs::read_to_string(&conf).unwrap().starts_with(&installed));
             assert!(
                 scenario.ports().is_empty(),
                 "an installed bus asks for no port"

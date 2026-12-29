@@ -2,8 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cortexkit_test_support::ScratchDir;
 use serde_json::json;
+use subc_os::socket_peer::SocketPeer;
 
-use crate::setup::{install_journal::Journal, runtime::CommandResult};
+use crate::setup::{
+    install_journal::{bootstrap::FileRecovery, Journal},
+    runtime::CommandResult,
+};
 
 use super::{
     tests_preflight::{
@@ -57,6 +61,15 @@ impl Files {
 
     fn lock(&self) -> Inventory {
         Inventory::load_locked(self.manifest.clone(), "test", "setup", Duration::ZERO).unwrap()
+    }
+
+    fn paths(&self) -> BusPaths<'_> {
+        BusPaths {
+            nats_dir: &self.nats,
+            config_path: &self.config,
+            ck_bus: &self.bus,
+            ck_auth: &self.auth,
+        }
     }
 
     fn pending(&self) -> bool {
@@ -251,6 +264,9 @@ struct Daemon {
     may_stay_down: Option<&'static str>,
     status_error: Option<&'static str>,
     busy: Vec<u16>,
+    taken_on_start: usize,
+    holders: BTreeMap<u16, (u32, Option<u32>)>,
+    protection_on: bool,
 }
 
 impl Daemon {
@@ -294,6 +310,32 @@ impl Control<'_> {
     fn observe(&self) {
         self.files.observe(self.files.root.path());
     }
+
+    fn start_module(&mut self, id: &str) {
+        if id == NATS {
+            let ports = Ports::recorded(&self.files.paths()).unwrap().unwrap();
+            if self.daemon.taken_on_start > 0 {
+                self.daemon.taken_on_start -= 1;
+                self.daemon.busy.push(ports.client);
+                self.daemon.holders.insert(ports.client, (999, Some(1)));
+            }
+            if [ports.client, ports.monitor]
+                .iter()
+                .any(|port| self.daemon.busy.contains(port))
+            {
+                self.daemon.modules.insert(
+                    id.into(),
+                    Module {
+                        enabled: true,
+                        pid: None,
+                        healthy: false,
+                    },
+                );
+                return;
+            }
+        }
+        self.daemon.spawn(id);
+    }
 }
 
 impl BusControl for Control<'_> {
@@ -304,6 +346,24 @@ impl BusControl for Control<'_> {
     fn port_is_free(&mut self, port: u16) -> bool {
         self.observe();
         !self.daemon.busy.contains(&port)
+    }
+
+    fn listener(&mut self, port: u16) -> Option<ports::Listener> {
+        self.daemon.busy.contains(&port).then(|| ports::Listener {
+            process: self.daemon.holders.get(&port).map(|&(pid, _)| SocketPeer {
+                pid,
+                executable: PathBuf::from("other-server"),
+            }),
+            parent_pid: self
+                .daemon
+                .holders
+                .get(&port)
+                .and_then(|&(_, parent)| parent),
+        })
+    }
+
+    fn can_retry_ports(&self) -> bool {
+        !self.daemon.protection_on
     }
 
     fn status(&mut self, id: &str) -> Result<Option<BusStatus>, String> {
@@ -319,6 +379,7 @@ impl BusControl for Control<'_> {
             enabled: module.enabled,
             live: module.pid.is_some(),
             healthy: module.healthy,
+            waiting_for_previous: false,
         }))
     }
 
@@ -358,7 +419,7 @@ impl BusControl for Control<'_> {
                 Some(module) if !module.enabled => result.enabled_changes.push(id.into()),
                 Some(_) => continue,
             }
-            self.daemon.spawn(id);
+            self.start_module(id);
         }
         self.daemon
             .reports
@@ -373,7 +434,7 @@ impl BusControl for Control<'_> {
         assert!(!Journal::exists(&self.files.manifest).unwrap());
         self.daemon.elapsed += self.daemon.restart_time;
         if self.daemon.stuck.is_none() {
-            self.daemon.spawn(id);
+            self.start_module(id);
         }
         self.observe();
         Ok(())
@@ -443,12 +504,7 @@ impl Fixture {
         let prior = USE_FIXED_ROOT.replace(true);
         self.daemon.config_at_status.clear();
         let result = configure(
-            &BusPaths {
-                nats_dir: &files.nats,
-                config_path: &files.config,
-                ck_bus: &files.bus,
-                ck_auth: &files.auth,
-            },
+            &files.paths(),
             &files.broker,
             &files.connection,
             inventory,
@@ -836,7 +892,7 @@ fn a_bus_beside_another_accounts_keeps_its_own_ports_in_later_runs() {
     let first = installed(&fixture);
     assert_eq!(
         first.0,
-        "listen: \"127.0.0.1:14232\"\nhttp: \"127.0.0.1:18232\"\n"
+        format!("{SERVER_CONF_HEADER}\nlisten: \"127.0.0.1:14232\"\nhttp: \"127.0.0.1:18232\"\n")
     );
     assert_eq!(first.1, "nats://127.0.0.1:14232");
 
@@ -846,25 +902,217 @@ fn a_bus_beside_another_accounts_keeps_its_own_ports_in_later_runs() {
     assert!(!fixture.run_configured(), "a second run changes nothing");
     assert_eq!(installed(&fixture), first);
 
-    // Somebody took a port before the server started.
+    // An unexplained failure doesn't justify moving the pair.
     fixture.tools.re_render = true;
     fixture.daemon.stuck = Some(Stuck::Down);
     let error = fixture.run().unwrap_err();
     assert!(
-        error.starts_with(
-            "nats-server did not come up after the message-bus step (it needs ports 14232 and 18232); check"
-        ),
+        error.starts_with("The message bus server did not start on ports 14232 and 18232."),
         "{error}"
     );
 }
 
 fn timeout_message(id: &str) -> String {
-    let ports = if id == NATS {
-        " (it needs ports 14222 and 18222)"
+    let problem = if id == NATS {
+        "The message bus server did not start on ports 14222 and 18222."
     } else {
-        ""
+        "The message bus did not start."
     };
-    format!("{id} did not come up after the message-bus step{ports}; check ck module status {id}, then rerun ck setup")
+    format!("{problem} See the Setup log, then run `ck setup` again.")
+}
+
+fn assert_installed_pair(fixture: &Fixture, ports: Ports) {
+    assert_eq!(
+        Ports::recorded(&fixture.files.paths()).unwrap(),
+        Some(ports)
+    );
+    assert_eq!(
+        fixture.files.config()["modules"][BUS]["env"]["CKBUS_NATS_URL"],
+        ports.url()
+    );
+    let inventory = Inventory::load_snapshot(fixture.files.manifest.clone(), "test").unwrap();
+    let record = BusTrust::read(&inventory, &fixture.files.nats)
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.chosen_ports, Some(ports));
+}
+
+#[test]
+fn a_port_taken_between_the_first_choice_and_start_is_replaced() {
+    let mut fixture = Fixture::new();
+    fixture.daemon.taken_on_start = 1;
+
+    assert!(fixture.run_configured());
+    assert_eq!(fixture.daemon.busy, [14222]);
+    assert_installed_pair(&fixture, Ports::USUAL.step(1));
+    assert!(!fixture.files.pending());
+    assert_eq!(take_ceremony_signature_count(), 2);
+}
+
+#[test]
+fn a_second_setup_repairs_a_stuck_installation_from_before_ports_were_recorded() {
+    let mut fixture = Fixture::new();
+    fixture.daemon.protection_on = true;
+    fixture.daemon.taken_on_start = 1;
+    assert_eq!(
+        fixture.run().unwrap_err(),
+        "The message bus could not start. other-server uses port 14222. Run `ck setup` again."
+    );
+    assert_installed_pair(&fixture, Ports::USUAL);
+    let mut inventory = fixture.files.lock();
+    let mut row = BusTrust::read(&inventory, &fixture.files.nats)
+        .unwrap()
+        .unwrap();
+    row.chosen_ports = None;
+    row.persist(&mut inventory, &fixture.files.nats).unwrap();
+    drop(inventory);
+
+    fixture.daemon.protection_on = false;
+    assert!(fixture.run_configured());
+    assert_installed_pair(&fixture, Ports::USUAL.step(1));
+    assert!(!fixture.files.pending());
+    assert_eq!(take_ceremony_signature_count(), 0);
+}
+
+#[test]
+fn setup_does_not_move_ports_held_by_its_own_server() {
+    let mut fixture = Fixture::ready();
+    let server = fixture.daemon.modules.get_mut(NATS).unwrap();
+    server.healthy = false;
+    fixture.daemon.busy.push(14222);
+    fixture.daemon.holders.insert(14222, (999, server.pid));
+
+    assert!(fixture
+        .run()
+        .unwrap_err()
+        .contains("already running on port 14222"));
+    assert_installed_pair(&fixture, Ports::USUAL);
+    assert!(fixture.daemon.restarts().is_empty());
+}
+
+#[test]
+fn setup_does_not_move_ports_held_by_its_hub() {
+    let mut fixture = Fixture::ready();
+    fixture.daemon.spawn(ports::NATS_HUB);
+    let hub = fixture.daemon.modules[ports::NATS_HUB].pid;
+    fixture.daemon.modules.get_mut(NATS).unwrap().pid = None;
+    fixture.daemon.busy.push(18222);
+    fixture.daemon.holders.insert(18222, (999, hub));
+
+    assert!(fixture
+        .run()
+        .unwrap_err()
+        .contains("message hub uses port 18222"));
+    assert_installed_pair(&fixture, Ports::USUAL);
+    assert_eq!(fixture.daemon.modules[ports::NATS_HUB].pid, hub);
+}
+
+#[test]
+fn setup_does_not_move_ports_the_person_wrote() {
+    let mut fixture = Fixture::ready();
+    let port_settings =
+        format!("{SERVER_CONF_HEADER}\nlisten: \"127.0.0.1:14242\"\nhttp: \"127.0.0.1:18242\"\n");
+    let conf = fixture.files.nats.join("server.conf");
+    fs::write(&conf, &port_settings).unwrap();
+    let settings = fixture.edit(|text| {
+        subc_jsonc::set_member(
+            text,
+            &["modules", BUS, "env", "CKBUS_NATS_URL"],
+            &json!("nats://127.0.0.1:14242"),
+        )
+        .unwrap();
+    });
+    fixture.daemon.modules.get_mut(NATS).unwrap().pid = None;
+    fixture.daemon.busy.push(14242);
+
+    assert!(fixture
+        .run()
+        .unwrap_err()
+        .contains("port 14242. Setup left your port settings alone."));
+    assert_eq!(fs::read_to_string(conf).unwrap(), port_settings);
+    assert_eq!(fs::read(&fixture.files.config).unwrap(), settings);
+}
+
+#[test]
+fn three_taken_choices_end_with_the_port_and_what_to_do() {
+    let mut fixture = Fixture::new();
+    fixture.daemon.taken_on_start = 3;
+
+    assert_eq!(fixture.run().unwrap_err(), "The message bus could not start. other-server uses port 14242. Setup tried three pairs of ports. Free a pair, then run `ck setup` again.");
+    assert_eq!(fixture.daemon.busy, [14222, 14232, 14242]);
+    assert_installed_pair(&fixture, Ports::USUAL.step(2));
+    assert!(fixture.files.pending());
+}
+
+#[test]
+fn protected_setup_stages_a_replacement_with_the_next_runs_normal_approval() {
+    let mut fixture = Fixture::new();
+    fixture.daemon.taken_on_start = 1;
+    fixture.daemon.protection_on = true;
+    assert!(fixture
+        .run()
+        .unwrap_err()
+        .ends_with("Run `ck setup` again."));
+    assert_installed_pair(&fixture, Ports::USUAL);
+
+    for (publish, start) in [(false, false), (true, false), (true, true)] {
+        let files = &fixture.files;
+        let mut inventory = files.lock();
+        let mut control = Control {
+            files,
+            daemon: &mut fixture.daemon,
+            start: Instant::now(),
+        };
+        let mut staged = prepare_staged(
+            &files.paths(),
+            &mut inventory,
+            &mut Runner(files, &mut fixture.tools),
+            &mut control,
+            |_| {},
+        )
+        .unwrap();
+        inventory.start_transaction().unwrap();
+        staged
+            .write_entries(
+                &files.paths(),
+                &files.broker,
+                &files.connection,
+                &mut inventory,
+                &mut control,
+            )
+            .unwrap();
+        assert_eq!(
+            files.config()["modules"][BUS]["env"]["CKBUS_NATS_URL"],
+            "nats://127.0.0.1:14232"
+        );
+        assert_eq!(Ports::recorded(&files.paths()).unwrap(), Some(Ports::USUAL));
+        if publish {
+            inventory.commit_transaction(&mut FileRecovery).unwrap();
+        } else {
+            inventory.undo_transaction(&mut FileRecovery).unwrap();
+        }
+        if start {
+            assert!(matches!(
+                staged
+                    .activate(
+                        &files.paths(),
+                        &files.broker,
+                        &files.connection,
+                        &mut inventory,
+                        &mut control
+                    )
+                    .unwrap(),
+                BusOutcome::Configured(true)
+            ));
+        }
+        drop(inventory);
+        // A waiting approval leaves its candidate URL on disk. A later Setup
+        // must recognize the candidate without mistaking it for a manual edit.
+        if !publish || start {
+            assert_installed_pair(&fixture, Ports::USUAL.step(u16::from(start)));
+        }
+    }
+    assert!(!fixture.files.pending());
 }
 
 #[test]
@@ -1017,6 +1265,7 @@ fn the_entries_of_the_bus_are_the_standard_ones_on_every_port_that_setup_chooses
             ]),
             record: BusTrust::pending(),
             ports,
+            movable_ports: true,
         };
         let (change, _) = activation::plan_entries(
             &paths,

@@ -6,6 +6,7 @@
 - On Windows, CortexKit no longer runs with a lower priority than your other programs. Windows starts the service that way by default, and all parts of CortexKit inherited it, for the processor, the disk and memory. Starts, Setup and commands took longer than needed, and on a busy computer the service could stand still for a minute.
 - On a Mac, macOS no longer slows the service down as it does with programs in the background. After this update it takes effect with the next start of your computer.
 - The service and the parts that it starts may keep more files and connections open on every Mac.
+- If another program takes the ports that Setup picked for the message bus, Setup tries other ports, also when you run it again. If the bus still can't start, the summary names the message bus instead of the next part, and `ck doctor` says which program uses the port.
 - `ck module list` stops calling a module failing as soon as it replies again. After a busy start it went on saying "no replies" for two minutes.
 - `ck upgrade | head`, or any other command whose reader stops early, goes on to its end. Until now `ck` ended at that point, also in the middle of an update or of Setup.
 - `ck` waits up to 20 seconds for a busy service, instead of two, and says so. On a small Windows computer, a second Setup right after the first one could stop with "This part could not be installed", because the service was starting all its modules.

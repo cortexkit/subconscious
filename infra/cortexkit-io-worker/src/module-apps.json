@@ -19,6 +19,7 @@
   "ck-occipital": "occipital",
   "ck-colliculus": "colliculus",
   "ck-engram": "engram",
+  "ck-motor": "motor",
   "ck-cerebellum-pim": "cerebellum",
   "ck-cerebellum-fda": "cerebellum"
 }

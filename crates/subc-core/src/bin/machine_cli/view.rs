@@ -38,9 +38,34 @@ pub(super) fn go_on(state: &MachineState) -> &'static str {
     }
 }
 
-pub(super) const CAN: &[&str] = &["replaces_old", "use_again"];
+/// `cfg!(test)` lets the tests of this program run the whole way as it will be.
+const USE_AGAIN_OFFERED: bool = cfg!(test) || subc_daemon::USE_AGAIN_OFFERED;
+const NO_USE_AGAIN_YET: &str = "Using this computer again isn't possible yet: its Fonsos and their chats would be deleted. Leave it as it is, and go on with the other one. An update brings a way back: ck upgrade";
+
+/// What this program can carry out on this computer.
+pub(super) fn can(status: &MachineStatusReply) -> &'static [&'static str] {
+    can_with(status, USE_AGAIN_OFFERED)
+}
+
+pub(super) fn can_with(
+    status: &MachineStatusReply,
+    use_again_offered: bool,
+) -> &'static [&'static str] {
+    if use_again_offered {
+        &["replaces_old", "use_again"]
+    } else if status.replaced.is_some() {
+        // Also for a copy of a replaced computer: its modules hold the same data.
+        &[]
+    } else {
+        &["replaces_old"]
+    }
+}
 
 pub(super) fn text(status: &MachineStatusReply) -> String {
+    text_with(status, USE_AGAIN_OFFERED)
+}
+
+pub(super) fn text_with(status: &MachineStatusReply, use_again_offered: bool) -> String {
     let undecided_vault = status
         .pending
         .is_some_and(|pending| pending.step == MachineStep::Vault);
@@ -70,6 +95,10 @@ pub(super) fn text(status: &MachineStatusReply) -> String {
                 .replaced
                 .and_then(|replaced| day(replaced.at_ms))
                 .map_or_else(String::new, |day| format!(" on {day}"));
+            let first = format!("Another computer took this one's place{when}. Nothing runs here.");
+            if !use_again_offered {
+                return format!("{first}\n\n{NO_USE_AGAIN_YET}");
+            }
             let own_key = status.replaced.is_some_and(|replaced| !replaced.same_key);
             let warning: &[&str] = if own_key {
                 &[REPLACEMENT_HAS_ITS_OWN_KEY]
@@ -77,7 +106,7 @@ pub(super) fn text(status: &MachineStatusReply) -> String {
                 &[]
             };
             [
-                format!("Another computer took this one's place{when}. Nothing runs here."),
+                first,
                 choice("use-again", USE_AGAIN, warning),
                 choice("keep-both", KEEP_BOTH_AFTER_REPLACEMENT, &[NOT_YET]),
             ]

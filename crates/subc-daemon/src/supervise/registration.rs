@@ -929,6 +929,11 @@ impl SupervisorHandle {
             Ok(endpoint) => {
                 let _transition = spawn.transition.lock().unwrap_or_else(|p| p.into_inner());
                 if spawn.launch.borrow().channel_closed() {
+                    #[cfg(test)]
+                    eprintln!(
+                        "the launch of {} was over before its channel was served",
+                        spawn.module_id
+                    );
                     #[cfg(unix)]
                     let _ = endpoint.shutdown(std::net::Shutdown::Both);
                     #[cfg(windows)]
@@ -937,7 +942,12 @@ impl SupervisorHandle {
                 }
                 *spawn.endpoint.lock().unwrap_or_else(|p| p.into_inner()) = Some(endpoint);
             }
-            Err(_) => {
+            Err(_error) => {
+                #[cfg(test)]
+                eprintln!(
+                    "the channel of {} can't be copied: {_error}",
+                    spawn.module_id
+                );
                 spawn.retire_registration_channel();
                 return;
             }

@@ -43,10 +43,10 @@ usage:
 
   With no command, ck machine says whether this CortexKit was copied from another
   computer, or whether another computer took this one's place, and what you can do.
-  replaces-old lets this computer replace the old one. use-again takes the place
-  back after another computer replaced this one. Both ask whether it's you, check
-  that your saved keys open here, and then start CortexKit's parts. Run the same
-  command again if it was cut off.
+  replaces-old lets this computer replace the old one. It asks whether it's you,
+  checks that your saved keys open here, and then starts CortexKit's parts. Run it
+  again if it was cut off.
+  use-again, for a computer that another one replaced, isn't possible yet.
   undecide takes back a choice that isn't finished.
   show prints the id stored in <data home>/cortexkit/machine-id and the id the
   running service serves, and says when they differ.
@@ -216,7 +216,7 @@ pub(super) async fn run(
 fn status_json(status: &MachineStatusReply) -> Result<Value, CkError> {
     let mut value = serde_json::to_value(status)?;
     value["choices"] = json!(view::choices(&status.state));
-    value["can"] = json!(view::CAN);
+    value["can"] = json!(view::can(status));
     if status.state.needs_sign_in() {
         value["next"] = json!(["sign_in", "undecide"]);
     }

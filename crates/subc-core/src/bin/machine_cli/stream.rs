@@ -197,7 +197,7 @@ impl<W: Write> App<W> {
                 .as_ref()
                 .map_or(json!([]), |status| status[name].clone())
         };
-        let (choices, can) = (listed("choices"), json!(view::CAN));
+        let (choices, can) = (listed("choices"), listed("can"));
         let shown = status.clone().map(|mut status| {
             if let Some(status) = status.as_object_mut() {
                 status.remove("choices");

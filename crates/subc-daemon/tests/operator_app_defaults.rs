@@ -80,6 +80,12 @@ fn configuration_cannot_change_operator_app_policy() {
 /// Only a build without the tests' features says what a released service does.
 #[cfg(not(feature = "test-support"))]
 #[test]
-fn a_released_service_offers_no_restores() {
-    assert_eq!([subc_daemon::RESTORES_OFFERED], [false]);
+fn a_released_service_offers_no_restores_and_no_way_back_to_a_replaced_computer() {
+    assert_eq!(
+        [
+            subc_daemon::RESTORES_OFFERED,
+            subc_daemon::USE_AGAIN_OFFERED
+        ],
+        [false; 2]
+    );
 }

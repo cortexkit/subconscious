@@ -52,6 +52,7 @@ pub(crate) struct MachineCopy {
     path: PathBuf,
     current: Option<String>,
     record: Mutex<Option<Record>>,
+    use_again: bool,
     /// Keep a confirmation and its commit, or a commit and its child stops or
     /// starts, from being interleaved with another decision.
     pub(crate) operation: tokio::sync::Mutex<()>,
@@ -74,10 +75,20 @@ pub(crate) enum Refusal {
     Changed,
     Unavailable,
     InvalidReplacementTime,
+    UseAgainNotYet,
 }
 
 impl MachineCopy {
     pub(crate) fn load(path: PathBuf, id: MachineId, current: io::Result<Option<&str>>) -> Self {
+        Self::load_offering(path, id, current, crate::USE_AGAIN_OFFERED)
+    }
+
+    fn load_offering(
+        path: PathBuf,
+        id: MachineId,
+        current: io::Result<Option<&str>>,
+        use_again: bool,
+    ) -> Self {
         let current = match current {
             Ok(Some(value)) => Some(fingerprint(&id, value)),
             Ok(None) => {
@@ -110,11 +121,16 @@ impl MachineCopy {
             }
         };
         if let Some(record) = stored.as_mut() {
-            if record.pending_on_another_system(current.as_deref()) {
+            let elsewhere = record.pending_on_another_system(current.as_deref());
+            // An older service took this choice. The sign-in alone would carry it out.
+            let not_offered =
+                !use_again && record.pending().is_some() && record.replaced().is_some();
+            if elsewhere || not_offered {
                 // Never offer to resume a decision without confirming it was made here.
                 record.clear_pending();
                 tracing::info!(
-                    "discarding a pending computer decision without a matching system identity"
+                    not_offered,
+                    "discarding a pending computer decision that can't be finished here"
                 );
                 if let Err(error) = record::write(&path, record) {
                     tracing::warn!(%error, "could not remove the discarded computer decision from disk");
@@ -126,6 +142,7 @@ impl MachineCopy {
             path,
             current,
             record: Mutex::new(stored),
+            use_again,
             operation: Default::default(),
             enabled_before_replacement: Default::default(),
         }
@@ -209,11 +226,23 @@ impl MachineCopy {
         ) {
             return Err(Refusal::NotCopied);
         }
+        if decision == MachineDecision::ReplacesOld {
+            self.may_use_again(stored.as_ref())?;
+        }
         let pending = stored.as_ref().and_then(Record::vault_step);
         if pending.is_some_and(|pending| pending.decision != decision) {
             return Err(Refusal::Changed);
         }
         Ok(pending)
+    }
+
+    /// Asks for the replacement and not for the state: a copy of a replaced computer
+    /// is `Copied`, and its modules hold the same data.
+    fn may_use_again(&self, record: Option<&Record>) -> Result<(), Refusal> {
+        if !self.use_again && record.and_then(Record::replaced).is_some() {
+            return Err(Refusal::UseAgainNotYet);
+        }
+        Ok(())
     }
 
     pub(crate) fn begin(
@@ -245,6 +274,7 @@ impl MachineCopy {
             if record.vault_step().is_none() {
                 return Err(Refusal::Changed);
             }
+            self.may_use_again(Some(record))?;
             let state = self.state(Some(record));
             if !matches!(state, MachineState::Copied | MachineState::Replaced) {
                 return Err(Refusal::Changed);

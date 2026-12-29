@@ -942,20 +942,30 @@ impl HubArea {
     }
 
     /// Notes the hub row's generation in a record that has none, because an earlier ck-bus
-    /// wrote it.
+    /// wrote it, or when this computer goes back to the hub that it had. In the second case
+    /// the note is what keeps the hub once callosum leaves `resume_hub_id` out: without it,
+    /// the link to the other hub in between would count as a reason to make a new one.
     async fn record_role(&self) {
         let _guard = self.record_lock.lock().await;
         let record = {
             let mut inner = self.inner();
-            let Some(mut record) = inner
+            let goes_back = matches!(
+                &inner.view,
+                HubView::SelfHub {
+                    resume_hub_id: Some(_),
+                    ..
+                }
+            );
+            let Some(before) = inner
                 .record
                 .clone()
-                .filter(|record| record.role_generation.is_none())
+                .filter(|record| record.role_generation.is_none() || goes_back)
             else {
                 return;
             };
+            let mut record = before.clone();
             inner.note_role(&mut record);
-            if record.role_generation.is_none() {
+            if record.role_generation == before.role_generation {
                 return;
             }
             inner.record = Some(record.clone());

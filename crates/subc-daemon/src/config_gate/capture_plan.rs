@@ -309,12 +309,11 @@ impl ModuleRoots {
         revision: RegistryRevision,
         body: &StoreBody,
         approved: &GateSnapshot,
-        captured: &CapturedModule,
+        _captured: &CapturedModule,
         confirmed: Option<&BTreeMap<PathBuf, InputState>>,
     ) -> Self {
         let module = &revision.module;
         let approved = approved_files(body, approved, module);
-        let schema = ProjectLayerSchema::new(captured.schema.clone());
         // Projects' own files get another card, if any. Here they stay out.
         let mut held: BTreeSet<_> = revision
             .projects
@@ -359,10 +358,7 @@ impl ModuleRoots {
                     }
                 }
                 let old = approved.get(&path).and_then(|layer| layer.bytes.as_deref());
-                let record = |bytes: &[u8]| -> Result<_> {
-                    schema.record_layer(Layer::Workspace, bytes, module)?;
-                    super::capture::parse_layer(bytes)
-                };
+                let record = super::capture::parse_layer;
                 let before = old
                     .map(record)
                     .transpose()?
@@ -829,7 +825,9 @@ pub(super) fn build_review(
             } else {
                 Layer::Project
             };
-            schema.record_layer(kind, bytes, module)
+            schema
+                .record_file(kind, bytes)
+                .map(|recorded| recorded.for_workspace(layer.workspace_id.as_deref()))
         })
         .collect::<Result<Vec<_>>>()?;
     let fleet = super::fleet::layers::view_document(&captured.view);

@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
-use subc_config::{raw_digest, Digest};
+use subc_config::{raw_digest, Digest, Layer, LayerValue, ValidationContext};
 use subc_control::config::{ConfigEdit, ConfigEditAction, ConfigPlanRefusal};
 use subc_protocol::config::{ConfigLayer, ConfigStatus};
 
@@ -15,6 +15,7 @@ use crate::config_gate::{
     approved_edits,
     capture::{parse_layer, CONFIG_FILE_LIMIT},
     capture_plan::{self, CaptureAuthority, CapturePlan},
+    fleet::layers as fleet_layers,
     program,
     project_layers::ProjectLayerSchema,
     project_registry::{
@@ -30,6 +31,12 @@ struct Selection {
     root: RegistryRoot,
 }
 
+fn within(outer: &str, inner: &str) -> bool {
+    inner
+        .strip_prefix(outer)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 /// The edits of `project`'s file whose value would be left out.
 fn unused_edits(
     schema: &ProjectLayerSchema,
@@ -40,11 +47,6 @@ fn unused_edits(
 ) -> Vec<ConfigPlanRefusal> {
     let Some(fit) = review.fit.as_ref().filter(|fit| !fit.is_complete()) else {
         return Vec::new();
-    };
-    let within = |outer: &str, inner: &str| {
-        inner
-            .strip_prefix(outer)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     };
     edits
         .iter()
@@ -381,10 +383,19 @@ fn plan_module<'a>(
     let approved_files = capture_plan::approved_files(body, approved, module);
     let mut proposed = BTreeMap::new();
     let mut project_values = Vec::new();
+    let mut workspace_values = Vec::new();
     for (path, (selection, edits_for_file)) in writes {
         project_values.extend(edits_for_file.iter().filter(|edit| {
             edit.layer == "project" && matches!(edit.action, ConfigEditAction::Set { .. })
         }));
+        if let ProjectFileLayer::Workspace { workspace_id } = &selection.layer {
+            workspace_values.extend(
+                edits_for_file
+                    .iter()
+                    .filter(|edit| matches!(edit.action, ConfigEditAction::Set { .. }))
+                    .map(|edit| (workspace_id, edit)),
+            );
+        }
         let staged = (|| {
             let (_, location) = revision.layer_location(&selection.reader, &selection.root.path)?;
             let baseline = if unstamped {
@@ -411,7 +422,58 @@ fn plan_module<'a>(
                     false,
                 )?;
             }
-            let bytes = edits::edit_text(baseline, edits_for_file)?;
+            let raw_edits;
+            let edits_to_write =
+                if let (ProjectFileLayer::Workspace { workspace_id }, Some(baseline)) =
+                    (&selection.layer, baseline)
+                {
+                    let context = ValidationContext::new(module, Some(selection.reader.clone()));
+                    let fleet = fleet_layers::view_document(&captured.view);
+                    let mut lower: Vec<_> =
+                        fleet_layers::input(fleet.as_ref()).into_iter().collect();
+                    let refused = |error: subc_config::AttributedRefusal| {
+                        ProjectLayerSchema::new(captured.schema.clone()).refused(
+                            module,
+                            error.refusal,
+                            error.layer,
+                        )
+                    };
+                    if let Some(bytes) = fleet_layers::user_layer(&captured.view)
+                        .and_then(|layer| layer.bytes.as_deref())
+                    {
+                        let user = parse_layer(bytes)?;
+                        let fit = captured
+                            .schema
+                            .fit_local_file(Layer::User, Some(module), &lower, &user, &context)
+                            .map_err(refused)?;
+                        lower.push(LayerValue::new(Layer::User, fit.document));
+                    }
+                    let fit = |document: &serde_json::Value| {
+                        captured
+                            .schema
+                            .fit_local_file(
+                                Layer::Workspace,
+                                Some(workspace_id),
+                                &lower,
+                                document,
+                                &context,
+                            )
+                            .map(|fit| fit.document)
+                            .map_err(refused)
+                    };
+                    let mut raw = parse_layer(baseline)?;
+                    let mut replacement = Vec::with_capacity(edits_for_file.len());
+                    for edit in edits_for_file {
+                        let preserved = edits::preserve_local_group(&raw, &fit(&raw)?, edit, &fit)?;
+                        edits::patch(&mut raw, &edits::pointer(&edit.path)?, &preserved.action)?;
+                        replacement.push(preserved);
+                    }
+                    raw_edits = replacement;
+                    &raw_edits
+                } else {
+                    edits_for_file
+                };
+            let bytes = edits::edit_text(baseline, edits_to_write)?;
             if bytes.len() as u64 > CONFIG_FILE_LIMIT {
                 return Err(GateError::new(
                     "layer_too_large",
@@ -590,7 +652,40 @@ fn plan_module<'a>(
         // A line that somebody writes with this service is refused at once when
         // it doesn't fit, instead of being written and then left out.
         if let Ok(Some(review)) = &review {
-            let refusals = unused_edits(&schema, module, project, review, &project_values);
+            let mut refusals = unused_edits(&schema, module, project, review, &project_values);
+            if let Some((_, fit)) = schema
+                .fits_of(module, &review.approval.view)
+                .into_iter()
+                .find(|(layer, fit)| *layer == subc_config::Layer::Workspace && !fit.is_complete())
+            {
+                for (id, edit) in &workspace_values {
+                    if project.workspace_id.as_ref() != Some(*id) {
+                        continue;
+                    }
+                    let ConfigEditAction::Set { set } = &edit.action else {
+                        continue;
+                    };
+                    let part = fit.left_out.iter().find(|part| {
+                        within(&part.path, &edit.path)
+                            || (within(&edit.path, &part.path)
+                                && set.pointer(&part.path[edit.path.len()..]).is_some())
+                    });
+                    if let Some(part) = part {
+                        let error = schema.refused(
+                            module,
+                            part.refusal.clone(),
+                            Some(subc_config::Layer::Workspace),
+                        );
+                        refusals.push(refused(edit, &error.code, &error.detail));
+                    } else if fit.unnamed != 0 && fit.document.pointer(&edit.path) != Some(set) {
+                        refusals.push(refused(
+                            edit,
+                            "value_invalid",
+                            &format!("{} is not valid here (value_invalid)", edit.path),
+                        ));
+                    }
+                }
+            }
             if !refusals.is_empty() {
                 plan.refusals.extend(refusals);
                 continue;

@@ -1,0 +1,38 @@
+{
+  "reply": {
+    "base_generation": 0,
+    "effective": {
+      "limit": 6
+    },
+    "layers": [
+      {
+        "document": {
+          "limit": 6
+        },
+        "layer": "workspace",
+        "workspace_id": "W"
+      }
+    ],
+    "module_id": "a",
+    "notes": [
+      {
+        "code": "unknown",
+        "layer": "workspace",
+        "message": "This version doesn't know this setting, so it isn't used. A newer version may know it.",
+        "path": "/future",
+        "workspace_id": "W"
+      }
+    ],
+    "op": "config.show",
+    "project_id": "P",
+    "sources": {
+      "/limit": "workspace"
+    },
+    "stamped": false
+  },
+  "request": {
+    "module_id": "a",
+    "op": "config.show",
+    "project_id": "P"
+  }
+}

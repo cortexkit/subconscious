@@ -1,0 +1,47 @@
+{
+  "modules": [
+    {
+      "active_generation": 0,
+      "approved_generation": 0,
+      "display_name": "CortexKit service",
+      "gated": true,
+      "module_id": "daemon",
+      "schema_digest": "sha256:661d8e06b8a4a80c01b73dd4f52fa45a4d7a866a450e8871a74e4a395f81c44e",
+      "status": "adopted"
+    },
+    {
+      "active_generation": 0,
+      "approved_generation": 0,
+      "display_name": "Sample reader",
+      "gated": true,
+      "module_id": "sample-reader",
+      "schema_digest": "sha256:6265d0e7a8e4dfe6a8f467df89b3a91a14eeeda16a51a32f16bb54e69ea456aa",
+      "status": "adopted"
+    },
+    {
+      "active_generation": 0,
+      "approved_generation": 0,
+      "file_error": {
+        "code": "value_invalid",
+        "message": "sample-rename: /old_key",
+        "path": "/config/cortexkit/sample-rename.jsonc",
+        "pointer": "/old_key"
+      },
+      "gated": true,
+      "module_id": "sample-rename",
+      "schema_digest": "sha256:bd34dfa27a44e2d0c850706b288eff9e0c94d8996baa8b563bfab5eb70c9f2df",
+      "status": "adopted",
+      "view_problems": [
+        {
+          "code": "value_invalid",
+          "file": "/config/cortexkit/sample-rename.jsonc",
+          "pointer": "/old_key",
+          "rule": "type",
+          "scope": "user"
+        }
+      ]
+    }
+  ],
+  "op": "config.modules",
+  "stamped": false
+}

@@ -88,7 +88,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Going back from Third-Party Harnesses 0.1.1 to 0.1.0.** `ck upgrade --undo` works. A message or an answer that waits for your plan's reset ends with it, and you send it again.
 
-**Going back to a version that doesn't know a setting.** If you changed a setting that only the newer version has, the part doesn't start after `ck upgrade --undo`. Alfonso and `ck health` name the part and the setting. For example, Voice and Media 0.2.4 doesn't know `voice_message_model` from 0.2.5. Remove that line from the part's settings file, here `~/.config/cortexkit/colliculus.jsonc`, or update again.
+**Going back to a version that doesn't know a setting.** After `ck upgrade --undo`, a part skips settings it doesn't know and uses the rest. Alfonso, `ck config status`, and `ck doctor` name the file and setting. You don't need to remove the line to use the older version. If you approved the setting with a version that knew it, it counts again when that version returns.
 
 **Linux before 6.5.** When the CortexKit service updates itself there, its modules start again instead of going on without a pause. On newer kernels they keep running.
 

@@ -1080,7 +1080,28 @@ impl ConfigCapturer {
         let value = file
             .parse_with_canonical_context(file_context)
             .map_err(at_user_file)?;
-        refuse_expansions(&value, module, "").map_err(at_user_file)?;
+        let context = ValidationContext::new(module, None);
+        let fleet = self.fleet.document(module, &schema);
+        let mut layers: Vec<_> = super::fleet::layers::input(fleet.as_ref())
+            .into_iter()
+            .collect();
+        let document = if module == DAEMON_SETTINGS_MODULE {
+            value.clone()
+        } else {
+            schema
+                .fit_local_file(Layer::User, Some(module), &layers, &value, &context)
+                .map_err(|error| {
+                    at_user_file(
+                        GateError::new(
+                            refusal_code(error.refusal.code),
+                            format!("{module}: {}", error.refusal.path),
+                        )
+                        .with_settings_refusal(error.refusal),
+                    )
+                })?
+                .document
+        };
+        refuse_expansions(&document, module, "").map_err(at_user_file)?;
         // Record even invalid literals through the schema projection first;
         // nothing raw is retained on the refusal path.
         let recorded = schema
@@ -1091,15 +1112,11 @@ impl ConfigCapturer {
             error.detail = format!("{module}: {place} {}", error.detail);
             return Err(at_user_file(error));
         }
-        let fleet = self.fleet.document(module, &schema);
-        let mut layers: Vec<_> = super::fleet::layers::input(fleet.as_ref())
-            .into_iter()
-            .collect();
         if file.bytes.is_some() {
-            layers.push(LayerValue::new(Layer::User, value));
+            layers.push(LayerValue::new(Layer::User, document));
         }
         let reviewed = schema
-            .review_tuple_attributed(&layers, &ValidationContext::new(module, None))
+            .review_tuple_attributed(&layers, &context)
             .map_err(|error| {
                 let refusal = GateError::new(
                     refusal_code(error.refusal.code),

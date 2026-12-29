@@ -96,7 +96,9 @@ may send it.
 
 A project's settings file can have settings that this version of your module
 doesn't know or accept, because somebody in the team uses a newer one. The
-service leaves those pieces out and uses the rest; the
+service leaves those pieces out and uses the rest. The user and workspace files
+only leave out settings this version doesn't know or that were approved while
+unknown; they still refuse other mistakes. The
 [rules](control-plane.md#module-settings) are in the control plane's reference.
 `effective` is then the merged result without them, and the view has:
 
@@ -107,11 +109,11 @@ service leaves those pieces out and uses the rest; the
   doesn't know a code shows the sentence.
 - `more_left_out`: how many more pieces there are than rows.
 
-When one of the two is present, the project layer in `layers` isn't the file on
+When one of the two is present, an affected layer in `layers` isn't the file on
 disk: its `bytes` are the rest of the file, written as JSON, and its `digest`
 belongs to those bytes. So a module that builds its settings from `layers` sees
 the same settings as one that reads `effective`. Never compare that digest with
-the file. In `config.review` the project layer is the rest of the file, too.
+the file. In `config.review` an affected layer is the rest of the file, too.
 
 ### What a new version may change in the settings
 

@@ -12,7 +12,8 @@ invented. The credential reference is a reference, never a secret.
 | `modules.request.json` | List settings modules |
 | `modules.reply.json` | Built-in daemon settings and a stamped module row before activation |
 | `modules.declaration-error.reply.json` | Built-in daemon settings and a healthy module beside a stored declaration that cannot be encoded |
-| `modules.view-problems.reply.json`, `watch.view-problems.resync.json` | A saved user key absent from the module's new schema, diagnosed without reflecting its value |
+| `modules.view-problems.reply.json`, `watch.view-problems.resync.json` | Earlier daemon: a saved user key absent from the schema refused the file. Kept for older readers. |
+| `modules.invalid-value.reply.json`, `watch.invalid-value.resync.json` | A known user setting with a wrong type still refuses the file without reflecting its value. |
 | `schema.request.json` | Read the sample module's schema |
 | `schema.reply.json` | Normalized admitted schema and digest |
 | `schema-empty.reply.json` | A declared module with no settings fields |
@@ -372,6 +373,8 @@ channel-0 handlers and watch/delivery workers. Most samples pair `request` and
 | `project-get-left-out.json` | `config.get` for a project whose file has a wrong value for a limit and a setting that this version doesn't know: `left_out` names both, and the project layer's `bytes` and `digest` are the rest of the file. |
 | `project-show-left-out.json` | `config.show` for the same project: `notes` names both lines, one with `warning`, and `layers` has the file as it is. |
 | `project-status-left-out.json` | `config.status` on the same unstamped daemon: the notes are in `setting_notes`, and there is no `file_errors`. |
+| `user-show-unknown.json`, `user-status-unknown.json` | An unknown user setting has a `layer: "user"` note and no scope ID. Its value is absent. |
+| `workspace-show-unknown.json`, `workspace-status-unknown.json` | An unknown workspace setting has a `layer: "workspace"` note and `workspace_id`, and appears once in status even when two projects read the file. |
 
 The legacy watch test compares raw resync bodies before and after adding
 project layers. On the same layered state, legacy subscribers get no project
@@ -400,6 +403,8 @@ UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- \
   project_settings_status_reports_fresh_file_errors_without_owner_lock \
   project_settings_status_attributes_forbidden_workspace_field \
   left_out_lines_are_named_by_show_and_status_with_a_warning_for_a_limit \
+  left_out_an_unknown_user_setting_does_not_stop_delivery_and_is_named_without_its_value \
+  left_out_an_unknown_workspace_setting_is_named_once_with_the_workspace_id \
   --test-threads=1
 ```
 

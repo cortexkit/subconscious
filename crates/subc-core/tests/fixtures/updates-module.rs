@@ -107,6 +107,7 @@ impl ModuleHandler for Module {
         };
         let mut properties = json!({"limit": setting(json!(1), "integer", "How many")});
         match self.release["settings"].as_str() {
+            Some("small") => {}
             Some("old") => properties["pace"] = setting(json!(60), "integer", "How fast"),
             Some("new") => {
                 properties["pace"] = setting(json!(30), "integer", "How fast");

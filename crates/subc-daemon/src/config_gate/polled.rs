@@ -251,6 +251,7 @@ impl RuntimeOwner {
             } else {
                 status_inputs::report_snapshot(&candidate, &mut status);
             }
+            crate::config_gate::left_out::append_live_user_notes(&captured, &mut status);
             captured.report_errors(&mut status);
             settings = true;
         }

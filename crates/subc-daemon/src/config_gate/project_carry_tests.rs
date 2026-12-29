@@ -673,7 +673,11 @@ async fn config_project_carry_leaves_out_a_broken_file_and_takes_the_others() {
     write_layer(&rig.capture.workspace, 4);
     write_module(&roots[0], "a", "not a settings file");
     write_layer(&roots[1], 9);
-    write_module(&rig.capture.workspace, "b", r#"{"nobody":"knows this"}"#);
+    write_module(
+        &rig.capture.workspace,
+        "b",
+        r#"{"limit":false,"nobody":"knows this"}"#,
+    );
     write_module(&roots[1], "b", r#"{"limit":6}"#);
 
     let (_, report) = rig.switch().await;

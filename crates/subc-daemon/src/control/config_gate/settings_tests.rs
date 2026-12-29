@@ -2037,6 +2037,7 @@ async fn config_settings_vectors_match_real_handler_bytes() {
     samples.push(("watch.declaration-error.resync.json".into(), watch));
     samples.extend(user_view_problem_samples().await);
     let update = std::env::var_os("UPDATE_GOLDEN").is_some();
+    let update_only = std::env::var("UPDATE_GOLDEN_ONLY").ok();
     let directory = if update {
         std::env::var_os("CONFIG_SETTINGS_VECTOR_OUTPUT").map(std::path::PathBuf::from)
     } else {
@@ -2061,7 +2062,11 @@ async fn config_settings_vectors_match_real_handler_bytes() {
             bytes.push(b'\n');
             bytes
         };
-        if update {
+        if update
+            && update_only
+                .as_ref()
+                .is_none_or(|names| names.split(',').any(|allowed| allowed == name))
+        {
             std::fs::create_dir_all(&directory).unwrap();
             std::fs::write(directory.join(&name), &bytes).unwrap();
         }
@@ -2468,15 +2473,16 @@ async fn user_view_problem_samples() -> Vec<(String, Value)> {
     let declaration = json!({
         "op":"config.declare", "user_file":file, "project_dirs":[],
         "schema":{"$schema":"https://json-schema.org/draft/2020-12/schema", "type":"object",
-                  "unevaluatedProperties":false, "properties":{}}
+                  "unevaluatedProperties":false, "x-ck-layers":["user"], "x-ck-apply":"live",
+                  "properties":{"old_key":{"type":"boolean","description":"A flag","default":false}}}
     });
     let reply = handler
         .handle_control_frame(&module, request(declaration))
         .await
         .unwrap();
-    assert_eq!(reply[0].header.ty, FrameType::Response);
     let receipt: Value = serde_json::from_slice(&reply[0].body).unwrap();
-    let expected = json!([{"scope":"user","code":"value_invalid","pointer":"/old_key","rule":"undeclared","file":file}]);
+    assert_eq!(reply[0].header.ty, FrameType::Response, "{receipt}");
+    let expected = json!([{"scope":"user","code":"value_invalid","pointer":"/old_key","rule":"type","file":file}]);
     assert_eq!(receipt["view_problems"], expected);
     let reply = handler
         .handle_control_frame(&module, request(json!({"op":"config.get"})))
@@ -2499,7 +2505,7 @@ async fn user_view_problem_samples() -> Vec<(String, Value)> {
             "module_id=\"sample-rename\"",
             "scope=\"user\"",
             "pointer=\"/old_key\"",
-            "rule=\"undeclared\"",
+            "rule=\"type\"",
             "code=\"value_invalid\"",
         ] {
             assert!(line.contains(field), "missing {field}: {line}");
@@ -2537,7 +2543,7 @@ async fn user_view_problem_samples() -> Vec<(String, Value)> {
         row["file_error"]["path"] = sample_path.clone();
     }
     vec![
-        ("modules.view-problems.reply.json".into(), list),
-        ("watch.view-problems.resync.json".into(), resync),
+        ("modules.invalid-value.reply.json".into(), list),
+        ("watch.invalid-value.resync.json".into(), resync),
     ]
 }

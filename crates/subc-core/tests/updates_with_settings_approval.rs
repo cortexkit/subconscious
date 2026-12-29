@@ -1645,6 +1645,46 @@ async fn a_module_update_that_adds_a_setting() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dev-desktop-approval; see the top of this file"]
+async fn config_approved_setting_stays_on_disk_when_a_module_schema_shrinks() {
+    let rig = Rig::new(&Extra::default());
+    let path = rig.own_settings();
+    let approved = br#"{"limit":5,"pace":42}"#;
+    fs::write(&path, approved).unwrap();
+    rig.start().await;
+    rig.stamp().await;
+    assert_eq!(
+        rig.facts("magic-context").await["answer"]["settings"],
+        json!({"limit":5,"pace":42})
+    );
+
+    rig.publish(vec![update("ck-mc", "1.1.0", "small")]);
+    let (exit, text) = rig.ck(&["upgrade"]);
+    assert_eq!(exit, 0, "{text}");
+    let facts = rig.facts("magic-context").await;
+    assert_serves(&facts, "1.1.0");
+    assert_eq!(facts["answer"]["first_settings"], json!({"limit":5}));
+    let show = rig.json(&["config", "show", "magic-context"]);
+    assert!(
+        show["notes"].as_array().unwrap().iter().any(|note| {
+            note["path"] == "/pace" && note["layer"] == "user" && note["code"] == "unknown"
+        }),
+        "{show}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), approved);
+
+    let (exit, text) = rig.ck(&["upgrade", "--undo"]);
+    assert_eq!(exit, 0, "{text}");
+    let facts = rig.facts("magic-context").await;
+    assert_serves(&facts, "1.0.0");
+    assert_eq!(
+        facts["answer"]["first_settings"],
+        json!({"limit":5,"pace":42})
+    );
+    assert_eq!(fs::read(&path).unwrap(), approved);
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dev-desktop-approval; see the top of this file"]

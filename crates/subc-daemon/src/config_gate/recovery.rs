@@ -400,6 +400,10 @@ pub(super) fn active_view(
     view.generation = generation;
     view.status = ConfigStatus::Active;
     view.attempt = None;
+    if let Some(schema) = super::runtime_fleet::view_schema(body, module, declaration) {
+        view = crate::config_gate::project_layers::ProjectLayerSchema::new(schema)
+            .for_module(module, view);
+    }
     Ok(subc_protocol::config::ConfigGetReply::new(Some(view), None))
 }
 

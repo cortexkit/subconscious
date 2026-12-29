@@ -1356,7 +1356,8 @@ A note `new` stays until the module's next update that changes its settings.
 Reading it, changing the setting, approving and restarting don't end it, and
 neither does an update with the same settings. The note names its version, so it
 stays true. A page can rely on that: it shows the note as often as it's opened,
-and needs no memory of its own. Turning Settings protection off ends all notes.
+and needs no memory of its own. Turning Settings protection off ends these
+update notes, but not the notes about unused settings below.
 
 **A project's file that doesn't fit completely.** Everybody who works in a
 repository shares its `.cortexkit/<module>.jsonc`, and their computers have
@@ -1376,17 +1377,23 @@ of that file that doesn't fit, and the rest counts:
 What remains is then checked like any other file. If it still doesn't fit, for
 example because it loosens a bound or a required setting of the root is missing,
 the whole file is refused. So is a file that isn't JSONC or has no object at its
-root. The user's and a workspace's files stay strict: any mistake refuses them.
-An edit of a project's file through the service is refused when its value
-doesn't fit.
+root. The user's and a workspace's module settings files leave out only settings
+this version doesn't know. A wrong type or value, a bound violation, or a missing
+required setting still refuses the file. `daemon.jsonc` and `subc.jsonc` keep their
+own rules. Edits through the service still refuse unknown settings and other
+values that don't fit.
+In user and workspace files, an unknown member of a list item is left out by
+itself; in project files the list is one value.
 
 The result is always the one that the same file would have without the lines
 left out. A project's file can't rely on a limit that an older version doesn't
 know: that version leaves the limit out and uses the rest.
 
-`config.show` with a `project_id` names each piece in `notes`, and
-`config.status` in `setting_notes`, also with settings approval off. These notes
-have `layer: "project"`, `project_id` and one of these codes:
+`config.show` names the pieces left out of the selected view in `notes`, and
+`config.status` names them in `setting_notes`, also with settings approval off.
+These notes carry a `layer` of `user`, `workspace` or `project`. User notes have
+no scope ID, workspace notes have `workspace_id`, and only project notes have
+`project_id`. The notes identify the path, not the value.
 
 | `code` | Meaning |
 | --- | --- |
@@ -1394,11 +1401,17 @@ have `layer: "project"`, `project_id` and one of these codes:
 | `invalid` | The value has another type or shape, or isn't allowed. |
 | `not_allowed` | The setting exists, but a project's file can't set it. |
 | `waiting` | The file was approved before this version knew the setting, so nobody has decided about the line. It counts once it is changed and the change is approved. |
-| `more` | Only with an empty `path`: how many more pieces aren't used. `config.show` names up to 512 of them, and `config.status` up to 64 for each project and module. |
+| `more` | Only with an empty `path`: how many more pieces aren't used. `config.show` names up to 512, and `config.status` up to 64 for each layer and module. |
 
-`warning: true` says that the piece holds a limit that the project expects and
-that doesn't count on this computer. `config.show` keeps the file as it is in
-`layers`. What modules get is described in
+`warning: true` says that a known limit doesn't count on this computer. An
+unknown setting can't be identified as a limit. With protection on, approval
+keeps the original bytes. A setting previously approved when the module knew it
+counts again when that version returns. A line approved while unknown stays
+out when a version first recognizes it; the note then says `waiting`.
+`config.show` keeps the project's file as it is in `layers`, but leaves unused
+settings out of the user and workspace documents there. The service keeps the
+original file bytes and digests, including when a service edit changes another
+setting. What modules get is described in
 [the module surface](module-surface.md#a-projects-file-that-doesnt-fit-completely).
 
 An unstamped `config.show` has no approved view to fall back to: if its live file
@@ -2455,6 +2468,10 @@ checked together, after the last of them, so a client may set an object whose me
 are all required one member at a time. If the result isn't valid in a user file, each
 edit is checked by itself, in the plan's order, and `refusals` names those that aren't
 valid there.
+
+When an edit replaces a group with a compatible object, unused descendants in
+the user or workspace file stay on disk but do not count. Removing the group
+or setting a list anew replaces the whole piece, including any unused list-item members.
 
 **Project-tuple plans.** A capture plan (`config.plan` without `edits`) checks
 registered roots for external changes. An edit names `layer: "workspace"`

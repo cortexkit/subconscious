@@ -214,7 +214,8 @@ impl RuntimeOwner {
                         let view = unstamped_projects::live_view(
                             &module, &project, &schema, user, layers, through,
                         )?;
-                        let notes = left_out::notes(&view, &project, left_out::MOST_SHOWN);
+                        let notes = schema.notes(&module, &view, left_out::MOST_SHOWN);
+                        let view = schema.for_show(&module, view);
                         Ok(ShowView {
                             declaration,
                             view,
@@ -274,11 +275,9 @@ impl RuntimeOwner {
                     view,
                     Some(project),
                 );
+                let mut shown = view.clone();
                 if let Some(schema) = super::runtime_fleet::view_schema(body, module, declaration) {
-                    let mut view = view.clone();
-                    if let Some(fit) = ProjectLayerSchema::new(schema).fit_of(module, &view) {
-                        left_out::record(&mut view, &fit);
-                    }
+                    let schema = ProjectLayerSchema::new(schema);
                     // A note about the update says more about the same line.
                     let known: BTreeSet<_> = notes
                         .iter()
@@ -288,15 +287,21 @@ impl RuntimeOwner {
                         .map(|note| note.path.clone())
                         .collect();
                     notes.extend(
-                        left_out::notes(&view, project, left_out::MOST_SHOWN)
+                        schema
+                            .notes(module, view, left_out::MOST_SHOWN)
                             .into_iter()
-                            .filter(|note| note.path.is_empty() || !known.contains(&note.path)),
+                            .filter(|note| {
+                                note.layer != Some(Layer::Project)
+                                    || note.path.is_empty()
+                                    || !known.contains(&note.path)
+                            }),
                     );
+                    shown = schema.for_show(module, shown);
                 }
                 let current = Self::loaded_declarations(&state);
                 let mut show = ShowView {
                     declaration: declaration.clone(),
-                    view: view.clone(),
+                    view: shown,
                     stamped: true,
                     base_generation: crate::config_gate::module_base_generation(body, module),
                     file_error,
@@ -1053,11 +1058,15 @@ impl RuntimeOwner {
         .unwrap_or_else(|| (Arc::default(), true));
         for (tuple, files) in rows.iter() {
             if !files.left_out.is_empty() && view.config_declarations.contains_key(&tuple.module) {
-                status
+                let notes = status
                     .setting_notes
                     .entry(tuple.module.clone())
-                    .or_default()
-                    .extend(files.left_out.iter().cloned());
+                    .or_default();
+                for note in &files.left_out {
+                    if note.layer != Some(Layer::User) && !notes.contains(note) {
+                        notes.push(note.clone());
+                    }
+                }
             }
         }
         status
@@ -1302,7 +1311,7 @@ fn observe_project_files(
         );
         if let Some((user, schema)) = user {
             let view = unstamped_projects::live_view(module, project, schema, user, layers, None)?;
-            files.left_out = left_out::notes(&view, project, left_out::MOST_IN_STATUS);
+            files.left_out = schema.notes(module, &view, left_out::MOST_IN_STATUS);
         }
         Ok(())
     })();

@@ -1,0 +1,40 @@
+{
+  "reply": {
+    "base_generation": 0,
+    "effective": {
+      "limit": 8
+    },
+    "layers": [
+      {
+        "document": {
+          "limit": 1
+        },
+        "layer": "default"
+      },
+      {
+        "document": {
+          "limit": 8
+        },
+        "layer": "user"
+      }
+    ],
+    "module_id": "a",
+    "notes": [
+      {
+        "code": "unknown",
+        "layer": "user",
+        "message": "This version doesn't know this setting, so it isn't used. A newer version may know it.",
+        "path": "/future"
+      }
+    ],
+    "op": "config.show",
+    "sources": {
+      "/limit": "user"
+    },
+    "stamped": false
+  },
+  "request": {
+    "module_id": "a",
+    "op": "config.show"
+  }
+}

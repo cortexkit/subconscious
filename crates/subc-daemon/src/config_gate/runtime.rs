@@ -435,6 +435,20 @@ pub(crate) const PLAN_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 /// Remember recent expirations by digest without retaining unbounded plan bodies.
 const EXPIRED_PLAN_IDS: usize = 64;
 
+fn unused_plan_row(
+    module: &str,
+    note: subc_control::config::ConfigSettingNote,
+) -> subc_control::config::ConfigPlanRefusal {
+    subc_control::config::ConfigPlanRefusal {
+        module_id: module.into(),
+        path: note.path,
+        code: note.code,
+        message: note.message,
+        workspace_id: note.workspace_id,
+        project_id: note.project_id,
+    }
+}
+
 /// Add a row for each changed settings file whose fields don't show the change.
 /// Returns the files that only look changed: they have the approved bytes and
 /// another fingerprint. That's the case after the service itself wrote a file,
@@ -797,6 +811,16 @@ fn loaded_views(state: &OwnerState, connection: ConnectionId, module: &str) -> R
             .ok_or_else(|| GateError::new("config_gated", "approved module view is absent"))?;
         view.generation = generation;
         view.status = status;
+        if body.releases.modules.contains_key(module) || super::left_out::may_omit_user(&view) {
+            if let Some(schema) = delivery
+                .declarations
+                .get(module)
+                .and_then(|declaration| runtime_fleet::view_schema(body, module, declaration))
+            {
+                view =
+                    super::project_layers::ProjectLayerSchema::new(schema).for_module(module, view);
+            }
+        }
         Ok(Some(view))
     };
     let active = view(versions.active, ConfigStatus::Active)?;
@@ -2139,11 +2163,12 @@ impl RuntimeOwner {
         let mut captured = self
             .capturer
             .capture_module_settings(&declarations, &BTreeSet::from([module.to_owned()]))?;
-        let view = captured
+        let captured = captured
             .modules
             .remove(module)
-            .ok_or_else(|| GateError::new("config_gated", "module declaration is unavailable"))?
-            .view;
+            .ok_or_else(|| GateError::new("config_gated", "module declaration is unavailable"))?;
+        let view = super::project_layers::ProjectLayerSchema::new(captured.schema)
+            .for_module(module, captured.view);
         Ok(subc_protocol::config::ConfigGetReply::new(Some(view), None))
     }
 
@@ -2891,6 +2916,20 @@ impl RuntimeOwner {
             }
             project_skips = skipped;
             project_context = Some(context);
+        }
+        for (module, capture) in &prepared.candidate.modules {
+            if module == super::daemon_settings::DAEMON_SETTINGS_MODULE
+                || !prepared.touched_modules.contains(module)
+            {
+                continue;
+            }
+            let schema = super::project_layers::ProjectLayerSchema::new(capture.schema.clone());
+            project_skips.extend(
+                schema
+                    .notes(module, &capture.view, super::left_out::MOST_IN_STATUS)
+                    .into_iter()
+                    .map(|note| unused_plan_row(module, note)),
+            );
         }
         let delivery: DeliverySnapshot = DeliverySnapshotData {
             daemon: Some(ConfigLayerSnapshot::file(
@@ -3958,6 +3997,7 @@ impl RuntimeOwner {
                 self.log_user_file_observations(&captured);
                 release_settings::add_waiting(&new_settings, &captured, &mut status);
             }
+            super::left_out::append_live_user_notes(&captured, &mut status);
             captured.report_errors(&mut status);
         }
         let admission = admission::AdmissionCache::from_state(&state);

@@ -184,15 +184,20 @@ pub(crate) fn rebuild_user_view(
         .map(crate::config_gate::capture::parse_layer)
         .transpose()?;
     let mut inputs: Vec<_> = input(fleet).into_iter().collect();
-    inputs.extend(user.map(|value| LayerValue::new(Layer::User, value)));
-    let reviewed = schema
-        .review_tuple(&inputs, &ValidationContext::new(module, None))
-        .map_err(|refusal| {
-            GateError::new(
-                crate::config_gate::capture::refusal_code(refusal.code),
-                format!("{module}: fleet settings no longer fit: {}", refusal.path),
-            )
-        })?;
+    let context = ValidationContext::new(module, None);
+    let refused = |refusal: subc_config::Refusal| {
+        GateError::new(
+            crate::config_gate::capture::refusal_code(refusal.code),
+            format!("{module}: fleet settings no longer fit: {}", refusal.path),
+        )
+    };
+    if let Some(user) = user {
+        let fit = schema
+            .fit_local_file(Layer::User, Some(module), &inputs, &user, &context)
+            .map_err(|error| refused(error.refusal))?;
+        inputs.push(LayerValue::new(Layer::User, fit.document));
+    }
+    let reviewed = schema.review_tuple(&inputs, &context).map_err(refused)?;
     let mut rebuilt = view.clone();
     rebuilt.effective = reviewed.effective;
     rebuilt.sources = reviewed.sources;

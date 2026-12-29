@@ -1113,6 +1113,43 @@ async fn config_pending_settings_revert_refuses_a_file_with_a_new_identity() {
 }
 
 #[tokio::test]
+async fn config_pending_settings_unknown_user_line_gets_a_card_without_a_field_change() {
+    let mut fixture = Fixture::new().await;
+    let path = fixture.scratch.0.join("cortexkit/a.jsonc");
+    std::fs::write(path, br#"{"limit":1,"later":"must-not-be-on-the-card"}"#).unwrap();
+    Arc::get_mut(&mut fixture.handler)
+        .unwrap()
+        .config_review_test_reply = Some(subc_protocol::config::ConfigReviewReply::new(
+        vec![],
+        vec![],
+    ));
+    tokio::time::pause();
+    let worker = fixture.handler.spawn_pending_settings_worker().unwrap();
+    let outbound = tokio::time::timeout(Duration::from_secs(90), fixture.frames.recv())
+        .await
+        .expect("the automatically reviewed file should get a card")
+        .unwrap();
+    assert_eq!(outbound.frame.header.ty, FrameType::Request);
+    let bytes = &outbound.frame.body;
+    let card: ConsentRequest = serde_json::from_slice(bytes).unwrap();
+    let digest = card.plan_digest.clone();
+    let plan = fixture.owner.plan_get(&digest).unwrap();
+    assert!(plan.plan.changeset.fields.is_empty());
+    assert!(plan
+        .skipped
+        .iter()
+        .any(|row| row.path == "/later" && row.code == "unknown"));
+    assert!(!String::from_utf8_lossy(bytes).contains("must-not-be-on-the-card"));
+    assert!(!serde_json::to_string(&card)
+        .unwrap()
+        .contains("must-not-be-on-the-card"));
+    worker.abort();
+    assert!(worker.await.unwrap_err().is_cancelled());
+    tokio::time::resume();
+    fixture.stop().await;
+}
+
+#[tokio::test]
 async fn config_pending_settings_formatting_and_invalid_files_do_not_produce_plans() {
     let fixture = Fixture::new().await;
     let path = fixture.scratch.0.join("cortexkit/a.jsonc");

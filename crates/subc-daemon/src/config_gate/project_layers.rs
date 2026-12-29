@@ -32,6 +32,14 @@ struct CredentialPattern {
 pub struct RecordedProjectLayer {
     input: LayerValue,
     pub recorded: Value,
+    file: Option<String>,
+}
+
+impl RecordedProjectLayer {
+    pub(super) fn for_workspace(mut self, id: Option<&str>) -> Self {
+        self.file = id.map(str::to_owned);
+        self
+    }
 }
 
 /// All layers merged, with what the project's file couldn't contribute.
@@ -80,6 +88,20 @@ impl ProjectLayerSchema {
         bytes: &[u8],
         module: &str,
     ) -> Result<RecordedProjectLayer> {
+        let mut recorded = self.record_file(layer, bytes)?;
+        if layer == Layer::Workspace {
+            let value = &mut recorded.input.value;
+            capture::refuse_expansions(value, module, "").map_err(|error| {
+                GateError::new(&error.code, "configuration expansions are not supported")
+            })?;
+            *value = self.schema.without_ignored(layer, value).into_owned();
+            self.check_credentials(value)?;
+            recorded.recorded = self.recorded(value)?;
+        }
+        Ok(recorded)
+    }
+
+    pub(super) fn record_file(&self, layer: Layer, bytes: &[u8]) -> Result<RecordedProjectLayer> {
         if !matches!(layer, Layer::Workspace | Layer::Project) {
             return Err(GateError::new(
                 "layer_forbidden",
@@ -87,25 +109,12 @@ impl ProjectLayerSchema {
             ));
         }
         let value = capture::parse_layer(bytes)?;
-        if layer == Layer::Project {
-            // [`Self::review_tuple`] checks what of the file can be used.
-            let recorded = self.recorded(&value)?;
-            return Ok(RecordedProjectLayer {
-                input: LayerValue::new(layer, value),
-                recorded,
-            });
-        }
-        capture::refuse_expansions(&value, module, "").map_err(|error| {
-            // The guard's path can include arbitrary JSON keys from the file.
-            GateError::new(&error.code, "configuration expansions are not supported")
-        })?;
-        // A line that an update of the module left unused needs no check.
-        let value = self.schema.without_ignored(layer, &value).into_owned();
+        // The fit needs the lower layers to resolve variants and inherited values.
         let recorded = self.recorded(&value)?;
-        self.check_credentials(&value)?;
         Ok(RecordedProjectLayer {
             input: LayerValue::new(layer, value),
             recorded,
+            file: None,
         })
     }
 
@@ -131,28 +140,35 @@ impl ProjectLayerSchema {
         let mut inputs: Vec<_> = fleet
             .map(|value| LayerValue::new(Layer::Fleet, value))
             .into_iter()
-            .chain(user.map(|value| LayerValue::new(Layer::User, value)))
             .collect();
         let context = ValidationContext::new(module, Some(project.into()));
+        if let Some(user) = user {
+            let fitted = self.fit(Layer::User, Some(module), &inputs, &user, &context)?;
+            inputs.push(LayerValue::new(Layer::User, fitted.document));
+        }
         let mut fit = None;
         for layer in layers {
             let at_layer = |error: GateError| error.at_settings_layer(layer.input.layer);
             let mut input = layer.input.clone();
+            let fitted = self.fit(
+                input.layer,
+                layer.file.as_deref(),
+                &inputs,
+                &input.value,
+                &context,
+            )?;
+            input.value.clone_from(&fitted.document);
             if input.layer == Layer::Project {
-                let fitted = self
-                    .schema
-                    .fit_project(&inputs, &input.value, &context, &refused_in_projects)
-                    .map_err(|error| self.refused(module, error.refusal, error.layer))?;
-                input.value.clone_from(&fitted.document);
                 fit = Some(fitted);
-                capture::refuse_expansions(&input.value, module, "").map_err(|error| {
-                    at_layer(GateError::new(
-                        &error.code,
-                        "configuration expansions are not supported",
-                    ))
-                })?;
             }
-            self.check_credentials(&input.value).map_err(at_layer)?;
+            capture::refuse_expansions(&input.value, module, "").map_err(|error| {
+                at_layer(GateError::new(
+                    &error.code,
+                    "configuration expansions are not supported",
+                ))
+            })?;
+            self.check_credentials(&self.schema.without_ignored(input.layer, &input.value))
+                .map_err(at_layer)?;
             inputs.push(input);
         }
         let tuple = self
@@ -163,12 +179,40 @@ impl ProjectLayerSchema {
         Ok(ReviewedProject { tuple, fit })
     }
 
-    /// `view`, a view in which this service keeps the project's file as it is,
-    /// in the form that a module gets.
+    fn fit(
+        &self,
+        layer: Layer,
+        file: Option<&str>,
+        lower: &[LayerValue],
+        document: &Value,
+        context: &ValidationContext,
+    ) -> Result<ProjectFit> {
+        if layer == Layer::Project {
+            self.schema
+                .fit_project(lower, document, context, &refused_in_projects)
+        } else {
+            self.schema
+                .fit_local_file(layer, file, lower, document, context)
+        }
+        .map_err(|error| self.refused(&context.module_id, error.refusal, error.layer))
+    }
+
+    /// Give the module the fitted bytes, not the approved files themselves.
     pub fn for_module(&self, module: &str, mut view: ConfigView) -> ConfigView {
-        if let Some(fit) = self.fit_of(module, &view) {
-            left_out::record(&mut view, &fit);
-            left_out::replace_file(&mut view, &fit.document);
+        view.left_out.clear();
+        view.more_left_out = None;
+        for (layer, fit) in self.fits_of(module, &view) {
+            if fit.is_complete() {
+                continue;
+            }
+            let layer = match layer {
+                Layer::User => ConfigLayer::User,
+                Layer::Workspace => ConfigLayer::Workspace,
+                Layer::Project => ConfigLayer::Project,
+                _ => continue,
+            };
+            left_out::record(&mut view, layer.clone(), &fit);
+            left_out::replace_file(&mut view, &layer, &fit.document);
         }
         view
     }
@@ -176,32 +220,85 @@ impl ProjectLayerSchema {
     /// How the project's file in `view` fits. `None` without one, or when a
     /// layer of the view can't be read.
     pub fn fit_of(&self, module: &str, view: &ConfigView) -> Option<ProjectFit> {
-        let project = view.project_id.as_deref()?;
-        view.layers
-            .iter()
-            .find(|layer| layer.layer == ConfigLayer::Project && layer.bytes.is_some())?;
+        self.fits_of(module, view)
+            .into_iter()
+            .find_map(|(layer, fit)| (layer == Layer::Project).then_some(fit))
+    }
+
+    pub(super) fn fits_of(&self, module: &str, view: &ConfigView) -> Vec<(Layer, ProjectFit)> {
+        let context = ValidationContext::new(module, view.project_id.clone());
         let mut lower = Vec::new();
-        let mut document = None;
-        for layer in &view.layers {
-            let Some(bytes) = layer.bytes.as_deref() else {
-                continue;
+        let mut fits = Vec::new();
+        for (layer, file, bytes) in view
+            .layers
+            .iter()
+            .filter_map(|file| Some((file.layer.known_layer()?, file, file.bytes.as_deref()?)))
+        {
+            let Ok(value) = capture::parse_layer(bytes) else {
+                break;
             };
-            let value = capture::parse_layer(bytes).ok()?;
-            match layer.layer {
-                ConfigLayer::Project => document = Some(value),
-                // The fleet layer is the one in this view, which can differ
-                // from the fleet settings in effect now.
-                _ => lower.push(LayerValue::new(layer.layer.known_layer()?, value)),
+            match layer {
+                Layer::Default => {}
+                Layer::Fleet => lower.push(LayerValue::new(layer, value)),
+                _ => {
+                    let id = match layer {
+                        Layer::User => Some(module),
+                        Layer::Workspace => file.workspace_id.as_deref(),
+                        _ => None,
+                    };
+                    let Ok(fit) = self.fit(layer, id, &lower, &value, &context) else {
+                        break;
+                    };
+                    lower.push(LayerValue::new(layer, fit.document.clone()));
+                    fits.push((layer, fit));
+                }
             }
         }
-        self.schema
-            .fit_project(
-                &lower,
-                &document?,
-                &ValidationContext::new(module, Some(project.into())),
-                &refused_in_projects,
-            )
-            .ok()
+        fits
+    }
+
+    pub(super) fn notes(
+        &self,
+        module: &str,
+        view: &ConfigView,
+        most: usize,
+    ) -> Vec<subc_control::config::ConfigSettingNote> {
+        let workspace = view
+            .layers
+            .iter()
+            .find(|file| file.layer == ConfigLayer::Workspace)
+            .and_then(|file| file.workspace_id.as_deref());
+        let mut remaining = most;
+        let mut notes = Vec::new();
+        for (layer, fit) in self.fits_of(module, view) {
+            notes.extend(left_out::notes(
+                &fit,
+                layer,
+                view.project_id.as_deref(),
+                workspace,
+                remaining,
+            ));
+            // A show reply has one budget; status has one for each file.
+            if most == left_out::MOST_SHOWN {
+                remaining = remaining.saturating_sub(fit.left_out.len());
+            }
+        }
+        notes
+    }
+
+    /// Settings readers need the names of unused local settings, not their values.
+    pub(super) fn for_show(&self, module: &str, mut view: ConfigView) -> ConfigView {
+        for (layer, fit) in self.fits_of(module, &view) {
+            let layer = match layer {
+                Layer::User => ConfigLayer::User,
+                Layer::Workspace => ConfigLayer::Workspace,
+                _ => continue,
+            };
+            if !fit.is_complete() {
+                left_out::replace_file(&mut view, &layer, &fit.document);
+            }
+        }
+        view
     }
 
     /// The refusal of a value that somebody wants to write into a project's

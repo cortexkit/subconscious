@@ -513,13 +513,12 @@ async fn config_cards_need_a_surface_that_checks_what_a_yes_is_for() {
     fixture.stop().await;
 }
 
-/// A yes counts for the whole file. A setting that no part declares would not
-/// be on the card, so the file isn't asked about at all.
+/// A wrong value still refuses the whole file, even beside an unknown setting.
 #[tokio::test]
-async fn config_a_file_with_an_undeclared_setting_gets_no_question() {
+async fn config_a_file_with_a_wrong_value_beside_an_unknown_setting_gets_no_question() {
     let fixture = rig().await;
     let counter = prompts(&fixture);
-    std::fs::write(file(&fixture, "a"), b"{\"limit\":4,\"hidden\":true}").unwrap();
+    std::fs::write(file(&fixture, "a"), b"{\"limit\":false,\"hidden\":true}").unwrap();
     let planned = ask(
         &fixture,
         ConfigControlRequest::Plan {

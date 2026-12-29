@@ -60,14 +60,16 @@ fn prefetch_with(
         }
     };
     let result = with_test_listener(Arc::new(listener), || {
-        source.prefetch_install_on(
-            [Component::Claustrum].into_iter(),
-            root.path(),
-            &inventory,
-            &|| false,
-            |_| (),
-            |_| 4,
-        )
+        source
+            .prefetch_install_on(
+                [Component::Claustrum].into_iter(),
+                root.path(),
+                &inventory,
+                &|| false,
+                |_| (),
+                |_| Some(4),
+            )
+            .map(|_| ())
     });
     let reported = reported.lock().unwrap().clone();
     (result, reported)
@@ -150,7 +152,7 @@ fn later_components_download_ahead_but_report_in_order_and_damage_retries_only_i
             &inventory,
             &|| false,
             |component| crate::setup::presentation::working(component, "downloading"),
-            |_| 4,
+            |_| Some(4),
         )
     })
     .unwrap();

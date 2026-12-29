@@ -182,7 +182,11 @@ impl SetupBackend {
         }
 
         // Everything is downloaded and checked before a file changes.
-        self.prefetch_install_transactions(&work.groups, stopping)?;
+        self.prefetch_install_transactions(
+            &work.groups,
+            stopping,
+            components::PrefetchInstall::Required,
+        )?;
         let mut mcp = match self.fetch_local_mcp(work.local_mcp) {
             Ok(fetched) => fetched,
             Err(reason) => {

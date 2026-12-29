@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.45
+
+- `ModuleHandler::presence_result` receives the service's verdict on a presence answer without blocking the connection.
+
 ## 0.52.44
 
 - On Windows a connection to the service waits a moment while its pipe is busy. Two programs that connected at the same instant could be told that the service isn't there.

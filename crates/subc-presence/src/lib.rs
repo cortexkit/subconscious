@@ -105,7 +105,7 @@ pub(crate) fn local_authentication_outcome(success: bool, error: Option<(&str, i
 /// capital letter and its closing period or question mark there. A first word
 /// with more capitals, like a product's name, stays as it is.
 ///
-/// Linux and Windows show a text as a sentence of its own, unchanged.
+/// Linux and Windows show a text as a sentence of its own, see [`own_sentence`].
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn reason_behind_program_name(text: &str) -> String {
     let text = text.strip_suffix(['.', '?']).unwrap_or(text);
@@ -119,6 +119,21 @@ pub(crate) fn reason_behind_program_name(text: &str) -> String {
     }
     let mut rest = text.chars();
     let first = rest.next().into_iter().flat_map(char::to_lowercase);
+    first.chain(rest).collect()
+}
+
+/// `text` as the sentence that Windows and Linux show by itself. A caller may
+/// have written it to go on behind the words of macOS ("approve a request
+/// …"), so it gets its capital letter here. A first word with a capital or
+/// another sign in it, like a program's name or path, stays as it is.
+#[cfg(any(windows, target_os = "linux", test))]
+pub(crate) fn own_sentence(text: &str) -> String {
+    let word = text.split(char::is_whitespace).next().unwrap_or_default();
+    if !word.chars().all(char::is_lowercase) {
+        return text.to_owned();
+    }
+    let mut rest = text.chars();
+    let first = rest.next().into_iter().flat_map(char::to_uppercase);
     first.chain(rest).collect()
 }
 
@@ -350,6 +365,26 @@ mod tests {
             ("", ""),
         ] {
             assert_eq!(reason_behind_program_name(text), reason);
+        }
+    }
+
+    #[test]
+    fn windows_and_linux_show_a_sentence_with_its_capital_letter() {
+        for (text, sentence) in [
+            (
+                "approve a request from Notes: delete a note (requested by Alfonso)",
+                "Approve a request from Notes: delete a note (requested by Alfonso)",
+            ),
+            (
+                "Update the CortexKit service",
+                "Update the CortexKit service",
+            ),
+            ("über alles entscheiden", "Über alles entscheiden"),
+            ("ck-example wants to start", "ck-example wants to start"),
+            ("~/bin/ck wants to start", "~/bin/ck wants to start"),
+            ("", ""),
+        ] {
+            assert_eq!(own_sentence(text), sentence);
         }
     }
 

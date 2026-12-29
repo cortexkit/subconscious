@@ -61,6 +61,7 @@ definitions! {
     RECOVERY_NOT_SET_UP, "recovery_not_set_up", SETTINGS, "The account has no recovery key, so its backup cannot be opened here.";
     RECOVERY_UNAVAILABLE, "recovery_unavailable", OTHER, "The vault could not check the recovery key.";
     RECOVERY_UNREACHABLE, "recovery_unreachable", CONNECTION, "The account service could not be reached to check the recovery key.";
+    REMOVE_LOST_COMPUTER, "remove_lost_computer", SIGN_IN, "The backup does not say which computer it came from, so the person may have to remove the old computer from the account.";
     REMOVE_LOST_UNAVAILABLE, "remove_lost_unavailable", SIGN_IN, "The lost computer must be removed under Computers before this version can restore its backup.";
     RESTORE_DATA_MOVED, "restore_data_moved", DISK, "The data folder has moved since the restore. Nothing was moved. Put the setting back, then try again.", [MODULE];
     RESTORE_INTERRUPTED, "restore_interrupted", OTHER, "The restore worker is no longer running and did not report an outcome.";

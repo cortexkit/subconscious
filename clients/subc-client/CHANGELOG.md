@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.32.2
+
+- A restore's status has `backup_made_at_ms`, the time of the backup that comes back.
+
 ## 0.32.1
 
 - `@cortexkit/subc-client/consumer` is an entry for programs that only call the service. It leaves out `SubcProvider` and

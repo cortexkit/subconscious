@@ -958,12 +958,30 @@ impl<'a> OwnerGuard<'a> {
         Ok(self.state.store.usable()?)
     }
 
+    /// Reuse the in-memory admission projection after a caller checks the
+    /// store. The owner lock excludes a publisher, and a change to the checked
+    /// store or to admission inputs makes the current guard publish again.
+    fn with_checked_admission<T>(&self, read: impl FnOnce(&admission::AdmissionCache) -> T) -> T {
+        if !self.changed
+            && !self
+                .owner
+                .projection_stale
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            if let Ok(published) = self.owner.published.read().map(|view| Arc::clone(&view)) {
+                return read(&published.admission);
+            }
+        }
+        read(&admission::AdmissionCache::from_state(self))
+    }
+
     /// A release that publishes nothing must leave the published views as a new
-    /// publication would make them. Every test with an owner checks this.
+    /// publication would make them. Tests check this except when measuring cost.
     #[cfg(test)]
     fn assert_published(&self, published: &Published) {
-        // A failing test may have stopped halfway through a change.
-        if std::thread::panicking() {
+        // A failing test may have stopped halfway through a change. A cost
+        // measurement must not count this test-only rebuild as production work.
+        if std::thread::panicking() || crate::registration_cost::measuring() {
             return;
         }
         let state = &*self.state;
@@ -1008,6 +1026,7 @@ impl<'a> OwnerGuard<'a> {
     fn publish(&mut self) {
         #[cfg(test)]
         {
+            crate::registration_cost::count(|cost| cost.projections += 1);
             self.owner
                 .projection_builds
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1728,11 +1747,15 @@ impl RuntimeOwner {
         // The owner's state comes before the forwarding lock: lowering a
         // first-party mark takes the forwarding lock under it.
         crate::forwarding::assert_forwarding_unlocked("the configuration owner's state");
+        #[cfg(test)]
+        let waiting = crate::registration_cost::time(crate::registration_cost::Stage::OwnerWait);
         let turn = self.turn();
         let state = self.inner.lock().map_err(|_| {
             GateError::new("config_unavailable", "configuration owner lock is poisoned")
         })?;
         drop(turn);
+        #[cfg(test)]
+        drop(waiting);
         let mut guard = OwnerGuard::new(state, self);
         // The test seam only arms a backend failure; nothing published reads it.
         #[cfg(feature = "test-support")]
@@ -1924,9 +1947,13 @@ impl RuntimeOwner {
             .project_settings_enabled()
             .then(|| std::sync::Arc::new(super::project_layers::ProjectLayerSchema::new(schema)));
         let mut state = self.lock()?;
-        if state.store.status().state == StoreState::StoreMissing
-            || state.store.status().state == StoreState::StoreUnverified
-        {
+        // A transient read error does not put the store in recovery. A later
+        // get or delivery still checks authority independently of declaration.
+        let _ = state.store_read(ConfigStore::check);
+        if matches!(
+            state.store.loaded_admission_state().0,
+            StoreState::StoreMissing | StoreState::StoreUnverified
+        ) {
             return Err(GateError::new(
                 "config_gated",
                 "configuration store is in recovery",

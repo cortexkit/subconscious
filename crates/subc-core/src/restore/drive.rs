@@ -596,20 +596,18 @@ impl Worker<'_> {
             })
             .await?;
         }
-        let (code, group) = match row.module.as_str() {
-            "callosum" if !self.plan.this_computer => ("pair_phone", "sign_in"),
-            "cingulate" => ("look_at_permissions", "permission"),
-            _ => return Ok(()),
-        };
-        let task = RestoreTodoRow {
-            id: task_id(&format!("{}\n{code}", self.run)),
-            module: super::CAUSE_OWNER.into(),
-            code: code.into(),
-            group: CauseGroup::from(group),
-            values: BTreeMap::new(),
-            done: false,
-        };
-        self.add_tasks(vec![task]).await
+        let tasks = follow_up(&row.module, &self.plan)
+            .iter()
+            .map(|(code, group)| RestoreTodoRow {
+                id: task_id(&format!("{}\n{code}", self.run)),
+                module: super::CAUSE_OWNER.into(),
+                code: (*code).into(),
+                group: CauseGroup::from(*group),
+                values: BTreeMap::new(),
+                done: false,
+            })
+            .collect();
+        self.add_tasks(tasks).await
     }
 
     /// A list of tasks that the service doesn't take is no reason to undo a restore.
@@ -824,6 +822,22 @@ async fn command(
         return Err(bad_answer());
     }
     Ok(answer)
+}
+
+/// What is left to do for the person after a module runs with the backup's data.
+pub(super) fn follow_up(module: &str, plan: &Plan) -> &'static [(&'static str, &'static str)] {
+    match module {
+        "callosum" if plan.this_computer => &[],
+        // The backup doesn't say which computer it came from, so nothing could remove that
+        // computer from the account. It may still be there.
+        "callosum" if plan.lost.is_none() => &[
+            ("pair_phone", "sign_in"),
+            ("remove_lost_computer", "sign_in"),
+        ],
+        "callosum" => &[("pair_phone", "sign_in")],
+        "cingulate" => &[("look_at_permissions", "permission")],
+        _ => &[],
+    }
 }
 
 pub(super) fn removal_unavailable() -> Refusal {

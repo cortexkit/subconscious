@@ -1,0 +1,64 @@
+--- a/server/filestore.go
++++ b/server/filestore.go
+@@ -189,6 +189,7 @@
+ 	ageChkTime  int64       // When the message expiration is scheduled to run.
+ 	recovering  bool        // Timers, schedules, TTLs etc won't fire while set.
+ 	syncTmr     *time.Timer
++	syncSoon    atomic.Bool // Whether syncRecent is about to run.
+ 	syncMu      sync.Mutex // Serializes background and explicit block syncs.
+ 	cfg         FileStreamInfo
+ 	fcfg        FileStoreConfig
+@@ -8316,6 +8317,35 @@
+ 		return fd.Close()
+ 	}
+ 	return nil
++}
++
++// BlockSyncs counts how often this process has asked the system to put written messages on
++// the disk itself.
++func BlockSyncs() uint64 { return blockSyncs.Load() }
++
++var blockSyncs atomic.Uint64
++
++// syncRecent puts what was written in the last second on the disk itself. syncBlocks does
++// that only once in SyncInterval, two minutes, and a power cut loses everything since.
++func (fs *fileStore) syncRecent() {
++	fs.syncSoon.Store(false)
++	if fs.isClosed() {
++		return
++	}
++	fs.mu.RLock()
++	blks := append([]*msgBlock(nil), fs.blks...)
++	fs.mu.RUnlock()
++	for _, mb := range blks {
++		mb.mu.Lock()
++		if !mb.closed && mb.werr == nil && mb.needSync {
++			blockSyncs.Add(1)
++			// An error leaves the mark, so that syncBlocks tries again and reports it.
++			if mb.syncFile() == nil {
++				mb.needSync = false
++			}
++		}
++		mb.mu.Unlock()
++	}
+ }
+ 
+ // Sync msg and index files as needed. This is called from a timer.
+@@ -8922,6 +8952,7 @@
+ 
+ 	// Check if we are in sync always mode.
+ 	if mb.fs.syncAlways.Load() {
++		blockSyncs.Add(1)
+ 		if err = mb.mfd.Sync(); err != nil {
+ 			mb.werr = err
+ 			assert.Unreachable("Filestore msg block encountered sync error", map[string]any{
+@@ -8934,6 +8965,9 @@
+ 		}
+ 	} else {
+ 		mb.needSync = true
++		if mb.fs.syncSoon.CompareAndSwap(false, true) {
++			time.AfterFunc(time.Second, mb.fs.syncRecent)
++		}
+ 	}
+ 
+ 	// Check for additional writes while we were writing to the disk.

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.12
+
+- Each module in the Modules menu has a dot in front of its name: a full green one when it runs, a half yellow one when it starts, stops or has a problem, a red one with an exclamation mark when it doesn't work, and a grey ring when it is off or its state isn't known.
+- The first line of the menu keeps the number of modules when something is wrong and adds how many have a problem. A module that you just started, restarted or stopped here no longer counts as one.
+- The menu requires `subc-os` 0.1.101, the version already used by the workspace.
+
 ## 0.1.11
 
 - The menu shows the CortexKit logo. On macOS, it matches the other menu bar icons even when it shows a blue update dot or an orange attention mark.

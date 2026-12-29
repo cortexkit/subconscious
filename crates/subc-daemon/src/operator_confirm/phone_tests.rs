@@ -13,6 +13,9 @@ use subc_protocol::{
 mod answer_at_tests;
 #[path = "any_device_tests.rs"]
 mod any_device_tests;
+#[path = "presence_result_tests.rs"]
+mod presence_result_tests;
+pub(super) use presence_result_tests::result;
 
 const DEVICE: &str = "0123456789abcdef0123456789abcdef";
 const SUMMARY: &str = "Apply the workspace changes";
@@ -104,6 +107,15 @@ impl FakePhone {
         capabilities: impl IntoIterator<Item = &'static str>,
         ready: bool,
     ) -> Self {
+        Self::register_with_ops(f, capabilities, ready, None).await
+    }
+
+    async fn register_with_ops(
+        f: &Fixture,
+        capabilities: impl IntoIterator<Item = &'static str>,
+        ready: bool,
+        control_ops: Option<Vec<String>>,
+    ) -> Self {
         let (ctx, mut rx) = ctx(42, 8);
         f.supervisor
             .set_reserved_nonce("callosum", "phone-nonce".into());
@@ -122,7 +134,7 @@ impl FakePhone {
             resume_token: None,
             manifest,
             protocol_ver: PROTOCOL_VERSION,
-            control_ops: None,
+            control_ops,
             launch_nonce: Some("phone-nonce".into()),
         };
         assert!(f

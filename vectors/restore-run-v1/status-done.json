@@ -3,6 +3,7 @@
   "prior_undo_confirmed_at_ms": 1798290000000,
   "recent": [
     {
+      "backup_made_at_ms": 1798289940000,
       "changed": true,
       "ended_at_ms": 1798290180000,
       "lost": {
@@ -16,6 +17,7 @@
   ],
   "run": {
     "alive": false,
+    "backup_made_at_ms": 1798289940000,
     "can": [
       "undo",
       "dismiss"

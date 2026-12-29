@@ -394,6 +394,20 @@ A decision after replacement advances `counts_since_ms` past the reported
 take back the computer with either value of `same_key`; with a different key,
 the question warns them to remove the replacement from their account first.
 
+What a module does with its own data after a computer is used again depends on
+`same_key`, which Connected Devices passes on (`callosum.replacement_read` and
+`callosum.replacement_watch`). Don't infer it from a missing name or from clocks.
+
+- **`same_key: true`: the computer takes its own place back.** It has the machine
+  id, the device key and the hub membership that it had before. A module keeps
+  its data and ends whatever it held back. It then catches up with the hub from
+  its own last position. The copy wrote under the same machine id in the
+  meantime, so records of this computer that the module never wrote are expected
+  and apply like any other. A module takes over the hub's counts before it writes.
+- **Any other replacement: the computer comes back as a new one.** Its former
+  Fonsos belong to the computer that replaced it. What is local, such as folders
+  and approvals for a project, stays and applies again once the project is known.
+
 The computer hold comes before a restore hold: `supervisor.list` reports
 `stopped.code` of `copied_computer`, `replaced_computer` or `computer_needs_sign_in`
 for the parts that are held; `catalog.list` reports `stopped` and not ready.
@@ -606,7 +620,10 @@ an update or Setup may go on: it can be what repairs the service.
 - `run` is the running restore, or the newest one that still needs a decision.
   It carries `run`, `state`, `lost: {name, this_computer}`, `started_at_ms`,
   `confirmed_at_ms`, `ended_at_ms?`, `expires_at_ms`, `step?: {phase, module?}`,
-  `changed`, `lost_removed`, `alive`, `can`, `modules`, `causes` and `summary?`.
+  `changed`, `lost_removed`, `alive`, `can`, `modules`, `causes`, `summary?` and
+  `backup_made_at_ms?` (since 0.82.2). The last one is the time of the backup that the
+  person confirmed. Use it to name the backup when `lost` has no name; without it,
+  say no day. It isn't `started_at_ms`, which is when the restore began.
   Its display state is `running`, `stopped`, `partial`, `done`, `undone` or
   `expired`. `changed` and `lost_removed` are facts from the service's record;
   use them to say what has changed. `alive` says that a driver is
@@ -625,11 +642,15 @@ an update or Setup may go on: it can be what repairs the service.
   plain sentence for readers that don't use causes.
 - `recent` is the newest ten ended runs, newest first. Each row has `run`,
   `state`, `lost: {name}`, `started_at_ms`, `ended_at_ms`, `changed` and
-  `lost_removed`. No row in status or watch includes a plan or the raw log.
+  `lost_removed`, and `backup_made_at_ms` while the service still keeps the whole run. No row in status or watch includes a plan or the raw log.
 - `todo` is `{run, rows}` with rows `{id, module, code, group, values, done}`.
   Confirming a new restore puts the list of the earlier one away.
   The code, group and typed values follow the same rules as causes; a row
-  belongs to a module of the plan or to `ck`. Each row must carry a valid group. A client can
+  belongs to a module of the plan, or to `ck`, the command-line program. Each row must carry a valid group.
+  The rows of `ck` are listed in `causes-ck.json`; `remove_lost_computer`
+  (`sign_in`, no values) comes when the backup doesn't say which computer it came
+  from, so that nothing could remove that computer from the account. It leads to
+  the account's computers, and the person marks it. A client can
   mark a row with `restore.todo {id, done}`. The registered Connected Devices
   module can call `restore.status`, `restore.watch` and `restore.todo` for
   paired phones, including marking any row. Every other registered module can
@@ -3941,6 +3962,11 @@ request. Even when the routine shortcut allows trusted phones to confirm
 declared operations without a prompt, paired desktop routes still require a
 signed approval.
 
+With [`presence-result/v1`](#presence-results), the result of a device-route
+answer uses the `device` from the daemon's request, not from the reply. The
+same applies to reviews on a paired device's route and directed questions
+about a new approval key.
+
 #### Review on a paired device's route
 
 For a review, the same ready, verified `callosum` registration must advertise
@@ -4024,6 +4050,29 @@ that needs a prompt and cannot use a ready paired-device relay is refused with
 are asked. If nobody answers in time, the result is `timeout`, not
 `provider_stuck`. The old OS prompt's late answer does not count, and a local
 prompt does not join a question that is already open on the devices.
+
+#### Presence results
+
+When a ready, verified `callosum` advertises `presence-result/v1` in
+`capabilities.provides`, the daemon sends a best-effort channel-0 `PUSH` on
+that connection after deciding whether an answer counted. This applies to
+`presence.request` and `presence.review_answer` replies, not the `consent/v1`
+settings cards. For an any-device request, `device` comes from the reply:
+
+```json
+{"op":"presence.result","request_id":"<presence.request ID>","device":"<32 lowercase hex digits>","counted":true}
+```
+
+`counted: true` means the daemon took the device's yes or no. With
+`counted: false`, `causes` contains at least one entry from `subc`:
+`approval_key_waits`, `approval_key_unknown`, `approval_proof_invalid`, or
+`answered_elsewhere` if the request had already been decided or ended. There
+is no `causes` member for a counted answer and no summary, key or proof in the
+push. No result is sent for a malformed or unavailable reply, a reply without
+an identifiable device, or a request that ends without an answer. After the
+RPC is cancelled or expires, new replies on it are ignored; a reply already
+accepted on that RPC can still get `answered_elsewhere`. Delivery is not
+retried, so a missing push does not tell the module whether the answer counted.
 
 #### Review on a local route
 

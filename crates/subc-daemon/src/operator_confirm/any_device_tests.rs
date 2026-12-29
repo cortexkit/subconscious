@@ -1,10 +1,20 @@
 use super::*;
 use std::collections::BTreeMap;
+use subc_protocol::session::PRESENCE_RESULT_CAPABILITY;
 
 const ASKING_MODULE: &str = "workspace-tools";
 
 async fn register(f: &Fixture) -> FakePhone {
     FakePhone::register_with(f, [ANY_DEVICE_PRESENCE_CAPABILITY], true).await
+}
+
+async fn register_with_results(f: &Fixture) -> FakePhone {
+    FakePhone::register_with(
+        f,
+        [ANY_DEVICE_PRESENCE_CAPABILITY, PRESENCE_RESULT_CAPABILITY],
+        true,
+    )
+    .await
 }
 
 fn remote_reply(corr: u64, outcome: PresenceOutcome) -> Frame {
@@ -264,7 +274,7 @@ async fn any_device_local_first_withdraws_remote_and_discards_late_reply() {
     let (logs, _guard) = crate::test_logs::start_capture("subc_daemon::operator_confirm");
     let (provider, mut events) = Stepped::new();
     let f = Fixture::new(Arc::new(provider.clone()), OperatorLimits::default());
-    let mut relay = register(&f).await;
+    let mut relay = register_with_results(&f).await;
     let mut asker = f.module(ASKING_MODULE, 43, "nonce").await;
     assert!(f.request(&asker, 7, SUMMARY).await.is_empty());
     assert!(matches!(event(&mut events).await, Event::Shown(_)));
@@ -307,6 +317,43 @@ async fn any_device_local_first_withdraws_remote_and_discards_late_reply() {
 }
 
 #[tokio::test]
+async fn presence_result_reports_a_queued_yes_that_loses_to_a_local_no() {
+    let (provider, mut events) = Stepped::new();
+    let f = Fixture::new(Arc::new(provider.clone()), OperatorLimits::default());
+    let mut relay = register_with_results(&f).await;
+    let mut asker = f.module(ASKING_MODULE, 43, "nonce").await;
+    assert!(f.request(&asker, 7, SUMMARY).await.is_empty());
+    assert!(matches!(event(&mut events).await, Event::Shown(_)));
+    let offer = relay.request().await;
+    let confirms = f.forwarding.operator_confirms();
+    let id = confirms.lock().prompt.as_ref().unwrap().request.id;
+
+    // Queue the accepted reply, then settle the local answer before the remote
+    // worker is polled again. No scheduler timing decides which answer wins.
+    let reply = remote_reply(offer.header.corr, PresenceOutcome::Verified);
+    assert!(matches!(
+        f.forwarding
+            .complete_module_control_rpc(
+                relay.ctx.connection_id,
+                offer.header.corr,
+                Some("presence.request"),
+                crate::forwarding::ModuleControlRpcOutcome::RawResponse(reply.body),
+            )
+            .unwrap(),
+        crate::forwarding::ModuleControlRpcCompletion::Settled
+    ));
+    confirms.returned(id, ProviderResult::Declined.into());
+    provider.answer(ProviderResult::Declined);
+
+    assert_reason(&receive(&mut asker.rx).await, "person");
+    let verdict = result(&mut relay.rx).await;
+    assert!(!verdict.counted);
+    assert_eq!(verdict.request_id, body(&offer)["request_id"]);
+    assert_eq!(verdict.device, DEVICE);
+    assert_eq!(verdict.causes.unwrap().first().code, "answered_elsewhere");
+}
+
+#[tokio::test]
 async fn any_device_remote_first_withdraws_local_and_discards_late_reply() {
     for (outcome, local) in [
         (PresenceOutcome::Verified, ProviderResult::Declined),
@@ -322,7 +369,7 @@ async fn any_device_remote_first_withdraws_local_and_discards_late_reply() {
                 .unwrap()
                 .with_activity_ledger(dir.path(), "test".into()),
         );
-        let mut relay = register(&f).await;
+        let mut relay = register_with_results(&f).await;
         let mut asker = f.module(ASKING_MODULE, 43, "nonce").await;
         let (reader, mut activity) = ctx(44, 8);
         assert!(f
@@ -349,6 +396,10 @@ async fn any_device_remote_first_withdraws_local_and_discards_late_reply() {
             assert_reason(&decision, "person");
             assert!(body(&decision)["detail"].get("device").is_none());
         }
+        let verdict = result(&mut relay.rx).await;
+        assert!(verdict.counted);
+        assert_eq!(verdict.request_id, body(&outbound)["request_id"]);
+        assert_eq!(verdict.device, DEVICE);
         assert_eq!(
             event(&mut events).await,
             Event::Withdraw("answered_on_device".into())
@@ -444,7 +495,7 @@ async fn any_device_unavailable_or_malformed_reply_leaves_local_prompt() {
         let (provider, mut events) =
             Controlled::new(ProviderResult::Approved, false, false, Duration::ZERO);
         let f = Fixture::new(Arc::new(provider.clone()), OperatorLimits::default());
-        let mut relay = register(&f).await;
+        let mut relay = register_with_results(&f).await;
         let mut asker = f.module(ASKING_MODULE, 43, "nonce").await;
         assert!(f.request(&asker, 7, SUMMARY).await.is_empty());
         assert!(matches!(event(&mut events).await, Event::Shown(_)));
@@ -470,6 +521,7 @@ async fn any_device_unavailable_or_malformed_reply_leaves_local_prompt() {
         provider.release();
         assert!(still_pending, "a non-answer must not decide the request");
         assert_confirmed(&receive(&mut asker.rx).await);
+        assert!(relay.rx.try_recv().is_err());
         assert_audit(
             &logs.lock().unwrap(),
             "asked",

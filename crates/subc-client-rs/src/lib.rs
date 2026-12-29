@@ -183,8 +183,9 @@ pub use subc_protocol::{
     },
     session::{
         AnyDevicePresenceRequest, HealthReport, HealthStatus, PresenceOutcome, PresenceReply,
-        PresenceRequest, ANY_DEVICE_PRESENCE_CAPABILITY, PRESENCE_REQUEST_CAPABILITY,
-        PRESENCE_REQUEST_OP, PRESENCE_REQUEST_WORDS_CAPABILITY,
+        PresenceRequest, PresenceResult, ANY_DEVICE_PRESENCE_CAPABILITY,
+        PRESENCE_REQUEST_CAPABILITY, PRESENCE_REQUEST_OP, PRESENCE_REQUEST_WORDS_CAPABILITY,
+        PRESENCE_RESULT_CAPABILITY,
     },
     AdmissionClass, MachineId, SUBC_PROTOCOL_CRATE_VERSION,
 };
@@ -2600,6 +2601,11 @@ pub trait ModuleHandler: Send + Sync + 'static {
         (self.presence_review_request(request, cancel).await, None)
     }
 
+    /// Observe the service's verdict on a presence answer. Advertise
+    /// [`PRESENCE_RESULT_CAPABILITY`] to opt in. Delivery is best effort, and
+    /// the callback runs off the connection reader.
+    async fn presence_result(&self, _result: PresenceResult) {}
+
     /// Atomically apply a complete view, or leave the previous view intact and
     /// return secret-free NACK reasons. Readiness is included in a successful
     /// return. Runs off the reader; health and drain hooks remain independent.
@@ -3621,6 +3627,10 @@ fn handle_control_push<H>(
 ) where
     H: ModuleHandler,
 {
+    if let Ok(result) = serde_json::from_slice::<PresenceResult>(&frame.body) {
+        dispatcher.spawn(async move { handler.presence_result(result).await });
+        return;
+    }
     match serde_json::from_slice::<ModuleControlCommand>(&frame.body) {
         Ok(ModuleControlCommand::Draining {
             reason,
@@ -7210,6 +7220,50 @@ mod module_close_tests {
         assert!(!served.handle.is_closed());
         assert!(!served.serve.is_finished());
         assert!(recorder.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn presence_result_reaches_the_handler_without_stalling_or_ending_the_connection() {
+        struct Handler(mpsc::UnboundedSender<PresenceResult>);
+
+        #[async_trait]
+        impl ModuleHandler for Handler {
+            async fn handle(&self, _ctx: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
+                HandlerOutcome::Response(body)
+            }
+
+            async fn presence_result(&self, result: PresenceResult) {
+                let slow = result.request_id == "slow";
+                self.0.send(result).unwrap();
+                if slow {
+                    std::future::pending::<()>().await;
+                } else {
+                    panic!("presence result handler panicked");
+                }
+            }
+        }
+
+        let (seen, mut results) = mpsc::unbounded_channel();
+        let mut served = serve_against_stand_in(Handler(seen)).await;
+        for id in ["slow", "panics"] {
+            let body = format!(
+                r#"{{"op":"presence.result","request_id":"{id}","device":"0123456789abcdef0123456789abcdef","counted":true,"future_member":0}}"#
+            );
+            send(&mut served.daemon, control_push(body.as_bytes())).await;
+            let result = timeout(Duration::from_secs(2), results.recv())
+                .await
+                .expect("the module must receive the verdict")
+                .unwrap();
+            assert_eq!(result.request_id, id);
+            assert!(result.counted);
+            ping_is_answered(&mut served, 43).await;
+        }
+        send(&mut served.daemon, goodbye()).await;
+        timeout(Duration::from_secs(5), &mut served.serve)
+            .await
+            .expect("the verdict handler must not hold the connection open")
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]

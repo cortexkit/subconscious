@@ -39,6 +39,40 @@ async fn request(rig: &Rig, request: impl serde::Serialize) -> Value {
     .unwrap_or_else(|_| panic!("the approver fixture did not answer: {}", rig.logs()))
 }
 
+/// Like [`request`], for a request that restarts Connected Devices. The old
+/// process can take the command and end before it writes its answer, and then only
+/// the new process can answer. The request must be one that may arrive twice.
+async fn request_across_restart(rig: &Rig, body: impl serde::Serialize) -> Value {
+    let command = rig.root.join("approver-command");
+    let response_path = rig.root.join("approver-result");
+    let registration = rig.root.join("callosum.registered");
+    let body = serde_json::to_vec(&body).unwrap();
+    let staging = rig.root.join("approver-command-staging");
+    timeout(WAIT, async {
+        loop {
+            let asked = fs::read(&registration).ok();
+            fs::write(&staging, &body).unwrap();
+            fs::rename(&staging, &command).unwrap();
+            loop {
+                if let Ok(bytes) = fs::read(&response_path) {
+                    fs::remove_file(&response_path).unwrap();
+                    return serde_json::from_slice(&bytes).unwrap();
+                }
+                // A new process has registered, and nobody has the command any more.
+                if fs::read(&registration).ok() != asked && !command.exists() {
+                    sleep(Duration::from_secs(1)).await;
+                    if !response_path.exists() {
+                        break;
+                    }
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the approver fixture did not answer: {}", rig.logs()))
+}
+
 async fn ck_status(rig: &Rig) -> Value {
     let output = isolated(env!("CARGO_BIN_EXE_ck"), rig.root.path())
         .args(["config", "status", "--json"])
@@ -122,12 +156,15 @@ async fn approver_real_service_restarts_connected_devices_with_an_empty_list_aft
     assert_eq!(request(&rig, take_over()).await["code"], COMPUTER_CHANGED);
     timeout(WAIT, async {
         loop {
-            let reply = request(&rig, take_over()).await;
+            let reply = request_across_restart(&rig, take_over()).await;
             if reply["result"] == "already_taken" {
                 assert_eq!(reply["keys"], json!([]));
                 break;
             }
-            assert_eq!(reply["code"], COMPUTER_CHANGED, "{reply}");
+            // The connection of the process that asked can end with the restart.
+            if reply.get("error").is_none() {
+                assert_eq!(reply["code"], COMPUTER_CHANGED, "{reply}");
+            }
             sleep(Duration::from_millis(20)).await;
         }
     })

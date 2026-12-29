@@ -20,7 +20,7 @@ assert os.geteuid() == 0 and UID != 0
 PASSWORD = os.environ["SUBC_POLKIT_TEST_PASSWORD"]
 ACTION = f"io.cortexkit.subc.elevate.u{UID}"
 POLICY = pathlib.Path(f"/usr/share/polkit-1/actions/{ACTION}.policy")
-SENTENCE = b"approve a request from polkit-test: literal $(x) & <write> (requested by a local program)"
+SENTENCE = b"Approve a request from polkit-test: literal $(x) & <write> (requested by a local program)"
 BINARY = sys.argv[1]
 XML = sys.stdin.read()
 CREATED = []

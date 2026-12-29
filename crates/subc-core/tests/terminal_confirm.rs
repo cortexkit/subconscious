@@ -67,6 +67,12 @@ while :; do sleep 0.02; done
     }
 
     fn ck(&self, arguments: &[&str], environment: &[(&str, &str)]) -> Run {
+        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_ck-under-test"));
+        command.args(arguments);
+        self.run(command, environment)
+    }
+
+    fn run(&self, mut command: CommandBuilder, environment: &[(&str, &str)]) -> Run {
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: 30,
@@ -75,8 +81,6 @@ while :; do sleep 0.02; done
                 pixel_height: 0,
             })
             .unwrap();
-        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_ck-under-test"));
-        command.args(arguments);
         command.env_clear();
         for (name, value) in [
             ("TERM", "xterm"),
@@ -146,6 +150,33 @@ fn a_command_that_may_ask_has_the_terminal_ready_and_leaves_it_as_it_was() {
     );
     assert_eq!(log[1], "stopped");
     assert!(run.shows_typing, "{}", run.screen);
+}
+
+#[test]
+fn a_join_that_another_program_reads_can_ask_in_its_terminal() {
+    // As `ck callosum pair` starts it: in the same terminal, with pipes.
+    let join = |stdin: &str| {
+        let rig = Rig::new();
+        let mut shell = CommandBuilder::new("/bin/bash");
+        shell.args([
+            "-c",
+            &format!(
+                "{stdin} '{}' hub join 01f1 --stream --yes-if-empty | cat",
+                env!("CARGO_BIN_EXE_ck-under-test")
+            ),
+        ]);
+        let run = rig.run(shell, &[]);
+        (rig.log(), run)
+    };
+    let (log, run) = join("sleep 2 |");
+    assert_eq!(log.len(), 2, "{log:?}\n{}", run.screen);
+    assert!(log[0].contains("--process"), "{log:?}");
+    assert_eq!(log[1], "stopped");
+    assert!(run.shows_typing);
+
+    // It reads commands from its stdin, so it must not ask there as well.
+    let (log, run) = join("");
+    assert!(log.is_empty(), "{log:?}\n{}", run.screen);
 }
 
 #[test]

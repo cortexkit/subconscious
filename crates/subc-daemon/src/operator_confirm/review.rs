@@ -235,6 +235,21 @@ impl PairedProofQuestion {
             expires_at_ms: self.expires_at_ms,
         }
     }
+
+    pub(super) fn answer_device<'a>(
+        &'a self,
+        id: &str,
+        answer: &PairedReviewDecision<'a>,
+    ) -> Option<&'a str> {
+        if answer.request_id != id || answer.digest != self.digest {
+            return None;
+        }
+        match self.device.as_deref() {
+            Some(device) if device == answer.device => Some(device),
+            None => Some(answer.device),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]

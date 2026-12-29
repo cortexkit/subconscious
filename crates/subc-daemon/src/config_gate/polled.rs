@@ -332,6 +332,9 @@ impl RuntimeOwner {
         state: &OwnerState,
         admission: &admission::AdmissionCache,
     ) -> Projection {
+        #[cfg(test)]
+        let _projection =
+            crate::registration_cost::time(crate::registration_cost::Stage::Projection);
         let store = state.store.loaded_status();
         let mut snapshot = state.observed_snapshot.clone();
         let mut status = subc_control::config::ConfigStatus::default();

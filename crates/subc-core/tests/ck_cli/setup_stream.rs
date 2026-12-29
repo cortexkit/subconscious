@@ -860,6 +860,26 @@ fn setup_synapse_full_stream_tries_the_same_version_once_when_the_nvidia_driver_
 }
 
 #[test]
+fn uninstall_removes_the_download_cache_even_when_no_programs_are_left() {
+    let fixture = SetupFixture::fresh("setup-uninstall-download-cache");
+    let index = serve_signed_index(|base| synapse_index(base, &fixture, false));
+    let cache = fixture.data_home.join("cortexkit/release-archives");
+    subc_os::create_private_directory_exclusive(&cache).unwrap();
+    fs::write(
+        cache.join("aa".repeat(32)),
+        b"a download left by a previous run",
+    )
+    .unwrap();
+
+    let output = fixture
+        .command(&index, &["setup", "--uninstall", "--yes"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(!cache.exists());
+}
+
+#[test]
 fn setup_synapse_uninstall_forgets_the_note_even_when_no_programs_are_left() {
     let fixture = SetupFixture::fresh("setup-synapse-uninstall-note");
     let index = serve_signed_index(|base| synapse_index(base, &fixture, false));

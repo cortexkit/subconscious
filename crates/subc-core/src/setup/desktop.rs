@@ -592,7 +592,7 @@ pub(super) fn install(
                 return Err(super::text::unowned_binary_refusal(&path));
             }
         }
-        let fetched = source.fetch_candidate(component, APP_ID)?;
+        let fetched = source.take_candidate(component, APP_ID)?;
         if let Some(unmet) = super::app_glibc::unmet_by(&fetched.candidate) {
             let cause = unmet.cause();
             let sentence = if intact {
@@ -635,7 +635,7 @@ pub(super) fn install(
         record(&place, source, inventory, &fetched)?;
         placed = Some(fetched);
     } else if want == Want::ListedAndDownload {
-        placed = Some(source.fetch_candidate(component, APP_ID)?);
+        placed = Some(source.take_candidate(component, APP_ID)?);
     }
     let index = source.loaded_index()?;
     if !kept {

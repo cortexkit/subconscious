@@ -213,6 +213,7 @@ impl SetupBackend {
         )?;
         if !expected {
             self.artifacts = ReleaseArtifactSource::current();
+            self.artifacts.use_archive_cache(self.inventory.manifest());
         }
         Ok(())
     }
@@ -363,10 +364,22 @@ impl SetupBackend {
                 choice,
             );
         }
+        let mut downloaded_ahead = false;
         if removals.is_empty() {
             self.prepare_apply(plan)?;
+            if !uninstall {
+                downloaded_ahead = self.prefetch_install_transactions(
+                    &groups,
+                    stopping,
+                    components::PrefetchInstall::IfParallel,
+                )?;
+            }
         } else {
-            self.prefetch_install_transactions(&groups, stopping)?;
+            self.prefetch_install_transactions(
+                &groups,
+                stopping,
+                components::PrefetchInstall::Required,
+            )?;
             self.execute_component_removals(
                 &removals,
                 super::super::upgrade_executor::RESTART_COMPLETION_TIMEOUT,
@@ -429,14 +442,16 @@ impl SetupBackend {
                 }
                 continue;
             };
-            self.active_part = Some(component);
-            super::super::presentation::working(
-                component,
-                super::super::presentation::working_phrase(&operations),
-            );
             let installs_program = operations
                 .iter()
                 .any(|operation| matches!(operation, SetupOperation::InstallComponent { .. }));
+            self.active_part = Some(component);
+            let phrase = if downloaded_ahead && installs_program {
+                "starting".into()
+            } else {
+                super::super::presentation::working_phrase(&operations)
+            };
+            super::super::presentation::working(component, phrase);
             if let Some(choice) = &choice {
                 if installs_program && !choice.installed.contains(&component) {
                     if let Some(need) = components::component_needs(component)
@@ -843,6 +858,7 @@ impl SetupBackend {
             super::super::index_publication::uninstall_remaining_index(&mut self.inventory)?;
             super::super::synapse::forget_unsupported_on_disk(&mut self.inventory)?;
             self.forget_waiting_app();
+            self.finish_download_cache(true);
             return Ok(());
         }
         self.confirm_live_setup_start()?;
@@ -852,6 +868,7 @@ impl SetupBackend {
         }
         super::super::index_publication::prune(self.inventory.manifest());
         super::super::menu_lifecycle::setup(&self.paths.binary_home, &self.inventory);
+        self.finish_download_cache(false);
         Ok(())
     }
 
@@ -879,7 +896,8 @@ impl SetupBackend {
         &mut self,
         groups: &BTreeMap<Component, Vec<SetupOperation>>,
         stopping: &dyn Fn() -> bool,
-    ) -> Result<(), String> {
+        mode: components::PrefetchInstall,
+    ) -> Result<bool, String> {
         let components = Component::ALL.into_iter().filter(|component| {
             groups.get(component).is_some_and(|operations| {
                 operations
@@ -887,7 +905,7 @@ impl SetupBackend {
                     .any(|op| matches!(op, SetupOperation::InstallComponent { .. }))
             })
         });
-        self.artifacts.prefetch_install(
+        let downloaded_ahead = self.artifacts.prefetch_install(
             components,
             &self.paths.binary_home,
             &self.inventory,
@@ -896,9 +914,11 @@ impl SetupBackend {
                 self.active_part = Some(component);
                 super::super::presentation::working(component, "downloading");
             },
+            mode,
         )?;
         self.active_part = None;
-        check_stop(stopping)
+        check_stop(stopping)?;
+        Ok(downloaded_ahead)
     }
 
     fn execute_component_removals(
@@ -1629,6 +1649,10 @@ fn stable_observation(mut observed: SetupObserved) -> SetupObserved {
 #[cfg(all(test, unix))]
 #[path = "journal_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+#[path = "download_ahead_tests.rs"]
+mod download_ahead_tests;
 
 #[cfg(all(test, unix))]
 mod explicit_start_tests {

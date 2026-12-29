@@ -4,7 +4,7 @@
 
 use std::{
     ffi::{OsStr, OsString},
-    io,
+    io::{self, IsTerminal},
     path::PathBuf,
 };
 
@@ -13,6 +13,7 @@ use cortexkit_causes::Started;
 use subc_core::causes::{self, hub};
 use subc_core::setup::presentation::{plain, SetupStream, StreamQuestion};
 
+use super::super::ck_terminal_confirm;
 use super::{
     before,
     join::{self, Front, IdChange, Name, Report, Step, Stop},
@@ -79,6 +80,12 @@ pub(in super::super) async fn invocation(argv: &[OsString], ckni: bool) -> Optio
     let Some(request) = request else {
         return refuse(refusal::bad_args());
     };
+    // `ck callosum pair` starts this in its own terminal, and polkit asks only in
+    // the terminal of the process that sent the request. If stdin is the terminal,
+    // the reader below would take what the person types for the password.
+    if !io::stdin().is_terminal() {
+        ck_terminal_confirm::prepare_for_request();
+    }
     listen(&stream);
     let connected = match super::discover_connection_file(subc.as_deref()) {
         Ok(file) => CkClient::connect(file).await,
@@ -103,6 +110,7 @@ pub(in super::super) async fn invocation(argv: &[OsString], ckni: bool) -> Optio
             FAILED
         }
     };
+    ck_terminal_confirm::finish();
     Some(stream.finish(code))
 }
 
@@ -111,12 +119,18 @@ pub(in super::super) async fn invocation(argv: &[OsString], ckni: bool) -> Optio
 fn listen(stream: &SetupStream) {
     let reader = stream.clone();
     std::thread::spawn(move || {
-        reader.read_commands(io::stdin().lock(), true, |_| std::process::exit(130));
+        reader.read_commands(io::stdin().lock(), true, |_| {
+            ck_terminal_confirm::finish();
+            std::process::exit(130)
+        });
     });
     let interrupted = stream.clone();
     tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
-            interrupted.interrupt(|| std::process::exit(130));
+            interrupted.interrupt(|| {
+                ck_terminal_confirm::finish();
+                std::process::exit(130)
+            });
         }
     });
 }

@@ -1420,16 +1420,20 @@ impl SetupBackend {
         vault_ready: impl FnMut() -> Result<(), String>,
     ) -> Result<(), SetupApplyError> {
         if plan.checks_program_files() {
-            return self
-                .apply_program_repair_plan(plan, request)
-                .map_err(SetupApplyError::Step);
+            self.start_download_cache();
+            self.apply_program_repair_plan(plan, request)
+                .map_err(SetupApplyError::Step)?;
+            self.finish_download_cache(false);
+            return Ok(());
         }
         if let Some(outcome) = self.removal_preflight(plan) {
             return Err(SetupApplyError::Blocked(outcome));
         }
         self.apply_authorized_plan(plan, request, vault_ready, None)?;
         self.finish_apply(plan, request)
-            .map_err(SetupApplyError::Step)
+            .map_err(SetupApplyError::Step)?;
+        self.finish_download_cache(request.uninstall);
+        Ok(())
     }
 
     /// Apply a confirmed module selection against the observation that produced the plan.
@@ -1482,7 +1486,24 @@ impl SetupBackend {
                 stopping,
                 installed,
             }),
-        )
+        )?;
+        self.finish_download_cache(false);
+        Ok(())
+    }
+
+    fn start_download_cache(&mut self) {
+        if let Some(cache) = self.inventory.archive_cache() {
+            cache.prune();
+            self.artifacts.use_archive_cache(self.inventory.manifest());
+        }
+    }
+
+    fn finish_download_cache(&self, uninstall: bool) {
+        if let Some(cache) = self.inventory.archive_cache() {
+            if uninstall || self.finished_everything() {
+                cache.remove();
+            }
+        }
     }
 
     fn apply_authorized_plan(
@@ -1492,6 +1513,9 @@ impl SetupBackend {
         vault_ready: impl FnMut() -> Result<(), String>,
         mut choice: Option<ChoiceApply<'_>>,
     ) -> Result<(), SetupApplyError> {
+        if !request.uninstall {
+            self.start_download_cache();
+        }
         if let Some(key_path) = &request.claustrum_key_path {
             self.paths.claustrum_key_path = Some(key_path.clone());
         }

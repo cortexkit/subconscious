@@ -54,40 +54,34 @@ pub(super) fn record_served_view(
     connection: ConnectionId,
     reply: &ConfigGetReply,
 ) -> bool {
-    if state.delivery.refused_gets.contains_key(&connection) {
-        state.delivery.refused_gets.remove(&connection);
-    }
+    let records = state.receipt_records();
+    records.refused_gets.remove(&connection);
     if let Some(view) = reply.pending.as_ref().or(reply.active.as_ref()) {
-        if state.delivery.first_view(connection).is_none() {
-            state.delivery.note_first_view(connection, view);
-        }
+        records
+            .first_views
+            .entry(connection)
+            .or_insert_with(|| std::sync::Arc::new(view.clone()));
     }
     let vector = (
         reply.active.as_ref().map(|view| view.generation),
         reply.pending.as_ref().map(|view| view.generation),
     );
-    let vector_changed = state.delivery.served.get(&connection) != Some(&vector);
+    let vector_changed = records.served.get(&connection) != Some(&vector);
     if vector_changed {
-        state.delivery.served.insert(connection, vector);
+        records.served.insert(connection, vector);
     }
     let unstamped = reply
         .active
         .as_ref()
         .filter(|view| view.status == ConfigStatus::Unstamped);
-    let view_changed = state
-        .delivery
-        .unstamped_views
-        .get(&connection)
-        .map(AsRef::as_ref)
-        != unstamped;
+    let view_changed = records.unstamped_views.get(&connection).map(AsRef::as_ref) != unstamped;
     if view_changed {
         if let Some(view) = unstamped {
-            state
-                .delivery
+            records
                 .unstamped_views
                 .insert(connection, std::sync::Arc::new(view.clone()));
         } else {
-            state.delivery.unstamped_views.remove(&connection);
+            records.unstamped_views.remove(&connection);
         }
     }
     vector_changed || view_changed

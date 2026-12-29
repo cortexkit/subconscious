@@ -44,14 +44,16 @@ fn approver_question(phrase: &Phrase, form: PromptForm) -> Option<String> {
             PromptForm::Reason => "start a new list of approving devices because this computer has a new identity in your account",
             PromptForm::Question => "This computer has a new identity in your account. Start its list of approving devices anew?",
         }.into()),
-        "ask_approver_key" => {
+        "ask_approver_device" | "ask_approver_key" => {
             let Value::Quote { text: name, .. } = phrase.values.get("device")? else { return None };
             let Value::String(kind) = phrase.values.get("kind")? else { return None };
+            let kind = kind.replace('_', " ");
             let Value::String(fingerprint) = phrase.values.get("fingerprint")? else { return None };
-            let tail = " If you did not expect this, choose ‘Don’t allow’.";
+            // macOS puts a full stop of its own after the reason.
+            let tail = " If you did not expect this, don’t approve it";
             Some(match form {
                 PromptForm::Reason => format!("allow “{name}” ({kind}, {fingerprint}) to approve on this computer.{tail}"),
-                PromptForm::Question => format!("Allow “{name}” ({kind}, {fingerprint}) to approve on this computer?{tail}"),
+                PromptForm::Question => format!("Allow “{name}” ({kind}, {fingerprint}) to approve on this computer?{tail}."),
             })
         }
         _ => None,
@@ -69,7 +71,8 @@ mod tests {
         let cases = [
             ("ask_add_parts", "add “Usage Limits” to CortexKit.", "Add “Usage Limits” to CortexKit?"),
             ("ask_approve_review", "approve the request from Ada’s laptop. First check that Ada’s laptop shows the same code: ABC-DEF", "Approve the request from Ada’s laptop? First check that Ada’s laptop shows the same code: ABC-DEF"),
-            ("ask_approver_key", "allow “Example Phone” (phone, 01234567) to approve on this computer. If you did not expect this, choose ‘Don’t allow’.", "Allow “Example Phone” (phone, 01234567) to approve on this computer? If you did not expect this, choose ‘Don’t allow’."),
+            ("ask_approver_device", "allow “Example Phone” (paired computer, 01234567) to approve on this computer. If you did not expect this, don’t approve it", "Allow “Example Phone” (paired computer, 01234567) to approve on this computer? If you did not expect this, don’t approve it."),
+            ("ask_approver_key", "allow “Example Phone” (phone, 01234567) to approve on this computer. If you did not expect this, don’t approve it", "Allow “Example Phone” (phone, 01234567) to approve on this computer? If you did not expect this, don’t approve it."),
             ("ask_change_level", "change the safety level from “Open” to “Balanced”. 3 settings change.", "Change the safety level from “Open” to “Balanced”? 3 settings change."),
             ("ask_control_parts", "allow up to 30 min: stop, start and replace parts of CortexKit and apply changed settings.", "Allow up to 30 min: stop, start and replace parts of CortexKit and apply changed settings?"),
             ("ask_delete_account", "delete your CortexKit account. Once the deletion starts, it can’t be undone", "Delete your CortexKit account? Once the deletion starts, it can’t be undone."),
@@ -99,6 +102,12 @@ mod tests {
                         .with_value("computer", Value::thing_named("here-1", "Ada’s laptop"))
                         .with_value("code", Value::name("ABC-DEF"));
                 }
+                "ask_approver_device" => {
+                    phrase = phrase
+                        .with_value("device", Value::quote("Example Phone"))
+                        .with_value("kind", Value::choice("paired_computer"))
+                        .with_value("fingerprint", Value::name("01234567"));
+                }
                 "ask_approver_key" => {
                     phrase = phrase
                         .with_value("device", Value::quote("Example Phone"))
@@ -123,6 +132,7 @@ mod tests {
             }
             let requesters: &[(&str, &str)] = match code {
                 "ask_approve_review"
+                | "ask_approver_device"
                 | "ask_approver_key"
                 | "ask_delete_account"
                 | "ask_reset_approvers" => &[("", "")],

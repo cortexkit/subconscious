@@ -51,12 +51,16 @@ pub const ANY_DEVICE_PRESENCE_CAPABILITY: &str = "presence-request-any/v1";
 pub const PRESENCE_REQUEST_REVIEW_CAPABILITY: &str = "presence-request-review/v1";
 /// Capability for a relay that can forward optional confirmation facts.
 pub const PRESENCE_REQUEST_WORDS_CAPABILITY: &str = "presence-request-words/v1";
+/// Catalog capability for receiving the service's verdict on a presence answer.
+pub const PRESENCE_RESULT_CAPABILITY: &str = "presence-result/v1";
 /// Maximum size in bytes of the JSON value of `presence.request.words`.
 pub const MAX_PRESENCE_WORDS_BYTES: usize = 4096;
 /// Daemon-to-module channel-0 operation for checking presence on paired devices.
 pub const PRESENCE_REQUEST_OP: &str = "presence.request";
 /// Reply operation for a review-bearing presence request.
 pub const PRESENCE_REVIEW_ANSWER_OP: &str = "presence.review_answer";
+/// Daemon-to-module channel-0 push reporting whether a presence answer counted.
+pub const PRESENCE_RESULT_OP: &str = "presence.result";
 pub const OPERATOR_REVIEW_READY_OP: &str = "operator.review_ready";
 
 /// Tells the service who changed a settings file. Only `reserved:aft` may send it.
@@ -504,6 +508,79 @@ enum PresenceReviewAnswerOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum PresenceRequestOp {
     #[serde(rename = "presence.request")]
+    Op,
+}
+
+/// The service's verdict on one device's answer to a presence request.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct PresenceResult {
+    op: PresenceResultOp,
+    pub request_id: String,
+    /// Fingerprint of the answering device, as 32 lowercase hex digits.
+    pub device: String,
+    /// A yes counted or a no was taken.
+    pub counted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub causes: Option<Causes>,
+}
+
+impl PresenceResult {
+    /// Pass causes only when the answer did not count.
+    pub fn new(request_id: String, device: String, causes: Option<Causes>) -> Self {
+        Self {
+            op: PresenceResultOp::Op,
+            request_id,
+            device,
+            counted: causes.is_none(),
+            causes,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PresenceResult {
+    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Wire {
+            op: PresenceResultOp,
+            request_id: String,
+            #[serde(deserialize_with = "presence_device_fingerprint")]
+            device: String,
+            counted: bool,
+            #[serde(default, deserialize_with = "present")]
+            causes: Option<Value>,
+        }
+
+        fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+            Value::deserialize(d).map(Some)
+        }
+
+        let wire = Wire::deserialize(decoder)?;
+        let causes = match (wire.counted, wire.causes) {
+            (true, None) => None,
+            (false, Some(causes)) => Some(
+                Causes::from_object(&serde_json::json!({"causes": causes}))
+                    .ok_or_else(|| serde::de::Error::custom("uncounted presence needs causes"))?,
+            ),
+            _ => {
+                return Err(serde::de::Error::custom(
+                    "causes must appear only for uncounted presence",
+                ))
+            }
+        };
+        Ok(Self {
+            op: wire.op,
+            request_id: wire.request_id,
+            device: wire.device,
+            counted: wire.counted,
+            causes,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum PresenceResultOp {
+    #[serde(rename = "presence.result")]
     Op,
 }
 

@@ -187,19 +187,42 @@ impl InstallHold {
     /// Whether this process holds the lock for the root holding `manifest`
     /// through an [`InstallHold`].
     pub(super) fn is_held(manifest: &Path) -> bool {
-        let Some(root) = manifest.parent() else {
-            return false;
-        };
+        Self::current_lock(manifest).is_some()
+    }
+
+    pub(super) fn current_lock(manifest: &Path) -> Option<InstallLock> {
+        let path = manifest.parent()?.join(LOCK_NAME);
         PROCESS_HOLD
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .as_ref()
             .and_then(Weak::upgrade)
-            .is_some_and(|held| held.lock == root.join(LOCK_NAME))
+            .filter(|held| held.lock == path)
+            .map(|held| InstallLock { _held: held })
+    }
+
+    /// Discard downloads once the applying command has finished successfully.
+    #[doc(hidden)]
+    pub fn clear_downloads(&self) {
+        self._lock.archive_cache().remove();
+    }
+
+    pub(super) fn prune_downloads(&self) {
+        self._lock.archive_cache().prune();
     }
 }
 
 impl InstallLock {
+    pub(super) fn archive_cache(&self) -> super::archive_cache::ArchiveCache<'_> {
+        super::archive_cache::ArchiveCache::new(
+            self,
+            self._held
+                .lock
+                .parent()
+                .expect("lock is in the install root"),
+        )
+    }
+
     /// Locks the install root holding `manifest`, waiting up to `wait` for
     /// another installer command to finish. `command` names this one in the
     /// refusal another command would see.

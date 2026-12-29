@@ -53,7 +53,9 @@ ck module start cerebellum
 
 If it was cut off, run it again. To take back a choice that isn't finished, run `ck machine undecide`.
 
-**Don't use CortexKit on the old computer again after that.** The two would harm each other. If you want to go back to the old one, run `ck machine use-again` there.
+**Don't use CortexKit on the old computer again after that.** The two would harm each other.
+
+The way back isn't finished yet. `ck machine use-again` on the old computer lets CortexKit run there again, but a Fonso there may refuse your messages. So keep the old computer as it is until the new one works as you want, and [report it](../troubleshooting/send-a-report.md) if you have to go back.
 
 If the command then says that one step is left, run `ck account login --pair` there. Until you have signed in, the other computer goes on. Then it stops, and the rest of CortexKit starts here. If you change your mind before that, run `ck machine undecide`: the other computer stays the one that counts.
 

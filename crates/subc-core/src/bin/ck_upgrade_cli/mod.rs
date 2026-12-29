@@ -999,6 +999,9 @@ async fn apply_command(
         }
         out.text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
         out.line(format_args!("Backup size: {} bytes.", backup_plan.bytes));
+        if let Some(hold) = &install_hold {
+            hold.clear_downloads();
+        }
         drop(install_hold);
         summary.hub_step = ck_hub_setup::run_automatic(subc, has_vault, has_devices, json).await;
         if !person_stopped {
@@ -1261,6 +1264,7 @@ async fn apply_command(
             if let Some(waits) = backend.approve_settings_lines() {
                 out.line(waits);
             }
+            backend.finish_downloads(report);
             drop(install_hold);
             if person_stopped && !report.nothing_changed() {
                 out.line(setup::protected::NEXT_START);

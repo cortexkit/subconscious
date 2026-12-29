@@ -183,7 +183,7 @@ async fn approver_phone_holds_a_yes_until_an_interactive_local_yes_or_no() {
             .unwrap()
             .unwrap();
         assert!(prompt.contains(&fingerprint[..8]));
-        assert!(prompt.contains("Don’t allow"));
+        assert!(prompt.contains("don’t approve it"));
         assert_eq!(fixture.owner.history().unwrap().0.len(), 1);
         assert!(
             fixture.frames.try_recv().is_err(),

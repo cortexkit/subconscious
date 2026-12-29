@@ -60,6 +60,9 @@ func hubTLS(listener *hubListener, sign *signer) (*tls.Config, error) {
 }
 
 func configureHub(opts *server.Options, listener *hubListener, config *tls.Config) {
+	// Other computers act on what the hub has confirmed: they stop sending it again and
+	// remember its number. So the hub confirms a write only when it is on the disk.
+	opts.SyncAlways = true
 	// Other computers come in through Connected Devices, which connects from this
 	// computer. Without a host the server would listen on every network.
 	opts.LeafNode.Host = "127.0.0.1"

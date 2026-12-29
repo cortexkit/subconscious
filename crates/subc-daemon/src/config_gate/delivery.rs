@@ -342,6 +342,14 @@ pub(super) struct DeliveryRecords<'a> {
     mark_records: &'a mut MarkRecords,
 }
 
+/// A receipt affects delivery and later takeover, not the published views.
+pub(super) struct ReceiptRecords<'a> {
+    pub(super) served: &'a mut HashMap<ConnectionId, (Option<u64>, Option<u64>)>,
+    pub(super) first_views: &'a mut HashMap<ConnectionId, std::sync::Arc<ConfigView>>,
+    pub(super) unstamped_views: &'a mut HashMap<ConnectionId, std::sync::Arc<ConfigView>>,
+    pub(super) refused_gets: &'a mut HashMap<ConnectionId, super::unstamped::RefusedGet>,
+}
+
 type MarkRecords = Vec<(
     std::sync::Weak<crate::spawn_authority::SpawnAuthorityRecord>,
     MarkAdmission,
@@ -365,6 +373,16 @@ impl DeliveryRecords<'_> {
 impl OwnerGuard<'_> {
     pub(super) fn delivery_records(&mut self) -> DeliveryRecords<'_> {
         self.owner_and_records().1
+    }
+
+    pub(super) fn receipt_records(&mut self) -> ReceiptRecords<'_> {
+        let delivery = &mut self.state.delivery;
+        ReceiptRecords {
+            served: &mut delivery.served,
+            first_views: &mut delivery.first_views,
+            unstamped_views: &mut delivery.unstamped_views,
+            refused_gets: &mut delivery.refused_gets,
+        }
     }
 
     /// The owner's state to read, beside the records to change.
@@ -529,11 +547,6 @@ impl DeliveryState {
     }
     pub(super) fn first_view(&self, connection: ConnectionId) -> Option<&ConfigView> {
         self.first_views.get(&connection).map(AsRef::as_ref)
-    }
-    pub(super) fn note_first_view(&mut self, connection: ConnectionId, view: &ConfigView) {
-        self.first_views
-            .entry(connection)
-            .or_insert_with(|| std::sync::Arc::new(view.clone()));
     }
     /// Return live spawns with their original admission decisions.
     pub(super) fn mark_records(
@@ -1546,8 +1559,12 @@ impl RuntimeOwner {
                 "the module gets its approved settings once more, because it has no others"
             );
         }
+        // Reserving an identifier and remembering an unregistered child are
+        // bookkeeping. Published views can only read a child after it binds
+        // to a connection with a declaration.
+        let delivery = &mut state.state.delivery;
         let spawn = allocate_spawn(
-            &mut state.delivery,
+            delivery,
             module,
             admission.generation(),
             at,
@@ -1564,9 +1581,8 @@ impl RuntimeOwner {
                 }
             }
         }
-        state.delivery.track_mark(&spawn);
-        state
-            .delivery
+        delivery.track_mark(&spawn);
+        delivery
             .unregistered_children
             .insert((module.into(), active), spawn.clone());
         Ok(Some(spawn))
@@ -1780,10 +1796,17 @@ impl RuntimeOwner {
         spawn: &DeliverySpawn,
     ) -> Result<()> {
         let mut state = self.lock()?;
-        state.delivery.track_mark(spawn);
-        state.delivery.children.insert(connection, spawn.clone());
-        if let Some(bound) = state
+        // A declared module may be waiting for this child before it can
+        // use its approved settings. Registering it can change that status.
+        state.changed |= state.declarations.contains_key(&connection);
+        state.state.delivery.track_mark(spawn);
+        state
+            .state
             .delivery
+            .children
+            .insert(connection, spawn.clone());
+        if let Some(bound) = state
+            .delivery_records()
             .attempts
             .get_mut(&connection)
             .filter(|bound| bound.module == spawn.module && bound.generation == spawn.generation)
@@ -2181,7 +2204,7 @@ impl RuntimeOwner {
                 "connection is not the active delivery target",
             ));
         }
-        state.store.check()?;
+        state.store_read(ConfigStore::check)?;
         let Some(bound) = state
             .delivery
             .attempts
@@ -2204,7 +2227,8 @@ impl RuntimeOwner {
         };
         let versions = state
             .store
-            .body()?
+            .loaded_admission_state()
+            .1
             .versions
             .iter()
             .find(|(key, _)| key == &tuple)
@@ -2238,7 +2262,8 @@ impl RuntimeOwner {
                 .map(|generation| {
                     let entry = state
                         .store
-                        .body()?
+                        .loaded_admission_state()
+                        .1
                         .generations
                         .get(&generation)
                         .ok_or_else(|| {
@@ -2313,7 +2338,9 @@ impl RuntimeOwner {
             };
             state.delivery.note_failure(module, bound.generation, &why);
         }
-        let result = state.store.record_delivery(&tuple, bound.generation, ack);
+        let result = state
+            .store
+            .record_checked_delivery(&tuple, bound.generation, ack);
         if self.project_capture_enabled {
             self.notify_delivery_changed();
         }

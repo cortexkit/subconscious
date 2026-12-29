@@ -402,6 +402,7 @@ pub(super) fn take_install_hold(command: &str) -> Result<InstallHold, String> {
         command,
         super::install_lock::WAIT,
     )?;
+    hold.prune_downloads();
     super::first_app::discard(&root);
     Ok(hold)
 }
@@ -1728,6 +1729,16 @@ impl SystemUpgradeBackend {
         self.publish_index_once()?;
         super::index_publication::prune(self.inventory.manifest());
         Ok(())
+    }
+
+    /// Keep the archives of parts that were not updated for the next try.
+    #[doc(hidden)]
+    pub fn finish_downloads(&self, report: &UpgradeExecutionReport) {
+        if report.app_failure().is_none() && report.needs_approval().is_empty() {
+            if let Some(cache) = self.inventory.archive_cache() {
+                cache.remove();
+            }
+        }
     }
 
     #[doc(hidden)]

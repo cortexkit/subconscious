@@ -1696,7 +1696,11 @@ fn config_status_pending_only_view_is_gated_until_supervision_boundary_opens() {
         .unwrap();
     let replacement = ConnectionId::new(30);
     rig.declare(&owner, replacement.get());
-    owner.registered(replacement, &spawn).unwrap();
+    assert_eq!(owner.polled_status().unwrap().gated_modules, ["a"]);
+    owner
+        .delivery_child_registered(replacement, &spawn)
+        .unwrap();
+    assert!(owner.polled_status().unwrap().gated_modules.is_empty());
     assert!(owner
         .module_get(replacement, "a", ConfigGetRequest::new())
         .unwrap()

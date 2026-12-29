@@ -12,6 +12,7 @@ These are channel-0 JSON bodies for [`restore-run/v1`](../../docs/control-plane.
 | `operator.json` | Stop, continue and put away a run. |
 | `undo-confirmation.json` | The service's reply to `restore.undo` after a Yes and after a No. |
 | `status-*.json` | A run making progress, one cut off, a refusal before changes, a stop after removing a computer, partial and expired restores with a held module, an undo under way, and a finished run with a to-do list. |
+| `status-done-unnamed.json` | A finished run of a backup that names no computer: nothing was removed from the account, and a task asks the person to do it. |
 | `watch.json`, `todo.json` | Whole watch snapshots, to-do mutations and dismissing a run. |
 
 On Linux, regenerate and review the diff with:

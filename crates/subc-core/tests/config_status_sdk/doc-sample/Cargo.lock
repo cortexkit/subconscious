@@ -93,7 +93,7 @@ dependencies = [
  "serde_jcs",
  "serde_json",
  "sha2",
- "subc-os 0.1.100 (registry+https://github.com/rust-lang/crates.io-index)",
+ "subc-os 0.1.100",
  "tempfile",
 ]
 
@@ -505,7 +505,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.52.44"
+version = "0.52.45"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -514,7 +514,7 @@ dependencies = [
  "sha2",
  "subc-config",
  "subc-control",
- "subc-os 0.1.100",
+ "subc-os 0.1.101",
  "subc-protocol",
  "subc-transport",
  "tokio",
@@ -554,20 +554,6 @@ dependencies = [
 [[package]]
 name = "subc-os"
 version = "0.1.100"
-dependencies = [
- "libc",
- "plist",
- "rustix",
- "sha2",
- "socket2",
- "tokio",
- "windows-sys",
- "zeroize",
-]
-
-[[package]]
-name = "subc-os"
-version = "0.1.100"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faf761d0c790518ac8b77d7798417dc3866ff2cd70c92b29fc289936d78e221b"
 dependencies = [
@@ -581,8 +567,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "subc-os"
+version = "0.1.101"
+dependencies = [
+ "libc",
+ "plist",
+ "rustix",
+ "sha2",
+ "socket2",
+ "tokio",
+ "windows-sys",
+ "zeroize",
+]
+
+[[package]]
 name = "subc-protocol"
-version = "0.40.26"
+version = "0.40.27"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-causes",
@@ -595,7 +595,7 @@ dependencies = [
 
 [[package]]
 name = "subc-transport"
-version = "0.20.4"
+version = "0.20.5"
 dependencies = [
  "getrandom 0.2.17",
  "hmac",
@@ -603,7 +603,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "subc-os 0.1.100",
+ "subc-os 0.1.101",
  "subc-protocol",
  "subtle",
  "tokio",

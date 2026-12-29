@@ -1,0 +1,1 @@
+{"op":"presence.result","request_id":"00000000000000000000000000000005","device":"0123456789abcdef0123456789abcdef","counted":false,"causes":[{"code":"answered_elsewhere","group":"other","module":"subc"}]}

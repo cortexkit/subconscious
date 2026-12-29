@@ -1,4 +1,9 @@
-use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
@@ -672,7 +677,7 @@ impl ControlHandler {
             }
             RESTORE_STATUS => {
                 read::<RestoreStatusRequest>(frame)?;
-                value(RestoreStatusReply::from(status_snapshot(owner).await?))
+                status_snapshot(owner).await?.reply()
             }
             RESTORE_BACKUP_READY => {
                 let request = read::<RestoreBackupReadyRequest>(frame)?;
@@ -1039,7 +1044,10 @@ impl ControlHandler {
                 changes.borrow_and_update();
                 match status_snapshot(&owner).await {
                     Ok(current) if last.as_ref() != Some(&current) => {
-                        let event = serde_json::json!({ "kind": "status", "status": &current });
+                        let Ok(status) = current.json(&current.now) else {
+                            break;
+                        };
+                        let event = serde_json::json!({ "kind": "status", "status": status });
                         let Ok(bytes) = serde_json::to_vec(&event) else {
                             break;
                         };
@@ -1136,7 +1144,37 @@ async fn blocking_read<T: Send + 'static>(
         .map_err(|_| UNAVAILABLE)?
 }
 
-async fn status_snapshot(owner: &Arc<RuntimeOwner>) -> restore::Result<RestoreStatusNow> {
+/// A status, and when the backup of each of its runs was made.
+#[derive(PartialEq)]
+struct StatusSnapshot {
+    now: RestoreStatusNow,
+    backup_days: BTreeMap<String, u64>,
+}
+
+impl StatusSnapshot {
+    fn reply(self) -> restore::Result<Value> {
+        self.json(&RestoreStatusReply::from(self.now.clone()))
+    }
+
+    fn json(&self, status: &impl serde::Serialize) -> restore::Result<Value> {
+        let mut status = value(status)?;
+        let add = |row: &mut Value| {
+            let day = row["run"].as_str().and_then(|id| self.backup_days.get(id));
+            if let Some(day) = day {
+                row["backup_made_at_ms"] = (*day).into();
+            }
+        };
+        if let Some(run) = status.get_mut("run") {
+            add(run);
+        }
+        if let Some(rows) = status.get_mut("recent").and_then(Value::as_array_mut) {
+            rows.iter_mut().for_each(add);
+        }
+        Ok(status)
+    }
+}
+
+async fn status_snapshot(owner: &Arc<RuntimeOwner>) -> restore::Result<StatusSnapshot> {
     let owner = owner.clone();
     tokio::task::spawn_blocking(move || {
         #[cfg(test)]
@@ -1146,15 +1184,15 @@ async fn status_snapshot(owner: &Arc<RuntimeOwner>) -> restore::Result<RestoreSt
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let live = owner.restore.live();
         let blocks = owner.restore.fence_blocks_update();
-        let mut status = owner
-            .read_restore(|records| records.status(&live))
+        let (mut now, backup_days) = owner
+            .read_restore(|records| Ok((records.status(&live)?, records.backup_days()?)))
             // The settings record can be unreadable on just the computer that an update or
             // Setup repairs. The mark of a half-done module lies outside of that record.
             .map_err(|refusal| {
                 refusal.with_detail(serde_json::json!({ "blocks_update": blocks }))
             })?;
-        status.facts.blocks_update |= blocks;
-        Ok(status)
+        now.facts.blocks_update |= blocks;
+        Ok(StatusSnapshot { now, backup_days })
     })
     .await
     .map_err(|_| UNAVAILABLE)?

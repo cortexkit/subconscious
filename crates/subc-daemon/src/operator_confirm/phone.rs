@@ -7,12 +7,14 @@ use crate::{
     ForwardingTable, Registry,
 };
 use std::{
+    future::Future,
     sync::Weak,
     time::{SystemTime, UNIX_EPOCH},
 };
 use subc_protocol::session::{
-    PresenceOutcome, PresenceReply, PresenceRequest, PRESENCE_REQUEST_CAPABILITY,
-    PRESENCE_REQUEST_OP, PRESENCE_REQUEST_WORDS_CAPABILITY,
+    Causes, PresenceOutcome, PresenceReply, PresenceRequest, PresenceResult,
+    PRESENCE_REQUEST_CAPABILITY, PRESENCE_REQUEST_OP, PRESENCE_REQUEST_WORDS_CAPABILITY,
+    PRESENCE_RESULT_CAPABILITY,
 };
 
 const PHONE_MODULE: &str = "callosum";
@@ -84,27 +86,50 @@ impl PhoneContext {
         confirms: &Arc<OperatorConfirms>,
         forwarding: &Arc<ForwardingTable>,
         request: &Request,
-        waiting: &mut Option<crate::config_store::approvers::WaitingKey>,
-    ) -> Option<Outcome> {
-        let connection = ready_presence_connection(&self.registry, PRESENCE_REQUEST_CAPABILITY)?;
+        cancelled: &mut oneshot::Receiver<()>,
+    ) -> Result<Option<DeviceReply>, Cancelled> {
+        let Some(connection) =
+            ready_presence_connection(&self.registry, PRESENCE_REQUEST_CAPABILITY)
+        else {
+            return Ok(None);
+        };
+        let (Some(id), Some(expires_at)) = (
+            presence_request_id(),
+            expires_at_ms(request.question_deadline),
+        ) else {
+            return Ok(None);
+        };
         let proves = proof::connected_devices_proves(&self.registry, connection);
         let mut body = PresenceRequest::new(
-            presence_request_id()?,
+            id,
             self.device.clone(),
             request.summary.clone(),
             self.asked_by.clone(),
-            expires_at_ms(request.question_deadline)?,
+            expires_at,
         );
         if supports_words(&self.registry, connection, PRESENCE_REQUEST_CAPABILITY) {
             body.words.clone_from(&request.presence_words);
         }
-        let reply = exchange(forwarding, connection, request.question_deadline, &body).await?;
+        let Some(received) = exchange(
+            forwarding,
+            &self.registry,
+            connection,
+            request.question_deadline,
+            &body,
+            cancelled,
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
         if ready_presence_connection(&self.registry, PRESENCE_REQUEST_CAPABILITY)
             != Some(connection)
         {
-            return None;
+            return Ok(None);
         }
-        Some(match reply {
+        let mut waiting = None;
+        let mut verdict = None;
+        let outcome = match received.reply {
             ModuleControlRpcOutcome::RawResponse(bytes) => {
                 match serde_json::from_slice::<PresenceReply>(&bytes) {
                     Ok(reply) => match reply.outcome {
@@ -127,18 +152,25 @@ impl PhoneContext {
                                 },
                                 proves,
                             ) {
-                                Ok(()) => Outcome::from_provider(ProviderResult::Approved),
+                                Ok(()) => {
+                                    verdict = Some(Verdict::Counted);
+                                    Outcome::from_provider(ProviderResult::Approved)
+                                }
                                 Err(judgement) => {
-                                    *waiting = proof::waiting_key(
+                                    waiting = proof::waiting_key(
                                         judgement,
                                         list.as_deref(),
                                         reply.proof.as_ref(),
                                     );
+                                    verdict = Some(Verdict::Refused(judgement));
                                     Outcome::unavailable(Reason::ApprovalProof(judgement))
                                 }
                             }
                         }
-                        PresenceOutcome::Declined => Outcome::declined(Reason::Person),
+                        PresenceOutcome::Declined => {
+                            verdict = Some(Verdict::Counted);
+                            Outcome::declined(Reason::Person)
+                        }
                         PresenceOutcome::Unavailable => reply
                             .reason
                             .map(|reason| Outcome::unavailable(Reason::external(reason)))
@@ -156,8 +188,22 @@ impl PhoneContext {
                 .unwrap_or_else(unavailable),
             ModuleControlRpcOutcome::DeadlineElapsed => Outcome::unavailable(Reason::Timeout),
             _ => unavailable(),
-        })
+        };
+        Ok(Some(DeviceReply {
+            outcome,
+            waiting,
+            result: received
+                .target
+                .zip(verdict)
+                .map(|(target, verdict)| (target, body.request_id, verdict)),
+        }))
     }
+}
+
+struct DeviceReply {
+    outcome: Outcome,
+    waiting: Option<crate::config_store::approvers::WaitingKey>,
+    result: Option<(ResultTarget, String, Verdict)>,
 }
 
 pub(super) fn valid_fingerprint(fingerprint: &str) -> bool {
@@ -224,20 +270,99 @@ pub(super) fn expires_at_ms(deadline: Instant) -> Option<u64> {
         .ok()
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Verdict {
+    Counted,
+    Refused(proof::Judgement),
+    AnsweredElsewhere,
+}
+
+pub(super) struct ResultTarget {
+    connection: ConnectionId,
+    sink: FrameSink,
+    version: u8,
+}
+
+impl ResultTarget {
+    // Keep the offer's connection, not a replacement registration's sink.
+    pub(super) fn send(
+        self,
+        registry: &Registry,
+        request_id: String,
+        device: String,
+        verdict: Verdict,
+    ) {
+        if ready_presence_connection(registry, PRESENCE_RESULT_CAPABILITY) != Some(self.connection)
+            || self.sink.egress_terminal()
+        {
+            return;
+        }
+        let cause = match verdict {
+            Verdict::Counted => None,
+            Verdict::Refused(judgement) => Some(judgement.definition()),
+            Verdict::AnsweredElsewhere => Some(crate::causes::ANSWERED_ELSEWHERE),
+        };
+        let causes = cause.map(|cause| {
+            Causes::new(vec![crate::causes::new(cause)]).expect("one service cause is a valid list")
+        });
+        let result = PresenceResult::new(request_id, device, causes);
+        if let Ok(body) = serde_json::to_vec(&result) {
+            if let Ok(frame) = Frame::build_with_version(
+                self.version,
+                FrameType::Push,
+                control_flags(),
+                0,
+                0,
+                0,
+                body,
+            ) {
+                // Settling a question does not depend on delivering its verdict.
+                let _ = self.sink.try_send(frame);
+            }
+        }
+    }
+}
+
+pub(super) struct Cancelled;
+
+pub(super) struct Received {
+    pub(super) reply: ModuleControlRpcOutcome,
+    pub(super) target: Option<ResultTarget>,
+}
+
 pub(super) async fn exchange(
     forwarding: &ForwardingTable,
+    registry: &Registry,
     connection: ConnectionId,
     deadline: Instant,
     body: &impl serde::Serialize,
-) -> Option<ModuleControlRpcOutcome> {
-    let (mut rpc, reply) =
-        PresenceRpc::begin(forwarding, connection, deadline, PRESENCE_REQUEST_OP)?;
-    let frame = rpc.request(serde_json::to_vec(body).ok()?)?;
-    rpc.sink.send(frame).await.ok()?;
+    cancelled: impl Future,
+) -> Result<Option<Received>, Cancelled> {
+    let Some((mut rpc, reply)) =
+        PresenceRpc::begin(forwarding, connection, deadline, PRESENCE_REQUEST_OP)
+    else {
+        return Ok(None);
+    };
+    let Some(frame) = serde_json::to_vec(body)
+        .ok()
+        .and_then(|bytes| rpc.request(bytes))
+    else {
+        return Ok(None);
+    };
+    let target = rpc.result_target(registry);
+    tokio::pin!(cancelled);
+    let sent = tokio::select! {
+        biased;
+        _ = &mut cancelled => return Err(Cancelled),
+        sent = rpc.sink.send(frame) => sent,
+    };
+    if sent.is_err() {
+        return Ok(None);
+    }
     rpc.sent = true;
-    let reply = reply.await.ok()?;
-    rpc.received(&reply);
-    Some(reply)
+    rpc.receive(reply, cancelled, target.is_some())
+        .await
+        .map(|reply| reply.map(|reply| Received { reply, target }))
 }
 
 // The task owns the RPC so withdrawal never takes the forwarding lock while
@@ -297,8 +422,39 @@ impl<'a> PresenceRpc<'a> {
         self.sent
     }
 
-    pub(super) fn received(&mut self, reply: &ModuleControlRpcOutcome) {
-        self.answered = !matches!(reply, ModuleControlRpcOutcome::DeadlineElapsed);
+    pub(super) fn result_target(&self, registry: &Registry) -> Option<ResultTarget> {
+        let connection = self.endpoint.connection_id;
+        (ready_presence_connection(registry, PRESENCE_RESULT_CAPABILITY) == Some(connection)).then(
+            || ResultTarget {
+                connection,
+                sink: self.sink.clone(),
+                version: self.version,
+            },
+        )
+    }
+
+    pub(super) async fn receive(
+        &mut self,
+        mut reply: oneshot::Receiver<ModuleControlRpcOutcome>,
+        cancelled: impl Future,
+        report_queued: bool,
+    ) -> Result<Option<ModuleControlRpcOutcome>, Cancelled> {
+        let reply = tokio::select! {
+            biased;
+            // A cancellation still closes the RPC immediately. A peer may
+            // already have answered before the cancellation was observed.
+            _ = cancelled => {
+                if !report_queued {
+                    return Err(Cancelled);
+                }
+                reply.try_recv().map_err(|_| Cancelled).map(Some)?
+            }
+            reply = &mut reply => reply.ok(),
+        };
+        self.answered = reply
+            .as_ref()
+            .is_some_and(|r| !matches!(r, ModuleControlRpcOutcome::DeadlineElapsed));
+        Ok(reply)
     }
 }
 
@@ -343,7 +499,7 @@ impl OperatorConfirms {
         request: Arc<Request>,
         ready: Option<oneshot::Receiver<()>>,
     ) {
-        let (cancel, cancelled) = oneshot::channel();
+        let (cancel, mut cancelled) = oneshot::channel();
         state.phones.insert(
             request.id,
             Pending {
@@ -359,40 +515,42 @@ impl OperatorConfirms {
                 this.end_phone(&mut this.lock(), request.id, unavailable());
                 return;
             };
-            let mut waiting = None;
             let exchange = async {
                 if let Some(ready) = ready {
-                    if ready.await.is_err() {
-                        return unavailable();
+                    tokio::select! {
+                        biased;
+                        _ = &mut cancelled => return Err(Cancelled),
+                        ready = ready => if ready.is_err() { return Ok(None); },
                     }
                 }
                 phone
-                    .exchange(&this, &forwarding, &request, &mut waiting)
+                    .exchange(&this, &forwarding, &request, &mut cancelled)
                     .await
-                    .unwrap_or_else(unavailable)
             };
-            let outcome = tokio::select! {
-                biased;
-                _ = cancelled => return,
-                result = timeout_at(request.question_deadline, exchange) => {
-                    result.unwrap_or_else(|_| Outcome::unavailable(Reason::Timeout))
-                }
-            };
+            let (outcome, waiting, result) =
+                match timeout_at(request.question_deadline, exchange).await {
+                    Ok(Ok(Some(reply))) => (reply.outcome, reply.waiting, reply.result),
+                    Ok(Ok(None)) => (unavailable(), None, None),
+                    Ok(Err(Cancelled)) => return,
+                    Err(_) => (Outcome::unavailable(Reason::Timeout), None, None),
+                };
             let RequestKind::Module(key) = request.kind else {
                 unreachable!("only a module confirm can have a phone route");
             };
             // Route closure takes these locks in the same order. A reply can
             // only decide a confirm that is still pending on the route.
-            if forwarding
+            let used = forwarding
                 .with_operator_route(
                     request.ctx.connection_id,
                     key.channel,
                     phone.epoch,
                     |binding| {
                         let mut state = this.lock();
+                        let eligible =
+                            binding.is_some() && Instant::now() < request.question_deadline;
                         let outcome = if binding.is_none() {
                             Outcome::declined(Reason::Withdrawn("route_closed"))
-                        } else if Instant::now() >= request.question_deadline {
+                        } else if !eligible {
                             Outcome::unavailable(Reason::Timeout)
                         } else {
                             if let Some(waiting) =
@@ -402,17 +560,30 @@ impl OperatorConfirms {
                             }
                             outcome
                         };
-                        this.end_phone(&mut state, request.id, outcome);
+                        this.end_phone(&mut state, request.id, outcome) && eligible
                     },
                 )
-                .is_err()
-            {
-                this.end_phone(&mut this.lock(), request.id, unavailable());
+                .unwrap_or_else(|_| {
+                    this.end_phone(&mut this.lock(), request.id, unavailable());
+                    false
+                });
+            if let Some((target, id, verdict)) = result {
+                let verdict = if used {
+                    verdict
+                } else {
+                    Verdict::AnsweredElsewhere
+                };
+                target.send(&phone.registry, id, phone.device.clone(), verdict);
             }
         });
     }
 
-    pub(super) fn end_phone(self: &Arc<Self>, state: &mut State, id: u64, outcome: Outcome) {
+    pub(super) fn end_phone(
+        self: &Arc<Self>,
+        state: &mut State,
+        id: u64,
+        outcome: Outcome,
+    ) -> bool {
         if let Some(pending) = state.phones.remove(&id) {
             let Pending {
                 request,
@@ -421,6 +592,9 @@ impl OperatorConfirms {
             } = pending;
             drop(cancel_on_drop);
             self.commit(state, request, outcome, Some(started), false);
+            true
+        } else {
+            false
         }
     }
 }

@@ -208,6 +208,10 @@ impl AdmissionCache {
     }
 
     fn from_store_at(store: &ConfigStore, started_at: u64) -> Self {
+        #[cfg(test)]
+        crate::registration_cost::count(|cost| cost.admissions += 1);
+        #[cfg(test)]
+        let _admission = crate::registration_cost::time(crate::registration_cost::Stage::Admission);
         let (state, body) = store.loaded_admission_state();
         let mut cache = Self {
             state,
@@ -1015,12 +1019,13 @@ impl RuntimeOwner {
             }
             // Setup or a person can have changed the file since the last poll.
             self.reread_unstamped_daemon_settings(&mut state);
-            let cache = AdmissionCache::from_state(&state);
-            (
-                cache.start_decision(&spec.module_id)?.cloned(),
-                cache.state == StoreState::Unstamped,
-                super::super::daemon_settings::proxy(state.gate.daemon_view.as_ref()),
-            )
+            state.with_checked_admission(|cache| {
+                Ok::<_, GateError>((
+                    cache.start_decision(&spec.module_id)?.cloned(),
+                    cache.state == StoreState::Unstamped,
+                    super::super::daemon_settings::proxy(state.gate.daemon_view.as_ref()),
+                ))
+            })?
         };
         let mut admission = self
             .capture_spawn_program(spec, authority, Capture::Spawn(reads), unstamped_at_prepare)

@@ -209,13 +209,21 @@ impl ProgramDigests {
         check: &dyn Fn() -> io::Result<()>,
     ) -> Result<(ProgramBytes, Seen), ReadError> {
         #[cfg(test)]
-        self.count(file);
+        {
+            self.count(file);
+            crate::registration_cost::count(|cost| cost.file_hashes += 1);
+        }
         let began = SystemTime::now();
         let before = FileVersion::from_handle(file).ok();
         // In this order: a write that the version doesn't show is over by then
         // and so is in the bytes below, and each later one changes the version.
         let later_writes_show = subc_os::later_writes_change_ctime(file);
-        let bytes = read_bytes(file, limit, check)?;
+        let bytes = {
+            #[cfg(test)]
+            let _hash =
+                crate::registration_cost::time(crate::registration_cost::Stage::ProgramHash);
+            read_bytes(file, limit, check)?
+        };
         let Some(before) = before else {
             return Ok((bytes, Seen::Never));
         };

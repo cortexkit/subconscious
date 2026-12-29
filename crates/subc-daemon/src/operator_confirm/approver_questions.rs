@@ -168,20 +168,21 @@ fn waiting_question(waiting: &WaitingKey) -> Question {
     } else {
         name.trim()
     };
-    let kind = match waiting.key.kind {
-        ApproverKind::Phone => "phone",
-        ApproverKind::PairedDesktop => "paired computer",
-        _ => "this computer",
+    // The words of other languages choose by the code, which therefore has no spaces.
+    let (code, kind) = match waiting.key.kind {
+        ApproverKind::Phone => ("phone", "phone"),
+        ApproverKind::PairedDesktop => ("paired_computer", "paired computer"),
+        _ => ("this_computer", "this computer"),
     };
     let fingerprint = &waiting.fingerprint[..8];
-    let words = crate::prompt_words::service_phrase("ask_approver_key").map(|phrase| {
+    let words = crate::prompt_words::service_phrase("ask_approver_device").map(|phrase| {
         phrase
             .with_value("device", Value::quote(name))
-            .with_value("kind", Value::name(kind))
+            .with_value("kind", Value::choice(code))
             .with_value("fingerprint", Value::name(fingerprint))
     });
     Question::new(false, |_| {
-        format!("Allow “{name}” ({kind}, {fingerprint}) to approve on this computer? If you did not expect this, choose ‘Don’t allow’.")
+        format!("Allow “{name}” ({kind}, {fingerprint}) to approve on this computer? If you did not expect this, don’t approve it.")
     }).with_words(words)
 }
 

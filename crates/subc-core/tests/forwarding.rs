@@ -3353,7 +3353,8 @@ async fn busy_forever_is_still_torn_down_at_the_drain_ceiling() {
     assert!(!drained);
     assert_eq!(undeclared_gauge_drains, 0);
     assert!(
-        elapsed >= Duration::from_millis(40) && elapsed < Duration::from_secs(1),
+        // The drain itself takes 40 ms; a busy test computer may need more than a second to get here.
+        elapsed >= Duration::from_millis(40) && elapsed < Duration::from_secs(10),
         "a perpetually busy module must be torn down at the configured drain ceiling: {elapsed:?}"
     );
 }

@@ -353,7 +353,13 @@ fn ensure_with_mode(
     }
     let workspace = Download::new(paths.live.parent().expect("extension parent"))?;
     let archive = workspace.0.join("extension.zip");
-    download(&archive)?;
+    let cache = inventory.archive_cache();
+    let cached = cache
+        .as_ref()
+        .is_some_and(|cache| cache.reuse(zip, &archive).is_some());
+    if !cached {
+        download(&archive)?;
+    }
     let mut archive_file =
         subc_os::open_regular_nofollow(&archive).map_err(|error| refusal(&archive, error))?;
     let mut hash = Sha256::new();
@@ -364,6 +370,9 @@ fn ensure_with_mode(
             &paths.live,
             format!("ZIP SHA-256 mismatch: expected {zip}, found {digest}"),
         ));
+    }
+    if let Some(cache) = cache.filter(|_| !cached) {
+        cache.keep(&archive, zip);
     }
     // The open file is sufficient for extraction. A process crash during the
     // swap must not leave a second staging directory beside the extension.

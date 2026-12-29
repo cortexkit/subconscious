@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.101
+
+- `open_directory_nofollow_all` and `open_regular_nofollow_all` need no read permission on the folders on the way, only the permission to pass through them. They failed where `/home` can't be listed.
+
 ## 0.1.100
 
 - On Windows, `windows_folder` and `powershell_folder` name the folders of the system and of Windows PowerShell without the environment.

@@ -33,6 +33,7 @@ use super::{
 };
 
 mod install_downloads;
+pub(super) use install_downloads::PrefetchInstall;
 
 /// Digests of the two files involved in a managed placement.
 ///
@@ -126,6 +127,7 @@ pub struct ReleaseArtifactSource {
     obstacle: Option<Obstacle>,
     expected_bootstrap_archive: Option<String>,
     bootstrap_test_source: Option<bool>,
+    cache_manifest: Option<PathBuf>,
     prefetched: BTreeMap<Component, BTreeMap<&'static str, FetchedCandidate>>,
     retry_component: Component,
     verbose: bool,
@@ -147,6 +149,7 @@ impl ReleaseArtifactSource {
             obstacle: None,
             expected_bootstrap_archive: None,
             bootstrap_test_source: None,
+            cache_manifest: None,
             prefetched: BTreeMap::new(),
             retry_component: Component::Core,
             verbose: false,
@@ -167,6 +170,7 @@ impl ReleaseArtifactSource {
             obstacle: None,
             expected_bootstrap_archive: None,
             bootstrap_test_source: None,
+            cache_manifest: None,
             prefetched: BTreeMap::new(),
             retry_component: Component::Core,
             verbose: false,
@@ -177,6 +181,10 @@ impl ReleaseArtifactSource {
         self.expected_bootstrap_archive = Some(archive.to_owned());
         self.bootstrap_test_source = Some(test_source);
         self
+    }
+
+    pub(super) fn use_archive_cache(&mut self, manifest: &Path) {
+        self.cache_manifest = Some(manifest.to_owned());
     }
 
     /// Read the same online source again without replacing the index which
@@ -531,7 +539,7 @@ impl ReleaseArtifactSource {
         self.place_recorded(component, binary, destination, inventory, true)
     }
 
-    fn take_candidate(
+    pub(super) fn take_candidate(
         &mut self,
         component: Component,
         binary: &str,

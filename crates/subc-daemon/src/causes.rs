@@ -94,6 +94,11 @@ pub(crate) const VERIFY_ANOTHER_OPEN: Definition = Definition::new(
     "verify_another_open", Group::WAIT,
     "The service has no room to ask another question or is waiting for an earlier question to close. Let it finish and try again.",
 );
+pub(crate) const ANSWERED_ELSEWHERE: Definition = Definition::new(
+    "answered_elsewhere",
+    Group::OTHER,
+    "The question was answered somewhere else or had already ended. This answer did not count.",
+);
 pub(crate) const APPROVAL_KEY_UNKNOWN: Definition = Definition::new(
     "approval_key_unknown", Group::PERMISSION,
     "This device's approval key is not on this computer's list. Use another device or answer on this computer.",
@@ -239,6 +244,7 @@ pub(crate) mod tests {
         const LIST: StaticCauseList = StaticCauseList::new(
             OWNER,
             &[
+                ANSWERED_ELSEWHERE,
                 APPROVAL_KEY_UNKNOWN,
                 APPROVAL_KEY_WAITS,
                 APPROVAL_PROOF_INVALID,

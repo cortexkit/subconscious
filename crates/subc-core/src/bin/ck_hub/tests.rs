@@ -87,6 +87,12 @@ impl Calls {
     }
 
     fn admit(&mut self, reply: Result<Value, CallFailure>) {
+        self.expect(
+            "callosum",
+            "provides",
+            json!({"capability": "hub-move/v1"}),
+            Ok(json!(false)),
+        );
         // Entorhinal admission takes a request key and returns a hold deadline
         // or a refusal. The recorded samples live in vectors/entorhinal-hub-move-v1/.
         self.0.push_back(Call {
@@ -107,6 +113,29 @@ impl Calls {
             json!({"result":{"admitted":true,"hold_until_ms":1_800_001}}),
         ));
         self.expect("callosum", "callosum.hub_set", params, reply);
+    }
+
+    /// Connected Devices does all of the move itself.
+    fn one_step(&mut self, main: Option<&str>, reply: Result<Value, CallFailure>) {
+        let shown_main = "c".repeat(64);
+        self.expect(
+            "callosum",
+            "provides",
+            json!({"capability": "hub-move/v1"}),
+            Ok(json!(true)),
+        );
+        self.expect(
+            "callosum",
+            "callosum.hub_move_read",
+            json!({}),
+            Ok(json!({"shown_main": shown_main, "fingerprint": main})),
+        );
+        self.expect(
+            "callosum",
+            "callosum.hub_move",
+            json!({"fingerprint": PEER, "shown_main": shown_main}),
+            reply,
+        );
     }
 
     fn sample(&mut self, peer: bool, ckbus: Value, entorhinal: Value) {
@@ -237,6 +266,14 @@ fn refusal(code: &str, detail: Option<Value>) -> CallFailure {
         code: code.into(),
         message: "owner error text".into(),
         detail,
+    })
+}
+
+fn said(code: &str, message: &str) -> CallFailure {
+    CallFailure::Refused(ErrorBody {
+        code: code.into(),
+        message: message.into(),
+        detail: None,
     })
 }
 
@@ -394,6 +431,101 @@ async fn switch_refusals_release_the_admission_hold() {
         assert_eq!(result.to_string(), line);
         assert!(out.is_empty() && err.is_empty());
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_operation_of_connected_devices_moves_the_hub() {
+    let mut calls = Calls::default();
+    calls.prepare(self_hub(), bus(Some(OLD), "ok"));
+    // No hold is taken or cancelled by ck: the double refuses any other call.
+    calls.one_step(Some(LOCAL), Ok(json!({})));
+    calls.roster(peer_hub(), "established");
+    calls.both_sample(bus(Some(NEW), "ok"), registry(Some(NEW), "installed"));
+    let (result, out, err) = calls.run(move_to("Studio"), false).await;
+    result.unwrap();
+    assert!(!out.is_empty() && err.is_empty(), "{out}{err}");
+    assert!(calls.0.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_operation_that_is_not_ready_starts_the_older_way() {
+    let mut calls = Calls::default();
+    calls.prepare(self_hub(), bus(Some(OLD), "ok"));
+    calls.one_step(Some(LOCAL), Err(refusal("hub_move_unavailable", None)));
+    calls.0.push_back(Call {
+        module: "entorhinal".into(),
+        method: "hub.admit_move",
+        params: None,
+        reply: Err(refusal("backfill_incomplete", None)),
+    });
+    let (result, _, _) = calls.run(move_to("Studio"), false).await;
+    assert!(result.unwrap_err().to_string().contains("hasn't caught up"));
+    assert!(calls.0.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_operation_refused_or_lost_starts_nothing_else() {
+    for (reply, line) in [
+        (
+            Err(refusal(
+                "hub_choice_changed",
+                Some(json!({"fingerprint": PEER})),
+            )),
+            "Not moved: the main computer was changed in the meantime. It is Studio now. Run the command again if you still want to move the hub.",
+        ),
+        (
+            Err(refusal("hub_move_held", Some(json!({"hold_until_ms": 1_800_001})))),
+            "The main computer is being changed already. Check `ck hub status`, and try again in a few minutes.",
+        ),
+        (
+            Err(refusal("agent_move_open", None)),
+            "Fonso moves are still open; finish or abort them first.",
+        ),
+        (
+            Err(said(
+                "fed_operator_confirmation_refused",
+                "Nobody answered the question on this computer in time. The main computer is unchanged.",
+            )),
+            "Nobody answered the question on this computer in time. The main computer is unchanged.",
+        ),
+        (
+            Err(said(
+                "fed_target_unavailable",
+                "The main computer may have changed. Check it before you try again.",
+            )),
+            "The main computer may have changed. Check it before you try again.",
+        ),
+        (
+            Err(refusal("fed_not_ready", None)),
+            "Not moved: Connected Devices isn't ready. Try again shortly.",
+        ),
+        (
+            Err(CallFailure::NoReply),
+            "Connected Devices did not confirm the hub change. Check `ck hub status` before retrying.",
+        ),
+    ] {
+        let mut calls = Calls::default();
+        calls.prepare(self_hub(), bus(Some(OLD), "ok"));
+        calls.one_step(Some(LOCAL), reply);
+        let (result, out, err) = calls.run(move_to("Studio"), false).await;
+        assert_eq!(result.unwrap_err().to_string(), line);
+        assert!(out.is_empty() && err.is_empty());
+        assert!(calls.0.is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hub_that_changed_before_the_move_asks_nobody() {
+    let mut calls = Calls::default();
+    calls.prepare(self_hub(), bus(Some(OLD), "ok"));
+    calls.one_step(Some(PEER), Ok(json!({})));
+    calls.0.pop_back();
+    let (result, _, _) = calls.run(move_to("Studio"), false).await;
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "Not moved: the main computer was changed in the meantime. It is Studio now. Run the command again if you still want to move the hub."
+    );
+    assert!(calls.0.is_empty());
 }
 
 #[tokio::test(start_paused = true)]

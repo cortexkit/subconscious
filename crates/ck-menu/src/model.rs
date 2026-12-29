@@ -134,6 +134,7 @@ impl ModuleRow {
         self.display_name.as_deref().unwrap_or(&self.id)
     }
 
+    /// The state that the last reading of `ck` shows.
     fn menu_state(&self) -> ModuleState {
         match self.state.as_str() {
             "starting" => ModuleState::InTransition("Starting…"),
@@ -142,8 +143,27 @@ impl ModuleRow {
             "draining" => ModuleState::InTransition("Stopping…"),
             "disabled" => ModuleState::Stopped,
             _ if !self.enabled => ModuleState::Stopped,
-            "running" if matches!(self.health.as_str(), "ok" | "unknown") => ModuleState::Running,
-            _ => ModuleState::NeedsAttention,
+            "running" => match self.health.as_str() {
+                "ok" | "unknown" => ModuleState::Running,
+                "failing" | "unresponsive" => ModuleState::Failed,
+                // "degraded", or a word from a newer daemon: the module runs, so
+                // don't claim that it failed.
+                _ => ModuleState::Problem,
+            },
+            // "stopped" here is a module that should run.
+            "failed" | "unresponsive" | "stopped" => ModuleState::Failed,
+            // A newer daemon can send a state that this menu doesn't know.
+            _ => ModuleState::Problem,
+        }
+    }
+
+    /// The state to show: the person's own click counts before `ck` reports it.
+    fn shown_state(&self, pending: Option<&PendingAction<'_>>) -> ModuleState {
+        match pending {
+            Some(PendingAction::Module { verb, id }) if *id == self.id => {
+                ModuleState::InTransition(verb.progress())
+            }
+            _ => self.menu_state(),
         }
     }
 }
@@ -265,6 +285,24 @@ pub struct MenuIcon {
     pub update_dot: bool,
 }
 
+/// Each color is also drawn in a shape of its own, for people who can't tell the
+/// colors apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DotColor {
+    Green,
+    Yellow,
+    Red,
+    Grey,
+}
+
+/// The dot in front of a module's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModuleDot {
+    pub color: DotColor,
+    /// What the dot says, for screen readers.
+    pub word: &'static str,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct MenuModel {
     pub icon: MenuIcon,
@@ -312,6 +350,7 @@ pub enum MenuItem {
     },
     Submenu {
         label: String,
+        dot: Option<ModuleDot>,
         items: Vec<Self>,
         enabled: bool,
     },
@@ -336,7 +375,7 @@ impl MenuItem {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StackState {
     Running(Option<usize>),
-    NeedsAttention(usize),
+    NeedsAttention(ModuleCounts),
     Starting,
     Stopping,
     NotResponding,
@@ -348,7 +387,10 @@ enum ModuleState {
     InTransition(&'static str),
     Stopped,
     Running,
-    NeedsAttention,
+    /// It runs but reports a problem, or its state is a word this menu doesn't know.
+    Problem,
+    /// It should run and doesn't, or it runs and doesn't work.
+    Failed,
 }
 
 impl ModuleState {
@@ -357,24 +399,43 @@ impl ModuleState {
             Self::InTransition(line) => line,
             Self::Stopped => "Stopped",
             Self::Running => "Running",
-            Self::NeedsAttention => "Needs attention",
+            Self::Problem | Self::Failed => "Needs attention",
+        }
+    }
+
+    fn dot(self) -> ModuleDot {
+        let (color, word) = match self {
+            Self::InTransition(line) => (DotColor::Yellow, line),
+            Self::Stopped => (DotColor::Grey, "Stopped"),
+            Self::Running => (DotColor::Green, "Running"),
+            Self::Problem => (DotColor::Yellow, "Has a problem"),
+            Self::Failed => (DotColor::Red, "Not working"),
+        };
+        ModuleDot { color, word }
+    }
+
+    /// Whether the first line of the menu counts the module and the tray icon shows trouble.
+    fn has_problem(self) -> bool {
+        match self {
+            Self::Problem | Self::Failed => true,
+            Self::InTransition(_) | Self::Stopped | Self::Running => false,
         }
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct ModuleCounts {
     enabled: usize,
     attention: usize,
 }
 
 impl ModuleCounts {
-    fn from_rows(rows: &[ModuleRow]) -> Self {
+    fn from_rows(rows: &[ModuleRow], pending: Option<&PendingAction<'_>>) -> Self {
         let mut counts = Self::default();
         for row in rows {
-            let state = row.menu_state();
+            let state = row.shown_state(pending);
             counts.enabled += usize::from(row.enabled && state != ModuleState::Stopped);
-            counts.attention += usize::from(state == ModuleState::NeedsAttention);
+            counts.attention += usize::from(state.has_problem());
         }
         counts
     }
@@ -403,9 +464,9 @@ impl StatusRead<'_> {
             let ModuleList::Current(rows) = modules else {
                 return StackState::Running(None);
             };
-            let counts = ModuleCounts::from_rows(rows);
+            let counts = ModuleCounts::from_rows(rows, pending);
             return if counts.attention > 0 {
-                StackState::NeedsAttention(counts.attention)
+                StackState::NeedsAttention(counts)
             } else {
                 StackState::Running(Some(counts.enabled))
             };
@@ -449,8 +510,11 @@ impl StackState {
         match self {
             Self::Running(None) => "CortexKit is running".into(),
             Self::Running(Some(n)) => format!("CortexKit is running · {}", modules_label(n)),
-            Self::NeedsAttention(1) => "1 module needs attention".into(),
-            Self::NeedsAttention(n) => format!("{n} modules need attention"),
+            Self::NeedsAttention(ModuleCounts { enabled, attention }) => format!(
+                "CortexKit is running · {} · {attention} {} a problem",
+                modules_label(enabled),
+                if attention == 1 { "has" } else { "have" },
+            ),
             Self::Starting => "Starting…".into(),
             Self::Stopping => "Stopping…".into(),
             Self::NotResponding => "CortexKit is not responding".into(),
@@ -572,12 +636,14 @@ fn modules_menu(
             label,
             row,
             pending,
-            actions_enabled && !failed,
+            failed,
+            actions_enabled,
             submenus_enabled,
         )
     }));
     Some(MenuItem::Submenu {
         label: "Modules".into(),
+        dot: None,
         items,
         enabled: submenus_enabled,
     })
@@ -587,15 +653,22 @@ fn module_menu(
     label: String,
     row: &ModuleRow,
     pending: Option<&PendingAction<'_>>,
+    outdated: bool,
     actions_enabled: bool,
     submenu_enabled: bool,
 ) -> MenuItem {
     let state = row.menu_state();
-    let mut line = match pending {
-        Some(PendingAction::Module { verb, id }) if *id == row.id => verb.progress(),
-        _ => state.line(),
-    }
-    .to_owned();
+    let shown = row.shown_state(pending);
+    let dot = if outdated {
+        ModuleDot {
+            color: DotColor::Grey,
+            word: "Not known",
+        }
+    } else {
+        shown.dot()
+    };
+    let actions_enabled = actions_enabled && !outdated;
+    let mut line = shown.line().to_owned();
     if row
         .configured_enabled
         .is_some_and(|configured| configured != row.enabled)
@@ -624,6 +697,7 @@ fn module_menu(
     }
     MenuItem::Submenu {
         label,
+        dot: Some(dot),
         items,
         enabled: submenu_enabled,
     }
@@ -745,6 +819,16 @@ mod tests {
             .iter()
             .find_map(|item| match item {
                 MenuItem::Submenu { label, items, .. } if label == name => Some(items.as_slice()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing submenu {name}"))
+    }
+
+    fn dot(items: &[MenuItem], name: &str) -> Option<ModuleDot> {
+        items
+            .iter()
+            .find_map(|item| match item {
+                MenuItem::Submenu { label, dot, .. } if label == name => Some(*dot),
                 _ => None,
             })
             .unwrap_or_else(|| panic!("missing submenu {name}"))
@@ -980,24 +1064,72 @@ mod tests {
 
     #[test]
     fn module_rows_follow_state_precedence_and_wire_health() {
-        // The last two columns are the status count/summary and whether module actions are enabled.
+        // After the row's state come the submenu's first line, the dot, the menu's first line,
+        // and whether module actions are enabled.
         let up = "CortexKit is running · 1 module";
         let down = "CortexKit is running · 0 modules";
-        let attention = "1 module needs attention";
-        for (state, enabled, health, line, status, actionable) in [
-            ("starting", true, "failing", "Starting…", up, false),
-            ("starting", false, "failing", "Starting…", down, false),
-            ("restarting", true, "failing", "Restarting…", up, false),
-            ("restarting", false, "failing", "Restarting…", down, false),
-            ("draining", true, "failing", "Restarting…", up, false),
-            ("draining", false, "failing", "Stopping…", down, false),
-            ("running", true, "ok", "Running", up, true),
-            ("running", true, "unknown", "Running", up, true),
+        let attention = "CortexKit is running · 1 module · 1 has a problem";
+        let (green, yellow, red, grey) = (
+            DotColor::Green,
+            DotColor::Yellow,
+            DotColor::Red,
+            DotColor::Grey,
+        );
+        for (state, enabled, health, line, color, status, actionable) in [
+            ("starting", true, "failing", "Starting…", yellow, up, false),
+            (
+                "starting",
+                false,
+                "failing",
+                "Starting…",
+                yellow,
+                down,
+                false,
+            ),
+            (
+                "restarting",
+                true,
+                "failing",
+                "Restarting…",
+                yellow,
+                up,
+                false,
+            ),
+            (
+                "restarting",
+                false,
+                "failing",
+                "Restarting…",
+                yellow,
+                down,
+                false,
+            ),
+            (
+                "draining",
+                true,
+                "failing",
+                "Restarting…",
+                yellow,
+                up,
+                false,
+            ),
+            (
+                "draining",
+                false,
+                "failing",
+                "Stopping…",
+                yellow,
+                down,
+                false,
+            ),
+            ("running", true, "ok", "Running", green, up, true),
+            ("running", true, "unknown", "Running", green, up, true),
             (
                 "running",
                 true,
                 "degraded",
                 "Needs attention",
+                yellow,
                 attention,
                 true,
             ),
@@ -1006,6 +1138,7 @@ mod tests {
                 true,
                 "failing",
                 "Needs attention",
+                red,
                 attention,
                 true,
             ),
@@ -1014,6 +1147,7 @@ mod tests {
                 true,
                 "unresponsive",
                 "Needs attention",
+                red,
                 attention,
                 true,
             ),
@@ -1022,6 +1156,7 @@ mod tests {
                 true,
                 "future_health",
                 "Needs attention",
+                yellow,
                 attention,
                 true,
             ),
@@ -1030,26 +1165,60 @@ mod tests {
                 true,
                 "ok",
                 "Needs attention",
+                red,
                 attention,
                 true,
             ),
-            ("failed", true, "ok", "Needs attention", attention, true),
-            ("stopped", true, "ok", "Needs attention", attention, true),
+            (
+                "failed",
+                true,
+                "ok",
+                "Needs attention",
+                red,
+                attention,
+                true,
+            ),
+            (
+                "stopped",
+                true,
+                "ok",
+                "Needs attention",
+                red,
+                attention,
+                true,
+            ),
             (
                 "future_state",
                 true,
                 "ok",
                 "Needs attention",
+                yellow,
                 attention,
                 true,
             ),
-            ("disabled", false, "failing", "Stopped", down, true),
-            ("disabled", true, "failing", "Stopped", down, true),
-            ("stopped", false, "failing", "Stopped", down, true),
-            ("running", false, "failing", "Stopped", down, true),
-            ("unresponsive", false, "failing", "Stopped", down, true),
-            ("failed", false, "failing", "Stopped", down, true),
-            ("future_state", false, "failing", "Stopped", down, true),
+            ("disabled", false, "failing", "Stopped", grey, down, true),
+            ("disabled", true, "failing", "Stopped", grey, down, true),
+            ("stopped", false, "failing", "Stopped", grey, down, true),
+            ("running", false, "failing", "Stopped", grey, down, true),
+            (
+                "unresponsive",
+                false,
+                "failing",
+                "Stopped",
+                grey,
+                down,
+                true,
+            ),
+            ("failed", false, "failing", "Stopped", grey, down, true),
+            (
+                "future_state",
+                false,
+                "failing",
+                "Stopped",
+                grey,
+                down,
+                true,
+            ),
         ] {
             let rows = [row("a", state, enabled, health)];
             let model = build_menu(snapshot(&DAEMON, &rows));
@@ -1066,7 +1235,19 @@ mod tests {
                     IconBase::Running
                 }
             );
-            let module = submenu(submenu(&model.items, "Modules"), "a");
+            let word = match (line, color) {
+                ("Needs attention", DotColor::Yellow) => "Has a problem",
+                ("Needs attention", _) => "Not working",
+                (line, _) => line,
+            };
+            assert_eq!(dot(&model.items, "Modules"), None);
+            let modules = submenu(&model.items, "Modules");
+            assert_eq!(
+                dot(modules, "a"),
+                Some(ModuleDot { color, word }),
+                "{state}/{enabled}/{health}"
+            );
+            let module = submenu(modules, "a");
             let expected = if line == "Stopped" {
                 vec![(line, false), ("—", false), ("Start", actionable)]
             } else {
@@ -1088,11 +1269,12 @@ mod tests {
             .collect::<Vec<_>>();
         rows.push(row("bad", "running", true, "failing"));
         rows.push(row("off", "failed", false, "failing"));
+        rows.push(row("new", "starting", true, "failing"));
         let model = build_menu(snapshot(&DAEMON, &rows));
         assert_eq!(
             layout(before_tail(&model)),
             [
-                ("1 module needs attention", false),
+                ("CortexKit is running · 24 modules · 1 has a problem", false,),
                 ("—", false),
                 ("Open Alfonso", true),
                 ("—", false),
@@ -1116,7 +1298,7 @@ mod tests {
         );
         assert_eq!(
             model.items[0],
-            MenuItem::Text("2 modules need attention".into())
+            MenuItem::Text("CortexKit is running · 24 modules · 2 have a problem".into())
         );
         assert!(matches!(
             &model.items[9],
@@ -1130,7 +1312,7 @@ mod tests {
         rows[22].health = "ok".into();
         assert_eq!(
             build_menu(snapshot(&DAEMON, &rows)).items[0],
-            MenuItem::Text("CortexKit is running · 23 modules".into())
+            MenuItem::Text("CortexKit is running · 24 modules".into())
         );
     }
 
@@ -1212,7 +1394,7 @@ mod tests {
         }
         assert_eq!(
             model.items[0],
-            MenuItem::Text("1 module needs attention".into())
+            MenuItem::Text("CortexKit is running · 3 modules · 1 has a problem".into())
         );
         let model = build_menu(snapshot(&DAEMON, &[rows[0].clone(), rows[2].clone()]));
         assert_eq!(
@@ -1251,6 +1433,16 @@ mod tests {
                         ("off", true)
                     ]
                 );
+                // The menu knows what these modules did, not what they do now.
+                for id in ["bad", "off"] {
+                    assert_eq!(
+                        dot(modules, id),
+                        Some(ModuleDot {
+                            color: DotColor::Grey,
+                            word: "Not known",
+                        })
+                    );
+                }
                 assert_eq!(
                     layout(submenu(modules, "bad")),
                     [
@@ -1339,11 +1531,15 @@ mod tests {
     }
 
     #[test]
-    fn pending_module_verb_overrides_only_the_target_line_and_disables_controls() {
+    fn pending_module_verb_overrides_only_the_target_state_and_disables_controls() {
         let rows = [
             row("alpha", "failed", true, "failing"),
             row("beta", "stopped", false, "ok"),
         ];
+        assert_eq!(
+            build_menu(snapshot(&DAEMON, &rows)).icon.base,
+            IconBase::Attention
+        );
         for (verb, line) in [
             (Verb::Start, "Starting…"),
             (Verb::Restart, "Restarting…"),
@@ -1353,11 +1549,12 @@ mod tests {
                 pending: Some(PendingAction::Module { verb, id: "alpha" }),
                 ..snapshot(&DAEMON, &rows)
             });
-            assert_eq!(model.icon.base, IconBase::Attention);
+            // The module no longer counts as a problem while it does what the person asked.
+            assert_eq!(model.icon.base, IconBase::Running);
             assert_eq!(
                 layout(before_tail(&model)),
                 [
-                    ("1 module needs attention", false),
+                    ("CortexKit is running · 1 module", false),
                     ("—", false),
                     ("Open Alfonso", false),
                     ("—", false),
@@ -1369,6 +1566,20 @@ mod tests {
             );
             let modules = submenu(&model.items, "Modules");
             assert_eq!(layout(modules), [("alpha", true), ("beta", true)]);
+            assert_eq!(
+                dot(modules, "alpha"),
+                Some(ModuleDot {
+                    color: DotColor::Yellow,
+                    word: line,
+                })
+            );
+            assert_eq!(
+                dot(modules, "beta"),
+                Some(ModuleDot {
+                    color: DotColor::Grey,
+                    word: "Stopped",
+                })
+            );
             assert_eq!(
                 layout(submenu(modules, "alpha")),
                 [

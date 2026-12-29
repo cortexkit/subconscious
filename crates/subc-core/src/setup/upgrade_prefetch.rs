@@ -16,6 +16,7 @@ use std::{
 #[cfg(unix)]
 use super::file_modes;
 use super::{
+    archive_cache::{self, ArchiveCache},
     components::host_alpha_target,
     download_batch::{self, Batch, Failure, Report},
     download_watch::{self, Seen, STANDS_STILL},
@@ -330,6 +331,19 @@ fn download_on<'a>(
     lanes: impl FnOnce(&[download_batch::File]) -> usize,
     progress: &mut dyn FnMut(usize, Seen),
 ) -> (Prefetched, Option<(&'a Asset, UpgradeAssetError)>) {
+    let lock = archive_cache::upgrade_lock();
+    let cache = lock.as_ref().map(|lock| lock.archive_cache());
+    download_with_cache(assets, unpack, stop_early, lanes, progress, cache.as_ref())
+}
+
+fn download_with_cache<'a>(
+    assets: &'a [Asset],
+    unpack: bool,
+    stop_early: bool,
+    lanes: impl FnOnce(&[download_batch::File]) -> usize,
+    progress: &mut dyn FnMut(usize, Seen),
+    cache: Option<&ArchiveCache<'_>>,
+) -> (Prefetched, Option<(&'a Asset, UpgradeAssetError)>) {
     let mut held = Prefetched::default();
     let mut seen = BTreeSet::new();
     let assets: Vec<_> = {
@@ -365,7 +379,7 @@ fn download_on<'a>(
             if unpack_asset(asset) {
                 let mut download =
                     Download::new(asset.target, host_alpha_target()).map_err(FetchError::local)?;
-                fetch(asset, &download.archive(), stop, progress)?;
+                fetch(asset, &download.archive(), cache, stop, progress)?;
                 download.sha256 = asset.sha256.to_ascii_lowercase();
                 Ok(Fetched::ToUnpack(download))
             } else {
@@ -375,7 +389,7 @@ fn download_on<'a>(
                     .as_ref()
                     .map_err(|error| FetchError::local(error.clone()))?;
                 let file = Archive(folder.join(format!("{index}.zip")));
-                fetch(asset, &file.0, stop, progress)?;
+                fetch(asset, &file.0, cache, stop, progress)?;
                 Ok(Fetched::Archive(file))
             }
         },
@@ -422,9 +436,14 @@ fn download_on<'a>(
 fn fetch(
     asset: &Asset,
     file: &Path,
+    cache: Option<&ArchiveCache<'_>>,
     stop: &AtomicBool,
     progress: &mut dyn FnMut(Seen),
 ) -> Result<(), Failure<FetchError>> {
+    let expected = asset.sha256.to_ascii_lowercase();
+    if cache.is_some_and(|cache| cache.reuse(&expected, file).is_some()) {
+        return Ok(());
+    }
     let io = |reason| {
         FetchError::local(UpgradeAssetError::Io {
             asset: asset.name.clone(),
@@ -443,7 +462,6 @@ fn fetch(
         error: FetchError::Network(failure),
     })?;
     let actual = sha256_file(file).map_err(io)?;
-    let expected = asset.sha256.to_ascii_lowercase();
     if actual != expected {
         let _ = fs::remove_file(file);
         return Err(FetchError::local(UpgradeAssetError::DigestMismatch {
@@ -451,6 +469,9 @@ fn fetch(
             expected,
             actual,
         }));
+    }
+    if let Some(cache) = cache {
+        cache.keep(file, &expected);
     }
     Ok(())
 }

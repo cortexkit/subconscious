@@ -11,10 +11,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use muda::{
-    CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem as NativeItem, PredefinedMenuItem,
-    Submenu,
-};
+use muda::{CheckMenuItem, Menu, MenuEvent, MenuId};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::{
@@ -26,8 +23,10 @@ use crate::{
     updates::{UpdateResult, Updates},
 };
 
+mod dots;
 #[cfg(target_os = "macos")]
 mod macos_badge;
+mod native_menu;
 
 const TICK: Duration = Duration::from_millis(100);
 const IDLE_TICK: Duration = Duration::from_secs(1);
@@ -351,6 +350,7 @@ fn action_for<'a>(
                 label,
                 items,
                 enabled: true,
+                ..
             } => {
                 if let Some(action) = action_for(items, id, Some(label)) {
                     return Some(action);
@@ -416,7 +416,7 @@ impl NativeTray {
             }
         }));
         let menu = Menu::new();
-        let login_check = fill_menu(&view.items, &|item| menu.append(item))?;
+        let login_check = native_menu::fill(&menu, &view.items)?;
         let builder = TrayIconBuilder::new()
             .with_tooltip(TITLE)
             .with_menu(Box::new(menu.clone()))
@@ -495,7 +495,7 @@ impl NativeTray {
             for position in (0..self.view.items.len()).rev() {
                 self.menu.remove_at(position);
             }
-            self.login_check = fill_menu(&view.items, &|item| self.menu.append(item))?;
+            self.login_check = native_menu::fill(&self.menu, &view.items)?;
         }
         // Native check items toggle on activation even if the login entry write failed.
         if let Some(check) = &self.login_check {
@@ -516,64 +516,6 @@ impl NativeTray {
         self.view = view;
         Ok(())
     }
-}
-
-fn fill_menu(
-    items: &[MenuItem],
-    append: &dyn Fn(&dyn IsMenuItem) -> muda::Result<()>,
-) -> io::Result<Option<CheckMenuItem>> {
-    let mut login_check = None;
-    for item in items {
-        match item {
-            MenuItem::Text(label) => append(&NativeItem::new(menu_label(label), false, None)),
-            MenuItem::Separator => append(&PredefinedMenuItem::separator()),
-            MenuItem::Action {
-                label,
-                command,
-                enabled,
-            } => append(&NativeItem::with_id(
-                command.id().into_owned(),
-                menu_label(label),
-                *enabled,
-                None,
-            )),
-            MenuItem::Submenu {
-                label,
-                items,
-                enabled,
-            } => {
-                let submenu = Submenu::new(menu_label(label), *enabled);
-                fill_menu(items, &|item| submenu.append(item))?;
-                append(&submenu)
-            }
-            MenuItem::Check {
-                label,
-                command,
-                checked,
-                enabled,
-            } => {
-                let item = CheckMenuItem::with_id(
-                    command.id().into_owned(),
-                    menu_label(label),
-                    *enabled,
-                    *checked,
-                    None,
-                );
-                append(&item).map_err(io::Error::other)?;
-                if *command == Command::ToggleOpenAtLogin {
-                    login_check = Some(item);
-                }
-                Ok(())
-            }
-        }
-        .map_err(io::Error::other)?;
-    }
-    Ok(login_check)
-}
-
-fn menu_label(label: &str) -> String {
-    // Muda interprets '&' as a mnemonic marker, not as literal label text.
-    label.replace('&', "&&")
 }
 
 #[cfg(any(not(target_os = "macos"), test))]
@@ -751,6 +693,7 @@ mod platform {
             warn("No display for the CortexKit menu");
             return Ok(());
         }
+        native_menu::show_pictures();
         // tray-icon's backend dlopens these libraries. Check first because its
         // loader panics rather than returning an error when neither is available.
         let Some(_indicator) = ["libayatana-appindicator3.so.1", "libappindicator3.so.1"]
@@ -1300,11 +1243,13 @@ mod tests {
         };
         let module = MenuItem::Submenu {
             label: "Module & Tools".into(),
+            dot: None,
             items: vec![stop],
             enabled: true,
         };
         let mut items = [MenuItem::Submenu {
             label: "Modules".into(),
+            dot: None,
             items: vec![module],
             enabled: true,
         }];

@@ -29,6 +29,7 @@ fn restore_causes_publish_typed_core_tasks() {
     assert_eq!(list.owner, "ck");
     for (code, group) in [
         ("pair_phone", "sign_in"),
+        ("remove_lost_computer", "sign_in"),
         ("new_recovery_key", "settings"),
         ("look_at_permissions", "permission"),
         ("download_models", "settings"),
@@ -41,6 +42,27 @@ fn restore_causes_publish_typed_core_tasks() {
             .iter()
             .any(|cause| cause.code == code && cause.group.as_str() == group));
     }
+}
+
+#[test]
+fn only_a_backup_without_a_known_computer_asks_to_remove_it_by_hand() {
+    let codes = |module: &str, plan: &cortexkit_restore::plan::Plan| {
+        super::drive::follow_up(module, plan)
+            .iter()
+            .map(|(code, _)| *code)
+            .collect::<Vec<_>>()
+    };
+    let mut plan = cortexkit_restore::plan::Plan::default();
+    assert_eq!(
+        codes("callosum", &plan),
+        ["pair_phone", "remove_lost_computer"]
+    );
+    assert!(codes("example", &plan).is_empty());
+    plan.lost = Some(serde_json::from_value(json!({"machine_id":COMPUTER})).unwrap());
+    assert_eq!(codes("callosum", &plan), ["pair_phone"]);
+    plan.lost = None;
+    plan.this_computer = true;
+    assert!(codes("callosum", &plan).is_empty());
 }
 
 #[test]

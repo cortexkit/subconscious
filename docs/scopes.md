@@ -347,6 +347,37 @@ Bounds: at most 10,000 live scopes per owner and 4 KiB of attributes per scope; 
 sync or apply is refused by name and nothing is applied. Tombstones (section 6) are capped at
 1,000 per owner and evicted oldest first; that bound never refuses.
 
+### Personal chats: `personal`
+
+A person can use CortexKit from a chat in their own OpenCode or Pi, with their own sign-in and the app's own
+permission rules. No Fonso stands behind such a chat, and CortexKit's spending limits, saved keys and lasting
+permissions don't apply to it. `attributes.personal: true` says that a scope belongs to such a chat.
+**A stamp without `personal` is always a managed chat**, also when the reader expected a personal one.
+
+- `personal` (optional bool). `true` is the only value; `false` is `invalid_control_body`, so that nobody has to ask what it means.
+  It's fixed for the life of an epoch: adding or removing it is `scope_personal_changed`.
+- **Who may set it.** Only the owners in the daemon config key `personal_scope_owners` (default
+  `["thalamus-harness"]`, restart-required). Everybody else, also an owner in `scope_authority_owners`, is
+  refused per record with `scope_attribute_not_permitted`. A module may be in only one of the three lists.
+- **What it can't stand beside.** `agent_id`, `on_behalf_of_agent`, `delegates`, `run_id`, every flow field,
+  `billed_to_parent`, `child_owners` and kind `federated` are refused the same way. `workdir`, `project_id`, `root_key`,
+  `expires_at_ms` and `bind_proof_sha256` are allowed. The kinds are `head` for the chat, `worker` for a subagent
+  of the app and `ephemeral` for background work such as a summary.
+- **Parent.** A personal scope may have only a personal parent of the same owner, and a scope that isn't personal can't
+  have a personal parent. Both are `scope_parent_not_permitted`, while the parent is pending, too. So no other module gets a scope that looks
+  personal: work of its own for such a chat runs in a managed scope, with its limits, or through the owner.
+- **Carriers** need explicit `targets`, as in a federated scope.
+- **Targets.** A route under a personal scope opens only to a module whose manifest provides `scope-personal/v1`.
+  Any other target is refused `target_personal_unsupported`, not retryable. `scope.describe` refuses a reader without it as
+  `scope_personal_unsupported`. By declaring it a module says that it knows the rules in section 7.
+
+The daemon advertises `scope-personal/v1` in HELLO_ACK and `server.describe`. An owner sends the attribute only then: an
+older daemon refuses the record.
+
+**The app's connection.** A command that a Fonso runs is a program of the same user and could connect as if it were the
+person's app. So before the owner accepts such a chat, it reads the bind's peer fact `confined`
+(see [`module-surface.md`](module-surface.md#4-routes-routebind)) and accepts only `"no"`.
+
 ### Expiry: `expires_at_ms`
 
 The daemon ends a live scope when its absolute deadline is at or before the current wall clock.
@@ -1285,6 +1316,15 @@ The capability promises the following behaviour, not just a decoder for the new 
 
 Only declare the capability once all these rules are implemented. Deploy readers before the
 federation owner begins creating scopes; until then existing routes and stamps are unchanged.
+
+### Providers declaring `scope-personal/v1`
+
+- Read `scope.attributes.personal` on every bind. Only `true` is a personal chat; anything else is managed.
+- For a personal chat, ask the person in their own app and never file a card with Approvals. Keep no lasting answer in CortexKit.
+- Give it no saved key, no sign-in and no permission of a Fonso, and never let its answers count for a Fonso, also not in
+  the same project.
+- Don't check or record a spending limit, and don't report its use as CortexKit's.
+- A model runner that runs chats on CortexKit's own accounts doesn't declare it.
 
 ### All scope-aware providers
 

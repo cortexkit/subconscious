@@ -566,6 +566,17 @@ on `RouteBindRequest.peer`, and the TypeScript SDK directly on `RouteBindRequest
   build fact, not the opener's raw identity claim; `build_class` itself never
   appears in bind bytes. The Rust SDK also exposes `peer_build()`.
 
+- `confined` requires `peer-confined/v1` in the target manifest and is sent on every bind of a `direct` opener. It says whether the
+  process behind the opener's connection runs inside a sandbox: `"yes"`, `"no"` or `"unknown"` (the process couldn't be found or
+  examined). A program that a Fonso starts under AFT's sandbox is `"yes"`, and it can't leave the sandbox by starting
+  another program or by letting its parent end. The daemon looks once, when the connection first opens a route to such a module.
+  - macOS: a Seatbelt profile applies to the process (`sandbox_check`).
+  - Linux: the process has another user or mount namespace than the daemon, or stands in a cgroup that the sandbox made for a command.
+  - Windows: the process has an AppContainer token.
+
+  `"no"` proves nothing about who started the program: a command that the person allowed outside the sandbox is `"no"`, too.
+  An app that the system itself confines, such as a terminal inside a Flatpak, is `"yes"`; tell the person to start it from an ordinary terminal.
+
 Absent peer facts are omitted, never `null`. Targets that do not declare
 `peer-build/v1` retain their existing bind bytes. A daemon advertises support
 for peer-build delivery as `peer-build/v1` in HELLO_ACK `subc_capabilities`.

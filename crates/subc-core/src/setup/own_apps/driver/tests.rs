@@ -108,7 +108,12 @@ impl Interaction for Ui {
     fn terminal(&self) -> bool {
         false
     }
-    fn choose(&mut self, _: &[Claim], _: Option<Search>) -> Result<Search, Refusal> {
+    async fn choose(
+        &mut self,
+        _: &[Claim],
+        _: Option<Search>,
+        _: Survey,
+    ) -> Result<Search, Refusal> {
         Ok(Search::SmallModel)
     }
     fn waiting(&mut self, _: &[Waiting]) {

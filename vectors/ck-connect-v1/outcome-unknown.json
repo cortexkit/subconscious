@@ -1,0 +1,8 @@
+{
+  "code": "connect_outcome_unknown",
+  "exit_code": 4,
+  "schema": "ck.connect/v1",
+  "sentence": "CortexKit got no answer. Run `ck connect` again to check what happened.",
+  "state": "pending",
+  "step": 5
+}

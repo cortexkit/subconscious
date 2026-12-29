@@ -8,18 +8,27 @@ use serde_json::Value;
 use subc_control::config::{ConfigControlRequest as Request, Digest};
 
 use super::{Approved, FileEdit};
-use crate::setup::own_apps::{machine::Failure, protocol::Refusal};
+use crate::setup::{
+    install_lock::InstallHold,
+    own_apps::{machine::Failure, protocol::Refusal},
+};
 
 #[cfg(test)]
 mod tests;
 
 const CONTROL_BUDGET: Duration = Duration::from_secs(30);
 const APPROVAL_BUDGET: Duration = Duration::from_secs(300);
+const APPROVAL_POLL: Duration = Duration::from_secs(2);
+const OPEN_QUESTION: &str = "The question about these settings is still open. Answer it in Alfonso, on your phone, or in the window on this computer.";
 
 pub(in crate::setup::own_apps) trait Control {
+    fn hold_files(&self) -> Result<Option<InstallHold>, Refusal> {
+        Ok(None)
+    }
     async fn request(&mut self, request: Request, budget: Duration) -> Result<Value, Refusal>;
     async fn restart(&mut self, module: &str) -> Result<(), Refusal>;
     async fn wait_applied(&mut self, module: &str, generation: u64) -> Result<(), Refusal>;
+    fn approval_waiting(&mut self, message: &str);
     fn left_alone(&mut self, path: &Path);
 }
 
@@ -46,6 +55,13 @@ enum Phase {
     Declined,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Review {
+    Approved(u64),
+    Open,
+    Ended,
+}
+
 fn plan_error() -> Refusal {
     Refusal::new(
         "settings_plan_unavailable",
@@ -55,6 +71,45 @@ fn plan_error() -> Refusal {
 
 fn unknown() -> Refusal {
     Refusal::new("settings_outcome_unknown", "CortexKit couldn't confirm whether the settings were approved. Run `ck connect` again to check.")
+}
+
+async fn history(control: &mut impl Control, digest: &Value) -> Result<Option<u64>, Refusal> {
+    let reply = control.request(Request::History {}, CONTROL_BUDGET).await?;
+    for (field, generation) in [("generations", "id"), ("pruned", "generation")] {
+        let rows = reply[field].as_array().ok_or_else(unknown)?;
+        if let Some(row) = rows.iter().find(|row| &row["plan_digest"] == digest) {
+            return row[generation].as_u64().map(Some).ok_or_else(unknown);
+        }
+    }
+    Ok(None)
+}
+
+async fn recover_review(control: &mut impl Control, digest: &Digest) -> Result<Review, Refusal> {
+    let key = serde_json::to_value(digest).map_err(|_| unknown())?;
+    if let Some(generation) = history(control, &key).await? {
+        return Ok(Review::Approved(generation));
+    }
+    // Discard and approval are serialized by the service. Checking a plan's
+    // status and then restoring files would let a late yes approve those files.
+    match control
+        .request(
+            Request::PlanDiscard {
+                digest: digest.clone(),
+            },
+            CONTROL_BUDGET,
+        )
+        .await
+    {
+        Ok(reply) if reply["op"] == "config.plan_discard" => Ok(Review::Ended),
+        Err(error) if error.code == "plan_in_review" => Ok(Review::Open),
+        Err(error) if error.code == "unknown_plan" => {
+            // Approval can remove a plan after the first history read.
+            Ok(history(control, &key)
+                .await?
+                .map_or(Review::Ended, Review::Approved))
+        }
+        _ => Err(unknown()),
+    }
 }
 
 impl Staged {
@@ -67,6 +122,10 @@ impl Staged {
             created_keys,
             phase: Phase::Prepared,
         }
+    }
+
+    pub(in crate::setup::own_apps) fn is_prepared(&self) -> bool {
+        matches!(self.phase, Phase::Prepared)
     }
 
     fn modules(&self) -> BTreeSet<&str> {
@@ -97,14 +156,50 @@ impl Staged {
         control: &mut impl Control,
         mut persist: impl FnMut(&Self) -> Result<(), Refusal>,
     ) -> Result<Approved, Failure> {
+        if let Phase::Asking { digest } = &self.phase {
+            let recovered = tokio::time::timeout(APPROVAL_BUDGET, async {
+                let mut announced = false;
+                loop {
+                    match recover_review(control, digest).await? {
+                        Review::Open => {
+                            if !announced {
+                                control.approval_waiting(OPEN_QUESTION);
+                                announced = true;
+                            }
+                            tokio::time::sleep(APPROVAL_POLL).await;
+                        }
+                        decision => return Ok::<_, Refusal>(decision),
+                    }
+                }
+            })
+            .await
+            .map_err(|_| Failure::Uncertain(unknown()))?
+            .map_err(Failure::Uncertain)?;
+            self.phase = match recovered {
+                Review::Approved(generation) => Phase::Approved {
+                    receipt: self.receipt(generation),
+                    restart: false,
+                },
+                Review::Ended => Phase::Declined,
+                Review::Open => unreachable!(),
+            };
+            persist(self).map_err(Failure::Uncertain)?;
+        }
+        if matches!(self.phase, Phase::Declined) {
+            self.phase = Phase::Prepared;
+            persist(self).map_err(Failure::Uncertain)?;
+        }
         if matches!(self.phase, Phase::Prepared) {
             let status = control.request(Request::Status {}, CONTROL_BUDGET).await?;
             let on = status["status"]["approval"]["on"]
                 .as_bool()
                 .ok_or_else(plan_error)?;
             // The caller must persist `Prepared` before any of these writes.
-            for file in &self.files {
-                file.edit.publish()?;
+            {
+                let _hold = control.hold_files()?;
+                for file in &self.files {
+                    file.edit.publish()?;
+                }
             }
             for module in self.alternate_modules() {
                 if status["status"]["declaration_pending"]
@@ -169,20 +264,11 @@ impl Staged {
                             restart: reply["restart_required"] == true,
                         };
                     }
-                    Err(error)
-                        if matches!(
-                            error.code.as_str(),
-                            "approval_declined"
-                                | "operator_declined"
-                                | "plan_stale"
-                                | "config_changed_since_review"
-                        ) =>
-                    {
-                        self.phase = Phase::Declined;
-                        persist(self).map_err(Failure::Uncertain)?;
+                    Err(error) => {
+                        // The service may retain the plan even after a refusal.
+                        // Rollback must still check that it cannot be approved.
                         return Err(error.into());
                     }
-                    Err(error) => return Err(Failure::Uncertain(error)),
                 }
             } else {
                 self.phase = Phase::Approved {
@@ -190,27 +276,6 @@ impl Staged {
                     restart: false,
                 };
             }
-            persist(self).map_err(Failure::Uncertain)?;
-        }
-        if let Phase::Asking { digest } = &self.phase {
-            // A power cut or Ctrl+C can lose the response to an approval that
-            // did take effect. Don't ask again or undo a still-pending plan.
-            let history = control
-                .request(Request::History {}, CONTROL_BUDGET)
-                .await
-                .map_err(Failure::Uncertain)?;
-            let digest = serde_json::to_value(digest).map_err(|_| Failure::Uncertain(unknown()))?;
-            let generation = history["generations"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|generation| generation["plan_digest"] == digest)
-                .and_then(|generation| generation["id"].as_u64())
-                .ok_or_else(|| Failure::Uncertain(unknown()))?;
-            self.phase = Phase::Approved {
-                receipt: self.receipt(generation),
-                restart: false,
-            };
             persist(self).map_err(Failure::Uncertain)?;
         }
         match &self.phase {
@@ -265,17 +330,37 @@ impl Staged {
     /// Once the files were approved they are not Setup's to take back, even
     /// if proving the app failed. A lost approval reply must be resolved first.
     pub(in crate::setup::own_apps) async fn undo_unapproved(
-        &self,
+        &mut self,
         control: &mut impl Control,
+        persist: impl FnOnce(&Self) -> Result<(), Refusal>,
     ) -> Result<bool, Refusal> {
-        match self.phase {
+        match &self.phase {
             Phase::Approved { .. } => return Ok(false),
-            Phase::Asking { .. } => return Err(unknown()),
-            _ => {}
+            Phase::Asking { digest } => {
+                self.phase = match recover_review(control, digest).await? {
+                    Review::Approved(generation) => Phase::Approved {
+                        receipt: self.receipt(generation),
+                        restart: false,
+                    },
+                    Review::Ended => Phase::Declined,
+                    Review::Open => {
+                        control.approval_waiting(OPEN_QUESTION);
+                        return Err(unknown());
+                    }
+                };
+                persist(self)?;
+                if matches!(self.phase, Phase::Approved { .. }) {
+                    return Ok(false);
+                }
+            }
+            Phase::Prepared | Phase::Declined => {}
         }
-        for file in self.files.iter().rev() {
-            if !file.edit.restore_unapproved()? {
-                control.left_alone(&file.edit.path);
+        {
+            let _hold = control.hold_files()?;
+            for file in self.files.iter().rev() {
+                if !file.edit.restore_unapproved()? {
+                    control.left_alone(&file.edit.path);
+                }
             }
         }
         for module in self.alternate_modules() {
@@ -289,7 +374,7 @@ impl Staged {
         }) {
             return Err(Refusal::new(
                 "settings_still_pending",
-                "CortexKit's settings declaration is still waiting for approval.",
+                "A change to CortexKit's settings still waits for your approval. Run `ck config status`.",
             ));
         }
         Ok(true)

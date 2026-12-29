@@ -41,6 +41,10 @@ struct Record {
     #[serde(skip_serializing_if = "Option::is_none")]
     until_ms: Option<u64>,
     move_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    old_entries: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    data: Option<String>,
 }
 
 fn now_ms() -> u64 {
@@ -89,6 +93,31 @@ pub(super) fn publish(
     claims: &[Claim],
     state: Marker,
 ) -> Result<(), Refusal> {
+    write_records(root, id, claims, state, None)
+}
+
+pub(super) fn publish_switch(
+    root: &Path,
+    id: &str,
+    claims: &[Claim],
+    moved_data: bool,
+) -> Result<(), Refusal> {
+    write_records(
+        root,
+        id,
+        claims,
+        Marker::NewPlugin,
+        Some(if moved_data { "moved" } else { "none" }),
+    )
+}
+
+fn write_records(
+    root: &Path,
+    id: &str,
+    claims: &[Claim],
+    state: Marker,
+    data: Option<&str>,
+) -> Result<(), Refusal> {
     let now = now_ms();
     for claim in claims {
         let path = path(root, claim.app);
@@ -123,6 +152,11 @@ pub(super) fn publish(
                 .map_or(now, |record| record.since_ms),
             until_ms: (state == Marker::Moving).then(|| now.saturating_add(LEASE_MS)),
             move_id: id.into(),
+            old_entries: (state == Marker::NewPlugin
+                && !claim.parts.aft
+                && !claim.parts.magic_context)
+                .then(|| "none_known".into()),
+            data: data.map(str::to_owned),
         };
         let text = serde_json::to_string(&record).map_err(|_| error())?;
         if text.len() > MAX_BYTES {

@@ -74,6 +74,7 @@ fn may_ask(command: &Command) -> bool {
         ),
         Command::Safety(action) => matches!(action, safety_cli::Action::Set(_)),
         Command::Mcp(action) => matches!(action, super::mcp_cli::Action::Change { .. }),
+        Command::Connect(_) => false,
         Command::App(action) => matches!(
             action,
             app_cli::Action::Open(_) | app_cli::Action::Trust(_) | app_cli::Action::Untrust(_)

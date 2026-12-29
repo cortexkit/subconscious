@@ -22,7 +22,9 @@ use super::{
 
 /// Released programs don't offer this yet: installing the parts does not connect
 /// a person's apps to CortexKit. Tests run both the offered and unoffered paths.
-pub const OWN_APPS_OFFERED: bool = cfg!(any(test, feature = "test-support"));
+#[doc(hidden)]
+pub const OWN_APPS_RELEASED: bool = false;
+pub const OWN_APPS_OFFERED: bool = OWN_APPS_RELEASED || cfg!(any(test, feature = "test-support"));
 
 const SCHEMA: &str = "ck.use/v1";
 
@@ -99,6 +101,11 @@ impl UseFile {
     fn own_apps_only(&self) -> bool {
         self.0.get("alfonso") == Some(&Value::Bool(false))
             && self.0.get("own_apps") == Some(&Value::Bool(true))
+    }
+
+    #[doc(hidden)]
+    pub fn own_apps(&self) -> bool {
+        self.0.get("own_apps") == Some(&Value::Bool(true))
     }
 
     pub fn search_by_meaning(&self) -> Option<bool> {

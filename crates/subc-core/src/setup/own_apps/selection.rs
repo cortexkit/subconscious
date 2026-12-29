@@ -1,7 +1,10 @@
 //! Interprets an inventory without acting on any running app. A failed look
 //! is not the same observation as a successful look with no windows.
 
-use super::{entries::App, protocol::Refusal};
+use super::{
+    entries::App,
+    protocol::{Refusal, UNREADABLE},
+};
 
 pub(super) struct Candidate {
     pub(super) app: App,
@@ -27,10 +30,7 @@ pub(super) fn select(candidates: &[Candidate], requested: &[App]) -> Result<Sele
         let mut rows = active.clone().filter(|row| row.app == app);
         let row = rows.next();
         if rows.next().is_some() {
-            return Err(Refusal::new(
-                "duplicate_app",
-                "CortexKit received more than one profile for an app.",
-            ));
+            return Err(Refusal::new("duplicate_app", UNREADABLE));
         }
         if (is_requested || requested.is_empty()) && row.is_some_and(|row| row.supported) {
             apps.push(app);

@@ -38,6 +38,7 @@ pub(crate) enum JsonForm {
 pub(crate) fn json_form(command: &Command) -> JsonForm {
     match command {
         Command::Config(_) | Command::App(_) => JsonForm::Exempt,
+        Command::Connect(_) => JsonForm::Schema("ck.connect/v1"),
         Command::Mcp(super::super::mcp_cli::Action::List) => JsonForm::Schema("ck.mcp.apps/v1"),
         Command::Mcp(super::super::mcp_cli::Action::Change { replace: true, .. }) => {
             JsonForm::Schema("ck.mcp.replace/v1")
@@ -143,6 +144,7 @@ impl JsonOutput {
                         | Command::Doctor(_)
                         | Command::Safety(_)
                         | Command::Mcp(_)
+                        | Command::Connect(_)
                 )) {
             match json_form(command) {
                 JsonForm::Schema(schema) => Some(schema),
@@ -487,6 +489,26 @@ mod tests {
                 "setup operator-prompt",
                 PlainOutput::PipedText,
                 JsonForm::None("setup"),
+            ),
+            (
+                "connect",
+                PlainOutput::PipedText,
+                JsonForm::Schema("ck.connect/v1"),
+            ),
+            (
+                "mcp",
+                PlainOutput::PipedText,
+                JsonForm::Schema("ck.mcp.apps/v1"),
+            ),
+            (
+                "mcp replace claude-code files",
+                PlainOutput::PipedText,
+                JsonForm::Schema("ck.mcp.replace/v1"),
+            ),
+            (
+                "mcp give-back claude-code files",
+                PlainOutput::PipedText,
+                JsonForm::Schema("ck.mcp.give-back/v1"),
             ),
             (
                 "upgrade --check",

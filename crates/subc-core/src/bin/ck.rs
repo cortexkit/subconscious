@@ -30,6 +30,7 @@ mod ck_help;
 mod ck_hub;
 mod ck_hub_setup;
 mod ck_module_restart;
+mod connect_cli;
 use ck_module_restart::{module_restart, module_swap};
 mod ck_rescan_text;
 mod ck_setup_cli;
@@ -382,6 +383,9 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
     if let Command::Mcp(action) = args.command {
         return mcp_cli::run(action, args.subc.as_deref(), json_output).await;
     }
+    if let Command::Connect(action) = args.command {
+        return connect_cli::run(action, args.subc.as_deref(), json_output).await;
+    }
 
     let connected = async {
         let resolved = discover_connection_file(args.subc.as_deref())?;
@@ -444,7 +448,7 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
 
     let result = match args.command {
         Command::Config(request) => config_cli::run(&mut client, request, json_output).await,
-        Command::Dashboard | Command::App(_) | Command::Mcp(_) => unreachable!("handled before connecting"),
+        Command::Dashboard | Command::App(_) | Command::Mcp(_) | Command::Connect(_) => unreachable!("handled before connecting"),
         Command::Module(ModuleCommand::CheckScript { .. }) => unreachable!("handled before connecting"),
         Command::Module(ModuleCommand::List) => {
             module_list_cli::module_list(
@@ -1057,6 +1061,7 @@ struct CkArgs {
 
 enum Command {
     Mcp(mcp_cli::Action),
+    Connect(connect_cli::Action),
     DaemonAnnounceRestart,
     DaemonUpgradeInPlace,
     /// Prints the compile-time test-support state so integration tests reject a
@@ -4545,6 +4550,9 @@ fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<CkArgs, CkErro
 }
 
 fn parse_command(domain: &str, tail: &[OsString]) -> Result<Command, CkError> {
+    if domain == "connect" {
+        return connect_cli::parse(tail).map(Command::Connect);
+    }
     if !is_builtin_domain(domain) {
         return Ok(Command::External {
             domain: domain.to_string(),

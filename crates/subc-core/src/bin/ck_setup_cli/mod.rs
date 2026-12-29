@@ -976,6 +976,15 @@ async fn run_setup(
         };
         app_offer::say_what_is_missing(session, connection, request, &app, told).await;
         setup::report_engine_omission(&observed, request);
+        if well && !ckni {
+            super::connect_cli::after_setup(
+                request,
+                session,
+                connection,
+                stdin_terminal && stdout_terminal && !json,
+            )
+            .await?;
+        }
         presentation::emit(SetupEvent::Summary { settings_path });
         return session
             .check()
@@ -1196,6 +1205,15 @@ async fn run_setup(
     app_offer::say_what_is_missing(session, connection, request, &app, told).await;
     setup::report_engine_omission(&observed, request);
     newer_parts::say_if_newer(release_recheck).await;
+    if well && !ckni {
+        super::connect_cli::after_setup(
+            request,
+            session,
+            connection,
+            stdin_terminal && stdout_terminal && !json,
+        )
+        .await?;
+    }
     presentation::emit(SetupEvent::Summary { settings_path });
     session
         .check()

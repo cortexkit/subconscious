@@ -158,3 +158,30 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     command!("upgrade --record-done", "<index>", "mark an update step complete", false, [UPDATE, OWNER], hidden = true),
     command!("upgrade --record-end", "", "finish a private update record", false, [UPDATE], hidden = true),
 ];
+
+pub(super) const CONNECT: &[CommandSpec] = if OWN_APPS_OFFERED {
+    &[CommandSpec {
+        path: "connect",
+        arguments: "[opencode|pi …]",
+        summary: "show which of your apps use CortexKit",
+        options: &[
+            flag("--report", "show what was left behind"),
+            flag("--yes", "continue without a terminal question"),
+            value(
+                "--search",
+                "small-model|local-engine",
+                "choose search by meaning",
+            ),
+            value(
+                "--wait",
+                "minutes",
+                "wait for open apps (default: 10 minutes)",
+            ),
+        ],
+        json: true,
+        hidden: false,
+        detail: "ck connect opencode switches OpenCode to the CortexKit plugin.",
+    }]
+} else {
+    &[]
+};

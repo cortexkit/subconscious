@@ -52,6 +52,10 @@ impl Step {
     }
 
     pub(super) fn undo(self) -> Option<Self> {
+        // Preparing a profile and placing the loader is idempotent. They
+        // remain available for the next connect but do nothing without an
+        // entry in an app's settings. Undo restores those entries, not the
+        // shared loader or an unused profile.
         [Self::Switch, Self::Settings, Self::Move, Self::Record]
             .into_iter()
             .find(|step| step.number() <= self.number())

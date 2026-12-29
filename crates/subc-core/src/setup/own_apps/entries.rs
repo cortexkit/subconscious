@@ -37,7 +37,7 @@ pub(super) type Fingerprint = [u8; 32];
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum App {
+pub enum App {
     #[serde(rename = "opencode2")]
     OpenCode,
     Pi,
@@ -78,6 +78,41 @@ pub(super) fn inspect(
         }
     }
     Ok((parts, installed))
+}
+
+pub(super) fn copied_plugin(bytes: &[u8], app: App, expected: &str) -> Result<bool, Refusal> {
+    let expected = source::identity(expected);
+    Ok(Settings::read(Some(bytes), app)?
+        .entries
+        .iter()
+        .any(|value| source::copied_plugin(app, value, &expected)))
+}
+
+pub(super) fn old_plugin_lines(app: App, bytes: &[u8], member: &str) -> Vec<usize> {
+    let result = || {
+        let text = std::str::from_utf8(bytes).ok()?;
+        let strict = subc_jsonc::jsonc_to_json(text).ok()?;
+        let document: Value = serde_json::from_str(&strict).ok()?;
+        let values = document[member].as_array()?;
+        let layout = array_layout(text, &[member]).ok()??;
+        Some(
+            values
+                .iter()
+                .zip(layout.elements)
+                .filter_map(|(value, element)| {
+                    let old =
+                        source::old_name(app, value).is_some_and(|name| name.starts_with('@'));
+                    old.then(|| {
+                        1 + text[..element.value.start]
+                            .bytes()
+                            .filter(|b| *b == b'\n')
+                            .count()
+                    })
+                })
+                .collect(),
+        )
+    };
+    result().unwrap_or_default()
 }
 
 /// Old plugins chosen for removal, and the tools the person disabled in Agent
@@ -353,7 +388,21 @@ pub(crate) fn plan_switch(
                 }
             })
             .collect();
-        if existing.is_some() {
+        let mut copied = entries.iter().enumerate().filter_map(|(index, value)| {
+            source::copied_plugin(app, value, &installed).then_some(index)
+        });
+        let copied_entry = copied.next();
+        if copied.next().is_some() {
+            return Err(Refusal::InvalidNewEntry);
+        }
+        if let Some(index) = copied_entry {
+            changes[index] = if existing.is_some() {
+                ArrayChange::Remove
+            } else {
+                ArrayChange::Replace(&encoded)
+            };
+            checked_edit(array.edit(text, &changes))?
+        } else if existing.is_some() {
             checked_edit(array.edit(text, &changes))?
         } else if let Some(first) = removed.first() {
             changes[first.index] = ArrayChange::Replace(&encoded);

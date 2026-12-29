@@ -88,7 +88,7 @@ The following outputs are exceptions to the versioned JSON forms:
   `{schema:"ck.error/v1", code:string|null, message:string, exit:number}`.
   Invalid flag combinations remain usage errors with no stdout.
 
-### Tools in outside apps
+### `ck.mcp.apps/v1`
 
 `ck mcp --json` writes one `ck.mcp.apps/v1` object. `entries` lists known
 installed apps and apps with a CortexKit MCP connection. Each row has:
@@ -100,7 +100,12 @@ installed apps and apps with a CortexKit MCP connection. Each row has:
 | `connection` | `connected`, `not connected` or `can't tell`. A live session or a matching MCP entry counts as connected. |
 | `groups` | Rows with `name` (`files`, `commands`, `search`), `owner` (`app`, `cortexkit`, `both`, `neither` or `unknown`), `replaceable` (boolean) and `with` (the name of a group that must go with this one, or null). |
 
+### `ck.mcp.replace/v1`
+
 `ck mcp replace <app> <group>[,<group>...] --json` writes `ck.mcp.replace/v1`.
+
+### `ck.mcp.give-back/v1`
+
 `ck mcp give-back <app> [<group>...] --json` writes `ck.mcp.give-back/v1`.
 Both include `app`, `groups` (an array of group names), `restart_required`
 (boolean) and `message` (text for the person). They include `files_notice`
@@ -1240,6 +1245,39 @@ A small installation can also get a `choice` question with
 `kind: "search_by_meaning"` before the plan, with the Local AI Engine download
 size. Choosing the engine adds it to the plan; `Search for exact words` is
 preselected. This does not replace the later `search_models` question.
+
+#### Connecting OpenCode and Pi (not offered in released programs)
+
+At the end of applying bare Setup, if the person chose their own apps or has a
+move to continue, the existing stream may include:
+
+| Type | Additional fields |
+|---|---|
+| `question` | `kind: "connect_move"`, `"connect_search"`, or `"connect_project_plugins"`, using a single `choice` index. `"connect_projects"` uses `select: "many"`, `continue: "Continue"`, and a `choices` array of indexes. None are initially selected. Unselected project file model choices are not carried over. |
+| `connect_waiting` | `apps`, containing the names of the apps Setup is waiting for. Setup never closes an app. |
+| `connect_progress` | `projects`, `chats`, and `messages`; each is a `[done, total]` array or null when the count isn't available. |
+| `connect_model_download` | `done_bytes` and `total_bytes`, or null if not yet known. |
+| `connect_projects_left` | `projects`, labels of projects whose choices from project settings were not used. |
+| `notice` | Also used for waiting for a Settings approval, a local file that changed, and the result of the switch. |
+
+The [connect samples](../vectors/ck-connect-v1/README.md) show these events.
+The stream does not take a search key as input. A project folder shown to a
+person is a display label, never a path that an event reader should access.
+
+### `ck.connect/v1`
+
+`ck connect --json` uses `ck.connect/v1`. `mode: "status"` has `status.apps`,
+the pending `step` number if any, and optional move and index counts.
+`mode: "report"` has `pages` of `{reason, count}` rows, without chat titles or
+folder paths. The write command returns `state`, `step`, `sentence`, `code`
+and `exit_code`; `key_left_in` names an old local file when an old copy of a
+key remains, `missing_keys` lists reserved vault IDs, not key values, and
+`projects_left` lists display labels for project-file choices not brought over.
+Exit 0 means the switch completed or was declined before changing the apps;
+2 is usage or not offered; 3 is service unavailable; 4 is a refusal, rollback
+or an unconfirmed outcome (check `state` and `code`); 5 means the apps did not
+close within `--wait`; 130 means the person stopped the run. `--yes` never
+answers a Settings protection approval or accepts project file model choices.
 
 When Setup offers both `search_models` and `speech_models`, it asks about search
 first and waits for both answers before starting either download. In

@@ -442,6 +442,35 @@ impl SetupStream {
         self.try_ask(question, meta).ok().flatten()
     }
 
+    #[doc(hidden)]
+    pub fn ask_connect(&self, question: crate::setup::own_apps::Question) -> Option<Vec<usize>> {
+        let rows: Vec<_> = question
+            .choices
+            .iter()
+            .map(|row| {
+                json!({
+                    "label":plain(&row.label, 80), "detail":sentences(&row.detail), "tone":null,
+                })
+            })
+            .collect();
+        let mut fields = json!({
+            "kind":question.kind, "title":question.title, "body":sentences(&question.body),
+            "choices":rows, "selected":0, "leave":"Not now",
+        });
+        let expected = if question.select_many {
+            fields["select"] = json!("many");
+            fields["continue"] = json!("Continue");
+            Expected::Choices(rows.len())
+        } else {
+            Expected::Choice(rows.len())
+        };
+        match self.wait("question", expected, fields) {
+            Some(Reply::Choice(index)) => Some(vec![index]),
+            Some(Reply::Choices(indexes)) => Some(indexes.into_iter().collect()),
+            _ => None,
+        }
+    }
+
     /// Asks over the stream, reporting a closed stream separately from an explicit leave answer.
     pub fn try_ask(&self, question: Question, meta: StreamQuestion) -> io::Result<Option<usize>> {
         let choices = question

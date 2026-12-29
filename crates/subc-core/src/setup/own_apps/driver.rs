@@ -1,14 +1,19 @@
 //! Connect's individual steps. The machine owns the cursor; the driver owns
 //! the small recovery records that make individual writes repeatable.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use super::{
+    discovery,
     entries::{self, App},
     journal::{self, Active, Completed, Step},
     machine::{Actions, Failure},
+    pages::Survey,
     protocol::{self, MoveRequest, MoveState, Movement, OwnAppsParts, Refusal},
     record::{self, Claim, Lease, Marker},
     selection::{self, Candidate},
@@ -21,9 +26,9 @@ use crate::setup::{file_modes::SyncedTemporary, install_lock::InstallHold};
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Search {
+pub enum Search {
     SmallModel,
     LocalEngine,
     Keep,
@@ -31,13 +36,29 @@ pub(super) enum Search {
 
 pub(super) trait Interaction {
     fn terminal(&self) -> bool;
-    fn choose(&mut self, apps: &[Claim], choices: Option<Search>) -> Result<Search, Refusal>;
+    async fn project_notes(&mut self, _notes: BTreeSet<String>) -> Result<(), Refusal> {
+        Ok(())
+    }
+    async fn choose(
+        &mut self,
+        apps: &[Claim],
+        choices: Option<Search>,
+        survey: Survey,
+    ) -> Result<Search, Refusal>;
     fn waiting(&mut self, blocked: &[Waiting]);
     fn progress(&mut self, movement: &Movement);
     fn changed(&mut self, path: &Path);
 }
 
 pub(super) trait SettingsParts: OwnAppsParts {
+    async fn survey(&mut self, _apps: &[Claim], _moves_data: bool) -> Result<Survey, Refusal> {
+        Ok(Survey::default())
+    }
+
+    fn disabled_tools(&self) -> Result<(bool, bool), Refusal> {
+        Ok((false, false))
+    }
+
     /// Returns only after the plan is approved (or, with protection off, in
     /// use). A lost reply must be resolved from the service before another ask.
     async fn settings(&mut self, plan: SettingsPlan<'_>) -> Result<Option<Approved>, Failure>;
@@ -51,6 +72,8 @@ pub(super) struct SettingsPlan<'a> {
     pub(super) moves_data: bool,
     pub(super) old_plugin_stays: bool,
     pub(super) previous: Option<&'a Approved>,
+    pub(super) default_models: &'a BTreeMap<App, String>,
+    pub(super) claims: &'a [Claim],
 }
 
 pub(super) struct Driver<'a, P, I> {
@@ -73,6 +96,8 @@ struct Work {
     old_plugin_stays: bool,
     search: Option<Search>,
     profiles: Vec<(App, String)>,
+    #[serde(default)]
+    default_models: BTreeMap<App, String>,
 }
 
 impl Work {
@@ -81,21 +106,49 @@ impl Work {
     }
 }
 
-fn recovery_error() -> Refusal {
+pub(super) fn recovery_error() -> Refusal {
     Refusal::new(
         "unreadable_connect_work",
         "CortexKit couldn't read or save its notes about this move.",
     )
 }
 
-fn load<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Refusal> {
+pub(super) fn validate_entry(
+    root: &Path,
+    app: App,
+    row: &protocol::PersonalApp,
+) -> Result<(), Refusal> {
+    let expected = root.join("thalamus-harness/personal/app").join(app.wire());
+    let filename = row.entry.file.file_name().and_then(|name| name.to_str());
+    let valid = match app {
+        App::OpenCode => {
+            row.entry.key == "plugins"
+                && matches!(filename, Some("opencode.jsonc" | "opencode.json"))
+        }
+        App::Pi => row.entry.key == "packages" && filename == Some("settings.json"),
+    };
+    if valid
+        && row.config_dir.is_absolute()
+        && row.entry.file.parent() == Some(&row.config_dir)
+        && Path::new(&row.entry.value) == expected
+    {
+        Ok(())
+    } else {
+        Err(Refusal::new(
+            "invalid_app_entry",
+            "Third-Party Harnesses named a settings file that doesn't belong to this app. Nothing was changed.",
+        ))
+    }
+}
+
+pub(super) fn load<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, Refusal> {
     entries::read(path)
         .map_err(|_| recovery_error())?
         .map(|bytes| serde_json::from_slice(&bytes).map_err(|_| recovery_error()))
         .transpose()
 }
 
-fn save<T: Serialize + ?Sized>(path: &Path, work: &T) -> Result<(), Refusal> {
+pub(super) fn save<T: Serialize + ?Sized>(path: &Path, work: &T) -> Result<(), Refusal> {
     let json = serde_json::to_vec(work).map_err(|_| recovery_error())?;
     SyncedTemporary::write_private(path, &json)
         .map_err(|_| recovery_error())?
@@ -124,17 +177,14 @@ impl<P: SettingsParts, I: Interaction> Driver<'_, P, I> {
     async fn look(&mut self, active: &Active) -> Result<(), Refusal> {
         let inventory = protocol::personal_apps(self.parts, self.ui.terminal()).await?;
         let (mut targets, mut claims, mut candidates) = (Vec::new(), Vec::new(), Vec::new());
+        let mut old_plugin_stays = crate::mcp_apps::user_home()
+            .is_some_and(|home| discovery::oh_my_pi(&home, |name| std::env::var_os(name)));
         for row in inventory.apps {
             let Some(app) = row.app() else { continue };
             if !row.supported {
                 if active.requested.contains(&app) {
-                    return Err(Refusal::new(
+                    return Err(Refusal::with_code(
                         row.reason.as_deref().unwrap_or("app_unavailable"),
-                        &protocol::terminal_name(
-                            row.message
-                                .as_deref()
-                                .unwrap_or("CortexKit couldn't prepare that app."),
-                        ),
                     ));
                 }
                 candidates.push(Candidate {
@@ -146,48 +196,24 @@ impl<P: SettingsParts, I: Interaction> Driver<'_, P, I> {
                 });
                 continue;
             }
-            let valid =
-                match app {
-                    App::OpenCode => {
-                        row.entry.key == "plugins"
-                            && row.entry.file.file_name().is_some_and(|file| {
-                                file == "opencode.jsonc" || file == "opencode.json"
-                            })
-                    }
-                    App::Pi => {
-                        row.entry.key == "packages"
-                            && row
-                                .entry
-                                .file
-                                .file_name()
-                                .is_some_and(|file| file == "settings.json")
-                    }
-                };
-            let expected = self
-                .root
-                .join("thalamus-harness/personal/app")
-                .join(app.wire());
-            if !valid
-                || !row.config_dir.is_absolute()
-                || row.entry.file.parent() != Some(&row.config_dir)
-                || Path::new(&row.entry.value) != expected
-            {
-                return Err(Refusal::new(
-                    "invalid_app_entry",
-                    "CortexKit received an unexpected path for the app's settings.",
-                ));
-            }
+            validate_entry(self.root, app, &row)?;
             let old = entries::read(&row.entry.file).map_err(|_| recovery_error())?;
-            let (parts, installed) = entries::inspect(old.as_deref(), app, &row.entry.value)
+            let (mut parts, installed) = entries::inspect(old.as_deref(), app, &row.entry.value)
                 .map_err(|_| recovery_error())?;
-            let marker = record::marker(self.root, app)?;
-            if installed && marker != Some(Marker::NewPlugin) {
-                return Err(Refusal::new("app_connect_incomplete", "This app has the new plugin's entry but the switch isn't recorded. Run `ck doctor`."));
+            if app == App::OpenCode {
+                old_plugin_stays |= discovery::open_code_one(&row.config_dir);
+                if parts.aft {
+                    (parts.bash_off, parts.apply_patch_off) = self.parts.disabled_tools()?;
+                }
             }
+            let marker = record::marker(self.root, app)?;
             candidates.push(Candidate {
                 app,
                 supported: true,
-                already_connected: installed,
+                already_connected: installed
+                    && marker == Some(Marker::NewPlugin)
+                    && !parts.aft
+                    && !parts.magic_context,
                 aft: parts.aft,
                 magic_context: parts.magic_context,
             });
@@ -220,9 +246,10 @@ impl<P: SettingsParts, I: Interaction> Driver<'_, P, I> {
                 claims,
                 waits_for_closed: selected.waits_for_closed,
                 moves_data: selected.moves_data,
-                old_plugin_stays: selected.old_plugin_stays,
+                old_plugin_stays: selected.old_plugin_stays || old_plugin_stays,
                 search: None,
                 profiles: Vec::new(),
+                default_models: BTreeMap::new(),
             },
         )
     }
@@ -267,6 +294,9 @@ impl<P: SettingsParts, I: Interaction> Driver<'_, P, I> {
                         .profile_id
                 };
                 work.profiles.push((claim.app, id));
+                if let Some(model) = &row.default_model {
+                    work.default_models.insert(claim.app, model.clone());
+                }
                 save(&self.work_path(active, "work.json"), &work)?;
             }
         }
@@ -279,6 +309,8 @@ impl<P: SettingsParts, I: Interaction> Driver<'_, P, I> {
                 moves_data: work.moves_data,
                 old_plugin_stays: work.old_plugin_stays,
                 previous: self.approved.as_ref(),
+                default_models: &work.default_models,
+                claims: &work.claims,
             })
             .await?;
         if approved.is_some() {
@@ -324,7 +356,14 @@ impl<P: SettingsParts, I: Interaction> Actions for Driver<'_, P, I> {
             Step::Look => unreachable!(),
             Step::Ask => {
                 if work.search.is_none() {
-                    work.search = Some(self.ui.choose(&work.claims, self.search)?);
+                    let survey = self.parts.survey(&work.claims, work.moves_data).await?;
+                    work.search = Some(self.ui.choose(&work.claims, self.search, survey).await?);
+                    let mut folders = discovery::project_folders();
+                    let inventory = protocol::personal_apps(self.parts, self.ui.terminal()).await?;
+                    folders.extend(discovery::running_folders(&inventory));
+                    self.ui
+                        .project_notes(discovery::project_plugins(folders))
+                        .await?;
                     save(&self.work_path(active, "work.json"), &work)?;
                 }
             }
@@ -340,14 +379,23 @@ impl<P: SettingsParts, I: Interaction> Actions for Driver<'_, P, I> {
                 .await?;
             }
             Step::Move if work.moves_data => {
-                work::start_move(
+                let result = work::start_move(
                     self.parts,
                     &active.id,
                     &work.apps(),
                     work.old_plugin_stays,
                     |step| self.ui.progress(step),
                 )
-                .await?;
+                .await;
+                match result {
+                    Err(error) if error.code == "no_old_store" => {
+                        work.moves_data = false;
+                        save(&self.work_path(active, "work.json"), &work)?;
+                    }
+                    result => {
+                        result?;
+                    }
+                }
             }
             Step::Settings => return self.settings(active, work).await,
             Step::LookAgain if work.moves_data => {
@@ -415,9 +463,16 @@ impl<P: SettingsParts, I: Interaction> Actions for Driver<'_, P, I> {
                             .into());
                         }
                         let reply =
-                            protocol::movement(self.parts, &active.id, MoveRequest::Switched)
+                            match protocol::movement(self.parts, &active.id, MoveRequest::Switched)
                                 .await
-                                .map_err(Failure::Uncertain)?;
+                            {
+                                Err(error) if error.code == "already_switched" => {
+                                    protocol::movement(self.parts, &active.id, MoveRequest::Status)
+                                        .await
+                                        .map_err(Failure::Uncertain)?
+                                }
+                                reply => reply?,
+                            };
                         if reply.state != MoveState::Switched {
                             return Err(Failure::Uncertain(Refusal::new(
                                 "switch_unconfirmed",
@@ -440,7 +495,7 @@ impl<P: SettingsParts, I: Interaction> Actions for Driver<'_, P, I> {
                 }
                 self.lease = None;
                 let _hold = self.hold().map_err(Failure::Uncertain)?;
-                record::publish(self.root, &active.id, &work.claims, Marker::NewPlugin)
+                record::publish_switch(self.root, &active.id, &work.claims, work.moves_data)
                     .map_err(Failure::Uncertain)?;
             }
             _ => {}

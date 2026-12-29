@@ -40,10 +40,7 @@ fn app_rows(inventory: &Inventory, app: App) -> Result<&protocol::PersonalApp, R
         ));
     };
     if matching.next().is_some() {
-        return Err(Refusal::new(
-            "duplicate_app",
-            "CortexKit received more than one profile for an app.",
-        ));
+        return Err(Refusal::new("duplicate_app", protocol::UNREADABLE));
     }
     Ok(row)
 }
@@ -177,7 +174,15 @@ pub(super) async fn recheck(
         protocol::checked_move(parts, id, POLL, progress),
     )
     .await
-    .map_err(|_| move_timeout())??;
+    .map_err(|_| move_timeout())?
+    .map_err(|error| {
+        if error.code == "apps_still_writing" {
+            let names = apps.iter().copied().map(app_name).collect::<Vec<_>>().join(" and ");
+            Refusal::new("apps_still_writing", &format!("Some chats in {names} are still being written. Close the app and run `ck connect` again."))
+        } else {
+            error
+        }
+    })?;
     require_closed(parts, apps, terminal, true).await
 }
 
@@ -189,8 +194,9 @@ pub(super) async fn prove(
 ) -> Result<(), Refusal> {
     let apps: Vec<_> = profiles.iter().map(|(app, _)| *app).collect();
     require_closed(parts, &apps, terminal, must_close).await?;
-    for (_, id) in profiles {
-        protocol::check_app(parts, id).await?;
+    for (app, id) in profiles {
+        let app = app_name(*app);
+        protocol::check_app(parts, id, &format!("{app} didn't load the new plugin, so your old plugins are on again. Nothing was lost.")).await?;
         require_closed(parts, &apps, terminal, must_close).await?;
     }
     Ok(())

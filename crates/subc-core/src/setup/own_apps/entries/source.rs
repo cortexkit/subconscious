@@ -106,6 +106,22 @@ pub(super) fn is(app: App, value: &Value, expected: &Identity) -> bool {
     entry(app, value).is_some_and(|source| identity(source) == *expected)
 }
 
+pub(super) fn copied_plugin(app: App, value: &Value, expected: &Identity) -> bool {
+    let Some(value) = entry(app, value) else {
+        return false;
+    };
+    let source = identity(value);
+    let Identity::Path(path) = &source else {
+        return false;
+    };
+    source != *expected
+        && (path.starts_with('/') || drive_path(path))
+        && path.ends_with(&format!(
+            "/cortexkit/thalamus-harness/personal/app/{}",
+            app.wire()
+        ))
+}
+
 pub(super) fn identity(source: &str) -> Identity {
     if let Some(name) = registry_name(source.strip_prefix("npm:").unwrap_or(source)) {
         return Identity::Registry(name.to_owned());

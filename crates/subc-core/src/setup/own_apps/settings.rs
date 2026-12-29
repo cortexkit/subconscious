@@ -13,7 +13,7 @@ use super::{entries, entries::App, protocol::Refusal, switch_files};
 
 #[cfg(test)]
 mod tests;
-mod transaction;
+pub(super) mod transaction;
 
 #[derive(Clone, Copy)]
 pub(super) struct Profile<'a> {
@@ -22,7 +22,7 @@ pub(super) struct Profile<'a> {
     pub(super) default_model: Option<&'a str>,
 }
 
-fn bad_report() -> Refusal {
+pub(super) fn bad_report() -> Refusal {
     Refusal::new(
         "unreadable_settings_report",
         "CortexKit couldn't read the report about your old settings.",
@@ -121,7 +121,7 @@ pub(super) struct FileEdit {
     after: String,
 }
 
-fn io() -> Refusal {
+pub(super) fn io() -> Refusal {
     Refusal::new(
         "settings_file_unavailable",
         "CortexKit couldn't read or write a module's settings file.",
@@ -129,7 +129,7 @@ fn io() -> Refusal {
 }
 
 impl FileEdit {
-    fn read(path: &Path) -> Result<Option<String>, Refusal> {
+    pub(super) fn read(path: &Path) -> Result<Option<String>, Refusal> {
         entries::read(path)
             .map_err(|_| io())?
             .map(String::from_utf8)

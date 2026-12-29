@@ -23,7 +23,11 @@ pub(super) enum Failure {
 
 impl From<Refusal> for Failure {
     fn from(refusal: Refusal) -> Self {
-        Self::Refused(refusal)
+        if refusal.is_unconfirmed() {
+            Self::Uncertain(refusal)
+        } else {
+            Self::Refused(refusal)
+        }
     }
 }
 

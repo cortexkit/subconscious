@@ -305,6 +305,7 @@ pub(super) fn install(
     if crate::setup::installation_use::OWN_APPS_OFFERED {
         if let Ok(root) = host.data_directory() {
             findings.extend(setup_use_findings(&root));
+            findings.extend(own_apps_findings(&root));
         }
     }
     let versions = match host.versions() {
@@ -341,6 +342,37 @@ pub(super) fn install(
         }
     }
     findings
+}
+
+fn own_apps_findings(root: &std::path::Path) -> Vec<Finding> {
+    use crate::setup::own_apps::{self, App, Diagnostic};
+
+    own_apps::doctor(root).into_iter().map(|finding| match finding {
+        Diagnostic::Between(step) => Finding::new(
+            "install.own_apps_between_steps", Layer::Install, Severity::Warning,
+            "Between the two: run `ck connect` again", json!({"step":step,"command":"ck connect"}),
+        ),
+        Diagnostic::Unrecorded(app) => {
+            let (app, cmd) = match app {
+                App::OpenCode => ("OpenCode", "ck connect opencode"),
+                App::Pi => ("Pi", "ck connect pi"),
+            };
+            let mut finding = Finding::new(
+                "install.own_apps_unrecorded", Layer::Install, Severity::Warning,
+                format!("{app} uses the CortexKit plugin, but `ck` has no record of it. Run `{cmd}`."),
+                json!({"app":app,"command":cmd}),
+            ).for_subject(app);
+            finding.setup_command = Some(cmd);
+            finding
+        }
+        Diagnostic::Unreadable => Finding::new(
+            "install.own_apps_unreadable", Layer::Install, Severity::Warning,
+            "CortexKit couldn't read or save its notes about this move.", json!({}),
+        ),
+        Diagnostic::ProjectPlugin(sentence) => Finding::new(
+            "install.own_apps_project_plugin", Layer::Install, Severity::Warning, sentence, json!({}),
+        ),
+    }).collect()
 }
 
 fn setup_use_findings(root: &Path) -> Vec<Finding> {

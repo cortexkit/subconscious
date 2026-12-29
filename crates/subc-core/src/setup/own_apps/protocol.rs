@@ -16,6 +16,7 @@ mod tests;
 const HARNESSES: &str = "thalamus-harness";
 const CONTEXT: &str = "magic-context";
 const AFT: &str = "aft";
+pub(super) const UNREADABLE: &str = "A part of CortexKit gave an answer that `ck` can't read. Nothing was changed. Update CortexKit and try again.";
 
 const ENVIRONMENT: &[&str] = &[
     "PATH",
@@ -33,9 +34,9 @@ const ENVIRONMENT: &[&str] = &[
 ];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Refusal {
-    pub(super) code: String,
-    pub(super) sentence: String,
+pub struct Refusal {
+    pub code: String,
+    pub sentence: String,
 }
 
 impl Refusal {
@@ -47,27 +48,36 @@ impl Refusal {
     }
 
     fn unreadable() -> Self {
+        Self::new("unreadable_reply", UNREADABLE)
+    }
+
+    pub(super) fn with_code(code: &str) -> Self {
+        if code.is_empty()
+            || code.len() > 64
+            || !code
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
+        {
+            return Self::unreadable();
+        }
+        Self::new(code, "CortexKit couldn't complete this step.")
+    }
+
+    pub(super) fn unconfirmed() -> Self {
         Self::new(
-            "unreadable_reply",
-            "CortexKit received an unreadable reply.",
+            "connect_outcome_unknown",
+            "CortexKit got no answer. Run `ck connect` again to check what happened.",
         )
     }
 
+    pub(super) fn is_unconfirmed(&self) -> bool {
+        self.code == "connect_outcome_unknown"
+    }
+
     fn from_wire(value: &Value) -> Self {
-        let Some(code) = value["code"].as_str().filter(|code| {
-            !code.is_empty()
-                && code.len() <= 64
-                && code
-                    .bytes()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
-        }) else {
-            return Self::unreadable();
-        };
-        let mut refusal = Self::new(code, "CortexKit couldn't complete this step.");
-        if let Some(message) = value["message"].as_str() {
-            refusal.sentence = terminal_name(message);
-        }
-        refusal
+        value["code"]
+            .as_str()
+            .map_or_else(Self::unreadable, Self::with_code)
     }
 }
 
@@ -100,7 +110,6 @@ pub(super) struct PersonalApp {
     pub(super) version: String,
     pub(super) supported: bool,
     pub(super) reason: Option<String>,
-    pub(super) message: Option<String>,
     pub(super) config_dir: PathBuf,
     pub(super) store: Option<PathBuf>,
     pub(super) entry: Entry,
@@ -148,6 +157,16 @@ struct Check {
     ok: bool,
     reason: Option<String>,
     message: Option<String>,
+}
+
+fn decode_write<T: DeserializeOwned>(reply: Value) -> Result<T, Refusal> {
+    decode(reply).map_err(|error| {
+        if error.code == "unreadable_reply" {
+            Refusal::unconfirmed()
+        } else {
+            error
+        }
+    })
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
@@ -269,7 +288,7 @@ pub(super) trait OwnAppsParts {
 const REPLY: Duration = Duration::from_secs(10);
 const PROOF: Duration = Duration::from_secs(60);
 
-fn decode<T: DeserializeOwned>(mut reply: Value) -> Result<T, Refusal> {
+pub(super) fn decode<T: DeserializeOwned>(mut reply: Value) -> Result<T, Refusal> {
     if let Some(error) = reply.get("error") {
         return Err(Refusal::from_wire(error));
     }
@@ -310,7 +329,7 @@ pub(super) async fn ensure_profile(
         params["store"] = json!(store);
     }
     include_environment(&mut params, terminal);
-    decode(
+    decode_write(
         parts
             .call(HARNESSES, "personal.ensure_profile", params, REPLY)
             .await?,
@@ -320,6 +339,7 @@ pub(super) async fn ensure_profile(
 pub(super) async fn check_app(
     parts: &mut impl OwnAppsParts,
     profile_id: &str,
+    fallback: &str,
 ) -> Result<(), Refusal> {
     let reply: Check = decode(
         parts
@@ -334,8 +354,13 @@ pub(super) async fn check_app(
     if reply.ok {
         Ok(())
     } else {
-        Err(Refusal::from_wire(
-            &json!({"code": reply.reason, "message": reply.message}),
+        Err(Refusal::new(
+            reply.reason.as_deref().unwrap_or("app_proof_failed"),
+            reply
+                .message
+                .as_deref()
+                .filter(|message| !message.is_empty())
+                .unwrap_or(fallback),
         ))
     }
 }
@@ -346,11 +371,21 @@ pub(super) async fn movement(
     request: MoveRequest<'_>,
 ) -> Result<Movement, Refusal> {
     let (method, params) = request.wire(id);
-    let reply: MoveReply = decode(parts.call(CONTEXT, method, params, REPLY).await?)?;
+    let response = parts.call(CONTEXT, method, params, REPLY).await?;
+    let writes = !matches!(request, MoveRequest::Status);
+    let reply: MoveReply = if writes {
+        decode_write(response)?
+    } else {
+        decode(response)?
+    };
     if reply.movement.move_id != id
         || (matches!(request, MoveRequest::LookAgain) && reply.movement.state != MoveState::Running)
     {
-        return Err(Refusal::unreadable());
+        return Err(if writes {
+            Refusal::unconfirmed()
+        } else {
+            Refusal::unreadable()
+        });
     }
     Ok(reply.movement)
 }
@@ -359,9 +394,6 @@ pub(super) async fn movement(
 pub(super) struct ReportPage {
     pub(super) left: Vec<ReportRow>,
     pub(super) next: Option<Value>,
-    // Not output with the left-behind page: it is input to settings only.
-    #[serde(flatten)]
-    pub(super) settings_report: serde_json::Map<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -411,6 +443,62 @@ pub(super) async fn report(
     )
 }
 
+#[derive(Deserialize)]
+pub(super) struct OldSettings {
+    pub(super) report: Value,
+    pub(super) unreadable: Option<UnreadableSettings>,
+    #[serde(default)]
+    pub(super) projects: Vec<ReportProject>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ReportProject {
+    pub(super) project_id: String,
+    pub(super) folders: Vec<PathBuf>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct UnreadableSettings {
+    pub(super) file: PathBuf,
+    pub(super) reason: UnreadableReason,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum UnreadableReason {
+    NotJson,
+    NoAccess,
+}
+
+/// Read the choices before anything starts. The move report is a different
+/// operation: its rows describe the data that was copied or left behind.
+pub(super) async fn old_settings(
+    parts: &mut impl OwnAppsParts,
+    apps: &[App],
+    move_id: Option<&str>,
+) -> Result<OldSettings, Refusal> {
+    let mut params = json!({"apps": apps});
+    if let Some(id) = move_id {
+        params["move_id"] = json!(id);
+    }
+    let explain = |error: Refusal| match error.code.as_str() {
+        "unknown_method" | "method_not_found" => Refusal::unreadable(),
+        _ => error,
+    };
+    let response = parts
+        .call(CONTEXT, "app_move.settings", params, REPLY)
+        .await
+        .map_err(explain)?;
+    let settings: OldSettings = decode(response).map_err(explain)?;
+    if matches!(settings.report, Value::Null | Value::Object(_))
+        && (settings.unreadable.is_none() || settings.report.is_null())
+    {
+        Ok(settings)
+    } else {
+        Err(Refusal::unreadable())
+    }
+}
+
 /// Proposed read shape for both search calls. Only an index's state and
 /// counters are needed here; settings that contain keys are read separately.
 #[derive(Clone, Copy, Deserialize)]
@@ -457,7 +545,7 @@ pub(super) async fn checked_move(
     }
     Err(Refusal::new(
         "apps_still_writing",
-        "Some chats are still being written.",
+        "CortexKit couldn't complete this step.",
     ))
 }
 

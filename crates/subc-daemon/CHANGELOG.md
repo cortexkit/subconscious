@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.82.7
+## 0.83.0
 
 - `permission.setup_inventory` waits up to five seconds for a module that is just restarting, instead of answering that nothing needs a permission.
 - A module's question is found in the word list as one whole sentence, and straight and curly quotes count as the same. Until now no module's question could be shown in another language.

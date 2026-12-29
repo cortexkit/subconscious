@@ -2,9 +2,9 @@ use std::{collections::HashMap, time::Duration};
 
 use subc_control::{
     PermissionSetupInstallId, PermissionSetupInventoryModule, PermissionSetupInventoryReply,
-    PermissionSetupInventoryRequest, PermissionSetupInventoryRow, PermissionSetupProgram,
-    PermissionSetupResolveReply, PermissionSetupResolveRequest, PermissionSetupRow,
-    PERMISSION_SETUP_MACOS_ROWS,
+    PermissionSetupInventoryRequest, PermissionSetupInventoryRow, PermissionSetupModule,
+    PermissionSetupProgram, PermissionSetupResolveReply, PermissionSetupResolveRequest,
+    PermissionSetupRow, PERMISSION_SETUP_MACOS_ROWS,
 };
 
 use crate::{clock::monotonic_now, supervise::ModuleState};

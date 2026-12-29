@@ -132,7 +132,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A clone of a virtual Linux or Windows computer.** It has the same system ID as the original, so CortexKit can't tell the two apart and runs on both. They then harm each other: sign-ins end, and messages can get lost. [Give the clone an ID of its own](../using-ck/new-mac-or-copy.md#clones-of-a-virtual-computer) before you connect it to the network. CortexKit then asks on it which computer counts.
 
-**Joining two computers that were each used on their own.** Joining keeps the plugins and personas of your main computer. Those that you had installed only on the other one go away, together with their connections and rules, even when Alfonso says that nothing is deleted. Before you join, install on your main computer what you want to keep.
+**Joining two computers that were each used on their own.** From then on, the main computer's list of installed plugins, skills and personas counts for both, even when Alfonso says that nothing is deleted. Your Fonsos keep the persona that they have. A plugin that only the other computer had is gone, with its connection and your permissions for it. When you install it again on that computer, your sign-in is still there, and you choose again which Fonsos may use it. To hire new Fonsos with a persona that only the other computer had, install it again, too. With Agent Coordination 0.1.10 or older, such a Fonso became a Software Head: choose its persona again on its page.
 
 **Unpairing a phone.** The phone then says that it can't reach your computer. It doesn't say yet that you unpaired it. It has no access any more; to use it again, pair it anew.
 
@@ -185,8 +185,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **Shutting the computer down while an answer is being written.** It goes on by itself only if CortexKit starts again within an hour. After that, send a message such as "go on".
 
 **An approval that a Claude Code chat waits for.** It ends after about 28 hours, and the chat goes on without it. In the other programs it waits.
-
-**Coding workers on Windows.** A Fonso can't start a coding worker in a project that is a Git repository: the start ends with `not_canonical`, and `ck projects approve` doesn't help. The Fonso can still edit the files itself. Agent Coordination repairs this after 0.1.10.
 
 ## Archiving and retiring a Fonso
 

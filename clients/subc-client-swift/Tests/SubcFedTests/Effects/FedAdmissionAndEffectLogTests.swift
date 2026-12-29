@@ -99,6 +99,66 @@ final class FedAdmissionAndEffectLogTests: XCTestCase {
         XCTAssertEqual(queuedAfter, 0)
     }
 
+    /// The call that asks keeps its permit until the answer has arrived, so the answer must not wait for one.
+    func testOneAnswerGoesBeyondTheCapacityWhileItsQuestionIsOpen() async throws {
+        let policy = try FedAdmissionPolicySnapshot(queueCapacity: 4, defaultDeadlineMs: 30_000)
+        let controller = FedAdmissionController(
+            responderStaticPublicKey: responder,
+            configuration: .init(policy: policy, peerMaxInFlight: 1),
+            clock: FedFakeClock()
+        )
+        func acquire(_ role: FedAdmissionRole, isLedgered: Bool = false) -> Task<FedAdmissionPermit, Error> {
+            Task { try await controller.acquire(policy: nil, isLedgered: isLedgered, role: role) }
+        }
+        func waits(_ count: Int) async throws {
+            for _ in 0..<200 where await controller.queuedCount != count { try await Task.sleep(nanoseconds: 2_000_000) }
+            let queued = await controller.queuedCount
+            XCTAssertEqual(queued, count)
+        }
+
+        // Without an open question an answer waits like any other call.
+        let read = try await controller.acquire()
+        let early = acquire(.answersThePerson)
+        try await waits(1)
+        await controller.release(read)
+        await controller.release(try await early.value)
+
+        let question = try await acquire(.asksThePerson, isLedgered: true).value
+        let other = acquire(.ordinary)
+        try await waits(1)
+        let answer = try await acquire(.answersThePerson).value
+        let inFlight = await controller.inFlightCount
+        XCTAssertEqual(inFlight, 1, "the answer took the place of an ordinary call")
+
+        // Only one at a time. The next one passes the ordinary call that waits longer.
+        let second = acquire(.answersThePerson)
+        try await waits(2)
+        await controller.release(answer)
+        let secondAnswer = try await second.value
+        try await waits(1)
+
+        // A lost connection takes the answer's permit along. The outcome of the call that asks is still unknown, so its question stays
+        // open and another answer can go out.
+        await controller.teardownSession()
+        do {
+            _ = try await other.value
+            XCTFail("a call of the lost connection was admitted")
+        } catch let error as FedFailure {
+            XCTAssertEqual(error, .disconnected)
+        }
+        await controller.release(secondAnswer)
+        let third = try await acquire(.answersThePerson).value
+        await controller.release(question)
+
+        // The question is over, and its place is free for one call.
+        let last = try await controller.acquire()
+        await controller.release(third)
+        let late = acquire(.answersThePerson)
+        try await waits(1)
+        await controller.release(last)
+        _ = try await late.value
+    }
+
     func testMutationIntentBeforeWriteAndTerminalBeforeSurface() async throws {
         let store = FedMemoryStateStore()
         _ = try await store.open(localPublicKey: localKey)

@@ -360,7 +360,7 @@ async fn old_credits_do_not_make_up_the_three_needed_after_a_terminal_reply() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn silent_calls_require_new_ordinary_credits_and_clear_after_two_minutes() {
+async fn silent_calls_require_new_ordinary_credits_and_clear_with_a_reply() {
     let start = Instant::now();
     let mut state = ModuleHealth::default();
     let traffic = Traffic::default();
@@ -389,12 +389,38 @@ async fn silent_calls_require_new_ordinary_credits_and_clear_after_two_minutes()
     tokio::time::advance(PERIOD).await;
     flow.observe_module_frame(FrameType::Response);
     flow.release_corr(0);
+    let transitions = tick(&mut state, start, 71, ready(), sample(&traffic));
+    assert_eq!(transitions.len(), 1);
+    assert!(!transitions[0].entering);
+    assert_eq!(active(&state), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn silent_calls_that_were_given_up_clear_after_two_minutes() {
+    let start = Instant::now();
+    let mut state = ModuleHealth::default();
+    let traffic = Traffic::default();
+    let flow = route(&traffic, "a");
+    // A reply from before the silence says nothing about it.
+    flow.observe_module_frame(FrameType::Response);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    for corr in 0..7 {
+        flow.acquire_tagged(corr, false).await.unwrap();
+        if corr < 6 {
+            assert!(tick(&mut state, start, 1 + corr * 10, ready(), sample(&traffic)).is_empty());
+            tokio::time::advance(PERIOD).await;
+        }
+    }
+    assert!(tick(&mut state, start, 61, ready(), sample(&traffic))[0].entering);
+    tokio::time::advance(PERIOD).await;
+    for corr in 0..7 {
+        flow.release_corr(corr);
+    }
     assert!(tick(&mut state, start, 71, ready(), sample(&traffic)).is_empty());
     assert!(tick(&mut state, start, 190, ready(), sample(&traffic)).is_empty());
     let transitions = tick(&mut state, start, 191, ready(), sample(&traffic));
     assert_eq!(transitions.len(), 1);
     assert!(!transitions[0].entering);
-    assert_eq!(active(&state), None);
 }
 
 #[test]

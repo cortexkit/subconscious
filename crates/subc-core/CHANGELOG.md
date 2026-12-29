@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.64
+
+- `ck module list` stops calling a module failing as soon as it replies again. After a busy start it went on saying "no replies" for two minutes.
+
 ## 0.25.63
 
 - `ck machine use-again` is refused for now, and `ck machine` no longer offers it. On a computer that another one had replaced, it deleted the Fonsos and their chats. If you chose it in an earlier version and haven't signed in yet, the update takes the choice back. Go on using the computer that you chose with `ck machine replaces-old`.

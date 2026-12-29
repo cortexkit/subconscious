@@ -312,6 +312,8 @@ struct ModuleHealth {
     replies: VecDeque<ReplyBucket>,
     restarts: VecDeque<(Instant, RestartCause)>,
     unreported_restart_loop: Option<String>,
+    /// Whether the module has replied since "no replies" was found.
+    replied: bool,
     report: Option<ObservedHealth>,
 }
 
@@ -630,6 +632,7 @@ impl ModuleHealth {
                 .and_then(|sample| sample.no_replies(now)),
         );
         let comparable_silence = traffic.silence.as_ref().is_none_or(SilenceSample::valid);
+        self.replied |= traffic.replies != 0;
         let counts = self.reply_counts::<ENFORCE>(now, traffic);
         let calls_failing = (counts.enforced && counts.exceeds_threshold).then(|| {
             format!(
@@ -674,6 +677,9 @@ impl ModuleHealth {
                         failure.detail = detail;
                     }
                     None => {
+                        if reason == Reason::NoReplies {
+                            self.replied = false;
+                        }
                         transitions.push(Transition {
                             entering: true,
                             reason: reason.clone(),
@@ -688,9 +694,11 @@ impl ModuleHealth {
                 }
             } else if let Some(failure) = slot {
                 let absent_since = *failure.absent_since.get_or_insert(now);
-                // The other conditions come and go with the calls. That a module
-                // is ready is a fact, and "not ready" would be wrong from then on.
+                // That a module is ready, or that it has replied, is a fact, and the
+                // opposite would be wrong from then on. Without a reply the waiting
+                // calls can just have been given up. Failing calls come and go.
                 if failure.reason == Reason::NotReady
+                    || (failure.reason == Reason::NoReplies && self.replied)
                     || now.duration_since(absent_since) >= RECOVERY
                 {
                     let Failure { reason, detail, .. } = slot.take().expect("active failure");

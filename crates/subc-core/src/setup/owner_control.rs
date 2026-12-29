@@ -245,6 +245,7 @@ pub enum PromptEvent {
 pub type PromptWatcher = Arc<dyn Fn(PromptEvent, Option<cortexkit_causes::Causes>) + Send + Sync>;
 
 struct Session {
+    update_run: Option<super::update_run::UpdateRun>,
     path: Option<PathBuf>,
     client: Option<Client>,
     grant: Grant,
@@ -281,6 +282,7 @@ impl ModuleControl {
                     .map_err(|error| error.to_string())?,
             ))),
             session: Arc::new(Mutex::new(Session {
+                update_run: None,
                 path: path.map(Path::to_owned),
                 client: None,
                 grant: Grant::Unchecked,
@@ -296,6 +298,22 @@ impl ModuleControl {
     /// Tell `watcher` about every prompt from now on.
     pub(super) fn watch_prompts(&self, watcher: Option<PromptWatcher>) {
         self.session.lock().expect("module control state").watcher = watcher;
+    }
+
+    pub(super) fn watch_update(&self, run: Option<&super::update_run::UpdateRun>) {
+        self.session
+            .lock()
+            .expect("module control state")
+            .update_run = run.cloned();
+        self.watch_prompts(run.map(super::update_run::UpdateRun::prompt_watcher));
+    }
+
+    pub(super) fn update_run(&self) -> Option<super::update_run::UpdateRun> {
+        self.session
+            .lock()
+            .expect("module control state")
+            .update_run
+            .clone()
     }
 
     fn block<T: Send>(&self, future: impl std::future::Future<Output = T> + Send) -> T {
@@ -344,6 +362,7 @@ impl ModuleControl {
         platform: super::runtime::RuntimePlatform,
         decision: super::protected::Decision,
     ) -> Result<(), String> {
+        let run = self.update_run();
         self.preflight_with(
             &paths.daemon,
             &paths.config_store_root,
@@ -353,9 +372,12 @@ impl ModuleControl {
                     platform,
                     paths,
                     &mut super::runtime::SystemCommandRunner,
+                    run.as_ref(),
                 )
             },
-        )
+        )?;
+        run.as_ref()
+            .map_or(Ok(()), super::update_run::UpdateRun::check_stop)
     }
 
     pub(super) fn preflight_with(
@@ -419,7 +441,15 @@ impl ModuleControl {
 
     fn try_connect(&self, wait: Option<Duration>) -> Result<(), String> {
         let mut session = self.session.lock().expect("module control state");
-        self.block(session.connect(wait))
+        let session = &mut *session;
+        let run = session.update_run.clone();
+        self.block(async {
+            tokio::select! {
+                biased;
+                () = super::update_run::UpdateRun::until_stopped(run.as_ref()) => Err(super::update_run::STOPPED_SENTENCE.into()),
+                result = session.connect(wait) => result,
+            }
+        })
     }
 
     fn authorize(&self) -> Result<(), String> {
@@ -592,11 +622,23 @@ impl Session {
             return Err(error.clone());
         }
         let asking = super::presentation::terminal_for_question();
+        let run = self.update_run.as_ref();
         let client = self.client.as_mut().expect("connected");
         // The reply comes only after the prompt, so whoever shows the prompt
         // has to know before whether there is one.
         let watcher = self.watcher.clone();
-        let asks = watcher.is_some() && client.confirms_module_control().await == Some(true);
+        let asks = if watcher.is_some() {
+            tokio::select! {
+                biased;
+                () = super::update_run::UpdateRun::until_stopped(run) => {
+                    self.client.take();
+                    return Err(super::update_run::STOPPED_SENTENCE.into());
+                }
+                confirms = client.confirms_module_control() => confirms == Some(true),
+            }
+        } else {
+            false
+        };
         if let Some(watcher) = watcher.as_ref().filter(|_| asks) {
             watcher(
                 PromptEvent::Asking {
@@ -605,13 +647,24 @@ impl Session {
                 None,
             );
         }
-        let reply = client
-            .request(
+        let reply = tokio::select! {
+            biased;
+            () = super::update_run::UpdateRun::until_stopped(run) => None,
+            reply = client.request(
                 SupervisorAuthorizeModuleControlRequest::Authorize {},
                 CONTROL_RESPONSE_TIMEOUT + operator_budget(),
-            )
-            .await;
+            ) => Some(reply),
+        };
         drop(asking);
+        let Some(reply) = reply else {
+            // The grant is connection-local. Disconnecting withdraws the prompt
+            // and drops even a grant that arrived at the same time as the stop.
+            self.client.take();
+            if let Some(watcher) = watcher.filter(|_| asks) {
+                watcher(PromptEvent::NotApproved, None);
+            }
+            return Err(super::update_run::STOPPED_SENTENCE.into());
+        };
         let received = (self.now)();
         self.approved_before |= reply.is_ok();
         // A "no" is told also when the service didn't say beforehand that it asks.

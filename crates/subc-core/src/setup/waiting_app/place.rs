@@ -19,6 +19,7 @@ use super::{
         model::{AlphaTarget, Component, PlatformObservation},
         release_index::SignedIndex,
         runtime::{self, RuntimePaths, RuntimePlatform, SystemCommandRunner},
+        update_run::UpdateRun,
         upgrade,
     },
     discard, find, note, running, Failure, Outcome, StillWaiting,
@@ -58,18 +59,24 @@ pub fn place_now() -> Outcome {
         Ok(false) => return Outcome::Nothing,
         Err(error) => return failed(version.unwrap_or_default(), Failure::PlaceFailed, error),
     }
-    place_locked(&root)
+    place_locked(&root, None)
 }
 
 /// The same for `ck setup` and `ck upgrade`, which hold the install lock and
 /// have finished every earlier transaction.
-fn place_under_hold(root: &Path) -> Outcome {
+fn place_under_hold(root: &Path, run: Option<&UpdateRun>) -> Outcome {
+    if run.is_some_and(UpdateRun::stop_requested) {
+        return Outcome::Nothing;
+    }
     let outcome = if records::folder(root).exists() {
         let _placing = install_lock::note_placing(&root.join("installer-manifest.json"));
-        place_locked(root)
+        place_locked(root, run)
     } else {
         Outcome::Nothing
     };
+    if run.is_some_and(UpdateRun::stop_requested) {
+        return Outcome::Nothing;
+    }
     if matches!(outcome, Outcome::Failed(_, Failure::NotManaged, _)) {
         // Nothing is kept for an app that setup doesn't manage.
         discard(root);
@@ -92,11 +99,16 @@ fn place_under_hold(root: &Path) -> Outcome {
 /// lock: a person without an open Alfonso has the new version at once. Returns
 /// what to tell the person, if a version waited.
 pub fn place_after_upgrade() -> Option<String> {
+    place_after_upgrade_for_run(None)
+}
+
+#[doc(hidden)]
+pub fn place_after_upgrade_for_run(run: Option<&UpdateRun>) -> Option<String> {
     let root = super::super::data_directory().ok()?;
     if !InstallHold::is_held(&root.join("installer-manifest.json")) {
         return None;
     }
-    match place_under_hold(&root) {
+    match place_under_hold(&root, run) {
         Outcome::Nothing => None,
         outcome => Some(outcome.sentence()),
     }
@@ -105,10 +117,21 @@ pub fn place_after_upgrade() -> Option<String> {
 /// [`place_under_hold`] before a command does anything else with the app. Only
 /// a success is worth a line then: the command itself goes on either way.
 pub(in crate::setup) fn place_first(root: &Path) {
-    let outcome = place_under_hold(root);
+    let _ = place_first_for_upgrade(root, None);
+}
+
+pub(in crate::setup) fn place_first_for_upgrade(
+    root: &Path,
+    run: Option<&UpdateRun>,
+) -> Result<(), String> {
+    let outcome = place_under_hold(root, run);
+    if let Some(run) = run {
+        run.check_stop()?;
+    }
     if matches!(outcome, Outcome::Placed(_)) {
         super::super::messages::notice(outcome.sentence());
     }
+    Ok(())
 }
 
 fn failed(version: String, why: Failure, cause: impl std::fmt::Display) -> Outcome {
@@ -152,7 +175,7 @@ fn recover(root: &Path, manifest: &Path) -> Result<bool, String> {
 }
 
 /// The caller holds the install lock and no transaction is open.
-fn place_locked(root: &Path) -> Outcome {
+fn place_locked(root: &Path, run: Option<&UpdateRun>) -> Outcome {
     let Some(waiting) = find(root) else {
         // Parts of a version that an interrupted command left.
         discard(root);
@@ -160,7 +183,11 @@ fn place_locked(root: &Path) -> Outcome {
     };
     let version = waiting.record.version.clone();
     let sha256 = waiting.record.archive_sha256.clone();
-    let outcome = match place_waiting(root, &waiting) {
+    let attempt = place_waiting(root, &waiting, run);
+    if run.is_some_and(UpdateRun::stop_requested) {
+        return Outcome::Nothing;
+    }
+    let outcome = match attempt {
         Ok(None) => {
             discard(root);
             Outcome::Placed(version)
@@ -187,7 +214,7 @@ fn place_locked(root: &Path) -> Outcome {
 
 type Attempt = Result<Option<StillWaiting>, (Failure, String)>;
 
-fn place_waiting(root: &Path, waiting: &Waiting) -> Attempt {
+fn place_waiting(root: &Path, waiting: &Waiting, run: Option<&UpdateRun>) -> Attempt {
     let broken = |error: String| (Failure::PlaceFailed, error);
     let PlatformObservation::Supported(target) = PlatformObservation::current() else {
         return Err(broken("this computer has no supported release".into()));
@@ -249,6 +276,9 @@ fn place_waiting(root: &Path, waiting: &Waiting) -> Attempt {
         Ok(lock) => lock,
         Err(why) => return Ok(Some(why)),
     };
+    if let Some(run) = run {
+        run.before_change().map_err(broken)?;
+    }
     inventory.start_transaction().map_err(broken)?;
     inventory
         .transaction()

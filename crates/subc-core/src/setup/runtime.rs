@@ -2101,14 +2101,33 @@ pub fn start_installed<R: CommandRunner>(
     paths: &RuntimePaths,
     runner: &mut R,
 ) -> Result<(), String> {
+    start_installed_for_update(platform, paths, runner, None)
+}
+
+pub(super) fn start_installed_for_update<R: CommandRunner>(
+    platform: RuntimePlatform,
+    paths: &RuntimePaths,
+    runner: &mut R,
+    run: Option<&super::update_run::UpdateRun>,
+) -> Result<(), String> {
     if !paths.definition.exists() {
         return Err("the service isn't installed; run ck setup".to_string());
     }
-    if !observe(platform, runner)?.registered {
+    let status = observe(platform, runner)?;
+    if !status.registered {
         return Err("the service isn't loaded; run ck setup".to_string());
     }
     if platform == RuntimePlatform::Linux {
         super::systemd_unit::verify_fragment(&paths.definition, runner)?;
+    }
+    if let Some(run) = run {
+        run.check_stop()?;
+        // A running service needs no start. If it goes away before the
+        // connection opens, preflight must not start it behind the stop lock.
+        if status.live {
+            return Ok(());
+        }
+        run.before_change()?;
     }
     start(platform, paths, runner)
 }

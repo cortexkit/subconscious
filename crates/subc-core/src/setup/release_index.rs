@@ -181,7 +181,21 @@ pub fn index_url() -> String {
 
 /// Download and authenticate the index before it can authorize installation.
 pub fn fetch_index(url: &str, deadline: Duration) -> Result<SignedIndex, IndexRefusal> {
-    fetch_system_index(url, deadline, unix_now_ms(), true)
+    fetch_system_index(url, deadline, unix_now_ms(), true, None)
+}
+
+pub(super) fn fetch_index_for_run(
+    url: &str,
+    deadline: Duration,
+    run: &super::update_run::UpdateRun,
+) -> Result<SignedIndex, IndexRefusal> {
+    fetch_system_index(
+        url,
+        deadline,
+        unix_now_ms(),
+        true,
+        Some(&|| run.stop_requested()),
+    )
 }
 
 /// How long an installer may wait for the index. Generous: an install is an
@@ -206,7 +220,7 @@ pub(super) fn fetch_index_for_report(
     deadline: Duration,
     now_ms: u64,
 ) -> Result<SignedIndex, IndexRefusal> {
-    fetch_system_index(url, deadline, now_ms, false)
+    fetch_system_index(url, deadline, now_ms, false, None)
 }
 
 fn fetch_system_index(
@@ -214,9 +228,16 @@ fn fetch_system_index(
     deadline: Duration,
     now_ms: u64,
     follow_redirects: bool,
+    stopping: Option<&dyn Fn() -> bool>,
 ) -> Result<SignedIndex, IndexRefusal> {
     let started = Instant::now();
-    let (bytes, signatures) = download_index(url, deadline, follow_redirects)?;
+    let (bytes, signatures) = download_index_until(url, deadline, follow_redirects, stopping)?;
+    if stopping.is_some_and(|stop| stop()) {
+        return Err(IndexRefusal::Unreachable {
+            url: url.into(),
+            reason: "it was stopped".into(),
+        });
+    }
     verify_using_local_keys(bytes, signatures, url, now_ms, remaining(started, deadline))
 }
 
@@ -310,17 +331,27 @@ pub(super) fn remaining(started: Instant, deadline: Duration) -> Duration {
     }
 }
 
+#[cfg(test)]
 pub(super) fn download_index(
     url: &str,
     deadline: Duration,
     follow_redirects: bool,
+) -> Result<(Vec<u8>, Signatures), IndexRefusal> {
+    download_index_until(url, deadline, follow_redirects, None)
+}
+
+fn download_index_until(
+    url: &str,
+    deadline: Duration,
+    follow_redirects: bool,
+    stopping: Option<&dyn Fn() -> bool>,
 ) -> Result<(Vec<u8>, Signatures), IndexRefusal> {
     let unreachable = |reason| IndexRefusal::Unreachable {
         url: url.into(),
         reason,
     };
     let response =
-        key_list_http::get_index(url, deadline, follow_redirects).map_err(unreachable)?;
+        key_list_http::get_index(url, deadline, follow_redirects, stopping).map_err(unreachable)?;
     if response.status != 200 {
         return Err(unreachable(format!(
             "unexpected index HTTP status {}",
@@ -347,7 +378,7 @@ pub(super) const DOWNLOADER_NOT_STARTED: &str = "the download program didn't sta
 fn downloader_output(
     command: &mut Command,
     input: Option<&str>,
-    stop: Option<&AtomicBool>,
+    stop: Option<&dyn Fn() -> bool>,
 ) -> std::io::Result<process::Output> {
     #[cfg(windows)]
     {
@@ -392,12 +423,15 @@ fn downloader_output(
 
 /// Waits for `child` and ends it as soon as `stop` is set. Download programs
 /// print next to nothing, so the child never waits for a full pipe.
-fn end_when_told(child: &mut process::Child, stop: Option<&AtomicBool>) -> std::io::Result<()> {
+fn end_when_told(
+    child: &mut process::Child,
+    stop: Option<&dyn Fn() -> bool>,
+) -> std::io::Result<()> {
     let Some(stop) = stop else {
         return Ok(());
     };
     while child.try_wait()?.is_none() {
-        if stop.load(Ordering::Relaxed) {
+        if stop() {
             return child.kill();
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -412,8 +446,13 @@ const SHORTEST_ATTENDED: Duration = Duration::from_secs(5);
 
 /// Runs the download program for `url` through the proxy that is set, if any. The
 /// error names the proxy if that was the cause.
-fn run_download(command: Command, url: &str, deadline: Duration) -> Result<(), String> {
-    run_download_until(command, url, deadline, None, 0, &mut |said| said.log())
+fn run_download(
+    command: Command,
+    url: &str,
+    deadline: Duration,
+    stop: Option<&dyn Fn() -> bool>,
+) -> Result<(), String> {
+    run_download_until(command, url, deadline, stop, 0, &mut |said| said.log())
         .map_err(DownloadFailure::reason)
 }
 
@@ -424,7 +463,7 @@ fn run_download_until(
     mut command: Command,
     url: &str,
     deadline: Duration,
-    stop: Option<&AtomicBool>,
+    stop: Option<&dyn Fn() -> bool>,
     again: u32,
     log: &mut dyn FnMut(Said),
 ) -> Result<(), DownloadFailure> {
@@ -457,7 +496,7 @@ fn run_download_until(
     if output.status.success() {
         return Ok(());
     }
-    if stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+    if stop.is_some_and(|stop| stop()) {
         return Err(failed("it was stopped"));
     }
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -513,10 +552,10 @@ fn broke_off(output: &process::Output) -> bool {
 }
 
 /// Waits for `seconds`. False if `stop` was set.
-fn wait_unless(stop: Option<&AtomicBool>, seconds: u64) -> bool {
+fn wait_unless(stop: Option<&dyn Fn() -> bool>, seconds: u64) -> bool {
     let until = Instant::now() + Duration::from_secs(seconds);
     loop {
-        if stop.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+        if stop.is_some_and(|stop| stop()) {
             return false;
         }
         if Instant::now() >= until {
@@ -801,7 +840,7 @@ pub(super) fn download_beside(
         command,
         url,
         PROXY_QUESTION,
-        Some(stop),
+        Some(&|| stop.load(Ordering::Relaxed)),
         RETRIES,
         &mut |line| {
             said.push(line);
@@ -1601,7 +1640,7 @@ mod tests {
         ]);
         let destination = file.to_string_lossy();
         let command = unix_download_command(&url, &destination, Duration::from_secs(1));
-        run_download(command, &url, PROXY_QUESTION).unwrap();
+        run_download(command, &url, PROXY_QUESTION, None).unwrap();
         server.join().unwrap();
         assert_eq!(fs::read(&file).unwrap(), b"the whole");
     }

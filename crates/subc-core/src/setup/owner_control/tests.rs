@@ -779,3 +779,35 @@ fn undo_skips_only_for_an_active_false_from_the_owner_local_daemon() {
         worker.join().unwrap();
     }
 }
+
+#[test]
+fn update_stop_closes_the_connection_with_an_unanswered_question() {
+    use crate::setup::update_run::{accept_stop_for_test, Begin, UpdateRun, STOPPED_SENTENCE};
+
+    let root = ScratchDir::new("oc-stop");
+    let conn = root.join("connection.json");
+    let Begin::Started(run) = UpdateRun::begin_stoppable(&root).unwrap() else {
+        panic!("a new run")
+    };
+    let (path, id) = (root.path().to_owned(), run.id().to_owned());
+    let worker = script(&conn, &root.join("s.sock"), move |mut stream| {
+        Box::pin(async move {
+            exchange(&mut stream, json!({"op":"config.show","module_id":"daemon","through":"user"}), FrameType::Response, json!({
+                "op":"config.show","module_id":"daemon","through":"user","stamped":true,"base_generation":4,
+                "effective":{"confirm_module_control":true},"layers":[],"sources":{}
+            })).await;
+            let request = read_frame(&mut stream).await.unwrap().unwrap();
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(body["op"], "supervisor.authorize_module_control");
+            assert_eq!(accept_stop_for_test(&path, &id).unwrap(), Ok(()));
+            assert!(read_frame(&mut stream).await.unwrap().is_none());
+        })
+    });
+    let control = ModuleControl::new(Some(&conn), "ck upgrade").unwrap();
+    control.watch_update(Some(&run));
+    control.try_connect(None).unwrap();
+    assert_eq!(control.authorize().unwrap_err(), STOPPED_SENTENCE);
+    worker.join().unwrap();
+    assert_eq!(run.last_prompt(), Some(PromptEvent::NotApproved));
+    assert_eq!(run.before_change().unwrap_err(), STOPPED_SENTENCE);
+}

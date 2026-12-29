@@ -14,6 +14,7 @@ use super::{
     release_stores::{installed_named_formats, NamedFormats},
     store_snapshot,
     synapse::{cuda_bundle, nvidia_driver},
+    update_run::UpdateRun,
     upgrade::{self, ManagedUpgradeTarget},
     PlanOutcome, UpgradeOperation, UpgradePlan,
 };
@@ -178,7 +179,22 @@ impl UpgradeBackupPlan {
         backup: bool,
         apply: impl FnOnce() -> T,
     ) -> Result<BackupExecution<T>, String> {
+        self.apply_for_run(connection, backup, None, apply)
+    }
+
+    #[doc(hidden)]
+    pub fn apply_for_run<T>(
+        &self,
+        connection: Option<&Path>,
+        backup: bool,
+        run: Option<&UpdateRun>,
+        apply: impl FnOnce() -> T,
+    ) -> Result<BackupExecution<T>, String> {
         if !self.changes_install() {
+            if let Some(run) = run {
+                run.before_change()?;
+                super::first_app::discard_for_run(&self.root, run)?;
+            }
             return Ok(BackupExecution {
                 result: apply(),
                 recorded: false,
@@ -203,7 +219,7 @@ impl UpgradeBackupPlan {
             if path.is_symlink() && !file.binary {
                 continue;
             }
-            stage.capture_file(path, file.bundle, file.binary)?;
+            stage.capture_file_for_run(path, file.bundle, file.binary, run)?;
             if let Some(module) = &file.module {
                 stage.module_binary(path, module)?;
             }
@@ -214,7 +230,8 @@ impl UpgradeBackupPlan {
             if self.helpers_before_stores.contains(module) {
                 continue;
             }
-            let capture = plan.capture(&stage.directory().join(format!("store-{index}")))?;
+            let capture =
+                plan.capture_for_run(&stage.directory().join(format!("store-{index}")), run)?;
             for store in &capture.stores {
                 if let Some(path) = &store.snapshot {
                     stage.snapshot(module, store.target.clone(), path, store.captured_ms)?;
@@ -228,6 +245,12 @@ impl UpgradeBackupPlan {
                     );
                 }
             }
+        }
+        if let Some(run) = run {
+            // Until this point the backup lives in a private staging directory.
+            // Publishing it creates the update's undo record.
+            run.before_change()?;
+            super::first_app::discard_for_run(&self.root, run)?;
         }
         let (result, recording) = upgrade_recording::record_during(stage.publish()?, apply);
         let update_id = recording.id().to_owned();
@@ -314,6 +337,24 @@ pub(super) fn recover(
     let (result, recording) = upgrade_recording::record_during(recording, recover);
     result?;
     set.finish(recording, now_ms()).map(Some)
+}
+
+/// A new run that will recover an earlier one cannot promise an unchanged
+/// installation. Look without taking the locks or writing any recovery files.
+pub(super) fn recovery_pending(root: &Path) -> Result<bool, String> {
+    if super::install_journal::Journal::exists(&root.join("installer-manifest.json"))? {
+        return Ok(true);
+    }
+    if !root.join("windows").exists() {
+        return Ok(false);
+    }
+    let updates = Windows::at(root, None)
+        .map_err(|error| error.message)?
+        .open_upgrade_updates()?;
+    Ok(updates.iter().any(|update| {
+        upgrade_recording::stopped_halfway(update)
+            || upgrade_recording::stopped_without_backup(update)
+    }))
 }
 
 /// Complete the record of an update that stopped between two parts. The caller

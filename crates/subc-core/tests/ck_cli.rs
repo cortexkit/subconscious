@@ -558,6 +558,16 @@ fn help_does_not_name_undo_in_general_or_upgrade_help() {
     }
 }
 
+#[test]
+fn upgrade_stop_appears_in_upgrade_help() {
+    let output = ck_command().args(["upgrade", "--help"]).output().unwrap();
+    assert_exit(&output, 0);
+    assert_eq!(
+        text(&output.stdout),
+        include_str!("golden/ck-upgrade-help.txt")
+    );
+}
+
 /// Runs Cargo's `ck-under-test` through a link named `ckni` in its own temp
 /// folder, the way setup places it beside `ck`: a symlink on Unix, a copy
 /// named `ckni.exe` on Windows.
@@ -572,6 +582,27 @@ fn ckni_command(name: &str) -> (TempDir, Command) {
     let mut command = Command::new(&link);
     isolate_ck_command(&mut command);
     (dir, command)
+}
+
+#[test]
+fn upgrade_stop_is_available_in_ckni_and_requires_a_run_id() {
+    let (_dir, mut ckni) = ckni_command(&platform_binary("ckni"));
+    let missing = ckni.args(["upgrade", "--stop", "--json"]).output().unwrap();
+    assert_exit(&missing, 2);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&missing.stdout).unwrap()["code"],
+        "bad_args"
+    );
+    let (_dir, mut ckni) = ckni_command(&platform_binary("ckni"));
+    let unknown = ckni
+        .args(["--json", "upgrade", "--stop", "20210101T000000Z-abcd"])
+        .output()
+        .unwrap();
+    assert_exit(&unknown, 2);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&unknown.stdout).unwrap()["code"],
+        "run_not_found"
+    );
 }
 
 #[test]
@@ -6352,6 +6383,10 @@ impl UpgradeFixture {
 
     fn with_home(root: TempDir, home: PathBuf) -> Self {
         let cortexkit = home.join(".local/share/cortexkit");
+        fs::create_dir_all(cortexkit.parent().unwrap()).unwrap();
+        if !cortexkit.exists() {
+            subc_os::create_private_directory_exclusive(&cortexkit).unwrap();
+        }
         let bin = cortexkit.join("bin");
         fs::create_dir_all(&bin).unwrap();
         // A standalone server.conf makes the bus look hand-installed, so

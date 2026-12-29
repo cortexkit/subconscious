@@ -1,6 +1,6 @@
 use std::io::{self, IsTerminal, Write};
 
-use subc_core::setup::{presentation::rough_size, UpgradeBackupPlan};
+use subc_core::setup::{presentation::rough_size, update_run::UpdateRun, UpgradeBackupPlan};
 
 use super::CkError;
 
@@ -40,6 +40,7 @@ pub(super) fn choose(
     plan: &UpgradeBackupPlan,
     flag: Option<bool>,
     open: usize,
+    run: Option<&UpdateRun>,
 ) -> Result<bool, CkError> {
     let fits = plan.fits();
     let terminal = io::stdin().is_terminal() && io::stderr().is_terminal();
@@ -53,17 +54,39 @@ pub(super) fn choose(
         io::stderr()
             .flush()
             .map_err(|error| CkError::Message(error.to_string()))?;
-        let mut answer = String::new();
-        let len = io::stdin()
-            .read_line(&mut answer)
-            .map_err(|error| CkError::Message(error.to_string()))?;
-        if len == 0 {
-            return Err(CkError::rejected(
-                "Upgrade stopped before any change.".into(),
-            ));
+        if let Some(run) = run {
+            let (send, receive) = std::sync::mpsc::channel();
+            // A terminal read waits for a complete line and can't be interrupted
+            // portably. When stopped, it exits with the terminal command.
+            std::thread::spawn(move || {
+                let _ = send.send(answer());
+            });
+            loop {
+                run.check_stop().map_err(CkError::rejected)?;
+                match receive.recv_timeout(std::time::Duration::from_millis(100)) {
+                    Ok(answer) => return answer,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err(CkError::Message("could not read the backup answer".into()));
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                }
+            }
         }
-        Ok(answer)
+        answer()
     })
+}
+
+fn answer() -> Result<String, CkError> {
+    let mut answer = String::new();
+    let len = io::stdin()
+        .read_line(&mut answer)
+        .map_err(|error| CkError::Message(error.to_string()))?;
+    if len == 0 {
+        return Err(CkError::rejected(
+            "Upgrade stopped before any change.".into(),
+        ));
+    }
+    Ok(answer)
 }
 
 /// Why nothing was changed, for somebody who may read it in a mail from cron. The

@@ -2585,6 +2585,11 @@
       ]
     },
     {
+      "code": "update_already_ended",
+      "group": "update",
+      "about": "This update has already ended. Check how it finished."
+    },
+    {
       "code": "update_cleanup_blocked",
       "group": "disk",
       "about": "Disk space is low and a saved update cannot be cleaned up yet. Free space elsewhere.",
@@ -2753,6 +2758,11 @@
           "optional": true
         }
       ]
+    },
+    {
+      "code": "update_stop_too_late",
+      "group": "update",
+      "about": "The update passed the point where it can be stopped without changes. Let it finish."
     },
     {
       "code": "update_undo_interrupted",

@@ -1,5 +1,6 @@
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -8,6 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::setup::{
     install_journal::{is_reparse_point, open_journal},
     known_digests,
+    update_run::UpdateRun,
 };
 
 use super::{
@@ -33,7 +35,7 @@ pub fn file_digest(path: &Path) -> Result<Option<String>, String> {
 
 fn digest_by(
     path: &Path,
-    hash: fn(&Path, &mut fs::File) -> io::Result<String>,
+    hash: impl FnOnce(&Path, &mut fs::File) -> io::Result<String>,
 ) -> Result<Option<String>, String> {
     if file_info(path)?.is_none() {
         return Ok(None);
@@ -151,10 +153,17 @@ pub(crate) fn require_space(path: &Path, needed: u64) -> Result<(), String> {
 }
 
 pub(crate) fn copy_checked(source: &Path, copy: &Path) -> Result<String, String> {
-    let mut input =
-        subc_os::open_regular_nofollow(source).map_err(|error| error_at(source, error))?;
+    copy_checked_for_run(source, copy, None)
+}
+
+pub(crate) fn copy_checked_for_run(
+    source: &Path,
+    copy: &Path,
+    run: Option<&UpdateRun>,
+) -> Result<String, String> {
+    let input = subc_os::open_regular_nofollow(source).map_err(|error| error_at(source, error))?;
     let mut staged = open_journal(copy, true).map_err(|error| error_at(copy, error))?;
-    io::copy(&mut input, &mut staged).map_err(|error| error_at(copy, error))?;
+    copy_until_stopped(input, &mut staged, run).map_err(|error| error_at(copy, error))?;
     #[cfg(test)]
     if TRUNCATE.with(|truncate| truncate.replace(false)) {
         staged.set_len(0).map_err(|error| error_at(copy, error))?;
@@ -162,10 +171,42 @@ pub(crate) fn copy_checked(source: &Path, copy: &Path) -> Result<String, String>
     durable::file(copy, &staged)?;
     drop(staged);
     durable::parent(copy)?;
+    if run.is_some() {
+        let hash = |path: &Path| {
+            digest_by(path, |_, file| {
+                let mut digest = Sha256::new();
+                copy_until_stopped(file, &mut digest, run)?;
+                Ok(format!("{:x}", digest.finalize()))
+            })
+        };
+        return verify_copy(source, copy, hash, hash);
+    }
     // An undo relies on the copy, so its bytes are read in any case. They must
     // match a source that this process may have read before.
     let source_digest = |path: &Path| digest_by(path, known_digests::recall);
     verify_copy(source, copy, source_digest, file_digest)
+}
+
+fn copy_until_stopped(
+    mut input: impl Read,
+    output: &mut impl io::Write,
+    run: Option<&UpdateRun>,
+) -> io::Result<u64> {
+    let Some(run) = run else {
+        return io::copy(&mut input, output);
+    };
+    struct Checked<'a, R>(R, &'a UpdateRun, std::time::Instant);
+    impl<R: Read> Read for Checked<'_, R> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let now = std::time::Instant::now();
+            if now >= self.2 {
+                self.1.check_stop().map_err(io::Error::other)?;
+                self.2 = now + std::time::Duration::from_millis(50);
+            }
+            self.0.read(buf)
+        }
+    }
+    io::copy(&mut Checked(input, run, std::time::Instant::now()), output)
 }
 
 /// Transfer an already-created snapshot if its filesystem supports the rename.
@@ -206,7 +247,15 @@ pub(crate) fn move_snapshot(
 }
 
 pub(crate) fn bundle_copy_checked(source: &Path, copy: &Path) -> Result<String, String> {
-    copy_bundle(source, copy)?;
+    bundle_copy_checked_for_run(source, copy, None)
+}
+
+pub(crate) fn bundle_copy_checked_for_run(
+    source: &Path,
+    copy: &Path,
+    run: Option<&UpdateRun>,
+) -> Result<String, String> {
+    copy_bundle(source, copy, run)?;
     sync_tree(copy)?;
     durable::parent(copy)?;
     verify_copy(source, copy, bundle_digest, bundle_digest)
@@ -233,7 +282,7 @@ fn verify_copy(
 }
 
 #[cfg(unix)]
-fn copy_bundle(source: &Path, copy: &Path) -> Result<(), String> {
+fn copy_bundle(source: &Path, copy: &Path, run: Option<&UpdateRun>) -> Result<(), String> {
     use std::process::Command;
     #[cfg(target_os = "macos")]
     let mut command = {
@@ -247,11 +296,13 @@ fn copy_bundle(source: &Path, copy: &Path) -> Result<(), String> {
         command.args(["-RP", "--preserve=mode,timestamps,links,xattr", "--"]);
         command
     };
-    let result = command
-        .arg(source)
-        .arg(copy)
-        .output()
-        .map_err(|error| error_at(copy, error))?;
+    command.arg(source).arg(copy);
+    let result = if let Some(run) = run {
+        copy_command(&mut command, run)
+    } else {
+        command.output()
+    }
+    .map_err(|error| error_at(copy, error))?;
     if !result.status.success() {
         return Err(error_at(
             copy,
@@ -261,10 +312,49 @@ fn copy_bundle(source: &Path, copy: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn copy_command(
+    command: &mut std::process::Command,
+    run: &UpdateRun,
+) -> io::Result<std::process::Output> {
+    use std::{process::Stdio, thread, time::Duration};
+    run.check_stop().map_err(io::Error::other)?;
+    let mut child = command
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stderr = child.stderr.take().expect("piped copy errors");
+    thread::scope(|scope| {
+        let errors = scope.spawn(move || {
+            let mut bytes = Vec::new();
+            stderr.read_to_end(&mut bytes).map(|_| bytes)
+        });
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if let Err(stopped) = run.check_stop() {
+                let _ = child.kill();
+                child.wait()?;
+                return Err(io::Error::other(stopped));
+            }
+            thread::sleep(Duration::from_millis(100));
+        };
+        Ok(std::process::Output {
+            status,
+            stderr: errors.join().expect("copy errors thread")?,
+            stdout: Vec::new(),
+        })
+    })
+}
+
 #[cfg(windows)]
-fn copy_bundle(source: &Path, copy: &Path) -> Result<(), String> {
+fn copy_bundle(source: &Path, copy: &Path, run: Option<&UpdateRun>) -> Result<(), String> {
     use std::os::windows::fs::{symlink_dir, symlink_file, FileTypeExt};
     let result = (|| -> io::Result<()> {
+        if let Some(run) = run {
+            run.check_stop().map_err(io::Error::other)?;
+        }
         let metadata = fs::symlink_metadata(source)?;
         if metadata.file_type().is_symlink_dir() {
             symlink_dir(fs::read_link(source)?, copy)?;
@@ -277,11 +367,21 @@ fn copy_bundle(source: &Path, copy: &Path) -> Result<(), String> {
             durable::parent(copy).map_err(io::Error::other)?;
             for entry in fs::read_dir(source)? {
                 let entry = entry?;
-                copy_bundle(&entry.path(), &copy.join(entry.file_name()))
+                copy_bundle(&entry.path(), &copy.join(entry.file_name()), run)
                     .map_err(io::Error::other)?;
             }
         } else if metadata.is_file() {
-            fs::copy(source, copy)?;
+            if let Some(run) = run {
+                let input = fs::File::open(source)?;
+                let mut output = fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(copy)?;
+                copy_until_stopped(input, &mut output, Some(run))?;
+                output.set_permissions(metadata.permissions())?;
+            } else {
+                fs::copy(source, copy)?;
+            }
         } else {
             return Err(io::Error::other("not a plain file or directory"));
         }

@@ -545,6 +545,56 @@ fn upgrade_run_goes_on_when_its_follower_is_killed() {
     assert_eq!(install.last(&index)["result"], "updated");
 }
 
+#[test]
+fn upgrade_run_stop_interrupts_an_in_flight_download() {
+    let install = Install::new();
+    let first_app = install.root.join("setup/first-app");
+    fs::create_dir_all(&first_app).unwrap();
+    let receipt = first_app.join("receipt");
+    fs::write(&receipt, b"kept by Setup").unwrap();
+    let gate = install.fixture._root.path().join("gate");
+    let requested = install.fixture._root.path().join("requested");
+    let index =
+        serve_signed_index_observed(Duration::ZERO, |base| (release(base, true, true), None), {
+            let (gate, requested) = (gate.clone(), requested.clone());
+            move |path| {
+                if path == "/python.zip" {
+                    fs::write(&requested, b"").unwrap();
+                    until("download gate is released", || gate.exists());
+                }
+            }
+        });
+    let digest = install.digest(&index);
+    let follower = install.follower(install.stream(&index, &digest, "--backup"));
+    until("the archive request is in flight", || requested.exists());
+    let id = install.runs().remove(0);
+    assert_eq!(install.last(&index)["can_stop"], true);
+    let began = Instant::now();
+    let stop = install.run(&index, &["upgrade", "--stop", &id, "--json"]);
+    fs::write(gate, b"").unwrap();
+    assert_exit(&stop, 0);
+    assert!(
+        began.elapsed() < Duration::from_secs(5),
+        "stop waited for the blocked download"
+    );
+    let answer: Value = serde_json::from_slice(&stop.stdout).unwrap();
+    assert_eq!(answer, serde_json::json!({"stopped": true, "run_id": id}));
+    let (code, out) = follower.wait();
+    assert_eq!(code, Some(1));
+    let said = lines(&out);
+    assert!(!phases(&said).contains(&"install"));
+    assert_eq!(said.last().unwrap()["upgrade"]["result"], "stopped");
+    assert_eq!(install.last(&index)["result"], "stopped");
+    assert_eq!(install.last(&index)["can_stop"], false);
+    assert!(!install.companion().exists());
+    assert!(!install.root.join("windows").exists());
+    assert_eq!(fs::read(&receipt).unwrap(), b"kept by Setup");
+    assert_eq!(
+        install.json(&index, &["--json", "upgrade", "--stop", &id]),
+        answer
+    );
+}
+
 const STAND_IN: &str = "CK_TEST_UPDATE_STAND_IN";
 const STAND_IN_NAME: &str = "upgrade_run::upgrade_run_outlives_the_app_that_started_it";
 

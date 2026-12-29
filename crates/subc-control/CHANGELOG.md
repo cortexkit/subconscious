@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.38
+
+- Updates report whether they can be stopped and recognize `stopped` as an update result.
+
 ## 0.52.37
 
 - Catalog entries include a module's accepted tool capability tags when present.

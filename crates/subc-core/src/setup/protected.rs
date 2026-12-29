@@ -138,11 +138,12 @@ impl Decision {
         platform: RuntimePlatform,
         paths: &RuntimePaths,
         runner: &mut impl CommandRunner,
+        run: Option<&super::update_run::UpdateRun>,
     ) -> Result<(), String> {
         if self.person_stopped() {
             return Err(NEXT_START.into());
         }
-        runtime::start_installed(platform, paths, runner)
+        runtime::start_installed_for_update(platform, paths, runner, run)
     }
 }
 

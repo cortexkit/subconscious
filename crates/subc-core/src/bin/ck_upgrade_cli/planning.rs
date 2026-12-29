@@ -137,12 +137,16 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
     let connection = discover(subc).ok().map(|found| found.path);
     let connection = subc.map(Path::to_path_buf).or(connection);
     let mut diagnostics = Vec::new();
-    let catalog = upgrade_catalog(discover(connection.as_deref()))
-        .await
-        .unwrap_or_else(|error| {
-            diagnostics.push(format!("Module catalog: {error}"));
-            Vec::new()
-        });
+    let catalog = super::while_planning(
+        request.run,
+        upgrade_catalog(discover(connection.as_deref())),
+    )
+    .await
+    .map_err(|error| Stopped::new("stopped", error))?
+    .unwrap_or_else(|error| {
+        diagnostics.push(format!("Module catalog: {error}"));
+        Vec::new()
+    });
     let discovery = UpdateRun::with_installer_output(request.run, out.json(), || {
         let mut lock = None;
         let authorization = if read_only {
@@ -150,10 +154,8 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
         } else if let Some(authorization) = request.authorization.clone() {
             Some(authorization)
         } else {
-            let (hold, decision, control) = setup::authorize_cli_upgrade(
-                connection.as_deref(),
-                request.run.map(UpdateRun::prompt_watcher),
-            )?;
+            let (hold, decision, control) =
+                setup::authorize_cli_upgrade(connection.as_deref(), request.run)?;
             lock = Some(hold);
             Some((decision, control))
         };
@@ -225,6 +227,12 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
     let metadata = match setup::check_update_metadata(&cache, source, &targets).await {
         Ok(metadata) => metadata,
         Err(error) => {
+            if request.run.is_some_and(UpdateRun::stop_requested) {
+                return Err(Stopped::new(
+                    "stopped",
+                    CkError::RenderedExit { exit_code: 1 },
+                ));
+            }
             let (code, detail) = list_failure(&error, source);
             if code == "offline" {
                 if let Some(sentence) = setup::upgrade_preview::clock_error_sentence(&detail) {
@@ -261,7 +269,9 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
     let roster = if check || person_stopped {
         Ok(SupervisedRoster::default())
     } else {
-        supervised_roster(subc, discover).await
+        super::while_planning(request.run, supervised_roster(subc, discover))
+            .await
+            .map_err(|error| Stopped::new("stopped", error))?
     };
     let index = source
         .cloned_index()

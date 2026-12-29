@@ -114,6 +114,19 @@ pub(crate) fn discard(root: &Path) {
     kept_app::discard(root, &folder(root), "first-app-moved-aside");
 }
 
+/// A stopped update must leave the download for Setup's Continue button alone.
+pub(super) fn discard_for_run(
+    root: &Path,
+    run: &super::update_run::UpdateRun,
+) -> Result<(), String> {
+    let path = folder(root);
+    if path.exists() || kept_app::removing_path(&path).exists() {
+        run.before_change()?;
+        discard(root);
+    }
+    Ok(())
+}
+
 /// Why Continue opened nothing. The code is part of the answer's format.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Refusal {

@@ -34,6 +34,8 @@ If your vault has a password and is locked since the computer started, `ck upgra
 
 To see how the last update went, run `ck upgrade --last`.
 
+Before an update changes anything, you can stop it with `ck upgrade --stop <run id>`; `ck upgrade --last` shows the id. If it's too late to stop, the update carries on.
+
 An update brings new versions of what you have. It doesn't add new parts. If your CortexKit is older than 26 December 2026, run `ck setup` after the update: it adds the parts that are new since then, and offers the Alfonso app.
 
 `ck module stop` lasts until a rescan or service restart, including a service restart during an upgrade. Set `"enabled": false` in `subc.jsonc` to keep a module stopped through both.

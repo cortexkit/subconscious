@@ -92,7 +92,7 @@ fn applied() -> (Value, FrameType, Value) {
 
 fn turn_on_at(connection: &Path, nobody_to_ask: Option<String>) -> TurnOn {
     with_client(Some(connection), |client| {
-        Box::pin(client.turn_on(nobody_to_ask))
+        Box::pin(client.turn_on(nobody_to_ask, None))
     })
     .unwrap()
 }

@@ -263,7 +263,7 @@ pub fn lock_and_discover_upgrade_targets_with_catalog(
 #[doc(hidden)]
 pub fn authorize_cli_upgrade(
     connection: Option<&Path>,
-    prompts: Option<super::owner_control::PromptWatcher>,
+    run: Option<&super::update_run::UpdateRun>,
 ) -> Result<
     (
         InstallHold,
@@ -272,35 +272,32 @@ pub fn authorize_cli_upgrade(
     ),
     String,
 > {
-    authorize_upgrade(connection, super::protected::Starter::CliUpgrade, prompts)
-}
-
-pub(super) fn authorize_upgrade(
-    connection: Option<&Path>,
-    starter: super::protected::Starter,
-    prompts: Option<super::owner_control::PromptWatcher>,
-) -> Result<
-    (
-        InstallHold,
-        super::protected::Decision,
-        super::ModuleControl,
-    ),
-    String,
-> {
-    let command = match starter {
-        super::protected::Starter::AppUpgrade => "ck upgrade (app)",
-        _ => "ck upgrade",
-    };
     // `ck stack stop` also takes the install lock. It cannot change the daemon
     // service state or stopped marker between observation and authorization.
-    let hold = take_install_hold(command)?;
-    authorize_upgrade_under_hold(connection, hold, prompts)
+    let hold = take_install_hold_for_run("ck upgrade", run)?;
+    authorize_upgrade_under_hold_with_run(connection, hold, None, run)
 }
 
 pub(super) fn authorize_upgrade_under_hold(
     connection: Option<&Path>,
     hold: InstallHold,
     prompts: Option<super::owner_control::PromptWatcher>,
+) -> Result<
+    (
+        InstallHold,
+        super::protected::Decision,
+        super::ModuleControl,
+    ),
+    String,
+> {
+    authorize_upgrade_under_hold_with_run(connection, hold, prompts, None)
+}
+
+fn authorize_upgrade_under_hold_with_run(
+    connection: Option<&Path>,
+    hold: InstallHold,
+    prompts: Option<super::owner_control::PromptWatcher>,
+    run: Option<&super::update_run::UpdateRun>,
 ) -> Result<
     (
         InstallHold,
@@ -323,7 +320,11 @@ pub(super) fn authorize_upgrade_under_hold(
         &mut super::runtime::SystemCommandRunner,
     )?;
     let control = super::ModuleControl::new(connection, "ck upgrade")?;
-    control.watch_prompts(prompts);
+    if run.is_some() {
+        control.watch_update(run);
+    } else {
+        control.watch_prompts(prompts);
+    }
     control.preflight(&paths, platform, decision)?;
     Ok((hold, decision, control))
 }
@@ -338,16 +339,29 @@ pub fn discover_cli_upgrade(
     diagnostics: &mut Vec<String>,
     authorization: Option<(super::protected::Decision, super::ModuleControl)>,
 ) -> Result<UpgradeDiscovery, String> {
+    let update_run = authorization
+        .as_ref()
+        .and_then(|(_, control)| control.update_run());
+    let run = update_run.as_ref();
     let mut recovered = None;
     let mut completed = false;
     let hold = if check_only {
         None
     } else {
-        Some(take_install_hold("ck upgrade")?)
+        Some(take_install_hold_for_run("ck upgrade", run)?)
     };
     if !check_only {
         let root = load_current_inventory_root()?;
         let manifest = root.join("installer-manifest.json");
+        if let Some(run) = run {
+            run.check_stop()?;
+            // Recheck under the install lock: another installer could have
+            // left recovery work after this run first looked.
+            if super::upgrade_backup::recovery_pending(&root)? {
+                run.before_change()?;
+                super::first_app::discard_for_run(&root, run)?;
+            }
+        }
         if super::install_journal::Journal::exists(&manifest)? {
             if let Some(finished) = recover_upgrade_with_control(
                 executable,
@@ -365,7 +379,7 @@ pub fn discover_cli_upgrade(
             )?;
         }
         completed = super::upgrade_backup::finish_stopped_halfway(&root)?;
-        super::waiting_app::place_first(&root);
+        super::waiting_app::place_first_for_upgrade(&root, run)?;
     } else {
         use super::install_journal::{retired, Journal, Status};
         let manifest = current_manifest()?;
@@ -396,14 +410,47 @@ pub fn discover_cli_upgrade(
 /// Takes the install lock for the current install root, for an applying
 /// command that holds it from before its first read until it is done.
 pub(super) fn take_install_hold(command: &str) -> Result<InstallHold, String> {
+    take_install_hold_for_run(command, None)
+}
+
+fn take_install_hold_for_run(
+    command: &str,
+    run: Option<&super::update_run::UpdateRun>,
+) -> Result<InstallHold, String> {
     let root = load_current_inventory_root()?;
-    let hold = InstallHold::take(
-        &root.join("installer-manifest.json"),
-        command,
-        super::install_lock::WAIT,
-    )?;
+    let manifest = root.join("installer-manifest.json");
+    let limit = std::time::Instant::now() + super::install_lock::WAIT;
+    let hold = if let Some(run) = run {
+        // An older installation can still need its permissions tightened.
+        // Treat that as a change rather than doing it during cancellable planning.
+        if super::install_lock::check_existing_root(&root).is_err() {
+            run.before_change()?;
+            let hold = InstallHold::take(&manifest, command, super::install_lock::WAIT)?;
+            hold.prune_downloads();
+            return Ok(hold);
+        }
+        loop {
+            run.check_stop()?;
+            match InstallHold::take_installed_within(
+                &manifest,
+                command,
+                std::time::Duration::from_millis(100),
+            ) {
+                Err(super::install_lock::Refusal::Held { .. })
+                    if std::time::Instant::now() < limit =>
+                {
+                    continue
+                }
+                result => break result?,
+            }
+        }
+    } else {
+        InstallHold::take(&manifest, command, super::install_lock::WAIT)?
+    };
     hold.prune_downloads();
-    super::first_app::discard(&root);
+    if run.is_none() {
+        super::first_app::discard(&root);
+    }
     Ok(hold)
 }
 
@@ -1817,6 +1864,14 @@ impl SystemUpgradeBackend {
 
     #[doc(hidden)]
     pub fn publish_without_upgrade(index: &SignedIndex) -> Result<(), String> {
+        Self::publish_without_upgrade_for_run(index, None)
+    }
+
+    #[doc(hidden)]
+    pub fn publish_without_upgrade_for_run(
+        index: &SignedIndex,
+        run: Option<&super::update_run::UpdateRun>,
+    ) -> Result<(), String> {
         let manifest = current_manifest()?;
         let mut inventory = Inventory::load_locked(
             &manifest,
@@ -1824,7 +1879,7 @@ impl SystemUpgradeBackend {
             "ck upgrade",
             super::install_lock::WAIT,
         )?;
-        super::index_publication::publish(&mut inventory, index)?;
+        super::index_publication::publish_for_run(&mut inventory, index, None, run)?;
         super::index_publication::prune(&manifest);
         Ok(())
     }

@@ -1493,6 +1493,7 @@ are in [`vectors/ck-setup-stream-v1/`](../vectors/ck-setup-stream-v1/).
 ```text
 ck upgrade --stream --plan <digest> (--backup | --no-backup) [--parent-window <handle>]
 ck upgrade --follow <run id>
+ck upgrade --stop <run id> [--json]
 ```
 
 `--stream` starts an update and prints its lines. It asks no questions and reads
@@ -1518,12 +1519,18 @@ commands exit with the `exit_code` of the last line.
 The lines are those of setup, with these differences. Unknown types, fields,
 codes and phases can come later; ignore what you don't know.
 
+Each line recorded by a run has a boolean `can_stop`. It's true until just
+before the first change. A recovery run or a run started from the full-screen
+`ck` starts with it false. An older run
+doesn't have the member; treat it as false.
+
 | Type | For an update |
 |---|---|
 | `start` | `mode` is `upgrade`. New: `run_id`, `plan_digest` and `at_ms`. `version` is null when the plan comes later. |
 | `plan` | Each row also has `finish` (`service_restart`, `module_restart` or `app_restart`). `component` is an `id` of the [check report](#ckupgradecheckv1). There is no `plan` line when nothing could be planned. It comes after `prompt` when the run first had to finish an update that was cut off, and in a run from a terminal. In the second case `plan_digest` in `start` is null if a prompt came first. |
 | `prompt`, `prompt_end` | "Verify it's you", before anything is downloaded. Optional and repeatable: none when the service doesn't ask before it stops a module (`confirm_module_control`), one normally, and a second one after the service has restarted, because the approval ends with the old service. The second `sentence` says why. |
 | `phase` | New. `phase` is `download`, `backup`, `install`, `restart`, `check` or `sharing`, with a `text` for the person. Phases can repeat. `restart` is written before the service goes down, and nothing comes between the two. After it, nothing may come for minutes. |
+| `can_stop` | The run is about to make its first change. This line has `can_stop: false`; it is written before the change itself. |
 | `waiting` | A module still accepts work and is finishing steps before restart. `part` identifies the part in the plan; `module_id` identifies the supervised module. `waiting` lists anonymous `{kind, phase?, since_ms}` steps oldest first, `more` counts entries not shown, and `ends_in_ms` is the maximum time left. An empty list means no work can be named. Emitted when the work changes and at least every ten seconds while the wait is observed. |
 | `waiting_over` | The accepting wait for `module_id` ended. Later events show what happens to the part. |
 | `notice` | A sentence to keep visible. One comes when the run first completes an update that stopped between two parts, one after the plan when it first finished or undid the part at which an update was cut off, and one when an earlier run has found that the app's new version can't run on this computer. That version isn't in the plan then. |
@@ -1531,16 +1538,26 @@ codes and phases can come later; ignore what you don't know.
 | `part` | `done`, `failed` and `skipped` are final. The `text` of a failed part says which version runs now. The app is `skipped` with `reason: "app_needs_newer_system"` when its new version can't run on this computer. The installed version stays, and the run is no failure. The same is true for `reason: "needs_approval"`: the service wouldn't have started the new version, and `text` says why. If only some programs of a part stay out, the part is `done` and a `notice` names the module. A part whose module doesn't run after the update, as before it, is `done`, too: its new version is installed, `text` says that it isn't running, and a `notice` near the end names it once more. A part that is updated and can't be used yet, because another part that it needs doesn't run, is `done` as well, and a `notice` near the end names both. |
 | `nothing_changed` | New: `reason`, which is `up_to_date`, `not_approved`, `needs_approval` when the service wouldn't have started any of the new files, or `app_needs_newer_system` when the only thing to update was a version of the app that can't run on this computer. A "no" from the person is no error, so there is no `error` line. |
 | `error` | Can have `detail`, as described above. A run from a terminal ends with the code `recovered` when what it put back after a cut-off update was `ck` itself. The `ck` that is there now goes on at once, as a new run. |
-| `end` | New: `at_ms` and `upgrade: {result, app, undo}`. `result` is `updated`, `partly`, `nothing_changed` or `failed`. `app` is the new version of the app, `{version, state}` with `waiting` or `placed`, or null. `undo` is `{update_id, available_until_ms}`, or null when there is no backup or when an undo would already be refused, for example because a new version has saved data that the old one can't read. An undo is possible until the new version has run well for a day, so `available_until_ms`, a day after the update, is the earliest end. `upgrade` is null when there was no run or when it was cut off. It can have `settings_protection: {"state": "on"}`, only when this run turned settings protection on. |
+| `end` | New: `at_ms` and `upgrade: {result, app, undo}`. `result` is `updated`, `partly`, `nothing_changed`, `stopped` or `failed`. When stopped, `app` and `undo` are null and the line carries `sentence: "The update was stopped. Nothing was changed."` Otherwise `app` is the new version of the app, `{version, state}` with `waiting` or `placed`, or null. `undo` is `{update_id, available_until_ms}`, or null when there is no backup or when an undo would already be refused, for example because a new version has saved data that the old one can't read. An undo is possible until the new version has run well for a day, so `available_until_ms`, a day after the update, is the earliest end. `upgrade` is null when there was no run or when it was cut off. It can have `settings_protection: {"state": "on"}`, only when this run turned settings protection on. |
 
 `at_ms` is wall-clock time, which can jump. Don't compute with it.
 
 Every `text` and `sentence` is one line of at most 300 characters, without
 control characters, paths or ids.
 
-Nothing in the app cancels a run after the approval. The person can still say no
-when a later prompt comes. Then the run ends as `partly`: what is updated stays,
-the rest goes on with its old version, and no part stays stopped.
+`--stop` (also in `ckni`) takes the id of the specific run, not the newest run.
+It can withdraw an open question, cancel downloads or stop a backup in progress,
+but it cannot stop a run that has already started making changes. Completed
+downloads are kept in the cache. After the first change the person can still
+say no to a later prompt; installed parts then keep their new versions.
+
+With `--json`, `--stop` prints one object. Exit status 0 with
+`{"stopped":true,"run_id":"…"}` means that the run ended without changes. If
+the stop is accepted but the run isn't finished within 15 seconds, the command
+exits 2 and reports `{"stopped":false,"accepted":true,"run_id":"…","sentence":"…"}`.
+Repeat the same command with the same id to check again. A refusal also exits 2,
+with `stopped: false`, `run_id`, `code`, `causes` and `sentence`. The codes are
+`too_late` (the run goes on), `already_ended`, and `run_not_found` (as for `--follow`).
 
 A part that doesn't work after its update goes back to its old version if that
 can still run: its databases are unchanged, or this run's backup has them and
@@ -1571,7 +1588,7 @@ it adds that answered questions may be asked again.
 The `index.reason.code` values of the [check report](#ckupgradecheckv1) come when
 the release list can't be used.
 
-Exit codes: 0 updated, up to date or not approved; 1 partly updated, failed or
+Exit codes for the run: 0 updated, up to date or not approved; 1 partly updated, stopped, failed or
 interrupted; 2 refused before any change. Recorded samples are in
 [`vectors/ck-upgrade-run-v1/`](../vectors/ck-upgrade-run-v1/README.md).
 
@@ -2102,10 +2119,10 @@ of an installation that has none.
                  state:"waiting"|"placed"|"failed",
                  reason:string|null, at_ms:number,
                  error:{code:string, message:string}|null},
- apply?:{run_id:string, state:"running"|"succeeded"|"failed"|"interrupted",
+ apply?:{run_id:string, state:"running"|"succeeded"|"failed"|"interrupted", can_stop:boolean,
          result:string|null, reason:string|null, plan_digest:string|null,
          started_at_ms:number|null, finished_at_ms:number|null,
-         error:{code:string, sentence:string}|null}}
+         error:{code:string, sentence:string}|null, sentence?:string}}
 ```
 
 All keys except `app_placement` and `apply` are present, including nullable keys. `checked_at_ms` is the check's
@@ -2176,7 +2193,9 @@ is none. Look at `result` and `reason` first: `state` is `failed` also when the
 person said no or closed `ck` at its question in a terminal (`result:
 "nothing_changed"`, `reason: "not_approved"`, `error: null`). `result` has the values of the stream's last line and is null
 while the run goes on and when it was interrupted. `reason` is `up_to_date`,
-`not_approved`, `app_needs_newer_system` or null. `error` is the run's last `error` line, with `recovered`
+`not_approved`, `app_needs_newer_system`, `stopped` or null. For `result: "stopped"`,
+`sentence` is the same as the last line of the stream and `error` is null. A reader
+of an older run record treats a missing `can_stop` as false. `error` is the run's last `error` line, with `recovered`
 where that has it. `ck` asks the service for a fresh check at the start and at the
 end of every run, so `updates.status` shows both at once.
 

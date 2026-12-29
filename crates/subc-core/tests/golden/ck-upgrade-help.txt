@@ -1,0 +1,23 @@
+ck upgrade — upgrade managed components
+
+usage:
+  ck upgrade [<options>]
+
+commands:
+  --last           say how the newest update went
+  --follow         print an update as JSON lines until it ends
+  --stop           stop a running update before it changes anything
+  --stream         update as a process of its own and print JSON lines
+
+options:
+  --dry-run        show the complete plan without applying changes
+  --verbose        show detailed outcomes and diagnostics
+  --check          report available updates without changing anything
+  --report         print one update report (requires --check and --json)
+  --backup         back up before the update
+  --no-backup      don't back up before the update
+  --json           print JSON instead of text
+
+Use ck upgrade --stop <run id> before the update starts making changes.
+
+Applying an upgrade also sets up the local hub and registry on a lone computer, leaving paired computers alone.

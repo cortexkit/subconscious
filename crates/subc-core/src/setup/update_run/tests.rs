@@ -64,6 +64,8 @@ fn drain_wait_stream_reports_changes_and_ten_second_heartbeats_then_ends_once() 
     let sample = include_str!("../../../../../vectors/drain-wait-v1/upgrade-wait.jsonl");
     for (got, example) in recorded[1..].iter().zip(sample.lines()) {
         let mut expected: Value = serde_json::from_str(example).unwrap();
+        // The shared drain fixture omits the update-run fields.
+        expected["can_stop"] = json!(false);
         expected["seq"] = got["seq"].clone();
         assert_eq!(*got, expected);
     }

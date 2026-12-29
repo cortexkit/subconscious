@@ -224,6 +224,16 @@ pub const UPDATE_RUN_NOT_FOUND: Definition = Definition::new(
     Group::NOT_FOUND,
     "The update run is no longer available. Check the latest update instead.",
 );
+pub const UPDATE_STOP_TOO_LATE: Definition = Definition::new(
+    "update_stop_too_late",
+    Group::UPDATE,
+    "The update passed the point where it can be stopped without changes. Let it finish.",
+);
+pub const UPDATE_ALREADY_ENDED: Definition = Definition::new(
+    "update_already_ended",
+    Group::UPDATE,
+    "This update has already ended. Check how it finished.",
+);
 pub const UPDATE_DID_NOT_START: Definition = Definition::new(
     "update_did_not_start", Group::OTHER,
     "The updater did not report a run that could be followed. Check the latest update before trying again.",
@@ -463,6 +473,8 @@ pub const DEFINITIONS: &[Definition] = &[
     VAULT_WAITS_FOR_PASSWORD,
     VAULT_DID_NOT_RESTART,
     UPDATE_RUN_NOT_FOUND,
+    UPDATE_STOP_TOO_LATE,
+    UPDATE_ALREADY_ENDED,
     UPDATE_DID_NOT_START,
     PARTS_ARE_NEEDED,
     PARTS_CANNOT_BE_CHOSEN,

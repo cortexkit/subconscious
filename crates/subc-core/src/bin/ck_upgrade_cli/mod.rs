@@ -305,7 +305,7 @@ pub(super) async fn upgrade_command(
     } else {
         match stream::begin() {
             Some(Begin::Running(seen)) => {
-                running = Some(seen.run.run_id.clone());
+                running = Some((seen.run.run_id.clone(), seen.run.can_stop));
                 eprintln!(
                     "{} `ck upgrade --follow {}` shows it.",
                     update_run::running_sentence(),
@@ -337,7 +337,9 @@ pub(super) async fn upgrade_command(
             &report.left_stopped,
             &report.needs_approval,
             report.review,
-            running.as_deref(),
+            running
+                .as_ref()
+                .map(|(id, can_stop)| (id.as_str(), *can_stop)),
         );
         if options.check && output.get("error").is_none() {
             output["updates"] = serde_json::json!(report.updates);
@@ -406,7 +408,7 @@ async fn apply(
 ) -> Result<(), CkError> {
     // Every window shows that an update runs, also one from a terminal.
     if let Some(run) = applying.run {
-        super::app_cli::tell_service(subc).await;
+        let _ = while_planning(Some(run), super::app_cli::tell_service(subc)).await;
         if let Some(line) = setup::unreadable_macos() {
             run.log(&line);
         }
@@ -415,6 +417,17 @@ async fn apply(
     if let Some(run) = applying.run.filter(|run| !run.has_ended()) {
         let detail = result.as_ref().err().map(ToString::to_string);
         run.stop_unfinished(detail.as_deref());
+    }
+    if applying.run.is_some_and(UpdateRun::stop_requested) {
+        if !options.json {
+            println!("{}", update_run::STOPPED_SENTENCE);
+        }
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            super::app_cli::tell_service(subc),
+        )
+        .await;
+        return Err(CkError::RenderedExit { exit_code: 1 });
     }
     if result.is_ok() || report.finished_record {
         let connection = subc.map(Path::to_owned);
@@ -431,6 +444,19 @@ async fn apply(
     }
     super::app_cli::tell_service(subc).await;
     result
+}
+
+/// A read-only planning request may wait on the network or on the service.
+/// In-flight installer work instead returns through its own cleanup path.
+async fn while_planning<T>(
+    run: Option<&UpdateRun>,
+    work: impl std::future::Future<Output = T>,
+) -> Result<T, CkError> {
+    tokio::select! {
+        biased;
+        () = UpdateRun::until_stopped(run) => Err(CkError::RenderedExit { exit_code: 1 }),
+        result = work => Ok(result),
+    }
 }
 
 fn out(options: Options) -> Out {
@@ -737,7 +763,7 @@ async fn introduce(
     let planned = planning::plan(&Request {
         read_only: true,
         out: Out::Nobody,
-        run: None,
+        run: Some(run),
         authorization: None,
         ..*request
     })
@@ -807,6 +833,10 @@ fn settle(
     }
     run.plan(preview);
     if !mutates(&planned.plan) {
+        if let Some(hold) = &planned.hold {
+            hold.discard_first_app_for_run(run)
+                .map_err(CkError::rejected)?;
+        }
         run.up_to_date(planned.observed.app_needs_newer_system.as_deref());
         return Err(CkError::RenderedExit { exit_code: 0 });
     }
@@ -845,7 +875,7 @@ async fn apply_command(
     let out = out(options);
     if let (Some(run), Some(approved)) = (run, approved) {
         // Nobody is there to enter the password.
-        let (vault, origin) = vault_lock::look_with_causes(subc).await;
+        let (vault, origin) = while_planning(Some(run), vault_lock::look_with_causes(subc)).await?;
         if vault == vault_lock::Vault::PasswordNeeded {
             run.start(Some(approved), None);
             // The app shows this sentence, and shows no backticks.
@@ -864,7 +894,8 @@ async fn apply_command(
             return Err(CkError::RenderedExit { exit_code: 2 });
         }
     }
-    let source = setup::IndexReleaseSource::from_environment(setup::TARGET_CHECK_BUDGET);
+    let source = setup::IndexReleaseSource::from_environment(setup::TARGET_CHECK_BUDGET)
+        .with_update_run(run);
     let request = Request {
         executable,
         subc,
@@ -881,6 +912,9 @@ async fn apply_command(
     };
     let running = setup::destination_inode(executable).ok();
     let mut planning = planning::plan(&request).await;
+    if let Some(run) = run {
+        run.check_stop().map_err(CkError::rejected)?;
+    }
     let mut recovered = None;
     // What the person has read about that already.
     let mut said = None;
@@ -991,19 +1025,41 @@ async fn apply_command(
         }
     }
     if !mutates(&plan) {
-        setup::SystemUpgradeBackend::publish_without_upgrade(&index).map_err(CkError::rejected)?;
+        setup::SystemUpgradeBackend::publish_without_upgrade_for_run(&index, run)
+            .map_err(CkError::rejected)?;
         out.line(upgrade_current_summary(&discovered));
-        if let Some(app) = setup::with_upgrade_output(json, setup::waiting_app::place_after_upgrade)
-        {
+        if let Some(app) = setup::with_upgrade_output(json, || {
+            setup::waiting_app::place_after_upgrade_for_run(run)
+        }) {
             out.line(app);
+        }
+        if let Some(run) = run {
+            run.check_stop().map_err(CkError::rejected)?;
         }
         out.text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
         out.line(format_args!("Backup size: {} bytes.", backup_plan.bytes));
         if let Some(hold) = &install_hold {
+            if let Some(run) = run {
+                hold.discard_first_app_for_run(run)
+                    .map_err(CkError::rejected)?;
+            }
             hold.clear_downloads();
         }
         drop(install_hold);
-        summary.hub_step = ck_hub_setup::run_automatic(subc, has_vault, has_devices, json).await;
+        let mut allowed = Ok(());
+        let hub = ck_hub_setup::run_automatic_guarded(
+            subc,
+            has_vault,
+            has_devices,
+            json,
+            || {},
+            || {
+                allowed = run.map_or(Ok(()), UpdateRun::before_change);
+                allowed.is_ok()
+            },
+        );
+        summary.hub_step = while_planning(run, hub).await?;
+        allowed.map_err(CkError::rejected)?;
         if !person_stopped {
             protect(subc, summary, run, out);
         }
@@ -1058,7 +1114,7 @@ async fn apply_command(
                 .map_err(|error| CkError::Message(error.to_string()))?
         };
         match protection {
-            Ok(()) => backup::choose(&backup_plan, flag, open)?,
+            Ok(()) => backup::choose(&backup_plan, flag, open, run)?,
             Err(reason) => {
                 backup::require_backup_consent(flag, open, &reason)?;
                 out.line(format_args!("Upgrading without a backup: {reason}"));
@@ -1114,7 +1170,7 @@ async fn apply_command(
         }
         let sizes = preview.parts.iter().map(|part| part.download_bytes());
         let mut progress = (!json).then(|| progress::Downloads::at_stdout(sizes));
-        let downloads = setup::prefetch(preview, &mut |seen| match seen {
+        let downloads = setup::prefetch_for_run(preview, run, &mut |seen| match seen {
             setup::Downloading::Part { part, done, total } => {
                 if let Some(recorder) = &mut recorder {
                     recorder.downloading(part, done, total);
@@ -1137,6 +1193,9 @@ async fn apply_command(
         }
         downloads.map(Some)
     });
+    if let Some(run) = run {
+        run.check_stop().map_err(CkError::rejected)?;
+    }
     // Then the service says which new programs it will start, before the first
     // module stops.
     let downloads = downloads.and_then(|downloads| {
@@ -1170,7 +1229,7 @@ async fn apply_command(
                 run.phase(Phase::Backup);
             }
             let execution = UpdateRun::with_installer_output(run, json, || {
-                backup_plan.apply(connection_path.as_deref(), use_backup, || {
+                backup_plan.apply_for_run(connection_path.as_deref(), use_backup, run, || {
                     let mut record = |event| {
                         if let Some(recorder) = &mut recorder {
                             recorder.event(&event);
@@ -1345,7 +1404,7 @@ fn protect(subc: Option<&Path>, summary: &Report, run: Option<&UpdateRun>, out: 
         );
         return;
     }
-    if let Some(line) = setup::settings_protection::turn_on_after_update(subc) {
+    if let Some(line) = setup::settings_protection::turn_on_after_update_for_run(subc, run) {
         out.line(line);
         if let Some(run) = run {
             run.turned_protection_on();

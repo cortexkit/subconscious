@@ -20,6 +20,7 @@ use super::{
 
 const STREAM: &str = "--stream";
 const FOLLOW: &str = "--follow";
+const STOP: &str = "--stop";
 /// The flag of the process that `--stream` starts, followed by its token.
 const WORKER: &str = "--stream-worker";
 const PARENT_WINDOW: &str = "--parent-window";
@@ -44,7 +45,7 @@ enum Request {
 /// installation yet.
 pub(super) fn begin() -> Option<Begin> {
     let install = setup::current_install()?;
-    UpdateRun::begin(&install)
+    UpdateRun::begin_stoppable(&install)
         .map_err(|error| tracing::debug!(%error, "this update can't be followed"))
         .ok()
 }
@@ -66,13 +67,16 @@ pub(in super::super) async fn invocation(argv: &[OsString], ckni: bool) -> Optio
         return None;
     }
     let tail = &args[verb + 1..];
+    if tail.iter().any(|arg| arg == "--help" || arg == "-h") {
+        return None;
+    }
+    if tail.iter().any(|arg| arg == STOP) {
+        return Some(stop(&args[..verb], tail).await);
+    }
     if !tail
         .iter()
         .any(|arg| [STREAM, FOLLOW, WORKER].iter().any(|flag| arg == flag))
     {
-        return None;
-    }
-    if tail.iter().any(|arg| arg == "--help" || arg == "-h") {
         return None;
     }
     let mut out = io::stdout();
@@ -134,6 +138,60 @@ pub(in super::super) async fn invocation(argv: &[OsString], ckni: bool) -> Optio
             token,
         } => work(&install, subc.as_deref(), &plan, backup, &token).await,
     })
+}
+
+fn stop_id<'a>(prefix: &[OsString], tail: &'a [OsString]) -> Option<(&'a str, bool)> {
+    let mut json = false;
+    for arg in prefix {
+        if arg != "--json" || json {
+            return None;
+        }
+        json = true;
+    }
+    let mut id = None;
+    let mut tail = tail.iter();
+    while let Some(arg) = tail.next() {
+        match arg.to_str()? {
+            "--json" if !json => json = true,
+            STOP if id.is_none() => id = Some(tail.next()?.to_str()?),
+            _ => return None,
+        }
+    }
+    Some((id.filter(|id| update_runs::is_run_id(id))?, json))
+}
+
+async fn stop(prefix: &[OsString], tail: &[OsString]) -> i32 {
+    let Some((id, json)) = stop_id(prefix, tail) else {
+        let sentence = "Use ck upgrade --stop <run id> to stop one running update.";
+        if prefix.iter().chain(tail).any(|arg| arg == "--json") {
+            println!(
+                "{}",
+                serde_json::json!({"stopped": false, "code": "bad_args", "sentence": sentence})
+            );
+        } else {
+            eprintln!("{sentence}");
+        }
+        return 2;
+    };
+    let id = id.to_owned();
+    match tokio::task::spawn_blocking(move || {
+        update_run::stop_run(
+            setup::current_install().as_deref(),
+            &id,
+            json,
+            &mut io::stdout(),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())
+    .and_then(|result| result)
+    {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("Could not stop the update: {error}");
+            2
+        }
+    }
 }
 
 /// Run the reviewed update with a backup in a process of its own, as `--stream`
@@ -303,6 +361,7 @@ pub(in super::super) fn last(output: JsonOutput) -> Result<(), CkError> {
     use subc_control::UpdateRunState as State;
     let words = match (&run.state, run.reason.as_deref()) {
         (State::Running, _) => "It is running.",
+        (_, Some("stopped")) => update_run::STOPPED_SENTENCE,
         (_, Some("up_to_date")) => "Everything was up to date.",
         (_, Some(setup::waiting_app::APP_NEEDS_NEWER_SYSTEM)) => {
             "The new version of Alfonso needs a newer Linux than this one. Everything else was up to date."

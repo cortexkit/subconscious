@@ -30,6 +30,8 @@ Each `.jsonl` file is what `ck upgrade --stream` prints.
 | `part-kept-data-updated.jsonl` | A new version stays although it doesn't run, because the old one can't use the updated data. |
 | `part-kept-unproved.jsonl` | A new version stays although it doesn't run properly. |
 | `download-failed.jsonl` | Nothing was changed. |
+| `stopped-download.jsonl` | The person stopped the run while it was downloading. Nothing was changed. |
+| `stopped-question.jsonl` | The person stopped the run while "Verify it's you" was open. The question is withdrawn. |
 | `up-to-date.jsonl` | There was nothing to update. |
 | `not-approved.jsonl` | The person said no or didn't answer. This is no error. |
 | `cannot-verify.jsonl` | The computer couldn't ask the person. |
@@ -66,13 +68,16 @@ Each `.jsonl` file is what `ck upgrade --stream` prints.
 | `review-recovery-needed-no-progress.json` | same | The same, and no file tells how far it came. |
 | `review-recovery-needed-unknown-plan.json` | same | The same, by a `ck` that didn't note its plan. |
 | `review-recovery-needed-setup.json` | same | Setup was cut off. |
-| `running.json` | `ck --json upgrade` | Another update runs already. |
+| `running.json` | `ck --json upgrade` | Another update runs already and can be stopped. |
+| `too_late.json` | `ck --json upgrade --stop <run id>` | The update has reached its first change and continues. |
+| `already_ended.json` | same | The named run has already ended. |
 | `check-recovery-needed.json` | `ck --json upgrade --check --report` | The check report after an update was cut off, with that run in `apply`. |
-| `last-*.json` | `ck --json upgrade --last` | The newest run: none, running, updated, partly updated, up to date, not approved, interrupted, and stopped because the plan was stale. |
+| `last-*.json` | `ck --json upgrade --last` | The newest run: none, running, updated, partly updated, up to date, not approved, interrupted, refused because the plan was stale, or stopped without changes. |
 
 The recorded reasons and error texts now carry their structured causes, including the service's own cause for an interrupted update.
 
-A sample that a release tag contains never changes. Add a new file instead.
+Earlier readers can ignore the added `can_stop` field. Older samples without
+it describe runs that cannot be stopped.
 
 Regenerate from the repository root, then inspect the diff:
 

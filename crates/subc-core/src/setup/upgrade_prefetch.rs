@@ -24,6 +24,7 @@ use super::{
     owner_control,
     release_index::{self, IndexAsset, Said},
     runtime::SystemCommandRunner,
+    update_run::UpdateRun,
     upgrade_assets::{sha256_file, Download, PreparedUpgradeAsset, UpgradeAssetError},
     upgrade_executor::{UpgradeExecutionFailure, UpgradeExecutionReport},
     upgrade_preview::UpgradePreview,
@@ -214,6 +215,15 @@ pub fn prefetch(
     preview: &UpgradePreview,
     say: &mut dyn FnMut(Downloading),
 ) -> Result<Prefetched, Box<UpgradeExecutionFailure>> {
+    prefetch_for_run(preview, None, say)
+}
+
+#[doc(hidden)]
+pub fn prefetch_for_run(
+    preview: &UpgradePreview,
+    run: Option<&UpdateRun>,
+    say: &mut dyn FnMut(Downloading),
+) -> Result<Prefetched, Box<UpgradeExecutionFailure>> {
     let unpack = !preview.assets.is_empty() && service_checks_programs();
     let size = |part: usize| preview.parts[part].download_bytes;
     let (held, failed) = download(
@@ -222,6 +232,7 @@ pub fn prefetch(
         // A program that can't be unpacked is reported at its turn, so the
         // other downloads go on.
         false,
+        &|| run.is_some_and(UpdateRun::stop_requested),
         &mut |part, seen| {
             say(match seen {
                 Seen::Bytes(bytes) => Downloading::Part {
@@ -247,7 +258,7 @@ pub fn prefetch(
 /// Download and unpack programs that the next steps need at once, in the order
 /// of these steps. They find a failure here as if they had met it themselves.
 pub(super) fn prepare(assets: &[Asset]) -> Prefetched {
-    let (mut held, failed) = download(assets, true, true, &mut |_, seen| {
+    let (mut held, failed) = download(assets, true, true, &|| false, &mut |_, seen| {
         if seen == Seen::StandsStill {
             super::messages::progress(STANDS_STILL.into());
         }
@@ -313,12 +324,14 @@ fn download<'a>(
     assets: &'a [Asset],
     unpack: bool,
     stop_early: bool,
+    stopping: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(usize, Seen),
 ) -> (Prefetched, Option<(&'a Asset, UpgradeAssetError)>) {
     download_on(
         assets,
         unpack,
         stop_early,
+        stopping,
         |files| upgrade_workspace::download_lanes(files.iter().map(|file| file.bytes)),
         progress,
     )
@@ -328,18 +341,28 @@ fn download_on<'a>(
     assets: &'a [Asset],
     unpack: bool,
     stop_early: bool,
+    stopping: &dyn Fn() -> bool,
     lanes: impl FnOnce(&[download_batch::File]) -> usize,
     progress: &mut dyn FnMut(usize, Seen),
 ) -> (Prefetched, Option<(&'a Asset, UpgradeAssetError)>) {
     let lock = archive_cache::upgrade_lock();
     let cache = lock.as_ref().map(|lock| lock.archive_cache());
-    download_with_cache(assets, unpack, stop_early, lanes, progress, cache.as_ref())
+    download_with_cache(
+        assets,
+        unpack,
+        stop_early,
+        stopping,
+        lanes,
+        progress,
+        cache.as_ref(),
+    )
 }
 
 fn download_with_cache<'a>(
     assets: &'a [Asset],
     unpack: bool,
     stop_early: bool,
+    stopping: &dyn Fn() -> bool,
     lanes: impl FnOnce(&[download_batch::File]) -> usize,
     progress: &mut dyn FnMut(usize, Seen),
     cache: Option<&ArchiveCache<'_>>,
@@ -372,7 +395,7 @@ fn download_with_cache<'a>(
             files: &files,
             lanes: lanes(&files),
             in_order: false,
-            stopping: &|| false,
+            stopping,
         },
         |index, stop, progress| {
             let asset = assets[index];

@@ -1527,7 +1527,7 @@ impl ControlHandler {
                     return self.handle_catalog_watch(ctx, frame);
                 }
                 match op.as_ref().map(|probe| probe.op.as_str()) {
-                    Some(ops::UPDATES_STATUS) => return self.handle_updates_status(frame),
+                    Some(ops::UPDATES_STATUS) => return self.handle_updates_status(frame).await,
                     Some(ops::UPDATES_WATCH) => return self.handle_updates_watch(ctx, frame),
                     _ => {}
                 }

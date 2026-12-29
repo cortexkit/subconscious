@@ -433,7 +433,7 @@ pub fn answer(
     left_stopped: &BTreeSet<String>,
     needs_approval: &[NeedsApproval],
     review: Option<Result<Value, Value>>,
-    running: Option<&str>,
+    running: Option<(&str, bool)>,
 ) -> Value {
     let mut answer = json!({
         "schema": "ck.upgrade/v1", "backup": backup, "backup_bytes": backup_bytes,
@@ -448,10 +448,10 @@ pub fn answer(
         }
         None => {}
     }
-    if let Some(run_id) = running {
+    if let Some((run_id, can_stop)) = running {
         answer["error"] = json!({
             "code": "upgrade_running", "sentence": super::update_run::running_sentence(),
-            "run_id": run_id,
+            "run_id": run_id, "can_stop": can_stop,
             "causes": crate::causes::wire(&crate::causes::one(crate::causes::new(crate::causes::setup::OTHER_INSTALLER_RUNNING).with_started("no"))),
         });
     }

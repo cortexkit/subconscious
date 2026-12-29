@@ -129,8 +129,7 @@ pub(super) fn keep(
 /// Forget everything kept in `folder`. It moves aside first, so an interrupted
 /// removal can't leave part of a download where another command would read it.
 pub(super) fn discard(root: &Path, folder: &Path, _crash_point: &str) {
-    let name = folder.file_name().unwrap_or_default().to_string_lossy();
-    let removing = folder.with_file_name(format!(".{name}-removing"));
+    let removing = removing_path(folder);
     let run = || -> io::Result<()> {
         remove_tree(&removing)?;
         match fs::rename(folder, &removing) {
@@ -152,6 +151,11 @@ pub(super) fn discard(root: &Path, folder: &Path, _crash_point: &str) {
     if let Err(error) = run() {
         super::presentation::log(format!("could not remove the kept app download: {error}"));
     }
+}
+
+pub(super) fn removing_path(folder: &Path) -> PathBuf {
+    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+    folder.with_file_name(format!(".{name}-removing"))
 }
 
 pub(super) fn remove_tree(path: &Path) -> io::Result<()> {

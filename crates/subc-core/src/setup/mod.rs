@@ -133,7 +133,7 @@ pub mod update_run;
 pub(crate) mod upgrade_assets;
 mod upgrade_prefetch;
 #[doc(hidden)]
-pub use upgrade_prefetch::{prefetch, Downloading};
+pub use upgrade_prefetch::{prefetch, prefetch_for_run, Downloading};
 mod upgrade_executor;
 #[doc(hidden)]
 pub mod upgrade_preview;

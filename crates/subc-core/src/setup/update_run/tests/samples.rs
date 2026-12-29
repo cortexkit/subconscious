@@ -42,8 +42,17 @@ fn target(component: Component, binary: &'static str) -> UpgradeTarget {
 
 impl Rig {
     fn new() -> Self {
+        Self::with_stop(true)
+    }
+
+    fn with_stop(stoppable: bool) -> Self {
         let root = ScratchDir::new("update-run-samples");
-        let Begin::Started(run) = UpdateRun::begin(&root).unwrap() else {
+        let begun = if stoppable {
+            UpdateRun::begin_stoppable(&root)
+        } else {
+            UpdateRun::begin(&root)
+        };
+        let Begin::Started(run) = begun.unwrap() else {
             panic!("nothing else runs here");
         };
         let preview = preview();
@@ -105,6 +114,11 @@ impl Rig {
     }
 
     fn started(&mut self, target: &str, stage: &str) {
+        if stage == "rollback-copy" {
+            // These fixtures preserve their existing event sequence. Mark the
+            // simulated first change without inserting a transition line.
+            self.run.state().can_stop = false;
+        }
         self.stage(target, stage, StageStatus::Started);
     }
 
@@ -436,7 +450,7 @@ fn streams() -> BTreeMap<&'static str, String> {
         ("plan-stale-finished", Some(Recovered::Finished)),
         ("plan-stale-put-back", Some(Recovered::PutBack)),
     ] {
-        let rig = Rig::new();
+        let rig = Rig::with_stop(recovered.is_none());
         rig.run.start(Some(DIGEST), None);
         rig.run.stop_stale(recovered);
         samples.insert(name, rig.stream());
@@ -444,7 +458,7 @@ fn streams() -> BTreeMap<&'static str, String> {
 
     // This run first undid what an earlier one had left, and then went on. Its
     // plan could only be made after that.
-    let mut rig = Rig::new();
+    let mut rig = Rig::with_stop(false);
     rig.run.start(Some(DIGEST), None);
     rig.ask(false, PromptEvent::Approved);
     rig.run.plan(&rig.preview);
@@ -455,7 +469,7 @@ fn streams() -> BTreeMap<&'static str, String> {
     samples.insert("recovered-and-updated", rig.stream());
 
     // The same from a later `ck`, which says what it did.
-    let mut rig = Rig::new();
+    let mut rig = Rig::with_stop(false);
     rig.run.start(Some(DIGEST), None);
     rig.ask(false, PromptEvent::Approved);
     rig.run.plan(&rig.preview);
@@ -467,7 +481,9 @@ fn streams() -> BTreeMap<&'static str, String> {
     samples.insert("put-back-and-updated", rig.stream());
 
     // The update before it stopped between two parts, with a backup.
-    let mut rig = Rig::planned();
+    let mut rig = Rig::with_stop(false);
+    rig.run.start(Some(DIGEST), rig.preview.version.as_deref());
+    rig.run.plan(&rig.preview);
     rig.run.notice(FINISHING_LAST);
     rig.run.phase(Phase::Download(4));
     rig.recorder.downloaded_before();
@@ -476,7 +492,7 @@ fn streams() -> BTreeMap<&'static str, String> {
     rig.succeed("waiting", false, true);
     samples.insert("finished-last-and-updated", rig.stream());
 
-    let rig = Rig::new();
+    let rig = Rig::with_stop(false);
     rig.run.start(Some(DIGEST), None);
     rig.run.set_recovering(true);
     rig.run
@@ -510,7 +526,7 @@ fn streams() -> BTreeMap<&'static str, String> {
     let mut rig = Rig::approved();
     rig.service();
     let seen = records::read(&rig.root, rig.run.id()).unwrap().unwrap();
-    let running = worker::running_line(rig.run.id(), seen.phase, seen.component);
+    let running = worker::running_line(rig.run.id(), seen.phase, seen.component, seen.run.can_stop);
     rig.module("ck-mc");
     rig.module("ck-claustrum");
     rig.ok(APP, KEEP_APP_STAGE);
@@ -722,7 +738,14 @@ fn reviews() -> BTreeMap<&'static str, String> {
     }
     samples.insert(
         "running",
-        document(answer(false, 0, &Default::default(), &[], None, Some(RUN))),
+        document(answer(
+            false,
+            0,
+            &Default::default(),
+            &[],
+            None,
+            Some((RUN, true)),
+        )),
     );
 
     // The check report with a cut-off update. `updates.status` repeats it.
@@ -742,6 +765,55 @@ fn reviews() -> BTreeMap<&'static str, String> {
         "check-recovery-needed",
         document(serde_json::to_value(report).unwrap()),
     );
+    samples
+}
+
+fn stopped_runs() -> BTreeMap<String, String> {
+    let download = Rig::planned();
+    download
+        .run
+        .phase(Phase::Download(download.preview.parts.len()));
+    let mut download = download;
+    download
+        .recorder
+        .downloading(0, 100, download.preview.parts[0].download_bytes);
+    assert_eq!(
+        stopping::request(&download.root, download.run.id()).unwrap(),
+        Ok(())
+    );
+    download.run.stop_unfinished(None);
+
+    let question = Rig::planned();
+    let watcher = question.run.prompt_watcher();
+    watcher(PromptEvent::Asking { again: false }, None);
+    assert_eq!(
+        stopping::request(&question.root, question.run.id()).unwrap(),
+        Ok(())
+    );
+    watcher(PromptEvent::NotApproved, None);
+    question.run.stop_unfinished(None);
+
+    let mut samples = BTreeMap::from([
+        ("stopped-download.jsonl".into(), download.stream()),
+        ("stopped-question.jsonl".into(), question.stream()),
+        ("last-stopped.json".into(), download.last()),
+    ]);
+    let rig = Rig::approved();
+    rig.run.before_change().unwrap();
+    for (name, code) in [
+        ("too_late.json", "too_late"),
+        ("already_ended.json", "already_ended"),
+    ] {
+        let mut out = Vec::new();
+        assert_eq!(
+            stop_run(Some(&rig.root), rig.run.id(), true, &mut out).unwrap(),
+            2
+        );
+        let answer: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(answer["code"], code);
+        samples.insert(name.into(), document(answer));
+        rig.run.up_to_date(None);
+    }
     samples
 }
 
@@ -813,6 +885,7 @@ const AS_RELEASED: [&str; 3] = [
 #[test]
 fn update_run_samples_match_what_ck_writes() {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/ck-upgrade-run-v1");
+    let directory = std::env::var_os("UPDATE_RUN_GOLDEN_DIR").map_or(directory, PathBuf::from);
     let mut samples: BTreeMap<String, String> = streams()
         .into_iter()
         .map(|(name, body)| (format!("{name}.jsonl"), body))
@@ -822,6 +895,7 @@ fn update_run_samples_match_what_ck_writes() {
                 .chain(last_runs())
                 .map(|(name, body)| (format!("{name}.json"), body)),
         )
+        .chain(stopped_runs())
         .collect();
     for (name, body) in &samples {
         for (at, line) in body.lines().enumerate().filter(|_| name.ends_with("jsonl")) {

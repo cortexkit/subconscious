@@ -97,7 +97,13 @@ pub(super) fn inspect(root: &Path, allow_missing: bool) -> Result<Inspection, Bo
     if allow_missing && metadata(root)?.is_none() {
         return Ok(Inspection::Clean);
     }
-    install_lock::check_existing_root(root).map_err(BootstrapError::local)?;
+    if allow_missing {
+        // Nothing is changed before the content is known to be fine. Taking
+        // the lock then closes a folder that other accounts can read.
+        install_lock::check_owned_root(root).map_err(BootstrapError::local)?;
+    } else {
+        install_lock::check_existing_root(root).map_err(BootstrapError::local)?;
+    }
     install_lock::check_holder(&root.join(install_lock::HOLDER_NAME))
         .map_err(BootstrapError::local)?;
 
@@ -119,7 +125,7 @@ pub(super) fn inspect(root: &Path, allow_missing: bool) -> Result<Inspection, Bo
             if metadata(&path)?.is_some_and(|info| !plain_file(&info)) {
                 return Err(refusal(&path, "expected a regular installer control file"));
             }
-        } else {
+        } else if is_entry_of_setup(&path) {
             return Err(refusal(&path, "unexpected entry in first-install root"));
         }
     }
@@ -180,6 +186,24 @@ pub(super) fn inspect(root: &Path, allow_missing: bool) -> Result<Inspection, Bo
         Inspection::Rollbackable
     } else {
         Inspection::Clean
+    })
+}
+
+/// Folders that an installation fills with programs and records. One of them without an
+/// installation record means a damaged or foreign installation.
+const FOLDERS_OF_SETUP: [&str; 5] = ["apps", "bin", "release-index", "setup", "trust"];
+
+/// Whether an entry of the root belongs to an installation. Everything else is
+/// left alone, unopened: the person may already use CortexKit's plugins for
+/// other apps, which keep their data in this root (`magic-context`, `aft`), and
+/// Finder drops a `.DS_Store` into any folder it shows.
+fn is_entry_of_setup(path: &Path) -> bool {
+    path.file_name().is_none_or(|name| {
+        let name = name.to_string_lossy().to_ascii_lowercase();
+        ["installer", "config-store"]
+            .iter()
+            .any(|start| name.starts_with(start))
+            || FOLDERS_OF_SETUP.contains(&name.as_str())
     })
 }
 

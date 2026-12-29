@@ -114,6 +114,64 @@ fn refuses_manifest_identical_ck_orphan_and_legacy_entries_untouched() {
     }
 }
 
+/// A computer that already has the Magic Context and AFT plugins: they made the
+/// folder readable for everybody and keep their data in it.
+#[test]
+fn a_folder_with_data_of_plugins_is_a_first_install_and_becomes_private() {
+    let fixture = Fixture::new();
+    let scratch = fixture.scratch.path().canonicalize().unwrap();
+    let root = scratch.join("made-by-a-plugin");
+    fs::create_dir(&root).unwrap();
+    for folder in ["magic-context", "aft", "run"] {
+        fs::create_dir(root.join(folder)).unwrap();
+    }
+    let data = root.join("magic-context/context.db");
+    fs::write(&data, b"years of chats").unwrap();
+    fs::write(root.join(".DS_Store"), b"Finder").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(scratch.join("other-disk"), root.join("alfonso")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o775)).unwrap();
+    }
+    #[cfg(windows)]
+    subc_os::windows_acl::test_support::grant_everyone_read(&root);
+    assert!(install_lock::check_existing_root(&root).is_err());
+
+    preflight(&root).unwrap();
+    assert!(
+        install_lock::check_existing_root(&root).is_err(),
+        "looking at the folder must not change it"
+    );
+    drop(FreshInstall::acquire(&root).unwrap());
+    install_lock::check_existing_root(&root).unwrap();
+    assert_eq!(fs::read(&data).unwrap(), b"years of chats");
+
+    // An installation without its record is still not a first install, and a
+    // refusal leaves the folder as it was.
+    let refused = scratch.join("damaged");
+    fs::create_dir(&refused).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&refused, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::create_dir(refused.join("magic-context")).unwrap();
+    fs::create_dir(refused.join("apps")).unwrap();
+    assert!(preflight(&refused)
+        .unwrap_err()
+        .to_string()
+        .contains("unexpected entry"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert!(FreshInstall::acquire(&refused).is_err());
+        let mode = fs::metadata(&refused).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+    }
+}
+
 #[test]
 fn refuses_directory_at_holder_before_creating_the_lock() {
     let fixture = Fixture::new();
@@ -139,7 +197,7 @@ fn refuses_links_in_root_cmd_and_holder_without_following_them() {
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("sentinel"), b"outside root").unwrap();
     for path in [
-        fixture.root.join("unrecognized"),
+        fixture.root.join("bin"),
         fixture.root.join("cmd"),
         fixture.root.join(install_lock::HOLDER_NAME),
     ] {

@@ -106,7 +106,9 @@ fn setup_desktop_bootstrap_names_the_install_folder_with_unknown_files() {
     fs::create_dir_all(&data_home).unwrap();
     let folder = data_home.join("cortexkit");
     subc_os::create_private_directory_exclusive(&folder).unwrap();
-    let file = folder.join("notes.txt");
+    // Programs without the record of an installation.
+    fs::create_dir(folder.join("bin")).unwrap();
+    let file = folder.join("bin/notes.txt");
     fs::write(&file, b"These are not installer files").unwrap();
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_ck-under-test"));

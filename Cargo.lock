@@ -4424,7 +4424,7 @@ dependencies = [
 
 [[package]]
 name = "subc-jsonc"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "cortexkit-test-support",
  "serde_json",

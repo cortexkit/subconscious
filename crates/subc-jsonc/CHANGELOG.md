@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.9
+
+- Plan indexed array insertions, removals and replacements at byte offsets, with trailing inline comments available for reinsertion and standalone comments left in place.
+
 ## 0.1.8
 
 - A member that is added to an object goes into the last copy where the object's key is written more than once. JSON readers keep that copy; the member went into the first one and had no effect. `jsonc_object_span` and `jsonc_member_span` follow the same rule.

@@ -42,6 +42,7 @@ struct Fake {
     refusal: Cell<Option<&'static str>>,
     lock_error: Cell<Option<&'static str>>,
     real_stack: Option<Stack>,
+    launch_agent: Option<crate::setup::runtime::RuntimePaths>,
     liveness: Cell<Option<Liveness>>,
     protection: Cell<Option<&'static str>>,
     roster: PathBuf,
@@ -156,7 +157,14 @@ impl Environment for Fake {
         snapshot: &super::Snapshot,
         metadata: Option<&crate::window::update::UpdateMetadata>,
     ) -> Option<super::in_place::Earlier> {
-        super::in_place::earlier(root, dir, snapshot, metadata, &root.join("bin/ck-subc"))
+        super::in_place::earlier(
+            root,
+            dir,
+            snapshot,
+            metadata,
+            &root.join("bin/ck-subc"),
+            self.launch_agent.as_ref(),
+        )
     }
     fn takes_back(&self, _: &super::in_place::Earlier) -> bool {
         self.hand_over.get().is_some()
@@ -173,7 +181,10 @@ impl Environment for Fake {
         self.hand_over.get().expect("a service that takes it")
     }
     fn definition_path(&self) -> Option<&Path> {
-        self.real_stack.as_ref().map(Stack::definition_path)
+        self.launch_agent
+            .as_ref()
+            .map(|paths| paths.definition.as_path())
+            .or_else(|| self.real_stack.as_ref().map(Stack::definition_path))
     }
     fn liveness(&self, _owner: &Owner) -> Liveness {
         self.liveness.get().unwrap_or(Liveness::Gone)

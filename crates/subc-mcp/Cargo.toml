@@ -27,7 +27,7 @@ cortexkit-store-types = "0.2.3"
 subc-client-rs = { path = "../subc-client-rs", version = "0.52.42" }
 subc-control = { path = "../subc-control", version = "0.52.34" }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.8" }
-subc-os = { path = "../subc-os", version = "0.1.99" }
+subc-os = { path = "../subc-os", version = "0.1.102" }
 subc-protocol = { path = "../subc-protocol", version = "0.40.19" }
 subc-transport = { path = "../subc-transport", version = "0.20.5" }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "io-util", "io-std", "sync", "time", "process"] }

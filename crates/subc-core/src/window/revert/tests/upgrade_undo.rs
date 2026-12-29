@@ -1023,6 +1023,7 @@ fn an_undo_leaves_the_service_running_only_for_programs_of_its_own_release() {
             &plan.snapshot,
             plan.metadata.as_ref(),
             &daemon,
+            None,
         );
         earlier.map(|earlier| {
             assert_eq!(earlier.sha256, saved);
@@ -1092,6 +1093,78 @@ fn an_undo_in_place_stops_nothing_and_says_that_chats_go_on() {
     assert!(rig.env.happened("stop/restart"));
     let prompt = rig.env.prompt.borrow().clone().unwrap();
     assert!(!prompt.contains("chats go on"), "{prompt}");
+}
+
+#[cfg(unix)]
+#[test]
+fn macos_process_type_undo_restores_the_plist_and_ownership_without_reloading() {
+    use crate::setup::runtime;
+
+    for (reverse, edited) in [(false, false), (true, false), (false, true)] {
+        let mut rig = Rig::new();
+        let (daemon, _) = daemon_update(&rig, Some("0.60.1"));
+        let root = rig.windows.root();
+        let mut paths = runtime::runtime_paths(RuntimePlatform::Macos, &root.join("bin"), root);
+        paths.daemon = daemon;
+        let homes = format!(
+            "<key>XDG_DATA_HOME</key><string>{}</string>",
+            root.join("service-data").display(),
+        );
+        let (old, new) = runtime::macos_process_type_templates(&paths, &homes).unwrap();
+        assert!(old.contains(&homes));
+        let (before, mut after) = if reverse { (new, old) } else { (old, new) };
+        if edited {
+            after = after.replace("<true/>", "<false/>");
+        }
+        fs::create_dir_all(paths.definition.parent().unwrap()).unwrap();
+        let step = rig.file(
+            &paths.definition,
+            Some(before.as_bytes()),
+            Some(after.as_bytes()),
+            None,
+            None,
+        );
+        let row = |policy: &str| {
+            json!({
+                "state": "applied", "kind": "runtime-definition", "path": paths.definition,
+                "definition_semantics": policy,
+            })
+        };
+        let before_row = row(&before);
+        let after_row = row(&after);
+        inventory_rows(&rig, std::slice::from_ref(&after_row));
+        update(
+            &rig,
+            vec![
+                journaled(1, ChangeState::Done),
+                journaled(step, ChangeState::Done),
+                change(
+                    ChangeAction::Inventory {
+                        row_kind: "runtime-definition".into(),
+                        path: paths.definition.clone(),
+                        before: Some(before_row.clone()),
+                        after: Some(after_row),
+                    },
+                    ChangeState::Done,
+                ),
+            ],
+        );
+        rig.env.hand_over.set(Some(Ended::Done));
+        rig.env.platform.set(Some(RuntimePlatform::Macos));
+        rig.env.launch_agent = Some(paths.clone());
+
+        let result = run(&rig);
+        assert_eq!(result.outcome, Outcome::Reverted, "{}", result.human());
+        assert_eq!(fs::read_to_string(&paths.definition).unwrap(), before);
+        let inventory: Value = serde_json::from_slice(
+            &fs::read(rig.windows.root().join("installer-manifest.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(inventory["mutations"], json!([before_row]));
+        assert_eq!(rig.env.happened("hand-back"), !edited);
+        assert_eq!(rig.env.happened("stop/restart"), edited);
+        assert_eq!(rig.env.happened("start"), edited);
+    }
 }
 
 #[cfg(unix)]

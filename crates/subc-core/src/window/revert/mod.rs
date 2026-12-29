@@ -1051,8 +1051,23 @@ impl Environment for System<'_> {
         metadata: Option<&super::update::UpdateMetadata>,
     ) -> Option<in_place::Earlier> {
         self.in_place.borrow().as_ref()?;
-        let service = self.stack.as_ref().ok()?.daemon_path();
-        in_place::earlier(root, dir, snapshot, metadata, service)
+        let stack = self.stack.as_ref().ok()?;
+        let service = stack.daemon_path();
+        let launch_agent = (self.platform() == RuntimePlatform::Macos).then(|| {
+            crate::setup::runtime::RuntimePaths {
+                definition: stack.definition_path().to_owned(),
+                daemon: service.to_owned(),
+                config_store_root: root.join("config-store"),
+            }
+        });
+        in_place::earlier(
+            root,
+            dir,
+            snapshot,
+            metadata,
+            service,
+            launch_agent.as_ref(),
+        )
     }
     fn takes_back(&self, earlier: &in_place::Earlier) -> bool {
         System::takes_back(self, earlier)

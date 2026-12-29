@@ -2,6 +2,9 @@
 
 ## 0.25.64
 
+- On macOS and Linux, the service and newly launched modules can keep more files and sockets open without changing service-manager settings.
+- macOS no longer throttles service CPU and I/O after launchd loads the new LaunchAgent. An in-place upgrade saves it for the next load without interrupting running modules.
+
 - `ck module list` stops calling a module failing as soon as it replies again. After a busy start it went on saying "no replies" for two minutes.
 - `ck upgrade | head`, or any other command whose reader stops early, goes on to its end. Until now `ck` ended at that point, also in the middle of an update or of Setup.
 - `ck` waits up to 20 seconds for a busy service, instead of two, and says so. On a small Windows computer, a second Setup right after the first one could stop with "This part could not be installed", because the service was starting all its modules.

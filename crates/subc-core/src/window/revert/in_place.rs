@@ -1,7 +1,8 @@
 //! Undoing an update of CortexKit's own programs without stopping the service.
 //!
-//! An undo that also puts back databases, settings, the service definition or
-//! the program of a module stops the service first: it holds those files.
+//! An undo that also puts back databases, settings or a module's program stops
+//! the service first. The launchd policy alone can change on disk while the
+//! loaded job keeps running.
 
 use std::{collections::BTreeSet, path::Path};
 
@@ -10,7 +11,9 @@ use crate::{
     setup::{
         digest_file,
         in_place::{self, Asked, Ended},
-        menu_lifecycle, presentation, Component,
+        menu_lifecycle, presentation,
+        runtime::{self, RuntimePaths},
+        Component,
     },
     window::{
         journal::paths,
@@ -39,6 +42,7 @@ pub(super) fn earlier(
     snapshot: &Snapshot,
     metadata: Option<&UpdateMetadata>,
     service: &Path,
+    launch_agent: Option<&RuntimePaths>,
 ) -> Option<Earlier> {
     let metadata = metadata.filter(|metadata| metadata.finished_ms.is_some())?;
     let root = paths::canonical(root).ok()?;
@@ -100,6 +104,9 @@ pub(super) fn earlier(
             continue;
         }
         let (_, prior, _) = placement::placement(&entry.step)?;
+        if launch_agent.is_some_and(|paths| launch_policy_only(dir, i + 1, &entry.step, paths)) {
+            continue;
+        }
         if !allowed(&entry.step.target) {
             return None;
         }
@@ -119,6 +126,42 @@ pub(super) fn earlier(
         sha256: sha256?,
         programs,
     })
+}
+
+fn launch_policy_only(
+    dir: &Path,
+    index: usize,
+    step: &super::journal::Step,
+    runtime_paths: &RuntimePaths,
+) -> bool {
+    use sha2::{Digest, Sha256};
+
+    let Action::File {
+        before: Some(before),
+        after: Some(after),
+        ..
+    } = &step.action
+    else {
+        return false;
+    };
+    if !paths::same_path(&runtime_paths.definition, &step.target) {
+        return false;
+    }
+    let Ok(saved) = std::fs::read_to_string(placement::saved(dir, index)) else {
+        return false;
+    };
+    let Ok((old, new)) = runtime::macos_process_type_templates(runtime_paths, &saved) else {
+        return false;
+    };
+    let other = if saved == old {
+        &new
+    } else if saved == new {
+        &old
+    } else {
+        return false;
+    };
+    let digest = |text: &str| format!("{:x}", Sha256::digest(text));
+    *before == digest(&saved) && *after == digest(other)
 }
 
 impl System<'_> {

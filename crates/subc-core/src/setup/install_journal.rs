@@ -810,6 +810,27 @@ impl Journal {
         &self.state.steps[index]
     }
 
+    // Discard only the last, unapplied optional write, before recording any
+    // more work. This leaves an ordinary journal that older versions can read.
+    fn drop_optional_step(&mut self, index: usize, offset: u64) -> Result<(), String> {
+        assert_eq!(self.next_index(), index + 1);
+        assert!(!self.state.done[index]);
+        self.truncate_optional_tail(offset)?;
+        self.state.steps.pop();
+        self.state.done.pop();
+        Ok(())
+    }
+
+    fn truncate_optional_tail(&mut self, offset: u64) -> Result<(), String> {
+        self.poisoned = true;
+        self.file
+            .set_len(offset)
+            .and_then(|()| self.file.sync_all())
+            .map_err(|error| journal_error(&self.path, error))?;
+        self.poisoned = false;
+        Ok(())
+    }
+
     pub fn id(&self) -> &str {
         self.state
             .id

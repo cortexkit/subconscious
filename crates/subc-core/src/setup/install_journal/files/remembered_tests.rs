@@ -68,6 +68,35 @@ fn sha256(bytes: &[u8]) -> Option<String> {
     Some(format!("{:x}", Sha256::digest(bytes)))
 }
 
+#[test]
+fn macos_process_type_write_errors_follow_the_public_digest() {
+    let old = std::str::from_utf8(OLD).unwrap();
+    let new = std::str::from_utf8(NEW).unwrap();
+    for (visible, applied) in [(OLD, false), (FOREIGN, false), (NEW, true)] {
+        let mut fixture = Fixture::new();
+        let next = fixture
+            .root
+            .join(format!(".ck-install-{}-0/next", fixture.journal.id()));
+        BEFORE_REPLACING.set(Some(Box::new(move |target| {
+            // Make publication fail. The public file can be unchanged, edited
+            // by another process, or already have the exact intended bytes.
+            fs::remove_file(next).unwrap();
+            if visible != OLD {
+                fs::write(target, visible).unwrap();
+            }
+        })));
+        assert_eq!(
+            replace_optional(&mut fixture.journal, &fixture.target, old, new).unwrap(),
+            applied
+        );
+        assert_eq!(fs::read(&fixture.target).unwrap(), visible);
+        let reopened = Journal::open(&fixture.root.join("inventory.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(reopened.next_index(), usize::from(applied));
+    }
+}
+
 /// Each name is one reading of a whole file.
 #[test]
 fn placing_a_program_reads_each_file_once() {

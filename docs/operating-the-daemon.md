@@ -745,6 +745,9 @@ throttle. New Windows task definitions retry failures once a minute, up to 255
 times, without a runtime limit or battery restrictions. They do not wake a
 sleeping computer or add a resume trigger. Linux keeps `Restart=on-failure`.
 
+On macOS, the LaunchAgent uses `ProcessType=Interactive` to avoid launchd's CPU and I/O throttling.
+On macOS and Linux, the daemon raises its open-file soft limit toward 65,536 at startup; newly launched modules inherit it.
+
 With `ck` 0.20.108 or later, existing installs get these settings too. Run
 `ck setup --dry-run` to inspect the service-definition update. Interactive
 `ck setup` shows the same step before `Continue? [y/N]`; `--yes` accepts the

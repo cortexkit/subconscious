@@ -25,6 +25,17 @@ routes = [
 binding = "RELEASE_INDEX"
 id = "83a3afbf5461461f8385000c8fba33fb"
 
+# Copies of the released archives. Create it before the first deploy that names it:
+# `wrangler r2 bucket create cortexkit-release-files`.
+[[r2_buckets]]
+binding = "RELEASE_FILES"
+bucket_name = "cortexkit-release-files"
+
+[vars]
+# "1": the list names our own copies, with GitHub's address beside them. "0": it
+# names GitHub's files, while new files are still copied.
+LIST_OWN_FILES = "0"
+
 [[durable_objects.bindings]]
 name = "REBUILD_COORDINATOR"
 class_name = "RebuildCoordinator"

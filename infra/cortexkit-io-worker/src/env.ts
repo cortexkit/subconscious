@@ -13,6 +13,10 @@ export interface Env {
    * with `wrangler deploy --var HOLD_LIST:1`, never in wrangler.toml.
    */
   HOLD_LIST?: string;
+  /** Our own copies of the released archives, see `files.ts`. */
+  RELEASE_FILES?: R2Bucket;
+  /** `"1"` when the list names our own copies; otherwise it names GitHub's files. */
+  LIST_OWN_FILES?: string;
 }
 
 export type FetchFn = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;

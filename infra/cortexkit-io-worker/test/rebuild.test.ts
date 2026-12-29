@@ -47,7 +47,8 @@ const PREVIOUS_MC: ComponentEntry = {
 };
 
 function testEnv(): Env {
-  return env as unknown as Env;
+  // `files.test.ts` covers the copies; here they would only add downloads.
+  return { ...(env as unknown as Env), RELEASE_FILES: undefined };
 }
 
 interface ReleaseFixture {

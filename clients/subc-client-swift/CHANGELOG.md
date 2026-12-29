@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The person's answer to a question of the computer reaches it also when all calls that the computer takes at once are in use. While `callosum.phone_introduce` is open, one `callosum.presence_answer` may go beyond the limit of the computer's hello. Before, a computer with a limit of 1 never got the answer: the introduction waited for it, and the answer waited for the introduction's place.
 - A phone that joins an account can check that the account's signing key really comes from CortexKit. `FedAccountKeyCheck` reads the certificate that the account service adds when the request has the header `CK-Account-Key: 1`; the app gives it the active `account-key` keys of its verified list. Use `DeviceApprovalCollectTrust.proven(_:)` for an approved enrollment, and `provenKey(inReply:)` for a joining without approval. New codes: `accountKeyUnproven`, and `accountKeyIssuerUnknown`, after which the app fetches the newest list once and tries again.
 - `SubcError.detail` is new. It holds the service's complete JSON error detail, including causes that an app can translate for the person.
 - `JSONKeyNormalizer.camelize` leaves everything below a member named `causes` as it came. A cause says why something went wrong, and its values have names such as `other_count` that the sentence for it looks up. Before, they were respelled, and the sentence couldn't find them. The same goes for a member named `words`, which a notice or an approval card brings along so that an app can say its text in another language.

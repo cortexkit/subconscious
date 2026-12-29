@@ -811,7 +811,8 @@ public actor FedSessionEngine {
 
         let permit = try await admission.acquire(
             policy: policy,
-            isLedgered: classification.isMutation
+            isLedgered: classification.isMutation,
+            role: FedAdmissionRole(moduleID: moduleID, method: method)
         )
         var intentCommitted = false
         var effectID: FedEffectID?

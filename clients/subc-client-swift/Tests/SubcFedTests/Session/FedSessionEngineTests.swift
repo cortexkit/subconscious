@@ -549,9 +549,9 @@ final class FedSessionEngineTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func remoteHelloFrame(features: [String] = ["mgmt-v1", "effects-v1"]) throws -> FedFrame {
+    private func remoteHelloFrame(features: [String] = ["mgmt-v1", "effects-v1"], maxInFlight: UInt64 = 64) throws -> FedFrame {
         FedHelloCodec.buildLocalHello(
-            policy: try FedHelloPolicy(features: features),
+            policy: try FedHelloPolicy(maxInFlight: maxInFlight, features: features),
             incarnation: peerIncarnation,
             ledgerEpoch: peerLedgerEpoch,
             connectionAttemptID: String(repeating: "d", count: 32)
@@ -583,10 +583,11 @@ final class FedSessionEngineTests: XCTestCase {
         transport: FedLoopbackByteTransport,
         task: Task<Void, Error>,
         modulesJSON: String = #"{"modules":[]}"#,
-        features: [String] = ["mgmt-v1", "effects-v1"]
+        features: [String] = ["mgmt-v1", "effects-v1"],
+        maxInFlight: UInt64 = 64
     ) async throws {
         // A computer sends its hello before it has read anything.
-        try await feed(transport, frame: remoteHelloFrame(features: features), negotiationComplete: false)
+        try await feed(transport, frame: remoteHelloFrame(features: features, maxInFlight: maxInFlight), negotiationComplete: false)
         try await waitUntil {
             let sent = try await transport.sentFrames(
                 negotiationComplete: true,
@@ -619,6 +620,55 @@ final class FedSessionEngineTests: XCTestCase {
 }
 
 extension FedSessionEngineTests {
+    /// The computer takes one call at a time, and its question about pairing two computers comes to this device.
+    func testTheAnswerToAnIntroductionReachesAComputerThatTakesOneCallAtATime() async throws {
+        let transport = FedLoopbackByteTransport()
+        let store = FedMemoryStateStore()
+        let engine = FedSessionEngine(deps: .init(
+            transport: transport, store: store, clock: FedFakeClock(), localPublicKey: localKey,
+            responderStaticPublicKey: responderKey, helloPolicy: try FedHelloPolicy(),
+            connectionAttemptID: String(repeating: "c", count: 32)))
+        let establish = Task { try await engine.establish() }
+        try await completeEstablish(transport: transport, task: establish, modulesJSON: """
+            {"modules":[{"module_id":"callosum","management":{"operations":[
+              {"name":"callosum.phone_introduce","kind":"mutate"},
+              {"name":"callosum.presence_answer","kind":"query"},
+              {"name":"callosum.paired_devices","kind":"query"}
+            ]}}]}
+            """, maxInFlight: 1)
+        addTeardownBlock { await engine.disconnect() }
+        let policy = try FedAdmissionPolicySnapshot(defaultDeadlineMs: 60_000)
+        func call(_ method: String) -> Task<FedPreparedManagementCall, Error> {
+            Task {
+                let call = try await engine.prepareManagementCall(moduleID: "callosum", method: method, params: [:], policy: policy)
+                try await engine.dispatchPreparedCall(call)
+                return call
+            }
+        }
+        func sent() async throws -> [String] {
+            try await transport.sentFrames(negotiationComplete: true, features: ["mgmt-v1", "effects-v1"])
+                .filter { $0.knownType == .call }
+                .compactMap { try FedJSONObject(jsonData: $0.body)["method"] }
+                .compactMap { if case let .string(name) = $0 { name } else { nil } }
+        }
+
+        let introduction = try await call("callosum.phone_introduce").value
+        let read = call("callosum.paired_devices")
+        let answer = call("callosum.presence_answer")
+        try await waitUntil { try await sent().count == 2 }
+        let first = try await sent()
+        XCTAssertEqual(first, ["callosum.phone_introduce", "callosum.presence_answer"], "the read waits for its turn")
+        // Without its extra place the answer would wait here for good.
+        guard first.count == 2 else { return }
+        await engine.releasePermit(try await answer.value.permit)
+        let beforeTheEnd = try await sent().count
+        XCTAssertEqual(beforeTheEnd, 2, "the end of the answer frees no ordinary place")
+        await engine.releasePermit(introduction.permit)
+        _ = try await read.value
+        let all = try await sent()
+        XCTAssertEqual(all.last, "callosum.paired_devices")
+    }
+
     func testCatalogStampMatchPreservesExactWireBytes() async throws {
         let features = ["mgmt-v1", "effects-v1", FedFramedBodyCodec.feature]
         let baseline = FedMemoryStateStore()

@@ -322,9 +322,9 @@ the opener, else the stamp, else absent. The independent `scope-workdir/v1` gate
 on both stamp members is unchanged; declaring `bind-no-project/v1` does not enable
 those stamp members.
 
-`on_behalf_of_agent` uses the Fonso token rule: 1–256 printable, non-space ASCII bytes
-(`0x21`–`0x7E`). Malformed tokens refuse the whole sync or apply as `invalid_control_body`.
-It is mutually exclusive with `agent_id`, `delegates: true` and `flow_id`. Conflicting
+`agent_id` and `on_behalf_of_agent` use the Fonso token rule: 1–256 printable, non-space ASCII
+bytes (`0x21`–`0x7E`). Malformed tokens refuse the whole sync or apply as `invalid_control_body`.
+`on_behalf_of_agent` is mutually exclusive with `agent_id`, `delegates: true` and `flow_id`. Conflicting
 combinations refuse that record in sync or apply as `scope_attribute_not_permitted`. It may
 accompany `run_id`, which makes the record a *worker run* (see "Fonso-run identity" below).
 Adding, changing or removing attribution within

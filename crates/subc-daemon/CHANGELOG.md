@@ -2,6 +2,7 @@
 
 ## 0.82.7
 
+- `scope.sync` and `scope.apply` check `agent_id` like `on_behalf_of_agent`: 1 to 256 visible ASCII bytes.
 - The catalog serves module tool tags. Registration logs each invalid entry without dropping the other entries or rejecting the module.
 
 ## 0.82.6

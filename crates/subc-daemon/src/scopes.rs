@@ -1817,6 +1817,14 @@ impl ScopeTable {
                     message: error.to_string(),
                 })?;
             }
+            if let Some(agent) = &record.attributes.agent_id {
+                subc_protocol::tool_call::validate_opaque_field("agent_id", agent).map_err(
+                    |error| SyncRefusal {
+                        code: INVALID_CONTROL_BODY,
+                        message: error.to_string(),
+                    },
+                )?;
+            }
             if let Some(agent) = &record.attributes.on_behalf_of_agent {
                 subc_protocol::scope::validate_on_behalf_of_agent(agent).map_err(|error| {
                     SyncRefusal {
@@ -3362,6 +3370,33 @@ mod tests {
                 ScopeStatus::NotLive
             );
         }
+    }
+
+    #[test]
+    fn a_malformed_agent_id_refuses_the_sync_by_name() {
+        let mut table = table();
+        for bad in [
+            "".to_string(),
+            "a".repeat(257),
+            "agent 7".to_string(),
+            "agent\n7".to_string(),
+            "agent_\u{e9}".to_string(),
+        ] {
+            let mut scope = head("scope", 1);
+            scope.attributes.agent_id = Some(bad);
+            let refusal = table
+                .sync(PREFRONTAL, conn(1), any_current, 1, vec![scope])
+                .unwrap_err();
+            assert_eq!(refusal.code, INVALID_CONTROL_BODY);
+            assert!(
+                refusal.message.starts_with("agent_id"),
+                "{}",
+                refusal.message
+            );
+        }
+        let mut longest = head("scope", 1);
+        longest.attributes.agent_id = Some("a".repeat(256));
+        sync(&mut table, PREFRONTAL, conn(1), 1, vec![longest]);
     }
 
     // ---- sync authority -----------------------------------------------------

@@ -33,7 +33,7 @@ pub fn selected_components(request: &SetupRequest) -> BTreeSet<Component> {
         };
         return match &request.installation_parts {
             Some(parts) => parts.components().filter(selected).collect(),
-            None => Component::ALL.into_iter().filter(selected).collect(),
+            None => Component::default_components().filter(selected).collect(),
         };
     }
     needs_closure(

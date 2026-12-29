@@ -439,6 +439,7 @@ Use the optional `tool_tags` object to attach capability tags to bare tool names
 For example, `"tool_tags": {"read": ["code.read/v1", "sample:stands_in.read/v1"]}`.
 Use a defined shared tag such as `code.read/v1`, or a custom tag of the form
 `<namespace>:<name>/v<number>`. A tool can have up to 16 different tags.
+The manifest accepts well-formed `host_group.<name>/v<number>` tags with or without a namespace.
 
 Use `host_basics` or `stands_in.<name>` in your own namespace for a tool that
 duplicates a common app tool. The MCP gateway uses these tags to hide duplicates

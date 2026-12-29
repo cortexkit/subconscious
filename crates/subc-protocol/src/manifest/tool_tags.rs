@@ -106,6 +106,7 @@ fn check_capability_tag(tag: &str) -> Result<(), &'static str> {
         Some((namespace, _)) if !is_namespace(namespace) => Err("malformed tag namespace"),
         Some((_, name)) if !is_tag_name(name) => Err("malformed tag name or version"),
         Some(_) => Ok(()),
+        None if tag.starts_with("host_group.") && is_tag_name(tag) => Ok(()),
         None if DEFINED_CAPABILITY_TAGS.contains(&tag) => Ok(()),
         None => Err("undefined unprefixed tag"),
     }
@@ -130,10 +131,21 @@ mod tests {
             "magic-context:context.reduce/v1",
             "fake:effect/v1",
             "acme:code.callgraph/v12",
+            "host_group.files/v1",
+            "host_group.commands/v1",
+            "host_group.search/v1",
+            "host_group.future/v2",
+            "acme:host_group.files/v1",
         ] {
             assert_eq!(check_capability_tag(tag), Ok(()), "{tag}");
         }
-        for tag in ["code.refactor/v1", "context.reduce/v1"] {
+        for tag in [
+            "code.refactor/v1",
+            "context.reduce/v1",
+            "host_group./v1",
+            "host_group/v1",
+            "host_group.future/v0",
+        ] {
             assert_eq!(
                 check_capability_tag(tag),
                 Err("undefined unprefixed tag"),

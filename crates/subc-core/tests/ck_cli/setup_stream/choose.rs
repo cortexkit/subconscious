@@ -290,6 +290,61 @@ fn adds_one_part() {
     assert!(bin(&fixture, "ck-mc").is_file());
 }
 
+#[test]
+fn motor_is_offered_unticked_and_marked_optional_in_the_chosen_plan() {
+    let fixture = installed("choose-motor");
+    let index = serve_signed_index(|base| {
+        let (mut index, blobs) = setup_index(base, None);
+        let asset = fixture_asset(format!("{base}/motor.zip"), "00".repeat(32), 100, None);
+        index["components"]["motor"] = index_component(
+            "v0.1.0",
+            Some("0.1.0"),
+            &host_target(),
+            [("ck-motor", asset)],
+        );
+        (index, blobs)
+    });
+    let mut run = SetupRun::new(&mut choose(&fixture, &index));
+    let question = run.question("components");
+    let row = &rows(&question)[row_index(&question, "motor")];
+    assert_eq!(row["label"], "Remote Builds (motor)");
+    assert_eq!(row["ticked"], false);
+    assert_eq!(row["locked"], false);
+    assert_eq!(
+        row["detail"],
+        json!([
+        "Runs builds and tests on CortexKit's build servers. Your account needs access to them."
+    ])
+    );
+    assert_eq!(
+        row["requires"],
+        json!([
+            row_index(&question, "core"),
+            row_index(&question, "account")
+        ])
+    );
+    answer(
+        &mut run,
+        &question,
+        Some(chosen(&question, &["motor"], &[])),
+    );
+    let plan = run.event("plan");
+    assert_eq!(plan_changes(&plan), [("motor", "install")]);
+    assert_eq!(
+        plan["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["component"] == "motor")
+            .unwrap()["optional"],
+        true
+    );
+    let question = run.question("confirm_plan");
+    run.answer(&question, None);
+    finish(run, 0, "choose-motor-declined");
+    assert!(!bin(&fixture, "ck-motor").exists());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn removes_one_part_or_every_unlocked_part() {
     let index = magic_context_index();

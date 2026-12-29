@@ -275,6 +275,7 @@ pub const MODULES: &[StandardModule] = &[
         entry: Entry::Backup,
         ..plain("engram", "ck-engram")
     },
+    plain("motor", "ck-motor"),
 ];
 
 const CEREBELLUM: &str = "cerebellum";

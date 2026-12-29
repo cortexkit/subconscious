@@ -880,9 +880,21 @@ impl SetupSession {
             return Ok(stream.ask_components(checklist, download_bytes));
         }
         let rows = checklist.rows();
+        // The checklist gives each row one line. Put the descriptions where
+        // the terminal can wrap them without hiding the download sizes.
+        let body = checklist
+            .body()
+            .iter()
+            .cloned()
+            .chain(rows.iter().filter_map(|row| {
+                row.component
+                    .checklist_description()
+                    .map(|description| format!("{}: {description}", part_name(row.component)))
+            }))
+            .collect::<Vec<_>>();
         let mut question = Checklist::new(
             "Choose modules",
-            checklist.body().to_vec(),
+            body.clone(),
             rows.iter()
                 .map(|row| ChecklistRow {
                     name: part_name(row.component),
@@ -920,7 +932,7 @@ impl SetupSession {
                 Ok(()) => return Ok(Some(chosen)),
                 Err(SetupChoiceError::Refused(message)) => {
                     question.body = std::iter::once(message)
-                        .chain(checklist.body().iter().cloned())
+                        .chain(body.iter().cloned())
                         .collect();
                 }
                 Err(SetupChoiceError::PlanChanged) => {

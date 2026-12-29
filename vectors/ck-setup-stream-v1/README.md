@@ -79,6 +79,7 @@ as the small downloader.
 | `choose-remove.jsonl` | Untick AFT; confirm the removal and report that its data and settings stay. |
 | `choose-remove-all.jsonl` | Untick every unlocked part; list each removal in its own confirmation sentence. |
 | `choose-mixed.jsonl` | Install Magic Context and remove AFT in the same run. |
+| `choose-motor-declined.jsonl` | Remote Builds starts unticked. Tick it to see its optional row in the plan, then cancel. |
 | `choose-needs-missing.jsonl` | Show an installed part with a missing dependency; the missing dependency starts ticked. |
 | `choose-leave.jsonl` | Leave the checklist with `choices:null` without planning. |
 | `choose-leave-choice-null.jsonl` | Leave the checklist the same way using the single-choice `choice:null` form. |

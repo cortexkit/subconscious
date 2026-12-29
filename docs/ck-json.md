@@ -1235,6 +1235,11 @@ installed parts and every offered dependency they need, directly or indirectly.
 `selected` is where the cursor starts: the first unlocked row, or 0 when all
 rows are locked. It does not indicate which rows are ticked.
 
+Remote Builds (`motor`) is optional. It starts unticked unless installed. Its
+checklist row describes what it does in `detail`. The `plan.parts` array doesn't
+list an optional part merely because it is available. If an optional part is
+in the plan, its row includes `optional: true`. Other rows omit the field.
+
 Adding a removed part back installs and starts it again.
 
 **The last part, `operator_prompt`** (Linux, and on Windows for PowerShell 7, as described at the end). When CortexKit can't ask "Verify

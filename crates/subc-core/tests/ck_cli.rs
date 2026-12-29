@@ -5637,6 +5637,10 @@ fn bare_setup_dry_run_plans_the_new_stack_modules_from_the_signed_index() {
         "{stdout}"
     );
     assert!(!profile.exists());
+    assert!(
+        !stdout.contains("Remote Builds") && !stdout.contains("ck-motor"),
+        "{stdout}"
+    );
 }
 
 #[cfg(unix)]

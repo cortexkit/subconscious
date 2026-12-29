@@ -2476,6 +2476,47 @@ mod tests {
     }
 
     #[test]
+    fn setup_motor_is_opt_in_and_plans_its_dependencies() {
+        let mut observed = observed_setup();
+        let component = Component::Motor;
+        observed
+            .releases
+            .insert(component, ReleaseAvailability::Available);
+        let installs = |component| SetupOperation::InstallComponent { component };
+
+        for (first_install, yes) in [(false, false), (false, true), (true, false)] {
+            let mut request = SetupRequest::install(Vec::new());
+            request.first_install = first_install;
+            request.yes = yes;
+            let plan = plan_setup_for_stream(&observed, &request);
+            assert!(!plan
+                .operations
+                .iter()
+                .any(|op| op.component() == Some(component)));
+            assert!(!plan.validation.contains(&component));
+            let parts =
+                super::super::presentation::parts(&observed, &plan, &request, &BTreeMap::new());
+            assert!(!parts.iter().any(|part| part.component == component));
+        }
+
+        let plan = plan_setup(&observed, &SetupRequest::install(vec![component]));
+        assert!(plan.is_authorized(), "{:?}", plan.outcomes);
+        let position = |step| plan.operations.iter().position(|op| op == &step).unwrap();
+        assert!(position(installs(Component::Account)) < position(installs(component)));
+        assert!(position(SetupOperation::ConfigureMessageBus) < position(installs(component)));
+        assert!(plan.validation.contains(&component));
+
+        let installed = observed_checklist(&[component]);
+        let checklist = SetupChecklist::from_observed(&installed);
+        let without_motor = checklist_selection([]);
+        assert!(checklist
+            .plan(&installed, &without_motor)
+            .unwrap()
+            .operations
+            .contains(&SetupOperation::RemoveComponent { component }));
+    }
+
+    #[test]
     fn setup_synapse_can_be_chosen_even_if_a_full_run_would_skip_it() {
         let mut observed = observed_checklist(&[]);
         observed.listed_synapse_is_known_unsupported = true;

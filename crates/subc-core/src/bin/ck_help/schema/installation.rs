@@ -84,7 +84,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
                 None => &[],
             }
         },
-        detail: "With no component specified, install core and all available components, and offer the Alfonso app on a computer with a desktop. Explicit picks also install their requirements.",
+        detail: "With no component specified, install CortexKit and the available standard components. On a computer with a desktop, also offer the Alfonso app. Add Remote Builds with ck setup motor or select it in ck setup --choose. Explicit picks also install their requirements.",
         ..super::DEFAULT_SPEC
     },
     command!("setup operator-prompt", "", "set up Verify it's you on Linux, with administrator approval, or PowerShell 7 on Windows", false, [

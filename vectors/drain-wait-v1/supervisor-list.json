@@ -1,0 +1,1 @@
+{"op":"supervisor.list","generation":7,"modules":[{"module_id":"example-runner","state":"draining","accepting_drain":true,"drain":{"started_ms_ago":420000,"ends_in_ms":180000,"waiting":[{"kind":"consultation","phase":"answer","since_ms":542000}]},"enabled":true,"live":false,"health":"ok"}]}

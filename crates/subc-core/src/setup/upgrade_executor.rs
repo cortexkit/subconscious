@@ -243,12 +243,12 @@ pub trait UpgradeExecutionBackend {
         Err("Plexus catalog placement is not implemented by this backend".into())
     }
     fn initiate_module_restart(&mut self, target: UpgradeTarget) -> Result<String, String>;
-    /// `say` takes a sentence for the person while the wait goes on.
+    /// `say` takes observations for the person while the wait goes on.
     fn poll_module_restart_completion(
         &mut self,
         target: UpgradeTarget,
         completion_timeout: Duration,
-        say: &mut dyn FnMut(String),
+        say: &mut dyn FnMut(ck_ui::upgrade::StageStatus),
     ) -> Result<String, String>;
     fn restart_daemon_via_service_manager(
         &mut self,
@@ -1058,7 +1058,7 @@ mod tests {
             &mut self,
             _target: UpgradeTarget,
             completion_timeout: Duration,
-            _say: &mut dyn FnMut(String),
+            _say: &mut dyn FnMut(ck_ui::upgrade::StageStatus),
         ) -> Result<String, String> {
             // The completion budget must exceed the drain: a restart is the
             // drain plus the module's own startup.

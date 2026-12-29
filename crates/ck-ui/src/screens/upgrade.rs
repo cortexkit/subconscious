@@ -214,7 +214,9 @@ pub fn draw(c: &mut Canvas, v: &View, x: i32) {
                         .unwrap_or(run.stages.len().saturating_sub(1));
                     lists.push((start..lines.len(), current, 3));
                     for stage in &run.stages {
-                        if let StageState::Waiting(said) = &stage.state {
+                        if let StageState::Waiting(said) | StageState::Draining { line: said, .. } =
+                            &stage.state
+                        {
                             lines.push(Line::Gap);
                             for l in wrap_verbatim(said, dw as usize) {
                                 lines.push(Line::Text(l, St::D));
@@ -254,6 +256,9 @@ pub fn draw(c: &mut Canvas, v: &View, x: i32) {
     }
 
     let mut hints: Vec<(&str, &str)> = Vec::new();
+    if let Some(action) = updates.run.as_ref().and_then(Run::drain_action) {
+        hints.push(("", action.hint.as_str()));
+    }
     let offers = updates.plan().is_some_and(UpgradeCheck::newer) && updates.run.is_none();
     if offers {
         hints.push(("⏎", "upgrade"));
@@ -509,7 +514,7 @@ fn draw_line(c: &mut Canvas, v: &View, x: i32, y: i32, dw: i32, line: &Line) {
             const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
             let (glyph, gst, lst) = match &s.state {
                 StageState::Pending => ("○", St::F, St::F),
-                StageState::Running | StageState::Waiting(_) => {
+                StageState::Running | StageState::Waiting(_) | StageState::Draining { .. } => {
                     (SPIN[(v.tick % 10) as usize], St::A, St::B)
                 }
                 StageState::Done(_) => ("✓", St::O, St::D),

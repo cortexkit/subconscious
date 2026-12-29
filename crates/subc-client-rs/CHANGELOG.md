@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.46
+
+- `ModuleHandle::drain_waiting` reports the kinds of work a module is finishing and does nothing on older services.
+
 ## 0.52.45
 
 - `ModuleHandler::presence_result` receives the service's verdict on a presence answer without blocking the connection.

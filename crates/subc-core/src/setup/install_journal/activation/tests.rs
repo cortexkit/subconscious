@@ -679,12 +679,12 @@ fn waiting_for_a_module_that_finishes_its_work_puts_one_notice_in_the_stream() {
                 live("new process", &build("new"))
             }))
         }
-        fn draining(&mut self, module: &str) -> Option<Draining> {
+        fn draining(&mut self, module: &str) -> Result<Option<Draining>, String> {
             assert_eq!(module, "broca");
             self.looks += 1;
-            Draining::from_row(&serde_json::json!({
+            Ok(Draining::from_row(&serde_json::json!({
                 "state": "draining", "accepting_drain": true, "drain_timeout_ms": 600_000,
-            }))
+            })))
         }
         fn stop(&mut self, _: Option<&str>) -> Result<(), String> {
             unreachable!()

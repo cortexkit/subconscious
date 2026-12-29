@@ -1,0 +1,4 @@
+{"ends_in_ms":180000,"module_id":"example-runner","more":0,"part":"example-runner","schema":"ck.setup.event/v1","seq":10,"type":"waiting","waiting":[{"kind":"consultation","phase":"answer","since_ms":542000}]}
+{"ends_in_ms":170000,"module_id":"example-runner","more":0,"part":"example-runner","schema":"ck.setup.event/v1","seq":11,"type":"waiting","waiting":[{"kind":"consultation","phase":"answer","since_ms":552000}]}
+{"module_id":"example-runner","schema":"ck.setup.event/v1","seq":12,"type":"waiting_over"}
+{"component":"example-runner","schema":"ck.setup.event/v1","seq":13,"state":"done","text":"updated","type":"part"}

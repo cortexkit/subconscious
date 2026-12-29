@@ -58,6 +58,7 @@ export {
   type HealthCause,
   type HealthReport,
   type HealthStatus,
+  type DrainWaitingWork,
   type ProviderHandler,
   type ProviderHealthHandler,
   type ProviderRoleInput,

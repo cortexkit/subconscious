@@ -76,6 +76,7 @@ pub(super) const REGISTRATION_OPERATIONS: &[&str] = &[
     "supervisor.agent_commands",
     subc_control::SCOPE_SERVED_BY_OP,
     subc_protocol::session::MODULE_DRAIN_READY_OP,
+    subc_protocol::session::MODULE_DRAIN_WAITING_OP,
     subc_protocol::session::MODULE_RESTART_SELF_OP,
     subc_protocol::fleet_settings::FLEET_DELIVER_OP,
     subc_protocol::session::CONFIG_EDIT_NOTE_OP,

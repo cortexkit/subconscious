@@ -1102,6 +1102,19 @@ is listed under “No checks yet”.
   to finish. If `accepting` is absent, admission closes immediately as before;
   that includes daemon shutdown, older daemons and `ck module restart --now`.
   A daemon shutdown takes over any accepting drain already in progress.
+  When `HELLO_ACK.subc_capabilities` includes `drain-waiting/v1`, the primary
+  can also send `module.drain_waiting` on channel 0 during an accepting restart
+  or reload. Each report replaces the previous one. Send up to 16 anonymous
+  steps, oldest first, and use `more` to count any beyond those 16. The
+  `since_ms` of a step is its elapsed time, not a clock reading. `kind` and the
+  optional `phase` are open tokens of 1–64 lowercase letters, digits or
+  underscores. Use `chat`, `worker`, `consultation`, `side_question`,
+  `automation` or `summary`; use `answer` or `tool` for the phase if known.
+  Never include a name, title, id or free text. Report state changes at most
+  once a second. An empty `waiting` list only means no work can be named:
+  send `module.drain_ready` separately when ready. An operator can shorten the
+  wait; the module then receives another `module.draining` without `accepting`
+  and with the short in-flight deadline.
 - **Stop.** A registered module is expected to exit on its own after the
   module `GOODBYE`; the daemon sends it no signal, because a signal would race
   that stop. A `protocol: "none"` module, or a module that has not registered,

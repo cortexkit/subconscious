@@ -2848,8 +2848,14 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         &mut self,
         target: UpgradeTarget,
         completion_timeout: Duration,
-        say: &mut dyn FnMut(String),
+        say: &mut dyn FnMut(ck_ui::upgrade::StageStatus),
     ) -> Result<String, String> {
+        use super::restart_wait::{
+            press_r, restarting_line, DrainDisplay, DrainDisplayMode, DrainKey, Draining,
+            RestartWait, WaitStream,
+        };
+        use ck_ui::upgrade::{DrainAction, StageStatus};
+
         if target.component.stops_before_upgrade_on(self.platform)
             && !self.journal_activations.contains_key(target.label())
         {
@@ -2859,18 +2865,81 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         let module = target
             .module_id()
             .ok_or_else(|| format!("{target} is not a supervised module"))?;
-        let mut wait = super::restart_wait::RestartWait::new(completion_timeout, started);
+        let mut wait = RestartWait::new(completion_timeout, started);
+        let mut display = DrainDisplay::new(match self.lines.output {
+            UpgradeOutput::Terminal => DrainDisplayMode::Terminal,
+            UpgradeOutput::Json => DrainDisplayMode::Quiet,
+            UpgradeOutput::Kept => DrainDisplayMode::Managed,
+        });
+        let mut stream = WaitStream::new(target.component.label(), module);
+        let connection = self
+            .module_control
+            .as_ref()
+            .and_then(super::ModuleControl::connection)
+            .or_else(|| self.subc.clone());
+        let mut restart_now = None;
+        let managed = self.lines.output == UpgradeOutput::Kept;
+        let mut showed_detail = false;
         let mut settling = health::Settling::default();
         while !self.module_restarted(target, completion_timeout, &mut settling)? {
-            let said = wait.follow(Instant::now(), module, || {
+            let now = Instant::now();
+            if let Some(draining) = wait.observe(now, || {
                 let list = self
                     .run_ck_with_runner(&["--json", "module", "list"])
-                    .ok()?;
-                super::restart_wait::Draining::from_list(&list, module)
-            });
-            if let Some(line) = said {
-                self.lines.completed(line.clone());
-                say(line);
+                    .map_err(|_| ())?;
+                Ok(Draining::from_list(&list, module))
+            }) {
+                if let Some(draining) = draining {
+                    if let Some(detail) = draining.detail() {
+                        stream.observe(now, detail);
+                        let can_restart = (managed || display.can_offer_key())
+                            && *restart_now.get_or_insert_with(|| {
+                                super::owner_control::offers_drain_now(connection.as_deref())
+                            });
+                        if let Some(line) = display.observe(now, module, detail, can_restart) {
+                            if managed {
+                                showed_detail = true;
+                                say(StageStatus::Draining {
+                                    line,
+                                    action: can_restart.then(|| DrainAction {
+                                        module_id: module.into(),
+                                        hint: press_r(),
+                                        restarting: restarting_line(module),
+                                    }),
+                                });
+                            } else {
+                                self.lines.completed(line);
+                            }
+                        }
+                    } else if let Some(line) = wait.tell_legacy(now, module, &draining) {
+                        self.lines.completed(line.clone());
+                        say(StageStatus::Waiting(line));
+                    }
+                } else {
+                    display.end();
+                    stream.end();
+                    if std::mem::take(&mut showed_detail) {
+                        say(StageStatus::DrainOver);
+                    }
+                }
+            }
+            match display.key() {
+                Ok(Some(DrainKey::RestartNow)) => {
+                    display.end();
+                    let ended = super::owner_control::end_drain_now(connection.as_deref(), module);
+                    display.requested(module, ended);
+                    if ended {
+                        stream.end();
+                    }
+                }
+                Ok(Some(DrainKey::Interrupted)) => {
+                    display.end();
+                    // Raw mode delivered Ctrl+C as input. Restore the terminal
+                    // before taking the command's normal interrupt exit.
+                    std::process::exit(130);
+                }
+                Err(_) => display.end(),
+                Ok(None) => {}
             }
             if wait.expired(Instant::now()) {
                 if self.excused(target, &mut settling) {
@@ -2884,13 +2953,15 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             }
             thread::sleep(Duration::from_millis(250));
         }
+        display.end();
+        stream.end();
         if let Some(report) = &settling.report {
             let line = format!(
                 "{} is updated and runs. {report}",
                 super::Component::module_name(None, module)
             );
             self.lines.completed(line.clone());
-            say(line);
+            say(StageStatus::Waiting(line));
         }
         Ok(format!(
             "module {} {:.0}s after restart (budget {}s)",

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.36
+
+- `supervisor.list` can say what a module is waiting for and how much time is left before restart. `supervisor.drain_now` shortens that wait without starting another restart.
+
 ## 0.52.35
 
 - A note about an unused setting can name a user or workspace file instead of a project. Workspace notes carry `workspace_id`; neither kind carries `project_id`.

@@ -1065,6 +1065,42 @@ fn service_setting(connection: Option<&Path>, name: &str) -> Option<bool> {
     })
 }
 
+pub(super) fn offers_drain_now(connection: Option<&Path>) -> bool {
+    drain_control(connection, None).unwrap_or(false)
+}
+
+pub(super) fn end_drain_now(connection: Option<&Path>, module: &str) -> bool {
+    drain_control(connection, Some(module)).unwrap_or(false)
+}
+
+fn drain_control(connection: Option<&Path>, module: Option<&str>) -> Option<bool> {
+    use subc_control::{SupervisorDrainNowReply, SupervisorDrainNowRequest};
+    let owner = ModuleControl::new(connection, "ck upgrade").ok()?;
+    owner.block(async {
+        let path = connection_file::discover(connection).ok()?.path;
+        let mut client = Client::connect(&path).await.ok()?;
+        let description = client
+            .request(Request::ServerDescribe {}, CONTROL_RESPONSE_TIMEOUT)
+            .await
+            .ok()?;
+        if !super::restart_wait::shows_restart_now(&description) {
+            return Some(false);
+        }
+        let Some(module) = module else {
+            return Some(true);
+        };
+        let reply = client
+            .request(
+                SupervisorDrainNowRequest::new(module),
+                CONTROL_RESPONSE_TIMEOUT,
+            )
+            .await
+            .ok()?;
+        let reply: SupervisorDrainNowReply = serde_json::from_value(reply).ok()?;
+        Some(reply.module_id == module && reply.ended)
+    })
+}
+
 pub(crate) fn installed_image_daemon_version(path: &Path) -> Option<semver::Version> {
     let output = super::components::run_probe_tolerating_text_busy(
         path,

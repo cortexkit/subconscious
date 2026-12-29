@@ -92,7 +92,8 @@ mod release_notices;
 #[doc(hidden)]
 pub mod release_stores;
 mod release_zip;
-mod restart_wait;
+#[doc(hidden)]
+pub mod restart_wait;
 mod retained_binary;
 pub(crate) mod runtime;
 pub(crate) mod start_failure;

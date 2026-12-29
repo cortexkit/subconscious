@@ -728,7 +728,10 @@ impl ScreenSession {
     pub fn event_scope(&self) -> EventScope {
         let shared = Arc::clone(&self.shared);
         let sink: SetupEventSink = Arc::new(move |event| shared.show(|r| r.handle(event)));
-        listen(sink)
+        let screen = Arc::clone(&self.shared);
+        listen(sink).with_drain_input(super::DrainInput::Screen(Arc::new(move || {
+            screen.screen.watch_drain_key()
+        })))
     }
 
     pub fn important(&self, line: &str) {

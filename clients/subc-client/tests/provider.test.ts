@@ -2531,6 +2531,24 @@ test("accepting drain is reported per notice and sends a channel-0 readiness req
   }, {}, ["accepting-drain/v1"]);
 });
 
+test("drainWaiting is silent without the capability and otherwise sends a channel-0 report", async () => {
+  const waiting = [{ kind: "consultation", phase: "answer", since_ms: 540000 }];
+  await withDrainPeer(() => undefined, async (provider, socket, reader) => {
+    expect(await provider.drainWaiting(waiting)).toBe(false);
+    await expectDrainPong(socket, reader);
+  });
+  await withDrainPeer(() => undefined, async (provider, socket, reader) => {
+    const sent = provider.drainWaiting(waiting);
+    const deadline = Date.now() + 1000;
+    const request = await readFrame(reader, deadline);
+    expect(request.header.ty).toBe(FrameType.Request);
+    expect(request.header.channel).toBe(0);
+    expect(parseJson(request.body)).toEqual({ op: "module.drain_waiting", waiting });
+    await writeFrame(socket, buildFrame(FrameType.Response, CONTROL_FLAGS, 0, 0, request.header.corr, encodeJson({ op: "module.drain_waiting" })), deadline);
+    expect(await sent).toBe(true);
+  }, {}, ["drain-waiting/v1"]);
+});
+
 describe("route callbacks run beside the frame reader", () => {
   const names = ["onBind", "onBound", "onRouteGone"] as const;
 

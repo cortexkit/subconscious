@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.82.6
+
+- Listen for the kinds of work a module is finishing before restart. A client can end the wait early without asking for a second restart.
+
 ## 0.82.5
 
 - A module can start when its user or workspace file has a setting that this version doesn't know. The service uses the rest, names the unused setting without showing its value, and still refuses unknown settings in new edits through the service.

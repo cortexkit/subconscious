@@ -465,11 +465,13 @@ impl ControlHandler {
                     .flatten()
                     .map(str::to_owned)
             });
-            let accepting_drain = status.state == crate::supervise::ModuleState::Draining
-                && self
-                    .forwarding
-                    .module_is_accepting_drain(&status.module_id)
-                    .map_err(RouterError::Forwarding)?;
+            let drain = if status.state == crate::supervise::ModuleState::Draining {
+                self.forwarding
+                    .accepting_drain_status(&status.module_id)
+                    .map_err(RouterError::Forwarding)?
+            } else {
+                None
+            };
             // Keep the retired field for status consumers that display whether
             // the daemon puts launch nonces in the environment.
             let mut observed = self.supervisor.observed_health(
@@ -541,7 +543,8 @@ impl ControlHandler {
             .with_update_hold_until_ms(update_hold_until_ms);
             entry.pending = pending;
             entry.observed = observed;
-            entry.accepting_drain = accepting_drain.then_some(true);
+            entry.accepting_drain = drain.is_some().then_some(true);
+            entry.drain = drain;
             modules.push(entry);
         }
         for module in &mut modules {
@@ -1140,6 +1143,49 @@ impl ControlHandler {
             &frame,
             &response,
             "ClientControlResponse::SupervisorAck",
+        )?])
+    }
+
+    pub(super) fn handle_supervisor_drain_now(
+        &self,
+        ctx: &RouteCtx,
+        frame: Frame,
+    ) -> Result<Vec<Frame>, RouterError> {
+        use subc_control::{SupervisorDrainNowReply, SupervisorDrainNowRequest};
+
+        let Ok(request) = serde_json::from_slice::<SupervisorDrainNowRequest>(&frame.body) else {
+            return Ok(vec![control_error_frame(
+                &frame,
+                "invalid_control_body",
+                "malformed supervisor.drain_now body",
+            )?]);
+        };
+        let module_id = request.module_id;
+        self.log_supervisor_request_received(
+            ctx,
+            frame.header.corr,
+            SupervisorDrainNowRequest::OP,
+            Some(&module_id),
+            None,
+        )?;
+        if self.supervisor.get(&module_id).is_none() {
+            return Ok(vec![control_error_frame(
+                &frame,
+                "unknown_module",
+                format!("module_id '{module_id}' is not supervised"),
+            )?]);
+        }
+        // The authorized restart holds the lifecycle lock and will complete
+        // anyway. Only end its wait; do not ask for approval or launch anything.
+        let ended = !self.daemon_shutdown.is_set()
+            && self
+                .forwarding
+                .end_accepting_drain_now(&module_id)
+                .map_err(RouterError::Forwarding)?;
+        Ok(vec![control_response_body_frame(
+            &frame,
+            &SupervisorDrainNowReply::new(module_id, ended),
+            SupervisorDrainNowRequest::OP,
         )?])
     }
 

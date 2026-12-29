@@ -1,5 +1,5 @@
 use super::{Action, Build, Journal, Live, Step, Undo};
-use crate::setup::restart_wait::{Draining, RestartWait};
+use crate::setup::restart_wait::{DrainDisplay, DrainDisplayMode, DrainKey, Draining, RestartWait};
 use crate::setup::runtime::pause_after_look;
 use std::path::Path;
 
@@ -91,8 +91,16 @@ pub(in crate::setup) trait Control {
         error
     }
     /// The daemon's report that `module`'s old process is still draining.
-    fn draining(&mut self, _module: &str) -> Option<Draining> {
-        None
+    fn draining(&mut self, _module: &str) -> Result<Option<Draining>, String> {
+        Ok(None)
+    }
+
+    fn offers_drain_now(&self) -> bool {
+        false
+    }
+
+    fn drain_now(&self, _module: &str) -> bool {
+        false
     }
 
     fn same_process(
@@ -258,6 +266,7 @@ pub(in crate::setup) fn stop_for_update(
         claim(false)?;
     }
     let mut wait = RestartWait::new(completion, std::time::Instant::now());
+    let mut display = SetupDrainDisplay::new(Some(module));
     let _quiet = quiet_wait(Some(module));
     loop {
         let began = std::time::Instant::now();
@@ -269,7 +278,7 @@ pub(in crate::setup) fn stop_for_update(
         if ended {
             return Ok(by_update);
         }
-        follow_drain(&mut wait, Some(module), control);
+        display.follow(&mut wait, Some(module), control);
         if wait.expired(std::time::Instant::now()) {
             return Err(format!(
                 "{} didn't end in time, so it keeps its {keeps} version. Start the update again later.",
@@ -339,6 +348,7 @@ pub(in crate::setup) fn wait_verified(
     let (module, _, after) = facts(step);
     let starts_daemon = module.is_none() && after.is_some();
     let mut wait = restart_wait();
+    let mut display = SetupDrainDisplay::new(module);
     let _quiet = quiet_wait(module);
     loop {
         let began = std::time::Instant::now();
@@ -346,7 +356,7 @@ pub(in crate::setup) fn wait_verified(
         if result.as_ref().is_ok_and(|verified| *verified) {
             return Ok(());
         }
-        follow_drain(&mut wait, module, control);
+        display.follow(&mut wait, module, control);
         let gave_up = starts_daemon && control.daemon_gave_up();
         if gave_up || wait.expired(std::time::Instant::now()) {
             let error = match result {
@@ -381,13 +391,158 @@ fn restart_wait() -> RestartWait {
     )
 }
 
-/// Keeps waiting while the module's old process finishes its work, and says so.
-fn follow_drain(wait: &mut RestartWait, module: Option<&str>, control: &mut impl Control) {
-    let Some(module) = module else { return };
-    let said = wait.follow(std::time::Instant::now(), module, || {
-        control.draining(module)
-    });
-    if let Some(line) = said {
+struct SetupDrainDisplay<'a> {
+    display: DrainDisplay,
+    stream: Option<crate::setup::restart_wait::WaitStream<'a>>,
+    offers_restart_now: Option<bool>,
+    screen_key: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    attempted: bool,
+    showing_report: bool,
+}
+
+impl<'a> SetupDrainDisplay<'a> {
+    fn new(module: Option<&'a str>) -> Self {
+        use crate::setup::{
+            presentation::{self, DrainInput},
+            restart_wait::WaitStream,
+            Component,
+        };
+        Self {
+            display: DrainDisplay::new(match presentation::drain_input() {
+                Some(DrainInput::Plain(_)) => DrainDisplayMode::Rendered,
+                Some(DrainInput::Screen(_)) => DrainDisplayMode::Managed,
+                None if presentation::is_listening()
+                    || crate::setup::messages::keeping_output() =>
+                {
+                    DrainDisplayMode::Lines
+                }
+                None => DrainDisplayMode::Terminal,
+            }),
+            stream: module.map(|module| {
+                let part = Component::ALL
+                    .into_iter()
+                    .find(|component| component.module_id() == Some(module));
+                let part = match part {
+                    Some(component) => component.label(),
+                    None => module,
+                };
+                WaitStream::new(part, module)
+            }),
+            offers_restart_now: None,
+            screen_key: None,
+            attempted: false,
+            showing_report: false,
+        }
+    }
+
+    fn follow(&mut self, wait: &mut RestartWait, module: Option<&str>, control: &mut impl Control) {
+        use crate::setup::{
+            presentation::{self, DrainInput},
+            restart_wait::{press_r, restarting_line},
+        };
+        use std::sync::atomic::Ordering;
+
+        let Some(module) = module else { return };
+        let now = std::time::Instant::now();
+        if let Some(draining) = wait.observe(now, || control.draining(module).map_err(|_| ())) {
+            match draining {
+                Some(draining) => {
+                    if let Some(detail) = draining.detail() {
+                        if let Some(stream) = &mut self.stream {
+                            stream.observe(now, detail);
+                        }
+                        let screen = match presentation::drain_input() {
+                            Some(DrainInput::Screen(input)) => Some(input),
+                            _ => None,
+                        };
+                        let offers = !self.attempted
+                            && (screen.is_some() || self.display.can_offer_key())
+                            && *self
+                                .offers_restart_now
+                                .get_or_insert_with(|| control.offers_drain_now());
+                        if let Some(mut line) = self.display.observe(now, module, detail, offers) {
+                            let screen = screen.filter(|_| offers);
+                            if screen.is_some() {
+                                line.push(' ');
+                                line.push_str(&press_r());
+                            }
+                            self.showing_report = true;
+                            Self::render(module, line);
+                            if let Some(screen) = screen {
+                                self.screen_key.get_or_insert_with(|| screen());
+                            }
+                        }
+                    } else if let Some(line) = wait.tell_legacy(now, module, &draining) {
+                        crate::setup::messages::progress(line);
+                    }
+                }
+                None => {
+                    self.display.end();
+                    if let Some(stream) = &mut self.stream {
+                        stream.end();
+                    }
+                    self.screen_key = None;
+                    if std::mem::take(&mut self.showing_report)
+                        && !self.attempted
+                        && presentation::is_listening()
+                    {
+                        Self::render(module, "restarting".into());
+                    }
+                }
+            }
+        }
+        let key = if self
+            .screen_key
+            .as_ref()
+            .is_some_and(|registered| registered.swap(false, Ordering::Relaxed))
+        {
+            Ok(Some(DrainKey::RestartNow))
+        } else {
+            self.display.key()
+        };
+        match key {
+            Ok(Some(DrainKey::RestartNow)) => {
+                self.display.end();
+                self.screen_key = None;
+                let ended = control.drain_now(module);
+                self.attempted = ended;
+                self.display.requested(module, ended);
+                if ended {
+                    if let Some(stream) = &mut self.stream {
+                        stream.end();
+                    }
+                    if presentation::is_listening() {
+                        Self::render(module, restarting_line(module));
+                    }
+                }
+            }
+            Ok(Some(DrainKey::Interrupted)) => {
+                self.display.end();
+                if let Some(DrainInput::Plain(Some(stopped))) = presentation::drain_input() {
+                    // Let the interactive installer unwind the current changes
+                    // before leaving, just as it does on a normal interrupt.
+                    stopped.store(true, Ordering::Relaxed);
+                    self.attempted = true;
+                } else {
+                    std::process::exit(130);
+                }
+            }
+            Err(_) => self.display.end(),
+            Ok(None) => {}
+        }
+    }
+
+    fn render(module: &str, line: String) {
+        use crate::setup::{presentation, Component};
+        if presentation::is_listening() {
+            if let Some(component) = Component::ALL
+                .into_iter()
+                .find(|component| component.module_id() == Some(module))
+            {
+                presentation::working(component, line);
+                return;
+            }
+        }
         crate::setup::messages::progress(line);
     }
 }
@@ -690,7 +845,7 @@ pub(super) fn start_if_draining(step: &Step, control: &mut impl Control) {
     let (Some(module), _, _) = facts(step) else {
         return;
     };
-    if control.draining(module).is_some() {
+    if matches!(control.draining(module), Ok(Some(_))) {
         if let Err(error) = control.start(Some(module)) {
             crate::setup::presentation::log(format!("{module} may stay stopped: {error}"));
         }
@@ -713,6 +868,7 @@ fn wait_for_build(
 ) -> Result<(), String> {
     let starts_daemon = module.is_none() && expected.is_some();
     let mut wait = restart_wait();
+    let mut display = SetupDrainDisplay::new(module);
     let _quiet = quiet_wait(module);
     loop {
         let began = std::time::Instant::now();
@@ -722,7 +878,7 @@ fn wait_for_build(
         {
             return Ok(());
         }
-        follow_drain(&mut wait, module, control);
+        display.follow(&mut wait, module, control);
         if starts_daemon && control.daemon_gave_up() {
             let error = refusal(step, &format!("{GAVE_UP}; {failure}"));
             return Err(control.explain_failed_start(error));

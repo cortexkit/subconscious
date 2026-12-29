@@ -7,6 +7,52 @@ const SYSTEM: &[StaticValueSpec] = &[
     StaticValueSpec::new("needs", ValueType::Name).optional(),
 ];
 
+const DRAIN_MODULE: StaticValueSpec =
+    StaticValueSpec::thing("module", cortexkit_causes::ThingOf::MODULE);
+const DRAIN_COUNT: StaticValueSpec = StaticValueSpec::new("count", ValueType::Count);
+const DRAIN_LEFT: StaticValueSpec = StaticValueSpec::new("left", ValueType::Name);
+const DRAIN_TIME: Definition = Definition::new(
+    "drain_time",
+    Group::WAIT,
+    "A duration in seconds or minutes, with a singular or plural unit.",
+)
+.with_values(&[
+    DRAIN_COUNT,
+    StaticValueSpec::choice("unit", &["second", "minute"]),
+]);
+const DRAIN_WORK_COUNT: Definition = Definition::new("drain_work_count", Group::WAIT,
+    "A count of turns, workers, consultations, side questions, automations, summaries, or items of other work.")
+    .with_values(&[DRAIN_COUNT, StaticValueSpec::choice("kind", &["chat", "worker", "consultation", "side_question", "automation", "summary", "other"])]);
+const DRAIN_WORK_MORE: Definition =
+    Definition::new("drain_work_more", Group::WAIT, "{count} more").with_values(&[DRAIN_COUNT]);
+const DRAIN_WAIT_NAMED: Definition = Definition::new("drain_wait_named", Group::WAIT,
+    "{module} finishes {work} before it restarts. It has been running for {age}; {left} are left at most. Name the oldest answer or tool call when its phase is known.")
+    .with_values(&[DRAIN_MODULE, StaticValueSpec::new("work", ValueType::Name),
+        StaticValueSpec::choice("phase", &["answer", "tool", "other"]), StaticValueSpec::new("age", ValueType::Name), DRAIN_LEFT]);
+const DRAIN_WAIT_GENERAL: Definition = Definition::new(
+    "drain_wait_general",
+    Group::WAIT,
+    "{module} finishes the work it's doing before it restarts. {left} are left at most.",
+)
+.with_values(&[DRAIN_MODULE, DRAIN_LEFT]);
+const DRAIN_WAIT_LEGACY: Definition = Definition::new(
+    "drain_wait_legacy",
+    Group::WAIT,
+    "{module} finishes the work it's doing before it restarts. This can take up to {limit}.",
+)
+.with_values(&[
+    StaticValueSpec::new("module", ValueType::Name),
+    StaticValueSpec::new("limit", ValueType::Name),
+]);
+const DRAIN_PRESS_R: Definition =
+    Definition::new("drain_press_r", Group::WAIT, "Press R to restart it now.");
+const DRAIN_RESTARTING_NOW: Definition = Definition::new(
+    "drain_restarting_now",
+    Group::WAIT,
+    "Restarting {module} now. The answer begins again from the start.",
+)
+.with_values(&[DRAIN_MODULE]);
+
 pub const ALREADY_OPENED: Definition = Definition::new(
     "already_opened",
     Group::OTHER,
@@ -374,6 +420,14 @@ pub const MODULE_NEEDS_SERVICE_UPDATE: Definition = Definition::new(
 ).with_values(MODULE);
 
 pub const DEFINITIONS: &[Definition] = &[
+    DRAIN_TIME,
+    DRAIN_WORK_COUNT,
+    DRAIN_WORK_MORE,
+    DRAIN_WAIT_NAMED,
+    DRAIN_WAIT_GENERAL,
+    DRAIN_WAIT_LEGACY,
+    DRAIN_PRESS_R,
+    DRAIN_RESTARTING_NOW,
     ALREADY_OPENED,
     APP_BEING_PLACED,
     APP_DID_NOT_OPEN,

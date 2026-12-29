@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.65
+
+- During an update or restart, `ck` says what a part of CortexKit is finishing and how long it may take. In a terminal, press **R** to restart it now instead of waiting. An unfinished answer starts again from the beginning.
+
 ## 0.25.64
 
 - One setting in your settings file that a version doesn't know no longer stops that part of CortexKit. It starts and uses all other settings, for example after `ck upgrade --undo`. `ck config status` and `ck doctor` name the setting that isn't used. A new edit with an unknown setting is still refused.

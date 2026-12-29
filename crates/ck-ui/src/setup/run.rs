@@ -9,11 +9,14 @@
 
 use std::io::{self, Write};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, MutexGuard, PoisonError, Weak,
+};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use crossterm::event::Event;
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::Terminal;
 use zeroize::Zeroize;
@@ -79,6 +82,7 @@ pub struct SetupScreen {
     commands: Sender<Command>,
     thread: Mutex<Option<JoinHandle<()>>>,
     panic_hook: Mutex<Option<Arc<PanicHook>>>,
+    drain_key: Arc<Mutex<Weak<AtomicBool>>>,
 }
 
 impl SetupScreen {
@@ -147,6 +151,8 @@ impl SetupScreen {
         let view = Arc::new(Mutex::new(SetupView::default()));
         let (commands, receiver) = mpsc::channel();
         let shared = Arc::clone(&view);
+        let drain_key = Arc::new(Mutex::new(Weak::new()));
+        let screen_key = Arc::clone(&drain_key);
         let thread = thread::Builder::new()
             .name("ck-setup-screen".into())
             .spawn(move || {
@@ -162,6 +168,7 @@ impl SetupScreen {
                     password: None,
                     closing: None,
                     unreadable: 0,
+                    drain_key: screen_key,
                 }
                 .run()
             })?;
@@ -170,12 +177,24 @@ impl SetupScreen {
             commands,
             thread: Mutex::new(Some(thread)),
             panic_hook: Mutex::new(None),
+            drain_key,
         })
     }
 
     /// Changes what the screen shows; the next frame draws it.
     pub fn update(&self, change: impl FnOnce(&mut SetupView)) {
         change(&mut lock(&self.view));
+    }
+
+    /// Gives R to a displayed accepting drain until its caller drops the flag.
+    /// The screen still owns key reads, questions and terminal restoration.
+    pub fn watch_drain_key(&self) -> Arc<AtomicBool> {
+        let requested = Arc::new(AtomicBool::new(false));
+        *self
+            .drain_key
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&requested);
+        requested
     }
 
     /// What the screen shows now.
@@ -337,6 +356,7 @@ struct Loop<B: Backend, W: Write, R: RawMode, I: Input> {
     closing: Option<Sender<()>>,
     /// How often in a row the keyboard couldn't be read.
     unreadable: u32,
+    drain_key: Arc<Mutex<Weak<AtomicBool>>>,
 }
 
 impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
@@ -349,6 +369,24 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
             match self.input.next(TICK) {
                 Ok(Some(Event::Key(key))) => {
                     self.unreadable = 0;
+                    if self.asked.is_none()
+                        && self.closing.is_none()
+                        && key.kind == KeyEventKind::Press
+                        && matches!(key.code, KeyCode::Char('r' | 'R'))
+                        && !key
+                            .modifiers
+                            .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL)
+                    {
+                        if let Some(requested) = self
+                            .drain_key
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .upgrade()
+                        {
+                            requested.store(true, Ordering::Relaxed);
+                            continue;
+                        }
+                    }
                     let outcome = if self.password.is_some() {
                         self.password_input(|form| form.key(key))
                     } else {
@@ -617,6 +655,7 @@ mod tests {
             password: None,
             closing: None,
             unreadable: 0,
+            drain_key: Arc::default(),
         }
         .run();
         assert_eq!(waiting.try_recv(), Ok(()));
@@ -645,6 +684,7 @@ mod tests {
             password: None,
             closing: None,
             unreadable: 0,
+            drain_key: Arc::default(),
         };
         let mut shows = |closing| {
             screen.closing = closing;
@@ -704,6 +744,7 @@ mod tests {
             password: None,
             closing: None,
             unreadable: 0,
+            drain_key: Arc::default(),
         }
         .run();
         assert_eq!(stop.join().unwrap().as_bytes(), b"ab");
@@ -732,6 +773,7 @@ mod tests {
             password: None,
             closing: None,
             unreadable: 0,
+            drain_key: Arc::default(),
         }
         .run();
         drop(commands);

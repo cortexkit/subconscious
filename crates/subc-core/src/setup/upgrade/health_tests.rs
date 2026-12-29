@@ -72,8 +72,11 @@ fn update_saying(
     backend.note_health_before();
     let started = Instant::now();
     let mut lines = Vec::new();
-    let waited =
-        backend.poll_module_restart_completion(target, BUDGET, &mut |line| lines.push(line));
+    let waited = backend.poll_module_restart_completion(target, BUDGET, &mut |event| {
+        if let ck_ui::upgrade::StageStatus::Waiting(line) = event {
+            lines.push(line);
+        }
+    });
     if let Ok(detail) = &waited {
         let word = match after {
             "ok" => "healthy",

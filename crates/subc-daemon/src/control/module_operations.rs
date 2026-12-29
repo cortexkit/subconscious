@@ -1805,6 +1805,69 @@ impl ControlHandler {
         )?])
     }
 
+    pub(super) fn handle_module_drain_waiting(
+        &self,
+        connection: ConnectionId,
+        frame: Frame,
+    ) -> Result<Vec<Frame>, RouterError> {
+        use crate::forwarding::ReportDrainWaiting;
+        use subc_protocol::session::{
+            ModuleDrainWaiting, ModuleDrainWaitingReply, DRAIN_NOT_ACCEPTING,
+            DRAIN_WAITING_MAX_ROWS,
+        };
+
+        let token = |text: &str| {
+            (1..=64).contains(&text.len())
+                && text
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+        };
+        let report = serde_json::from_slice::<ModuleDrainWaiting>(&frame.body)
+            .ok()
+            .filter(|report| {
+                report.waiting.len() <= DRAIN_WAITING_MAX_ROWS
+                    && (report.more.unwrap_or(0) == 0
+                        || report.waiting.len() == DRAIN_WAITING_MAX_ROWS)
+                    && report
+                        .waiting
+                        .iter()
+                        .all(|row| token(&row.kind) && row.phase.as_deref().is_none_or(token))
+                    && report
+                        .waiting
+                        .windows(2)
+                        .all(|rows| rows[0].since_ms >= rows[1].since_ms)
+            });
+        let Some(report) = report else {
+            return Ok(vec![control_error_frame(
+                &frame,
+                error_codes::INVALID_REQUEST,
+                "invalid drain waiting report",
+            )?]);
+        };
+        let reply = match self
+            .forwarding
+            .report_drain_waiting(connection, report)
+            .map_err(RouterError::Forwarding)?
+        {
+            ReportDrainWaiting::Recorded => control_response_body_frame(
+                &frame,
+                &ModuleDrainWaitingReply::Recorded {},
+                "module.drain_waiting",
+            )?,
+            ReportDrainWaiting::NotAccepting => control_error_frame(
+                &frame,
+                DRAIN_NOT_ACCEPTING,
+                "this module connection has no accepting drain",
+            )?,
+            ReportDrainWaiting::TooSoon => control_error_frame(
+                &frame,
+                error_codes::INVALID_REQUEST,
+                "send at most one drain waiting report per second",
+            )?,
+        };
+        Ok(vec![reply])
+    }
+
     pub(super) fn handle_module_control_request(
         &self,
         connection_id: ConnectionId,

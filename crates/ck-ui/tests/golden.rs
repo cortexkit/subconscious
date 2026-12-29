@@ -907,6 +907,19 @@ fn upgrade_in_the_plain_set() {
     snap.upgrade.run = Some(run.clone());
     check("plain-upgrade-running-120x36", &app, &snap);
 
+    use ck_ui::upgrade::DrainAction;
+    let mut accepting = run.clone();
+    accepting.stages[1].state = StageState::Draining {
+        line: "Model Runner finishes 1 consultation before it restarts. It has been running for 9 minutes; 3 minutes are left at most.".into(),
+        action: Some(DrainAction {
+            module_id: "example-runner".into(),
+            hint: "Press R to restart it now.".into(),
+            restarting: "Restarting Model Runner now. The answer begins again from the start.".into(),
+        }),
+    };
+    snap.upgrade.run = Some(accepting);
+    check("plain-upgrade-drain-wait-120x36", &app, &snap);
+
     run.stages[1].state = StageState::Failed("The disk is full.".into());
     run.outcome = Some((
         now,

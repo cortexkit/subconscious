@@ -93,6 +93,8 @@ pub enum Request {
     /// Run the upgrade Settings → Updates planned, after the person
     /// confirmed it.
     Upgrade,
+    /// End the accepting drain currently shown by the update wizard.
+    DrainNow(String),
     /// The person's answer to the rollback question the running upgrade is
     /// waiting on.
     Rollback(crate::upgrade::RollbackChoice),
@@ -1131,6 +1133,23 @@ impl App {
     fn upgrade_running_key(&mut self, key: KeyEvent, snap: &Snapshot) -> bool {
         use crate::upgrade::RollbackChoice;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.tab == Tab::Settings
+            && self.settings.section == 2
+            && matches!(key.code, KeyCode::Char('r' | 'R'))
+            && !ctrl
+            && !key.modifiers.contains(KeyModifiers::ALT)
+        {
+            if let Some(action) = snap
+                .upgrade
+                .run
+                .as_ref()
+                .and_then(crate::upgrade::Run::drain_action)
+            {
+                self.requests
+                    .push(Request::DrainNow(action.module_id.clone()));
+                return true;
+            }
+        }
         if snap.upgrade.question().is_some() && !ctrl {
             let choice = match key.code {
                 KeyCode::Enter => Some(RollbackChoice::RollBack),

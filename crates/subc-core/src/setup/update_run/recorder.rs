@@ -284,6 +284,10 @@ impl Recorder {
                     self.run.working(&row.component, line, None);
                 }
             }
+            StageStatus::Draining { .. } | StageStatus::DrainOver => {
+                // Structured waiting events come from the drain observation,
+                // not from the screen's rendering cadence.
+            }
             StageStatus::Ok(detail) => self.finished(stage, &event.target, part, detail),
             StageStatus::Failed(_) => {}
         }

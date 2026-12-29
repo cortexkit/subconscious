@@ -1172,6 +1172,13 @@ export class SubcProvider {
     await this.controlCall({ op: "module.drain_ready" });
   }
 
+  /** Replace the work summary, at most once per second. An older daemon receives nothing. */
+  async drainWaiting(waiting: readonly DrainWaitingWork[], more?: number): Promise<boolean> {
+    if (!this.subcCapabilities.includes("drain-waiting/v1")) return false;
+    await this.controlCall({ op: "module.drain_waiting", waiting, more });
+    return true;
+  }
+
   /**
    * Ask the daemon for one planned restart of this module. Use
    * `declaration_changed` for new settings, or `os_permission_granted` when
@@ -2980,3 +2987,9 @@ function normalizeConsumerRole(role: ConsumerRoleInput): ConsumerRoleInput {
   }
 }
 
+/** An anonymous step in an accepting drain, ordered oldest first in a report. */
+export interface DrainWaitingWork {
+  kind: string;
+  phase?: string;
+  since_ms: number;
+}

@@ -173,6 +173,7 @@ so over a second, client connection. Test:
 | `supervisor.spawn_snapshot` | The live supervised processes and the spawn-event cursor, read atomically. | |
 | `supervisor.spawn_subscribe` | Replay spawn events after `since`, then stream new ones. | Refusals: `spawn_cursor_incarnation_mismatch`, `spawn_cursor_too_old`, `spawn_subscriber_lagged`. Tests: `spawn_snapshot_then_subscribe_has_no_overlap_or_gap` (`crates/subc-core/tests/supervision.rs`), `spawn_subscribe_refuses_stale_and_foreign_cursors_with_typed_details` (`crates/subc-core/tests/supervision.rs`), `lagged_spawn_subscriber_receives_a_terminal_lagged_error_after_its_queued_frames` (`crates/subc-daemon/src/supervise/spawn_subscriber_lag_tests.rs`). |
 | `supervisor.restart` | Drain and restart a module. Optional `drain_timeout_ms` overrides the configured drain limit for this restart; `0` tears down without waiting. With no limit set anywhere, the restart waits up to 30 seconds, or up to 10 minutes for a module that declares `accepting-drain/v1` and has registered. `supervisor.list` reports the limit in force as `drain_timeout_ms`. A rescan updates the configured limit for the next drain. | Privileged. |
+| `supervisor.drain_now` | `{module_id}` ends the current accepting drain early, without starting another restart. Reply: `{module_id, ended}`; `ended: false` means there is no accepting drain left to end. An unknown supervised module id is refused as for restart. | Client connections only. Logged with the caller; no approval prompt, because the restart has already been authorized and happens in any case. |
 | `supervisor.swap` | Blue/green restart: start a replacement beside the running process and cut over when it reports ready. Optional `ready_timeout_ms` (default 100 s). | Privileged. Refused unless the module is configured `overlap: "safe"`. Test: `swap_of_an_exclusive_module_is_refused_and_spawns_nothing` (`crates/subc-core/tests/forwarding.rs`). |
 | `supervisor.reload` | Drain a running module's routes, stop its process and spawn it again; routes close with reason `reload`. The answer comes when the new process has registered, or after the module's `register_timeout_s` at the latest. | Privileged. Refused for a disabled module. |
 | `supervisor.set_enabled` | Stop and disable, or enable and start, a module. Enabling a module that is down after its crash budget ran out starts it again. | Privileged. Held in memory only, not written to `subc.jsonc`. Unstamped, an applying rescan restores configured enabled for every module. Stamped rescans cannot apply configuration. |
@@ -1513,6 +1514,12 @@ service answers `unknown_control_op`.
 
 Samples are in
 [`vectors/config-program-check-v1/`](../vectors/config-program-check-v1/README.md).
+
+When a supervised module is in an accepting drain, `supervisor.list` includes
+`drain: {started_ms_ago, ends_in_ms, waiting?, more?}` on its row. No report
+means `waiting` is absent, not `[]`. Ages in a report advance between reads.
+The whole `drain` field disappears when acceptance ends; older services omit
+it. Check `server.describe.subc_ops` before offering `supervisor.drain_now`.
 
 `supervisor.restart`, `supervisor.reload` and `supervisor.swap` make the same
 check for the installed file before anything stops. If the start would be
@@ -4433,6 +4440,7 @@ They do not count other replies or timeouts as failures.
 | --- | --- | --- |
 | `route.status` | Push | Report a status string for one of the module's routes, read back by `route.poll`. |
 | `module.drain_ready` | Request | On channel 0, `{"op":"module.drain_ready"}` ends an accepting module restart or reload, or signals that a v2 primary is ready for daemon shutdown. The daemon echoes the op on success (including repeats during an ordinary accepting drain), or replies `invalid_request` if this connection has no accepting drain. |
+| `module.drain_waiting` | Request | On channel 0, `{waiting: [{kind, phase?, since_ms}], more?}` replaces the primary's anonymous work summary during an accepting restart or reload. The daemon echoes the op on success. A wrong connection or inactive drain gives `drain_not_accepting`; a wrong body or a second report within one second gives `invalid_request`. Send only after `HELLO_ACK` advertises `drain-waiting/v1`. |
 | `module.restart_self` | Request | Ask for one planned restart of the calling module, for new settings or a newly granted OS permission (below). |
 | `catalog.update` | Request | Replace the module's `provides` roles, optionally its capability declaration, and optionally its readiness, without re-registering. Test: `catalog_update_refreshes_catalog_without_disrupting_bound_routes` (`crates/subc-core/tests/catalog_update.rs`). |
 | `catalog.update_role_declarations` | Request | Replace the module's complete `role_declarations` map, or clear it with `{}`, without changing provider roles, capabilities or readiness. Served since daemon 0.44.9. |

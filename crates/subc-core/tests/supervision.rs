@@ -1984,6 +1984,261 @@ async fn supervisor_list_reports_a_running_childs_resources() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn accepting_drain_report_reaches_the_list_and_drain_now_restarts_the_module_once() {
+    use subc_control::{SupervisorDrainNowReply, SupervisorDrainNowRequest};
+    let mut harness = SpawnEventHarness::start("accepting-report", None).await;
+    harness.supervisor = harness
+        .supervisor
+        .with_forwarding(harness.server.forwarding.clone());
+    let id = "accepting-report-stub";
+    let module = spawn_stub_with_env(
+        &harness.server,
+        &harness.supervisor,
+        id,
+        [
+            (
+                "FAKE_AFT_CAPABILITIES",
+                r#"{"provides":["accepting-drain/v1"]}"#,
+            ),
+            ("FAKE_AFT_REPORT_DRAIN_WAITING", "1"),
+        ],
+    )
+    .await;
+    let first = module.status().unwrap();
+    let mut client = harness.client().await;
+    let mut other = harness.client().await;
+    let before = list_modules(&mut client, 70).await;
+    assert!(before
+        .iter()
+        .find(|row| row.module_id == id)
+        .unwrap()
+        .drain
+        .is_none());
+    send_spawn_request(
+        &mut client,
+        71,
+        ClientControlRequest::SupervisorRestart {
+            module_id: id.into(),
+            drain_timeout_ms: Some(60_000),
+        },
+    )
+    .await;
+    let ack = timeout(Duration::from_secs(5), read_frame(&mut client))
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(ack.header.ty, FrameType::Response);
+    let wait = timeout(Duration::from_secs(5), async {
+        let mut corr = 80;
+        loop {
+            let rows = list_modules(&mut client, corr).await;
+            let row = rows.iter().find(|row| row.module_id == id).unwrap();
+            if let Some(drain) = row.drain.as_ref().filter(|drain| drain.waiting.is_some()) {
+                assert_eq!(row.accepting_drain, Some(true));
+                break drain.clone();
+            }
+            corr += 1;
+            sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let drain = wait.await.expect("the real fixture must report work");
+    assert!(drain.ends_in_ms > 0);
+    assert_eq!(drain.waiting.unwrap()[0].kind, "consultation");
+    let end = |corr| {
+        subc_daemon::Frame::build(
+            FrameType::Request,
+            Flags(0),
+            0,
+            0,
+            corr,
+            serde_json::to_vec(&SupervisorDrainNowRequest::new(id)).unwrap(),
+        )
+        .unwrap()
+    };
+    write_frame(&mut client, &end(1000)).await.unwrap();
+    write_frame(&mut other, &end(1001)).await.unwrap();
+    let replies = timeout(Duration::from_secs(5), async {
+        [read_frame(&mut client).await, read_frame(&mut other).await]
+    })
+    .await
+    .unwrap();
+    let ended = replies
+        .into_iter()
+        .map(|reply| {
+            let frame = reply.unwrap().unwrap();
+            assert_eq!(frame.header.ty, FrameType::Response);
+            serde_json::from_slice::<SupervisorDrainNowReply>(&frame.body)
+                .unwrap()
+                .ended
+        })
+        .filter(|ended| *ended)
+        .count();
+    assert_eq!(ended, 1);
+    let replacement = wait_for_status(&module, Duration::from_secs(10), |status| {
+        status.state == ModuleState::Running && status.spawn_generation != first.spawn_generation
+    })
+    .await;
+    assert_eq!(replacement.spawn_generation, first.spawn_generation + 1);
+    let after = list_modules(&mut client, 1002).await;
+    assert!(after
+        .iter()
+        .find(|row| row.module_id == id)
+        .unwrap()
+        .drain
+        .is_none());
+    module.stop().await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ck_drain_key_restarts_and_ctrl_c_restores_the_terminal_without_ending_the_drain() {
+    use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+    use std::io::{Read, Write};
+
+    let mut harness = SpawnEventHarness::start("accepting-terminal", None).await;
+    harness.supervisor = harness
+        .supervisor
+        .with_forwarding(harness.server.forwarding.clone())
+        .with_health_config(subc_daemon::HealthConfig {
+            cadence: Duration::from_millis(50),
+            deadline: Duration::from_secs(1),
+            ..Default::default()
+        });
+    let id = "terminal-report-stub";
+    let module = spawn_stub_with_env(
+        &harness.server,
+        &harness.supervisor,
+        id,
+        [
+            (
+                "FAKE_AFT_CAPABILITIES",
+                r#"{"provides":["accepting-drain/v1"]}"#,
+            ),
+            ("FAKE_AFT_REPORT_DRAIN_WAITING", "1"),
+            ("FAKE_AFT_ADVERTISE_HEALTH", "1"),
+        ],
+    )
+    .await;
+    let mut client = harness.client().await;
+    let first = module.status().unwrap().spawn_generation;
+    for (key, ends_drain) in [(b"\x03", false), (b"R", true)] {
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 30,
+                cols: 200,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+        let tty = pair.master.tty_name().unwrap();
+        let termios = || {
+            let output = std::process::Command::new("stty")
+                .arg("-F")
+                .arg(&tty)
+                .arg("-g")
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            output.stdout
+        };
+        let original = termios();
+        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_ck-under-test"));
+        command.arg("--subc");
+        command.arg(&harness.server.connection_file_path);
+        command.args([
+            "module",
+            "restart",
+            id,
+            "--drain-timeout-ms",
+            "60000",
+            "--wait",
+        ]);
+        command.env("TERM", "xterm-256color");
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let mut writer = pair.master.take_writer().unwrap();
+        let mut child = pair.slave.spawn_command(command).unwrap();
+        let (shown, visible) = tokio::sync::oneshot::channel();
+        let read = std::thread::spawn(move || {
+            let mut shown = Some(shown);
+            let mut raw = [0; 4096];
+            let mut lines = Vec::new();
+            while let Ok(n @ 1..) = reader.read(&mut raw) {
+                lines.extend_from_slice(&raw[..n]);
+                if String::from_utf8_lossy(&lines).contains("finishes 1 consultation")
+                    && String::from_utf8_lossy(&lines).contains("Press R to restart it now.")
+                {
+                    if let Some(shown) = shown.take() {
+                        let _ = shown.send(());
+                    }
+                }
+            }
+            String::from_utf8_lossy(&lines).into_owned()
+        });
+        if !matches!(timeout(Duration::from_secs(8), visible).await, Ok(Ok(()))) {
+            let _ = child.kill();
+            let _ = child.wait();
+            drop(pair.slave);
+            drop(writer);
+            drop(pair.master);
+            panic!(
+                "ck did not show the drain before key {key:?}: {}",
+                read.join().unwrap()
+            );
+        }
+        assert_ne!(termios(), original, "the visible key is read in raw mode");
+        writer.write_all(key).unwrap();
+        writer.flush().unwrap();
+        let exit = timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        if exit.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert_eq!(termios(), original, "ck must restore every PTY mode bit");
+        drop(pair.slave);
+        drop(writer);
+        drop(pair.master);
+        let output = read.join().unwrap();
+        assert!(exit.is_ok_and(|status| status.success()), "{output}");
+        if ends_drain {
+            assert!(
+                output.contains("The answer begins again from the start."),
+                "{output}"
+            );
+        } else {
+            assert!(output.contains("Stopped watching"), "{output}");
+            assert!(list_modules(&mut client, 91)
+                .await
+                .iter()
+                .any(|row| row.module_id == id && row.drain.is_some()));
+            // End the old drain on a separate connection before running ck again.
+            let body =
+                serde_json::to_vec(&subc_control::SupervisorDrainNowRequest::new(id)).unwrap();
+            let frame =
+                subc_daemon::Frame::build(FrameType::Request, Flags(0), 0, 0, 92, body).unwrap();
+            write_frame(&mut client, &frame).await.unwrap();
+            assert_eq!(
+                read_frame(&mut client).await.unwrap().unwrap().header.ty,
+                FrameType::Response
+            );
+            wait_for_status(&module, Duration::from_secs(10), |status| {
+                status.live && status.spawn_generation == first + 1
+            })
+            .await;
+        }
+    }
+    module.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spawn_event_sequences_are_dense_across_spawn_and_exit_paths() {
     let harness = SpawnEventHarness::start("spawn-density", None).await;
     for index in 0..3 {

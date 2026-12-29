@@ -441,6 +441,141 @@
       "about": "The backup's download did not move for five minutes."
     },
     {
+      "code": "drain_press_r",
+      "group": "wait",
+      "about": "Press R to restart it now."
+    },
+    {
+      "code": "drain_restarting_now",
+      "group": "wait",
+      "about": "Restarting {module} now. The answer begins again from the start.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module"
+        }
+      ]
+    },
+    {
+      "code": "drain_time",
+      "group": "wait",
+      "about": "A duration in seconds or minutes, with a singular or plural unit.",
+      "values": [
+        {
+          "name": "count",
+          "type": "count"
+        },
+        {
+          "name": "unit",
+          "type": "choice",
+          "options": [
+            "second",
+            "minute"
+          ]
+        }
+      ]
+    },
+    {
+      "code": "drain_wait_general",
+      "group": "wait",
+      "about": "{module} finishes the work it's doing before it restarts. {left} are left at most.",
+      "values": [
+        {
+          "name": "left",
+          "type": "name"
+        },
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module"
+        }
+      ]
+    },
+    {
+      "code": "drain_wait_legacy",
+      "group": "wait",
+      "about": "{module} finishes the work it's doing before it restarts. This can take up to {limit}.",
+      "values": [
+        {
+          "name": "limit",
+          "type": "name"
+        },
+        {
+          "name": "module",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "drain_wait_named",
+      "group": "wait",
+      "about": "{module} finishes {work} before it restarts. It has been running for {age}; {left} are left at most. Name the oldest answer or tool call when its phase is known.",
+      "values": [
+        {
+          "name": "age",
+          "type": "name"
+        },
+        {
+          "name": "left",
+          "type": "name"
+        },
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module"
+        },
+        {
+          "name": "phase",
+          "type": "choice",
+          "options": [
+            "answer",
+            "tool",
+            "other"
+          ]
+        },
+        {
+          "name": "work",
+          "type": "name"
+        }
+      ]
+    },
+    {
+      "code": "drain_work_count",
+      "group": "wait",
+      "about": "A count of turns, workers, consultations, side questions, automations, summaries, or items of other work.",
+      "values": [
+        {
+          "name": "count",
+          "type": "count"
+        },
+        {
+          "name": "kind",
+          "type": "choice",
+          "options": [
+            "chat",
+            "worker",
+            "consultation",
+            "side_question",
+            "automation",
+            "summary",
+            "other"
+          ]
+        }
+      ]
+    },
+    {
+      "code": "drain_work_more",
+      "group": "wait",
+      "about": "{count} more",
+      "values": [
+        {
+          "name": "count",
+          "type": "count"
+        }
+      ]
+    },
+    {
       "code": "files_not_saved",
       "group": "disk",
       "about": "A file needed for the installation could not be saved. Check that the installer can write its files, then try again."

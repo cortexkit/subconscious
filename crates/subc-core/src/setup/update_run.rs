@@ -283,6 +283,26 @@ impl UpdateRun {
         );
     }
 
+    pub(super) fn waiting(
+        &self,
+        part: &str,
+        module_id: &str,
+        drain: &subc_control::SupervisorDrain,
+    ) {
+        self.write(
+            "waiting",
+            json!({
+                "part": part, "module_id": module_id,
+                "waiting": drain.waiting.as_deref().unwrap_or_default(),
+                "more": drain.more.unwrap_or(0), "ends_in_ms": drain.ends_in_ms,
+            }),
+        );
+    }
+
+    pub(super) fn waiting_over(&self, module_id: &str) {
+        self.write("waiting_over", json!({"module_id": module_id}));
+    }
+
     fn done(&self, component: &str, text: &str) {
         self.write(
             "part",

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.28
+
+- `module.drain_waiting` reports anonymous steps to a service that advertises `drain-waiting/v1`.
+
 ## 0.40.27
 
 - `PresenceResult` describes the `presence.result` push for a relay that advertises `presence-result/v1`.

@@ -567,6 +567,7 @@ impl ControlHandler {
                 subc_protocol::ROUTE_CLOSE_REASONS_CAPABILITY.to_string(),
                 subc_control::ROUTE_OPEN_EXPECT_TARGET_CAPABILITY.to_string(),
                 subc_protocol::session::ACCEPTING_DRAIN_CAPABILITY.to_string(),
+                subc_protocol::session::DRAIN_WAITING_CAPABILITY.to_string(),
                 #[cfg(target_os = "macos")]
                 subc_control::APP_TRUST_EXPECTED_CDHASH_CAPABILITY.to_string(),
             ]),
@@ -1621,6 +1622,11 @@ impl ControlHandler {
                 {
                     return self.handle_scope_served_by(ctx.connection_id, frame);
                 }
+                if op.as_ref().is_some_and(|probe| {
+                    probe.op == subc_protocol::session::MODULE_DRAIN_WAITING_OP
+                }) {
+                    return self.handle_module_drain_waiting(ctx.connection_id, frame);
+                }
                 if self
                     .forwarding
                     .module_endpoint_for_connection(ctx.connection_id)
@@ -1738,6 +1744,12 @@ impl ControlHandler {
                     return self
                         .handle_stop_for_update_request(ctx, frame, dispatch_started_at)
                         .await;
+                }
+                if op
+                    .as_ref()
+                    .is_some_and(|probe| probe.op == ops::SUPERVISOR_DRAIN_NOW)
+                {
+                    return self.handle_supervisor_drain_now(ctx, frame);
                 }
 
                 let request = match parse_client_control_request(&frame.body) {

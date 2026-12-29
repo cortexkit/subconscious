@@ -7,6 +7,24 @@ use subc_daemon::prompt_words::{PromptForm, PromptWords};
 #[derive(Debug)]
 pub struct Catalog;
 
+/// Render a ck sentence using the operator's locale, falling back while its
+/// translation is not yet available in the shared catalog.
+pub(crate) fn ck_phrase(phrase: Phrase, english: impl FnOnce() -> String) -> String {
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .find_map(|var| std::env::var(var).ok().filter(|value| !value.is_empty()))
+        .unwrap_or_else(|| "en".into());
+    let locale = locale
+        .split(['.', '@'])
+        .next()
+        .unwrap_or("en")
+        .replace('_', "-");
+    Catalog
+        .language(&locale)
+        .and_then(|language| Catalog.render(&phrase, "ck", language, PromptForm::Reason))
+        .unwrap_or_else(english)
+}
+
 impl PromptWords for Catalog {
     fn language(&self, locale: &str) -> Option<&'static str> {
         Language::from_tag(locale).map(Language::tag)

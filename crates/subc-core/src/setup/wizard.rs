@@ -350,6 +350,10 @@ impl UpgradeService for SetupUpgradeService {
     ) -> UpgradeOutcome {
         keep_installer_messages(|| self.run_installer(report, ask))
     }
+
+    fn drain_now(&self, module: &str) -> bool {
+        super::owner_control::end_drain_now(self.daemon.connection_path().as_deref(), module)
+    }
 }
 
 /// What a person reads when only the new version of the app could not be
@@ -850,7 +854,7 @@ impl<B> Reporting<'_, B> {
         &mut self,
         target: Option<UpgradeTarget>,
         stage: &'static str,
-        call: impl FnOnce(&mut B, &mut dyn FnMut(String)) -> Result<String, String>,
+        call: impl FnOnce(&mut B, &mut dyn FnMut(StageStatus)) -> Result<String, String>,
     ) -> Result<String, String> {
         // Only the service-manager stages pass no target. The plan names
         // the daemon target with them, so the fallback never shows in
@@ -865,8 +869,8 @@ impl<B> Reporting<'_, B> {
         };
         (self.report)(event(StageStatus::Started));
         let report = &mut *self.report;
-        let result = call(&mut self.inner, &mut |line| {
-            report(event(StageStatus::Waiting(line)));
+        let result = call(&mut self.inner, &mut |status| {
+            report(event(status));
         });
         if let Err(reason) = &result {
             self.failure = Some(reason.clone());
@@ -1081,7 +1085,7 @@ impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
         &mut self,
         target: UpgradeTarget,
         completion_timeout: Duration,
-        _say: &mut dyn FnMut(String),
+        _say: &mut dyn FnMut(StageStatus),
     ) -> Result<String, String> {
         const STAGE: &str = "restart-completion";
         self.stage_saying(Some(target), STAGE, |b, say| {
@@ -1356,10 +1360,10 @@ mod tests {
             &mut self,
             _: UpgradeTarget,
             _: Duration,
-            say: &mut dyn FnMut(String),
+            say: &mut dyn FnMut(StageStatus),
         ) -> Result<String, String> {
             if let Some(line) = self.wait_line {
-                say(line.into());
+                say(StageStatus::Waiting(line.into()));
             }
             self.answer("restart-completion")
         }

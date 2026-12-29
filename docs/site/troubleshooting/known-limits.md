@@ -120,6 +120,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **After a move, `ck machine replaces-old` says "Update CortexKit first".** It needs Credential Vault 0.8.1 or later. Run `ck upgrade` on the new computer, then `ck machine replaces-old` again. Nothing is lost.
 
+**After `ck machine use-again`, a Fonso refuses your messages.** You see "the session does not grant this sender permission to send" in its chat, although `ck health` finds nothing wrong. It happened on an old computer that a copy had already replaced. A later version of Fonsos and Projects repairs it. Until then, go on using the computer that you chose with `ck machine replaces-old`.
+
 **Alfonso doesn't say that the computer was copied.** On a copied computer, its window stays empty and shows "Checking modules" for good. Open a terminal and type `ck machine`: that shows what to do.
 
 **Moving to a new Mac with Migration Assistant, from an older version.** Since core 0.25.55, CortexKit notices that it was copied and [asks which computer counts](../using-ck/new-mac-or-copy.md). It can't notice it if the old Mac never ran that version. So run `ck upgrade` on the old Mac before you start the copy. If you have copied an older version already, use CortexKit on one of the two Macs only: run `ck setup --uninstall` on the other one. Your settings and data stay there. If both have run already, `ck health` says that another computer uses this computer's identity.

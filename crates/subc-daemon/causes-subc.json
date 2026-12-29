@@ -306,9 +306,19 @@
       ]
     },
     {
-      "code": "ask_approver_key",
+      "code": "ask_approver_device",
       "as": "system_reason",
       "about": "A device wants to approve on this computer.",
+      "values": [
+        {"name": "device", "type": "quote"},
+        {"name": "kind", "type": "choice", "options": ["phone", "paired_computer", "this_computer"]},
+        {"name": "fingerprint", "type": "name"}
+      ]
+    },
+    {
+      "code": "ask_approver_key",
+      "as": "system_reason",
+      "about": "A device wants to approve on this computer. Services up to 0.82.1 send this with the kind in English; newer ones send ask_approver_device.",
       "values": [
         {"name": "device", "type": "quote"},
         {"name": "kind", "type": "name"},

@@ -394,6 +394,20 @@ A decision after replacement advances `counts_since_ms` past the reported
 take back the computer with either value of `same_key`; with a different key,
 the question warns them to remove the replacement from their account first.
 
+What a module does with its own data after a computer is used again depends on
+`same_key`, which Connected Devices passes on (`callosum.replacement_read` and
+`callosum.replacement_watch`). Don't infer it from a missing name or from clocks.
+
+- **`same_key: true`: the computer takes its own place back.** It has the machine
+  id, the device key and the hub membership that it had before. A module keeps
+  its data and ends whatever it held back. It then catches up with the hub from
+  its own last position. The copy wrote under the same machine id in the
+  meantime, so records of this computer that the module never wrote are expected
+  and apply like any other. A module takes over the hub's counts before it writes.
+- **Any other replacement: the computer comes back as a new one.** Its former
+  Fonsos belong to the computer that replaced it. What is local, such as folders
+  and approvals for a project, stays and applies again once the project is known.
+
 The computer hold comes before a restore hold: `supervisor.list` reports
 `stopped.code` of `copied_computer`, `replaced_computer` or `computer_needs_sign_in`
 for the parts that are held; `catalog.list` reports `stopped` and not ready.

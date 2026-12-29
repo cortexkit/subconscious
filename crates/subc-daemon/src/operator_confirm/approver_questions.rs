@@ -175,10 +175,10 @@ fn waiting_question(waiting: &WaitingKey) -> Question {
         _ => ("this_computer", "this computer"),
     };
     let fingerprint = &waiting.fingerprint[..8];
-    let words = crate::prompt_words::service_phrase("ask_approver_key").map(|phrase| {
+    let words = crate::prompt_words::service_phrase("ask_approver_device").map(|phrase| {
         phrase
             .with_value("device", Value::quote(name))
-            .with_value("kind", Value::name(code))
+            .with_value("kind", Value::choice(code))
             .with_value("fingerprint", Value::name(fingerprint))
     });
     Question::new(false, |_| {

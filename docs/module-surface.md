@@ -591,7 +591,8 @@ on `RouteBindRequest.peer`, and the TypeScript SDK directly on `RouteBindRequest
   another program or by letting its parent end. The daemon looks once, when the connection first opens a route to such a module.
   A check that does not finish within two seconds is `"unknown"`.
   - macOS: a Seatbelt profile applies to the process (`sandbox_check`).
-  - Linux: `NoNewPrivs: 1` is set on the process, it has another user or mount namespace than the daemon, or its cgroup path has an `aft.slice` component.
+  - Linux: `NoNewPrivs: 1` is set on the process and not on the daemon, it has another user or mount namespace than the daemon, or its cgroup path has an
+    `aft.slice` component. Where the daemon has the flag, too, as in a container started with `no-new-privileges`, a process that shows only the flag is `"unknown"`.
   - Windows: the process has an AppContainer token.
 
   `"no"` proves nothing about who started the program: a command that the person allowed outside the sandbox can be `"no"`, too.

@@ -9,6 +9,7 @@ and `use-again`.
 | --- | --- |
 | `status-copied.json` | The computer was copied, and nobody has answered yet. |
 | `status-replaced.json` | Another computer took its place. |
+| `status-copied-closed.json`, `status-replaced-closed.json` | The same two in released versions from core 0.25.63 on, see below. |
 | `status-counts.json` | The person has chosen this computer, and the account hasn't confirmed it yet. |
 | `out-of-date.jsonl` | The app names a state that isn't so any more. Nobody is asked. |
 | `not-verified.jsonl` | The person says no to "Verify it's you". |
@@ -20,8 +21,14 @@ and `use-again`.
 | `status-needs-sign-in.json` | The new choice is saved, and the person can sign in or take it back. |
 | `use-again-resumed.jsonl` | Running `use-again` again leaves the choice as it is and asks no new question. |
 
-They come from the real `ck` and the real service on Linux, with an injected computer
-id and scripted answers to "Verify it's you". The vault's two programs are stand-ins.
+**`use_again` is closed in released versions from core 0.25.63 on**, because it deleted
+Fonsos and chats. There, `can` is as in the two `-closed` samples, and `use-again` ends with an
+`error` of the code `machine_use_again_not_yet` and the `outcome` `refused`, before anybody is
+asked. The other samples of `use-again` show how it will work again. Core 0.25.55 to
+0.25.61 still list it in `can`: don't offer it for them.
+
+Apart from the two `-closed` ones, the samples come from the real `ck` and the real
+service on Linux, with an injected computer id and scripted answers to "Verify it's you". The vault's two programs are stand-ins.
 On a Mac, the text of `checking_vault` speaks of the login keychain. Times and the
 version are normalized. Of the `progress` lines, only the last one is kept, because the
 others depend on how fast the modules start.

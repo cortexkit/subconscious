@@ -26,6 +26,11 @@ impl Fixture {
         MachineCopy::load(self.file.clone(), self.id.clone(), Ok(system))
     }
 
+    /// As a released service does it.
+    fn released(&self, system: &str) -> MachineCopy {
+        MachineCopy::load_offering(self.file.clone(), self.id.clone(), Ok(Some(system)), false)
+    }
+
     fn put(&self, body: Value) {
         std::fs::write(&self.file, serde_json::to_vec(&body).unwrap()).unwrap();
     }
@@ -300,4 +305,53 @@ fn a_later_copy_keeps_the_replacement_timestamp_and_finish_advances_a_rewound_cl
     assert_eq!(copy.facts().counts_again_ms, Some(20));
     assert_eq!(f.disk()["counts_since_ms"], 21);
     assert_eq!(f.disk()["counts_again_ms"], 20);
+}
+
+#[test]
+fn a_released_service_never_uses_a_replaced_computer_again() {
+    let f = Fixture::new();
+    f.load(Some(HERE)).replaced(5, true).unwrap();
+    let before = f.disk();
+    let replaced = f.released(HERE);
+    assert!(matches!(
+        replaced.begin(MachineDecision::ReplacesOld, 6),
+        Err(Refusal::UseAgainNotYet)
+    ));
+    assert_eq!(f.disk(), before);
+
+    // An older service took the choice, once up to the vault and once up to the sign-in.
+    for finished in [false, true] {
+        let older = f.load(Some(HERE));
+        older.begin(MachineDecision::ReplacesOld, 6).unwrap();
+        if finished {
+            older.finish(7).unwrap();
+            assert!(older.status().state.needs_sign_in());
+        }
+        let updated = f.released(HERE);
+        assert_eq!(updated.status().state, MachineState::Replaced);
+        assert_eq!(updated.status().pending, None);
+        assert_eq!(f.disk().get("pending"), None);
+        assert!(updated.finish(8).is_err());
+        assert_eq!(updated.status().state, MachineState::Replaced);
+    }
+
+    let copy = f.released(ELSEWHERE);
+    assert_eq!(copy.status().state, MachineState::Copied);
+    assert!(matches!(
+        copy.begin(MachineDecision::ReplacesOld, 9),
+        Err(Refusal::UseAgainNotYet)
+    ));
+}
+
+#[test]
+fn a_released_service_lets_a_copy_replace_the_old_computer() {
+    let f = Fixture::new();
+    f.released(HERE);
+    let copy = f.released(ELSEWHERE);
+    copy.begin(MachineDecision::ReplacesOld, 1).unwrap();
+    drop(copy);
+    let copy = f.released(ELSEWHERE);
+    copy.finish(2).unwrap();
+    assert!(copy.hold().is_none());
+    assert!(!copy.account_told(2).unwrap());
 }

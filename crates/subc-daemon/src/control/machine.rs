@@ -406,6 +406,10 @@ fn machine_error(refusal: Refusal) -> ErrorBody {
             "invalid_control_body",
             "This machine request has an invalid replacement time.",
         ),
+        Refusal::UseAgainNotYet => ErrorBody::new(
+            crate::MACHINE_USE_AGAIN_NOT_YET,
+            "This version can't use a computer again after another one took its place, because the Fonsos and their chats here would be deleted.",
+        ),
         Refusal::Unavailable => ErrorBody::new(
             "machine_unavailable",
             "The service can't read or keep the computer fingerprint record right now.",

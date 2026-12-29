@@ -87,7 +87,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     command!("machine replaces-old", "", "let this computer replace the old one that CortexKit was copied from", true, [
         FROM, REPLACED_AT, MACHINE_STREAM, VERBOSE,
     ], detail = "Checks first that your saved keys open here. Run it again if it was cut off."),
-    command!("machine use-again", "", "use this computer again after another one took its place", true, [
+    command!("machine use-again", "", "use this computer again after another one took its place (not possible yet)", true, [
         FROM, REPLACED_AT, MACHINE_STREAM, VERBOSE,
     ], detail = "Checks first that your saved keys open here. Run it again if it was cut off."),
     command!("machine keep-both", "", "keep both computers after CortexKit was copied (not possible yet)", false, [VERBOSE]),

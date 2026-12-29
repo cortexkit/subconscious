@@ -384,12 +384,16 @@ and changes nothing. `machine_not_copied` means this installation did not need
 the `begin` decision. `machine_state_changed` means a different vault decision
 is already pending, `finish` had no vault step, the account timestamp does not
 match, or this computer's `counts_since_ms` is newer than `replaced.at_ms`.
+`machine_use_again_not_yet` answers `begin` for `replaces_old` and `finish` where
+`replaced` is present: released services don't let a replaced computer be used
+again yet, because its modules would delete its Fonsos and chats. They also
+discard such a pending decision when they start.
 `machine_sender_not_allowed` names an unauthorized caller;
 `invalid_control_body` names a malformed request. `machine_unavailable` means
 the service could not use the fingerprint record or could not stop every
 module after a replacement was recorded.
 
-A decision after replacement advances `counts_since_ms` past the reported
+Where the service allows it, a decision after replacement advances `counts_since_ms` past the reported
 `replaced.at_ms`, even when that is ahead of the local clock. The person can
 take back the computer with either value of `same_key`; with a different key,
 the question warns them to remove the replacement from their account first.
@@ -407,6 +411,11 @@ What a module does with its own data after a computer is used again depends on
 - **Any other replacement: the computer comes back as a new one.** Its former
   Fonsos belong to the computer that replaced it. What is local, such as folders
   and approvals for a project, stays and applies again once the project is known.
+
+In neither case has anybody deleted a Fonso. A module never makes a deletion or a
+retirement out of a replacement, because other modules act on it for good: they
+delete chats and revoke automations. It deletes only what a person asked to have
+deleted, or what the hub's log says was.
 
 The computer hold comes before a restore hold: `supervisor.list` reports
 `stopped.code` of `copied_computer`, `replaced_computer` or `computer_needs_sign_in`

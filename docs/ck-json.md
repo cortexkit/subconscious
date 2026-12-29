@@ -1703,7 +1703,9 @@ for stable sample bytes.
 field. `choices` is what the person can decide in this state: `replaces_old` and
 `keep_both` for `copied`, `use_again` and `keep_both` for `replaced`, otherwise
 nothing. `can` is what this version of `ck` can carry out on this computer. Offer what
-is in both, and don't compare versions. `keep_both` isn't in `can` yet.
+is in both, and don't compare versions. `keep_both` isn't in `can` yet, and from
+core 0.25.63 on, neither is `use_again`. Where `replaced` is present, `can` is empty.
+Core 0.25.55 to 0.25.61 list `use_again`, but it deletes Fonsos and chats: don't offer it.
 In `needs_sign_in` there is no new choice, and `next` lists `sign_in` and
 `undecide`. In other states, `next` is absent.
 

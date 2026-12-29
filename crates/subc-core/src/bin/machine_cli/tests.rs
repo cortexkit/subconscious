@@ -110,6 +110,38 @@ fn every_state_says_what_the_person_can_do() {
 }
 
 #[test]
+fn a_released_program_offers_no_way_back_to_a_replaced_computer() {
+    let replaced = status("replaced");
+    let text = unwrapped(&view::text_with(&replaced, false));
+    assert!(text.contains("isn't possible yet"), "{text}");
+    assert!(!text.contains("ck machine"), "{text}");
+    assert!(view::can_with(&replaced, false).is_empty());
+    assert_eq!(view::can_with(&status("copied"), false), ["replaces_old"]);
+    assert!(view::text_with(&status("copied"), false).contains("ck machine replaces-old"));
+
+    for name in ["copied", "replaced"] {
+        let sample = |name: String| -> Value {
+            let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../vectors/ck-machine-v1");
+            serde_json::from_slice(&std::fs::read(folder.join(name)).unwrap()).unwrap()
+        };
+        let mut said = sample(format!("status-{name}.json"));
+        let status = serde_json::from_value(said.clone()).unwrap();
+        said["can"] = json!(view::can_with(&status, false));
+        assert_eq!(said, sample(format!("status-{name}-closed.json")));
+    }
+
+    let refusal = subc_protocol::ErrorBody::new(
+        subc_daemon::MACHINE_USE_AGAIN_NOT_YET,
+        "The service's words.",
+    );
+    let problem = Problem::from_call(&CallError::Module(refusal));
+    assert_eq!(problem.code, "machine_use_again_not_yet");
+    assert_eq!(problem.fields()["causes"][0]["code"], problem.code);
+    assert_eq!(problem.next, Some("ck upgrade"));
+}
+
+#[test]
 fn json_adds_what_the_person_and_this_program_can_do() {
     for (name, choices) in [
         ("copied", json!(["replaces_old", "keep_both"])),

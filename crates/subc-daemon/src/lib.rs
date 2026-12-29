@@ -14,6 +14,14 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// restore that no released `ck` carries out. The tests run it as it will be.
 pub const RESTORES_OFFERED: bool = cfg!(any(test, feature = "test-support"));
 
+/// Whether a computer whose place another one took may be used again. Released
+/// programs refuse it: Fonsos and Projects up to 0.1.186 then marks every Fonso
+/// there as deleted, and Agent Coordination up to 0.1.10 has their chats deleted
+/// for good. Whoever switches this on has to require newer versions of both.
+pub const USE_AGAIN_OFFERED: bool = cfg!(any(test, feature = "test-support"));
+/// How the service refuses it, on `machine.begin` and `machine.finish`.
+pub const MACHINE_USE_AGAIN_NOT_YET: &str = "machine_use_again_not_yet";
+
 #[cfg(target_os = "linux")]
 mod accept_fence;
 /// Only Linux numbers the connections it accepts.

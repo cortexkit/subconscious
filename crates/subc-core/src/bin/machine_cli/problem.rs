@@ -83,6 +83,7 @@ impl Problem {
         let not_known = body.code == "unsupported_control_frame";
         let definition = match body.code.as_str() {
             subc_control::machine::MACHINE_NOT_COPIED => words::NOT_WAITING,
+            subc_daemon::MACHINE_USE_AGAIN_NOT_YET => words::USE_AGAIN_NOT_YET,
             _ if not_known => words::SERVICE_TOO_OLD,
             _ => words::STATE_CHANGED,
         };
@@ -110,6 +111,10 @@ impl Problem {
             subc_control::machine::MACHINE_STATE_CHANGED => (
                 "The decision has changed meanwhile, so nothing was done.".into(),
                 Some("ck machine"),
+            ),
+            subc_daemon::MACHINE_USE_AGAIN_NOT_YET => (
+                "This version can't use a computer again after another one took its place, because its Fonsos and their chats would be deleted. Nothing was changed. Go on with the other computer. An update brings a way back: ck upgrade".into(),
+                Some("ck upgrade"),
             ),
             "machine_unavailable" => (
                 "CortexKit couldn't save your choice. Try again in a moment.".into(),

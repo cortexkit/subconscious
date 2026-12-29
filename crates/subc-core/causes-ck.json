@@ -863,6 +863,11 @@
       "about": "This computer's state has changed since the person was asked. Show the question again."
     },
     {
+      "code": "machine_use_again_not_yet",
+      "group": "update",
+      "about": "This version cannot use a computer again after another one took its place, because its Fonsos and their chats would be deleted. Nothing was changed."
+    },
+    {
       "code": "machine_vault_closed",
       "group": "vault_locked",
       "about": "The saved keys do not open on this computer. Use the recovery key or the password."

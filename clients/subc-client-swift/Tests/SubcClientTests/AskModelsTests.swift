@@ -583,6 +583,26 @@ extension AskModelsTests {
         XCTAssertEqual(try JSONDecoder().decode([AskAttachment].self, from: JSONEncoder().encode(attachments)), attachments)
     }
 
+    /// A list of asks says from this alone that a Fonso answered the person's notes. One that can't be read costs only itself, never the ask.
+    func testReviewsOfItsDocumentsAreRead() throws {
+        func ask(_ reviews: Any?) throws -> AskRequest {
+            var fields: [String: Any] = ["requestID": "ask-reviewed", "question": "q", "askedAt": 1]
+            fields["reviews"] = reviews
+            return try JSONDecoder().decode(AskRequest.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+        let read = try ask([
+            ["id": "rv_1", "artifact": "art_1", "askRevision": 1, "openNotes": 2, "agentReplies": 4, "lastAgentReplyAtMs": 50],
+            ["artifact": "art_2"], 7, ["id": "rv_2", "openNotes": 1, "agentReplies": 0],
+        ])
+        XCTAssertEqual(read.reviews, [
+            .init(id: "rv_1", artifact: "art_1", openNotes: 2, agentReplies: 4, lastAgentReplyAtMs: 50),
+            .init(id: "rv_2", openNotes: 1, agentReplies: 0),
+        ])
+        XCTAssertEqual(try JSONDecoder().decode(AskRequest.self, from: JSONEncoder().encode(read)).reviews, read.reviews)
+        XCTAssertNil(try ask(nil).reviews)
+        XCTAssertNil(try ask("none").reviews)
+    }
+
     /// The new fields survive an encode/decode round trip, so a client that caches
     /// asks does not lose a link's URL.
     func testLinkPointerRoundTrips() throws {

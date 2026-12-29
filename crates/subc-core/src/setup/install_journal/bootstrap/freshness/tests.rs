@@ -122,14 +122,6 @@ fn a_folder_with_data_of_plugins_is_a_first_install_and_becomes_private() {
     let scratch = fixture.scratch.path().canonicalize().unwrap();
     let root = scratch.join("made-by-a-plugin");
     fs::create_dir(&root).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o775)).unwrap();
-    }
-    #[cfg(windows)]
-    subc_os::windows_acl::test_support::grant_everyone_read(&root);
-    assert!(install_lock::check_existing_root(&root).is_err());
     for folder in ["magic-context", "aft", "run"] {
         fs::create_dir(root.join(folder)).unwrap();
     }
@@ -138,6 +130,14 @@ fn a_folder_with_data_of_plugins_is_a_first_install_and_becomes_private() {
     fs::write(root.join(".DS_Store"), b"Finder").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(scratch.join("other-disk"), root.join("alfonso")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o775)).unwrap();
+    }
+    #[cfg(windows)]
+    subc_os::windows_acl::test_support::grant_everyone_read(&root);
+    assert!(install_lock::check_existing_root(&root).is_err());
 
     preflight(&root).unwrap();
     assert!(

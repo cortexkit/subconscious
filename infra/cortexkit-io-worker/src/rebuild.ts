@@ -25,6 +25,7 @@ import { validRestore, type RestoreDeclaration } from "./restore";
 import { validFormats, validStores, type NamedFormats, type StoreFormats } from "./stores";
 import { zipMemberDigestFromSource, type ZipMemberSource } from "./zip-member";
 import { GitHubSilent, patientFetch } from "./patient-fetch";
+import { FileCopies } from "./files";
 
 export const KV_BUNDLE = "index.bundle";
 export const KV_REFUSALS = "refusals.json";
@@ -99,6 +100,7 @@ export async function rebuild(
   const fetchFn = patientFetch(githubFetch, options.answerMs);
   const budget = new DownloadBudget(options);
   const previousDoc = await readIndex(env.RELEASE_INDEX);
+  const copies = await FileCopies.open(env, options.storage, (options.now ?? Date.now)());
   const refusals = await readRefusals(env.RELEASE_INDEX);
   const components: Record<string, ComponentEntry> = {};
 
@@ -112,7 +114,7 @@ export async function rebuild(
     // Core is resolved first. Both a new entry and its fallback must be
     // compatible with the core selected for this rebuild, not yesterday's core.
     const coreVersion = components.core?.version;
-    const result = await ingestComponent(env, fetchFn, spec, coreVersion, refusals, loggedTags, options, budget);
+    const result = await ingestComponent(env, fetchFn, spec, coreVersion, refusals, loggedTags, options, budget, copies);
     // A deferred release uses the same last-known-good entry as a refused one.
     // In particular, neither can bypass this run's core floor or withheld tag.
     const fallback = (result.kind === "refused" || result.kind === "deferred") && previous &&
@@ -120,6 +122,8 @@ export async function rebuild(
       ? previous : undefined;
     applyComponentResult(components, spec.id, fallback, result);
   }
+
+  await copies?.fill(fetchFn, components, budget);
 
   // No durable progress means another alarm would repeat the same work. Let the
   // coordinator apply its ordinary bounded failure retries instead.
@@ -170,6 +174,7 @@ export async function rebuild(
   }
   // The index is already served from the bundle even if the remaining KV writes fail.
   if (!held) onPublished?.(doc.generated_at_ms);
+  await copies?.settle([doc, previousDoc]);
   await env.RELEASE_INDEX.put(KV_REFUSALS, canonicalize(refusals.slice(0, 100)));
   await env.RELEASE_INDEX.delete(KV_LEGACY_INDEX);
   await env.RELEASE_INDEX.delete(KV_LEGACY_SIG);
@@ -223,6 +228,7 @@ async function ingestComponent(
   loggedTags: Set<string>,
   options: RebuildOptions,
   budget: DownloadBudget,
+  copies: FileCopies | null,
 ): Promise<ComponentResult> {
   let releases: GitHubRelease[];
   try {
@@ -247,7 +253,7 @@ async function ingestComponent(
     }
 
     try {
-      const entry = await buildEntry(env, fetchFn, spec, release, fields, refusals, options, budget);
+      const entry = await buildEntry(env, fetchFn, spec, release, fields, refusals, options, budget, copies);
       if (entry && (spec.id === "core" || meetsCoreFloor(spec.id, entry, coreVersion, refusals))) {
         return { kind: "ok", entry };
       }
@@ -288,6 +294,7 @@ async function buildEntry(
   refusals: Refusal[],
   options: RebuildOptions,
   budget: DownloadBudget,
+  copies: FileCopies | null,
 ): Promise<ComponentEntry | null> {
   const assetsByName = new Map<string, GitHubAsset>();
   for (const asset of release.assets ?? []) {
@@ -493,6 +500,7 @@ async function buildEntry(
       bytes: verified.bytes,
       reports,
     };
+    copies?.want(assets[platform][parsed.binary], asset);
   }
 
   const publishedAt = release.published_at ?? release.created_at;
@@ -511,7 +519,7 @@ async function buildEntry(
   };
 }
 
-async function mapConcurrent<T, U>(
+export async function mapConcurrent<T, U>(
   values: readonly T[],
   limit: number,
   fn: (value: T) => Promise<U>,
@@ -528,9 +536,11 @@ async function mapConcurrent<T, U>(
   return results;
 }
 
-class DownloadBudget {
+export class DownloadBudget {
   verifiedArchives = 0;
   leftoverArchives = 0;
+  copiedFiles = 0;
+  leftoverCopies = 0;
   private readonly now: () => number;
   private startedAt: number | undefined;
   private readonly maxRunMs: number;
@@ -570,9 +580,10 @@ class DownloadBudget {
   }
 
   outcome(): RebuildResult {
-    if (this.leftoverArchives === 0) return { ok: true };
-    if (this.verifiedArchives === 0) return { ok: false, error: "rebuild_no_progress" };
-    return { ok: true, continuation: true };
+    if (this.leftoverArchives === 0 && this.leftoverCopies === 0) return { ok: true };
+    if (this.verifiedArchives + this.copiedFiles > 0) return { ok: true, continuation: true };
+    // The list is complete without the copies; the next rebuild tries them again.
+    return this.leftoverArchives === 0 ? { ok: true } : { ok: false, error: "rebuild_no_progress" };
   }
 }
 

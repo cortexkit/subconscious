@@ -28,6 +28,17 @@ stays a plain program. A release with an app but without its program there, or
 with an app around a program that isn't on the list, is refused with `program_missing`, because neither the
 service nor setup would accept it.
 
+## Copies of the archives
+
+GitHub serves a file at about 1 MB/s to some places, so the worker copies every archive that it
+lists into the R2 bucket `cortexkit-release-files` (`src/files.ts`) and serves it at
+`/releases/v1/files/<sha256>/<file name>`. R2 compares the checksum while it stores a file. With
+`LIST_OWN_FILES = "1"` the list names that address as `url`, and GitHub's as `source_url`. A file that
+isn't copied yet is listed with GitHub's address, so a release never waits for its copy, and a copy
+that is missing is answered with a redirect to the GitHub address in the list. Copies are deleted 45
+days after a list last named them. To go back to GitHub's files, set `LIST_OWN_FILES` to `"0"` and
+deploy; the next rebuild writes the list.
+
 ## Release floors
 
 A release can set a top-level `min_version` in its `release-manifest.json`.

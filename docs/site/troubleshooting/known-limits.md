@@ -120,7 +120,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **After a move, `ck machine replaces-old` says "Update CortexKit first".** It needs Credential Vault 0.8.1 or later. Run `ck upgrade` on the new computer, then `ck machine replaces-old` again. Nothing is lost.
 
-**Don't run `ck machine use-again`: it deletes your Fonsos and their chats on that computer.** `ck machine` offers it on an old computer after a copy has replaced it. The deletion can't be undone. Core 0.25.62 and later refuse the command until it works. `ck machine replaces-old` on the new computer isn't affected: go on using that one. If you have run it already, run `ck stack stop` on both computers and [send a report](send-a-report.md).
+**Don't run `ck machine use-again`: it deletes your Fonsos and their chats on that computer.** `ck machine` offers it on an old computer after a copy has replaced it. The deletion can't be undone. Core 0.25.62 and later refuse the command until it works. `ck machine replaces-old` on the new computer isn't affected: go on using that one. Don't run `ck callosum keep-as-new` there either: it can do the same. If you have run one of them already, run `ck stack stop` on both computers and [send a report](send-a-report.md).
 
 **Alfonso doesn't say that the computer was copied.** On a copied computer, its window stays empty and shows "Checking modules" for good. Open a terminal and type `ck machine`: that shows what to do.
 

@@ -174,7 +174,7 @@ mod tests {
             ("bin/ckdev-resource-helper.rs", 2),
             // The named operator-app harness and the system id of a copied computer
             // (`SUBC_TEST_SYSTEM_ID`) are read only by a ckdev test daemon.
-            ("bootstrap.rs", 13),
+            ("bootstrap.rs", 12),
             // Only the daemon fixture can pause an adoption during resume.
             ("bootstrap/resume.rs", 1),
             // The isolated process CPU/memory reader fixture is test-only.

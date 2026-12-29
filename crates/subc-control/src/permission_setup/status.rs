@@ -134,6 +134,13 @@ impl PermissionStatusRow {
 }
 
 vocabulary! {
+    /// What macOS says about a permission of a program.
+    ///
+    /// - `Denied`: macOS says that the person refused it.
+    /// - `NotRequested`: no permission seen. For accessibility and screen recording macOS
+    ///   answers only yes or no, so the person can also have declined it, taken it away or
+    ///   left it half done. Offer the way to System Settings, and don't count on macOS asking.
+    /// - `Unknown`: the reading failed, wasn't made, or isn't certain to be about this program.
     pub enum PermissionStatusState {
         Granted => "granted",
         Denied => "denied",

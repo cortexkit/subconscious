@@ -617,7 +617,8 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
     member is `null` until the remote has a pin for the selected hub or if the row lacks
     a generation. `linked` is true only for a live leaf link to the current hub; the
     old link does not count during a move. `state` is the same as `fed.hub_state`.
-    A local command can read it as a `Direct` caller. A peer computer can read it
+    A local command can read it as a `Direct` caller, and Connected Devices as
+    `reserved:callosum` (from 0.13.116 on also for itself). A peer computer can read it
     through `reserved:callosum` when the daemon stamps the route's harness with a
     `fed-computer:` prefix to identify a forwarded computer call. When a hub answers a
     computer it issued a leaf credential to, the answer also has `leaf_grant_digest`, the
@@ -632,10 +633,29 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
     is up, when the hub changes and when this computer has no hub any more; a bridge that
     opened turns `signed_out` into `peer_away` until then. A ck-bus before 0.13.99 never
     sends it.
-    While the hub that should run on this computer can't start, a `Direct` caller also gets
+    While the hub that should run on this computer can't start, a `Direct` caller and Connected Devices itself also get
     `"hub_setup_error"`: one or two sentences for the person. They can name a folder of this
     computer, so a paired computer doesn't get them. The health `summary` says the same. A
     ck-bus before 0.13.115 sends neither.
+  - `ckbus.own_hub_read {}`, for `reserved:callosum` only, returns `{"own_hub": {"hub_id":
+    "<64 hex>", "generation": "..." | null} | null}`: the hub that this computer ran last,
+    also while another computer is the hub. `hub_id` is its certificate pin, and
+    `generation` the one of the hub row under which it last wrote its record (`null` from an
+    earlier ck-bus). It answers the retryable `not_ready` while the hub is being made new,
+    and `hub_record_unreadable` if the record is damaged. A ck-bus before 0.13.116 doesn't
+    have it.
+  - **Going back after a join that came to nothing.** Callosum's row then names this
+    computer (`source: "self"`) and has `resume_hub_id: "<hub_id>"`. The hub keeps its id and
+    its stored messages, whatever the row's generation is and although this computer was
+    linked to another hub since; so Callosum says it only if nothing of the join was applied.
+    If the hub recorded here is another one, or none, no hub starts and no new one is made:
+    `ckbus.hub_identity_read` stays `not_ready`, and `hub_setup_error` says why. The hub
+    serves again when `ckbus.hub_status` answers `linked: true` with `hub.id` equal to
+    `hub_id`. Callosum
+    leaves the member out again when the return is complete, and keeps the generation;
+    otherwise the hub would stop when its key is rotated later. An earlier ck-bus ignores
+    the member and makes a new, empty hub, so Callosum sends it only after
+    `ckbus.own_hub_read` answered.
 - Revocation is NATS state, never a vault delete. Three ordered steps, the
   foundation's four minus the dropped vault delete.
   1. Read `user_jwt_id` and the user public key from the census value. Add the user

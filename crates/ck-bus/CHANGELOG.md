@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.116
+
+- A computer whose join of another message hub came to nothing can go back to its own hub, with its id and its stored messages. If that hub is gone, no empty one takes its place. Connected Devices uses this from its next version on.
+
 ## 0.13.115
 
 - A computer can become the message hub again after another one had the role. In all earlier versions its hub never started, because the bus did not know a folder that the message engine itself had made (`ocsp`).

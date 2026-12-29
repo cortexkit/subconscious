@@ -3,6 +3,7 @@
 ## 0.52.35
 
 - A note about an unused setting can name a user or workspace file instead of a project. Workspace notes carry `workspace_id`; neither kind carries `project_id`.
+- The words of `permission.status` say what they mean. `not_requested` means that no permission was seen, for whatever reason.
 
 ## 0.52.34
 

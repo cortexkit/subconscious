@@ -2,6 +2,7 @@
 
 ## 0.25.65
 
+- If a join is still waiting or was refused, `ck hub join --cancel` can bring back this computer's own message hub.
 - CortexKit's own programs have a new icon, the coloured brain on night blue: in System Settings, in macOS's questions, and in Windows' Task Manager. Until now "Subconscious" had none, and the menu bar app a blurry one.
 - Connected Devices can check which devices may approve settings on this computer and learn when a device is allowed or refused.
 - When Settings protection kept an update from being installed, `ck upgrade --undo` no longer offers to undo "message bus" and restarts everything for nothing. It goes to the update before that one.

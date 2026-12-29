@@ -203,9 +203,34 @@
       "about": "Setup could not match the installation to the release it expected. Start with a current installer."
     },
     {
+      "code": "cancel_hub_has_other_members",
+      "group": "settings",
+      "about": "This computer cannot go back to its own message hub. Check which computers use it and whether this computer is still part of another fleet."
+    },
+    {
+      "code": "cancel_hub_move_held",
+      "group": "wait",
+      "about": "The message hub is moving. Wait for the move to finish, then try again."
+    },
+    {
       "code": "cancel_hub_unavailable",
       "group": "connection",
       "about": "The hub connection was not ready for cancellation. Wait a moment and try again."
+    },
+    {
+      "code": "cancel_join_changed",
+      "group": "wait",
+      "about": "The join changed while you were being asked. Run `ck hub join --cancel` again."
+    },
+    {
+      "code": "cancel_pending",
+      "group": "wait",
+      "about": "This computer is going back to its own message hub. Run `ck hub join --cancel` again to check the result."
+    },
+    {
+      "code": "cancel_unavailable",
+      "group": "update",
+      "about": "This version cannot bring back this computer's own message hub. Update CortexKit."
     },
     {
       "code": "cancel_unconfirmed",

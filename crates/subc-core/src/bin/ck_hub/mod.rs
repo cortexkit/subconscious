@@ -33,7 +33,7 @@ pub(super) mod stream;
 #[cfg(test)]
 mod tests;
 
-pub(super) const HELP: &str = "ck hub — move, join or inspect the message-bus hub\n\nUsage:\n  ck hub move <computer> [--wait <minutes>] [--json]\n  ck hub join <computer> [--json]\n  ck hub join --cancel [--json]\n  ck hub join <computer> --stream [--yes-if-empty]\n  ck hub join --stream --resume\n  ck hub status [--json]\n  ck hub help windows-roaming\n\nUse a computer name or fingerprint. Connected Devices asks you to approve the hub change.\nRun join on the computer giving up its hub, then review the report before confirming.\nWith --stream, join prints one JSON object a line for a program and reads the answers from stdin.\n--yes-if-empty doesn't ask if this computer has nothing of its own; --resume goes on with a join.\nThe CLI waits for move progress for 15 minutes by default; the move continues after it exits.";
+pub(super) const HELP: &str = "ck hub — move, join or inspect the message-bus hub\n\nUsage:\n  ck hub move <computer> [--wait <minutes>] [--json]\n  ck hub join <computer> [--json]\n  ck hub join --cancel [--json]\n  ck hub join <computer> --stream [--yes-if-empty]\n  ck hub join --stream --resume\n  ck hub status [--json]\n  ck hub help windows-roaming\n\nUse a computer name or fingerprint. Connected Devices asks you to approve the hub change.\nRun join on the computer giving up its hub, then review the report before confirming.\n--cancel stops a pending join and brings back this computer's own message hub on supported versions.\nWith --stream, join prints one JSON object a line for a program and reads the answers from stdin.\n--yes-if-empty doesn't ask if this computer has nothing of its own; --resume goes on with a join.\nThe CLI waits for move progress for 15 minutes by default; the move continues after it exits.";
 
 /// How `ck setup join` starts the join after a pairing that it has just made. It is in
 /// no help text, because Connected Devices leaves its question out only right then.
@@ -47,6 +47,8 @@ const CANCEL: &str = "hub.cancel_move";
 const MOVE_CAPABILITY: &str = "hub-move/v1";
 const HUB_MOVE: &str = "callosum.hub_move";
 const HUB_MOVE_READ: &str = "callosum.hub_move_read";
+const HUB_LEAVE_CAPABILITY: &str = "hub-leave/v1";
+const HUB_LEAVE: &str = "callosum.hub_leave";
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const DEFAULT_WAIT: Duration = Duration::from_secs(15 * 60);
 const TIMEOUT_EXIT_CODE: i32 = 2;
@@ -183,7 +185,10 @@ impl ModuleCalls for CkClient {
         params: Value,
     ) -> Result<Value, CallFailure> {
         let route = open_hub_route(self, module).await?;
-        let timeout = if matches!(method, HUB_SET | HUB_MOVE | join::APPLY | join::CANCEL) {
+        let timeout = if matches!(
+            method,
+            HUB_SET | HUB_MOVE | HUB_LEAVE | join::APPLY | join::CANCEL
+        ) {
             CONTROL_RESPONSE_TIMEOUT + response_budget::operator()
         } else {
             CONTROL_RESPONSE_TIMEOUT
@@ -391,12 +396,13 @@ async fn run_with(
     err: &mut impl Write,
 ) -> Result<(), CkError> {
     if matches!(action, Action::CancelJoin) {
+        let can_leave = calls.provides(callosum::MODULE, HUB_LEAVE_CAPABILITY).await;
         let output = Output {
             json_output,
             out,
             err,
         };
-        return join::cancel(calls, output, verbose).await;
+        return join::cancel(calls, can_leave, output, verbose).await;
     }
     let roster = status::read_roster(calls).await?;
     let action = match action {

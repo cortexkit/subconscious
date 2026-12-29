@@ -462,11 +462,23 @@ Recorded samples are in
 
 ### `ck.hub.join.cancel/v1`
 
-`hub join --cancel` returns `{cancelled:true, hub_id:string}` on success. The
-hub ID is 64 hexadecimal digits. If Entorhinal refuses cancellation, the command
-returns `{code:string, message:string}` and exits with status 1. `ckni --json` adds
-`schema:"ck.hub.join.cancel/v1"`; `ck --json` does not add a schema field.
-On a refusal, `detail.causes` accompanies the existing `code` and `message`.
+`hub join --cancel` returns `{cancelled:true, hub:"own"}` when this computer's
+own message hub is back. On installations without `hub-leave/v1`, success
+instead returns `{cancelled:true, hub_id:string}`. The hub ID is 64 hexadecimal
+digits, and success on those installations means only that the pending join
+was forgotten.
+
+A refusal returns `{code:string, message:string, detail:{causes:[...]}}` and
+exits with status 1. `hub_leave_pending` uses the same shape but exits with
+status 2: the work continues on its own. Run the same command again to check the
+result. `detail.hub_setup_error`, when present, is a string explaining why the
+message hub is not ready yet. `hub_leave_unavailable` means CortexKit needs an
+update; the command does not try the older cancellation. Unknown codes and a
+lost reply do not establish whether the cancellation happened.
+
+`ckni`, the non-interactive command for scripts, adds
+`schema:"ck.hub.join.cancel/v1"` with `--json`. `ck --json` does not add a schema
+field.
 
 ### `ck.module.resources/v1`
 

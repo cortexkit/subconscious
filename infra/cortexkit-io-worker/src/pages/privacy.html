@@ -97,14 +97,16 @@ key ID is kept so the key can never be used again.</p>
 <li>a device asking to join your account: its name, operating system and public keys, kept until
   one of your devices approves or refuses it or the request expires, with a record of which device
   approved it;</li>
-<li>your phone's push token, which comes from Apple, and a record of the 200 most recent notifications: from which device,
+<li>your phone's push token, which comes from Apple or Google, and a record of the 200 most recent notifications: from which device,
   to which device, when, and the outcome. It holds no content;</li>
 <li>messages waiting for a device that is offline, until it collects them or they expire.</li>
 </ul>
 <p>A notification's content is encrypted for your phone before it leaves your computer, and we
 can't read it. Apple and this service see only a fixed title, a short fixed text that depends on
 the kind of notification, an ID that lets a newer notification replace an older one, and when it
-was sent. Traffic relayed between your devices is end-to-end encrypted, and we forward it without
+was sent. On an Android phone, Google sees the encrypted message, its size, when it was sent, and the
+address of this installation of the app; for a notice about your account also a fixed word for its
+kind. Traffic relayed between your devices is end-to-end encrypted, and we forward it without
 being able to read it. We see only connection details: which two devices, message sizes and
 times, and IP addresses. The record of a relayed link (your account, the two devices' keys and
 the byte counts, never content) is deleted 30 minutes after the link closes.</p>
@@ -163,6 +165,67 @@ sends in a day. That number isn't linked to any report, and we delete it within 
 <li><strong>Notifications:</strong> after the first pairing.</li>
 <li><strong>Face ID or your passcode:</strong> before an approval. The app only learns that it worked.</li>
 </ul>
+<h2>The Alfonso app on Android</h2>
+<p>Like on the iPhone, nothing runs on the phone itself. The app shows what your own computers send
+it, and sends them what you write, tap or attach, over a link that only your phone and your
+computers can read.</p>
+<p><strong>What the app keeps on your phone:</strong></p>
+<ul>
+<li>copies of the chats, boards, rooms, documents and pictures you've opened, so they show at once.
+  You can delete them in Settings, under Storage. They also go when you remove a computer or the
+  phone, and with the app;</li>
+<li>words you haven't sent yet, half-written answers, and messages, photos and voice messages that
+  wait to be sent, until they're sent or you delete them. A voice message you never send is
+  deleted after 24 hours;</li>
+<li>a password or key that waits to be saved in your computer's vault. The phone encrypts its value
+  for that vault, and keeps its name, its destination and the rules for its use beside it, until
+  the save is finished or you choose "Start over". It's sent for at most 24 hours. An expired one
+  goes the next time the app runs;</li>
+<li>your phone's own keys and its sign-in, encrypted with a key in Android's key store. The key that
+  signs your approvals is made in the phone's secure hardware and can't leave it. All of them go
+  with the app;</li>
+<li>a short technical record, to find faults: the last 30 minutes in which the app ran, with times
+  and error codes and no words from your chats. It leaves the phone only when you share it from
+  Settings, under Diagnostics.</li>
+</ul>
+<p>None of this is part of a backup at Google, and none of it moves to a new phone.</p>
+<p><strong>What leaves the phone, and to whom:</strong></p>
+<ul>
+<li><strong>your computers:</strong> everything you do in the app. A photo is made anew before it's sent, so the
+  place where it was taken never goes along. Videos and other files are sent as they are. To prove
+  that it's the genuine app, the phone also shows your computers certificates from its maker. They
+  name the phone's model and system, not you;</li>
+<li><strong>CortexKit's account and connection services:</strong> what's described above under "Your CortexKit
+  account" and "Phones and computers you connect". When you sign in or change your account, the app
+  also says which version it is;</li>
+<li><strong>the provider of a call (OpenAI, or Google if you choose it):</strong> your voice during the call, and
+  the camera's picture while you have it on, directly from the phone;</li>
+<li><strong>speech recognition:</strong> one of your computers turns a recorded message, answer or note into text
+  or, if your speech settings allow it, sends it to an online provider. If you also allow spelling
+  hints, that provider gets a list of names and words from your work, which helps it spell them;</li>
+<li><strong>the CortexKit catalog:</strong> a request for the public list of packages and their pictures. It
+  doesn't say who asks;</li>
+<li><strong>pages that your agents made:</strong> when you open one that uses the internet, it loads its parts
+  from there, as in a browser. Android may compare their addresses with Google's list of dangerous
+  websites;</li>
+<li><strong>Google:</strong> notifications, as described above. Google also gives us crash reports and numbers of
+  installs if you allow that in your phone's settings.</li>
+</ul>
+<p>If you report something a Fonso wrote, the same holds as on the iPhone. The report also has a random
+number of its own.</p>
+<p>The app has no advertising, no tracking and no analytics.</p>
+<p><strong>What the app asks for, and when.</strong> You can refuse each one, and the rest keeps working:</p>
+<ul>
+<li><strong>Camera:</strong> to scan a computer's pairing code, to take a photo for a message, and in a call when
+  you turn the camera on.</li>
+<li><strong>Microphone:</strong> when you first record a message, answer or note, or make a call.</li>
+<li><strong>Nearby devices:</strong> in a call, when you open the list of headphones and speakers, to show their
+  names.</li>
+<li><strong>Local network (from Android 17 on):</strong> to reach your computer directly at home.</li>
+<li><strong>Notifications (from Android 13 on):</strong> after the first pairing.</li>
+<li><strong>Fingerprint, face or screen lock:</strong> before an approval. The app only learns that it worked.</li>
+</ul>
+<p>The app doesn't ask for your photos. Android's own picker gives it only the ones you pick.</p>
 <h2>GitHub events (hooks.cortexkit.io)</h2>
 <p>If you connect GitHub repositories, events GitHub sends for them are held until your computer
 collects them, for at most 7 days. Event IDs and content fingerprints are kept for 7 days to drop
@@ -264,7 +327,7 @@ reason and is recorded.</p>
   that we have deleted is gone from there after that time. Your encrypted backup files aren't part of
   these copies.</li>
 <li><strong>Google</strong> hosts the mailbox that receives your mail to us.</li>
-<li><strong>Apple</strong> delivers notifications to your iPhone.</li>
+<li><strong>Apple</strong> delivers notifications to your iPhone, <strong>Google</strong> to your Android phone.</li>
 <li><strong>GitHub, Google and Apple</strong>, when you sign in with one of them, learn that you signed in to
   CortexKit.</li>
 </ul>

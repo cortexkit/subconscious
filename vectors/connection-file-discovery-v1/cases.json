@@ -1,0 +1,103 @@
+[
+  {
+    "name": "Linux: runtime, caller data, service data, usual data, temp",
+    "platform": "linux",
+    "env": {"HOME": "/home/ada", "XDG_RUNTIME_DIR": "/run/user/1010", "XDG_DATA_HOME": "/caller", "XDG_CONFIG_HOME": "/config", "TMPDIR": "/temp"},
+    "account": {"uid": 1000, "effectiveUid": 1010, "realHome": "/home/ada"},
+    "installedDataHome": "/service",
+    "tempDir": "/temp",
+    "paths": ["/run/user/1010/subc-connection.json", "/caller/cortexkit/run/subc-connection.json", "/service/cortexkit/run/subc-connection.json", "/home/ada/.local/share/cortexkit/run/subc-connection.json", "/temp/subc-1000.connection.json"]
+  },
+  {
+    "name": "Linux: real home enables the usual runtime only after temp",
+    "platform": "linux",
+    "env": {"HOME": "/home/ada", "XDG_RUNTIME_DIR": "", "XDG_DATA_HOME": "relative", "SUBC_CONNECTION_FILE": ""},
+    "account": {"uid": 1000, "effectiveUid": 1010, "realHome": "/home/ada"},
+    "tempDir": "/tmp",
+    "paths": ["/home/ada/.local/share/cortexkit/run/subc-connection.json", "/tmp/subc-1000.connection.json", "/run/user/1010/subc-connection.json"]
+  },
+  {
+    "name": "Linux: isolated home does not reach the real user's runtime",
+    "platform": "linux",
+    "env": {"HOME": "/isolated", "XDG_DATA_HOME": "/isolated/.local/./share/", "TMPDIR": ""},
+    "account": {"uid": 1000, "effectiveUid": 1000, "realHome": "/home/ada"},
+    "tempDir": "",
+    "paths": ["/isolated/.local/./share/cortexkit/run/subc-connection.json", "subc-1000.connection.json"]
+  },
+  {
+    "name": "Linux: absent home and relative runtime",
+    "platform": "linux",
+    "env": {"XDG_RUNTIME_DIR": "./run", "TEMP": "/ignored"},
+    "account": {"uid": 1000, "effectiveUid": 1000, "realHome": "/home/ada"},
+    "tempDir": "/tmp",
+    "paths": ["./run/subc-connection.json", "/tmp/subc-1000.connection.json"]
+  },
+  {
+    "name": "macOS: caller, launchd, usual, temp (no Linux runtime)",
+    "platform": "darwin",
+    "env": {"HOME": "/Users/ada", "XDG_DATA_HOME": "/caller", "TMPDIR": "/temp"},
+    "account": {"uid": 501, "effectiveUid": 501, "realHome": "/Users/ada"},
+    "installedDataHome": "/vol/service",
+    "tempDir": "/temp",
+    "paths": ["/caller/cortexkit/run/subc-connection.json", "/vol/service/cortexkit/run/subc-connection.json", "/Users/ada/.local/share/cortexkit/run/subc-connection.json", "/temp/subc-501.connection.json"]
+  },
+  {
+    "name": "macOS: runtime first, data home deduplicated",
+    "platform": "darwin",
+    "env": {"HOME": "/Users/ada", "XDG_RUNTIME_DIR": "/runtime", "XDG_DATA_HOME": "/data", "TMPDIR": "/temp"},
+    "account": {"uid": 501, "effectiveUid": 501},
+    "installedDataHome": "/data",
+    "tempDir": "/temp",
+    "paths": ["/runtime/subc-connection.json", "/data/cortexkit/run/subc-connection.json", "/Users/ada/.local/share/cortexkit/run/subc-connection.json", "/temp/subc-501.connection.json"]
+  },
+  {
+    "name": "Windows: runtime, HOME, temp in TMP order and no XDG data",
+    "platform": "win32",
+    "env": {"HOME": "C:/Users/ada", "USERPROFILE": "C:/Users/ada", "XDG_RUNTIME_DIR": "C:/runtime", "XDG_DATA_HOME": "C:/ignored", "TMP": "C:/preferred", "TEMP": "C:/other", "USER": "ada test!🐈", "USERNAME": "ignored"},
+    "account": {},
+    "tempDir": "C:/preferred",
+    "paths": ["C:/runtime/subc-connection.json", "C:/Users/ada/.local/share/cortexkit/run/subc-connection.json", "C:/preferred/subc-ada_test__.connection.json"]
+  },
+  {
+    "name": "Windows: USERPROFILE is not HOME and empty USER is ignored",
+    "platform": "win32",
+    "env": {"USER": "", "USERNAME": "Ada_9-", "USERPROFILE": "C:/Users/ada", "XDG_DATA_HOME": "C:/ignored"},
+    "account": {},
+    "tempDir": "C:/Users/ada",
+    "paths": ["C:/Users/ada/subc-Ada_9-.connection.json"]
+  },
+  {
+    "name": "Windows: missing account variables produce unknown token",
+    "platform": "win32",
+    "env": {"TEMP": "C:/temp"},
+    "account": {},
+    "tempDir": "C:/temp",
+    "paths": ["C:/temp/subc-unknown.connection.json"]
+  },
+  {
+    "name": "macOS: explicit takes precedence over named environment",
+    "platform": "darwin",
+    "explicitPath": "relative/explicit.json",
+    "env": {"SUBC_CONNECTION_FILE": "/named.json", "XDG_RUNTIME_DIR": "/runtime"},
+    "account": {"uid": 501},
+    "tempDir": "/tmp",
+    "paths": ["relative/explicit.json"]
+  },
+  {
+    "name": "Windows: a named file is the only candidate",
+    "platform": "win32",
+    "env": {"SUBC_CONNECTION_FILE": "C:/named.json", "XDG_RUNTIME_DIR": "C:/runtime", "TEMP": "C:/temp"},
+    "account": {},
+    "tempDir": "C:/temp",
+    "paths": ["C:/named.json"]
+  },
+  {
+    "name": "Linux: an empty explicit path is still exclusive",
+    "platform": "linux",
+    "explicitPath": "",
+    "env": {"SUBC_CONNECTION_FILE": "/named.json", "XDG_RUNTIME_DIR": "/runtime"},
+    "account": {"uid": 1000},
+    "tempDir": "/tmp",
+    "paths": [""]
+  }
+]

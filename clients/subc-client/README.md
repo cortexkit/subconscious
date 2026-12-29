@@ -32,8 +32,7 @@ client `HELLO` — `HELLO` is module-registration only.
 ```ts
 import { SubcClient } from "@cortexkit/subc-client";
 
-// The daemon publishes its connection file at $XDG_RUNTIME_DIR/subc-connection.json.
-const client = await SubcClient.connect({ connectionFile });
+const client = await SubcClient.connect({});
 
 // Optional: discover what is registered.
 const modules = await client.catalogList();
@@ -54,11 +53,27 @@ await client.closeRoute(route);
 client.close();
 ```
 
+Pass `{ connectionFile }` to connect by a known path, without discovery. If you
+only need the path, call `discoverConnectionFile()` from `@cortexkit/subc-client`.
+It honors `SUBC_CONNECTION_FILE`; `discoverConnectionFile({ explicitPath })`
+searches only the supplied path. `ConnectionFileDiscoveryError` names each
+attempted path and its reason in `tried`. Its `code` is
+`CONNECTION_FILE_NOT_FOUND` if all candidates were absent, or
+`CONNECTION_FILE_UNUSABLE` if any candidate could not be used or the optional
+`timeoutMs` deadline expired.
+
+Windows exception: Rust checks the ACL of the open handle, which Node and Bun
+cannot do. Discovery only accepts regular files inside the user's profile with
+no detected link or reparse point. Other users cannot write into another user's
+profile without administrator rights by default; the client proves the file's
+key in both directions. An explicit path passed to `SubcClient.connect` retains
+the existing Windows behavior instead.
+
 To use the daemon's Unix socket (macOS/Linux) or named pipe (Windows), opt in
 when connecting:
 
 ```ts
-const client = await SubcClient.connect({ connectionFile, transport: "local" });
+const client = await SubcClient.connect({ transport: "local" });
 ```
 
 Every connection attempt, including each reconnect, reads `local_endpoint` from

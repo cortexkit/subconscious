@@ -2,6 +2,10 @@ import "./registration-helper.js";
 
 export * from "./consumer.js";
 export {
+  discoverConnectionFile, ConnectionFileDiscoveryError,
+  type ConnectionFileAttempt, type ConnectionFileDiscoveryCode, type ConnectionFileDiscoveryOptions,
+} from "./connection-file-discovery.js";
+export {
   ModuleConfig, configLayerBytes,
   type ConfigLayerSnapshot, type ConfigLeftOut, type ConfigView, type ConfigDeclaration,
   type ConfigReviewRequest, type ConfigReviewReply, type ConfigFieldChange, type ConfigRecordedValue,

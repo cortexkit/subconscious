@@ -204,7 +204,7 @@ impl InstallHold {
     /// Discard downloads once the applying command has finished successfully.
     #[doc(hidden)]
     pub fn clear_downloads(&self) {
-        self._lock.archive_cache().clear();
+        self._lock.archive_cache().remove();
     }
 
     pub(super) fn prune_downloads(&self) {

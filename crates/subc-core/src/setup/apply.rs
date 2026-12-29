@@ -1500,10 +1500,8 @@ impl SetupBackend {
 
     fn finish_download_cache(&self, uninstall: bool) {
         if let Some(cache) = self.inventory.archive_cache() {
-            if uninstall {
+            if uninstall || self.finished_everything() {
                 cache.remove();
-            } else if self.finished_everything() {
-                cache.clear();
             }
         }
     }

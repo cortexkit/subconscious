@@ -475,6 +475,11 @@ pub fn validate_run_id(run_id: &str) -> Result<(), crate::tool_call::OpaqueField
     crate::tool_call::validate_opaque_field("run_id", run_id)
 }
 
+/// Check a scope's `agent_id`: an opaque token, like the ids beside it.
+pub fn validate_agent_id(agent: &str) -> Result<(), crate::tool_call::OpaqueFieldError> {
+    crate::tool_call::validate_opaque_field("agent_id", agent)
+}
+
 /// Check attribution using the agent token rule: 1–256 printable, non-space
 /// ASCII bytes. Errors name `on_behalf_of_agent`.
 pub fn validate_on_behalf_of_agent(agent: &str) -> Result<(), crate::tool_call::OpaqueFieldError> {

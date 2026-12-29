@@ -1818,12 +1818,10 @@ impl ScopeTable {
                 })?;
             }
             if let Some(agent) = &record.attributes.agent_id {
-                subc_protocol::tool_call::validate_opaque_field("agent_id", agent).map_err(
-                    |error| SyncRefusal {
-                        code: INVALID_CONTROL_BODY,
-                        message: error.to_string(),
-                    },
-                )?;
+                subc_protocol::scope::validate_agent_id(agent).map_err(|error| SyncRefusal {
+                    code: INVALID_CONTROL_BODY,
+                    message: error.to_string(),
+                })?;
             }
             if let Some(agent) = &record.attributes.on_behalf_of_agent {
                 subc_protocol::scope::validate_on_behalf_of_agent(agent).map_err(|error| {

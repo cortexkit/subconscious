@@ -80,6 +80,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Commands that run during an update on Linux.** The commands of a Fonso go on during an update, and the Fonso gets their result afterwards. Two cases differ: commands that run outside the sandbox end, and without a systemd user session, as in many containers, every update ends all of them. The Fonso hears that the command was cut off. If it doesn't run it again by itself, ask it in the chat.
 
+**An update on Windows takes a quarter of an hour, and the computer is busy.** With Settings protection on, the CortexKit service then reads its approved settings far too often, for some minutes also after each start of the computer. The update still goes through, so let it finish. The next version of CortexKit repairs this.
+
 **Updating from Alfonso on Windows, up to CortexKit 0.25.57.** When CortexKit opened Alfonso, the update ends at once with "The list of updates couldn't be downloaded. Check the network connection, then try again." The network is fine: the update doesn't find a program of Windows that it needs. Open a terminal and run `ck upgrade` once. From CortexKit 0.25.59 on, the button in Alfonso works.
 
 **Work that runs during your first update on Windows.** The update from CortexKit 0.25.47 or older ends the tool calls that are running at that moment. The Fonso notices and can try again. Later updates and restarts let them finish first.
@@ -103,6 +105,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **A proxy that changes.** Setup saves the proxy that it finds, and the saved one counts before your network settings. If your company changes its proxy, change it in CortexKit's settings, too, and restart CortexKit with `ck stack restart`. See [Save the proxy for CortexKit](./inspected-connections.md#save-the-proxy-for-cortexkit).
 
 **macOS asks whether "Connected Devices" or "ck-callosum" may find devices on local networks.** That's Connected Devices, the part of CortexKit that links your computers and phones, and at home it needs an "Allow" to find them directly. Other parts can ask, too, for example when your internet connection uses a proxy in your own network. The question shows their readable names. If you were asked with a name that begins with `ck-`, your answer still counts.
+
+**macOS asks whether "Alfonso Setup" may find devices on local networks.** If you installed with the Alfonso Setup app, macOS can show that name in the question for Alfonso itself, and in **System Settings → Privacy & Security → Local Network**. It is Alfonso, and it wants to reach your other computers directly. Your answer counts for Alfonso either way.
 
 ## Vault, keys and sign-ins
 

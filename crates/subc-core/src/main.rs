@@ -359,6 +359,16 @@ fn daemon_main(
         ),
         Err(error) => tracing::warn!(%error, "could not raise the open-file soft limit"),
     }
+    #[cfg(windows)]
+    match subc_os::process_priority::leave_background_priority() {
+        Ok((before, now)) if before == now => {}
+        Ok((before, now)) => tracing::info!(
+            ?before,
+            ?now,
+            "raised the priority that Task Scheduler gave the daemon; modules inherit it"
+        ),
+        Err(error) => tracing::warn!(%error, "could not raise the daemon's priority to normal"),
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .on_thread_start(|| {
             subc_os::protect_current_thread().expect("protect daemon runtime thread")

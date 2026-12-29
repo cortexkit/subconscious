@@ -618,168 +618,185 @@ async fn staged_scripted_post_dispatch_receipt_loss_failures_and_unrelated_evide
         NoColdReport,
         MissingRecord,
     ] {
-        let sandbox = tempfile::tempdir().unwrap();
-        let service = Script::new(sandbox.path(), 17);
-        let other_root = tempfile::tempdir_in(sandbox.path()).unwrap();
-        let alternate = Script::new(other_root.path(), 18);
-        let install = Installation::lock(service.image.clone()).unwrap();
-        let staged = sandbox.path().join("candidate");
-        fs::write(&staged, b"candidate").unwrap();
-        let candidate = Image::at(&staged).unwrap();
-        let digest = &candidate.digest;
-        let parent = async {
-            let pinned = install
-                .pin(&service.path, service.record.pid)
-                .await
-                .unwrap();
-            let root = tempfile::tempdir_in(sandbox.path()).unwrap();
-            let mut command = cli(root.path(), env!("CARGO_BIN_EXE_ck-under-test"));
-            command
-                .env("CK_FIXTURE_STAGED_POLL_WAIT_MS", "1500")
-                .env("CK_FIXTURE_STAGED_SERVING_WAIT_MS", "1500")
-                .env("SUBC_CONNECTION_FILE", &alternate.path);
-            let mut ck = pinned.start(command, &candidate).await.unwrap();
-            let approval = ck.approved(digest).await.unwrap();
-            assert_eq!(approval.attempt_id, ATTEMPT);
-            pinned.place(&mut ck, &approval, &staged).await.unwrap();
-            ck.commit().await.unwrap();
-            ck.terminal().await.unwrap()
-        };
-        let daemon = async {
-            original_read(&service, service.original()).await;
-            let mut socket = approve(&service, digest).await;
-            original_read(&service, service.original()).await;
-            let commit = request(&mut socket, 3, json!({"op":"daemon.commit_upgrade", "attempt_id":ATTEMPT, "executable_sha256":digest})).await;
-            assert_eq!(Image::at(&service.image).unwrap().digest, *digest);
-            let outbound = match evidence {
-                Rejected | Failed | Busy => {
-                    let (code, detail) = match evidence {
-                        Rejected => ("upgrade_executable_mismatch", json!({"attempt_id":ATTEMPT})),
-                        Failed => (
-                            "upgrade_failed",
-                            json!({"attempt_id":ATTEMPT, "stage":"exec"}),
-                        ),
-                        _ => (
-                            "upgrade_busy",
-                            json!({"attempt_id":ATTEMPT, "reason":"settings"}),
-                        ),
-                    };
-                    reply(
-                        &mut socket,
-                        &commit,
-                        FrameType::Error,
-                        json!({"code":code,"message":"scripted failure", "detail":detail}),
-                    )
-                    .await;
-                    assert!(read_frame(&mut socket).await.unwrap().is_none());
-                    original_read(&service, service.original()).await;
-                    std::future::pending::<()>().await;
-                    return;
-                }
-                UnattributedError => Some((
-                    FrameType::Error,
-                    json!({"code":"upgrade_failed","message":"unattributed failure","detail":{"stage":"exec"}}),
-                )),
-                BusyWithUpgrade => Some((
-                    FrameType::Error,
-                    json!({"code":"upgrade_busy","message":"scripted","detail":{"attempt_id":ATTEMPT,"reason":"upgrade"}}),
-                )),
-                UnfamiliarError => Some((
-                    FrameType::Error,
-                    json!({"code":"from_a_later_version","message":"scripted","detail":{"attempt_id":ATTEMPT}}),
-                )),
-                Receipt | Blocked | BlockedThenRunning | ForgottenModule | BadDigest
-                | MissingDigest | BadBuild => Some((FrameType::Response, receipt())),
-                _ => None,
-            };
-            // Publish the replacement record before letting ck start polling.
-            // The old listener no longer responds; an authentication timeout
-            // there would consume the fixture's shortened poll budget.
-            let next = loopback();
-            let mut record = service.record.clone();
-            record.endpoints = vec![endpoint(&next)];
-            record.daemon_id = [26; 16];
-            record.key = vec![27; 32];
-            if matches!(evidence, WrongColdId | NoColdReport) {
-                record.pid += 1;
-            }
-            if evidence == MissingRecord {
-                fs::remove_file(&service.path).unwrap();
-            } else {
-                write_atomic(&service.path, &record).unwrap();
-            }
-            if let Some((kind, body)) = outbound {
-                reply(&mut socket, &commit, kind, body).await;
-            }
-            drop(socket);
-            for earlier_polls in 0.. {
-                let mut poll = accept(&next, &record).await;
-                description(&mut poll, polled(&service, digest, evidence, earlier_polls)).await;
-                let complete = match evidence {
-                    Receipt | ReceiptLost | BusyWithUpgrade | UnfamiliarError => true,
-                    BlockedThenRunning => earlier_polls > 0,
-                    _ => false,
-                };
-                if complete {
-                    let roster = request(&mut poll, 2, json!({"op":"supervisor.list"})).await;
-                    reply(&mut poll, &roster, FrameType::Response, json!({"op":"supervisor.list", "modules":[{"module_id":"child", "state":"running", "live":true}]})).await;
-                }
-                // Polling is read-only. Another commit (or unrelated call)
-                // on any reconciliation connection fails the fixture. Linux
-                // resets a connection that ck closes with an answer unread.
-                match read_frame(&mut poll).await {
-                    Ok(None) => {}
-                    Err(FrameIoError::Io(error))
-                        if error.kind() == std::io::ErrorKind::ConnectionReset => {}
-                    other => panic!("ck sent more on a polling connection: {other:?}"),
-                }
-            }
-        };
-        let terminal = timeout(WAIT, async {
-            let mut daemon = std::pin::pin!(daemon);
-            tokio::select! {
-                result = parent => result,
-                () = &mut daemon => unreachable!("keep serving until ck exits"),
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("ck hung with {evidence:?}"));
-        let (phase, outcome, reason) = match evidence {
-            Receipt | ReceiptLost | BusyWithUpgrade | UnfamiliarError | BlockedThenRunning => {
-                ("health", "upgraded", None)
-            }
-            Rejected => ("commit", "rejected", Some("upgrade_executable_mismatch")),
-            Busy => ("commit", "rejected", Some("upgrade_busy")),
-            Failed => ("handover", "failed", Some("exec")),
-            Blocked => ("health", "failed", Some("blocked")),
-            _ => ("commit", "unknown", Some("upgrade_completion_unconfirmed")),
-        };
-        let serving = match evidence {
-            _ if outcome == "upgraded" => None,
-            Rejected | Busy | Failed => Some("original"),
-            BadDigest => Some("other"),
-            MissingDigest | MissingRecord => Some("unknown"),
-            _ => Some("candidate"),
-        };
-        assert_eq!(terminal.serving.as_deref(), serving, "{evidence:?}");
-        assert_eq!(
-            terminal.detail.as_deref(),
-            (evidence == Busy).then_some("settings")
-        );
-        assert_eq!(
-            (terminal.phase.as_str(), terminal.outcome.as_str()),
-            (phase, outcome),
-            "{evidence:?}"
-        );
-        result(&terminal, phase, outcome, reason, Some(ATTEMPT));
-        assert_eq!(Image::at(&service.image).unwrap().digest, *digest);
-        assert!(!staged.exists(), "parent must not undo the placement");
+        // The port of the other service is a free one of this computer, so a
+        // client of a test that ran before may still try it once. ck itself
+        // would do so in every run.
         assert!(
-            timeout(Duration::from_millis(30), alternate.listener.accept())
-                .await
-                .is_err()
+            left_the_other_service_alone(evidence).await
+                || left_the_other_service_alone(evidence).await,
+            "{evidence:?}: ck asked the service named in its environment"
         );
     }
+}
+
+/// Runs one upgrade against a scripted service. Answers whether nobody connected
+/// to a second service, which ck's environment names.
+async fn left_the_other_service_alone(evidence: Evidence) -> bool {
+    use Evidence::*;
+    let sandbox = tempfile::tempdir().unwrap();
+    let service = Script::new(sandbox.path(), 17);
+    let other_root = tempfile::tempdir_in(sandbox.path()).unwrap();
+    let alternate = Script::new(other_root.path(), 18);
+    let install = Installation::lock(service.image.clone()).unwrap();
+    let staged = sandbox.path().join("candidate");
+    fs::write(&staged, b"candidate").unwrap();
+    let candidate = Image::at(&staged).unwrap();
+    let digest = &candidate.digest;
+    let parent = async {
+        let pinned = install
+            .pin(&service.path, service.record.pid)
+            .await
+            .unwrap();
+        let root = tempfile::tempdir_in(sandbox.path()).unwrap();
+        let mut command = cli(root.path(), env!("CARGO_BIN_EXE_ck-under-test"));
+        command
+            .env("CK_FIXTURE_STAGED_POLL_WAIT_MS", "1500")
+            .env("CK_FIXTURE_STAGED_SERVING_WAIT_MS", "1500")
+            .env("SUBC_CONNECTION_FILE", &alternate.path);
+        let mut ck = pinned.start(command, &candidate).await.unwrap();
+        let approval = ck.approved(digest).await.unwrap();
+        assert_eq!(approval.attempt_id, ATTEMPT);
+        pinned.place(&mut ck, &approval, &staged).await.unwrap();
+        ck.commit().await.unwrap();
+        ck.terminal().await.unwrap()
+    };
+    let daemon = async {
+        original_read(&service, service.original()).await;
+        let mut socket = approve(&service, digest).await;
+        original_read(&service, service.original()).await;
+        let commit = request(
+            &mut socket,
+            3,
+            json!({"op":"daemon.commit_upgrade", "attempt_id":ATTEMPT, "executable_sha256":digest}),
+        )
+        .await;
+        assert_eq!(Image::at(&service.image).unwrap().digest, *digest);
+        let outbound = match evidence {
+            Rejected | Failed | Busy => {
+                let (code, detail) = match evidence {
+                    Rejected => ("upgrade_executable_mismatch", json!({"attempt_id":ATTEMPT})),
+                    Failed => (
+                        "upgrade_failed",
+                        json!({"attempt_id":ATTEMPT, "stage":"exec"}),
+                    ),
+                    _ => (
+                        "upgrade_busy",
+                        json!({"attempt_id":ATTEMPT, "reason":"settings"}),
+                    ),
+                };
+                reply(
+                    &mut socket,
+                    &commit,
+                    FrameType::Error,
+                    json!({"code":code,"message":"scripted failure", "detail":detail}),
+                )
+                .await;
+                assert!(read_frame(&mut socket).await.unwrap().is_none());
+                original_read(&service, service.original()).await;
+                std::future::pending::<()>().await;
+                return;
+            }
+            UnattributedError => Some((
+                FrameType::Error,
+                json!({"code":"upgrade_failed","message":"unattributed failure","detail":{"stage":"exec"}}),
+            )),
+            BusyWithUpgrade => Some((
+                FrameType::Error,
+                json!({"code":"upgrade_busy","message":"scripted","detail":{"attempt_id":ATTEMPT,"reason":"upgrade"}}),
+            )),
+            UnfamiliarError => Some((
+                FrameType::Error,
+                json!({"code":"from_a_later_version","message":"scripted","detail":{"attempt_id":ATTEMPT}}),
+            )),
+            Receipt | Blocked | BlockedThenRunning | ForgottenModule | BadDigest
+            | MissingDigest | BadBuild => Some((FrameType::Response, receipt())),
+            _ => None,
+        };
+        // Publish the replacement record before letting ck start polling.
+        // The old listener no longer responds; an authentication timeout
+        // there would consume the fixture's shortened poll budget.
+        let next = loopback();
+        let mut record = service.record.clone();
+        record.endpoints = vec![endpoint(&next)];
+        record.daemon_id = [26; 16];
+        record.key = vec![27; 32];
+        if matches!(evidence, WrongColdId | NoColdReport) {
+            record.pid += 1;
+        }
+        if evidence == MissingRecord {
+            fs::remove_file(&service.path).unwrap();
+        } else {
+            write_atomic(&service.path, &record).unwrap();
+        }
+        if let Some((kind, body)) = outbound {
+            reply(&mut socket, &commit, kind, body).await;
+        }
+        drop(socket);
+        for earlier_polls in 0.. {
+            let mut poll = accept(&next, &record).await;
+            description(&mut poll, polled(&service, digest, evidence, earlier_polls)).await;
+            let complete = match evidence {
+                Receipt | ReceiptLost | BusyWithUpgrade | UnfamiliarError => true,
+                BlockedThenRunning => earlier_polls > 0,
+                _ => false,
+            };
+            if complete {
+                let roster = request(&mut poll, 2, json!({"op":"supervisor.list"})).await;
+                reply(&mut poll, &roster, FrameType::Response, json!({"op":"supervisor.list", "modules":[{"module_id":"child", "state":"running", "live":true}]})).await;
+            }
+            // Polling is read-only. Another commit (or unrelated call)
+            // on any reconciliation connection fails the fixture. Linux
+            // resets a connection that ck closes with an answer unread.
+            match read_frame(&mut poll).await {
+                Ok(None) => {}
+                Err(FrameIoError::Io(error))
+                    if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+                other => panic!("ck sent more on a polling connection: {other:?}"),
+            }
+        }
+    };
+    let terminal = timeout(WAIT, async {
+        let mut daemon = std::pin::pin!(daemon);
+        tokio::select! {
+            result = parent => result,
+            () = &mut daemon => unreachable!("keep serving until ck exits"),
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("ck hung with {evidence:?}"));
+    let (phase, outcome, reason) = match evidence {
+        Receipt | ReceiptLost | BusyWithUpgrade | UnfamiliarError | BlockedThenRunning => {
+            ("health", "upgraded", None)
+        }
+        Rejected => ("commit", "rejected", Some("upgrade_executable_mismatch")),
+        Busy => ("commit", "rejected", Some("upgrade_busy")),
+        Failed => ("handover", "failed", Some("exec")),
+        Blocked => ("health", "failed", Some("blocked")),
+        _ => ("commit", "unknown", Some("upgrade_completion_unconfirmed")),
+    };
+    let serving = match evidence {
+        _ if outcome == "upgraded" => None,
+        Rejected | Busy | Failed => Some("original"),
+        BadDigest => Some("other"),
+        MissingDigest | MissingRecord => Some("unknown"),
+        _ => Some("candidate"),
+    };
+    assert_eq!(terminal.serving.as_deref(), serving, "{evidence:?}");
+    assert_eq!(
+        terminal.detail.as_deref(),
+        (evidence == Busy).then_some("settings")
+    );
+    assert_eq!(
+        (terminal.phase.as_str(), terminal.outcome.as_str()),
+        (phase, outcome),
+        "{evidence:?}"
+    );
+    result(&terminal, phase, outcome, reason, Some(ATTEMPT));
+    assert_eq!(Image::at(&service.image).unwrap().digest, *digest);
+    assert!(!staged.exists(), "parent must not undo the placement");
+    timeout(Duration::from_millis(30), alternate.listener.accept())
+        .await
+        .is_err()
 }
 
 #[test]

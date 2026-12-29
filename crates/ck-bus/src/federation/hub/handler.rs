@@ -21,7 +21,7 @@ use subc_protocol::{
         ManagementOperation, ManagementOperationKind, ModuleManifest, OperationDelivery,
         ProviderRole,
     },
-    session::HealthReport,
+    session::{HealthReport, HealthStatus},
     ModuleHelloAckBody, Principal,
 };
 
@@ -164,7 +164,9 @@ fn refuse(caller: Option<&Caller>, method: &str, who: &str) -> Option<HandlerOut
     ))
 }
 
-/// The local hub link, plus `leaf_grant_digest` for a paired computer this hub issued a
+/// The local hub link, plus `hub_setup_error` for a direct caller while the hub that should
+/// run here can't start: what to tell the person. It can name a folder of this computer, so
+/// other computers don't get it. Plus `leaf_grant_digest` for a paired computer this hub issued a
 /// leaf credential to: what its permissions would be in a credential issued now. Only
 /// that computer is told, and only about itself.
 fn status(area: &HubArea, leaf: &LeafArea, caller: Option<&Caller>) -> Option<HandlerOutcome> {
@@ -181,6 +183,11 @@ fn status(area: &HubArea, leaf: &LeafArea, caller: Option<&Caller>) -> Option<Ha
         );
     }
     let mut status = leaf.hub_status().to_json();
+    if caller.is_some_and(|caller| matches!(caller.principal, Some(Principal::Direct))) {
+        if let Some(error) = area.setup_failure() {
+            status["hub_setup_error"] = json!(error);
+        }
+    }
     if let Some(digest) =
         forwarded_computer(caller).and_then(|computer| area.leaf_grant_digest(&computer))
     {
@@ -393,7 +400,8 @@ impl<H: ModuleHandler> ModuleHandler for HubHandler<H> {
     }
 
     /// The wrapped answer, with the hub's `fed.` entries added to its metrics. Status,
-    /// detail and every existing metric are passed through unchanged.
+    /// detail and every existing metric are passed through unchanged. A hub that should run
+    /// here and can't start gives a report without a trouble of its own its sentence.
     async fn health(&self) -> HealthReport {
         let mut report = self.inner.health().await;
         let fed = self.area.health_metrics();
@@ -401,6 +409,11 @@ impl<H: ModuleHandler> ModuleHandler for HubHandler<H> {
             Some(Value::Object(metrics)) => metrics.extend(fed),
             Some(_) => {}
             None => report.metrics = Some(Value::Object(fed)),
+        }
+        if report.status == HealthStatus::Ok {
+            if let Some(error) = self.area.setup_failure() {
+                report.summary = Some(error);
+            }
         }
         report
     }

@@ -146,8 +146,9 @@ async fn path_launch(last_override: bool) {
     );
     let module = supervisor.spawn_async(spec).await.unwrap();
     let deadline = Instant::now() + Duration::from_secs(6);
-    while (!marker.exists() || module.status().unwrap().pid.is_none()) && Instant::now() < deadline
-    {
+    // The shell makes the file before it writes into it.
+    let written = || std::fs::read(&marker).is_ok_and(|text| !text.is_empty());
+    while (!written() || module.status().unwrap().pid.is_none()) && Instant::now() < deadline {
         if module.state().unwrap() == ModuleState::Failed {
             break;
         }

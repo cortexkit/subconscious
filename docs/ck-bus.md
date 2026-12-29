@@ -632,6 +632,10 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
     is up, when the hub changes and when this computer has no hub any more; a bridge that
     opened turns `signed_out` into `peer_away` until then. A ck-bus before 0.13.99 never
     sends it.
+    While the hub that should run on this computer can't start, a `Direct` caller also gets
+    `"hub_setup_error"`: one or two sentences for the person. They can name a folder of this
+    computer, so a paired computer doesn't get them. The health `summary` says the same. A
+    ck-bus before 0.13.115 sends neither.
 - Revocation is NATS state, never a vault delete. Three ordered steps, the
   foundation's four minus the dropped vault delete.
   1. Read `user_jwt_id` and the user public key from the census value. Add the user

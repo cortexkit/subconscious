@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.12
+
+- `--help` or `--manifest` whose reader stops early ends with one plain sentence instead of a crash report.
+
 ## 0.12.11
 
 - No change in behaviour: its dependencies are newer.

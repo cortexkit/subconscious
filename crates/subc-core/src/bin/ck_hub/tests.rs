@@ -951,6 +951,40 @@ async fn status_shows_linked_installed_computers_on_a_hub_without_a_generation()
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn status_says_why_the_hub_on_this_computer_does_not_start() {
+    let why = "The message hub on this computer can't start again, because its folder is full.";
+    for json in [false, true] {
+        let mut calls = Calls::default();
+        calls.expect(
+            "callosum",
+            "callosum.devices_read",
+            json!({}),
+            Ok(roster(self_hub(), "established")),
+        );
+        let mut failed = bus(None, "not_set_up");
+        failed["result"]["hub_setup_error"] = json!(why);
+        calls.sample(false, failed, registry(Some(OLD), "installed"));
+        calls.sample(
+            true,
+            bus(None, "not_set_up"),
+            registry(Some(OLD), "installed"),
+        );
+        let (result, out, err) = calls.run(Action::Status, json).await;
+        result.unwrap();
+        assert!(err.is_empty());
+        if json {
+            let out: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(out["computers"][0]["message"], why);
+        } else {
+            assert!(
+                out.contains(&format!("Desk (this computer) | {why}\n")),
+                "{out}"
+            );
+        }
+    }
+}
+
 fn unreachable_bus(not_connected: Value) -> Value {
     let mut bus = bus(Some(NEW), "unreachable");
     bus["result"]["not_connected"] = not_connected;

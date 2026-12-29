@@ -483,6 +483,8 @@ pub(super) struct BusStatus {
     /// as sent, so that a form this version doesn't know can't make the rest of
     /// the answer unreadable.
     not_connected: Option<Value>,
+    /// Why the hub that should run on this computer can't start, for the person.
+    hub_setup_error: Option<String>,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -1059,6 +1061,9 @@ fn apply_sample(
     if row.entorhinal_state == Some(RegistryState::JoinPending) {
         row.state = State::JoinPending;
         return;
+    }
+    if row.this_computer {
+        row.message = bus.as_ref().and_then(|bus| bus.hub_setup_error.clone());
     }
     let (new_hub_id, context) = match view {
         SampleView::Settled {

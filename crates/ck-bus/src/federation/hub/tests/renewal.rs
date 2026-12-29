@@ -75,6 +75,8 @@ impl Earlier {
             fs::create_dir_all(earlier.streams().join(stream)).unwrap();
             fs::write(earlier.streams().join(stream).join("meta.inf"), stream).unwrap();
         }
+        // A real server makes this folder, too, once its settings changed while it ran.
+        fs::create_dir_all(earlier.fixture.files.js_dir().join("ocsp")).unwrap();
         earlier.linked_to(PEER_FP);
         earlier
     }
@@ -678,12 +680,28 @@ async fn a_vault_that_is_locked_or_away_is_waited_for_before_anything_changes() 
             error.contains("If the vault is locked, unlock it"),
             "{error}"
         );
+        assert_eq!(told_why(area, Principal::Direct, "ck").await, error);
+        let fed = format!("fed-computer:{PEER_FP}");
+        let callosum = reserved("callosum").unwrap();
+        assert_eq!(told_why(area, callosum, &fed).await, "null");
 
         *vault.refuses.lock().unwrap() = None;
         vault.down.store(false, Ordering::SeqCst);
         earlier.finishes_after_a_running_server(area).await;
         earlier.assert_new_hub(area, Some("3")).await;
     }
+}
+
+/// What `ckbus.hub_status` tells this caller about a hub that can't start.
+async fn told_why(area: &Arc<HubArea>, principal: Principal, harness: &str) -> String {
+    let (leaf, _store_dir) = crate::federation::leaf::tests::test_area();
+    let request = json!({"method": "ckbus.hub_status", "params": {}});
+    let caller = caller(Some(principal), harness);
+    let Some(HandlerOutcome::Response(body)) = query(area, &leaf, Some(&caller), &request).await
+    else {
+        panic!("no hub status");
+    };
+    serde_json::from_slice::<Value>(&body).unwrap()["result"]["hub_setup_error"].to_string()
 }
 
 impl Earlier {

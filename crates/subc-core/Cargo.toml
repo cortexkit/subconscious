@@ -112,7 +112,8 @@ subc-daemon = { path = "../subc-daemon", version = "0.82.4" }
 cause-words = { git = "https://github.com/cortexkit/alfonso-rules", tag = "v0.37.0" }
 cortexkit-causes = "0.1.3"
 sentences = { git = "https://github.com/cortexkit/alfonso-rules", tag = "v0.37.0" }
-cortexkit-doctor = { version = "0.7.7", default-features = false }
+cortexkit-cli-output = "0.1.0"
+cortexkit-doctor = { version = "0.7.8", default-features = false }
 cortexkit-log = { version = "0.3.3" }
 cortexkit-paths = "0.1.1"
 cortexkit-release-index = { path = "../cortexkit-release-index", version = "0.3.6" }
@@ -172,7 +173,7 @@ cortexkit-windows-program-info = "0.1"
 
 [dev-dependencies]
 async-trait = "0.1"
-cortexkit-doctor-conformance = "=0.7.7"
+cortexkit-doctor-conformance = "=0.7.8"
 cortexkit-test-support = "0.1.3"
 portable-pty = "0.9"
 ratatui = { version = "0.30.2", default-features = false }

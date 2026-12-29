@@ -2,6 +2,7 @@
 
 use std::{env, error::Error, ffi::OsString, path::PathBuf, process};
 
+use cortexkit_cli_output::{outln, write_all};
 use mcp_stdio_adapter::{
     adapter::{AdapterHandler, ClaustrumCredentialResolver, CONNECTORS_LIST, CONNECTORS_WATCH},
     attestation::StartupAttestation,
@@ -62,11 +63,11 @@ async fn run() -> Result<()> {
     }
 
     if env::args_os().any(|arg| arg == "--version") {
-        println!("ck-mcp-stdio-adapter {}", env!("CARGO_PKG_VERSION"));
+        outln!("ck-mcp-stdio-adapter {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     if env::args_os().any(|arg| arg == "--help" || arg == "-h") {
-        println!("usage: ck-mcp-stdio-adapter --subc <connection-file>");
+        outln!("usage: ck-mcp-stdio-adapter --subc <connection-file>");
         return Ok(());
     }
 
@@ -113,7 +114,9 @@ fn manifest_json(manifest: ModuleManifest) -> Result<serde_json::Value> {
 }
 
 fn print_manifest(manifest: ModuleManifest) -> Result<()> {
-    println!("{}", serde_json::to_string(&manifest_json(manifest)?)?);
+    let mut text = serde_json::to_string(&manifest_json(manifest)?)?;
+    text.push('\n');
+    write_all(text.as_bytes())?;
     Ok(())
 }
 

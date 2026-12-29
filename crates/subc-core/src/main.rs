@@ -3,12 +3,13 @@
 
 use std::{ffi::OsString, path::PathBuf, process};
 
+use cortexkit_cli_output::{errln, outln, write_all};
 use cortexkit_log::{Config, SegmentRetention};
 
 fn main() {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if args == ["--causes"] {
-        print!("{}", subc_daemon::CAUSES_JSON);
+        print_required(subc_daemon::CAUSES_JSON);
         return;
     }
     // Upgrade executes exactly this standalone probe, even when the active
@@ -48,7 +49,15 @@ fn main() {
 }
 
 fn print_build_info() {
-    println!("{}", build_info());
+    print_required(&format!("{}\n", build_info()));
+}
+
+/// For a document that another program waits for.
+fn print_required(text: &str) {
+    if let Err(error) = write_all(text.as_bytes()) {
+        errln!("ck-subc: the output could not be written: {error}");
+        process::exit(1);
+    }
 }
 
 /// The version of this program. A test program can stand in for another one.
@@ -154,7 +163,7 @@ fn startup(args: &[OsString], resume_requested: bool) {
     // Scanned across all arguments rather than only the first, because the shape
     // someone types is a real invocation with the flag appended.
     if !resume_requested && args.iter().any(|arg| arg == "--version") {
-        println!("ck-subc {}", core_version());
+        outln!("ck-subc {}", core_version());
         return;
     }
     // PARSE-THEN-ACT: EVERY argument is settled before writing daemon state, not
@@ -197,7 +206,7 @@ fn startup(args: &[OsString], resume_requested: bool) {
             .iter()
             .any(|arg| arg == "--help" || arg == "-h" || arg == "help")
     {
-        println!(
+        outln!(
             "ck-subc {} — CortexKit service\n\n\
              Started by the service manager; reads its configuration\n\
              from subc.jsonc under the XDG config directory.\n\n\

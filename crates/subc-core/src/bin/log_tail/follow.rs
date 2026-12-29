@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use subc_core::cli_output::stdout_result;
+use subc_core::cli_output::{is_closed, stdout_result};
 use subc_daemon::log_reader::{app_log_options, NewestEntries};
 use tokio::time;
 
@@ -39,6 +39,9 @@ pub(crate) async fn follow_module_logs(
         }
         use std::io::Write as _;
         stdout_result(io::stdout().flush()).map_err(|error| CkError::Message(error.to_string()))?;
+        if is_closed() {
+            return Ok(());
+        }
     }
 }
 

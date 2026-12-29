@@ -173,7 +173,7 @@ fn main() -> Result<std::process::ExitCode, Box<dyn Error + Send + Sync>> {
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
     if args.first().is_some_and(|arg| arg == "--version") {
-        println!("ck-bus {}", env!("CARGO_PKG_VERSION"));
+        cortexkit_cli_output::outln!("ck-bus {}", env!("CARGO_PKG_VERSION"));
         return Ok(std::process::ExitCode::SUCCESS);
     }
     if let Some(status) = install::run(&args) {

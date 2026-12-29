@@ -1,19 +1,29 @@
 //! Checked stdout for operator commands, including setup's library renderers.
 
-use std::io::{self, Write};
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// A reader that closes early has consumed all the output it wants on every OS.
-pub fn stdout_result(result: io::Result<()>) -> io::Result<()> {
-    if result
-        .as_ref()
-        .is_err_and(|error| error.kind() == io::ErrorKind::BrokenPipe)
-    {
-        std::process::exit(0);
-    }
-    result
+static CLOSED: AtomicBool = AtomicBool::new(false);
+
+/// Whether nobody reads this command's output any more. Only a command that follows
+/// something stops then. Every other one goes on to its end: `ck upgrade | head -5` must
+/// not leave an update half done.
+pub fn is_closed() -> bool {
+    CLOSED.load(Ordering::Relaxed) || cortexkit_cli_output::is_closed()
 }
 
-/// Keep ordinary stdout errors visible without panicking on a closed pipe.
+/// A reader that closes early has all it wants, on every OS. That's no error.
+pub fn stdout_result(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
+            CLOSED.store(true, Ordering::Relaxed);
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+/// `print!` for `ck`, which Setup's screens can take over.
 pub fn print(args: std::fmt::Arguments<'_>) {
     if crate::setup::presentation::is_listening() {
         let rendered = args.to_string();
@@ -22,9 +32,7 @@ pub fn print(args: std::fmt::Arguments<'_>) {
         }
         return;
     }
-    if let Err(error) = stdout_result(io::stdout().lock().write_fmt(args)) {
-        panic!("failed printing to stdout: {error}");
-    }
+    cortexkit_cli_output::out!("{args}");
 }
 
 macro_rules! checked_println {

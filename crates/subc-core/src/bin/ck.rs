@@ -9,7 +9,7 @@ use subc_core::cli_output::stdout_result;
 use subc_core::setup;
 
 // A reader may stop after the first line (for example, `ck health | head -1`).
-// Treat that as successful consumption, not a panic from std's print macros.
+// The command then goes on without output, instead of a panic from std's print macros.
 macro_rules! print {
     ($($arg:tt)*) => {{
         subc_core::cli_output::print(format_args!($($arg)*));
@@ -118,7 +118,12 @@ use subc_transport::{
 use tokio::net::TcpStream;
 use tokio::time;
 
-const AUTH_DEADLINE: Duration = Duration::from_secs(2);
+/// The service is there once the connection stands. On a small computer that starts all its
+/// modules at once, it can need several seconds for its first answer. A Setup that gives up
+/// then stops halfway for nothing.
+const AUTH_DEADLINE: Duration = Duration::from_secs(20);
+/// From here on a person is told what `ck` waits for.
+const AUTH_NOTICE: Duration = Duration::from_secs(3);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const DASHBOARD_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const CONTROL_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -5378,7 +5383,17 @@ mod tests {
             assert_eq!(CkError::rejected_frame(b"not JSON").to_string(), "not JSON");
         }
 
+        #[tokio::test]
+        async fn a_service_that_answers_after_seconds_is_waited_for() {
+            connected_pair_after(Duration::from_millis(2_500)).await;
+        }
+
         async fn connected_pair() -> (CkClient, TcpStream) {
+            connected_pair_after(Duration::ZERO).await
+        }
+
+        /// `busy`: how long the service needs before it answers the handshake.
+        async fn connected_pair_after(busy: Duration) -> (CkClient, TcpStream) {
             let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
                 .await
                 .unwrap();
@@ -5401,6 +5416,7 @@ mod tests {
             };
             let server = tokio::spawn(async move {
                 let (mut stream, _) = listener.accept().await.unwrap();
+                time::sleep(busy).await;
                 authenticate_server(
                     &mut stream,
                     &info.key,

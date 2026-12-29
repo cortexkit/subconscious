@@ -3,6 +3,9 @@
 ## 0.25.64
 
 - `ck module list` stops calling a module failing as soon as it replies again. After a busy start it went on saying "no replies" for two minutes.
+- `ck upgrade | head`, or any other command whose reader stops early, goes on to its end. Until now `ck` ended at that point, also in the middle of an update or of Setup.
+- `ck` waits up to 20 seconds for a busy service, instead of two, and says so. On a small Windows computer, a second Setup right after the first one could stop with "This part could not be installed", because the service was starting all its modules.
+- `ck hub move` back to a computer that was the hub before works. Until now its hub never started, all computers stayed on "waiting for the new hub", and nothing said why. `ck hub status` now shows the reason when a hub can't start.
 
 ## 0.25.63
 

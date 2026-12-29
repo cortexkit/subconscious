@@ -29,6 +29,9 @@ const EARLIER_DIR: &str = "earlier";
 const INBOX_PREFIX: &str = "HUB_INBOX_";
 /// NATS puts this folder under its `store_dir`.
 const NATS_JETSTREAM: &str = "jetstream";
+/// Where NATS keeps certificate status answers, beside its streams. It makes the folder when
+/// it reads changed settings for the first time, so nearly every hub has it.
+const NATS_CERTIFICATE_STATUS: &str = "ocsp";
 /// Where NATS prepares a snapshot, beside the accounts. It empties the folder at each start.
 const NATS_SNAPSHOT_STAGING: &str = ".snap-staging";
 const NATS_STREAMS: &str = "streams";
@@ -104,10 +107,10 @@ fn streams_dir(js_dir: &Path, hub_account: &str) -> Result<Option<PathBuf>, Stri
     }
     let mut found = false;
     for name in folders(js_dir)? {
-        if name != NATS_JETSTREAM {
+        if name != NATS_JETSTREAM && name != NATS_CERTIFICATE_STATUS {
             return Err(unknown(js_dir, format!("unexpected folder {name:?}")));
         }
-        found = true;
+        found |= name == NATS_JETSTREAM;
     }
     if !found {
         return Ok(None);
@@ -206,6 +209,8 @@ mod tests {
             let msgs = self.streams().join(name).join("msgs");
             fs::create_dir_all(&msgs).unwrap();
             fs::write(msgs.join("1.blk"), name).unwrap();
+            // As a real server leaves it.
+            fs::create_dir_all(self.js_dir().join("ocsp")).unwrap();
         }
 
         fn set_aside(&self) -> Result<usize, String> {
@@ -264,8 +269,10 @@ mod tests {
     fn a_hub_that_never_stored_anything_has_nothing_to_set_aside() {
         let hub = Hub::new();
         assert_eq!(hub.set_aside(), Ok(0));
-        fs::create_dir_all(hub.js_dir()).unwrap();
-        assert_eq!(hub.set_aside(), Ok(0));
+        for dir in [hub.js_dir(), hub.js_dir().join("ocsp")] {
+            fs::create_dir_all(dir).unwrap();
+            assert_eq!(hub.set_aside(), Ok(0));
+        }
         assert!(!hub.hub_dir().join("earlier").exists());
     }
 

@@ -354,12 +354,11 @@ fn windows_wait_for_fixture_members(
     let expected: BTreeSet<_> = expected_pids.iter().copied().collect();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let actual: BTreeSet<_> = target
+        // No list is an answer, too: the job may change while it's read.
+        let actual = target
             .process_ids()
-            .expect("fixture job PID list")
-            .into_iter()
-            .collect();
-        if actual == expected {
+            .map(|pids| pids.into_iter().collect::<BTreeSet<_>>());
+        if actual.as_ref() == Some(&expected) {
             return;
         }
         assert!(

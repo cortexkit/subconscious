@@ -2,6 +2,7 @@
 
 ## 0.1.102
 
+- On Windows, `process_priority::leave_background_priority` raises a process that Task Scheduler started below normal to the processor, disk and memory priority of an ordinary program.
 - On macOS and Linux, the service can raise the open-file limit inherited by its modules without changing the system's hard limit.
 
 ## 0.1.101

@@ -146,6 +146,8 @@ pub use running_programs::{running_programs, RunningProgram};
 #[cfg(windows)]
 mod known_folder;
 #[cfg(windows)]
+pub mod process_priority;
+#[cfg(windows)]
 pub use known_folder::roaming_app_data;
 pub mod launch_nonce;
 pub mod local_peer;

@@ -1339,12 +1339,12 @@ fn legacy_definitions(
         RuntimePlatform::Macos => {
             let previous = without_macos_process_type(desired);
             let old = previous.replace("<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>10</integer>", "");
-            definitions.push(previous);
             definitions.push(old.replace(
                 &format!("<key>ExitTimeOut</key><integer>{DAEMON_STOP_TIMEOUT_SECS}</integer>"),
                 "",
             ));
             definitions.push(old);
+            definitions.push(previous);
         }
         RuntimePlatform::Windows => {
             if let (Some(start), Some(end)) =

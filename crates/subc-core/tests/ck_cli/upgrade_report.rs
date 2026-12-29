@@ -259,17 +259,13 @@ fn report_keeps_eligible_rows_and_held_components_without_touching_the_install()
             ("claustrum", "version_unknown"),
         ]
     );
-    let signature = base64::engine::general_purpose::STANDARD
-        .decode(&index.signature)
-        .unwrap();
     let preimage = format!(
         concat!(
-            r#"{{"index_signature_sha256":"{}","rows":["#,
+            r#"{{"rows":["#,
             r#"{{"finish":"module_restart","from":null,"id":"aft","targets":[{{"label":"ck-aft","sha256":"{}"}}],"to":"v0.55.2"}},"#,
             r#"{{"finish":"module_restart","from":"{}","id":"claustrum","targets":[{{"label":"ck-claustrum","sha256":"{}"}}],"to":"0.9.0"}},"#,
-            r#"{{"finish":"service_restart","from":"0.17.9","id":"core","targets":[{{"label":"ck","sha256":"{}"}}],"to":"0.17.11"}}],"schema":"ck.upgrade.plan/v1"}}"#,
+            r#"{{"finish":"service_restart","from":"0.17.9","id":"core","targets":[{{"label":"ck","sha256":"{}"}}],"to":"0.17.11"}}],"schema":"ck.upgrade.plan/v2"}}"#,
         ),
-        sha256_hex(&signature),
         "aa".repeat(32),
         VAULT_VERSION,
         "bb".repeat(32),

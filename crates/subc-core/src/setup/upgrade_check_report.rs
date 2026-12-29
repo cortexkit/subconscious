@@ -5,7 +5,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use subc_control::{
@@ -175,17 +174,11 @@ pub(super) fn describe_plan(
     // in part: a panic here would leave the daemon with no report at all.
     let (updates, digest_targets) = planned_updates(plan, observed, discovered, metadata, index)
         .map_err(|message| ("check_refused", message))?;
-    let signature = STANDARD.decode(&index.signature).map_err(|error| {
-        (
-            "signature_invalid",
-            format!("index signature is not base64: {error}"),
-        )
-    })?;
     let labels = digest_targets
         .iter()
         .map(|targets| targets.iter().map(|target| target.label).collect())
         .collect();
-    let preimage = digest_preimage(&signature, &updates, digest_targets);
+    let preimage = digest_preimage(&updates, digest_targets);
     Ok(Planned {
         digest: format!("{:x}", Sha256::digest(preimage)),
         updates,
@@ -517,11 +510,11 @@ struct DigestRow<'a> {
     targets: Vec<DigestTarget<'a>>,
 }
 
-fn digest_preimage(
-    signature: &[u8],
-    updates: &[UpgradeCheckRow],
-    targets: Vec<Vec<DigestTarget<'_>>>,
-) -> Vec<u8> {
+/// What a person's yes to a plan covers: the versions and the exact files of the
+/// parts that it changes, whose digests come from the signed list. The list as a
+/// whole stays out. Every release of any part renews it, so a plan that is still
+/// the same would be refused as out of date.
+fn digest_preimage(updates: &[UpgradeCheckRow], targets: Vec<Vec<DigestTarget<'_>>>) -> Vec<u8> {
     let rows: Vec<_> = updates
         .iter()
         .zip(targets)
@@ -534,8 +527,7 @@ fn digest_preimage(
         })
         .collect();
     let envelope = serde_json::json!({
-        "schema": "ck.upgrade.plan/v1",
-        "index_signature_sha256": format!("{:x}", Sha256::digest(signature)),
+        "schema": "ck.upgrade.plan/v2",
         "rows": rows,
     });
     subc_config::canonical_json(&envelope).expect("plan digest contains only strings and nulls")

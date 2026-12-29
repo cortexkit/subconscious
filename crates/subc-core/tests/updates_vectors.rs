@@ -424,10 +424,10 @@ async fn record(root: &Path) -> BTreeMap<&'static str, Vec<u8>> {
     // Spell out the RFC 8785 canonical JSON preimage independently of the
     // production encoder. The current catalog is refreshed by the program update.
     let preimage = format!(concat!(
-        r#"{{"index_signature_sha256":"{}","rows":[{{"finish":"module_restart","from":"1.0.0","id":"plexus","targets":["#,
+        r#"{{"rows":[{{"finish":"module_restart","from":"1.0.0","id":"plexus","targets":["#,
         r#"{{"label":"ck-plexus","sha256":"{}"}},{{"label":"ck-plexus-admin","sha256":"{}"}},"#,
-        r#"{{"label":"ck-plexus-catalog","sha256":"{}"}}],"to":"2.0.0"}}],"schema":"ck.upgrade.plan/v1"}}"#,
-    ), sha256(&signature), "aa".repeat(32), "bb".repeat(32), "cc".repeat(32)).into_bytes();
+        r#"{{"label":"ck-plexus-catalog","sha256":"{}"}}],"to":"2.0.0"}}],"schema":"ck.upgrade.plan/v2"}}"#,
+    ), "aa".repeat(32), "bb".repeat(32), "cc".repeat(32)).into_bytes();
     assert_eq!(
         report.plan_digest.as_deref(),
         Some(sha256(&preimage).as_str())

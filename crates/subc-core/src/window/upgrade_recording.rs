@@ -972,12 +972,13 @@ impl Recording {
                 }
             }
         }
-        if !self
-            .metadata
-            .changes
-            .iter()
-            .any(|item| item.state == ChangeState::Done)
-        {
+        // A newer release list alone gives the person nothing to undo. With a record of it, the
+        // next undo would restart everything to put back a list, instead of reaching the update
+        // before this one.
+        if !self.metadata.changes.iter().any(|item| {
+            item.state == ChangeState::Done
+                && !matches!(item.action, ChangeAction::ReleaseIndex { .. })
+        }) {
             let directory = self.locked.directory().to_owned();
             let aside = directory.join("aside");
             if paths::info(&aside)?.is_some() {

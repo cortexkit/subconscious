@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.30
+
+- `ListedKey.removed`: a person took this approval key off the list. Its state is `waits`, so earlier readers know that it can't approve.
+
 ## 0.40.29
 
 - Module manifests can declare capability tags by tool name. Readers drop bad entries without discarding the other tags or refusing the module.

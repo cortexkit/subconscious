@@ -2,7 +2,7 @@ use std::{
     fmt, fs,
     path::{Path, PathBuf},
     process::{self, Command},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::Ordering,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 

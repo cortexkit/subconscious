@@ -419,27 +419,29 @@ async fn approver_read_matches_take_over_and_notices_follow_waiting_key_decision
 
         settle_waiting(&fixture, &no, false).await;
         let only_yes = fixture.read_after(&taken).await;
-        assert_eq!(
-            only_yes.keys,
-            [ListedKey::new(
-                yes.clone(),
-                ApproverKind::Local,
-                ListedState::Taken
-            )]
-        );
+        let mut refused = ListedKey::new(no.clone(), ApproverKind::Local, ListedState::Waits);
+        refused.removed = true;
+        let mut listed = vec![
+            ListedKey::new(yes.clone(), ApproverKind::Local, ListedState::Taken),
+            refused,
+        ];
+        listed.sort_by(|a, b| a.key.cmp(&b.key));
+        assert_eq!(only_yes.keys, listed);
         if capable {
             fixture.notice(&only_yes).await;
         } else {
             fixture.quiet();
         }
 
-        assert_eq!(
-            fixture
-                .call(json!(EndRequest::new(EndWhat::Key(yes))))
-                .await
-                .unwrap()["removed"],
-            1
-        );
+        for key in [yes, no] {
+            assert_eq!(
+                fixture
+                    .call(json!(EndRequest::new(EndWhat::Key(key))))
+                    .await
+                    .unwrap()["removed"],
+                1
+            );
+        }
         assert_eq!(fixture.read_after(&only_yes).await, empty);
         fixture.quiet();
     }

@@ -128,6 +128,7 @@ fn text(list: &ApproverList) -> String {
                 }
             }
             "waiting" => text.push_str(" · waits for your permission"),
+            "removed" => text.push_str(" · may not approve"),
             _ => text.push_str(" · approval status unknown"),
         }
         let _ = writeln!(text, "\n  ID: {}", terminal_safe_string(&row.id));
@@ -145,7 +146,8 @@ mod tests {
             {"id":"two", "device":{"id":"b", "name":"Studio", "kind":"computer"}, "state":"waiting"},
             {"id":"three", "device":{"id":"c", "name":"Studio", "kind":"computer"}, "state":"future_state"},
             {"id":"four", "device":{"id":"d"}, "state":"taken", "this_computer":true},
-            {"id":"five", "device":{"id":"e"}, "state":"waiting"}
+            {"id":"five", "device":{"id":"e"}, "state":"waiting"},
+            {"id":"six", "device":{"id":"f", "name":"Willow", "kind":"phone"}, "state":"removed"}
         ]}), ApproverOp::List).unwrap()
     }
 
@@ -158,6 +160,7 @@ mod tests {
         assert!(text.contains("Studio · computer · approval status unknown\n"));
         assert!(text.contains("This computer · may approve\n"));
         assert!(text.contains("Unnamed device · waits for your permission\n"));
+        assert!(text.contains("Willow · phone · may not approve\n"));
         assert!(!text.contains('\u{1b}'));
     }
 

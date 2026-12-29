@@ -2,6 +2,7 @@
 
 ## 0.52.39
 
+- `ApproverRow.state` can be `removed`.
 - Add the client wire types for `approver.list` and `approver.decide`.
 
 ## 0.52.38

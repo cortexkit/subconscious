@@ -458,7 +458,7 @@ fn download_checked(
                 addresses,
                 &expected,
                 archive,
-                Some(stop),
+                Some(&|| stop.load(Ordering::Relaxed)),
                 &mut said,
             )
         };

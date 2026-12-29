@@ -185,6 +185,10 @@ pub struct ListedKey {
     pub device_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pairing_id: Option<String>,
+    /// A person took this key off the list. It has the state [`ListedState::Waits`], but the
+    /// service asks about it only when the owner wants to allow it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
 }
 
 impl ListedKey {
@@ -195,6 +199,7 @@ impl ListedKey {
             state,
             device_key: None,
             pairing_id: None,
+            removed: false,
         }
     }
 }

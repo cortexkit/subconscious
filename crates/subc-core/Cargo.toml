@@ -1,6 +1,6 @@
 [package]
 name = "subc-core"
-version = "0.25.66"
+version = "0.25.67"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -145,7 +145,7 @@ subc-jsonc = { path = "../subc-jsonc", version = "0.1.9" }
 terminal_size = "0.4"
 subc-os = { path = "../subc-os", version = "0.1.102" }
 subc-presence = { path = "../subc-presence", version = "0.2.18" }
-subc-protocol = { path = "../subc-protocol", version = "0.40.29" }
+subc-protocol = { path = "../subc-protocol", version = "0.40.30" }
 subc-transport = { path = "../subc-transport", version = "0.20.6" }
 subc-uptime = { path = "../subc-uptime", version = "0.1.1" }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "io-util", "sync", "time", "process", "signal"] }
@@ -183,7 +183,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 subc-daemon = { path = "../subc-daemon", version = "0.82.8", features = ["test-support"] }
 # Keep required-feature CLI fixture targets enabled for integration tests.
-subc-core = { path = ".", version = "0.25.66", features = ["test-support"] }
+subc-core = { path = ".", version = "0.25.67", features = ["test-support"] }
 vt100 = "0.15"
 
 [target.'cfg(windows)'.dev-dependencies]

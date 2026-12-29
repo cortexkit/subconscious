@@ -1,7 +1,7 @@
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
-    sync::{atomic::Ordering, Arc, MutexGuard},
+    sync::{Arc, MutexGuard},
     time::Duration,
 };
 

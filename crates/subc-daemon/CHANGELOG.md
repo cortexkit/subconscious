@@ -2,6 +2,7 @@
 
 ## 0.82.8
 
+- A device that a person took off the approval list or refused stays there as `removed` and can be allowed again.
 - Update the release index dependency to read indexes with an optional archive fallback URL.
 - Local clients can see which devices may approve here, ask to allow a waiting device, or remove a device from the approval list.
 - `config.safety_question`: one of the lines that hold at every level says "settings", no longer "settings files".

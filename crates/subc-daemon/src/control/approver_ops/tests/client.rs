@@ -326,10 +326,8 @@ async fn approver_client_removal_refuses_later_proof_and_survives_restart() {
     observe_owner(&restarted, LOCAL, true);
     assert_eq!(list(&restarted).await, current);
     assert_eq!(check(&owner, OFFERED + 2), Err(Judgement::UnknownKey));
-    assert_eq!(
-        call(&restarted, LOCAL, decide(&id, true, &current.revision)).await,
-        Err(client::ID_UNKNOWN.into())
-    );
+    let row = current.keys.iter().find(|row| row.id == id).unwrap();
+    assert_eq!(row.state, "removed");
 }
 
 #[tokio::test]
@@ -449,13 +447,13 @@ async fn approver_client_vectors_are_handler_bodies() {
         .as_array()
         .unwrap()
         .iter()
-        .all(|row| row["id"] != yes));
+        .any(|row| row["id"] == yes && row["state"] == "removed"));
     let revision = removed["revision"].as_str().unwrap();
 
     let mut vault = key(5).0;
     vault.kind = ApproverKind::Vault;
     let vault_id = key(5).1;
-    let unknown = decide(&yes, false, revision);
+    let unknown = decide(&vault_id, false, revision);
     let stale = decide(&unanswered, true, current);
     let protected = decide(&here, false, revision);
     for (name, request, code) in [

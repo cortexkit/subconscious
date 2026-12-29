@@ -41,7 +41,7 @@ pub struct ApproverList {
 pub struct ApproverRow {
     pub id: String,
     pub device: ApproverDevice,
-    /// Currently `taken` or `waiting`. Readers can keep other states as text.
+    /// Currently `taken`, `waiting` or `removed`. Readers can keep other states as text.
     pub state: String,
     #[serde(default, skip_serializing_if = "is_false")]
     pub this_computer: bool,

@@ -83,9 +83,9 @@ sha2 = "0.10"
 subtle = "2"
 subc-config = { path = "../subc-config", version = "0.2.20" }
 subc-control = { path = "../subc-control", version = "0.52.39" }
-subc-jsonc = { path = "../subc-jsonc", version = "0.1.8" }
+subc-jsonc = { path = "../subc-jsonc", version = "0.1.9" }
 subc-os = { path = "../subc-os", version = "0.1.102", features = ["tokio"] }
-subc-protocol = { path = "../subc-protocol", version = "0.40.29" }
+subc-protocol = { path = "../subc-protocol", version = "0.40.30" }
 subc-transport = { path = "../subc-transport", version = "0.20.6" }
 subc-uptime = { path = "../subc-uptime", version = "0.1.1" }
 tokio = { version = "1", features = ["fs", "net", "rt-multi-thread", "macros", "io-util", "sync", "time", "process", "signal"] }

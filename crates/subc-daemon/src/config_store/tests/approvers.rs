@@ -97,7 +97,7 @@ fn approver_question_cannot_take_a_removed_reoffered_or_repaired_key() {
 }
 
 #[test]
-fn approver_question_refusal_removes_key_until_new_offer_and_yes_is_durable() {
+fn approver_question_refusal_takes_key_off_until_new_offer_and_yes_is_durable() {
     let rig = Rig::new();
     let mut store = rig.open(true);
     take_over(&mut store, vec![]);
@@ -113,7 +113,12 @@ fn approver_question_refusal_removes_key_until_new_offer_and_yes_is_durable() {
     let mut store = rig.open(true);
     assert_eq!(waiting(&mut store).identity(), asked.identity());
     assert_eq!(store.answer_waiting_key(&asked, false), Ok(true));
-    assert!(take_over(&mut store, vec![]).keys.is_empty());
+    let refused = take_over(&mut store, vec![]).keys;
+    assert_eq!(refused.len(), 1);
+    assert!(refused[0].removed);
+    assert_eq!(refused[0].state, ListedState::Waits);
+    let list = store.body().unwrap().approvers.as_ref().unwrap();
+    assert!(WaitingKey::new(list, &refused[0].key).is_none());
     assert_eq!(store.answer_waiting_key(&asked, true), Ok(false));
     assert_eq!(
         store.offer_approver(key, |_| false, 10),
@@ -174,6 +179,111 @@ fn approver_client_approval_time_is_compatible_with_older_sealed_readers() {
     let row = &store.list_approvers(ApproverOp::List).unwrap().keys[0];
     assert_eq!(row.state, "taken");
     assert_eq!(row.since_ms, None, "an offer date is not an approval date");
+}
+
+/// Taking a device off the list can be a mistake, so the person can allow it again.
+#[test]
+fn approver_client_can_allow_a_removed_device_again() {
+    use subc_control::approver::ApproverOp;
+
+    let rig = Rig::new();
+    let mut store = rig.open(true);
+    take_over(&mut store, vec![phone(2, 2), phone(4, 4)]);
+    let list = store.list_approvers(ApproverOp::List).unwrap();
+    let id = list.keys[0].id.clone();
+    let before = crate::config_store::wall_time_ms();
+    let removed = store.decide_approver(&id, false, &list.revision).unwrap();
+    assert!(removed.waiting.is_none());
+    assert!(removed.changed.is_some());
+    let row = &removed.list.keys[0];
+    assert_eq!(
+        (row.id.as_str(), row.state.as_str()),
+        (id.as_str(), "removed")
+    );
+    assert!(row.since_ms.unwrap() >= before);
+    let counts = store.body().unwrap().approvers.as_ref().unwrap().counts();
+    assert_eq!((counts.taken, counts.waiting), (1, 0));
+    // Again changes nothing, not even the time.
+    let again = store
+        .decide_approver(&id, false, &removed.list.revision)
+        .unwrap();
+    assert!(again.changed.is_none());
+    assert_eq!(again.list, removed.list);
+    drop(store);
+
+    let mut store = rig.open(true);
+    let asked = store
+        .decide_approver(&id, true, &removed.list.revision)
+        .unwrap()
+        .waiting
+        .expect("only the owner's wish asks about it");
+    assert_eq!(store.answer_waiting_key(&asked, false), Ok(true));
+    let list = store.list_approvers(ApproverOp::List).unwrap();
+    assert_eq!(list.keys[0], removed.list.keys[0]);
+    assert_eq!(store.answer_waiting_key(&asked, true), Ok(true));
+    assert_eq!(
+        store.list_approvers(ApproverOp::List).unwrap().keys[0].state,
+        "taken"
+    );
+}
+
+/// Pairing or registering a device anew is a new start.
+#[test]
+fn approver_removed_device_starts_anew_and_leaves_with_its_pairing() {
+    for action in ["offer", "pair", "end"] {
+        let rig = Rig::new();
+        let mut store = rig.open(true);
+        take_over(&mut store, vec![phone(2, 2)]);
+        let id = take_over(&mut store, vec![]).keys[0].key.clone();
+        let revision = store
+            .list_approvers(subc_control::approver::ApproverOp::List)
+            .unwrap()
+            .revision;
+        store.decide_approver(&id, false, &revision).unwrap();
+        match action {
+            "offer" => {}
+            "pair" => pairing(&mut store, 2, 100),
+            _ => assert_eq!(store.end_approver(EndWhat::Key(id)), Ok(1)),
+        }
+        if action != "offer" {
+            assert!(take_over(&mut store, vec![]).keys.is_empty(), "{action}");
+        }
+        let state = store.offer_approver(phone(2, 2), |_| false, 101);
+        let expected = if action == "pair" {
+            ListedState::Taken
+        } else {
+            ListedState::Waits
+        };
+        assert_eq!(state, Ok(expected), "{action}");
+        assert!(!take_over(&mut store, vec![]).keys[0].removed, "{action}");
+    }
+}
+
+/// Removed devices must not keep a new one off a full list.
+#[test]
+fn approver_offer_replaces_the_oldest_removed_key_of_a_full_list() {
+    let rig = Rig::new();
+    let mut store = rig.open(true);
+    let all = approver::KEYS_MAX as u8;
+    take_over(&mut store, (1..=all).map(|n| phone(n, n)).collect());
+    let new = || phone(all + 1, all + 1);
+    assert_eq!(
+        store.offer_approver(new(), |_| false, 10),
+        Err(approver::LIST_FULL)
+    );
+    let list = store
+        .list_approvers(subc_control::approver::ApproverOp::List)
+        .unwrap();
+    store
+        .decide_approver(&list.keys[5].id, false, &list.revision)
+        .unwrap();
+    assert_eq!(
+        store.offer_approver(new(), |_| false, 10),
+        Ok(ListedState::Waits)
+    );
+    let keys = take_over(&mut store, vec![]).keys;
+    assert_eq!(keys.len(), approver::KEYS_MAX);
+    assert!(keys.iter().all(|key| key.key != list.keys[5].id));
 }
 
 /// An older Connected Devices didn't record whether the vault holds its key.

@@ -202,6 +202,9 @@ pub(crate) fn settings_yes(
     if last_used_ms.is_some_and(|last| statement.issued_at_ms <= last) {
         return Err(Judgement::Settings(settings::Refusal::Time));
     }
+    if key.removed_ms.is_some() {
+        return Err(Judgement::UnknownKey);
+    }
     if key.state != ListedState::Taken {
         return Err(Judgement::WaitingKey);
     }

@@ -16,7 +16,7 @@ There are two ways, and both install the same: the app **Alfonso Setup**, or one
 
 ## Install with Alfonso Setup
 
-1. Download [Alfonso Setup for Apple silicon](https://github.com/cortexkit/alfonso-desktop/releases/latest/download/alfonso-setup-darwin-arm64.zip) and open the ZIP.
+1. Download [Alfonso Setup for Apple silicon](https://cortexkit.io/download/alfonso-setup-darwin-arm64.zip) and open the ZIP.
 2. Open **Alfonso Setup**. macOS asks whether you want to open an app from the internet: press **Open**.
 3. Follow the steps.
 

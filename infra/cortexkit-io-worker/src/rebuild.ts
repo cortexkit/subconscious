@@ -25,7 +25,7 @@ import { validRestore, type RestoreDeclaration } from "./restore";
 import { validFormats, validStores, type NamedFormats, type StoreFormats } from "./stores";
 import { zipMemberDigestFromSource, type ZipMemberSource } from "./zip-member";
 import { GitHubSilent, patientFetch } from "./patient-fetch";
-import { FileCopies } from "./files";
+import { FileCopies, type SetupFiles } from "./files";
 
 export const KV_BUNDLE = "index.bundle";
 export const KV_REFUSALS = "refusals.json";
@@ -59,7 +59,7 @@ const KV_LEGACY_SIG = "index.json.sig";
 // alone took the whole time, so each run got through only one archive.
 const MAX_RUN_MS = 20_000;
 const MAX_NEW_ARCHIVE_BYTES_PER_RUN = 256 * 1024 * 1024;
-const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
+export const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
 const VERIFIED_ASSET_PREFIX = "verified-asset.v1.";
 const DEFERRED = Symbol("deferred rebuild");
 const MAX_RELEASE_CANDIDATES = 3;
@@ -67,6 +67,7 @@ const MAX_RELEASE_CANDIDATES = 3;
 export interface IndexBundle {
   body: string;
   sig: string;
+  setup?: SetupFiles;
 }
 
 export interface ReleaseIndex {
@@ -85,6 +86,8 @@ export interface Refusal {
 }
 
 export type RebuildResult = { ok: true; continuation?: boolean } | { ok: false; error: string };
+type IngestResult = Exclude<ComponentResult, { kind: "ok" }>
+  | { kind: "ok"; entry: ComponentEntry; release: GitHubRelease };
 
 /**
  * Opening a GitHub issue on the refused component's repository (once per
@@ -99,10 +102,11 @@ export async function rebuild(
 ): Promise<RebuildResult> {
   const fetchFn = patientFetch(githubFetch, options.answerMs);
   const budget = new DownloadBudget(options);
-  const previousDoc = await readIndex(env.RELEASE_INDEX);
+  const { doc: previousDoc, setup: previousSetup } = await readPublishedIndex(env.RELEASE_INDEX);
   const copies = await FileCopies.open(env, options.storage, (options.now ?? Date.now)());
   const refusals = await readRefusals(env.RELEASE_INDEX);
   const components: Record<string, ComponentEntry> = {};
+  let desktopRelease: GitHubRelease | undefined;
 
   for (const spec of options.components ?? COMPONENTS) {
     const loggedTags = new Set<string>();
@@ -121,9 +125,13 @@ export async function rebuild(
       (spec.id === "core" || meetsCoreFloor(spec.id, previous, coreVersion, refusals))
       ? previous : undefined;
     applyComponentResult(components, spec.id, fallback, result);
+    if (spec.id === "alfonso-desktop" && result.kind === "ok") desktopRelease = result.release;
   }
 
   await copies?.fill(fetchFn, components, budget);
+  const setup = desktopRelease
+    ? await copies?.fillSetup(fetchFn, desktopRelease.assets ?? [], budget)
+    : components["alfonso-desktop"] ? previousSetup : undefined;
 
   // No durable progress means another alarm would repeat the same work. Let the
   // coordinator apply its ordinary bounded failure retries instead.
@@ -146,9 +154,9 @@ export async function rebuild(
     return { ok: false, error: "index_sign_failed" };
   }
 
-  // Body and signature are one KV value so the two public URLs cannot be
-  // read torn against independent cache/propagation clocks.
-  const bundle = canonicalize({ body: canonical, sig: signature });
+  // Store the installer record with the body and signature so they move together,
+  // without adding the installer to the signed index.
+  const bundle = canonicalize({ body: canonical, sig: signature, setup });
   const held = isListHeld(env);
   const key = held ? KV_NEXT_BUNDLE : KV_BUNDLE;
   await env.RELEASE_INDEX.put(key, bundle);
@@ -174,7 +182,7 @@ export async function rebuild(
   }
   // The index is already served from the bundle even if the remaining KV writes fail.
   if (!held) onPublished?.(doc.generated_at_ms);
-  await copies?.settle([doc, previousDoc]);
+  await copies?.settle([doc, previousDoc], [setup, previousSetup]);
   await env.RELEASE_INDEX.put(KV_REFUSALS, canonicalize(refusals.slice(0, 100)));
   await env.RELEASE_INDEX.delete(KV_LEGACY_INDEX);
   await env.RELEASE_INDEX.delete(KV_LEGACY_SIG);
@@ -229,7 +237,7 @@ async function ingestComponent(
   options: RebuildOptions,
   budget: DownloadBudget,
   copies: FileCopies | null,
-): Promise<ComponentResult> {
+): Promise<IngestResult> {
   let releases: GitHubRelease[];
   try {
     releases = await listReleases(env, fetchFn, spec.repository);
@@ -255,7 +263,7 @@ async function ingestComponent(
     try {
       const entry = await buildEntry(env, fetchFn, spec, release, fields, refusals, options, budget, copies);
       if (entry && (spec.id === "core" || meetsCoreFloor(spec.id, entry, coreVersion, refusals))) {
-        return { kind: "ok", entry };
+        return { kind: "ok", entry, release };
       }
     } catch (err) {
       if (err === DEFERRED) return { kind: "deferred" };
@@ -574,7 +582,7 @@ export class DownloadBudget {
   }
 
   /** Keeps the component's earlier entry for now; the coordinator tries again soon. */
-  wasSilent(): ComponentResult {
+  wasSilent(): { kind: "deferred" } {
     this.githubSilent = true;
     return { kind: "deferred" };
   }
@@ -596,7 +604,7 @@ interface VerifiedAsset {
   bytes: number;
 }
 
-function assetIdentity(asset: GitHubAsset) {
+export function assetIdentity(asset: GitHubAsset) {
   const { id, updated_at: updatedAt, size } = asset;
   if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0 ||
       typeof updatedAt !== "string" || updatedAt.length === 0 ||
@@ -696,10 +704,13 @@ function refuse(
 
 export function parseIndexBundle(raw: string): IndexBundle | null {
   try {
-    const parsed = JSON.parse(raw) as { body?: unknown; sig?: unknown };
+    const parsed = JSON.parse(raw) as { body?: unknown; sig?: unknown; setup?: unknown };
     if (!parsed || typeof parsed !== "object") return null;
     if (typeof parsed.body !== "string" || typeof parsed.sig !== "string") return null;
-    return { body: parsed.body, sig: parsed.sig };
+    const { body, sig, setup } = parsed;
+    return setup && typeof setup === "object" && !Array.isArray(setup)
+      ? { body, sig, setup: setup as SetupFiles }
+      : { body, sig };
   } catch {
     return null;
   }
@@ -712,7 +723,7 @@ export function isListHeld(env: Env): boolean {
 export async function loadIndexBundle(
   env: Env,
   key: typeof KV_BUNDLE | typeof KV_NEXT_BUNDLE = KV_BUNDLE,
-): Promise<{ ok: true; body: string; sig: string } | { ok: false; reason: "missing" | "inconsistent" }> {
+): Promise<({ ok: true } & IndexBundle) | { ok: false; reason: "missing" | "inconsistent" }> {
   const raw = await env.RELEASE_INDEX.get(key);
   if (raw === null) return { ok: false, reason: "missing" };
   const parsed = parseIndexBundle(raw);
@@ -723,18 +734,17 @@ export async function loadIndexBundle(
     parsed.sig,
   );
   if (!verified) return { ok: false, reason: "inconsistent" };
-  return { ok: true, body: parsed.body, sig: parsed.sig };
+  return { ok: true, ...parsed };
 }
 
-export async function readIndex(kv: KVNamespace): Promise<ReleaseIndex | null> {
+async function readPublishedIndex(kv: KVNamespace): Promise<{ doc: ReleaseIndex | null; setup?: SetupFiles }> {
   const bundled = await kv.get(KV_BUNDLE);
   if (bundled !== null) {
     const parsed = parseIndexBundle(bundled);
-    if (parsed) return parseReleaseIndex(parsed.body);
+    if (parsed) return { doc: parseReleaseIndex(parsed.body), setup: parsed.setup };
   }
   const legacy = await kv.get(KV_LEGACY_INDEX);
-  if (legacy === null) return null;
-  return parseReleaseIndex(legacy);
+  return { doc: legacy === null ? null : parseReleaseIndex(legacy) };
 }
 
 function parseReleaseIndex(raw: string): ReleaseIndex | null {

@@ -2,6 +2,7 @@
 
 ## 0.40.28
 
+- `approver.read` returns the approval list and its revision. `approver.changed` carries only the revision to a module that opted in.
 - `module.drain_waiting` reports anonymous steps to a service that advertises `drain-waiting/v1`.
 
 ## 0.40.27

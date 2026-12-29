@@ -17,6 +17,7 @@ pub(super) const APPROVER_MODULE_OPS: &[&str] = &[
     subc_protocol::approver::TAKE_OVER_OP,
     subc_protocol::approver::OFFER_OP,
     subc_protocol::approver::END_OP,
+    subc_protocol::approver::READ_OP,
     subc_protocol::approver::ANNOUNCED_OP,
 ];
 

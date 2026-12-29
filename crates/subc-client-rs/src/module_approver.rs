@@ -15,6 +15,11 @@ impl ModuleHandle {
         self.shared().supports_approver_keys
     }
 
+    /// Whether this service advertised [`READ_OP`] in its hello answer.
+    pub fn supports_approver_read(&self) -> bool {
+        self.shared().supports_approver_read
+    }
+
     /// The first of these calls on every registration. See [`TakeOverRequest`].
     pub async fn approver_take_over(
         &self,
@@ -35,6 +40,14 @@ impl ModuleHandle {
     pub async fn approver_end(&self, what: EndWhat) -> Result<u32, ScopeCallError> {
         let reply: EndReply = self.approver_call(END_OP, &EndRequest::new(what)).await?;
         Ok(reply.removed)
+    }
+
+    /// Read the current approval list without changing it. Take over first on this registration.
+    pub async fn approver_read(&self) -> Result<ReadReply, ScopeCallError> {
+        if !self.supports_approver_read() {
+            return Err(ScopeCallError::NotSupported { op: READ_OP });
+        }
+        self.machine_call(&ReadRequest::new()).await
     }
 
     /// The person has seen the notice with this id.

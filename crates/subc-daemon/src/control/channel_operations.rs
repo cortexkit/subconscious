@@ -21,6 +21,7 @@
 //! | `supervisor.live_roots`, `scope.served_by` | yes | yes | yes |
 //! | `supervisor.agent_commands` | yes | no | no |
 //! | `module.restart_self` | yes | no | no |
+//! | `approver.take_over`, `approver.offer`, `approver.end`, `approver.read`, `approver.announced` | only the service's launch of Connected Devices | no | no |
 //!
 //! "Current" is the spawn serving the module, "candidate" a swap candidate
 //! before cutover, and "draining" the incumbent after cutover until its drain
@@ -31,7 +32,9 @@
 //! its own role rule: config delivery accepts only the active or candidate
 //! target, `route.authorize` reads only active registrations, and scope sync
 //! authority and Fonso command declarations go only to the current launch
-//! ([`ControlHandler::connection_is_current_launch`]).
+//! ([`ControlHandler::connection_is_current_launch`]). The approver operations
+//! use their own sender check before the shared registration check so other
+//! connections all receive `approver_sender_not_allowed`.
 //!
 //! This module adds the two rules every row shares. A connection bound by a
 //! consumer claim (`self`, `helper` or `relay`) is never a registration (such a

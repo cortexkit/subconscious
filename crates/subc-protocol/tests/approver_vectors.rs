@@ -44,6 +44,8 @@ fn samples() -> BTreeMap<&'static str, Value> {
     ));
     let mut enroll = OperatorConfirmRequest::new("let Alfonso approve on this computer", 4, 2);
     enroll.approver_key = Some(first.clone());
+    let revision = "f1".repeat(32);
+    let open = vec!["c3".repeat(32)];
     BTreeMap::from([
         (
             "take-over.json",
@@ -66,8 +68,8 @@ fn samples() -> BTreeMap<&'static str, Value> {
             "take-over-already-taken.json",
             both_ways(TakeOverReply::new(
                 TakeOverResult::AlreadyTaken,
-                vec![listed, waits],
-                vec!["c3".repeat(32)],
+                vec![listed.clone(), waits.clone()],
+                open.clone(),
                 None,
             )),
         ),
@@ -89,6 +91,16 @@ fn samples() -> BTreeMap<&'static str, Value> {
             both_ways(EndRequest::new(EndWhat::Key(first.clone()))),
         ),
         ("end-reply.json", both_ways(EndReply::new(1))),
+        ("read.json", both_ways(ReadRequest::new())),
+        (
+            "read-reply.json",
+            both_ways(ReadReply::new(revision.clone(), vec![listed, waits], open)),
+        ),
+        ("changed.json", both_ways(ChangedPush::new(revision))),
+        (
+            "hello-ack-approver-ops.json",
+            serde_json::json!([TAKE_OVER_OP, OFFER_OP, END_OP, READ_OP, ANNOUNCED_OP]),
+        ),
         (
             "announced.json",
             both_ways(AnnouncedRequest::new("notice_7f3a".into())),

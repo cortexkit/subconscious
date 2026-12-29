@@ -2,6 +2,7 @@
 
 ## 0.25.65
 
+- Connected Devices can check which devices may approve settings on this computer and learn when a device is allowed or refused.
 - During an update or restart, `ck` says what a part of CortexKit is finishing and how long it may take. In a terminal, press **R** to restart it now instead of waiting. An unfinished answer starts again from the beginning.
 
 ## 0.25.64

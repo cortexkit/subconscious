@@ -785,6 +785,7 @@ struct ModuleHandleShared {
     supports_operator_review: bool,
     supports_operator_review_ready: bool,
     supports_approver_keys: bool,
+    supports_approver_read: bool,
     supports_fleet_deliver: bool,
     supports_edit_note: bool,
     supports_activity: bool,
@@ -949,6 +950,10 @@ impl ModuleHandleShared {
                 .subc_ops
                 .iter()
                 .any(|op| op == subc_protocol::approver::TAKE_OVER_OP),
+            supports_approver_read: ack
+                .subc_ops
+                .iter()
+                .any(|op| op == subc_protocol::approver::READ_OP),
             supports_fleet_deliver: ack
                 .subc_ops
                 .iter()
@@ -2640,6 +2645,11 @@ pub trait ModuleHandler: Send + Sync + 'static {
     /// the callback runs off the connection reader.
     async fn presence_result(&self, _result: PresenceResult) {}
 
+    /// Observe a change to the approval list. Provide
+    /// [`subc_protocol::approver::CHANGED_V1`] in the manifest to opt in.
+    /// Delivery is best effort, and the callback runs off the connection reader.
+    async fn approver_changed(&self, _changed: subc_protocol::approver::ChangedPush) {}
+
     /// Atomically apply a complete view, or leave the previous view intact and
     /// return secret-free NACK reasons. Readiness is included in a successful
     /// return. Runs off the reader; health and drain hooks remain independent.
@@ -3663,6 +3673,11 @@ fn handle_control_push<H>(
 {
     if let Ok(result) = serde_json::from_slice::<PresenceResult>(&frame.body) {
         dispatcher.spawn(async move { handler.presence_result(result).await });
+        return;
+    }
+    if let Ok(changed) = serde_json::from_slice::<subc_protocol::approver::ChangedPush>(&frame.body)
+    {
+        dispatcher.spawn(async move { handler.approver_changed(changed).await });
         return;
     }
     match serde_json::from_slice::<ModuleControlCommand>(&frame.body) {
@@ -7347,6 +7362,39 @@ mod module_close_tests {
             .expect("the verdict handler must not hold the connection open")
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn approver_changed_reaches_the_handler_without_stalling_the_connection() {
+        use subc_protocol::approver::ChangedPush;
+
+        struct Handler(mpsc::UnboundedSender<ChangedPush>);
+
+        #[async_trait]
+        impl ModuleHandler for Handler {
+            async fn handle(&self, _ctx: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
+                HandlerOutcome::Response(body)
+            }
+
+            async fn approver_changed(&self, changed: ChangedPush) {
+                self.0.send(changed).unwrap();
+                std::future::pending::<()>().await;
+            }
+        }
+
+        let (seen, mut changes) = mpsc::unbounded_channel();
+        let mut served = serve_against_stand_in(Handler(seen)).await;
+        send(
+            &mut served.daemon,
+            control_push(br#"{"op":"approver.changed","revision":"r1","future_member":0}"#),
+        )
+        .await;
+        let changed = timeout(Duration::from_secs(2), changes.recv())
+            .await
+            .expect("the module must receive the change notice")
+            .unwrap();
+        assert_eq!(changed.revision, "r1");
+        ping_is_answered(&mut served, 43).await;
     }
 
     #[tokio::test]

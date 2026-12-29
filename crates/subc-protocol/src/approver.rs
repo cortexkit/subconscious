@@ -17,7 +17,11 @@ pub const KEYS_V1: &str = "approver.keys/v1";
 pub const TAKE_OVER_OP: &str = "approver.take_over";
 pub const OFFER_OP: &str = "approver.offer";
 pub const END_OP: &str = "approver.end";
+pub const READ_OP: &str = "approver.read";
 pub const ANNOUNCED_OP: &str = "approver.announced";
+pub const CHANGED_OP: &str = "approver.changed";
+/// In the manifest's `capabilities.provides`: receive [`ChangedPush`] notifications.
+pub const CHANGED_V1: &str = "approver.changed/v1";
 
 /// The connection isn't the Connected Devices that the service started.
 pub const SENDER_NOT_ALLOWED: &str = "approver_sender_not_allowed";
@@ -27,7 +31,7 @@ pub const KEY_INVALID: &str = "approver_key_invalid";
 pub const COMPUTER_CHANGED: &str = "approver_computer_changed";
 /// The sealed record can't be read or written now. Send it again at the next registration.
 pub const STORE_UNAVAILABLE: &str = "approver_store_unavailable";
-/// An offer or an end before a successful [`TakeOverRequest`] on this registration.
+/// An offer, end or read before a successful [`TakeOverRequest`] on this registration.
 pub const TAKE_OVER_FIRST: &str = "approver_take_over_first";
 /// The list holds as many keys as it can. End one first.
 pub const LIST_FULL: &str = "approver_list_full";
@@ -51,7 +55,9 @@ macro_rules! op {
 op!(TakeOverOp, "approver.take_over");
 op!(OfferOp, "approver.offer");
 op!(EndOp, "approver.end");
+op!(ReadOp, "approver.read");
 op!(AnnouncedOp, "approver.announced");
+op!(ChangedOp, "approver.changed");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -328,6 +334,64 @@ impl EndReply {
         Self {
             op: EndOp::Op,
             removed,
+        }
+    }
+}
+
+/// Read the approval list without changing it after take-over on this registration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReadRequest {
+    op: ReadOp,
+}
+
+impl ReadRequest {
+    pub fn new() -> Self {
+        Self { op: ReadOp::Op }
+    }
+}
+
+impl Default for ReadRequest {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReadReply {
+    op: ReadOp,
+    /// Opaque text for equality comparison only. It can be equal after a restart.
+    pub revision: String,
+    pub keys: Vec<ListedKey>,
+    pub open_devices: Vec<String>,
+}
+
+impl ReadReply {
+    pub fn new(revision: String, keys: Vec<ListedKey>, open_devices: Vec<String>) -> Self {
+        Self {
+            op: ReadOp::Op,
+            revision,
+            keys,
+            open_devices,
+        }
+    }
+}
+
+/// Best-effort notification that the approval list changed outside an approver request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChangedPush {
+    op: ChangedOp,
+    /// The revision of the changed list. Read again to get the current list.
+    pub revision: String,
+}
+
+impl ChangedPush {
+    pub fn new(revision: String) -> Self {
+        Self {
+            op: ChangedOp::Op,
+            revision,
         }
     }
 }

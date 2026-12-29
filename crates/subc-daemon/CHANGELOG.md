@@ -2,6 +2,7 @@
 
 ## 0.82.6
 
+- Connected Devices can read the approval list after take-over and receive a notice when a person's decision changes it.
 - Listen for the kinds of work a module is finishing before restart. A client can end the wait early without asking for a second restart.
 
 ## 0.82.5

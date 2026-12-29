@@ -228,6 +228,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Several Fonsos that open their browser at the same moment.** One of them may say that Google Chrome couldn't be verified. Nothing is wrong with Chrome. Ask the Fonso to try again.
 
+**A short app name can select the wrong app.** In Browser and Computer Use up to 0.3.0, a Fonso that asks for "Editor" on Windows can get the Registry Editor. Check the name on the approval card. If you already allowed that app, or the whole computer, there may be no card. You can take a permission back in Alfonso under Permissions. If you tell a Fonso which app to use, give its full name.
+
 ## Installing and the terminal
 
 **Installing a harness from Alfonso on Linux.** If installing OpenCode, Claude Code or Pi says "operator confirmation refused", run `ck setup operator-prompt` in a terminal once, and press **Try again**.

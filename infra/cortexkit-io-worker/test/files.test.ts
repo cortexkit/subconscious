@@ -121,6 +121,15 @@ describe("our own copies of the archives", () => {
     expect(await urls({ maxNewArchiveBytes: 1 })).toEqual({ result: { ok: true }, own: 3 });
   });
 
+  it("checks a new release before it copies an older file", async () => {
+    const names = ["ck-darwin-arm64.zip", "ck-linux-x64.zip"];
+    const { github } = await release(names);
+    // One archive was read, the other one waits, and the copies wait for both.
+    expect(await rebuild(listing, github, undefined, { components, storage: memory(), maxNewArchiveBytes: 1 }))
+      .toEqual({ ok: true, continuation: true });
+    expect(await stored()).toEqual([]);
+  });
+
   it("keeps GitHub's address and the release when a file can't be copied", async () => {
     const name = "ck-linux-x64.zip";
     const { files, github } = await release([name]);

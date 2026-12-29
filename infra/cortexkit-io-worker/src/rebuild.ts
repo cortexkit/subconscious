@@ -123,6 +123,8 @@ export async function rebuild(
     applyComponentResult(components, spec.id, fallback, result);
   }
 
+  await copies?.fill(fetchFn, components, budget);
+
   // No durable progress means another alarm would repeat the same work. Let the
   // coordinator apply its ordinary bounded failure retries instead.
   const completed = budget.outcome();
@@ -479,13 +481,6 @@ async function buildEntry(
       if (options.storage && cacheKey && member.complete) budget.verifiedArchives += 1;
     }
 
-    if (copies && !copies.has(asset, verified.sha256)) {
-      // Without a copy the list names GitHub's file, so a release never waits for this.
-      if (!budget.canStart(verified.bytes)) budget.leftoverCopies += 1;
-      else if (await copies.copy(fetchFn, asset, verified.sha256, verified.bytes)) budget.copiedFiles += 1;
-    }
-    const ownUrl = copies?.url(asset, verified.sha256);
-
     let reports = derivedReports(spec.id, parsed.binary, fields);
     const override = Object.hasOwn(binaries, parsed.binary) ? binaries[parsed.binary] : undefined;
     if (override && Object.hasOwn(override, "reports")) {
@@ -499,14 +494,13 @@ async function buildEntry(
     const platform = platformKey(parsed.os, parsed.arch);
     if (!assets[platform]) assets[platform] = {};
     assets[platform][parsed.binary] = {
-      ...(ownUrl === undefined
-        ? { url: asset.browser_download_url }
-        : { url: ownUrl, source_url: asset.browser_download_url }),
+      url: asset.browser_download_url,
       sha256: verified.sha256,
       ...(verified.executableSha256 === undefined ? {} : { executable_sha256: verified.executableSha256 }),
       bytes: verified.bytes,
       reports,
     };
+    copies?.want(assets[platform][parsed.binary], asset);
   }
 
   const publishedAt = release.published_at ?? release.created_at;
@@ -542,7 +536,7 @@ async function mapConcurrent<T, U>(
   return results;
 }
 
-class DownloadBudget {
+export class DownloadBudget {
   verifiedArchives = 0;
   leftoverArchives = 0;
   copiedFiles = 0;

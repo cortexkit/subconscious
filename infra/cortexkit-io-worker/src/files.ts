@@ -1,7 +1,14 @@
-import type { ComponentEntry } from "./components";
+import type { AssetEntry, ComponentEntry } from "./components";
 import type { Env, FetchFn } from "./env";
 import { githubDownload, type GitHubAsset } from "./github";
-import { KV_BUNDLE, KV_NEXT_BUNDLE, parseIndexBundle, type RebuildStorage, type ReleaseIndex } from "./rebuild";
+import {
+  KV_BUNDLE,
+  KV_NEXT_BUNDLE,
+  parseIndexBundle,
+  type DownloadBudget,
+  type RebuildStorage,
+  type ReleaseIndex,
+} from "./rebuild";
 
 /** Where our own copies of the released archives are served. */
 export const FILES_PATH = "/releases/v1/files/";
@@ -19,6 +26,8 @@ const FILE = /^([0-9a-f]{64})\/([A-Za-z0-9][A-Za-z0-9._+-]{0,199}\.zip)$/;
  * What was copied is remembered with the time when a list last named it.
  */
 export class FileCopies {
+  private readonly wanted: { entry: AssetEntry; asset: GitHubAsset }[] = [];
+
   private constructor(
     private readonly env: Env,
     private readonly storage: RebuildStorage,
@@ -37,15 +46,46 @@ export class FileCopies {
     return FILE.test(key) ? key : null;
   }
 
-  has(asset: GitHubAsset, sha256: string): boolean {
-    const key = FileCopies.key(asset, sha256);
-    return key !== null && Object.hasOwn(this.listed, key);
+  /** Remembers a file of this rebuild for `fill`. */
+  want(entry: AssetEntry, asset: GitHubAsset): void {
+    this.wanted.push({ entry, asset });
   }
 
-  /** Whether the copy is there now. A failure is logged: the list then names GitHub. */
-  async copy(fetchFn: FetchFn, asset: GitHubAsset, sha256: string, bytes: number): Promise<boolean> {
-    const key = FileCopies.key(asset, sha256);
-    if (!key || !this.env.RELEASE_FILES) return false;
+  /**
+   * Copies what the new list names and names the copies in it. It runs after every release
+   * was checked: a file without a copy is listed with GitHub's address, and no release waits.
+   */
+  async fill(
+    fetchFn: FetchFn,
+    components: Record<string, ComponentEntry>,
+    budget: DownloadBudget,
+  ): Promise<void> {
+    const named = new Set([...listedFiles(components)].map(({ asset }) => asset));
+    for (const { entry, asset } of this.wanted) {
+      const key = FileCopies.key(asset, entry.sha256);
+      if (!key || !named.has(entry)) continue;
+      if (!Object.hasOwn(this.listed, key)) {
+        if (budget.leftoverArchives > 0 || !budget.canStart(entry.bytes)) {
+          budget.leftoverCopies += 1;
+          continue;
+        }
+        if (!await this.copy(fetchFn, asset, key, entry)) continue;
+        budget.copiedFiles += 1;
+      }
+      if (this.env.LIST_OWN_FILES !== "1") continue;
+      entry.source_url = entry.url;
+      entry.url = FILES_URL + key;
+    }
+  }
+
+  /** Whether the copy is there now. */
+  private async copy(
+    fetchFn: FetchFn,
+    asset: GitHubAsset,
+    key: string,
+    { sha256, bytes }: AssetEntry,
+  ): Promise<boolean> {
+    if (!this.env.RELEASE_FILES) return false;
     try {
       const response = await githubDownload(this.env, fetchFn, asset.browser_download_url);
       if (!response.ok || !response.body) throw new Error(`download_${response.status}`);
@@ -63,16 +103,10 @@ export class FileCopies {
     return true;
   }
 
-  /** The address for the list, or undefined while GitHub's is to be named. */
-  url(asset: GitHubAsset, sha256: string): string | undefined {
-    const key = FileCopies.key(asset, sha256);
-    return this.env.LIST_OWN_FILES === "1" && key && this.has(asset, sha256) ? FILES_URL + key : undefined;
-  }
-
   /** Notes what the new and the public list name, and deletes copies that none has named for long. */
   async settle(lists: readonly (ReleaseIndex | null)[]): Promise<void> {
     for (const list of lists) {
-      for (const { asset, name } of listedFiles(list)) {
+      for (const { asset, name } of listedFiles(list?.components)) {
         const key = `${asset.sha256}/${name}`;
         if (Object.hasOwn(this.listed, key)) this.listed[key] = this.now;
       }
@@ -86,10 +120,10 @@ export class FileCopies {
   }
 }
 
-type ListedAsset = ComponentEntry["assets"][string][string];
-
-function* listedFiles(list: ReleaseIndex | null): Generator<{ asset: ListedAsset; name: string }> {
-  for (const component of Object.values(list?.components ?? {})) {
+function* listedFiles(
+  components: Record<string, ComponentEntry> = {},
+): Generator<{ asset: AssetEntry; name: string }> {
+  for (const component of Object.values(components)) {
     for (const platform of Object.values(component.assets)) {
       for (const asset of Object.values(platform)) {
         yield { asset, name: asset.url.slice(asset.url.lastIndexOf("/") + 1) };
@@ -148,7 +182,7 @@ async function listedSource(env: Env, sha256: string, name: string): Promise<str
   for (const key of [KV_BUNDLE, KV_NEXT_BUNDLE]) {
     const bundle = parseIndexBundle((await env.RELEASE_INDEX.get(key)) ?? "");
     if (!bundle) continue;
-    for (const { asset, name: listed } of listedFiles(JSON.parse(bundle.body) as ReleaseIndex)) {
+    for (const { asset, name: listed } of listedFiles((JSON.parse(bundle.body) as ReleaseIndex).components)) {
       const source = asset.source_url ?? asset.url;
       if (asset.sha256 === sha256 && listed === name && source.startsWith("https://github.com/")) return source;
     }

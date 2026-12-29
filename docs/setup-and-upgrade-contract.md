@@ -261,7 +261,7 @@ Rules:
   refuses if that would lower or remove the floor of data that it doesn't put
   back, such as a named format, which has no copy.
   Floors are read without following symbolic links or reparse points; keep
-  the file next to the data it covers. From core 0.25.65, `ck` looks for them in the data folder
+  the file next to the data it covers. From core 0.25.66, `ck` looks for them in the data folder
   and three levels of folders below it, and beside each declared store. A file that lies deeper isn't seen.
 - **Digests are verified at ingest.** The ingester downloads every listed
   archive once, computes sha256, and compares it to the sidecar; a mismatch

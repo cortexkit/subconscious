@@ -99,10 +99,6 @@ impl<'a> ArchiveCache<'a> {
         });
     }
 
-    pub(super) fn clear(&self) {
-        self.sweep(|_| Ok(true));
-    }
-
     pub(super) fn remove(&self) {
         if self.best_effort(self.exists()) == Some(true) {
             self.best_effort(delete_entry(&self.folder));
@@ -294,7 +290,6 @@ mod tests {
         symlink(&external, &cache.folder).unwrap();
         let archive = root.join("archive.zip");
         assert_eq!(cache.reuse(&digest, &archive), None);
-        cache.clear();
         cache.remove();
         assert!(valid.is_file());
 

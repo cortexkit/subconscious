@@ -1736,7 +1736,7 @@ impl SystemUpgradeBackend {
     pub fn finish_downloads(&self, report: &UpgradeExecutionReport) {
         if report.app_failure().is_none() && report.needs_approval().is_empty() {
             if let Some(cache) = self.inventory.archive_cache() {
-                cache.clear();
+                cache.remove();
             }
         }
     }

@@ -1620,8 +1620,10 @@ impl ControlHandler {
                     ErrorBody {
                         code: "helpers_not_ended".into(),
                         message: err.to_string(),
-                        detail: remaining
-                            .map(|remaining| serde_json::json!({"remaining": remaining})),
+                        detail: crate::causes::with_cause(
+                            remaining.map(|remaining| serde_json::json!({"remaining": remaining})),
+                            crate::causes::new(crate::causes::HELPERS_NOT_ENDED),
+                        ),
                     },
                 )?]);
             }

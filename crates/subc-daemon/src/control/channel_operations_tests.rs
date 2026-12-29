@@ -631,6 +631,7 @@ const MODULE_TO_DAEMON_OPERATIONS: &[(&str, bool)] = &[
     ("supervisor.agent_commands", true),
     ("scope.served_by", true),
     ("module.drain_ready", true),
+    ("module.drain_waiting", true),
     ("module.restart_self", true),
     ("config.fleet_deliver", true),
     ("config.edit_note", true),

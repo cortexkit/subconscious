@@ -68,6 +68,25 @@ pub(super) fn ensure_owned_directory(path: &Path, mode_ceiling: u32) -> Result<(
     }
 }
 
+/// Closes an existing directory for other accounts. On Windows this also takes
+/// away the access that its content inherited from it.
+pub(super) fn make_owned_directory_private(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        if subc_os::windows_acl::verify_private_dir(path).is_ok() {
+            return Ok(());
+        }
+        subc_os::windows_acl::create_private_dir(path).map_err(|error| {
+            format!(
+                "could not secure managed directory {}: {error}",
+                path.display()
+            )
+        })
+    }
+    #[cfg(not(windows))]
+    ensure_owned_directory(path, 0o700)
+}
+
 pub(super) fn tighten_owned_directory(path: &Path, mode_ceiling: u32) -> Result<(), String> {
     #[cfg(unix)]
     {

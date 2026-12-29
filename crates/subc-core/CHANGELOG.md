@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.65
+
+- Alfonso Setup installs CortexKit on a computer that already has our plugins for OpenCode or Pi, such as Magic Context. Those keep their data in CortexKit's folder. Setup ended there with "Setup couldn't save its files on this computer" or "CortexKit's folder on this computer holds files that Setup doesn't know". It now leaves the plugins' folders alone, and closes CortexKit's folder for other people who use the same computer. The installer for the terminal didn't have this problem.
+
 ## 0.25.64
 
 - One setting in your settings file that a version doesn't know no longer stops that part of CortexKit. It starts and uses all other settings, for example after `ck upgrade --undo`. `ck config status` and `ck doctor` name the setting that isn't used. A new edit with an unknown setting is still refused.

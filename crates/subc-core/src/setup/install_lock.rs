@@ -284,7 +284,6 @@ impl InstallLock {
                 open_lock_file(&path)?
             }
             RootAccess::FirstInstall => {
-                // A first-install refusal must not tighten an existing root.
                 if fs::symlink_metadata(root)
                     .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
                 {
@@ -301,6 +300,12 @@ impl InstallLock {
                         }
                     }
                 }
+                // Another CortexKit product, such as the Magic Context plugin,
+                // may have created the folder readable by everybody. The
+                // caller has already checked that nothing in it stops a first
+                // install, so a refusal for its content never reaches this.
+                check_owned_root(root)?;
+                super::file_modes::make_owned_directory_private(root)?;
                 check_existing_root(root)?;
                 open_lock_file(&path)?
             }
@@ -525,7 +530,7 @@ pub(super) fn check_holder(holder: &Path) -> Result<(), String> {
     }
 }
 
-pub(super) fn check_existing_root(root: &Path) -> Result<(), String> {
+fn root_metadata(root: &Path) -> Result<fs::Metadata, String> {
     let metadata = fs::symlink_metadata(root)
         .map_err(|error| format!("could not inspect install root {}: {error}", root.display()))?;
     if !metadata.is_dir() || is_reparse_point(&metadata) {
@@ -534,6 +539,36 @@ pub(super) fn check_existing_root(root: &Path) -> Result<(), String> {
             root.display()
         ));
     }
+    Ok(metadata)
+}
+
+/// The root is a real directory of this account, whoever may read it.
+pub(super) fn check_owned_root(root: &Path) -> Result<(), String> {
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    let metadata = root_metadata(root)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if metadata.uid() != rustix::process::geteuid().as_raw() {
+            return Err(format!(
+                "install root {} belongs to another account",
+                root.display()
+            ));
+        }
+    }
+    #[cfg(windows)]
+    subc_os::windows_acl::verify_current_owner(root, true).map_err(|error| {
+        format!(
+            "install root {} belongs to another account: {error}",
+            root.display()
+        )
+    })?;
+    Ok(())
+}
+
+pub(super) fn check_existing_root(root: &Path) -> Result<(), String> {
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    let metadata = root_metadata(root)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;

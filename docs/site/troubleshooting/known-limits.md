@@ -21,6 +21,8 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **Programs of your own account on a Mac.** The page of Browser and Computer Use says that macOS keeps other programs of your account out of the Fonso's own browser and out of the module. That isn't so. As on Windows and Linux, a program that runs as you can use the sign-ins in that browser and change permissions that you saved. This includes a Fonso's commands when no limits are set for them. Such a program can also start a CortexKit program by itself and use what you allowed it in System Settings, for example to see your screen. See [The security model](../how-it-works/security-model.md#what-it-does-not-protect).
 
+**A key in a program's environment, on a Mac.** A Fonso's command can read the environment variables and the command line of your other running programs, also from inside the sandbox. macOS offers no way to forbid that. CortexKit's own programs keep no secret there. So don't start a program with a key in a variable, such as `API_KEY=… npm start`, while a Fonso works that shouldn't have the key, and give a key for a local MCP server as a [saved key](../how-it-works/vault.md) where the server allows it.
+
 **Linux without bubblewrap.** A Fonso's command can't use PostgreSQL, Docker or an SSH agent through their usual socket files then. A database on `localhost` works. Setup offers to install bubblewrap; see [Limits for commands](../getting-started/install-linux.md#limits-for-commands).
 
 **A coding worker's setup commands run outside the sandbox.** Before a coding worker starts, CortexKit runs the project's own install and build commands in the worker's copy of the project, with your rights, as if you ran them yourself. That also happens when a Fonso starts a worker from another worker's changes that nobody has read yet. To run nothing there, set *Setup commands* under *Worker checkouts* in the project's settings to an empty list.
@@ -125,6 +127,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **Unpairing a phone.** The phone then says that it can't reach your computer. It doesn't say yet that you unpaired it. It has no access any more; to use it again, pair it anew.
 
 **Undoing an update of Connected Devices.** `ck upgrade --undo` also brings back its data from before the update. A permission that you took away since then counts again, and a device that you paired since then is gone. Look at your devices after an undo.
+
+**Your second computer doesn't show in Alfonso.** On its Computers page, Alfonso, up to 0.2.2, tells you to run `ck account login` on it. That signs the computer in to your account, but your other computers don't see it yet. Run `ck account login --pair` there instead, or after it. The computer then shows within a minute, and you can [pair the two](../getting-started/second-computer.md).
 
 **Bringing back a computer that you removed.** If you took a computer out under Connected Devices and want it back, run `ck account login --pair` on that computer and follow what it says. Then pair the computer with your other computers again. Your other computers may show the Fonsos that live there as "Another computer", and can't open their chats: run `ck agents take <Fonso>` for each of them on the computer that came back.
 

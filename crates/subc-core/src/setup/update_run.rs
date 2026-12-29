@@ -410,13 +410,10 @@ impl UpdateRun {
 
     /// The last line, after the summary. Nothing can follow it.
     pub fn end(&self, outcome: &Outcome) {
-        let _decision = match lock_starts(self.0.path.parent().expect("run folder")) {
-            Ok(lock) => lock,
-            Err(error) => {
-                self.log(&error);
-                return;
-            }
-        };
+        // Without the lock a late stop may be told "accepted" for a run that changed things.
+        // Without the last line, everybody would take the finished run for a cut-off one.
+        let _decision = lock_starts(self.0.path.parent().expect("run folder"))
+            .map_err(|error| self.log(&error));
         if self.has_ended() {
             return;
         }

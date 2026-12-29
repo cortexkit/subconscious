@@ -2,6 +2,8 @@
 
 ## 0.82.4
 
+- The service sets its open-file limit before starting its workers on macOS and Linux, including when a new release takes over in place.
+
 - A module's observed health ends "no replies" with its next reply, not two minutes later.
 
 ## 0.82.3

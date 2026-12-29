@@ -350,6 +350,15 @@ fn refuse_start(error: impl std::fmt::Display) -> ! {
 fn daemon_main(
     start: impl std::future::Future<Output = Result<(), subc_daemon::bootstrap::BootstrapError>>,
 ) -> ! {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    match subc_os::open_files::raise_soft_limit() {
+        Ok((previous_soft, new_soft)) => tracing::info!(
+            previous_soft,
+            new_soft,
+            "open-file soft limit for daemon and child processes"
+        ),
+        Err(error) => tracing::warn!(%error, "could not raise the open-file soft limit"),
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .on_thread_start(|| {
             subc_os::protect_current_thread().expect("protect daemon runtime thread")

@@ -3,7 +3,7 @@ title: What CortexKit is
 description: An overview of the CortexKit service, modules, and apps.
 ---
 
-CortexKit runs on your own computers and gives your Fonsos (your long-lived AI partners) shared tools, memory, and credentials. You install it once per computer with a one-line installer. After that you manage it with the `ck` command.
+CortexKit runs on your own computers and gives your Fonsos (your long-lived AI partners) shared tools, memory, and credentials. You install it once per computer, with the app Alfonso Setup or with one command in the terminal. After that you use the Alfonso app, the `ck` command, or both.
 
 ## The CortexKit service and the modules
 
@@ -14,7 +14,7 @@ Each computer runs one CortexKit service in the background. It starts the module
 ## The apps
 
 - **`ck`** is the command line. Type `ck` on its own in a terminal to open a full-screen view of the service, modules, Fonsos, and paired devices. Type `ck <command>` to run one command. See [Using ck](../using-ck/index.md).
-- **Alfonso** is the app for your computer: you talk to your Fonsos, answer approval requests and change settings there. `ck setup` offers to install it on a computer with a desktop. See [Use Alfonso on your computer](./alfonso.md).
+- **Alfonso** is the app for your computer: you talk to your Fonsos, answer approval requests and change settings there. Both ways to install CortexKit bring it to a computer with a desktop. See [Use Alfonso on your computer](./alfonso.md).
 - **The CortexKit phone app** pairs with a computer so you can reach CortexKit from your phone. It comes a little later than this release. See [Add a phone](./phone.md).
 
 ## What runs on each computer

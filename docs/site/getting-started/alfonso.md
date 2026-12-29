@@ -9,7 +9,7 @@ Alfonso doesn't run the Fonsos. CortexKit does, in the background, so they go on
 
 ## Open Alfonso
 
-Alfonso comes with CortexKit: [first-time setup](./first-setup.md) asks whether to install it.
+Alfonso comes with CortexKit. The app Alfonso Setup always installs it, and [first-time setup](./first-setup.md) in the terminal asks whether you want it.
 
 - **macOS:** open Alfonso from the Applications folder in your home folder.
 - **Windows:** open Alfonso from the Start menu.
@@ -113,7 +113,7 @@ Raising a limit asks you to verify it's you. Pictures, video and other media hav
 
 **Settings** has an **Updates** page. It lists new versions for this computer and of the packages you installed.
 
-- **To update CortexKit,** run `ck upgrade` in a terminal. On macOS and Linux, running chats usually go on during the update. If CortexKit has to restart, as it always does on Windows, your Fonsos pause until it's back.
+- **To update CortexKit and its modules,** press **Update this computer…** on that page, or run `ck upgrade` in a terminal. On macOS and Linux, running chats usually go on during the update. If CortexKit has to restart, as it always does on Windows, your Fonsos pause until it's back.
 - **To finish an update of Alfonso,** press **Restart Alfonso…** on that page, or quit Alfonso and open it again. Your Fonsos keep working meanwhile.
 
 ## If CortexKit doesn't answer
@@ -132,7 +132,7 @@ See also [Troubleshooting](../troubleshooting/index.md).
 
 ## Find your way around
 
-The rail lists your Fonsos, first the ones that need you, and below them the places. The tabs at the top are views, made of panes. **Focus** shows one Fonso, **Chats** several chats side by side, and **Fleet** a card for every Fonso. Right-click a pane to split it, close it or show something else in it. **Settings** has two themes, Light and Warm.
+The rail lists your Fonsos, first the ones that need you, and below them the places. The tabs at the top are views, made of panes. **Focus** shows one Fonso, **Chats** several chats side by side, and **Fleet** a card for every Fonso. Right-click a pane to split it, close it or show something else in it. **Settings** has three appearances: Light, Warm and Dark.
 
 | macOS | Windows and Linux | What it does |
 | --- | --- | --- |

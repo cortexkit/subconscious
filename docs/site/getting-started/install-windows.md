@@ -3,7 +3,7 @@ title: Install on Windows
 description: Requirements and installation steps for Windows.
 ---
 
-The installer downloads `ck`, checks it, and then starts [first-time setup](./first-setup.md) for you.
+There are two ways, and both install the same: the app **Alfonso Setup**, or one command in PowerShell.
 
 ## Requirements
 
@@ -13,9 +13,20 @@ The installer downloads `ck`, checks it, and then starts [first-time setup](./fi
 - Google Chrome, if your Fonsos should open websites in a browser of their own. CortexKit runs without it.
 - **Smart App Control has to be off.** CortexKit's Windows programs don't carry a publisher's signature yet, and Smart App Control stops programs that it doesn't know, without asking you. Look in **Windows Security** under **App & browser control**. Many computers have it off, or in evaluation, which is fine. Before you turn it off, read what Windows says there: on some versions you can't turn it on again without resetting Windows.
 
-## Install
+## Install with Alfonso Setup
 
-Open PowerShell and run:
+1. Download Alfonso Setup for [x64](https://github.com/cortexkit/alfonso-desktop/releases/latest/download/alfonso-setup-windows-x64.zip) or [Arm64](https://github.com/cortexkit/alfonso-desktop/releases/latest/download/alfonso-setup-windows-arm64.zip). Most computers need x64. **Settings**, **System**, **About** says which one yours is.
+2. Right-click the ZIP, choose **Extract All…**, and leave the files together in the new folder.
+3. Open **Alfonso Setup.exe** there. Windows can say that it protected your PC, because the app doesn't carry a publisher's signature yet. Press **More info**, then **Run anyway**.
+4. Follow the steps.
+
+Setup downloads CortexKit, shows what it installs, and asks the same questions as [first-time setup](./first-setup.md). At its end it opens Alfonso, where a welcome page helps you connect an AI plan and make your first Fonso. Then you can delete the ZIP and the folder that came out of it.
+
+If CortexKit is already on the computer, you don't need this app. New versions come through [Updates](../using-ck/update.md).
+
+## Install in PowerShell
+
+The installer downloads `ck`, checks it, and then starts first-time setup for you. Open PowerShell and run:
 
 ```powershell
 irm https://cortexkit.io/install/win | iex

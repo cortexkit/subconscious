@@ -3,7 +3,7 @@ title: Update
 description: Updating CortexKit from the command line.
 ---
 
-CortexKit looks for new versions by itself, but it installs none without you. You update it with `ck upgrade`. If `ck setup` finds that CortexKit is too old for what you add, it asks and then runs the same update first.
+CortexKit looks for new versions by itself, but it installs none without you. You update it in Alfonso, under **Settings**, **Updates**, with **Update this computer…**, or with `ck upgrade`. Both do the same. If `ck setup` finds that CortexKit is too old for what you add, it asks and then runs the same update first.
 
 These are the steps. [Updates](../how-it-works/updates.md) explains what happens during each one.
 

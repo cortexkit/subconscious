@@ -3,7 +3,7 @@ title: Install on macOS
 description: Requirements and installation steps for macOS.
 ---
 
-The installer downloads `ck`, checks it, and then starts [first-time setup](./first-setup.md) for you.
+There are two ways, and both install the same: the app **Alfonso Setup**, or one command in the terminal.
 
 ## Requirements
 
@@ -14,9 +14,19 @@ The installer downloads `ck`, checks it, and then starts [first-time setup](./fi
 - A terminal. You don't need administrator rights.
 - Google Chrome, if your Fonsos should open websites in a browser of their own. CortexKit runs without it.
 
-## Install
+## Install with Alfonso Setup
 
-Open Terminal and run:
+1. Download [Alfonso Setup for Apple silicon](https://github.com/cortexkit/alfonso-desktop/releases/latest/download/alfonso-setup-darwin-arm64.zip) and open the ZIP.
+2. Open **Alfonso Setup**. macOS asks whether you want to open an app from the internet: press **Open**.
+3. Follow the steps.
+
+Setup downloads CortexKit, shows what it installs, and asks the same questions as [first-time setup](./first-setup.md). At its end it opens Alfonso, where a welcome page helps you connect an AI plan and make your first Fonso. Then you can delete the ZIP and the folder that came out of it.
+
+If CortexKit is already on the computer, you don't need this app. New versions come through [Updates](../using-ck/update.md).
+
+## Install in the terminal
+
+The installer downloads `ck`, checks it, and then starts first-time setup for you. Open Terminal and run:
 
 ```sh
 curl -fsSL https://cortexkit.io/install | bash

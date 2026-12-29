@@ -3,7 +3,7 @@ title: Install on Linux
 description: Requirements and installation steps for Linux.
 ---
 
-The installer downloads `ck`, checks it, and then starts [first-time setup](./first-setup.md) for you.
+There are two ways, and both install the same: the app **Alfonso Setup** on a computer with a desktop, or one command in the terminal.
 
 ## Requirements
 
@@ -22,9 +22,21 @@ systemctl --user show-environment
 
 If that prints a list of variables, you're ready. If it fails over SSH or in a container, log in normally first, or run `loginctl enable-linger $USER` and start a new login session.
 
-## Install
+## Install with Alfonso Setup
 
-Run:
+This needs a desktop and glibc 2.34 or newer, as in Ubuntu 22.04, Debian 12 and Red Hat Enterprise Linux 9.
+
+1. Download Alfonso Setup for [x64](https://github.com/cortexkit/alfonso-desktop/releases/latest/download/alfonso-setup-linux-x64.zip) or [Arm64](https://github.com/cortexkit/alfonso-desktop/releases/latest/download/alfonso-setup-linux-arm64.zip), and extract the ZIP. Leave its files together.
+2. Open **alfonso-setup** in the new folder.
+3. Follow the steps.
+
+Setup downloads CortexKit, shows what it installs, and asks the same questions as [first-time setup](./first-setup.md). At its end it opens Alfonso, where a welcome page helps you connect an AI plan and make your first Fonso. Then you can delete the ZIP and the folder that came out of it.
+
+If CortexKit is already on the computer, you don't need this app. New versions come through [Updates](../using-ck/update.md).
+
+## Install in the terminal
+
+The installer downloads `ck`, checks it, and then starts first-time setup for you. Run:
 
 ```sh
 curl -fsSL https://cortexkit.io/install | bash

@@ -309,12 +309,14 @@ ck_fields=$(awk -v target="${os}-${arch}" '
     print url
     print sha
     print version
+    print json_string(ck, "source_url")
   }
 ' "$index_path") || refuse "release-incomplete" "ck asset for ${os}-${arch} is missing from $index_url"
 
 archive_url=$(printf '%s\n' "$ck_fields" | sed -n '1p')
 expected_digest=$(printf '%s\n' "$ck_fields" | sed -n '2p' | tr 'A-F' 'a-f')
 release_version=$(printf '%s\n' "$ck_fields" | sed -n '3p')
+source_url=$(printf '%s\n' "$ck_fields" | sed -n '4p')
 if [[ ${#expected_digest} -ne 64 || "$expected_digest" == *[!0-9a-f]* ]]; then
   refuse "release-incomplete" "ck sha256 for ${os}-${arch} is missing from $index_url"
 fi
@@ -325,13 +327,42 @@ shown=(--silent --show-error)
 if [[ -t 2 ]]; then
   shown=(--progress-bar)
 fi
-if ! curl --fail --location "${try_again[@]}" "${shown[@]}" \
-  "$archive_url" --output "$archive_path"; then
-  refuse "release-incomplete" "ck archive unavailable: $archive_name from $archive_url"
-fi
-actual_digest=$(sha256_for "$archive_path")
-if [[ "$actual_digest" != "$expected_digest" ]]; then
-  refuse "digest-mismatch" "$archive_name expected $expected_digest but downloaded $actual_digest"
+download_archive() {
+  local url="$1" http_status curl_status actual_digest
+  if http_status=$(curl --fail --location "${try_again[@]}" "${shown[@]}" \
+      --write-out '%{http_code}:%{http_connect}' --url "$url" --output "$archive_path"); then
+    actual_digest=$(sha256_for "$archive_path") || exit 1
+    [[ "$actual_digest" == "$expected_digest" ]] && return 0
+    archive_refusal='digest-mismatch'
+    archive_reason="$archive_name expected $expected_digest but downloaded $actual_digest"
+    return 1
+  else
+    curl_status=$?
+  fi
+  archive_refusal=release-incomplete
+  archive_reason="ck archive unavailable: $archive_name from $url"
+  if [[ "$http_status" == 407:* || "$http_status" == *:407 ]]; then
+    return 2
+  fi
+  case "$curl_status" in
+    6|7|16|18|22|28|52|55|56|92) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
+if download_archive "$archive_url"; then
+  :
+else
+  first_status=$? first_refusal=$archive_refusal first_reason=$archive_reason
+  if [[ "$first_status" != 1 || -z "$source_url" || "$source_url" == "$archive_url" ]]; then
+    refuse "$first_refusal" "$first_reason"
+  fi
+  printf '%s. Trying the other archive address.\n' "$first_reason" >&2
+  rm -f -- "$archive_path" || refuse "download-failed" "could not clear the incomplete archive"
+  if ! download_archive "$source_url"; then
+    printf 'Other archive address failed: %s\n' "$archive_reason" >&2
+    refuse "$first_refusal" "$first_reason"
+  fi
 fi
 
 ensure_created_directory_tree "$extract_dir" 700 extraction-failed

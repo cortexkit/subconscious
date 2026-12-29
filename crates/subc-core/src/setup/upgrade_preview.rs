@@ -278,7 +278,7 @@ fn assets(
 ) -> Vec<Asset> {
     let platform = super::components::host_alpha_target();
     let mut assets = Vec::new();
-    let mut urls = BTreeSet::new();
+    let mut digests = BTreeSet::new();
     let mut add = |target: UpgradeTarget, required: bool| {
         let (component, binary) = upgrade_target_index_path(target);
         let asset: Option<&IndexAsset> = index
@@ -290,7 +290,7 @@ fn assets(
             .position(|part| part.labels.contains(&target.label()));
         if let (Some(asset), Some(part)) = (asset, part) {
             // Count each archive once in the plan as well as in the downloads.
-            if !urls.insert(asset.url.as_str()) {
+            if !digests.insert(asset.sha256.to_ascii_lowercase()) {
                 return;
             }
             assets.push(Asset {
@@ -298,6 +298,7 @@ fn assets(
                 part,
                 name: format!("{binary}-{}.zip", platform.label()),
                 url: asset.url.clone(),
+                source_url: asset.source_url.clone(),
                 sha256: asset.sha256.clone(),
                 bytes: asset.bytes,
                 required,

@@ -4,7 +4,6 @@ use std::{
     collections::BTreeMap,
     io::{BufRead as _, BufReader, Cursor, Write as _},
     net::{TcpListener, TcpStream},
-    path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -175,7 +174,8 @@ fn read_name(stream: &TcpStream) -> String {
 }
 
 /// The size of everything in a folder that other threads change meanwhile.
-pub(super) fn size(path: &Path) -> u64 {
+#[cfg(unix)]
+pub(super) fn size(path: &std::path::Path) -> u64 {
     let Ok(info) = std::fs::symlink_metadata(path) else {
         return 0;
     };

@@ -256,10 +256,23 @@ impl UpgradeAssetFetcher for ReleaseUpgradeAssetFetcher {
         let lock = super::archive_cache::upgrade_lock();
         let cache = lock.as_ref().map(|lock| lock.archive_cache());
         let expected = asset.sha256.to_ascii_lowercase();
-        super::archive_cache::download(cache.as_ref(), &asset.url, &expected, destination)
-            .map_err(|reason| UpgradeAssetError::Download {
-                asset: format!("{}-{}.zip", binary, platform.label()),
-                reason,
+        use super::archive_source::FileError;
+        let name = || format!("{}-{}.zip", binary, platform.label());
+        super::archive_cache::download(cache.as_ref(), asset.into(), &expected, destination)
+            .map_err(|error| match error {
+                FileError::Download(error) => UpgradeAssetError::Download {
+                    asset: name(),
+                    reason: error.reason(),
+                },
+                FileError::Local(reason) => UpgradeAssetError::Io {
+                    asset: name(),
+                    reason,
+                },
+                FileError::Digest { expected, actual } => UpgradeAssetError::DigestMismatch {
+                    asset: name(),
+                    expected,
+                    actual,
+                },
             })?;
         Ok(expected)
     }

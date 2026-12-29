@@ -2842,7 +2842,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             .ok_or("Plexus release has no catalog")?
             .clone();
         let path = self.target(target)?.destination.clone();
-        super::plexus_catalog::ensure(&path, &mut self.inventory, &asset.url, &asset.sha256)?;
+        super::plexus_catalog::ensure(&path, &mut self.inventory, &asset)?;
         Ok(format!(
             "catalog at {}; archive SHA-256 verified",
             path.display()
@@ -4786,6 +4786,7 @@ pub(super) mod tests {
                     binary.to_string(),
                     super::super::release_index::IndexAsset {
                         url: format!("https://example.invalid/{binary}.zip"),
+                        source_url: None,
                         sha256: digest.to_string(),
                         bytes: 1,
                         reports: Some(version.to_string()),

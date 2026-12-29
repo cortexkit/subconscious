@@ -283,6 +283,7 @@ impl SystemUpgradeBackend {
                 part: 0,
                 name: format!("{}-{}.zip", target.label(), self.platform.label()),
                 url: asset.url.clone(),
+                source_url: asset.source_url.clone(),
                 sha256: asset.sha256.clone(),
                 bytes: asset.bytes,
                 required: true,

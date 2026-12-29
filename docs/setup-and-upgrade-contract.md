@@ -105,7 +105,7 @@ the site can keep signing with the old key in the primary header for older
 versions of `ck` and use the new key in the second header. Kept generations
 store the second signature, when present, as `index.json.next.sig` next to
 `index.json.sig`; older generations still read with only the primary signature.
-There is no unsigned mode and no GitHub fallback. Private signing keys are not
+There is no unsigned mode and no GitHub fallback for the index. Private signing keys are not
 in this repository.
 
 ```jsonc
@@ -123,7 +123,8 @@ in this repository.
       "requires_core": null,                 // modules: the oldest CortexKit (ck-subc) version this release registers against; null = no declared floor
       "assets": {
         "darwin-arm64": {
-          "ck-subc": { "url": "https://github.com/cortexkit/subconscious/releases/download/subc-core-v0.14.1/ck-subc-darwin-arm64.zip",
+          "ck-subc": { "url": "https://cortexkit.io/releases/v1/files/<sha256>/ck-subc-darwin-arm64.zip",
+                       "source_url": "https://github.com/cortexkit/subconscious/releases/download/subc-core-v0.14.1/ck-subc-darwin-arm64.zip",
                        "sha256": "<64 hex, VERIFIED at ingest against the downloaded bytes>", "bytes": 6149696,
                        "reports": "0.14.1" },   // substring `<binary> --version` must print; null when the release does not say
           "ck-subc-mcp": { "url": "…", "sha256": "…", "bytes": 4100000, "reports": null }
@@ -142,6 +143,11 @@ Rules:
 - **Assets are listed, not chosen.** The index lists every `{name}-{os}-{arch}.zip`
   the release carries. Which binaries a component needs on a target is `ck`'s
   table (`component_binaries_for_target`); the index never restates it.
+- **`url`** is the first download address. CortexKit serves the files at
+  `https://cortexkit.io/releases/v1/files/<sha256>/<name>`.
+  **`source_url`** is optional. It names the same archive on GitHub and is
+  tried if the first address fails or returns the wrong bytes. Both downloads
+  must match the one `sha256` in the signed index. Older indexes can list only `url`.
 - **A component absent from `components` has no published release** (the
   owner has not shipped one, or the latest is a draft). A component present
   but missing an asset for the host target is the `not yet published`
@@ -303,8 +309,8 @@ repository, opened once per offending tag). The serving path is
 an admin `POST /releases/v1/reingest` (bearer) exists for bootstrap and
 operator repair.
 
-Bytes stay on GitHub release assets for alpha (CDN, sidecars, no new
-storage); mirroring archives to R2 is a later, independent step.
+Installers get the list and files from `cortexkit.io`. The original GitHub
+release asset is the second way to download each file.
 
 ### Kept index and first-party launches
 

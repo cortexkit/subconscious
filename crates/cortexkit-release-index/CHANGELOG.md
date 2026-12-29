@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.7
+
+- Read the optional `source_url` for a second location of a release archive.
+
 ## 0.3.6
 
 - Add kept-generation helpers that read, stage, and retain an optional second release index signature.

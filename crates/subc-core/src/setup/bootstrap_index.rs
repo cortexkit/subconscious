@@ -12,6 +12,7 @@ use ureq::{
 };
 
 use super::{
+    archive_source::FailureKind,
     bootstrap_error::{BootstrapError, BootstrapErrorClass},
     download_watch::{CONNECT, RETRIES, STILL},
     internet::{self, is_unknown_issuer, tls_config},
@@ -194,28 +195,65 @@ impl Source {
     }
 
     /// Starts the download of a program, for as long as something arrives.
-    pub(super) fn get(&self, url: &Uri) -> Result<Response<Body>, BootstrapError> {
-        self.ask(&self.patient, url)
+    pub(super) fn get(&self, url: &Uri) -> Result<Response<Body>, (FailureKind, BootstrapError)> {
+        self.ask_classified(&self.patient, url)
     }
 
     fn ask(&self, agent: &ureq::Agent, url: &Uri) -> Result<Response<Body>, BootstrapError> {
+        self.ask_classified(agent, url).map_err(|(_, error)| error)
+    }
+
+    fn ask_classified(
+        &self,
+        agent: &ureq::Agent,
+        url: &Uri,
+    ) -> Result<Response<Body>, (FailureKind, BootstrapError)> {
         #[cfg(feature = "test-support")]
         if self.isolated && loopback_host(url).is_none() {
-            return Err(BootstrapError::new(
-                BootstrapErrorClass::ListUnusable,
-                "the test release URL must be loopback",
+            return Err((
+                FailureKind::Final,
+                BootstrapError::new(
+                    BootstrapErrorClass::ListUnusable,
+                    "the test release URL must be loopback",
+                ),
             ));
         }
         let response = internet::get(agent, url, (header::ACCEPT_ENCODING, "identity"))
-            .map_err(source_error)?;
+            .map_err(|error| (archive_failure(&error), source_error(error)))?;
         if !response.status().is_success() {
             let status = response.status();
-            return Err(BootstrapError::new(
-                status_class(status.as_u16()),
-                format!("the release source returned {status}"),
+            return Err((
+                http_failure(status.as_u16()),
+                BootstrapError::new(
+                    status_class(status.as_u16()),
+                    format!("the release source returned {status}"),
+                ),
             ));
         }
         Ok(response)
+    }
+}
+
+fn http_failure(status: u16) -> FailureKind {
+    if status == 407 {
+        FailureKind::Final
+    } else {
+        FailureKind::RetryElsewhere
+    }
+}
+
+fn archive_failure(error: &ureq::Error) -> FailureKind {
+    use ureq::Error;
+    if internet::proxy_failure(error).is_some() {
+        return FailureKind::Final;
+    }
+    match error {
+        Error::StatusCode(status) => http_failure(*status),
+        Error::HostNotFound | Error::ConnectionFailed => FailureKind::Unreachable,
+        Error::Timeout(_) | Error::Io(_) | Error::RedirectFailed | Error::TooManyRedirects => {
+            FailureKind::RetryElsewhere
+        }
+        _ => FailureKind::Final,
     }
 }
 

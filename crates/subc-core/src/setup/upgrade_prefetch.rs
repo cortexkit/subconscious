@@ -17,6 +17,7 @@ use std::{
 use super::file_modes;
 use super::{
     archive_cache::{self, ArchiveCache},
+    archive_source::{self, Addresses, FileError, Run},
     components::host_alpha_target,
     download_batch::{self, Batch, Failure, Report},
     download_watch::{self, Seen, STANDS_STILL},
@@ -25,7 +26,7 @@ use super::{
     release_index::{self, IndexAsset, Said},
     runtime::SystemCommandRunner,
     update_run::UpdateRun,
-    upgrade_assets::{sha256_file, Download, PreparedUpgradeAsset, UpgradeAssetError},
+    upgrade_assets::{Download, PreparedUpgradeAsset, UpgradeAssetError},
     upgrade_executor::{UpgradeExecutionFailure, UpgradeExecutionReport},
     upgrade_preview::UpgradePreview,
     upgrade_workspace,
@@ -48,6 +49,7 @@ pub(super) struct Asset {
     pub(super) part: usize,
     pub(super) name: String,
     pub(super) url: String,
+    pub(super) source_url: Option<String>,
     pub(super) sha256: String,
     pub(super) bytes: u64,
     /// Without it the upgrade can't start.
@@ -84,7 +86,7 @@ impl Drop for Archive {
     }
 }
 
-/// The downloads of this process, by their addresses.
+/// The downloads of this process, by their signed archive digests.
 static READY: Mutex<BTreeMap<String, Ready>> = Mutex::new(BTreeMap::new());
 
 fn ready() -> std::sync::MutexGuard<'static, BTreeMap<String, Ready>> {
@@ -92,13 +94,13 @@ fn ready() -> std::sync::MutexGuard<'static, BTreeMap<String, Ready>> {
 }
 
 /// Give a file that was downloaded before to the step that needs it now.
-pub(super) fn take(url: &str, destination: &Path) -> bool {
+pub(super) fn take(digest: &str, destination: &Path) -> bool {
     let file = {
         let mut ready = ready();
-        if !matches!(ready.get(url), Some(Ready::Archive(_))) {
+        if !matches!(ready.get(digest), Some(Ready::Archive(_))) {
             return false;
         }
-        let Some(Ready::Archive(file)) = ready.remove(url) else {
+        let Some(Ready::Archive(file)) = ready.remove(digest) else {
             return false;
         };
         file
@@ -112,10 +114,11 @@ pub(super) fn take_unpacked(
     asset: &IndexAsset,
 ) -> Option<Result<PreparedUpgradeAsset, UpgradeAssetError>> {
     let mut ready = ready();
-    if !matches!(ready.get(&asset.url), Some(Ready::Unpacked(_))) {
+    let digest = asset.sha256.to_ascii_lowercase();
+    if !matches!(ready.get(&digest), Some(Ready::Unpacked(_))) {
         return None;
     }
-    let Some(Ready::Unpacked(program)) = ready.remove(&asset.url) else {
+    let Some(Ready::Unpacked(program)) = ready.remove(&digest) else {
         return None;
     };
     Some(program)
@@ -124,7 +127,7 @@ pub(super) fn take_unpacked(
 /// Where a program lies that was unpacked before. It stays for the step that
 /// needs it.
 pub(super) fn unpacked(asset: &IndexAsset) -> Option<Result<PathBuf, UpgradeAssetError>> {
-    match ready().get(&asset.url)? {
+    match ready().get(&asset.sha256.to_ascii_lowercase())? {
         Ready::Unpacked(program) => Some(
             program
                 .as_ref()
@@ -138,7 +141,7 @@ pub(super) fn unpacked(asset: &IndexAsset) -> Option<Result<PathBuf, UpgradeAsse
 /// Keep an unpacked program for a later step.
 pub(super) fn keep(asset: &IndexAsset, program: PreparedUpgradeAsset) -> Prefetched {
     let mut held = Prefetched::default();
-    held.add(&asset.url, Ready::Unpacked(Ok(program)));
+    held.add(&asset.sha256, Ready::Unpacked(Ok(program)));
     held
 }
 
@@ -146,13 +149,14 @@ pub(super) fn keep(asset: &IndexAsset, program: PreparedUpgradeAsset) -> Prefetc
 #[derive(Default)]
 pub struct Prefetched {
     folder: Option<PathBuf>,
-    urls: Vec<String>,
+    digests: Vec<String>,
 }
 
 impl Prefetched {
-    fn add(&mut self, url: &str, download: Ready) {
-        self.urls.push(url.to_owned());
-        if let Some(before) = ready().insert(url.to_owned(), download) {
+    fn add(&mut self, digest: &str, download: Ready) {
+        let digest = digest.to_ascii_lowercase();
+        self.digests.push(digest.clone());
+        if let Some(before) = ready().insert(digest, download) {
             before.delete();
         }
     }
@@ -173,8 +177,8 @@ impl Prefetched {
 
 impl Drop for Prefetched {
     fn drop(&mut self) {
-        for url in &self.urls {
-            let left = ready().remove(url);
+        for digest in &self.digests {
+            let left = ready().remove(digest);
             if let Some(left) = left {
                 left.delete();
             }
@@ -264,7 +268,7 @@ pub(super) fn prepare(assets: &[Asset]) -> Prefetched {
         }
     });
     if let Some((asset, error)) = failed {
-        held.add(&asset.url, Ready::Unpacked(Err(error)));
+        held.add(&asset.sha256, Ready::Unpacked(Err(error)));
     }
     held
 }
@@ -369,11 +373,16 @@ fn download_with_cache<'a>(
 ) -> (Prefetched, Option<(&'a Asset, UpgradeAssetError)>) {
     let mut held = Prefetched::default();
     let mut seen = BTreeSet::new();
+    let local = Run::default();
+    let sources = cache.map_or(&local, ArchiveCache::sources);
     let assets: Vec<_> = {
         let ready = ready();
         assets
             .iter()
-            .filter(|asset| !ready.contains_key(&asset.url) && seen.insert(&asset.url))
+            .filter(|asset| {
+                let digest = asset.sha256.to_ascii_lowercase();
+                !ready.contains_key(&digest) && seen.insert(digest)
+            })
             .collect()
     };
     let unpack_asset = |asset: &Asset| unpack && is_unpacked_ahead(asset.target);
@@ -402,7 +411,7 @@ fn download_with_cache<'a>(
             if unpack_asset(asset) {
                 let mut download =
                     Download::new(asset.target, host_alpha_target()).map_err(FetchError::local)?;
-                fetch(asset, &download.archive(), cache, stop, progress)?;
+                fetch(asset, &download.archive(), cache, sources, stop, progress)?;
                 download.sha256 = asset.sha256.to_ascii_lowercase();
                 Ok(Fetched::ToUnpack(download))
             } else {
@@ -412,7 +421,7 @@ fn download_with_cache<'a>(
                     .as_ref()
                     .map_err(|error| FetchError::local(error.clone()))?;
                 let file = Archive(folder.join(format!("{index}.zip")));
-                fetch(asset, &file.0, cache, stop, progress)?;
+                fetch(asset, &file.0, cache, sources, stop, progress)?;
                 Ok(Fetched::Archive(file))
             }
         },
@@ -441,7 +450,7 @@ fn download_with_cache<'a>(
             } => progress(assets[index].part, Seen::Bytes(part_done)),
             Report::StandsStill => progress(0, Seen::StandsStill),
             Report::Finished(index, mut download) => held.add(
-                &assets[index].url,
+                &assets[index].sha256,
                 download.0.take().expect("not handed off yet"),
             ),
             Report::Failed(index, error) if assets[index].required => {
@@ -460,6 +469,7 @@ fn fetch(
     asset: &Asset,
     file: &Path,
     cache: Option<&ArchiveCache<'_>>,
+    sources: &Run,
     stop: &AtomicBool,
     progress: &mut dyn FnMut(Seen),
 ) -> Result<(), Failure<FetchError>> {
@@ -476,28 +486,48 @@ fn fetch(
     #[cfg(unix)]
     file_modes::create_new_file(file, 0o600).map_err(io)?;
     let mut said = Vec::new();
-    let download = || release_index::download_beside(&asset.url, file, stop, &mut said);
-    let downloaded = download_watch::watched(file, download, progress)
-        .unwrap_or_else(|_| Err(release_index::DownloadFailure::plain("it stopped".into())));
+    let addresses = Addresses {
+        primary: &asset.url,
+        alternate: asset.source_url.as_deref(),
+    };
+    let download = || {
+        archive_source::download_file(
+            sources,
+            addresses,
+            &expected,
+            file,
+            Some(&|| stop.load(Ordering::Relaxed)),
+            &mut said,
+        )
+    };
+    let downloaded = download_watch::watched(file, download, progress).unwrap_or_else(|_| {
+        Err(FileError::Download(release_index::DownloadFailure::plain(
+            "it stopped".into(),
+        )))
+    });
     said.iter().for_each(Said::log);
-    downloaded.map_err(|failure| Failure {
-        connecting: failure.connecting,
-        error: FetchError::Network(failure),
+    downloaded.map_err(|error| match error {
+        FileError::Download(failure) => Failure {
+            connecting: failure.connecting,
+            error: FetchError::Network(failure),
+        },
+        FileError::Local(reason) => io(reason),
+        FileError::Digest { expected, actual } => {
+            FetchError::local(UpgradeAssetError::DigestMismatch {
+                asset: asset.name.clone(),
+                expected,
+                actual,
+            })
+        }
     })?;
-    let actual = sha256_file(file).map_err(io)?;
-    if actual != expected {
-        let _ = fs::remove_file(file);
-        return Err(FetchError::local(UpgradeAssetError::DigestMismatch {
-            asset: asset.name.clone(),
-            expected,
-            actual,
-        }));
-    }
     if let Some(cache) = cache {
         cache.keep(file, &expected);
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod fallback_tests;
 
 #[cfg(all(test, unix))]
 mod tests;

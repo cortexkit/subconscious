@@ -413,11 +413,14 @@ impl SetupBackend {
                 if &paths.live != path {
                     return Err("refusal: Chrome extension step does not match this host".into());
                 }
-                let changed = if checking {
-                    extension::repair(&paths, &mut self.inventory, url, sha256)?
-                } else {
-                    extension::ensure(&paths, &mut self.inventory, url, sha256)?
-                };
+                let addresses = self.artifacts.auxiliary_addresses(
+                    Component::Cerebellum,
+                    extension::ASSET,
+                    url,
+                    sha256,
+                );
+                let changed =
+                    extension::ensure(&paths, &mut self.inventory, addresses, sha256, checking)?;
                 format!(
                     "Chrome extension at {}: {}. Load this folder in chrome://extensions with Developer mode on{}.",
                     path.display(),
@@ -429,10 +432,16 @@ impl SetupBackend {
                 if *path != plexus_catalog::path(&self.paths.data_dir) {
                     return Err("refusal: Plexus catalog step does not match this host".into());
                 }
+                let addresses = self.artifacts.auxiliary_addresses(
+                    Component::Plexus,
+                    plexus_catalog::ASSET,
+                    url,
+                    sha256,
+                );
                 let changed = plexus_catalog::ensure_for_setup(
                     path,
                     &mut self.inventory,
-                    url,
+                    addresses,
                     sha256,
                     checking,
                 )?;

@@ -223,6 +223,29 @@ fn small_archive(socket: &mut TcpStream) {
     respond(socket, ARCHIVE, "");
 }
 
+#[test]
+fn desktop_bootstrap_archive_fallback_replaces_the_unverified_download() {
+    let fixture = Fixture::serve(|base| {
+        let mut doc = index(base);
+        row(&mut doc)["source_url"] = json!(format!("{base}/other"));
+        let (bytes, signature) = signed(doc);
+        move |path, mut socket| match path {
+            "/index" => respond_index(&mut socket, &bytes, signature.as_deref()),
+            ARCHIVE_PATH => respond(&mut socket, &vec![0; ARCHIVE.len()], ""),
+            "/other" => small_archive(&mut socket),
+            _ => panic!("unexpected request {path}"),
+        }
+    });
+    let (mut downloaded, _) = fixture
+        .fetch(AlphaTarget::LinuxX64, DEADLINE)
+        .unwrap()
+        .into_parts();
+    let mut bytes = Vec::new();
+    downloaded.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, ARCHIVE);
+    fixture.assert_requests(&["/index", ARCHIVE_PATH, "/other"]);
+}
+
 pub(super) fn signed_zip_fetch(
     archive: Vec<u8>,
     executable_sha256: &str,
@@ -339,6 +362,7 @@ impl io::Write for FailingWriter {
 fn selected_archive() -> SelectedArchive {
     SelectedArchive {
         url: http_uri("http://localhost/unused").unwrap(),
+        source_url: None,
         version: VERSION.into(),
         root_name: "ck",
         bytes: ARCHIVE.len() as u64,
@@ -889,6 +913,7 @@ fn accepts_exactly_128_mib_and_stops_chunked_oversend_at_the_actual_byte_cap() {
 
     let selected = SelectedArchive {
         url: http_uri("http://localhost/unused").unwrap(),
+        source_url: None,
         version: VERSION.into(),
         root_name: "unused",
         bytes: LIMIT,

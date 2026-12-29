@@ -9,6 +9,7 @@ mod app_glibc;
 mod app_lock;
 mod apply;
 mod archive_cache;
+mod archive_source;
 #[doc(hidden)]
 pub mod bootstrap_archive;
 mod bootstrap_error;
@@ -106,7 +107,7 @@ pub(crate) use store_snapshot::{canonical_store_file, open_store_reader};
 #[doc(hidden)]
 pub use synapse::SynapseBackendCheck;
 pub(crate) mod systemd_unit;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod test_downloads;
 #[cfg(all(test, unix))]
 pub(crate) mod test_exec;

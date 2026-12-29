@@ -993,10 +993,10 @@ impl SetupBackend {
                         *downloads.entry(*component).or_default() += bytes;
                     }
                 }
-                SetupOperation::EnsureCerebellumExtension { url, .. }
-                | SetupOperation::EnsurePlexusCatalog { url, .. } => {
+                SetupOperation::EnsureCerebellumExtension { url, sha256, .. }
+                | SetupOperation::EnsurePlexusCatalog { url, sha256, .. } => {
                     let component = operation.component().unwrap_or(Component::Core);
-                    match self.artifacts.asset_bytes(component, url) {
+                    match self.artifacts.asset_bytes(component, sha256) {
                         Ok(Some(bytes)) => *downloads.entry(component).or_default() += bytes,
                         Ok(None) => super::presentation::log(format!(
                             "download size is unavailable for {url}"
@@ -3961,6 +3961,7 @@ mod tests {
                         name.to_string(),
                         IndexAsset {
                             url: "file:///unused".into(),
+                            source_url: None,
                             sha256: "0".repeat(64),
                             bytes: 42,
                             reports: None,

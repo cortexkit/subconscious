@@ -18,6 +18,7 @@ fn asset(root: &ScratchDir, name: &str, body: &str) -> IndexAsset {
     let bytes = fs::read(&path).unwrap();
     IndexAsset {
         url: format!("file://{}", path.display()),
+        source_url: None,
         sha256: format!("{:x}", Sha256::digest(&bytes)),
         bytes: bytes.len() as u64,
         reports: Some("1.0.0".into()),

@@ -89,6 +89,7 @@ fn assets(targets: &[UpgradeTarget], server: &Server) -> Vec<Asset> {
                 part,
                 name: format!("{}-{}.zip", target.binary, host_alpha_target().label()),
                 url: asset.url.clone(),
+                source_url: asset.source_url.clone(),
                 sha256: asset.sha256.clone(),
                 bytes: asset.bytes,
                 required: true,
@@ -106,7 +107,7 @@ fn words(target: UpgradeTarget, server: &Server) -> String {
 }
 
 fn workspace(asset: &IndexAsset) -> Option<PathBuf> {
-    match ready().get(&asset.url)? {
+    match ready().get(&asset.sha256.to_ascii_lowercase())? {
         Ready::Unpacked(Ok(program)) => Some(program.workspace.clone()),
         _ => None,
     }
@@ -146,6 +147,8 @@ fn a_second_update_only_requests_archives_not_verified_before_the_stop() {
     }
 
     assets[1].sha256 = good;
+    let (_, mirror) = programs(None);
+    assets[0].url = listed(&mirror, &targets[0]).url.clone();
     let lock = acquire();
     let cache = lock.archive_cache().with_free(|_| Some(u64::MAX));
     let mut reported = Vec::new();
@@ -159,6 +162,10 @@ fn a_second_update_only_requests_archives_not_verified_before_the_stop() {
         Some(&cache),
     );
     assert!(failed.is_none());
+    assert!(
+        mirror.asked().is_empty(),
+        "the address changed, but the verified bytes were already kept"
+    );
     assert_eq!(server.asked(), [PROGRAMS[0], PROGRAMS[1], PROGRAMS[1]]);
     assert!(
         reported.contains(&(0, Seen::Bytes(assets[0].bytes))),
@@ -268,7 +275,7 @@ fn without_unpacking_an_archive_moves_to_the_step_that_takes_it() {
     let whole = size(&folder);
     assert_eq!(whole, assets.iter().map(|asset| asset.bytes).sum::<u64>());
     let to = cortexkit_test_support::ScratchDir::new("upgrade-take");
-    assert!(take(&assets[0].url, &to.join("archive.zip")));
+    assert!(take(&assets[0].sha256, &to.join("archive.zip")));
     assert_eq!(size(to.path()), assets[0].bytes);
     assert_eq!(size(&folder), whole - assets[0].bytes);
     drop(downloads);
@@ -535,7 +542,7 @@ fn a_server_that_allows_one_connection_gets_serial_retries() {
     assert!(failed.is_none(), "{failed:?}");
     assert_eq!(state.0.lock().unwrap().1, 3);
     assert_eq!(server.asked().len(), 7);
-    assert_eq!(downloads.urls.len(), 4);
+    assert_eq!(downloads.digests.len(), 4);
 }
 
 /// The step for local MCP servers takes the program that the service was asked

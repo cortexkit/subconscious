@@ -124,6 +124,9 @@ pub fn current_target() -> Option<&'static str> {
 #[derive(Clone, Debug, Deserialize)]
 pub struct IndexAsset {
     pub url: String,
+    /// Alternate location for the archive identified by `sha256`.
+    #[serde(default)]
+    pub source_url: Option<String>,
     pub sha256: String,
     #[serde(default)]
     pub bytes: u64,

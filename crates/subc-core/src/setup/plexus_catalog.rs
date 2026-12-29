@@ -142,11 +142,11 @@ pub(super) fn installed_archive(
 pub(super) fn ensure(
     path: &Path,
     inventory: &mut Inventory,
-    url: &str,
-    sha256: &str,
+    asset: &release_index::IndexAsset,
 ) -> Result<(), String> {
-    ensure_with(path, inventory, sha256, |file| {
-        release_index::download(url, file)
+    let manifest = inventory.manifest().to_owned();
+    ensure_with(path, inventory, &asset.sha256, |file| {
+        download(&manifest, asset.into(), &asset.sha256, file)
     })
 }
 
@@ -162,7 +162,7 @@ fn ensure_with(
 pub(super) fn ensure_for_setup(
     path: &Path,
     inventory: &mut Inventory,
-    url: &str,
+    addresses: super::archive_source::Addresses<'_>,
     sha256: &str,
     checking: bool,
 ) -> Result<bool, String> {
@@ -171,8 +171,26 @@ pub(super) fn ensure_for_setup(
     } else {
         CatalogMode::Setup
     };
+    let manifest = inventory.manifest().to_owned();
     ensure_with_mode(path, inventory, sha256, mode, |file| {
-        release_index::download(url, file)
+        download(&manifest, addresses, sha256, file)
+    })
+}
+
+fn download(
+    manifest: &Path,
+    addresses: super::archive_source::Addresses<'_>,
+    expected: &str,
+    file: &Path,
+) -> Result<(), String> {
+    use super::archive_source::{self, FileError};
+    archive_source::download_auxiliary(manifest, addresses, expected, file).map_err(|error| {
+        match error {
+            FileError::Digest { expected, actual } => {
+                format!("{ASSET} SHA-256 mismatch: expected {expected}, found {actual}")
+            }
+            error => error.reason(),
+        }
     })
 }
 

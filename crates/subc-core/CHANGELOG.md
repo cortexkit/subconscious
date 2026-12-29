@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.67
+
+- **For modules:** a module can keep the person's settings in `<module id>.module.jsonc`, where a plugin of the same name reads `<module id>.jsonc` in a form of its own.
+
 ## 0.25.66
 
 - An update can be stopped with `ck upgrade --stop` until it changes something; Alfonso shows a button for it with one of its next versions.

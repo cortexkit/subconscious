@@ -821,6 +821,19 @@ fn a_changed_setting_needs_the_review() {
     );
 }
 
+/// Until a module has run, the judge looks at the file that the module is going to
+/// declare: its own one where that exists, however the other one looks.
+#[test]
+fn the_file_of_a_module_that_hasnt_run_is_its_own_one_if_there_is_one() {
+    let computer = computer!(the_file_of_a_module_that_hasnt_run_is_its_own_one_if_there_is_one);
+    let owner = computer.owner();
+    computer.write_settings("insula", r#"{"send": true}"#);
+    computer.write_settings("insula.module", r#"{"send": true}"#);
+    let row = plan(&owner, PlanKind::Stamp).not_standard.remove(0);
+    assert_eq!(row.code, codes::SETTINGS_NOT_DECLARED);
+    assert!(row.file.unwrap().ends_with("insula.module.jsonc"));
+}
+
 /// The module of a plugin that is older than CortexKit leaves the plugin's
 /// settings file alone and declares no settings. Its file has no effect here, so
 /// it keeps nothing from going on. But that counts only from the module's own

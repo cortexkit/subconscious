@@ -1030,17 +1030,38 @@ impl ConfigCapturer {
                 "module identity cannot form a layer path",
             ));
         }
-        let expected = self
-            .config_home
-            .join("cortexkit")
-            .join(format!("{module}.jsonc"));
-        if Path::new(&declaration.user_file) != expected || !expected.is_absolute() {
-            return Err(GateError::new(
-                "path_invalid",
-                format!("{module}: user layer must use its canonical config-home path"),
-            ));
+        let declared = Path::new(&declaration.user_file);
+        self.user_files(module)
+            .into_iter()
+            .find(|file| declared == file && file.is_absolute())
+            .ok_or_else(|| {
+                GateError::new(
+                    "path_invalid",
+                    format!("{module}: user layer must use its canonical config-home path"),
+                )
+            })
+    }
+
+    /// The two names that a module's file of the person's settings may have.
+    /// The first is for a computer where a plugin of the same name, which runs
+    /// without CortexKit, reads the second one in a form of its own. The module
+    /// declares the first when that file exists at its start.
+    fn user_files(&self, module: &str) -> [PathBuf; 2] {
+        ["module.jsonc", "jsonc"].map(|ending| {
+            self.config_home
+                .join("cortexkit")
+                .join(format!("{module}.{ending}"))
+        })
+    }
+
+    /// The file that `module` will declare at its next start.
+    pub(super) fn user_file_in_use(&self, module: &str) -> PathBuf {
+        let [own, shared] = self.user_files(module);
+        if own.symlink_metadata().is_ok() {
+            own
+        } else {
+            shared
         }
-        Ok(expected)
     }
 
     pub(super) fn capture_module(
@@ -1664,6 +1685,40 @@ mod tests {
         }
         fn write(&self, bytes: &[u8]) {
             std::fs::write(self.root.join("cortexkit/a.jsonc"), bytes).unwrap();
+        }
+    }
+
+    #[test]
+    fn config_capture_reads_the_file_that_the_module_declares_and_no_third_name() {
+        let mut rig = Rig::new();
+        rig.write(br#"{"credential":{"vault_ref":"shared"}, "limit":11}"#);
+        let own = rig.root.join("cortexkit/a.module.jsonc");
+        assert_eq!(
+            rig.capturer.user_file_in_use("a"),
+            rig.root.join("cortexkit/a.jsonc")
+        );
+        let bytes = br#"{"credential":{"vault_ref":"own"}, "limit":12}"#;
+        std::fs::write(&own, bytes).unwrap();
+        assert_eq!(rig.capturer.user_file_in_use("a"), own);
+        for (name, accepted) in [
+            ("a.module.jsonc", true),
+            ("a.jsonc", true),
+            ("a.other.jsonc", false),
+            ("b.module.jsonc", false),
+        ] {
+            let path = rig.root.join("cortexkit").join(name);
+            rig.declarations.get_mut("a").unwrap().user_file = path.to_string_lossy().into();
+            match rig.capturer.capture(&rig.declarations) {
+                Ok(captured) => {
+                    assert!(accepted, "{name}");
+                    let read = captured.modules["a"].view.layers[0].bytes.clone();
+                    assert_eq!(read, std::fs::read(&path).ok(), "{name}");
+                }
+                Err(error) => assert!(
+                    !accepted && error.code == "path_invalid",
+                    "{name}: {error:?}"
+                ),
+            }
         }
     }
 

@@ -85,7 +85,7 @@ pub(super) const NEVER_CHANGES: [&str; 7] = [
     "Only you answer an approval, and silence never approves anything.",
     "Backups are encrypted before they leave your computer.",
     "Fonsos post on GitHub as their own bot, never as you.",
-    "Fonsos' file tools can't change CortexKit's settings files.",
+    "Fonsos can't change CortexKit's settings with their file tools.",
     "A project can only tighten its own rules, never loosen them.",
 ];
 

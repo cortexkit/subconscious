@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.82.8
+
+- `config.safety_question`: one of the lines that hold at every level says "settings", no longer "settings files".
+- `config.declare` accepts `<module id>.module.jsonc` as `user_file` beside `<module id>.jsonc`.
+
 ## 0.82.7
 
 - `scope.sync` and `scope.apply` check `agent_id` like `on_behalf_of_agent`: 1 to 256 visible ASCII bytes.

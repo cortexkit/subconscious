@@ -1026,6 +1026,13 @@ While the approved store is in recovery or has failed its integrity check, the m
 
 **Settings schema annotations.**
 
+`user_file` in `config.declare` is the absolute path of the module's file for the person's settings, in
+`<config home>/cortexkit/`. From core 0.25.66 it has one of two names: `<module id>.jsonc`, or
+`<module id>.module.jsonc`. The second one is for a computer where a plugin of the same name, which works
+without CortexKit, reads `<module id>.jsonc` in a form of its own. A module that supports it declares
+`<module id>.module.jsonc` when that file exists at its start, and otherwise `<module id>.jsonc`. Any other path is refused with
+`path_invalid`, and an older service refuses the second name, too. Files in workspaces and projects keep one name.
+
 The [config vocabulary](../crates/subc-config/vocabulary.schema.json) defines the
 `x-ck-*` annotations admitted by `config.declare`, including `x-ck-layers`,
 `x-ck-apply`, `x-ck-kind` and the `x-ck-options` picker metadata.

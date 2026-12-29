@@ -28,8 +28,7 @@ pub fn selected_components(request: &SetupRequest) -> BTreeSet<Component> {
         return BTreeSet::new();
     }
     if is_bare_setup(request) {
-        return Component::ALL
-            .into_iter()
+        return Component::default_components()
             .filter(|component| {
                 request.first_install || request.with_app || *component != Component::AlfonsoDesktop
             })

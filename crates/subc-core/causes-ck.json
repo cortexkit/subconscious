@@ -2061,6 +2061,11 @@
       "about": "The waiting version is no longer offered. The next update brings the current release."
     },
     {
+      "code": "remote_builds_detail",
+      "group": "other",
+      "about": "Runs builds and tests on CortexKit's build servers. Your account needs access to them."
+    },
+    {
       "code": "remove_lost_computer",
       "group": "sign_in",
       "about": "The backup does not say which computer it came from, so the person may have to remove the old computer from the account."

@@ -430,13 +430,19 @@ treated as managed binaries.
 
 The command surface is:
 
-- `ck setup` selects CortexKit and all components: `aft`, `mc`, `insula`, `claustrum`,
+- `ck setup` selects CortexKit and the standard components: `aft`, `mc`, `insula`, `claustrum`,
   `synapse`, `fusiform`, `cingulate`, `entorhinal`, `astrocyte`, `striatum`,
   `broca`, `cerebellum`, `plexus`, `basal`, `callosum`, `thalamus`, `prefrontal`,
   `occipital`, `colliculus`, and `engram`. The plan with
   `--verbose` says why bare setup left out an
-  optional component, including dependents whose needs could not be satisfied.
+  standard component, including dependents whose needs could not be satisfied.
   It still installs the rest. CortexKit and the vault cannot be left out.
+- Remote Builds (`motor`) is optional. Add it with `ck setup motor`, or tick it
+  in `ck setup --choose`. Bare setup, including first install and `--yes`, does
+  not install it. Setup includes the account program and configures the message
+  bus. Remote Builds starts without an account that can reach the build servers;
+  its health line says what's missing. Once installed, it gets updates and can
+  be removed like any other module.
 - `ck setup broca` selects one component. `ck setup --with cerebellum,cingulate`
   selects several. Explicit picks include their needs, transitively, and the
   plan names any missing ones added implicitly. A required component that cannot

@@ -17,7 +17,7 @@ const BACKUP: &str = "engram";
 /// may declare a restore and then lose what it should have kept of this computer. One
 /// that declares nothing is refused as well. Leaving it out would bring the person's
 /// computer back without its chats, for example.
-const MINIMUM: [(&str, Option<&str>); 14] = [
+const MINIMUM: [(&str, Option<&str>); 15] = [
     ("entorhinal", Some("0.1.187")),
     ("thalamus-harness", Some("0.1.4")),
     ("magic-context", Some("1.0.0-alpha4")),
@@ -27,6 +27,7 @@ const MINIMUM: [(&str, Option<&str>); 14] = [
     ("plexus", Some("0.1.11")),
     ("prefrontal", Some("0.1.6")),
     ("fusiform", Some("0.1.3")),
+    ("motor", Some("0.1.0")),
     ("broca", None),
     ("basal", None),
     ("astrocyte", None),
@@ -129,6 +130,8 @@ mod tests {
             ("broca", Some("99.0.0"), false),
             ("engram", None, false),
             ("engram", Some("0.2.0+build"), true),
+            ("motor", Some("0.1.0-alpha.1"), false),
+            ("motor", Some("0.1.0"), true),
             ("another-part", Some("not-semver"), true),
         ] {
             let minimum = MINIMUM

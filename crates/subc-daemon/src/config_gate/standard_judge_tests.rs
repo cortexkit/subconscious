@@ -586,6 +586,31 @@ fn a_new_computer_turns_it_on_without_a_question() {
     }
 }
 
+#[test]
+fn remote_builds_is_standard_with_a_listed_program_or_when_absent() {
+    let computer = computer!(remote_builds_is_standard_with_a_listed_program_or_when_absent);
+    let view = plan(&computer.owner(), PlanKind::Stamp);
+    assert_eq!(view.standard, Some(true), "{:?}", reasons(&view));
+    let program = standard::module("motor")
+        .unwrap()
+        .program_path(&computer.installation);
+    std::fs::write(&program, "a program that is not listed").unwrap();
+    assert_differs(
+        &computer.owner(),
+        &[(codes::NOT_A_RELEASE, Some("motor"), None)],
+    );
+    std::fs::remove_file(program).unwrap();
+    computer.edit(|service| {
+        service["modules"]
+            .as_object_mut()
+            .unwrap()
+            .remove("motor")
+            .unwrap();
+    });
+    let view = plan(&computer.owner(), PlanKind::Stamp);
+    assert_eq!(view.standard, Some(true), "{:?}", reasons(&view));
+}
+
 /// Without this, a program could change a setting while protection is on and
 /// have it approved by turning on what is on already.
 /// Setup writes the chosen safety level into the settings files, the service's own

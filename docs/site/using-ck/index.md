@@ -34,6 +34,11 @@ The domains you'll use most:
 
 Some modules add their own domains. For example, `ck projects` comes from [Fonsos and Projects](https://docs.cortexkit.io/modules/entorhinal) and `ck callosum` comes from [Connected Devices](https://docs.cortexkit.io/modules/callosum). `ck` passes their arguments on unchanged, so use `--help` with those commands to see their options.
 
+Remote Builds is optional. Run `ck setup motor`, or tick Remote Builds in
+`ck setup --choose`. It runs builds and tests on CortexKit's build servers.
+Your CortexKit account needs access to them. To remove it, untick it in
+`ck setup --choose`.
+
 The [command reference](https://docs.cortexkit.io/using-ck/reference/setup) shows the full help for every built-in domain.
 
 ## Options for ck

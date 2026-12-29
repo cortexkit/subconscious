@@ -51,12 +51,13 @@ usage:
 
   Components: aft, mc, insula, claustrum, account, synapse, fusiform, cingulate,
   entorhinal, astrocyte, striatum, broca, cerebellum, plexus, basal,
-  callosum, thalamus, prefrontal, occipital, colliculus, engram, alfonso-desktop.
+  callosum, thalamus, prefrontal, occipital, colliculus, engram, motor, alfonso-desktop.
 
-  Bare setup installs CortexKit and all available components. The plan with
+  Bare setup installs CortexKit and the available standard components. The plan with
   --verbose says why a component was left out. Explicit picks also install their
   needs: for example, ck setup --with basal adds cingulate and entorhinal (and
   their needs).
+  Add Remote Builds with ck setup motor or select it in ck setup --choose.
   Setup always includes Credential Vault and CortexKit account.
   On a computer with a desktop, bare setup also asks whether to install the
   Alfonso app. --yes includes it; without a terminal it's left out. After a No,

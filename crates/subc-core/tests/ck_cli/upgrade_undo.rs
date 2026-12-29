@@ -235,6 +235,91 @@ fn upgrade_undo_restores_a_signed_update_and_leaves_the_rest_of_the_install_unch
     signed_upgrade_round_trip(false, true, false);
 }
 
+#[cfg(unix)]
+#[test]
+fn motor_is_silent_when_absent_and_its_update_can_be_undone() {
+    const CORE: &str = "0.25.66";
+    let (fixture, root) = undoable_installation();
+    write_fixture_daemon(&root.join("bin"), CORE);
+    let motor = root.join("bin/ck-motor");
+    let config_file = fixture.home.join(".config/cortexkit/subc.jsonc");
+    let program = |version| format!("#!/bin/sh\necho 'ck-motor {version}'\n");
+    let list = |version| {
+        serve_signed_index(move |base| {
+            let (mut index, mut archives) = current_upgrade_index(base);
+            let core = &mut index["components"]["core"];
+            core["version"] = json!(CORE);
+            core["release"] = json!(format!("subc-core-v{CORE}"));
+            for name in ["ck-subc", "ck"] {
+                core["assets"][host_target()][name]["reports"] = json!(CORE);
+            }
+            index["components"]["account"] =
+                account_fixture_release(base, &mut archives, &host_target());
+            let body = program(version);
+            let archive = stored_zip(&[("ck-motor", body.as_bytes())]);
+            index["components"]["motor"] = index_component(
+                &format!("v{version}"),
+                Some(version),
+                &host_target(),
+                [(
+                    "ck-motor",
+                    fixture_asset(
+                        format!("{base}/motor.zip"),
+                        sha256_hex(&archive),
+                        archive.len() as u64,
+                        Some(version),
+                    ),
+                )],
+            );
+            index["components"]["motor"]["requires_core"] = json!("0.25.37");
+            index["components"]["motor"]["stores"] = json!({});
+            index["components"]["motor"]["restore"] =
+                json!({"how": "nothing", "keep_settings": ["/worktree_roots"]});
+            archives.insert("/motor.zip".into(), archive);
+            (index, archives)
+        })
+    };
+    let old = list("0.1.0");
+    let new = list("0.1.1");
+
+    let run = |index, args: &[&str]| {
+        command(&fixture, index, args)
+            .env("CK_TEST_CK_VERSION", CORE)
+            .output()
+            .unwrap()
+    };
+    let check = run(&new, &["upgrade", "--check"]);
+    assert_exit(&check, 0);
+    assert!(!text(&check.stdout).contains("motor"));
+    let doctor = run(&new, &["doctor", "--json"]);
+    let report: Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    assert!(!report["findings"].as_array().unwrap().iter().any(|row| {
+        row["evidence"]["component"] == "motor"
+            || row["evidence"]["binary"] == "ck-motor"
+            || row["summary"]
+                .as_str()
+                .is_some_and(|line| line.contains("Remote Builds"))
+    }));
+
+    write_executable(&motor, &program("0.1.0"));
+    let (_, mut config) = subc_jsonc::read_document(&config_file).unwrap();
+    config["modules"]["motor"] = json!({"program": motor});
+    fs::write(&config_file, subc_jsonc::to_string_pretty_sorted(&config)).unwrap();
+    let setup = run(&old, &["setup", "motor"]);
+    assert_exit(&setup, 0);
+    assert_eq!(fs::read_to_string(&motor).unwrap(), program("0.1.0"));
+    let (_, config) = subc_jsonc::read_document(&config_file).unwrap();
+    assert_eq!(config["modules"]["motor"]["reserved"], true);
+
+    let check = run(&new, &["upgrade", "--check"]);
+    assert_exit(&check, 0);
+    assert!(text(&check.stdout).contains("ck-motor 0.1.0 → 0.1.1"));
+    assert_exit(&run(&new, &["upgrade", "--backup"]), 0);
+    assert_eq!(fs::read_to_string(&motor).unwrap(), program("0.1.1"));
+    assert_exit(&run(&new, &["upgrade", "--undo"]), 0);
+    assert_eq!(fs::read_to_string(&motor).unwrap(), program("0.1.0"));
+}
+
 #[test]
 fn upgrade_undo_resumes_a_signed_update_after_ck_exits_mid_restore() {
     signed_upgrade_round_trip(true, true, false);

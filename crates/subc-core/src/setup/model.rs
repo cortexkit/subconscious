@@ -38,11 +38,12 @@ pub enum Component {
     Occipital,
     Colliculus,
     Engram,
+    Motor,
     AlfonsoDesktop,
 }
 
 impl Component {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::Core,
         Self::Aft,
         Self::Mc,
@@ -65,8 +66,25 @@ impl Component {
         Self::Occipital,
         Self::Colliculus,
         Self::Engram,
+        Self::Motor,
         Self::AlfonsoDesktop,
     ];
+
+    /// An optional part is installed only when the person chooses it.
+    pub(super) const fn is_optional(self) -> bool {
+        matches!(self, Self::Motor)
+    }
+
+    pub(super) fn default_components() -> impl Iterator<Item = Self> {
+        Self::ALL.into_iter().filter(|part| !part.is_optional())
+    }
+
+    pub(super) const fn checklist_description(self) -> Option<&'static str> {
+        match self {
+            Self::Motor => Some(crate::causes::setup::REMOTE_BUILDS_DESCRIPTION),
+            _ => None,
+        }
+    }
 
     pub const fn label(self) -> &'static str {
         match self {
@@ -92,6 +110,7 @@ impl Component {
             Self::Occipital => "occipital",
             Self::Colliculus => "colliculus",
             Self::Engram => "engram",
+            Self::Motor => "motor",
             Self::AlfonsoDesktop => "alfonso-desktop",
         }
     }
@@ -132,7 +151,8 @@ impl Component {
             | Self::Prefrontal
             | Self::Occipital
             | Self::Colliculus
-            | Self::Engram => true,
+            | Self::Engram
+            | Self::Motor => true,
         }
     }
 

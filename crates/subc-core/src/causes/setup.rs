@@ -251,6 +251,13 @@ pub const PARTS_CANNOT_BE_CHOSEN: Definition = Definition::new(
     "The selection contains parts that this setup does not offer. Leave them out to continue.",
 )
 .with_values(PART_NAMES);
+pub(crate) const REMOTE_BUILDS_DESCRIPTION: &str =
+    "Runs builds and tests on CortexKit's build servers. Your account needs access to them.";
+pub const REMOTE_BUILDS_DETAIL: Definition = Definition::new(
+    "remote_builds_detail",
+    Group::OTHER,
+    REMOTE_BUILDS_DESCRIPTION,
+);
 pub const SETUP_PART_FAILED: Definition = Definition::new(
     "setup_part_failed",
     Group::OTHER,
@@ -478,6 +485,7 @@ pub const DEFINITIONS: &[Definition] = &[
     UPDATE_DID_NOT_START,
     PARTS_ARE_NEEDED,
     PARTS_CANNOT_BE_CHOSEN,
+    REMOTE_BUILDS_DETAIL,
     SETUP_PART_FAILED,
     SETUP_PART_LIMITED,
     SETUP_PART_SKIPPED,

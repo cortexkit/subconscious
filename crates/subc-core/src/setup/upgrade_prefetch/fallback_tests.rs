@@ -215,8 +215,7 @@ fn archive_fallback_reports_stop_during_the_other_download() {
         &stop,
         &mut |_| (),
     )
-    .err()
-    .expect("the download must stop")
+    .expect_err("the download must stop")
     .error
     .for_asset(&files[0]);
     assert!(error.to_string().contains("it was stopped"), "{error}");

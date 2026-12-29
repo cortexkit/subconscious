@@ -152,6 +152,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Moving the message hub back to a computer that had it before.** The hub doesn't start there, and every computer stays on "waiting for the new hub". If that happens, delete the folder `ocsp` on that computer. It's empty, and it lies in `~/.local/share/cortexkit/nats-hub/js` on a Mac and on Linux, and in `%LOCALAPPDATA%\cortexkit\nats-hub\js` on Windows. The move then goes on by itself within five minutes. The next version of core repairs it.
 
+**When a computer that already has Fonsos joins another computer's message hub.** Fonsos with a role of their own, such as the Assistant, can get the Software Head's instructions and tools on the joining computer. Chats, memory and permissions stay as they are. Look at each Fonso's page in Alfonso after the join: under **About**, press **Change…**, choose the role again, and press **Change now**. If you had changed ticks on the Tools page or added skills, do that again, too. Agent Coordination repairs this after 0.1.9; what was changed before has to be chosen again. New computers without Fonsos aren't affected.
+
 **Boards aren't shared between your computers.** Rooms are. A computer without a message hub can't make rooms yet.
 
 **A login that another computer keeps.** While that computer sleeps or is off, Fonsos on your other computers can't use the login. Wake that computer, or sign in on the other one with an account or key of its own. Before you switch that computer off for longer, you can also hand the login over: `ck auth move --id <its id> --to "<the other computer>"`, while both are on and share their logins.

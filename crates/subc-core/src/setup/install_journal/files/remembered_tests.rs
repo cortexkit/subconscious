@@ -93,7 +93,7 @@ fn macos_process_type_write_errors_follow_the_public_digest() {
         let reopened = Journal::open(&fixture.root.join("inventory.json"))
             .unwrap()
             .unwrap();
-        assert_eq!(reopened.next_index(), usize::from(applied));
+        assert_eq!(reopened.state.done, vec![true; usize::from(applied)]);
     }
 }
 

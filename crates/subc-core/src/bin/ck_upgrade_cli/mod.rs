@@ -985,7 +985,10 @@ async fn apply_command(
             // Without an introduction, the file doesn't say yet why there is no
             // plan. The reason isn't about the list if the run got no further
             // than the lock, the approval or the recovery.
-            if let Some(run) = run.filter(|_| !introduced && stopped.code != "discovery_failed") {
+            if let Some(run) = run.filter(|_| {
+                (!introduced && stopped.code != "discovery_failed")
+                    || stopped.code == setup::upgrade_service::UNMANAGED_SERVICE
+            }) {
                 run.stop_unplanned(stopped.code, &stopped.detail);
             }
             return Err(*stopped.error);

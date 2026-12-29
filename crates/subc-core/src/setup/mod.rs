@@ -122,6 +122,8 @@ mod update_first;
 pub use update_first::{row_component as update_row_component, UpdateFirst};
 mod upgrade;
 mod upgrade_check_report;
+#[doc(hidden)]
+pub mod upgrade_service;
 pub(crate) use install_journal::{move_install_image, moves_mapped_image};
 pub(crate) use upgrade::unfinished_install;
 #[doc(hidden)]

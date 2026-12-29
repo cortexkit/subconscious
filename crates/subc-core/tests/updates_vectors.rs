@@ -356,6 +356,26 @@ async fn record(root: &Path) -> BTreeMap<&'static str, Vec<u8>> {
     assert!(report.unmanaged.is_empty());
     vectors.insert("ck-service-and-module.json", bytes);
 
+    let mut hand_built = Install::new(root, "hand-built-service", false);
+    hand_built.place("bin/ck-aft", "1.0.0", "11");
+    let service = hand_built.data.join("bin/ck-subc");
+    fs::write(&service, "#!/bin/sh\n[ \"$1\" = --build-info ] && echo '{\"core_version\":\"1.0.0\",\"build_git_sha\":null}'\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&service, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (report, _) = hand_built.report(&url, &public_key, false).await;
+    assert_rows(&report, &expected_rows[..1]);
+    let row = hand_built
+        .inventory
+        .iter_mut()
+        .find(|row| row["path"] == json!(service))
+        .unwrap();
+    *row = placement(&service, "1.0.0", "11");
+    let (report, bytes) = hand_built.report(&url, &public_key, false).await;
+    assert_unavailable(&report, "service_not_installed_by_setup", Some(SIGNED_AT));
+    vectors.insert("ck-service-not-installed-by-setup.json", bytes);
+
     mixed.desktop();
     fs::write(
         mixed.data.join("bin/ck-fusiform"),
@@ -497,6 +517,8 @@ async fn record(root: &Path) -> BTreeMap<&'static str, Vec<u8>> {
         [
             "/index.json",
             "/index.json",
+            "/index.json", // Hand-built service, with only a module to replace.
+            "/index.json", // Now the list would replace the service as well.
             "/stale.json",
             "/index.json",
             "/index.json",
@@ -520,7 +542,10 @@ async fn updates_ck_vectors_match_recordings() {
     let second = TempDir::new().unwrap();
     let first = record(first.path()).await;
     let second = record(second.path()).await;
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/updates-v1");
+    let dir = std::env::var_os("UPDATE_CK_GOLDEN_DIR").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/updates-v1"),
+        PathBuf::from,
+    );
     let update = std::env::var_os("UPDATE_GOLDEN").as_deref() == Some("1".as_ref());
     let sums = if update {
         String::new()
@@ -534,7 +559,7 @@ async fn updates_ck_vectors_match_recordings() {
         );
         let path = dir.join(name);
         if update {
-            fs::write(path, bytes).unwrap();
+            fs::write(&path, bytes).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         } else {
             let recorded = fs::read(path).unwrap();
             // As text, so that a failure can be read.

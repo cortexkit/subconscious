@@ -1571,6 +1571,11 @@ that it doesn't run, and to run the check of CortexKit to see why. The part coun
 as updated: the next run goes on with the others, and a repaired release replaces
 it.
 
+CortexKit is `done` only when the service and `ck` are both at the planned
+version. If the new service runs but `ck` still needs its update, the core part
+is `failed` and the run is `partly`, with cause `core_update_incomplete`. The
+cause names the old command, not CortexKit as an updated part.
+
 When the databases of a part that keeps permissions went back, the `sentence` of
 the error also says that permissions removed since then may count again and new ones may be gone. For Approvals
 it adds that answered questions may be asked again.
@@ -1583,6 +1588,7 @@ it adds that answered questions may be asked again.
 | `vault_locked` | The vault waits for its password since the computer started. Nothing was changed. The run can start again once the person has opened the vault. |
 | `busy` | Another `ck` works on the installation. |
 | `macos_too_old` | This Mac's macOS is older than CortexKit supports. There is no run, `run_id` is null, and nothing was downloaded or changed. The `sentence` names both versions and what to do. |
+| `service_not_installed_by_setup` | The plan would replace the service, but Setup did not install it. The run refuses before downloading any archives, with `retry: false`. |
 | `download_failed` | Nothing was changed. If a proxy is the cause, the `sentence` names it. |
 | `update_failed` | Every part still has its old version, or the run couldn't finish an update that was cut off. |
 | `partly_updated` | Some parts are updated, and others aren't. Starting the update again finishes it. |
@@ -1590,8 +1596,8 @@ it adds that answered questions may be asked again.
 | `interrupted` | The process of the run ended without a last line. The command that prints adds this line and an `end`; the file doesn't have them. |
 | `bad_args`, `ckni`, `not_installed`, `run_not_found`, `not_started` | There is no run, and `run_id` is null. `ckni` means that `ckni`, the `ck` for scripts that never asks anything, was called. `not_started` can be tried again. |
 
-The `index.reason.code` values of the [check report](#ckupgradecheckv1) come when
-the release list can't be used.
+The other `index.reason.code` values of the [check report](#ckupgradecheckv1) come
+when no update can be planned.
 
 Exit codes for the run: 0 updated, up to date or not approved; 1 partly updated, stopped, failed or
 interrupted; 2 refused before any change. Recorded samples are in
@@ -2218,6 +2224,7 @@ The unavailable reason has a machine-readable `code` and a human-readable
 | --- | --- |
 | `discovery_failed` | Inventory or installed targets could not be read. |
 | `check_refused` | The ownership or planning checks refused to proceed. An ownership refusal happens before fetching the index, so `signed_at_ms` is null. |
+| `service_not_installed_by_setup` | The plan would replace the service, but Setup did not install it. Its installed or running build report lacks a valid `build_git_sha` or `build_lock_digest`. The reason includes `causes` and `retry: false`. A plan that leaves the service in place is not blocked for this reason. |
 | `offline` | The index could not be reached in the check's time budget. |
 | `index_stale` | The index is verified but too old. |
 | `signature_invalid` | The index signature did not verify. |

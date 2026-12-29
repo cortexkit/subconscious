@@ -46,6 +46,10 @@ impl Rig {
     }
 
     fn with_stop(stoppable: bool) -> Self {
+        Self::with_core_programs(stoppable, false)
+    }
+
+    fn with_core_programs(stoppable: bool, all_core: bool) -> Self {
         let root = ScratchDir::new("update-run-samples");
         let begun = if stoppable {
             UpdateRun::begin_stoppable(&root)
@@ -55,8 +59,12 @@ impl Rig {
         let Begin::Started(run) = begun.unwrap() else {
             panic!("nothing else runs here");
         };
-        let preview = preview();
-        let plan = UpgradePlan {
+        let preview = if all_core {
+            crate::setup::upgrade_preview::sample::preview_with_core_programs()
+        } else {
+            preview()
+        };
+        let mut plan = UpgradePlan {
             operations: [
                 (Component::Core, "ck-subc"),
                 (Component::Mc, "ck-mc"),
@@ -68,6 +76,17 @@ impl Rig {
             .to_vec(),
             outcomes: Vec::new(),
         };
+        if all_core {
+            plan.operations.insert(
+                0,
+                UpgradeOperation::PostVerify {
+                    target: target(Component::Core, "ck-nats-server"),
+                },
+            );
+            plan.operations.push(UpgradeOperation::PostVerify {
+                target: target(Component::Core, "ck"),
+            });
+        }
         let recorder = Recorder::new(run.clone(), &plan, &preview);
         Self {
             root,
@@ -294,6 +313,38 @@ fn streams() -> BTreeMap<&'static str, String> {
     rig.all_parts();
     rig.succeed("waiting", true, true);
     samples.insert("partly-app-download-failed", rig.stream());
+
+    let refused = Rig::new();
+    refused.run.start(Some(DIGEST), None);
+    refused.run.stop_unplanned(
+        crate::setup::upgrade_service::UNMANAGED_SERVICE,
+        "installed service: service build does not report build_git_sha",
+    );
+    samples.insert("service-not-installed-by-setup", refused.stream());
+
+    let mut rig = Rig::with_core_programs(true, true);
+    rig.run.start(Some(DIGEST), rig.preview.version.as_deref());
+    rig.run.plan(&rig.preview);
+    rig.ok("ck-nats-server", "post-verification");
+    let result = rig.recorder.failed(
+        "ck-subc",
+        Failure::Untouched,
+        "the service could not be replaced",
+    );
+    rig.end(result, None, false);
+    samples.insert("failed-service-replacement", rig.stream());
+
+    let mut rig = Rig::with_core_programs(true, true);
+    rig.run.start(Some(DIGEST), rig.preview.version.as_deref());
+    rig.run.plan(&rig.preview);
+    rig.service();
+    let result = rig.recorder.failed(
+        "ck-mc",
+        Failure::NotApproved,
+        "the person did not approve the restart",
+    );
+    rig.end(result, None, false);
+    samples.insert("partly-service-only", rig.stream());
 
     let mut rig = Rig::approved();
     rig.all_parts();

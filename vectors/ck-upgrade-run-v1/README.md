@@ -18,6 +18,9 @@ Each `.jsonl` file is what `ck upgrade --stream` prints.
 | `updated.jsonl` | Everything is updated, and the app's new version waits until the app is closed. |
 | `updated-app-placed.jsonl` | Without a prompt and without a backup. The app was closed, so its new version is installed. Sharing between computers is set up at the end. |
 | `partly-app-download-failed.jsonl` | Only the app couldn't be downloaded. One part was off and stays off. |
+| `failed-service-replacement.jsonl` | The new service could not replace the old one. Every part still has its old version. |
+| `partly-service-only.jsonl` | The new service runs, but the ck command and the remaining parts still have their old versions. |
+| `service-not-installed-by-setup.jsonl` | The plan refuses to replace a service that Setup didn't install. Starting the update again will not help. |
 | `updated-app-needs-newer-system.jsonl` | Everything but the app is updated. Its new version can't run on this computer, because its Linux is too old, and the installed one stays. |
 | `updated-protection-on.jsonl` | Everything is updated. This was a standard installation whose settings protection had never been on, so the run turned it on: `end.upgrade.settings_protection` is `{"state": "on"}`. Every other run leaves that member out. |
 | `updated-one-protected.jsonl` | Everything but one module is updated. Settings protection is on, and the service wouldn't start that module's new file, so its old version keeps running. This is no error. |

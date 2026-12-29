@@ -360,7 +360,10 @@ fn content(path: &Path) -> String {
 /// A new service and a new version of the module that it runs, which has the
 /// database format `format`. `None` means that the list doesn't tell.
 fn service_release(module: &[u8], format: impl Into<Option<u64>>) -> SignedIndex {
-    let format = format.into();
+    service_release_with_ck(module, format.into(), None)
+}
+
+fn service_release_with_ck(module: &[u8], format: Option<u64>, ck: Option<&[u8]>) -> SignedIndex {
     let service = format!(
         "#!/bin/sh\n# the new version\nexec '{}' \"$@\"\n",
         common::ckdev_subc_under_test().display()
@@ -373,6 +376,16 @@ fn service_release(module: &[u8], format: impl Into<Option<u64>>) -> SignedIndex
         for program in ["ck", "ck-subc-mcp"] {
             document["components"]["core"]["assets"][host_target()][program]["reports"] =
                 json!(CORE);
+        }
+        if let Some(ck) = ck {
+            let archive = stored_zip(&[("ck", ck)]);
+            document["components"]["core"]["assets"][host_target()]["ck"] = fixture_asset(
+                format!("{base}/ck.zip"),
+                sha256_hex(&archive),
+                archive.len() as u64,
+                Some(CORE),
+            );
+            assets.insert("/ck.zip".into(), archive);
         }
         document["components"]["core"]["assets"][host_target()]["ck-subc"] = fixture_asset(
             format!("{base}/daemon.zip"),
@@ -507,6 +520,62 @@ fn upgrade_run_ends_partly_when_the_second_question_gets_no_yes() {
         service.until_module_runs();
         service.assert_module(OLD_MODULE, &said);
     }
+}
+
+#[test]
+fn upgrade_run_leaves_ck_old_when_the_second_question_gets_no_yes() {
+    let service = Service::start("approve\n", "decline\n");
+    let manifest = service.install.root.join("installer-manifest.json");
+    let mut inventory: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    let ck = json!(service.install.root.join("bin/ck"));
+    let row = inventory["mutations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["path"] == ck)
+        .unwrap();
+    // The usual fixture has a current ck. Give it an old archive receipt so
+    // this plan will replace ck after updating the service and its modules.
+    let old_archive = json!("51".repeat(32));
+    row["archive_sha256"] = old_archive.clone();
+    fs::write(&manifest, inventory.to_string()).unwrap();
+
+    let new_ck = format!(
+        "#!/bin/sh\nexec '{}' \"$@\"\n",
+        env!("CARGO_BIN_EXE_ck-under-test")
+    );
+    let index = service_release_with_ck(&module(NEW_MODULE), Some(1), Some(new_ck.as_bytes()));
+    let (code, said) = update(&service, &index, "--no-backup");
+    assert_eq!(code, Some(1), "{}", service.story(&said));
+    assert_eq!(error_codes(&said), ["partly_updated"]);
+    let core = said
+        .iter()
+        .find(|line| line["component"] == "core" && line["state"] == "failed")
+        .unwrap();
+    assert_eq!(core["causes"][0]["code"], "core_update_incomplete");
+    let error = said.iter().find(|line| line["type"] == "error").unwrap();
+    assert_eq!(error["sentence"], "The CortexKit service is updated, but the update isn't finished: the ck command and Agent Foundational Toolkit still have the old version. Start the update again to finish it.");
+    assert_eq!(error["causes"][0]["code"], "core_update_incomplete");
+    assert!(error["causes"][0]["values"]["updated"].is_null(), "{error}");
+    assert_eq!(
+        error["causes"][0]["values"]["not_updated"]["names"],
+        json!(["the ck command", "Agent Foundational Toolkit"])
+    );
+    assert_eq!(error["retry"], true);
+    assert_eq!(said.last().unwrap()["upgrade"]["result"], "partly");
+    let last = service.json(&index, &["--json", "upgrade", "--last"]);
+    assert_eq!(last["run"]["error"]["causes"], error["causes"]);
+    assert_eq!(last["run"]["result"], "partly");
+    let inventory: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    let row = inventory["mutations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["path"] == ck)
+        .unwrap();
+    assert_eq!(row["archive_sha256"], old_archive);
+    service.until_module_runs();
+    service.assert_module(OLD_MODULE, &said);
 }
 
 /// The new version of the module changes its database and then ends. The old one

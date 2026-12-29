@@ -192,7 +192,12 @@ pub(super) fn assert_texts_are_for_people(lines: &[Value]) {
                         value.as_str(),
                     ) {
                         assert!(text.chars().count() <= 300, "{text}");
-                        assert!(!text.split(' ').any(|word| word == "ck"), "{text}");
+                        // Name the command in words when its update is still pending.
+                        let without_command = text.replace("the ck command", "the command");
+                        assert!(
+                            !without_command.split(' ').any(|word| word == "ck"),
+                            "{text}"
+                        );
                         for forbidden in ["/", "\\", "`", "\n", "ck-", "--"] {
                             assert!(!text.contains(forbidden), "{forbidden:?} in {text}");
                         }

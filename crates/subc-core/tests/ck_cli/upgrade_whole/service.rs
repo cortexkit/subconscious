@@ -102,8 +102,19 @@ pub(super) fn module(version: &str) -> Vec<u8> {
 /// The installed service, which writes down its version when it is started. As
 /// on a busy computer, it takes a second until it can answer.
 pub(super) fn service_program(version: &str) -> Vec<u8> {
+    service_program_with_build(version, true)
+}
+
+fn service_program_with_build(version: &str, build_identity: bool) -> Vec<u8> {
+    let build_info = if build_identity {
+        String::new()
+    } else {
+        let record = json!({"core_version": version, "build_git_sha": null});
+        format!("[ \"$1\" = --build-info ] && {{ echo '{record}'; exit 0; }}\n")
+    };
     format!(
         "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'ck-subc {version}'; exit 0; }}\n\
+         {build_info}\
          [ \"$1\" = --build-info ] || {{ echo '{version}' > \"$HOME/running-service\"; sleep 1; }}\n\
          exec '{}' \"$@\"\n",
         common::ckdev_subc_under_test().display()
@@ -115,9 +126,9 @@ pub(super) fn service_program(version: &str) -> Vec<u8> {
 /// without a certificate. `codesign` and `openssl` then check it as they check
 /// a released one.
 #[cfg(target_os = "macos")]
-fn write_bundle(bundle: &Path, version: &str) {
+fn write_bundle(bundle: &Path, version: &str, program: &[u8]) {
     let contents = bundle.join("Contents");
-    place(&contents.join("MacOS/ck-subc"), &service_program(version));
+    place(&contents.join("MacOS/ck-subc"), program);
     fs::create_dir_all(contents.join("Resources")).unwrap();
     fs::write(contents.join("Resources/notes.txt"), version).unwrap();
     std::os::unix::fs::symlink("notes.txt", contents.join("Resources/latest.txt")).unwrap();
@@ -386,6 +397,13 @@ impl Service {
         self.root.join("bin/ck-subc")
     }
 
+    pub(super) fn put_hand_built_service_on_disk(&self) {
+        place(
+            &self.program(),
+            &service_program_with_build(OLD_CORE, false),
+        );
+    }
+
     /// Everything of the installed service: its bundle, or its program.
     pub(super) fn installed_service(&self) -> BTreeMap<PathBuf, Entry> {
         tree(&if cfg!(target_os = "macos") {
@@ -417,7 +435,11 @@ impl Service {
                 fs::write(&definition, text).unwrap();
                 installed
             } else {
-                write_bundle(&self.root.join("apps/Subconscious.app"), OLD_CORE);
+                write_bundle(
+                    &self.root.join("apps/Subconscious.app"),
+                    OLD_CORE,
+                    &service_program(OLD_CORE),
+                );
                 self.program()
             }
         };
@@ -562,6 +584,7 @@ impl Service {
                 "config-store",
                 "installer.lock",
                 "nats",
+                "release-archives",
                 "release-index",
                 "run",
                 "setup",
@@ -773,11 +796,22 @@ pub(super) struct Release {
 /// A release with a new service, and with new versions of `modules`. The
 /// message bus's server comes with its engine.
 pub(super) fn release(modules: &[&'static str]) -> Release {
+    release_with_program(modules, &service_program(CORE))
+}
+
+pub(super) fn release_without_service_identity() -> Release {
+    release_with_program(
+        &["ck-aft", "ck-nats-server"],
+        &service_program_with_build(CORE, false),
+    )
+}
+
+fn release_with_program(modules: &[&'static str], program: &[u8]) -> Release {
     let folder = TempDir::new("service-release");
     #[cfg(target_os = "macos")]
     let (service, tree) = {
         let bundle = folder.join("Subconscious.app");
-        write_bundle(&bundle, CORE);
+        write_bundle(&bundle, CORE, program);
         let archive = folder.join("service.zip");
         run(
             "/usr/bin/ditto",
@@ -793,15 +827,12 @@ pub(super) fn release(modules: &[&'static str]) -> Release {
     };
     #[cfg(not(target_os = "macos"))]
     let (service, tree) = {
-        let program = folder.join("ck-subc");
-        place(&program, &service_program(CORE));
-        (
-            stored_zip(&[("ck-subc", &service_program(CORE))]),
-            tree(&program),
-        )
+        let path = folder.join("ck-subc");
+        place(&path, program);
+        (stored_zip(&[("ck-subc", program)]), tree(&path))
     };
     let archive = sha256_hex(&service);
-    let program = sha256_hex(&service_program(CORE));
+    let program = sha256_hex(program);
     let new = (!modules.is_empty()).then(|| module("new"));
     let index = serve_signed_index(|base| {
         let (mut document, mut assets) = current_upgrade_index(base);

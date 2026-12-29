@@ -968,9 +968,6 @@ impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
         self.inner.leave_unconfirmed(target)
     }
 
-    fn finish_verified(&mut self, target: UpgradeTarget) -> Result<(), String> {
-        self.inner.finish_verified(target)
-    }
     fn repair_desktop(&mut self, target: UpgradeTarget) -> Result<String, String> {
         self.stage(Some(target), "desktop-repair", |backend| {
             backend.repair_desktop(target)
@@ -1118,7 +1115,13 @@ impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
     }
 
     fn post_verify(&mut self, target: UpgradeTarget) -> Result<String, String> {
-        self.stage(Some(target), "post-verification", |b| b.post_verify(target))
+        // A part is not done while its verified replacement can still fail
+        // to commit. Report verification and commit as one stage.
+        self.stage(Some(target), "post-verification", |backend| {
+            let detail = backend.post_verify(target)?;
+            backend.finish_verified(target)?;
+            Ok(detail)
+        })
     }
 
     fn completed(&mut self, target: UpgradeTarget) {
@@ -1380,6 +1383,9 @@ mod tests {
         fn post_verify(&mut self, _: UpgradeTarget) -> Result<String, String> {
             self.answer("post-verification")
         }
+        fn finish_verified(&mut self, _: UpgradeTarget) -> Result<(), String> {
+            self.answer("finish-verified").map(|_| ())
+        }
         fn completed(&mut self, target: UpgradeTarget) {
             self.completed.push(target.label());
         }
@@ -1430,6 +1436,25 @@ mod tests {
         answer: Option<RollbackChoice>,
     ) -> Ran {
         run_waiting(plan, fail, answer, None)
+    }
+
+    #[test]
+    fn wizard_does_not_report_success_when_the_verified_replacement_fails_to_commit() {
+        let run = run_answering(&plan_upgrade(&observed()), Some("finish-verified"), None);
+        let verification: Vec<_> = run
+            .events
+            .iter()
+            .filter(|event| event.target == "ck-subc" && event.stage == "post-verification")
+            .map(|event| &event.status)
+            .collect();
+        assert_eq!(
+            verification,
+            [
+                &StageStatus::Started,
+                &StageStatus::Failed("finish-verified broke".into())
+            ]
+        );
+        assert!(run.installed.is_empty());
     }
 
     fn run_waiting(

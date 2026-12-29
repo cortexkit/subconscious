@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use subc_core::setup::{
     self,
     update_run::{self, UpdateRun},
-    upgrade_preview::{list_failure, OffModules, UpgradePreview},
+    upgrade_preview::{list_failure, plan_error_sentence, OffModules, UpgradePreview},
+    upgrade_service::{replacement_refusal, UNMANAGED_SERVICE},
 };
 
 use super::{
@@ -14,8 +15,18 @@ use super::{
         discover_connection_file, discover_connection_file_quiet, supervised_roster,
         SupervisedRoster,
     },
-    planned_module_stops, upgrade_catalog, CkError,
+    planned_module_stops, upgrade_catalog, CkClient, CkError, ResolvedConnection,
 };
+
+pub(super) async fn running_build(
+    connection: Result<ResolvedConnection, CkError>,
+) -> Option<serde_json::Value> {
+    let mut client = CkClient::connect(connection.ok()?).await.ok()?;
+    client
+        .rpc_value(subc_control::ClientControlRequest::ServerDescribe {})
+        .await
+        .ok()
+}
 
 /// Where the lines for the person go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -286,6 +297,23 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
     };
     let observed = observe(supervised, (!check).then_some(&index.index));
     let plan = setup::plan_upgrade(&observed);
+    let without_service = (!reachable).then(|| {
+        let observed = observe(Ok(Default::default()), Some(&index.index));
+        (setup::plan_upgrade(&observed), observed)
+    });
+    let preflight = without_service.as_ref().map_or(&plan, |(plan, _)| plan);
+    if let Some(detail) = replacement_refusal(preflight, &discovered, async {
+        running_build(discover_connection_file_quiet(connection.as_deref())).await
+    })
+    .await
+    {
+        out.line(plan_error_sentence(UNMANAGED_SERVICE, &detail));
+        return Err(Stopped {
+            error: Box::new(CkError::RenderedExit { exit_code: 1 }),
+            code: UNMANAGED_SERVICE,
+            detail,
+        });
+    }
     let describe = |plan: &setup::UpgradePlan, observed: &setup::UpgradeObserved| {
         let preview = UpgradePreview::new(plan, observed, &discovered, &metadata, &index);
         let waiting = if check || preview.is_err() {
@@ -295,13 +323,12 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
         };
         (preview, waiting)
     };
-    let (preview, waiting) = if reachable {
-        describe(&plan, &observed)
-    } else {
+    let (preview, waiting) = if let Some((plan, observed)) = &without_service {
         // The check report also plans without a running service. The upgrade
         // starts it before it does anything else.
-        let observed = observe(Ok(Default::default()), Some(&index.index));
-        describe(&setup::plan_upgrade(&observed), &observed)
+        describe(plan, observed)
+    } else {
+        describe(&plan, &observed)
     };
     let preview = preview.map(|preview| preview.with_needs_approval(waiting.clone()));
     let (stay_off, start_again) = roster

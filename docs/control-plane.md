@@ -1086,6 +1086,18 @@ for that edit. The replacement reads the latest settings at start, including
 any live fields changed in the same edit, so the module does not need to refuse
 the new values at runtime. The daemon does not restart itself after a file edit.
 
+A change of only `live` and `new_sessions` settings restarts nothing and closes
+no route. The daemon sends the module `config.changed {generation, fields}`,
+where `fields` are JSON pointers. That is only a hint: the module fetches the
+whole view with `config.get`, takes it, and answers with `config.applied` if the
+view carries an attempt. The Rust client library does all of that and calls
+`ModuleHandler::config_apply` with the new view, the same function that gets the
+first view after a start.
+
+If one change holds settings of several kinds, the strongest kind decides for
+all of them, with Settings protection on or off: a `live` setting that is saved
+together with a `module_restart` setting arrives with the one restart.
+
 `x-ck-kind: "schedule"` marks a string setting that says when a background
 task runs. It belongs only on a plain `type: "string"` leaf. The value is
 either `""`, meaning off, or a five-field cron expression read in the

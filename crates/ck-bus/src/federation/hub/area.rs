@@ -567,6 +567,14 @@ impl HubArea {
         self.published.borrow().clone()
     }
 
+    /// Why the message hub on this computer can't start, while it should run here.
+    pub fn setup_failure(&self) -> Option<String> {
+        let inner = self.inner();
+        (inner.setup == SetupState::Failed)
+            .then(|| inner.last_error.clone())
+            .flatten()
+    }
+
     /// The hub's `fed.` entries in health. They never change the module's status.
     pub fn health_metrics(&self) -> Map<String, Value> {
         let inner = self.inner();

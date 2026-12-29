@@ -15,6 +15,10 @@ mod fresh_start;
 mod service;
 
 use service::{assert_same, module, release, Origin, Release, Service, CORE, MODULES};
+use std::{
+    io::{BufRead as _, BufReader},
+    process::Stdio,
+};
 use subc_core::window::update::UpdateMetadata;
 
 const UNDO: [&str; 2] = ["upgrade", "--undo"];
@@ -30,8 +34,19 @@ fn said(output: &Output, service: &Service) -> String {
 
 /// Runs the update and checks everything that a finished one leaves.
 fn update(service: &Service, new: &Release, backup: &str) {
+    update_read_by(service, new, backup, |mut command| {
+        command.output().unwrap()
+    });
+}
+
+fn update_read_by(
+    service: &Service,
+    new: &Release,
+    backup: &str,
+    run: impl FnOnce(Command) -> Output,
+) {
     let before = service.until_everything_runs();
-    let output = service.ck(&new.index, &["upgrade", backup]);
+    let output = run(service.command(&new.index, &["upgrade", backup]));
     let said = said(&output, service);
     assert_eq!(output.status.code(), Some(0), "{said}");
     service.assert_whole(&service.program(), CORE, &said);
@@ -110,6 +125,24 @@ fn upgrade_whole_turns_a_flat_service_into_a_bundle_and_undo_puts_it_back() {
 fn upgrade_whole_without_a_backup_replaces_a_running_service() {
     let service = Service::start(Origin::Usual);
     update(&service, &release(&[]), "--no-backup");
+}
+
+/// As in `ck upgrade | head -1`.
+#[test]
+fn upgrade_whole_goes_on_when_nobody_reads_its_output_any_more() {
+    let service = Service::start(Origin::Usual);
+    update_read_by(&service, &release(&[]), "--no-backup", |mut command| {
+        let mut child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        reader.read_line(&mut String::new()).unwrap();
+        drop(reader);
+        child.wait_with_output().unwrap()
+    });
 }
 
 /// What a release of the whole core brings, together with a module of its own.

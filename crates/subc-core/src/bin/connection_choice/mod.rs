@@ -10,14 +10,16 @@
 
 use std::{
     collections::BTreeSet,
+    io::IsTerminal as _,
     path::{Path, PathBuf},
+    pin::pin,
 };
 
-use subc_transport::connection_file;
+use subc_transport::{connection_file, AuthError, ConnectionInfo};
 
 use super::{
     authenticate_client, modules_array, supervisor_list, time, CkClient, CkError,
-    ResolvedConnection, AUTH_DEADLINE, CONNECT_TIMEOUT,
+    ResolvedConnection, AUTH_DEADLINE, AUTH_NOTICE, CONNECT_TIMEOUT,
 };
 use std::net::{IpAddr, SocketAddr};
 use tokio::net::TcpStream;
@@ -134,6 +136,21 @@ pub(super) async fn connect_tcp(addr: SocketAddr) -> std::io::Result<TcpStream> 
     Ok(stream)
 }
 
+/// Waits up to [`AUTH_DEADLINE`] for a busy service, and tells a person so.
+async fn authenticate_patiently(
+    stream: &mut TcpStream,
+    info: &ConnectionInfo,
+) -> Result<(), AuthError> {
+    let mut answer = pin!(authenticate_client(stream, info, AUTH_DEADLINE));
+    if let Ok(result) = time::timeout(AUTH_NOTICE, &mut answer).await {
+        return result;
+    }
+    if std::io::stderr().is_terminal() {
+        eprintln!("The CortexKit service is busy. Waiting for its answer…");
+    }
+    answer.await
+}
+
 impl CkClient {
     pub(super) async fn connect(resolved: ResolvedConnection) -> Result<Self, CkError> {
         let endpoint = resolved
@@ -164,7 +181,7 @@ impl CkClient {
                 })
             }
         };
-        authenticate_client(&mut stream, &resolved.info, AUTH_DEADLINE)
+        authenticate_patiently(&mut stream, &resolved.info)
             .await
             .map_err(|source| CkError::Connection {
                 path: resolved.path.clone(),

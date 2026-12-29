@@ -1,5 +1,6 @@
 //! The supervised gateway's HELLO manifest and its offline discovery probes.
 
+use cortexkit_cli_output::{errln, outln, write_all};
 use subc_protocol::manifest::{CapabilityDeclarations, ConsumerRole, ModuleManifest};
 
 /// Discovery must work before mode parsing, logging, or any check that the
@@ -10,11 +11,11 @@ pub(super) fn print_offline_probe() -> bool {
     if first.as_deref() == Some(std::ffi::OsStr::new("--manifest")) {
         print_manifest(supervision_manifest(super::MANIFEST_MODULE_ID.to_string()));
     } else if first.as_deref() == Some(std::ffi::OsStr::new("--ck-domain")) {
-        println!("CortexKit MCP gateway");
+        outln!("CortexKit MCP gateway");
     } else if std::env::args_os().any(|arg| arg == "--help" || arg == "-h") {
-        println!("{}", super::USAGE);
+        outln!("{}", super::USAGE);
     } else if first.as_deref() == Some(std::ffi::OsStr::new("--version")) {
-        println!("ck-subc-mcp {}", env!("CARGO_PKG_VERSION"));
+        outln!("ck-subc-mcp {}", env!("CARGO_PKG_VERSION"));
     } else {
         return false;
     }
@@ -63,10 +64,13 @@ pub(crate) fn manifest_json(manifest: ModuleManifest) -> serde_json::Value {
 
 /// Prints the static manifest for offline assembly tooling.
 pub(crate) fn print_manifest(manifest: ModuleManifest) {
-    println!(
-        "{}",
-        serde_json::to_string(&manifest_json(manifest)).expect("module manifest JSON serializes")
-    );
+    let mut text =
+        serde_json::to_string(&manifest_json(manifest)).expect("module manifest JSON serializes");
+    text.push('\n');
+    if let Err(error) = write_all(text.as_bytes()) {
+        errln!("ck-subc-mcp: the manifest could not be written: {error}");
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]

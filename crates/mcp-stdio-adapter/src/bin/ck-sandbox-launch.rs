@@ -11,7 +11,7 @@ fn main() {
         .nth(1)
         .is_some_and(|argument| argument == "--version")
     {
-        println!("ck-sandbox-launch {}", env!("CARGO_PKG_VERSION"));
+        cortexkit_cli_output::outln!("ck-sandbox-launch {}", env!("CARGO_PKG_VERSION"));
         return;
     }
     // SAFETY: this dedicated, single-threaded process owns the descriptors it

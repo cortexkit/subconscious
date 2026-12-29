@@ -81,7 +81,7 @@ fn try_alternate(respond: impl Fn(&mut TcpStream, &str, &[u8]) + Sync + Send + '
     let first = Server::concurrent(&archives, respond);
     let other = Server::new(&archives, |_| ());
     let files = alternate_files(&targets[..1], &first, &other);
-    let (_held, failed) = download_on(&files, false, false, |_| 1, &mut |_, _| ());
+    let (_held, failed) = download_on(&files, false, false, &|| false, |_| 1, &mut |_, _| ());
     assert!(failed.is_none(), "{failed:?}");
     assert!(!first.asked().is_empty());
     assert_eq!(other.asked(), [PROGRAMS[0]]);
@@ -100,7 +100,7 @@ fn archive_fallback_after_direct_connection_refusal() {
         format!("http://{dead}/archive"),
     ));
     drop(listener);
-    let (_held, failed) = download_on(&files, false, false, |_| 1, &mut |_, _| ());
+    let (_held, failed) = download_on(&files, false, false, &|| false, |_| 1, &mut |_, _| ());
     assert!(failed.is_none(), "{failed:?}");
     assert_eq!(other.asked(), [PROGRAMS[0]]);
 }
@@ -117,7 +117,7 @@ fn archive_fallback_after_connection_refused_skips_that_origin_for_the_next_file
     let mirror = Server::new(&archives, |_| ());
     drop(listener);
     let files = alternate_files(&targets[..2], &primary, &mirror);
-    let (_held, failed) = download_on(&files, false, false, |_| 1, &mut |_, _| ());
+    let (_held, failed) = download_on(&files, false, false, &|| false, |_| 1, &mut |_, _| ());
     assert!(failed.is_none(), "{failed:?}");
     // PowerShell retries a refused connection; curl's retries do not cover it.
     let attempts = if cfg!(windows) {
@@ -175,7 +175,7 @@ fn archive_fallback_reports_the_first_failure_when_both_addresses_fail() {
     });
     let mirror = Server::concurrent(&archives, |stream, _, _| not_found(stream));
     let files = alternate_files(&targets[..1], &primary, &mirror);
-    let (_held, failed) = download_on(&files, false, false, |_| 1, &mut |_, _| ());
+    let (_held, failed) = download_on(&files, false, false, &|| false, |_| 1, &mut |_, _| ());
     assert!(matches!(
         failed,
         Some((_, UpgradeAssetError::DigestMismatch { .. }))
@@ -256,7 +256,7 @@ fn archive_fallback_leaves_a_list_without_source_url_unchanged() {
     let primary = Server::concurrent(&archives, |stream, _, _| not_found(stream));
     let files = assets(&targets[..1], &primary);
     assert!(files[0].source_url.is_none());
-    let (_held, failed) = download_on(&files, false, false, |_| 1, &mut |_, _| ());
+    let (_held, failed) = download_on(&files, false, false, &|| false, |_| 1, &mut |_, _| ());
     assert!(
         matches!(failed, Some((_, UpgradeAssetError::Download { reason, .. })) if reason.contains("404") || reason.contains("Not Found"))
     );
@@ -272,7 +272,7 @@ fn archive_fallback_does_not_retry_proxy_sign_in_elsewhere() {
     });
     let mirror = Server::new(&archives, |_| ());
     let files = alternate_files(&targets[..1], &primary, &mirror);
-    let (_held, failed) = download_on(&files, false, false, |_| 1, &mut |_, _| ());
+    let (_held, failed) = download_on(&files, false, false, &|| false, |_| 1, &mut |_, _| ());
     assert!(
         matches!(failed, Some((_, UpgradeAssetError::Download { reason, .. })) if reason.contains("407"))
     );

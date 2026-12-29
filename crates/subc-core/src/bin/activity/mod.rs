@@ -221,6 +221,10 @@ async fn display(
                     }
                     else { println!("{}", terminal_row(&entry, io::stdout().is_terminal()).join("  ")); }
                     flush()?;
+                    if subc_core::cli_output::is_closed() {
+                        let _ = stream.unsubscribe();
+                        return Ok(());
+                    }
                 }
             }
         }

@@ -93,6 +93,8 @@ pub mod code_signature;
 pub mod config_keychain;
 #[cfg(target_os = "macos")]
 mod fork_state;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod open_files;
 pub mod system_id;
 #[cfg(target_os = "macos")]
 pub use fork_state::settle_before_forks;
@@ -143,6 +145,8 @@ mod running_programs;
 pub use running_programs::{running_programs, RunningProgram};
 #[cfg(windows)]
 mod known_folder;
+#[cfg(windows)]
+pub mod process_priority;
 #[cfg(windows)]
 pub use known_folder::roaming_app_data;
 pub mod launch_nonce;

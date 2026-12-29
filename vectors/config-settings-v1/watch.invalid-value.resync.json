@@ -1,0 +1,30 @@
+{
+  "event": "resync",
+  "modules": [
+    {
+      "active_generation": 0,
+      "approved_generation": 0,
+      "file_error": {
+        "code": "value_invalid",
+        "message": "sample-rename: /old_key",
+        "path": "/config/cortexkit/sample-rename.jsonc",
+        "pointer": "/old_key"
+      },
+      "gated": true,
+      "module_id": "sample-rename",
+      "schema_digest": "sha256:bd34dfa27a44e2d0c850706b288eff9e0c94d8996baa8b563bfab5eb70c9f2df",
+      "status": "adopted",
+      "view_problems": [
+        {
+          "code": "value_invalid",
+          "file": "/config/cortexkit/sample-rename.jsonc",
+          "pointer": "/old_key",
+          "rule": "type",
+          "scope": "user"
+        }
+      ]
+    }
+  ],
+  "op": "config.watch",
+  "stamped": false
+}

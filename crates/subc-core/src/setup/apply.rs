@@ -1882,9 +1882,21 @@ impl SetupBackend {
             &mut *self.runner,
             &mut *self.bus_control,
             std::thread::sleep,
-        )?;
+        )
+        .inspect_err(|error| self.message_bus_failed(error))?;
         self.note_bus_outcome(changed);
         Ok(())
+    }
+
+    fn message_bus_failed(&mut self, detail: &str) {
+        use super::presentation::{self, SetupEvent};
+
+        self.active_part = None;
+        self.told = true;
+        self.unfinished = true;
+        presentation::log(detail);
+        presentation::summary_note(bus::failure_sentence(detail).into());
+        presentation::emit(SetupEvent::Unfinished);
     }
 
     fn note_bus_outcome(&mut self, outcome: bus::BusOutcome) {

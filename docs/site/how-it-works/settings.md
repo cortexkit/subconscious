@@ -28,6 +28,8 @@ A workspace file counts only in a workspace you have approved, and a project fil
 
 A project's file belongs to everybody who works in the project, and some may have a newer version of a module than you. If your version doesn't know a setting in that file, or doesn't accept its value, CortexKit leaves out only that setting and uses the rest of the file. `ck config status` and `ck doctor` name what isn't used and why, with a warning when it is a limit. So don't rely on a limit in a project's file that an older version of the module doesn't know.
 
+In your own file or a workspace file, CortexKit also skips settings this version doesn't know. The module can start and use the rest. A value the module knows but doesn't accept still stops it from using that file. If you enter an unknown setting through Alfonso or `ck config`, the edit is refused.
+
 Settings never hold secrets such as API keys or passwords. A setting that needs one names a credential, and the secret itself stays in the [Credential Vault](./vault.md).
 
 ## Settings for all computers
@@ -79,6 +81,8 @@ Setup turns settings protection on at its end, and its last page says so. On a c
 | `ck upgrade` | Nothing extra. Genuine CortexKit releases need no approval of their own. |
 
 The card shows the old and the new values. Approve it, and the change counts. Decline it, and CortexKit puts the approved settings back into the files. As long as you don't answer, the change waits and the old settings stay in use.
+
+If the file has a setting this version doesn't know, the plan names it but doesn't show its value. Approving the file doesn't approve that setting for a future version. If you've already approved it with a version that knew it, it comes back when that version returns, without another question.
 
 The card comes on your paired phone and on your other computers. If you have neither, Alfonso shows **1 Approval** at the top of its window. **Review in Settings** opens the change, and there you approve it or undo it. On a server without Alfonso, look with `ck config status`.
 

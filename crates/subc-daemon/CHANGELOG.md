@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.82.5
+
+- A module can start when its user or workspace file has a setting that this version doesn't know. The service uses the rest, names the unused setting without showing its value, and still refuses unknown settings in new edits through the service.
+
+## 0.82.4
+
+- The service sets its open-file limit before starting its workers on macOS and Linux, including when a new release takes over in place.
+
+- A module's observed health ends "no replies" with its next reply, not two minutes later.
+
 ## 0.82.3
 
 - A computer whose place another one took can't be used again yet: `machine.begin` and `machine.finish` answer `machine_use_again_not_yet`, and a pending decision of that kind is discarded at the start.

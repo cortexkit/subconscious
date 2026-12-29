@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.20
+
+- `Schema::fit_local_layer` leaves out undeclared settings in user and workspace files before the usual validation. Project fitting still leaves out a wider range of mistakes.
+
 ## 0.2.19
 
 - Tests only: the time that a file of one MiB may take in a debug build on a busy computer.

@@ -5,7 +5,7 @@ use super::*;
 use crate::setup::{
     in_place::{self, Asked, Candidate, Ended, InPlaceService, RunningService},
     owner_control::PromptEvent,
-    runtime::{CommandRunner, RuntimePlatform},
+    runtime::{self, CommandRunner, RuntimePlatform},
 };
 
 #[derive(Default)]
@@ -15,6 +15,57 @@ pub(super) struct InPlace {
     stopped: Option<Stopped>,
     /// The new service took the running modules over.
     replaced: bool,
+    process_type: Option<ProcessType>,
+}
+
+struct ProcessType {
+    path: PathBuf,
+    old: String,
+    new: String,
+}
+
+impl ProcessType {
+    fn pending(
+        platform: RuntimePlatform,
+        paths: &runtime::RuntimePaths,
+        inventory: &Inventory,
+    ) -> Option<Self> {
+        if platform != RuntimePlatform::Macos {
+            return None;
+        }
+        let current = fs::read_to_string(&paths.definition).ok()?;
+        let owned = inventory.entry_for_path("runtime-definition", &paths.definition)?;
+        let (old, new) = runtime::macos_process_type_templates(paths, &current).ok()?;
+        (current == old && runtime::definition_trusted(platform, paths, owned, &current)).then(
+            || Self {
+                path: paths.definition.clone(),
+                old,
+                new,
+            },
+        )
+    }
+
+    fn publish(self, inventory: &mut Inventory) -> Result<(), String> {
+        let platform = RuntimePlatform::Macos;
+        let semantics = crate::setup::definition::canonical(platform, &self.new)?;
+        let transaction = inventory
+            .transaction()
+            .ok_or("upgrade has no install transaction")?;
+        if crate::setup::install_journal::files::replace_optional(
+            transaction.journal(),
+            &self.path,
+            &self.old,
+            &self.new,
+        )? {
+            inventory.update_owned_string(
+                "runtime-definition",
+                &self.path,
+                "definition_semantics",
+                semantics,
+            )?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -55,13 +106,21 @@ impl SystemUpgradeBackend {
             return Ok(());
         };
         let sha256 = sha256_file(candidate)?;
-        let blocker = self
-            .in_place_blocker(service.running().as_ref(), destination, &sha256)
+        let paths = self.runtime_paths();
+        let blocker = paths
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|paths| {
+                self.in_place_blocker(service.running().as_ref(), destination, &sha256, paths)
+            })
             .unwrap_or_else(Some);
         if let Some(blocker) = blocker {
             crate::setup::presentation::log(format!("the service will be restarted: {blocker}"));
             return Ok(());
         }
+        let process_type = paths.ok().and_then(|paths| {
+            ProcessType::pending(RuntimePlatform::current(), &paths, &self.inventory)
+        });
         let mut ask = || in_place::prepare(&mut *service, &sha256);
         let asked = match &self.module_control {
             Some(control) => control.asking(ask, |asked| match asked {
@@ -75,6 +134,7 @@ impl SystemUpgradeBackend {
             Asked::Approved(approved) => {
                 self.in_place.approved = Some(approved);
                 self.in_place.service = Some(service);
+                self.in_place.process_type = process_type;
                 Ok(())
             }
             Asked::NotPossible => Ok(()),
@@ -90,6 +150,7 @@ impl SystemUpgradeBackend {
         running: Option<&RunningService>,
         destination: &Path,
         sha256: &str,
+        paths: &runtime::RuntimePaths,
     ) -> Result<Option<String>, String> {
         let daemon = self
             .targets
@@ -105,7 +166,7 @@ impl SystemUpgradeBackend {
         let place = Place {
             platform: RuntimePlatform::current(),
             lifecycle: self.lifecycle(),
-            paths: self.runtime_paths()?,
+            paths: paths.clone(),
             inventory: &self.inventory,
             destination,
             moves_messages,
@@ -131,6 +192,9 @@ impl SystemUpgradeBackend {
         match ended {
             Ended::Done => {
                 self.in_place.replaced = true;
+                if let Some(policy) = self.in_place.process_type.take() {
+                    policy.publish(&mut self.inventory)?;
+                }
                 Ok(true)
             }
             Ended::Restart => Ok(false),
@@ -288,5 +352,146 @@ pub fn replaces_service_in_place(
             tracing::debug!(%why, "the update restarts the service");
             false
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::setup::in_place::{HandOver, Refused};
+    use crate::setup::{model::RuntimeState, protected::Lifecycle, runtime::CommandResult};
+
+    struct Launchd;
+
+    impl CommandRunner for Launchd {
+        fn run(&mut self, command: &str, args: &[String]) -> Result<CommandResult, String> {
+            assert_eq!(command, "launchctl");
+            assert_eq!(args[0], "print", "the running job must not be reloaded");
+            Ok(CommandResult {
+                success: true,
+                stdout: "state = running".into(),
+                ..Default::default()
+            })
+        }
+    }
+
+    struct Exchange {
+        path: PathBuf,
+        old: String,
+    }
+
+    impl InPlaceService for Exchange {
+        fn running(&mut self) -> Option<RunningService> {
+            unreachable!("eligibility was checked before approval")
+        }
+
+        fn prepare(&mut self, _: &str) -> Result<(), Refused> {
+            Ok(())
+        }
+
+        fn commit(&mut self) -> HandOver {
+            assert_eq!(fs::read_to_string(&self.path).unwrap(), self.old);
+            HandOver::Replaced
+        }
+
+        fn look_again(&mut self) -> HandOver {
+            unreachable!("the exchange completed")
+        }
+    }
+
+    #[test]
+    fn macos_process_type_upgrade_keeps_the_live_job_and_journals_the_plist() {
+        let root = super::super::tests::fixture_dir("launch-policy-upgrade");
+        let platform = RuntimePlatform::Macos;
+        let paths = runtime::runtime_paths(platform, &root.join("bin"), root.path());
+        let target = super::super::tests::upgrade_target("ck-subc");
+        let mut backend = super::super::tests::managed_backend(root.path(), target, &paths.daemon);
+        backend.runner = Box::new(Launchd);
+        let (old, new) = runtime::macos_process_type_templates(&paths, "").unwrap();
+        assert!(new.contains("<key>ProcessType</key><string>Interactive</string>"));
+        fs::create_dir_all(paths.definition.parent().unwrap()).unwrap();
+        fs::write(&paths.definition, &old).unwrap();
+        backend
+            .inventory
+            .record("runtime-definition", &paths.definition, Default::default());
+        backend.inventory.save().unwrap();
+        let mut runner = Launchd;
+        assert_eq!(
+            runtime::definition_state(
+                platform,
+                &paths,
+                runtime::RuntimeStatus {
+                    registered: true,
+                    live: true,
+                },
+                &mut runner,
+                &backend.inventory
+            )
+            .unwrap(),
+            RuntimeState::Correct
+        );
+        let place = Place {
+            platform,
+            lifecycle: Lifecycle::Normal,
+            paths: paths.clone(),
+            inventory: &backend.inventory,
+            destination: &paths.daemon,
+            moves_messages: false,
+        };
+        let running = RunningService {
+            executable: paths.daemon.clone(),
+            core_version: "0.1.0".into(),
+            executable_sha256: "old".into(),
+            takes_releases: true,
+            replaced_sha256: None,
+        };
+        assert!(place
+            .blocker(Some(&running), "0.2.0", "new", &mut runner)
+            .unwrap()
+            .is_none());
+        fs::write(&paths.definition, old.replace("<true/>", "<false/>")).unwrap();
+        assert!(place
+            .blocker(Some(&running), "0.2.0", "new", &mut runner)
+            .unwrap()
+            .is_some());
+        fs::write(&paths.definition, &old).unwrap();
+
+        backend.inventory.start_transaction().unwrap();
+        let mut service = Box::new(Exchange {
+            path: paths.definition.clone(),
+            old: old.clone(),
+        });
+        let Asked::Approved(approval) = in_place::prepare(&mut *service, "new") else {
+            panic!("the service did not approve the exchange");
+        };
+        backend.in_place.approved = Some(approval);
+        backend.in_place.service = Some(service);
+        backend.in_place.process_type = ProcessType::pending(platform, &paths, &backend.inventory);
+        assert!(backend
+            .restart_daemon_via_service_manager(Duration::from_secs(30))
+            .unwrap()
+            .contains("without stopping"));
+        assert_eq!(fs::read_to_string(&paths.definition).unwrap(), new);
+        let row = backend
+            .inventory
+            .entry_for_path("runtime-definition", &paths.definition)
+            .unwrap();
+        assert!(row["definition_semantics"]
+            .as_str()
+            .unwrap()
+            .contains("Interactive"));
+
+        // An interrupted install rolls the file back and leaves the ownership
+        // row at the pre-update value.
+        backend
+            .inventory
+            .undo_transaction(&mut crate::setup::install_journal::bootstrap::FileRecovery)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&paths.definition).unwrap(), old);
+        let row = backend
+            .inventory
+            .entry_for_path("runtime-definition", &paths.definition)
+            .unwrap();
+        assert!(row.get("definition_semantics").is_none());
     }
 }

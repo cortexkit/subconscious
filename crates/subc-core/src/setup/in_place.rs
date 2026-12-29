@@ -132,9 +132,8 @@ pub(crate) fn why_not(
     })
 }
 
-/// Whether the service manager runs the service from a definition that this
-/// version of `ck` would write as it is. Only a real restart gives the service
-/// another one.
+/// Whether the service can keep its loaded definition. The macOS launch policy
+/// can be written to disk now and take effect the next time launchd loads it.
 pub(super) fn definition_stays<R: CommandRunner>(
     platform: RuntimePlatform,
     lifecycle: Lifecycle,
@@ -160,8 +159,13 @@ pub(super) fn definition_stays<R: CommandRunner>(
     }
     use sha2::{Digest, Sha256};
     let desired = runtime::updated_definition(platform, paths)?;
-    Ok(files::digest(&paths.definition)?
-        == Some(format!("{:x}", Sha256::digest(desired.as_bytes()))))
+    let Some(current) = files::digest(&paths.definition)? else {
+        return Ok(false);
+    };
+    let digest = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
+    Ok(current == digest(&desired)
+        || platform == RuntimePlatform::Macos
+            && current == digest(&runtime::without_macos_process_type(&desired)))
 }
 
 /// Restart the modules that run one of these programs of the core release. The

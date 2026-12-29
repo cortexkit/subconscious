@@ -964,6 +964,11 @@ Application is platform-specific:
   changed live definition without writing or issuing commands; a daemon that
   becomes live after a non-restarting plan requires replanning. Configuration
   restart requirements coalesce into the same planned reload.
+  An in-place daemon upgrade can save a plist whose only change is
+  `ProcessType=Interactive` without a reload; it takes effect the next time
+  launchd loads the job.
+  The update journals the plist and its ownership record together, so an
+  in-place undo restores the old text without reloading the job.
 - Windows updates the existing registration in place with `Set-ScheduledTask`
   (generated action, logon trigger, principal and settings), never `/End` or
   `/Run` for a live setup update. Microsoft's [Set-ScheduledTask documentation](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/set-scheduledtask)

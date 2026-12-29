@@ -154,8 +154,10 @@ The first account on a computer has the default ports below, and every other acc
 pair of its own; `listen` and `http` in `<nats dir>/server.conf` say which. Setup looks for
 a free pair in a list that ends with 15212 and 19212 (14222 and 18222, 14232 and 18232, and
 so on). The second account starts at the second pair, the third at the third, so two
-accounts don't meet even when only one is signed in. Every later run keeps the pair that is
-in `server.conf`.
+accounts don't meet even when only one is signed in. A later run keeps the pair unless the
+local server cannot start and Setup confirms that another program holds one of its ports.
+Setup only moves ports it chose, and does not move the message hub's ports. With Settings
+protection on, the new connection setting goes through approval before the server changes ports.
 
 - `<nats dir>/operator.jwt`: the root-signed operator JWT.
 - `<nats dir>/system_account`: the system account's public ID, reused across

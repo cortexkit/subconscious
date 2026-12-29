@@ -1,6 +1,7 @@
 //! The hub as callosum reports it, read from `callosum.hub_read` and each
 //! `callosum.hub_watch` notice (both carry the same body: `{"hub": null}` or
-//! `{"hub": {source, fingerprint, spki_sha256, candidates, generation}}`).
+//! `{"hub": {source, fingerprint, spki_sha256, candidates, generation}}`). While this
+//! computer goes back to its own hub, its row also has `resume_hub_id`.
 
 use serde_json::Value;
 
@@ -28,6 +29,9 @@ pub enum HubView {
     SelfHub {
         fingerprint: String,
         generation: Option<String>,
+        /// The certificate pin of the hub that this computer goes back to after a join that
+        /// came to nothing. Only that hub may serve then, never a new and empty one.
+        resume_hub_id: Option<String>,
     },
     /// The hosted hub, which this build does not dial yet.
     Hosted,
@@ -125,10 +129,22 @@ fn parse_hub(hub: &Value) -> HubView {
         .filter(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
         .map(str::to_owned);
     match source {
-        "self" => HubView::SelfHub {
-            fingerprint: fingerprint.to_string(),
-            generation,
-        },
+        "self" => {
+            let resume_hub_id = match &hub["resume_hub_id"] {
+                Value::Null => None,
+                Value::String(pin) if is_hex(pin, 64) => Some(pin.clone()),
+                _ => {
+                    return refused(
+                        "hub resume_hub_id is not 64 lowercase hex characters".to_string(),
+                    )
+                }
+            };
+            HubView::SelfHub {
+                fingerprint: fingerprint.to_string(),
+                generation,
+                resume_hub_id,
+            }
+        }
         "peer" => {
             let Some(spki) = hub["spki_sha256"].as_str().filter(|pin| is_hex(pin, 64)) else {
                 return refused("hub spki_sha256 is not 64 lowercase hex characters".to_string());
@@ -197,6 +213,7 @@ mod tests {
             HubView::SelfHub {
                 fingerprint: "1".repeat(32),
                 generation: Some("3".to_string()),
+                resume_hub_id: None,
             }
         );
     }

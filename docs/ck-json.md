@@ -2133,14 +2133,14 @@ on this computer. A held
 component can still have an update row if another target can be updated.
 
 `plan_digest` is the lowercase hex SHA-256 of RFC 8785 canonical JSON for
-`{schema:"ck.upgrade.plan/v1", index_signature_sha256, rows}`. The signature
-hash is over the decoded 64-byte Ed25519 signature. Rows are sorted by `id` and
-contain `{id, from, to, finish, targets}`. Each target is `{label, sha256}`
+`{schema:"ck.upgrade.plan/v2", rows}`. Rows are sorted by `id` and contain `{id, from, to, finish, targets}`. Each target is `{label, sha256}`
 with its signed archive hash, sorted by label. The targets cover replacements,
 a new version of the app
 and Plexus catalog refreshes (including a refresh of an already current
 catalog), not companion removals. The rows exclude display names and release
-notes links. The digest also excludes check time, held entries, app observations,
+notes links. The digest also excludes the list as a whole: from core 0.25.64 on, a
+renewed list with the same versions and files for these rows gives the same
+digest. Before, every release of any part changed it. Also excluded are check time, held entries, app observations,
 and unmanaged entries.
 
 `app.installed` comes from the installer manifest or is null if ck has not

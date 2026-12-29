@@ -1260,10 +1260,10 @@ async fn project_settings_stamped_user_file_refusal_logs_across_status_and_watch
     };
 
     let (logs, _guard) = log_capture(tracing::Level::INFO);
-    std::fs::write(path, br#"{"limit":3,"not/declared":true}"#).unwrap();
+    std::fs::write(path, br#"{"limit":"wrong"}"#).unwrap();
     let expected = json!({
-        "code":"value_invalid", "message":"a: /not~1declared", "path":path,
-        "pointer":"/not~1declared"
+        "code":"value_invalid", "message":"a: /limit", "path":path,
+        "pointer":"/limit"
     });
     assert_eq!(
         serde_json::to_value(watch_row().file_error).unwrap(),
@@ -1280,8 +1280,8 @@ async fn project_settings_stamped_user_file_refusal_logs_across_status_and_watch
     assert_eq!(
         status["status"]["file_errors"],
         json!([{
-            "module_id":"a", "code":"value_invalid", "message":"a: /not~1declared", "path":path,
-            "pointer":"/not~1declared"
+            "module_id":"a", "code":"value_invalid", "message":"a: /limit", "path":path,
+            "pointer":"/limit"
         }])
     );
     let text = captured_logs(&logs);
@@ -1298,7 +1298,7 @@ async fn project_settings_stamped_user_file_refusal_logs_across_status_and_watch
         1
     );
 
-    std::fs::write(path, br#"{"limit":4,"not/declared":true}"#).unwrap();
+    std::fs::write(path, br#"{"limit":"still wrong"}"#).unwrap();
     assert_eq!(owner.polled_status().unwrap().file_errors.len(), 1);
     assert!(watch_row().file_error.is_some());
     assert_eq!(

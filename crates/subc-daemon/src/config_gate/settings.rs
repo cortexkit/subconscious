@@ -3,7 +3,10 @@
 use super::settings_observation::{SettingsFiles, SettingsObservation};
 use super::*;
 use crate::config_gate::daemon_settings::{self, DAEMON_SETTINGS_MODULE};
-use crate::config_gate::{reviewed_build, value_diagnostics, GateSnapshot, InputKey};
+use crate::config_gate::{
+    left_out, project_layers::ProjectLayerSchema, reviewed_build, value_diagnostics, GateSnapshot,
+    InputKey,
+};
 use crate::config_store::{HistoryEntry, StoreBody};
 use serde_json::Value;
 use subc_config::{Layer, Schema, ValidationContext};
@@ -472,6 +475,15 @@ impl RuntimeOwner {
                 })?;
             let generation = crate::config_gate::module_base_generation(body, module);
             notes = release_settings::approved_notes(body, module, &declaration, &view, None);
+            let view = if let Some(schema) =
+                super::runtime_fleet::view_schema(body, module, &declaration)
+            {
+                let schema = ProjectLayerSchema::new(schema);
+                notes.extend(schema.notes(module, &view, left_out::MOST_SHOWN));
+                schema.for_show(module, view)
+            } else {
+                view
+            };
             if snapshot.declaration_pending.contains_key(module) {
                 notes.push(release_settings::all_waiting());
             }
@@ -495,7 +507,13 @@ impl RuntimeOwner {
                 .modules
                 .get(module)
                 .ok_or_else(|| GateError::new("config_gated", "module view is unavailable"))?;
-            (0, captured.view.clone(), declaration.clone())
+            let schema = ProjectLayerSchema::new(captured.schema.clone());
+            notes.extend(schema.notes(module, &captured.view, left_out::MOST_SHOWN));
+            (
+                0,
+                schema.for_show(module, captured.view.clone()),
+                declaration.clone(),
+            )
         };
         let file_error = if snapshot.stamped {
             self.capturer.settings_file_error(module, declaration)?

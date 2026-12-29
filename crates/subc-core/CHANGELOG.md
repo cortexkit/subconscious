@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.25.64
+
+- One setting in your settings file that a version doesn't know no longer stops that part of CortexKit. It starts and uses all other settings, for example after `ck upgrade --undo`. `ck config status` and `ck doctor` name the setting that isn't used. A new edit with an unknown setting is still refused.
+- On Windows, CortexKit no longer runs with a lower priority than your other programs. Windows starts the service that way by default, and all parts of CortexKit inherited it, for the processor, the disk and memory. Starts, Setup and commands took longer than needed, and on a busy computer the service could stand still for a minute.
+- On a Mac, macOS no longer slows the service down as it does with programs in the background. After this update it takes effect with the next start of your computer.
+- The service and the parts that it starts may keep more files and connections open on every Mac.
+- If another program takes the ports that Setup picked for the message bus, Setup tries other ports, also when you run it again. If the bus still can't start, the summary names the message bus instead of the next part, and `ck doctor` says which program uses the port.
+- `ck module list` stops calling a module failing as soon as it replies again. After a busy start it went on saying "no replies" for two minutes.
+- `ck upgrade | head`, or any other command whose reader stops early, goes on to its end. Until now `ck` ended at that point, also in the middle of an update or of Setup.
+- `ck` waits up to 20 seconds for a busy service, instead of two, and says so. On a small Windows computer, a second Setup right after the first one could stop with "This part could not be installed", because the service was starting all its modules.
+- An update in Alfonso is no longer refused with "There is a newer version now" only because another part, which isn't in your update, was published in the meantime.
+- `ck hub move` back to a computer that was the hub before works. Until now its hub never started, all computers stayed on "waiting for the new hub", and nothing said why. `ck hub status` now shows the reason when a hub can't start.
+
 ## 0.25.63
 
 - `ck machine use-again` is refused for now, and `ck machine` no longer offers it. On a computer that another one had replaced, it deleted the Fonsos and their chats. If you chose it in an earlier version and haven't signed in yet, the update takes the choice back. Go on using the computer that you chose with `ck machine replaces-old`.

@@ -109,13 +109,19 @@ pub fn main() {
         }
         Some("install-apply") => {
             let nats = Path::new(flag("--nats-dir").expect("NATS directory"));
+            let port = flag("--port").unwrap_or("14222");
             if !nats.join("operator.jwt").is_file() {
                 assert!(flag("--operator-sig").is_some() && flag("--sysaccount-sig").is_some());
                 fs::write(nats.join("operator.jwt"), b"fixture operator JWT").unwrap();
-                fs::write(nats.join("server.conf"), b"fixture NATS configuration").unwrap();
+                let monitor = flag("--monitor-port").unwrap_or("18222");
+                fs::write(nats.join("server.conf"), format!(
+                    "# Written by `ck-bus install-apply`; re-run it rather than editing this file.\nlisten: \"127.0.0.1:{port}\"\nhttp: \"127.0.0.1:{monitor}\"\n",
+                )).unwrap();
                 fs::write(nats.join("system_account"), b"fixture-system-account").unwrap();
             }
-            println!("{}", json!({"status":"applied", "env":bus_env(nats)}));
+            let mut env = bus_env(nats);
+            env["CKBUS_NATS_URL"] = json!(format!("nats://127.0.0.1:{port}"));
+            println!("{}", json!({"status":"applied", "env":env}));
         }
         _ => std::process::exit(2),
     }

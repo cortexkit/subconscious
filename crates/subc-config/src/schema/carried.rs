@@ -35,6 +35,9 @@ pub struct CarriedSettings {
 #[non_exhaustive]
 pub struct IgnoredSetting {
     pub layer: Layer,
+    /// Identity of a local file, if the line should match only that file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
     /// JSON pointer into the file.
     pub path: String,
     /// The value that is ignored. Another value at the same place is checked
@@ -48,6 +51,7 @@ impl IgnoredSetting {
     pub fn exact(layer: Layer, path: impl Into<String>, value: &Value) -> Option<Self> {
         Some(Self {
             layer,
+            file: None,
             path: path.into(),
             value: Some(digest(PURPOSE_VALUE, value).ok()?),
         })
@@ -57,9 +61,16 @@ impl IgnoredSetting {
     pub fn removed(layer: Layer, path: impl Into<String>) -> Self {
         Self {
             layer,
+            file: None,
             path: path.into(),
             value: None,
         }
+    }
+
+    /// Ignore this exact line in one file rather than in every file of a layer.
+    pub fn in_file(mut self, file: impl Into<String>) -> Self {
+        self.file = Some(file.into());
+        self
     }
 
     /// The value this leaves out of `document`, a file of `layer`.
@@ -139,7 +150,7 @@ impl Schema {
         for ignored in &self.ignored {
             // Look in the whole document: an ignored setting can lie inside an
             // ignored group, whose value would no longer match without it.
-            if ignored.applies_to(layer, document).is_some() {
+            if ignored.file.is_none() && ignored.applies_to(layer, document).is_some() {
                 remove(used.to_mut(), &ignored.path);
             }
         }

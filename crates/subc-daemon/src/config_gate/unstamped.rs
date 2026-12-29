@@ -260,6 +260,13 @@ impl RuntimeOwner {
                 captured.modules.remove(module).ok_or_else(|| {
                     GateError::new("config_gated", "module declaration is unavailable")
                 })
+            })
+            .map(|mut captured| {
+                let schema = crate::config_gate::project_layers::ProjectLayerSchema::new(
+                    captured.schema.clone(),
+                );
+                captured.view = schema.for_module(module, captured.view);
+                captured
             });
         if hinted
             && captured

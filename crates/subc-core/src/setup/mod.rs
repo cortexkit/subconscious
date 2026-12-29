@@ -16,6 +16,8 @@ mod bootstrap_handoff;
 mod bootstrap_index;
 pub mod bus;
 mod bus_monitoring;
+pub(crate) use bus::ports::configured_listener as occupied_message_bus_port;
+pub(crate) use bus_monitoring::NATS_SERVER_MODULE;
 #[doc(hidden)]
 pub mod callosum;
 mod ckni;
@@ -250,7 +252,10 @@ fn bus_control_for_setup(
         .unwrap_or_else(subc_daemon::bootstrap::connection_file_path);
     #[cfg(feature = "test-support")]
     if std::env::var_os("CK_TEST_SETUP_CONTROL_OK").is_some() {
-        return Box::new(StubBusControl::default());
+        return Box::new(StubBusControl {
+            data_dir: std::env::var_os("CK_TEST_SETUP_BUS_PORTS").map(PathBuf::from),
+            ..Default::default()
+        });
     }
     Box::new(SystemBusControl {
         executable: executable.to_owned(),
@@ -309,6 +314,22 @@ impl bus::BusControl for SystemBusControl {
         TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
     }
 
+    fn listener(&mut self, port: u16) -> Option<bus::ports::Listener> {
+        bus::ports::listener(port)
+    }
+
+    fn can_retry_ports(&self) -> bool {
+        self.module_control.as_ref().is_none_or(|control| {
+            matches!(
+                control.protection(),
+                Some(
+                    settings_protection::Protection::Off
+                        | settings_protection::Protection::TurnedOff
+                )
+            )
+        })
+    }
+
     fn status(&mut self, module: &str) -> Result<Option<bus::BusStatus>, String> {
         let output = self.run(&["--json", "module", "status", module])?;
         if !output.status.success()
@@ -334,6 +355,8 @@ impl bus::BusControl for SystemBusControl {
             enabled: value["module"]["enabled"].as_bool().unwrap_or(true),
             live,
             healthy: matches!(health["status"].as_str(), Some("ok" | "healthy")),
+            waiting_for_previous: !value["module"]["waiting_for_previous_pid"].is_null()
+                || !value["module"]["waiting_for_previous_detail"].is_null(),
         }))
     }
 
@@ -547,7 +570,22 @@ mod rescan_tests {
 
 #[cfg(feature = "test-support")]
 #[derive(Default)]
-struct StubBusControl(std::collections::BTreeMap<String, u32>);
+struct StubBusControl {
+    pids: std::collections::BTreeMap<String, u32>,
+    data_dir: Option<PathBuf>,
+}
+
+#[cfg(feature = "test-support")]
+impl StubBusControl {
+    fn live(&self, module: &str) -> bool {
+        module != NATS_SERVER_MODULE
+            || self
+                .data_dir
+                .as_deref()
+                .and_then(occupied_message_bus_port)
+                .is_none()
+    }
+}
 
 #[cfg(feature = "test-support")]
 impl bus::BusControl for StubBusControl {
@@ -555,20 +593,36 @@ impl bus::BusControl for StubBusControl {
         subc_os::FIRST_ACCOUNT
     }
 
-    fn port_is_free(&mut self, _port: u16) -> bool {
-        true
+    fn port_is_free(&mut self, port: u16) -> bool {
+        self.data_dir.is_none() || TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
     }
 
-    fn status(&mut self, _module: &str) -> Result<Option<bus::BusStatus>, String> {
+    fn listener(&mut self, port: u16) -> Option<bus::ports::Listener> {
+        self.data_dir.as_ref()?;
+        bus::ports::listener(port)
+    }
+
+    fn can_retry_ports(&self) -> bool {
+        self.data_dir.is_some()
+    }
+
+    fn status(&mut self, module: &str) -> Result<Option<bus::BusStatus>, String> {
+        if self.data_dir.is_some() && module == "nats-hub" {
+            return Ok(None);
+        }
+        let live = self.live(module);
         Ok(Some(bus::BusStatus {
             enabled: true,
-            live: true,
-            healthy: true,
+            live,
+            healthy: live,
+            waiting_for_previous: false,
         }))
     }
 
     fn provenance(&mut self, module: &str) -> Result<Option<u32>, String> {
-        Ok(Some(*self.0.get(module).unwrap_or(&1)))
+        Ok(self
+            .live(module)
+            .then(|| *self.pids.get(module).unwrap_or(&1)))
     }
 
     fn rescan(&mut self) -> Result<bus::BusRescan, String> {
@@ -576,7 +630,7 @@ impl bus::BusControl for StubBusControl {
     }
 
     fn restart(&mut self, module: &str, _drain: Duration) -> Result<(), String> {
-        *self.0.entry(module.to_owned()).or_insert(1) += 1;
+        *self.pids.entry(module.to_owned()).or_insert(1) += 1;
         Ok(())
     }
 

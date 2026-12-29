@@ -58,9 +58,35 @@ public struct FedAdmissionPermit: Sendable, Equatable, Hashable {
     }
 }
 
+/// What a call has to do with a question that the computer asks the person.
+enum FedAdmissionRole: Sendable {
+    case ordinary
+    /// The computer keeps this call open until the person has answered its
+    /// question on one of the account's devices, such as this one.
+    case asksThePerson
+    /// The person's answer to such a question.
+    case answersThePerson
+
+    /// `callosum.phone_introduce` asks, and `callosum.presence_answer`
+    /// answers. Only a computer that offers the former takes the latter
+    /// beyond its limit, and nobody can call an operation that isn't offered.
+    init(moduleID: String, method: String) {
+        self = switch (moduleID, method) {
+        case ("callosum", "callosum.phone_introduce"): .asksThePerson
+        case ("callosum", "callosum.presence_answer"): .answersThePerson
+        default: .ordinary
+        }
+    }
+}
+
 /// Peer-static-key-scoped admission budget shared across primary, draining,
 /// replacement, and reconnected sessions. Capacity is single-valued from the
 /// current primary hello; decreases grandfather existing permits.
+///
+/// One call may go beyond the capacity: the answer to a question for which
+/// another call is still open. That call keeps its permit until the answer
+/// has arrived, so with a capacity of 1, or with reads in all other places,
+/// the answer would wait for a permit that nothing frees.
 public actor FedAdmissionController {
     public struct Configuration: Sendable {
         public var policy: FedAdmissionPolicySnapshot
@@ -76,6 +102,7 @@ public actor FedAdmissionController {
         let id: UUID
         let policy: FedAdmissionPolicySnapshot
         let isLedgered: Bool
+        let role: FedAdmissionRole
         let enqueuedAt: UInt64
         var continuation: CheckedContinuation<FedAdmissionPermit, Error>?
         var timeoutTask: Task<Void, Never>?
@@ -87,6 +114,10 @@ public actor FedAdmissionController {
     private var outstandingPermits: [UUID: FedAdmissionPermit] = [:]
     /// Ledgered permits retained across session teardown for recovery ownership.
     private var retainedLedgeredPermits: [UUID: FedAdmissionPermit] = [:]
+    /// The permits, of both kinds above, whose calls wait for the person.
+    private var askingPermits: Set<UUID> = []
+    /// The one permit beyond the capacity.
+    private var answerPermit: UUID?
     private var queue: [QueuedRequest] = []
     private var cancelled = false
 
@@ -100,6 +131,7 @@ public actor FedAdmissionController {
         self.clock = clock
     }
 
+    /// Without the one answer beyond the capacity.
     public var inFlightCount: Int {
         outstandingPermits.count + retainedLedgeredPermits.count
     }
@@ -125,11 +157,19 @@ public actor FedAdmissionController {
         policy: FedAdmissionPolicySnapshot? = nil,
         isLedgered: Bool = false
     ) async throws -> FedAdmissionPermit {
+        try await acquire(policy: policy, isLedgered: isLedgered, role: .ordinary)
+    }
+
+    func acquire(
+        policy: FedAdmissionPolicySnapshot?,
+        isLedgered: Bool,
+        role: FedAdmissionRole
+    ) async throws -> FedAdmissionPermit {
         let snapshot = policy ?? configuration.policy
         if cancelled { throw FedFailure.cancelled }
 
-        if inFlightCount < configuration.peerMaxInFlight {
-            return grant(deadlineMs: snapshot.defaultDeadlineMs, isLedgered: isLedgered)
+        if inFlightCount < configuration.peerMaxInFlight || mayGoBeyondCapacity(role) {
+            return grant(deadlineMs: snapshot.defaultDeadlineMs, isLedgered: isLedgered, role: role)
         }
 
         if snapshot.queueCapacity == 0 || queue.count >= snapshot.queueCapacity {
@@ -144,6 +184,7 @@ public actor FedAdmissionController {
                     id: requestID,
                     policy: snapshot,
                     isLedgered: isLedgered,
+                    role: role,
                     enqueuedAt: enqueuedAt,
                     continuation: continuation,
                     timeoutTask: nil
@@ -171,6 +212,12 @@ public actor FedAdmissionController {
     /// Progress frames and non-settling advisories must not call this for
     /// ledgered permits.
     public func release(_ permit: FedAdmissionPermit) {
+        askingPermits.remove(permit.id)
+        if answerPermit == permit.id {
+            answerPermit = nil
+            drainQueue()
+            return
+        }
         if outstandingPermits.removeValue(forKey: permit.id) != nil {
             drainQueue()
             return
@@ -209,7 +256,9 @@ public actor FedAdmissionController {
         let pure = outstandingPermits.values.filter { !$0.isLedgered }
         for permit in pure {
             outstandingPermits.removeValue(forKey: permit.id)
+            askingPermits.remove(permit.id)
         }
+        answerPermit = nil
         for (id, permit) in outstandingPermits where permit.isLedgered {
             retainedLedgeredPermits[id] = permit
             outstandingPermits.removeValue(forKey: id)
@@ -229,27 +278,44 @@ public actor FedAdmissionController {
 
     // MARK: - Private
 
-    private func grant(deadlineMs: UInt64, isLedgered: Bool) -> FedAdmissionPermit {
+    private func mayGoBeyondCapacity(_ role: FedAdmissionRole) -> Bool {
+        role == .answersThePerson && answerPermit == nil && !askingPermits.isEmpty
+    }
+
+    private func grant(deadlineMs: UInt64, isLedgered: Bool, role: FedAdmissionRole) -> FedAdmissionPermit {
         let permit = FedAdmissionPermit(
             responderKeyDigest: responderKeyDigest,
             deadlineMs: deadlineMs,
             grantedAtNanoseconds: clock.nowNanoseconds(),
             isLedgered: isLedgered
         )
-        outstandingPermits[permit.id] = permit
+        if inFlightCount < configuration.peerMaxInFlight {
+            outstandingPermits[permit.id] = permit
+        } else {
+            answerPermit = permit.id
+        }
+        if role == .asksThePerson { askingPermits.insert(permit.id) }
         return permit
     }
 
     private func drainQueue() {
         while inFlightCount < configuration.peerMaxInFlight, !queue.isEmpty {
-            let request = queue.removeFirst()
-            request.timeoutTask?.cancel()
-            let permit = grant(
-                deadlineMs: request.policy.defaultDeadlineMs,
-                isLedgered: request.isLedgered
-            )
-            request.continuation?.resume(returning: permit)
+            admitQueued(at: 0)
         }
+        if let index = queue.firstIndex(where: { mayGoBeyondCapacity($0.role) }) {
+            admitQueued(at: index)
+        }
+    }
+
+    private func admitQueued(at index: Int) {
+        let request = queue.remove(at: index)
+        request.timeoutTask?.cancel()
+        let permit = grant(
+            deadlineMs: request.policy.defaultDeadlineMs,
+            isLedgered: request.isLedgered,
+            role: request.role
+        )
+        request.continuation?.resume(returning: permit)
     }
 
     private func timeoutQueued(id: UUID) {

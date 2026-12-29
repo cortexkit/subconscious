@@ -29,8 +29,8 @@ use crate::config_gate::{
     review, reviewed_build, tightening, CapturedInput, GateSnapshot, InputKey,
 };
 use crate::config_store::{
-    CommitKind, DeliverySnapshot, DueSettings, HistoryEntry, ReleaseRecords, ReleaseSettings,
-    ReplacedSetting, Snapshot, StoreBody, Tuple,
+    local_file_id, CommitKind, DeliverySnapshot, DueSettings, HistoryEntry, ReleaseRecords,
+    ReleaseSettings, ReplacedSetting, Snapshot, StoreBody, SuspendedLocal, Tuple,
 };
 
 /// Leaving out a line can make another one invalid, so the check runs again
@@ -279,6 +279,7 @@ struct Update<'a> {
     dropped: BTreeSet<String>,
     /// By project: pieces of its file that the version before didn't use.
     never_used: BTreeMap<String, Vec<String>>,
+    resumed_local: Vec<SuspendedLocal>,
 }
 
 fn waits(detail: impl ToString) -> GateError {
@@ -393,6 +394,7 @@ impl<'a> Update<'a> {
             first,
             dropped: BTreeSet::new(),
             never_used: BTreeMap::new(),
+            resumed_local: Vec::new(),
         })
     }
 
@@ -401,6 +403,7 @@ impl<'a> Update<'a> {
             self.compare()?;
         }
         self.keep_left_out()?;
+        self.keep_local_lines();
         let mut views = self.settle()?;
         if !self.restored && self.start_unused_lines(&views)? {
             views = self.settle()?;
@@ -412,6 +415,23 @@ impl<'a> Update<'a> {
         if !self.restored {
             self.check(&fields, &views)?;
         }
+        // The release may leave a formerly known value out. Its note names
+        // the setting, but the history need not reveal the unused value.
+        fields.retain(|row| {
+            let (old, new) = match &row.project_id {
+                Some(project) => (
+                    self.project_views().get(project).copied(),
+                    &views.projects[project],
+                ),
+                None => (self.before.as_ref().map(|before| &before.view), &views.user),
+            };
+            !old.is_some_and(|old| {
+                self.without_local_lines(old, &self.record.suspended_local, &row.path)
+                    != old.effective.pointer(&row.path).cloned()
+                    && self.without_local_lines(old, &self.record.suspended_local, &row.path)
+                        == self.without_local_lines(new, &self.resumed_local, &row.path)
+            })
+        });
         if self.first {
             // Every setting is new. Saying so of each would tell nothing.
             self.record.added.clear();
@@ -478,6 +498,12 @@ impl<'a> Update<'a> {
         };
         let documents = self.all_documents()?;
         for line in &earlier.carried.ignored {
+            if line.file.is_some() {
+                if !self.record.carried.ignored.contains(line) {
+                    self.record.carried.ignored.push(line.clone());
+                }
+                continue;
+            }
             for (layer, document) in &documents {
                 let Some(value) = line.applies_to(*layer, document) else {
                     continue;
@@ -498,6 +524,126 @@ impl<'a> Update<'a> {
             }
         }
         Ok(())
+    }
+
+    /// An approved file can contain both settings the person saw and unknown
+    /// settings they did not see. A release must never treat the latter as
+    /// approved values, even if an older service rewrote the release record.
+    fn keep_local_lines(&mut self) {
+        let Some(before) = &self.before else {
+            return;
+        };
+        let old_schema = ProjectLayerSchema::new(before.schema.clone());
+        let schema = self
+            .declared
+            .carrying(&self.record.carried)
+            .unwrap_or_else(|_| self.declared.clone());
+        let new_schema = ProjectLayerSchema::new(schema);
+        let earlier = self.body.release_settings(self.module);
+        let mut files = BTreeSet::new();
+        let mut suspended = Vec::new();
+        let mut resumed = Vec::new();
+        let mut waiting = Vec::new();
+        for old in std::iter::once(&before.view).chain(self.project_views().into_values()) {
+            let old_fits: BTreeMap<_, _> =
+                old_schema.fits_of(self.module, old).into_iter().collect();
+            for (layer, new_fit) in new_schema.fits_of(self.module, old) {
+                let Some(file) = old
+                    .layers
+                    .iter()
+                    .find(|file| file.layer.known_layer() == Some(layer))
+                else {
+                    continue;
+                };
+                let (Some(id), Some(digest), Some(file_path)) = (
+                    local_file_id(self.module, file),
+                    file.digest.as_ref(),
+                    file.path.as_ref(),
+                ) else {
+                    continue;
+                };
+                if !files.insert((layer, id.to_owned())) {
+                    continue;
+                }
+                let Some(old_fit) = old_fits.get(&layer) else {
+                    continue;
+                };
+                let prior = earlier
+                    .into_iter()
+                    .flat_map(|settings| &settings.suspended_local)
+                    .filter(|marker| {
+                        marker.line.layer == layer
+                            && marker.line.file.as_deref() == Some(id)
+                            && &marker.file_digest == digest
+                            && &marker.file_path == file_path
+                    });
+                for marker in prior.clone() {
+                    if new_fit.document.pointer(&marker.line.path).is_none() {
+                        suspended.push(marker.clone());
+                    }
+                }
+                omitted_members(
+                    &old_fit.document,
+                    &new_fit.document,
+                    "",
+                    &mut |path, value| {
+                        if self.record.carried.ignored.iter().any(|line| {
+                            line.layer == layer
+                                && within(&line.path, &path)
+                                && line.file.as_deref().is_none_or(|file| file == id)
+                        }) {
+                            return;
+                        }
+                        if let Some(line) =
+                            SuspendedLocal::tag(IgnoredSetting::removed(layer, path), value)
+                        {
+                            let marker = SuspendedLocal {
+                                file_path: file_path.clone(),
+                                file_digest: digest.clone(),
+                                line: line.in_file(id),
+                            };
+                            if !suspended.contains(&marker) {
+                                suspended.push(marker);
+                            }
+                        }
+                    },
+                );
+                omitted_members(
+                    &new_fit.document,
+                    &old_fit.document,
+                    "",
+                    &mut |path, value| {
+                        let Some(line) =
+                            IgnoredSetting::exact(layer, path, value).map(|line| line.in_file(id))
+                        else {
+                            return;
+                        };
+                        // Legacy ignored user values have their own update rules.
+                        // Only a scoped line or a formerly undeclared member is
+                        // subject to the local-file approval rule.
+                        if earlier.is_some_and(|settings| {
+                            settings.carried.ignored.iter().any(|old| {
+                                old.file.is_none() && old.layer == layer && old.path == line.path
+                            })
+                        }) {
+                            return;
+                        }
+                        let tagged = SuspendedLocal::tag(line.clone(), value);
+                        if let Some(marker) = prior
+                            .clone()
+                            .find(|marker| Some(&marker.line) == tagged.as_ref())
+                        {
+                            resumed.push(marker.clone());
+                        } else if !self.record.carried.ignored.contains(&line) {
+                            waiting.push(line);
+                        }
+                    },
+                );
+            }
+        }
+        self.record.suspended_local = suspended;
+        self.resumed_local = resumed;
+        self.record.carried.ignored.extend(waiting);
     }
 
     /// A project's file was approved with lines that the version before didn't
@@ -809,6 +955,7 @@ impl<'a> Update<'a> {
         let mut removed = Vec::new();
         for line in self.record.carried.ignored.clone() {
             if line.layer != Layer::User
+                || line.file.is_some()
                 || !places.contains_key(&line.path)
                 || !earlier
                     .iter()
@@ -894,6 +1041,15 @@ impl<'a> Update<'a> {
             {
                 continue;
             }
+            // A saved value needn't be approved again just because it spent
+            // some time outside the schema. Compare the rest of the setting
+            // too: a list may contain changes other than the restored member.
+            if old_view.is_some_and(|old_view| {
+                self.without_local_lines(old_view, &self.record.suspended_local, path)
+                    == self.without_local_lines(new_view, &self.resumed_local, path)
+            }) {
+                continue;
+            }
             let places = views.schema.setting_places(&new_view.effective);
             let place = places.get(path);
             let is_new =
@@ -970,6 +1126,42 @@ impl<'a> Update<'a> {
         }
         self.record.replaced = replaced;
         Ok(())
+    }
+
+    fn without_local_lines(
+        &self,
+        view: &ConfigView,
+        lines: &[SuspendedLocal],
+        path: &str,
+    ) -> Option<Value> {
+        let mut value = view.effective.pointer(path)?.clone();
+        for marker in lines {
+            let line = &marker.line;
+            let (relative, source_path) = if within(&line.path, path) {
+                ("", path)
+            } else if within(path, &line.path) {
+                (&line.path[path.len()..], line.path.as_str())
+            } else {
+                continue;
+            };
+            if review::source(&view.sources, source_path) != Some(line.layer)
+                || !view.layers.iter().any(|file| {
+                    file.digest.as_ref() == Some(&marker.file_digest)
+                        && file.path.as_deref() == Some(&marker.file_path)
+                        && local_file_id(self.module, file) == line.file.as_deref()
+                })
+            {
+                continue;
+            }
+            if let Some((parent, key)) = relative.rsplit_once('/') {
+                if let Some(object) = value.pointer_mut(parent).and_then(Value::as_object_mut) {
+                    object.remove(&key.replace("~1", "/").replace("~0", "~"));
+                }
+            } else {
+                return None;
+            }
+        }
+        Some(value)
     }
 
     fn commit(self, fields: Vec<FieldChange>, views: Views) -> Result<Adoption> {
@@ -1260,18 +1452,55 @@ pub(super) fn status_notes(body: &StoreBody) -> BTreeMap<String, Vec<ConfigSetti
     let Some(delivery) = approved_delivery(body) else {
         return BTreeMap::new();
     };
-    body.releases
+    delivery
         .modules
-        .keys()
+        .iter()
+        .filter(|(module, _)| {
+            module.as_str() != crate::config_gate::daemon_settings::DAEMON_SETTINGS_MODULE
+        })
         .filter_map(|module| {
-            let mut notes = approved_notes(
-                body,
-                module,
-                delivery.declarations.get(module)?,
-                delivery.modules.get(module)?,
-                None,
-            );
+            let (module, view) = module;
+            let declaration = delivery.declarations.get(module)?;
+            let projects = delivery
+                .project_views
+                .get(module)
+                .into_iter()
+                .flat_map(|views| views.values());
+            if !body.releases.modules.contains_key(module)
+                && !crate::config_gate::left_out::may_omit_user(view)
+                && !projects.clone().any(|view| {
+                    view.layers.iter().any(|file| {
+                        file.layer == subc_protocol::config::ConfigLayer::Workspace
+                            && file.bytes.is_some()
+                    })
+                })
+            {
+                return None;
+            }
+            let mut notes = approved_notes(body, module, declaration, view, None);
             notes.retain(|note| [codes::KEPT, codes::REPLACED].contains(&note.code.as_str()));
+            if let Some(schema) = super::runtime_fleet::view_schema(body, module, declaration) {
+                let schema = ProjectLayerSchema::new(schema);
+                notes.extend(schema.notes(
+                    module,
+                    view,
+                    crate::config_gate::left_out::MOST_IN_STATUS,
+                ));
+                let projects = delivery
+                    .project_views
+                    .get(module)
+                    .into_iter()
+                    .flat_map(|views| views.values());
+                for view in projects {
+                    for note in
+                        schema.notes(module, view, crate::config_gate::left_out::MOST_IN_STATUS)
+                    {
+                        if note.layer == Some(Layer::Workspace) && !notes.contains(&note) {
+                            notes.push(note);
+                        }
+                    }
+                }
+            }
             (!notes.is_empty()).then(|| (module.clone(), notes))
         })
         .collect()
@@ -1281,3 +1510,30 @@ pub(super) fn status_notes(body: &StoreBody) -> BTreeMap<String, Vec<ConfigSetti
 mod setting_notes;
 pub(super) use setting_notes::all_waiting;
 use setting_notes::{setting_notes, waiting_notes, within};
+
+/// A fit keeps list indices stable. Find omitted object members even when
+/// there are too many to name in one reply.
+fn omitted_members(
+    full: &Value,
+    fitted: &Value,
+    path: &str,
+    omitted: &mut impl FnMut(String, &Value),
+) {
+    match (full, fitted) {
+        (Value::Object(full), Value::Object(fitted)) => {
+            for (key, value) in full {
+                let path = format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"));
+                match fitted.get(key) {
+                    Some(fitted) => omitted_members(value, fitted, &path, omitted),
+                    None => omitted(path, value),
+                }
+            }
+        }
+        (Value::Array(full), Value::Array(fitted)) => {
+            for (index, (value, fitted)) in full.iter().zip(fitted).enumerate() {
+                omitted_members(value, fitted, &format!("{path}/{index}"), omitted);
+            }
+        }
+        _ => {}
+    }
+}

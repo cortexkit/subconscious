@@ -71,11 +71,11 @@ fn runtime(protect: fn() -> std::io::Result<()>) -> std::io::Result<tokio::runti
 
 async fn serve() {
     if std::env::args_os().any(|arg| arg == "--version") {
-        println!("ck-nats-server {}", env!("CARGO_PKG_VERSION"));
+        cortexkit_cli_output::outln!("ck-nats-server {}", env!("CARGO_PKG_VERSION"));
         return;
     }
     if std::env::args_os().any(|arg| arg == "--help" || arg == "-h") {
-        println!("{USAGE}");
+        cortexkit_cli_output::outln!("{USAGE}");
         return;
     }
     let result = async {

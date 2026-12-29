@@ -45,7 +45,7 @@ mod tests;
 
 /// The module id the daemon attests for the hub instance's wrapper.
 pub const HUB_SERVER_MODULE: &str = "nats-hub";
-/// Callosum's module id: it calls `hub_identity_read` itself and forwards a paired
+/// Callosum's module id: it calls `hub_identity_read` and `own_hub_read` itself and forwards a paired
 /// computer's `hub_leaf_issue`.
 pub const CALLOSUM_MODULE: &str = "callosum";
 /// The harness callosum stamps on a call it forwards from a paired computer, followed
@@ -56,6 +56,7 @@ pub const HUB_SERVER_WATCH_OP: &str = "ckbus.hub_server_watch";
 pub const HUB_PORT_TAKEN_OP: &str = "ckbus.hub_port_taken";
 pub const HUB_TLS_SIGN_OP: &str = "ckbus.hub_tls_sign";
 pub const HUB_IDENTITY_READ_OP: &str = "ckbus.hub_identity_read";
+pub const OWN_HUB_READ_OP: &str = "ckbus.own_hub_read";
 pub const HUB_LEAF_ISSUE_OP: &str = "ckbus.hub_leaf_issue";
 pub const HUB_STATUS_OP: &str = "ckbus.hub_status";
 

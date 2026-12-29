@@ -61,7 +61,7 @@ pub(super) fn text(reply: &Value) -> Option<String> {
             );
         }
     }
-    unused_project_lines(&status, &mut text);
+    unused_lines(&status, &mut text);
     text.push_str("\nEvery detail: ck config status --json\n");
     Some(text)
 }
@@ -167,9 +167,9 @@ fn after_updates(status: &ConfigStatus, text: &mut String) {
     }
 }
 
-/// Lines of projects' settings files that this computer leaves out, the ones
+/// Lines of settings files that this computer leaves out, the ones
 /// with a limit first.
-fn unused_project_lines(status: &ConfigStatus, text: &mut String) {
+fn unused_lines(status: &ConfigStatus, text: &mut String) {
     let mut rows: Vec<_> = status
         .setting_notes
         .iter()
@@ -180,8 +180,44 @@ fn unused_project_lines(status: &ConfigStatus, text: &mut String) {
         return;
     }
     rows.sort_by_key(|(_, note)| !note.warning);
-    text.push_str("\nNot used from projects' settings files; the rest of each file counts:\n");
+    let only_projects = rows
+        .iter()
+        .all(|(_, note)| note.layer == Some(subc_config::Layer::Project));
+    text.push_str(if only_projects {
+        "\nNot used from projects' settings files; the rest of each file counts:\n"
+    } else {
+        "\nNot used from settings files; the rest of each file counts:\n"
+    });
     for (module, note) in rows {
+        use subc_config::Layer;
+        if matches!(note.layer, Some(Layer::User | Layer::Workspace)) {
+            let file = match note.layer {
+                Some(Layer::User) => format!("your {module}.jsonc file"),
+                _ => match &note.workspace_id {
+                    Some(id) => format!("the .cortexkit/{module}.jsonc file for workspace {id}"),
+                    None => format!("a workspace's .cortexkit/{module}.jsonc file"),
+                },
+            };
+            let warning = if note.warning { "Warning: " } else { "" };
+            let message = if note.code == subc_control::config::left_out_codes::UNKNOWN {
+                format!(
+                    "This version of {} doesn't know {}, so it isn't used.",
+                    display_name(module).map_or(module.as_str(), |name| name),
+                    note.path
+                )
+            } else {
+                note.message.clone()
+            };
+            let path = if note.path.is_empty()
+                || note.code == subc_control::config::left_out_codes::UNKNOWN
+            {
+                String::new()
+            } else {
+                format!(", {}", note.path)
+            };
+            line(text, &format!("{warning}In {file}{path}: {message}"));
+            continue;
+        }
         let project = note.project_id.as_deref().unwrap_or("a project");
         let place = if note.path.is_empty() {
             String::new()
@@ -218,6 +254,19 @@ mod tests {
         status["state"] = json!("stamped");
         change(&mut status);
         json!({"op":"config.status", "status":status})
+    }
+
+    #[test]
+    fn config_status_names_unknown_user_and_workspace_settings_without_a_project() {
+        let body = reply(|status| {
+            status["setting_notes"] = json!({"aft":[
+                {"path":"/later","code":"unknown","layer":"user","message":"This setting isn't used."},
+                {"path":"/new","code":"unknown","layer":"workspace","workspace_id":"W","message":"This setting isn't used."}
+            ]});
+        });
+        let shown = text(&body).unwrap();
+        assert!(shown.contains("In your aft.jsonc file: This version of Agent Foundational Toolkit doesn't know /later, so it isn't used."), "{shown}");
+        assert!(shown.contains("In the .cortexkit/aft.jsonc file for workspace W: This version of Agent Foundational Toolkit doesn't know /new, so it isn't used."), "{shown}");
     }
 
     #[test]

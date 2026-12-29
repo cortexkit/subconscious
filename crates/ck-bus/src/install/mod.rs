@@ -72,8 +72,14 @@ pub fn run(args: &[String]) -> Option<i32> {
     };
     Some(match result {
         Ok(output) => {
-            println!("{output:#}");
-            0
+            // Setup reads the plan and acts on it, so a lost one is a failure.
+            match cortexkit_cli_output::write_all(format!("{output:#}\n").as_bytes()) {
+                Ok(()) => 0,
+                Err(error) => {
+                    cortexkit_cli_output::errln!("ck-bus {command}: {error}");
+                    1
+                }
+            }
         }
         Err(error) => {
             eprintln!("ck-bus {command}: {error}");

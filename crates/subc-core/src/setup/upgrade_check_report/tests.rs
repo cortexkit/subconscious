@@ -5,6 +5,8 @@ use super::super::{
     model::{HostTarget, UpgradeTarget},
     plexus_catalog,
 };
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+
 use super::*;
 
 #[test]
@@ -164,37 +166,38 @@ async fn digest_includes_a_current_catalog_refreshed_for_a_plexus_program_update
     };
     let (rows, targets) =
         planned_updates(&plan, &observed, &discovered, &metadata, &index).unwrap();
-    let preimage = digest_preimage(&signature, &rows, targets.clone());
+    let preimage = digest_preimage(&rows, targets.clone());
     assert_eq!(preimage, concat!(
-        r#"{"index_signature_sha256":"c6eb04a9286a0d9257d2bab0fef4621f98b2525883c51f28afdc9fd781b63536","rows":["#,
+        r#"{"rows":["#,
         r#"{"finish":"module_restart","from":"1.0.0","id":"plexus","targets":["#,
         r#"{"label":"ck-plexus","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"#,
         r#"{"label":"ck-plexus-admin","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"#,
         r#"{"label":"ck-plexus-catalog","sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}],"#,
-        r#""to":"2.0.0"}],"schema":"ck.upgrade.plan/v1"}"#,
+        r#""to":"2.0.0"}],"schema":"ck.upgrade.plan/v2"}"#,
     ).as_bytes());
     assert_eq!(
         format!("{:x}", Sha256::digest(&preimage)),
-        "51fdcad6dcfc87416d221329f136d576bfc6472174454d5efd6a9c62c1f92d29"
+        "14c6f39e3d1c664a83da6bf4fba5ce0c0f8312d3600eb18936417721d1ba273d"
     );
-    assert_ne!(
-        digest_preimage(&[0x41; 64], &rows, targets.clone()),
-        preimage
-    );
+    // Another part's release renews the list and its signature.
+    let renewed = SignedIndex {
+        signature: STANDARD.encode([0x41; 64]),
+        ..index
+    };
+    let digest = |index: &SignedIndex| {
+        describe_plan(&plan, &observed, &discovered, &metadata, Some(index))
+            .map(|planned| planned.digest)
+            .unwrap()
+    };
+    assert_eq!(digest(&renewed), format!("{:x}", Sha256::digest(&preimage)));
     let mut renamed = rows.clone();
     renamed[0].name = "Another display name".into();
-    assert_eq!(
-        digest_preimage(&signature, &renamed, targets.clone()),
-        preimage
-    );
+    assert_eq!(digest_preimage(&renamed, targets.clone()), preimage);
     renamed[0].to = "2.0.1".into();
-    assert_ne!(
-        digest_preimage(&signature, &renamed, targets.clone()),
-        preimage
-    );
+    assert_ne!(digest_preimage(&renamed, targets.clone()), preimage);
     let mut changed_asset = targets;
     changed_asset[0][2].sha256 = "ee".repeat(32);
-    assert_ne!(digest_preimage(&signature, &rows, changed_asset), preimage);
+    assert_ne!(digest_preimage(&rows, changed_asset), preimage);
 }
 
 #[test]

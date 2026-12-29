@@ -504,6 +504,25 @@ impl Recording {
         self.prepare_placement(transaction, target, before, after, bundle)
     }
 
+    pub(crate) fn prepare_optional_file(
+        &mut self,
+        transaction: &str,
+        target: &Path,
+        before: Option<&str>,
+        after: Option<&str>,
+    ) -> Result<(), String> {
+        let start = self.metadata.changes.len();
+        self.prepare_file(transaction, target, before, after, false)
+            .inspect_err(|_| {
+                // A failed capture may already have allocated an undo entry.
+                // Don't let commit mark that entry as a published change.
+                for change in &mut self.metadata.changes[start..] {
+                    change.state = ChangeState::Undone;
+                    change.transaction = None;
+                }
+            })
+    }
+
     fn prepare_placement(
         &mut self,
         transaction: &str,

@@ -99,16 +99,64 @@ impl Schema {
         context: &'a ValidationContext,
         refused_here: &'a dyn Fn(&Value) -> bool,
     ) -> Result<ProjectFit, AttributedRefusal> {
+        self.fit_file(Layer::Project, None, lower, document, context, refused_here)
+    }
+
+    /// Leave out undeclared members of a user or workspace file. Unlike
+    /// [`Schema::fit_project`], this preserves known
+    /// values, even invalid ones, for the caller to validate with the other settings.
+    pub fn fit_local_layer(
+        &self,
+        layer: Layer,
+        lower: &[LayerValue],
+        document: &Value,
+        context: &ValidationContext,
+    ) -> Result<ProjectFit, AttributedRefusal> {
+        self.fit_local_file(layer, None, lower, document, context)
+    }
+
+    /// Like [`Schema::fit_local_layer`], with an identity for ignored lines
+    /// that must not apply to other files of the same layer.
+    pub fn fit_local_file(
+        &self,
+        layer: Layer,
+        file: Option<&str>,
+        lower: &[LayerValue],
+        document: &Value,
+        context: &ValidationContext,
+    ) -> Result<ProjectFit, AttributedRefusal> {
+        if !matches!(layer, Layer::User | Layer::Workspace) {
+            return Err(AttributedRefusal {
+                refusal: refusal(RefusalCode::LayerForbidden, "", context),
+                layer: Some(layer),
+            });
+        }
+        self.fit_file(layer, file, lower, document, context, &|_| false)
+    }
+
+    fn fit_file<'a>(
+        &'a self,
+        layer: Layer,
+        file: Option<&str>,
+        lower: &[LayerValue],
+        document: &'a Value,
+        context: &'a ValidationContext,
+        refused_here: &'a dyn Fn(&Value) -> bool,
+    ) -> Result<ProjectFit, AttributedRefusal> {
         let whole = |refusal| AttributedRefusal {
             refusal,
-            layer: Some(Layer::Project),
+            layer: Some(layer),
         };
         // The file's own ignored lines are left out like any other piece, so
         // that the rules for objects around them apply.
         let ignored: BTreeSet<&str> = self
             .ignored
             .iter()
-            .filter(|line| line.applies_to(Layer::Project, document).is_some())
+            // Legacy carried values already have update notes. Only lines
+            // ignored in a specific local file get this approval note.
+            .filter(|line| layer == Layer::Project || line.file.is_some())
+            .filter(|line| line.file.as_deref().is_none_or(|id| Some(id) == file))
+            .filter(|line| line.applies_to(layer, document).is_some())
             .map(|line| line.path.as_str())
             .collect();
         if ignored.contains("") {
@@ -125,22 +173,15 @@ impl Schema {
             });
         }
         if !document.is_object() {
-            let refusal = validate(
-                &self.normalized,
-                document,
-                "",
-                Some(Layer::Project),
-                true,
-                context,
-            )
-            .err()
-            .unwrap_or_else(|| refusal(RefusalCode::ValueInvalid, "", context));
+            let refusal = validate(&self.normalized, document, "", Some(layer), true, context)
+                .err()
+                .unwrap_or_else(|| refusal(RefusalCode::ValueInvalid, "", context));
             return Err(whole(refusal));
         }
         let lower = self.without_ignored_layers(lower);
         let fleet = lower
             .iter()
-            .find(|layer| layer.layer == Layer::Fleet)
+            .find(|input| layer == Layer::Project && input.layer == Layer::Fleet)
             .map(|fleet| {
                 self.fleet_settings()
                     .into_iter()
@@ -155,10 +196,11 @@ impl Schema {
             })
             .unwrap_or_default();
         let mut layers = lower;
-        layers.push(LayerValue::new(Layer::Project, document.clone()));
+        layers.push(LayerValue::new(layer, document.clone()));
         let one_unit = self.one_unit_layers(&layers);
         let below = self.merge_layers(&one_unit[..one_unit.len() - 1], context)?;
         let mut fitting = Fitting {
+            layer,
             context,
             refused_here,
             user_credentials: below.user_credentials,
@@ -199,6 +241,7 @@ impl Schema {
 }
 
 struct Fitting<'a> {
+    layer: Layer,
     context: &'a ValidationContext,
     refused_here: &'a dyn Fn(&Value) -> bool,
     user_credentials: BTreeSet<Digest>,
@@ -206,7 +249,7 @@ struct Fitting<'a> {
     /// project's file.
     fleet: BTreeSet<String>,
     ignored: BTreeSet<&'a str>,
-    path: Vec<&'a str>,
+    path: Vec<Cow<'a, str>>,
     left_out: Vec<Misfit>,
     unnamed: u64,
 }
@@ -236,6 +279,10 @@ enum Fitted {
 }
 
 impl<'a> Fitting<'a> {
+    fn project(&self) -> bool {
+        self.layer == Layer::Project
+    }
+
     fn pointer(&self) -> String {
         self.path
             .iter()
@@ -333,10 +380,36 @@ impl<'a> Fitting<'a> {
                 sets_limit(s, value),
             );
         }
-        let Some(object) = value
-            .as_object()
-            .filter(|object| !is_reference(object) && has_parts(s))
-        else {
+        if !self.project() && !is_opaque(s) && !credential(s) {
+            if let Some(array) = value.as_array().filter(|_| s["items"].is_object()) {
+                let mut values = Vec::with_capacity(array.len());
+                for (index, item) in array.iter().enumerate() {
+                    self.path.push(Cow::Owned(index.to_string()));
+                    let fitted = self.fit(
+                        &s["items"],
+                        item,
+                        Below {
+                            value: None,
+                            made_here: true,
+                            in_map: true,
+                        },
+                    );
+                    self.path.pop();
+                    if let Fitted::Kept { value, .. } = fitted {
+                        values.push(value);
+                    }
+                }
+                return Self::kept(Value::Array(values));
+            }
+        }
+        let Some(object) = value.as_object().filter(|object| {
+            !is_reference(object)
+                && (has_parts(s)
+                    || (!self.project()
+                        && !is_opaque(s)
+                        && !credential(s)
+                        && s["type"] == "object"))
+        }) else {
             return self.fit_whole(s, value);
         };
         let start = self.recorded();
@@ -376,7 +449,7 @@ impl<'a> Fitting<'a> {
         let mut kept = Map::new();
         let mut lost_limit = false;
         for (key, child) in object {
-            self.path.push(key);
+            self.path.push(Cow::Borrowed(key));
             let fitted = self.fit_member(node, key, child, below, only_limits);
             self.path.pop();
             match fitted {
@@ -389,6 +462,9 @@ impl<'a> Fitting<'a> {
                 }
                 Fitted::Gone { lost_limit: lost } => lost_limit |= lost,
             }
+        }
+        if !self.project() {
+            return Self::kept(Value::Object(kept));
         }
         lost_limit &= below.made_here;
         let root = self.path.is_empty();
@@ -440,8 +516,9 @@ impl<'a> Fitting<'a> {
         only_limits: bool,
     ) -> Fitted {
         let schema = child_schema(node, key);
-        let limit = only_limits || schema.is_some_and(|schema| sets_limit(schema, value));
-        if key.len() > LONGEST_KEY {
+        let limit = (self.project() && only_limits)
+            || schema.is_some_and(|schema| sets_limit(schema, value));
+        if self.project() && key.len() > LONGEST_KEY {
             let refusal =
                 self.refused(RefusalCode::ValueInvalid)
                     .with_rule(RefusalRule::MaxLength {
@@ -450,6 +527,9 @@ impl<'a> Fitting<'a> {
             return self.leave_out(refusal, limit);
         }
         if key.contains("{env:") || key.contains("{file:") {
+            if !self.project() {
+                return Self::kept(value.clone());
+            }
             let refusal = self
                 .refused(RefusalCode::ValueInvalid)
                 .with_rule(RefusalRule::Expansion);
@@ -461,6 +541,14 @@ impl<'a> Fitting<'a> {
                 .with_rule(RefusalRule::Undeclared);
             return self.leave_out(refusal, limit);
         };
+        if !self.project() && self.ignored.contains(self.pointer().as_str()) {
+            return self.name(
+                MisfitKind::Waiting,
+                self.refused(RefusalCode::ValueInvalid),
+                limit,
+                false,
+            );
+        }
         let existing = below.value.and_then(|below| below.get(key));
         // An object that no layer below has starts from built-in values, in
         // the same way as when layers are merged.
@@ -510,6 +598,9 @@ impl<'a> Fitting<'a> {
     /// Check a value that has no parts of its own: a list, a union without a
     /// usable variant, or anything that isn't an object.
     fn fit_whole(&mut self, s: &Value, value: &Value) -> Fitted {
+        if !self.project() {
+            return Self::kept(value.clone());
+        }
         let path = self.pointer();
         let checked =
             validate(s, value, &path, Some(Layer::Project), true, self.context).and_then(|()| {
@@ -529,6 +620,9 @@ impl<'a> Fitting<'a> {
     }
 
     fn no_variant(&mut self, s: &Value, value: &Value) -> Fitted {
+        if !self.project() {
+            return Self::kept(value.clone());
+        }
         let refusal = self
             .refused(RefusalCode::ValueInvalid)
             .with_rule(RefusalRule::Variant);
@@ -536,11 +630,19 @@ impl<'a> Fitting<'a> {
     }
 
     fn not_allowed(&self, s: &Value) -> bool {
-        is_opaque(s)
-            || s.get("x-ck-layers")
-                .and_then(Value::as_array)
-                .is_some_and(|layers| !layers.iter().any(|layer| layer == "project"))
-            || (!self.path.is_empty() && (self.refused_here)(s))
+        self.project()
+            && (is_opaque(s)
+                || s.get("x-ck-layers")
+                    .and_then(Value::as_array)
+                    .is_some_and(|layers| !layers.iter().any(|layer| layer == "project"))
+                || (!self.path.is_empty() && (self.refused_here)(s)))
+    }
+
+    fn kept(value: Value) -> Fitted {
+        Fitted::Kept {
+            value,
+            lost_limit: false,
+        }
     }
 }
 

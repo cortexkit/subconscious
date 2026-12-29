@@ -515,6 +515,23 @@ pub const DAEMON_STOP_TIMEOUT_SECS: u64 = 35;
 // the same team as the service, before registering either LaunchAgent.
 const MACOS_ASSOCIATED_BUNDLE_IDENTIFIERS: &str =
     "<key>AssociatedBundleIdentifiers</key><array><string>io.cortexkit.menu</string></array>";
+const MACOS_INTERACTIVE: &str = "<key>ProcessType</key><string>Interactive</string>";
+
+pub(super) fn without_macos_process_type(text: &str) -> String {
+    text.replacen(MACOS_INTERACTIVE, "", 1)
+}
+
+/// The two exact owned templates for the launchd policy change, using the
+/// service's own homes rather than the terminal's environment.
+pub(crate) fn macos_process_type_templates(
+    paths: &RuntimePaths,
+    text: &str,
+) -> Result<(String, String), String> {
+    let homes = homes_in(&paths.definition, text)?;
+    let new = definition_with(RuntimePlatform::Macos, paths, &homes)?;
+    let old = without_macos_process_type(&new);
+    Ok((old, new))
+}
 
 // Tests render definitions without going through setup's error path.
 #[cfg(test)]
@@ -756,7 +773,7 @@ fn render_definition(
         // without delaying recovery for long. ExitTimeOut is the stop timeout,
         // see DAEMON_STOP_TIMEOUT_SECS.
         RuntimePlatform::Macos => format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>cortexkit.subc</string>{MACOS_ASSOCIATED_BUNDLE_IDENTIFIERS}<key>ProgramArguments</key><array><string>{daemon}</string><string>--config-store-root</string><string>{store}</string></array>{environment}<key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>10</integer><key>ExitTimeOut</key><integer>{DAEMON_STOP_TIMEOUT_SECS}</integer></dict></plist>\n"
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>cortexkit.subc</string>{MACOS_ASSOCIATED_BUNDLE_IDENTIFIERS}{MACOS_INTERACTIVE}<key>ProgramArguments</key><array><string>{daemon}</string><string>--config-store-root</string><string>{store}</string></array>{environment}<key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>10</integer><key>ExitTimeOut</key><integer>{DAEMON_STOP_TIMEOUT_SECS}</integer></dict></plist>\n"
         ),
         // KillMode=mixed: stopping the unit sends SIGTERM to the daemon only,
         // and SIGKILLs the rest of the cgroup after the daemon has exited.
@@ -1270,7 +1287,16 @@ pub fn definition_state<R: CommandRunner>(
             )));
         }
     }
-    if !same_desired_semantics(platform, &parsed, &canonical(platform, &desired)?) {
+    // Applying only the new launch policy does not justify stopping a live job.
+    let policy_only = platform == RuntimePlatform::Macos
+        && status.live
+        && status.registered
+        && same_desired_semantics(
+            platform,
+            &parsed,
+            &canonical(platform, &without_macos_process_type(&desired))?,
+        );
+    if !policy_only && !same_desired_semantics(platform, &parsed, &canonical(platform, &desired)?) {
         Ok(RuntimeState::Outdated {
             restart: platform == RuntimePlatform::Macos && status.registered && status.live,
         })
@@ -1315,12 +1341,14 @@ fn legacy_definitions(
     let mut definitions = vec![desired.to_string()];
     match platform {
         RuntimePlatform::Macos => {
-            let old = desired.replace("<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>10</integer>", "");
+            let previous = without_macos_process_type(desired);
+            let old = previous.replace("<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict><key>ThrottleInterval</key><integer>10</integer>", "");
             definitions.push(old.replace(
                 &format!("<key>ExitTimeOut</key><integer>{DAEMON_STOP_TIMEOUT_SECS}</integer>"),
                 "",
             ));
             definitions.push(old);
+            definitions.push(previous);
         }
         RuntimePlatform::Windows => {
             if let (Some(start), Some(end)) =
@@ -1428,7 +1456,14 @@ pub fn ensure<R: CommandRunner>(
         .and_then(|text| canonical(platform, text).ok());
     let needs_definition = current_semantics
         .as_ref()
-        .is_none_or(|current| !same_desired_semantics(platform, current, &desired_semantics));
+        .is_none_or(|current| !same_desired_semantics(platform, current, &desired_semantics))
+        && !(platform == RuntimePlatform::Macos
+            && status.live
+            && status.registered
+            && current_semantics.as_ref().is_some_and(|current| {
+                canonical(platform, &without_macos_process_type(&desired))
+                    .is_ok_and(|previous| same_desired_semantics(platform, current, &previous))
+            }));
     if needs_definition && platform == RuntimePlatform::Macos && status.registered && status.live {
         let old = current.as_deref().unwrap_or("<missing definition>");
         let (line, before, after) = first_definition_difference(old, &desired);
@@ -3848,6 +3883,7 @@ mod tests {
                 "<plist version=\"1.0\"><dict>",
                 "<key>Label</key><string>cortexkit.subc</string>",
                 "<key>AssociatedBundleIdentifiers</key><array><string>io.cortexkit.menu</string></array>",
+                "<key>ProcessType</key><string>Interactive</string>",
                 "<key>ProgramArguments</key><array>",
                 "<string>/Users/test/CortexKit/Subconscious.app/Contents/MacOS/ck-subc</string>",
                 "<string>--config-store-root</string><string>/Users/test/CortexKit/config-store</string>",

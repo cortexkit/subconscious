@@ -26,6 +26,7 @@ use super::{
 mod activation;
 mod ceremony;
 mod keys;
+pub(super) mod ports;
 mod seeds;
 #[cfg(all(test, feature = "test-support"))]
 mod tests_activation;
@@ -49,10 +50,14 @@ const PORT_STEP: u16 = standard::BUS_PORT_STEP;
 /// below every system's range of ephemeral ports, and clear of the hub's ports (from 7422
 /// and 17422, see ck-bus).
 const PORT_PAIRS: u16 = standard::BUS_PORTS;
+const MAX_PORT_CHOICES: usize = 3;
+const SERVER_CONF_HEADER: &str =
+    "# Written by `ck-bus install-apply`; re-run it rather than editing this file.";
+const BUS_FAILURE: &str = "The message bus";
 
 /// The loopback ports of the Message Bus Server. All accounts on a computer share
 /// them, so another account's CortexKit may have the usual ones.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
 struct Ports {
     client: u16,
     monitor: u16,
@@ -76,18 +81,69 @@ impl Ports {
     /// now, with its ports free, so looking for free ports alone would not keep two
     /// accounts apart.
     fn choose(control: &mut dyn BusControl) -> Result<Self, String> {
+        Self::choose_other(control, &[])
+    }
+
+    fn choose_other(control: &mut dyn BusControl, tried: &[Self]) -> Result<Self, String> {
         let own = subc_os::account_slot(control.account(), PORT_PAIRS);
         (own..PORT_PAIRS)
             .chain(0..own)
             .map(|step| Self::USUAL.step(step))
+            .filter(|pair| !tried.contains(pair))
             .find(|ports| control.port_is_free(ports.client) && control.port_is_free(ports.monitor))
             .ok_or_else(|| {
                 let last = Self::USUAL.step(PORT_PAIRS - 1);
                 format!(
-                    "ports {} and {} are in use, and so is a port of every other pair up to {} and {}; free a pair and rerun ck setup",
+                    "The message bus found no free pair from ports {} and {} up to {} and {}. Free a pair, then run `ck setup` again.",
                     Self::USUAL.client, Self::USUAL.monitor, last.client, last.monitor
                 )
             })
+    }
+
+    fn url(self) -> String {
+        format!("nats://127.0.0.1:{}", self.client)
+    }
+
+    fn is_standard(self) -> bool {
+        (0..PORT_PAIRS).any(|step| Self::USUAL.step(step) == self)
+    }
+
+    fn listener_lines(self) -> [String; 2] {
+        [
+            format!("listen: \"127.0.0.1:{}\"", self.client),
+            format!("http: \"127.0.0.1:{}\"", self.monitor),
+        ]
+    }
+
+    fn generated_conf(self, text: &str) -> bool {
+        if text.lines().next() != Some(SERVER_CONF_HEADER) {
+            return false;
+        }
+        let listeners = text.lines().filter(|line| {
+            matches!(
+                line.trim_start()
+                    .split_once(':')
+                    .map(|(key, _)| key.trim_end()),
+                Some("listen" | "http")
+            )
+        });
+        listeners.eq(self.listener_lines().iter().map(String::as_str))
+    }
+
+    fn connection_settings(paths: &BusPaths<'_>) -> Result<(Option<String>, bool), String> {
+        Ok(config::read_registration_config(paths.config_path)?.map_or(
+            (None, false),
+            |(_, settings)| {
+                let modules = &settings["modules"];
+                let url = modules[CKBUS_MODULE]["env"]["CKBUS_NATS_URL"]
+                    .as_str()
+                    .map(str::to_owned);
+                // The supervised wrapper uses its own health report. An HTTP
+                // probe can separately name a port that Setup must not move.
+                let http_probe = !modules[NATS_SERVER_MODULE]["health"]["http"].is_null();
+                (url, http_probe)
+            },
+        ))
     }
 
     /// The pair an earlier setup installed: the one in `server.conf`, or, if that file is
@@ -99,16 +155,7 @@ impl Ports {
             Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
             Err(error) => return Err(format!("could not read {}: {error}", path.display())),
         };
-        let port = |name: &str| {
-            conf.lines().find_map(|line| {
-                line.strip_prefix(name)?
-                    .trim()
-                    .strip_prefix("\"127.0.0.1:")?
-                    .strip_suffix('"')?
-                    .parse::<u16>()
-                    .ok()
-            })
-        };
+        let port = |name| ports::loopback_port(&conf, name);
         if let Some(client) = port("listen:") {
             let monitor = port("http:").unwrap_or(Self::USUAL.monitor);
             return Ok(Some(Self { client, monitor }));
@@ -129,6 +176,7 @@ pub(super) struct BusStatus {
     pub enabled: bool,
     pub live: bool,
     pub healthy: bool,
+    pub waiting_for_previous: bool,
 }
 
 #[derive(Debug, Default)]
@@ -142,6 +190,13 @@ pub(super) trait BusControl {
     fn account(&self) -> u32;
     /// Whether this loopback port can be bound.
     fn port_is_free(&mut self, port: u16) -> bool;
+    /// Evidence of a listener, with its process when the OS can see it.
+    fn listener(&mut self, _port: u16) -> Option<ports::Listener> {
+        None
+    }
+    fn can_retry_ports(&self) -> bool {
+        false
+    }
     /// `None` is a not-supervised answer, not a failed status call.
     fn status(&mut self, module: &str) -> Result<Option<BusStatus>, String>;
     /// The whole answer of `ck module status`, if there is one.
@@ -175,6 +230,10 @@ pub(super) struct BusTrust {
     signer_pub: String,
     sysaccount_pub: String,
     pub activation_pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chosen_ports: Option<Ports>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    staged_ports: Option<Ports>,
 }
 
 impl BusTrust {
@@ -185,6 +244,8 @@ impl BusTrust {
             signer_pub: String::new(),
             sysaccount_pub: String::new(),
             activation_pending: false,
+            chosen_ports: None,
+            staged_ports: None,
         }
     }
 
@@ -210,17 +271,26 @@ impl BusTrust {
                 State::Pending => halves.iter().all(|half| half.is_empty()),
                 State::Applied => halves.iter().all(|half| valid_half(half)),
             };
-            valid.then_some(trust).ok_or_else(|| MALFORMED_ROW.into())
+            let ports_valid = trust.staged_ports.is_none_or(|staged| {
+                staged.is_standard() && trust.chosen_ports.is_some_and(|chosen| chosen != staged)
+            });
+            (valid && ports_valid)
+                .then_some(trust)
+                .ok_or_else(|| MALFORMED_ROW.into())
         })
         .transpose()
     }
 
-    pub(super) fn persist(&self, inventory: &mut Inventory, nats_dir: &Path) -> Result<(), String> {
+    fn fields(&self) -> Result<serde_json::Map<String, Value>, String> {
         let fields = serde_json::to_value(self).map_err(|error| error.to_string())?;
         let Value::Object(fields) = fields else {
             unreachable!("BusTrust serializes to an object");
         };
-        inventory.persist_retained(BUS_TRUST, nats_dir, fields)
+        Ok(fields)
+    }
+
+    pub(super) fn persist(&self, inventory: &mut Inventory, nats_dir: &Path) -> Result<(), String> {
+        inventory.persist_retained(BUS_TRUST, nats_dir, self.fields()?)
     }
 }
 
@@ -279,6 +349,15 @@ pub(super) struct BusPrepared {
     pub env: BTreeMap<String, String>,
     pub record: BusTrust,
     ports: Ports,
+    movable_ports: bool,
+}
+
+pub(super) fn failure_sentence(detail: &str) -> &str {
+    if detail.starts_with(BUS_FAILURE) {
+        detail
+    } else {
+        "The message bus could not be set up. See the Setup log, then run `ck setup` again."
+    }
 }
 
 /// `HandMade` leaves a hand-made bus alone: setup and upgrade report the
@@ -306,7 +385,7 @@ pub(super) fn configure(
         inventory,
         control,
         prepared,
-        [false; 2],
+        activation::Start::Direct,
     )
     .map(BusOutcome::Configured)
 }
@@ -347,10 +426,17 @@ impl Staged {
         ck_nats_server: &Path,
         connection: &Path,
         inventory: &mut Inventory,
+        control: &mut dyn BusControl,
     ) -> Result<(), String> {
         if let Self::Prepared { prepared, written } = self {
-            *written =
-                activation::stage_entries(paths, ck_nats_server, connection, inventory, prepared)?;
+            *written = activation::stage_entries(
+                paths,
+                ck_nats_server,
+                connection,
+                inventory,
+                control,
+                prepared,
+            )?;
         }
         Ok(())
     }
@@ -372,7 +458,7 @@ impl Staged {
                 inventory,
                 control,
                 prepared,
-                written,
+                activation::Start::Approved(written),
             )
             .map(BusOutcome::Configured),
         }
@@ -491,6 +577,7 @@ struct Preflight {
     ports: Ports,
     record: Option<BusTrust>,
     listed: Vec<Credential>,
+    movable_ports: bool,
 }
 
 fn preflight(
@@ -535,14 +622,42 @@ fn preflight(
         Some(_) => Ports::recorded(paths)?,
         None => None,
     };
-    let ports = match recorded {
-        Some(ports) => ports,
-        None => Ports::choose(control)?,
+    let (ports, movable_ports) = match recorded {
+        Some(ports) => {
+            let (url, http_probe) = Ports::connection_settings(paths)?;
+            let text = fs::read_to_string(paths.nats_dir.join("server.conf"));
+            let generated = text.as_ref().is_ok_and(|text| ports.generated_conf(text));
+            let chosen = record.as_ref().and_then(|record| record.chosen_ports);
+            let staged = record.as_ref().and_then(|record| record.staged_ports);
+            let url_matches = url.as_deref() == Some(staged.unwrap_or(ports).url().as_str());
+            if chosen.is_some_and(|chosen| chosen != ports || (text.is_ok() && !generated))
+                || (url.is_some() && !url_matches)
+            {
+                if let Some(conflict) = ports::conflict(control, paths, ports) {
+                    return Err(conflict.sentence(ports::KEEP_SETTINGS));
+                }
+                return Ok(PreflightOutcome::HandMade(ports::KEEP_SETTINGS.into()));
+            }
+            let managed = ports.is_standard()
+                && generated
+                && !http_probe
+                && (chosen == Some(ports) || url_matches);
+            if !managed {
+                if let Some(conflict) = ports::conflict(control, paths, ports) {
+                    if matches!(conflict.holder, ports::Holder::Other | ports::Holder::Hub) {
+                        return Err(conflict.sentence(ports::KEEP_SETTINGS));
+                    }
+                }
+            }
+            (ports, managed)
+        }
+        None => (Ports::choose(control)?, true),
     };
     Ok(PreflightOutcome::Ready(Preflight {
         ports,
         record,
         listed,
+        movable_ports,
     }))
 }
 
@@ -562,16 +677,18 @@ fn prepare(
         runner,
         wait: wait_for_lease,
     };
-    let (ports, previous, listed) = match preflight(paths, inventory, &mut auth, control)? {
-        PreflightOutcome::Ready(Preflight {
-            ports,
-            record,
-            listed,
-        }) => (ports, record, listed),
-        PreflightOutcome::HandMade(message) => {
-            return Ok(PrepareOutcome::HandMade(message));
-        }
-    };
+    let (ports, previous, listed, movable_ports) =
+        match preflight(paths, inventory, &mut auth, control)? {
+            PreflightOutcome::Ready(Preflight {
+                ports,
+                record,
+                listed,
+                movable_ports,
+            }) => (ports, record, listed, movable_ports),
+            PreflightOutcome::HandMade(message) => {
+                return Ok(PrepareOutcome::HandMade(message));
+            }
+        };
     let nats_dir = paths.nats_dir;
     let absolute = std::path::absolute(nats_dir)
         .map_err(|error| format!("could not resolve {}: {error}", nats_dir.display()))?;
@@ -589,6 +706,7 @@ fn prepare(
     let prior = previous
         .as_ref()
         .is_some_and(|record| record.activation_pending);
+    let staged_ports = previous.as_ref().and_then(|record| record.staged_ports);
 
     if let Some(mut record) = previous.filter(|record| {
         record.state == State::Applied
@@ -600,6 +718,9 @@ fn prepare(
             Plan::NoCeremony => {
                 // The tool may re-render files before activation can run.
                 record.activation_pending = true;
+                if movable_ports {
+                    record.chosen_ports = Some(ports);
+                }
                 record.persist(inventory, nats_dir)?;
                 let env = bus.apply(&record.root_pub, &[])?;
                 let after = trust_snapshot(nats_dir)?;
@@ -610,6 +731,7 @@ fn prepare(
                     env,
                     record,
                     ports,
+                    movable_ports,
                 }));
             }
             Plan::Ceremony(payloads) => {
@@ -636,6 +758,8 @@ fn prepare(
         signer_pub: keys.signer_pub,
         sysaccount_pub: keys.sysaccount_pub,
         activation_pending: true,
+        chosen_ports: movable_ports.then_some(ports),
+        staged_ports,
     };
     record.persist(inventory, nats_dir)?;
     Ok(PrepareOutcome::Prepared(BusPrepared {
@@ -645,6 +769,7 @@ fn prepare(
         env,
         record,
         ports,
+        movable_ports,
     }))
 }
 

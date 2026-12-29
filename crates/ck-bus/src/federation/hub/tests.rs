@@ -337,6 +337,7 @@ impl Fixture {
         self.area.apply_hub(HubView::SelfHub {
             fingerprint: HUB_FP.to_string(),
             generation: None,
+            resume_hub_id: None,
         });
         self.area.step(Instant::now()).await;
     }
@@ -375,6 +376,7 @@ impl Fixture {
         area.apply_hub(HubView::SelfHub {
             fingerprint: HUB_FP.to_string(),
             generation: None,
+            resume_hub_id: None,
         });
         area.step(Instant::now()).await;
         area
@@ -433,6 +435,7 @@ async fn the_identity_read_is_not_ready_until_the_view_and_record_are_known() {
     fixture.area.apply_hub(HubView::SelfHub {
         fingerprint: HUB_FP.to_string(),
         generation: None,
+        resume_hub_id: None,
     });
     assert_eq!(fixture.area.identity_json(), None);
 
@@ -611,6 +614,7 @@ async fn setup_writes_the_conf_and_record_then_listens_and_brings_the_instance_u
     restarted.apply_hub(HubView::SelfHub {
         fingerprint: HUB_FP.to_string(),
         generation: None,
+        resume_hub_id: None,
     });
     restarted.step(Instant::now()).await;
     assert_eq!(restarted.current().listener, Some((&record).into()));
@@ -665,6 +669,7 @@ async fn moved_hub_repairs_only_config_paths_before_publishing_its_listener() {
     restarted.apply_hub(HubView::SelfHub {
         fingerprint: HUB_FP.to_string(),
         generation: None,
+        resume_hub_id: None,
     });
     restarted.step(Instant::now()).await;
 
@@ -1263,7 +1268,7 @@ async fn each_op_answers_only_its_admitted_caller() {
 }
 
 #[tokio::test]
-async fn hub_status_answers_only_direct_and_forwarded_computer_callers() {
+async fn hub_status_answers_only_direct_callers_and_callosum() {
     let fixture = Fixture::new();
     let request = json!({"method": "ckbus.hub_status", "params": {}});
     let (leaf, _store_dir) = crate::federation::leaf::tests::test_area();
@@ -1271,6 +1276,7 @@ async fn hub_status_answers_only_direct_and_forwarded_computer_callers() {
     let fed = format!("fed-computer:{PEER_FP}");
     for admitted in [
         caller(Some(Principal::Direct), "ck"),
+        caller(reserved("callosum"), "callosum"),
         caller(reserved("callosum"), &fed),
     ] {
         let Some(HandlerOutcome::Response(body)) =
@@ -1285,11 +1291,7 @@ async fn hub_status_answers_only_direct_and_forwarded_computer_callers() {
             })
         );
     }
-    for refused in [
-        caller(reserved("callosum"), "callosum"),
-        caller(reserved("nats-hub"), &fed),
-        caller(None, &fed),
-    ] {
+    for refused in [caller(reserved("nats-hub"), &fed), caller(None, &fed)] {
         assert_eq!(
             outcome_code(query(&fixture.area, &leaf, Some(&refused), &request).await),
             issue_code::NOT_ADMITTED
@@ -1362,6 +1364,7 @@ async fn hub_status_tells_a_paired_computer_the_digest_of_its_own_grant() {
     restarted.apply_hub(HubView::SelfHub {
         fingerprint: HUB_FP.to_string(),
         generation: None,
+        resume_hub_id: None,
     });
     restarted.step(Instant::now()).await;
     assert_eq!(
@@ -1402,6 +1405,7 @@ fn the_share_and_the_watch_are_declared() {
         "ckbus.hub_port_taken",
         "ckbus.hub_tls_sign",
         "ckbus.hub_identity_read",
+        "ckbus.own_hub_read",
         "ckbus.hub_leaf_issue",
         "ckbus.hub_status",
     ] {
@@ -1444,6 +1448,7 @@ fn hub_view() -> HubView {
     HubView::SelfHub {
         fingerprint: HUB_FP.to_string(),
         generation: None,
+        resume_hub_id: None,
     }
 }
 

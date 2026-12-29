@@ -6,7 +6,7 @@ use super::{is_reparse_point, sync_parent, Action, CleanupRefusal, FileStep, Jou
 use crate::setup::{bootstrap_error::BootstrapError, known_digests};
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -38,6 +38,91 @@ pub(in crate::setup) fn place(
 ) -> Result<(), String> {
     let index = prepare(journal, target, kind, &content)?;
     finish_place(journal, index, content)
+}
+
+/// Best-effort replacement of known bytes. A refusal that did not publish
+/// them leaves no active undo step; failure to settle the journal is fatal.
+pub(in crate::setup) fn replace_optional(
+    journal: &mut Journal,
+    target: &Path,
+    before: &str,
+    after: &str,
+) -> Result<bool, String> {
+    let unchanged = |detail: &str| {
+        crate::setup::messages::notice(format!(
+            "The new launch policy was not written to {}: {detail}.",
+            target.display()
+        ));
+        Ok(false)
+    };
+    let content = Content::Bytes(after.as_bytes(), 0o644);
+    let file = match describe(journal, target, &content, digest) {
+        Ok(file) => file,
+        Err(error) => return unchanged(&error.to_string()),
+    };
+    let before_digest = format!("{:x}", Sha256::digest(before.as_bytes()));
+    if file.before.as_deref() != Some(&before_digest) {
+        return unchanged("the file changed before it could be written");
+    }
+    let offset = match journal.file.seek(io::SeekFrom::End(0)) {
+        Ok(offset) => offset,
+        Err(error) => return unchanged(&format!("could not read the install journal ({error})")),
+    };
+    let after_digest = file.after.clone();
+    let before_digest = file.before.clone();
+    let step = Step {
+        target: target.to_owned(),
+        action: Action::File(file),
+    };
+    let index = match journal.prepare_local(step) {
+        Ok(index) => index,
+        Err(error) => {
+            if journal.poisoned {
+                journal.truncate_optional_tail(offset)?;
+            }
+            return unchanged(&error);
+        }
+    };
+    let captured = crate::window::upgrade_recording::record(|recording| {
+        recording.prepare_optional_file(
+            journal.id(),
+            target,
+            before_digest.as_deref(),
+            after_digest.as_deref(),
+        )
+    });
+    if let Err(error) = captured {
+        journal.drop_optional_step(index, offset)?;
+        return unchanged(&error);
+    }
+    #[cfg(feature = "test-support")]
+    super::crash_hook("launch-policy-write-ahead");
+    if let Err(error) = act(journal, index, content) {
+        let current = digest(target);
+        if current.as_ref().is_ok_and(|digest| *digest == after_digest) {
+            journal.done(index)?;
+            return Ok(true);
+        }
+        let step = journal.step(index);
+        if let Ok(Some(identity)) = prepare_discard(journal.id(), step) {
+            let stage = &step.action.file().expect("file step").staging_directory;
+            if let Err(error) = discard(journal.id(), step, stage, &identity) {
+                tracing::debug!(detail = %error.detail, "could not discard launch policy staging files");
+            }
+        }
+        crate::window::upgrade_recording::record(|recording| {
+            recording.forget_step(journal.id(), target)
+        })?;
+        journal.drop_optional_step(index, offset)?;
+        if current.is_ok_and(|digest| digest == before_digest) {
+            return unchanged(&error);
+        }
+        return unchanged("the file no longer matches either installed template");
+    }
+    #[cfg(feature = "test-support")]
+    super::crash_hook("launch-policy-file-act");
+    journal.done(index)?;
+    Ok(true)
 }
 
 #[cfg(not(target_os = "macos"))]

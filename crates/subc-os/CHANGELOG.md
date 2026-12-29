@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.102
+
+- On Windows, `process_priority::leave_background_priority` raises a process that Task Scheduler started below normal to the processor, disk and memory priority of an ordinary program.
+- On macOS and Linux, the service can raise the open-file limit inherited by its modules without changing the system's hard limit.
+
 ## 0.1.101
 
 - `open_directory_nofollow_all` and `open_regular_nofollow_all` need no read permission on the folders on the way, only the permission to pass through them. They failed where `/home` can't be listed.

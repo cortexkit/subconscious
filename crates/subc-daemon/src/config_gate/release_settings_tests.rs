@@ -575,7 +575,7 @@ fn a_line_that_only_the_new_version_understands_waits() {
 }
 
 /// The service looks at the file again when the new version starts, although
-/// nobody touched the file since the version before refused it.
+/// nobody touched the file since the version before left the change unused.
 #[tokio::test]
 async fn a_line_that_only_the_new_version_understands_is_asked_about_after_the_update() {
     use crate::supervise::{RestartPolicy, Supervisor, SupervisorHandle};
@@ -610,7 +610,10 @@ async fn a_line_that_only_the_new_version_understands_is_asked_about_after_the_u
     let asks = || owner.pending_settings_card_reason().unwrap().is_some();
     module.write(json!({"limit": 5, "added": 99}));
     tokio::time::sleep(Duration::from_secs(3600)).await;
-    assert!(!asks(), "the approved version refuses the line");
+    assert!(
+        asks(),
+        "the older version offers approval for the file, not the unknown line"
+    );
     assert_eq!(
         module.update("1.4.0", json!({"limit": number(1), "added": number(3)})),
         Some(json!({"limit": 5, "added": 3}))
@@ -631,8 +634,8 @@ async fn a_line_that_only_the_new_version_understands_is_asked_about_after_the_u
 }
 
 #[test]
-fn a_removed_setting_is_dropped_and_its_line_never_works_by_itself_again() {
-    let computer = computer!(a_removed_setting_is_dropped_and_its_line_never_works_by_itself_again);
+fn a_line_in_a_changed_file_stays_unused_when_a_removed_setting_returns() {
+    let computer = computer!(a_line_in_a_changed_file_stays_unused_when_a_removed_setting_returns);
     let both = json!({"limit": number(1), "old": number(1)});
     let mut module = Module::new(computer, both.clone(), Some(json!({"limit": 5, "old": 9})));
     let disk = module.disk();
@@ -642,8 +645,8 @@ fn a_removed_setting_is_dropped_and_its_line_never_works_by_itself_again() {
     );
     module.assert_note(
         "/old",
-        notes::REMOVED,
-        "Version 1.1.0 no longer has this setting. The line in your settings file isn't used.",
+        subc_control::config::left_out_codes::UNKNOWN,
+        "This version doesn't know this setting, so it isn't used. A newer version may know it.",
     );
     assert!(!module.waits());
     let status = module.owner().polled_status().unwrap();
@@ -658,15 +661,20 @@ fn a_removed_setting_is_dropped_and_its_line_never_works_by_itself_again() {
         module.update("1.2.0", both),
         Some(json!({"limit": 6, "old": 1}))
     );
-    assert!(module.waits());
+    assert!(!module.waits(), "the approved bytes are unchanged");
     let (_, _, all) = module.show();
     assert!(all
         .iter()
         .any(|note| note.path == "/old" && note.code == notes::WAITING));
+    module.write(json!({"limit": 6, "old": 8}));
+    module.apply(module.approve());
+    assert_eq!(module.show().0, json!({"limit": 6, "old": 8}));
+    assert_ne!(module.disk(), disk);
+    assert!(module.disk().contains("\"old\": 8"));
+    // The old number is an ordinary edit once the unused line was replaced.
+    module.write(json!({"limit": 6, "old": 9}));
     module.apply(module.approve());
     assert_eq!(module.show().0, json!({"limit": 6, "old": 9}));
-    assert_ne!(module.disk(), disk);
-    assert!(module.disk().contains("\"old\": 9"));
 }
 
 #[test]

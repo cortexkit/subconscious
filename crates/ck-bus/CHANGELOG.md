@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.13.116
+
+- A computer whose join of another message hub came to nothing can go back to its own hub, with its id and its stored messages. If that hub is gone, no empty one takes its place. Connected Devices uses this from its next version on.
+
+## 0.13.115
+
+- A computer can become the message hub again after another one had the role. In all earlier versions its hub never started, because the bus did not know a folder that the message engine itself had made (`ocsp`).
+- When the hub on this computer can't start, `ckbus.hub_status` and the health summary say why.
+- `ck-bus --manifest | head -1` ends with one plain sentence instead of a crash report.
+
 ## 0.13.114
 
 - No change in behaviour: its dependencies are newer.

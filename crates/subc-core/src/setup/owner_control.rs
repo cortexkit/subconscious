@@ -28,6 +28,8 @@ use super::install_journal::activation::StopAnswer;
 
 const CONTROL_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+/// A busy service can need several seconds for its first answer.
+const AUTH_TIMEOUT: Duration = Duration::from_secs(20);
 
 fn operator_budget() -> Duration {
     #[cfg(feature = "test-support")]
@@ -103,7 +105,7 @@ impl Client {
                 format!("local connect {endpoint:?}: timed out after {CONNECT_TIMEOUT:?}")
             })?
             .map_err(|error| format!("local connect {endpoint:?}: {error}"))?;
-        authenticate_client(&mut stream, &publication.info, CONNECT_TIMEOUT)
+        authenticate_client(&mut stream, &publication.info, AUTH_TIMEOUT)
             .await
             .map_err(|error| format!("local authenticate: {error}"))?;
         Ok(Self {

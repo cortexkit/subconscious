@@ -34,7 +34,7 @@ use std::{
 use cortexkit_restore::{
     answer::{Answer, AnswerResult, HereNow},
     call::Call,
-    folder::{restore_json_sha256, Computer, FolderEntry, Handoff, Restored},
+    folder::{restore_json_sha256, Computer, FolderEntry, Handoff, Restored, Undone},
 };
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
@@ -689,6 +689,11 @@ impl ModuleHandler for Shared {
 }
 
 async fn take_over(module: &str) {
+    if let Some(undone) = Undone::take(data(module)).unwrap() {
+        assert!(undone.restored_at_ms <= undone.undone_at_ms);
+        log(module, "undone", &undone.restore_run);
+        undone.done().unwrap();
+    }
     let Ok(Some(restored)) = Restored::take(data(module)) else {
         return;
     };

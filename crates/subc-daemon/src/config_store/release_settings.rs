@@ -24,6 +24,30 @@ pub struct ReleaseSettings {
     pub added: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaced: Vec<ReplacedSetting>,
+    /// Approved local values that counted before the schema stopped declaring them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) suspended_local: Vec<SuspendedLocal>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SuspendedLocal {
+    pub file_path: String,
+    pub file_digest: Digest,
+    pub line: IgnoredSetting,
+}
+
+impl SuspendedLocal {
+    /// The private approval marker never shares the digest used to represent
+    /// redacted settings on the wire.
+    pub(crate) fn tag(
+        mut line: IgnoredSetting,
+        value: &serde_json::Value,
+    ) -> Option<IgnoredSetting> {
+        let mut bytes = b"subc-store/suspended-local-setting/v1\0".to_vec();
+        bytes.extend(subc_config::canonical_json(value).ok()?);
+        line.value = Some(subc_config::raw_digest(&bytes));
+        Some(line)
+    }
 }
 
 impl ReleaseSettings {
@@ -34,6 +58,7 @@ impl ReleaseSettings {
             carried: CarriedSettings::default(),
             added: Vec::new(),
             replaced: Vec::new(),
+            suspended_local: Vec::new(),
         }
     }
 }
@@ -146,6 +171,72 @@ impl StoreBody {
                         .filter(|(tuple, _)| tuple.module == *module)
                         .filter_map(|(tuple, _)| tuple.project.as_deref()),
                 );
+                settings.suspended_local.retain(|marker| {
+                    delivery
+                        .modules
+                        .get(module)
+                        .into_iter()
+                        .chain(
+                            delivery
+                                .project_views
+                                .get(module)
+                                .into_iter()
+                                .flat_map(|views| views.values()),
+                        )
+                        .flat_map(|view| &view.layers)
+                        .any(|file| {
+                            let id = local_file_id(module, file);
+                            file.digest.as_ref() == Some(&marker.file_digest)
+                                && file.path.as_deref() == Some(&marker.file_path)
+                                && file.layer.known_layer() == Some(marker.line.layer)
+                                && id == marker.line.file.as_deref()
+                        })
+                });
+                if settings
+                    .carried
+                    .ignored
+                    .iter()
+                    .any(|line| line.file.is_some())
+                {
+                    // A change to an unused line has now been reviewed. Don't
+                    // ignore its old value if the person later sets it again.
+                    let mut files: std::collections::BTreeMap<_, Vec<_>> =
+                        std::collections::BTreeMap::new();
+                    for file in delivery
+                        .modules
+                        .get(module)
+                        .into_iter()
+                        .chain(
+                            delivery
+                                .project_views
+                                .get(module)
+                                .into_iter()
+                                .flat_map(|views| views.values()),
+                        )
+                        .flat_map(|view| &view.layers)
+                    {
+                        if let (Some(layer), Some(id)) =
+                            (file.layer.known_layer(), local_file_id(module, file))
+                        {
+                            files.entry((layer, id)).or_default().push(
+                                file.bytes
+                                    .as_deref()
+                                    .and_then(|bytes| subc_config::parse_layer(bytes).ok()),
+                            );
+                        }
+                    }
+                    settings.carried.ignored.retain(|line| {
+                        line.file
+                            .as_deref()
+                            .and_then(|id| files.get(&(line.layer, id)))
+                            .is_none_or(|documents| {
+                                documents
+                                    .iter()
+                                    .flatten()
+                                    .any(|document| line.applies_to(line.layer, document).is_some())
+                            })
+                    });
+                }
             }
             let view = entry
                 .delivery
@@ -159,5 +250,56 @@ impl StoreBody {
                 });
             }
         }
+    }
+}
+
+pub(crate) fn local_file_id<'a>(
+    module: &'a str,
+    file: &'a subc_protocol::config::ConfigLayerSnapshot,
+) -> Option<&'a str> {
+    match file.layer {
+        ConfigLayer::User => Some(module),
+        ConfigLayer::Workspace => file.workspace_id.as_deref(),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Deserialize, Serialize)]
+    struct PreviousReleaseSettings {
+        declaration: Digest,
+        version: Option<String>,
+        carried: CarriedSettings,
+        #[serde(default)]
+        added: Vec<String>,
+        #[serde(default)]
+        replaced: Vec<ReplacedSetting>,
+    }
+
+    #[test]
+    fn older_service_can_read_and_rewrite_a_release_record_with_suspended_settings() {
+        let mut settings = ReleaseSettings::new(subc_config::raw_digest(b"declaration"));
+        let value = serde_json::json!(42);
+        let ordinary = IgnoredSetting::exact(Layer::Workspace, "/future", &value)
+            .unwrap()
+            .in_file("W");
+        let line = SuspendedLocal::tag(ordinary.clone(), &value).unwrap();
+        assert_ne!(line.value, ordinary.value);
+        settings.suspended_local.push(SuspendedLocal {
+            file_path: "/workspace/.cortexkit/a.jsonc".into(),
+            file_digest: subc_config::raw_digest(b"file"),
+            line,
+        });
+        let old: PreviousReleaseSettings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert_eq!(old.declaration, settings.declaration);
+        let rewritten: ReleaseSettings =
+            serde_json::from_slice(&serde_json::to_vec(&old).unwrap()).unwrap();
+        assert_eq!(rewritten.declaration, settings.declaration);
+        assert!(rewritten.suspended_local.is_empty());
+        assert!(rewritten.carried.ignored.is_empty());
     }
 }

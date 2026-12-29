@@ -150,6 +150,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Computers in different time zones.** A spending limit for all computers adds them up only while their days start at the same moment. If yours are in different time zones, each one counts only what it spends itself, so together they can spend more than the limit. Give all of them the same time zone: add `"time_zone": "Europe/Madrid"` under `spend_limits` in `cortexkit/astrocyte.jsonc` in the config folder of each computer. Computers in Madrid and Paris, for example, need nothing.
 
+**Moving the message hub back to a computer that had it before.** The hub doesn't start there, and every computer stays on "waiting for the new hub". If that happens, delete the folder `ocsp` on that computer. It's empty, and it lies in `~/.local/share/cortexkit/nats-hub/js` on a Mac and on Linux, and in `%LOCALAPPDATA%\cortexkit\nats-hub\js` on Windows. The move then goes on by itself within five minutes. The next version of core repairs it.
+
 **Boards aren't shared between your computers.** Rooms are. A computer without a message hub can't make rooms yet.
 
 **A login that another computer keeps.** While that computer sleeps or is off, Fonsos on your other computers can't use the login. Wake that computer, or sign in on the other one with an account or key of its own. Before you switch that computer off for longer, you can also hand the login over: `ck auth move --id <its id> --to "<the other computer>"`, while both are on and share their logins.

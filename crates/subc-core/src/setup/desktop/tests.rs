@@ -340,6 +340,15 @@ fn desktop_needs_an_explicit_request_or_a_first_install_on_every_system() {
             },
         );
         let plan = plan_setup(&observed, &first);
+        // An Intel Mac waits until every part has a download, the app too.
+        if platform == AlphaTarget::DarwinX64 {
+            assert!(!plan.is_authorized(), "{plan:?}");
+            assert_eq!(plan.mutation_count(), 0);
+            assert!(plan
+                .render()
+                .contains("these parts don't have downloads yet: Alfonso"));
+            continue;
+        }
         assert!(plan.is_authorized(), "{platform}: {plan:?}");
         assert!(plan.operations.iter().all(|op| op.component() != Some(app)));
         assert!(plan.outcomes.iter().any(

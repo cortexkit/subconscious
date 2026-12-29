@@ -1713,7 +1713,8 @@ mod tests {
         let detail = reporting
             .replace_destination(target)
             .expect("ck is replaced");
-        reporting.finish_verified(target).unwrap();
+        // The wizard commits inside its verification stage, which needs a real program.
+        reporting.inner.finish_verified(target).unwrap();
 
         assert_eq!(fs::read(&ck).unwrap(), b"new ck");
         assert_eq!(fs::read(&ckni).unwrap(), b"new ck", "{detail}");

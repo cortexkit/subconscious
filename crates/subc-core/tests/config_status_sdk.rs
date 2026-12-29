@@ -58,6 +58,14 @@ fn config_status_sdk_approved_daemon_values() {
 }
 
 #[test]
+#[ignore = "requires CONFIG_SDK_DEV_DAEMON built by the header commands"]
+fn config_status_sdk_restarted_module_keeps_approved_settings_for_an_alternate_file() {
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(alternate_user_file());
+}
+
+#[test]
 #[ignore = "requires CONFIG_SDK_DEV_DAEMON and CONFIG_SDK_RUST_SAMPLE built by the header commands"]
 fn config_status_sdk_published_samples_rust() {
     tokio::runtime::Runtime::new()

@@ -6,6 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use subc_jsonc::{array_layout, ArrayChange, ArrayFragment, ArrayLayout, TextEdit};
@@ -27,16 +28,29 @@ pub(crate) fn apply_delete(path: &Path, expected_bytes: &[u8]) -> Result<(), Ref
     file::apply_delete(path, expected_bytes)
 }
 
-const MAX_FILE: usize = 1024 * 1024;
-type Fingerprint = [u8; 32];
+pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>, Refusal> {
+    file::read(path)
+}
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+const MAX_FILE: usize = 1024 * 1024;
+pub(super) type Fingerprint = [u8; 32];
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum App {
+    #[serde(rename = "opencode2")]
     OpenCode,
     Pi,
 }
 
 impl App {
+    pub(super) const fn wire(self) -> &'static str {
+        match self {
+            Self::OpenCode => "opencode2",
+            Self::Pi => "pi",
+        }
+    }
+
     fn member(self) -> &'static str {
         match self {
             Self::OpenCode => "plugins",
@@ -45,9 +59,30 @@ impl App {
     }
 }
 
+pub(super) fn inspect(
+    bytes: Option<&[u8]>,
+    app: App,
+    new_entry: &str,
+) -> Result<(Parts, bool), Refusal> {
+    let settings = Settings::read(bytes, app)?;
+    let mut parts = Parts::default();
+    let mut installed = false;
+    let identity = source::identity(new_entry);
+    for entry in settings.entries {
+        match source::old_name(app, &entry) {
+            Some("@cortexkit/aft-opencode" | "@cortexkit/aft-pi") => parts.aft = true,
+            Some("@cortexkit/opencode-magic-context" | "@cortexkit/pi-magic-context") => {
+                parts.magic_context = true;
+            }
+            _ => installed |= source::is(app, &entry, &identity),
+        }
+    }
+    Ok((parts, installed))
+}
+
 /// Old plugins chosen for removal, and the tools the person disabled in Agent
 /// Foundational Toolkit (AFT).
-#[derive(Default)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
 pub(crate) struct Parts {
     pub aft: bool,
     pub magic_context: bool,
@@ -116,6 +151,7 @@ pub(crate) struct Switch {
     pub record: Record,
 }
 
+#[derive(Deserialize, Serialize)]
 pub(crate) struct Record {
     app: App,
     installed: source::Identity,
@@ -124,22 +160,81 @@ pub(crate) struct Record {
     file_was_absent: bool,
     switched: Fingerprint,
     // Keep an inverse of the changed spans, not a copy of the user's file.
+    #[serde(with = "inverse_wire")]
     inverse: Vec<TextEdit>,
     removed: Vec<Saved>,
 }
 
+impl Record {
+    pub(super) const fn installed_file(&self) -> Fingerprint {
+        self.switched
+    }
+}
+
+#[derive(Deserialize, Serialize)]
 struct Saved {
-    name: &'static str,
+    name: OldName,
     index: usize,
     before: Option<Fingerprint>,
     after: Option<Fingerprint>,
     raw: SavedFragment,
 }
 
+#[derive(Deserialize, Serialize)]
 struct SavedFragment {
     value: String,
     before_separator: String,
     after_separator: String,
+}
+
+#[derive(Serialize)]
+#[serde(transparent)]
+struct OldName(&'static str);
+
+impl<'de> Deserialize<'de> for OldName {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(d)?;
+        [
+            "@cortexkit/aft-opencode",
+            "@cortexkit/aft-pi",
+            "@cortexkit/opencode-magic-context",
+            "@cortexkit/pi-magic-context",
+            "-opencode.tool.shell",
+            "-opencode.tool.patch",
+        ]
+        .into_iter()
+        .find(|&old| old == name)
+        .map(Self)
+        .ok_or_else(|| serde::de::Error::custom("unrecognized app entry"))
+    }
+}
+
+mod inverse_wire {
+    use super::*;
+
+    pub(super) fn serialize<S: serde::Serializer>(
+        edits: &[TextEdit],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        edits
+            .iter()
+            .map(|edit| (edit.range.start, edit.range.end, edit.text.as_str()))
+            .collect::<Vec<_>>()
+            .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<TextEdit>, D::Error> {
+        let rows = Vec::<(usize, usize, String)>::deserialize(deserializer)?;
+        Ok(rows
+            .into_iter()
+            .map(|(start, end, text)| TextEdit {
+                range: start..end,
+                text,
+            })
+            .collect())
+    }
 }
 
 impl SavedFragment {
@@ -237,7 +332,7 @@ pub(crate) fn plan_switch(
         for (index, name) in names.iter().enumerate().rev() {
             if let Some(name) = name {
                 removed.push(Saved {
-                    name,
+                    name: OldName(name),
                     index,
                     before: index.checked_sub(1).map(|before| fingerprints[before]),
                     after: next_kept,
@@ -302,6 +397,17 @@ pub(crate) fn plan_back(bytes: Option<&[u8]>, record: &Record) -> Result<Back, R
         } else if record.inverse.is_empty() {
             BackAction::Unchanged
         } else {
+            let mut end = 0;
+            for edit in &record.inverse {
+                if edit.range.start < end
+                    || edit.range.start > edit.range.end
+                    || !settings.text.is_char_boundary(edit.range.start)
+                    || !settings.text.is_char_boundary(edit.range.end)
+                {
+                    return Err(Refusal::InvalidJsonc);
+                }
+                end = edit.range.end;
+            }
             BackAction::Write(splice_with(settings.text, record.inverse.iter()).0)
         };
         return Ok(back);
@@ -337,12 +443,12 @@ pub(crate) fn plan_back(bytes: Option<&[u8]>, record: &Record) -> Result<Back, R
 
     let mut restored = Vec::new();
     for saved in &record.removed {
-        if back.left_alone.iter().any(|left| left.name == saved.name) {
+        if back.left_alone.iter().any(|left| left.name == saved.name.0) {
             continue;
         }
-        if restored.contains(&saved.name) {
+        if restored.contains(&saved.name.0) {
             back.left_alone.push(LeftAlone {
-                name: saved.name,
+                name: saved.name.0,
                 reason: LeftAloneReason::AlreadyRestored,
             });
             continue;
@@ -351,10 +457,10 @@ pub(crate) fn plan_back(bytes: Option<&[u8]>, record: &Record) -> Result<Back, R
         if current
             .entries
             .iter()
-            .any(|value| source::old_name(record.app, value) == Some(saved.name))
+            .any(|value| source::old_name(record.app, value) == Some(saved.name.0))
         {
             back.left_alone.push(LeftAlone {
-                name: saved.name,
+                name: saved.name.0,
                 reason: LeftAloneReason::AlreadyPresent,
             });
             continue;
@@ -371,7 +477,7 @@ pub(crate) fn plan_back(bytes: Option<&[u8]>, record: &Record) -> Result<Back, R
             checked_edit(array.insert(&text, 0, saved.raw.fragment()))?
         };
         text = splice(&text, edits).0;
-        restored.push(saved.name);
+        restored.push(saved.name.0);
     }
     check_size(text.len())?;
     if text != original {
@@ -465,7 +571,7 @@ fn checked_edit<T>(result: Result<T, String>) -> Result<T, Refusal> {
     result.map_err(|_| Refusal::InvalidJsonc)
 }
 
-fn fingerprint(bytes: &[u8]) -> Fingerprint {
+pub(super) fn fingerprint(bytes: &[u8]) -> Fingerprint {
     Sha256::digest(bytes).into()
 }
 

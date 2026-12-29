@@ -12,6 +12,24 @@ use subc_os::{
 
 use super::{check_size, Refusal, MAX_FILE};
 
+pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>, Refusal> {
+    let target = match Target::open(path, false) {
+        Ok(target) => target,
+        Err(Refusal::Changed) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let Some(file) = target.current()? else {
+        return Ok(None);
+    };
+    verify_owner(&file, &target.parent_path.join(target.leaf))?;
+    let mut bytes = Vec::new();
+    file.take((MAX_FILE + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Refusal::Io)?;
+    check_size(bytes.len())?;
+    Ok(Some(bytes))
+}
+
 /// Publish only over the bytes the planner saw. An absent file is not the
 /// same expectation as an existing empty file. The retained replacement helper
 /// copies permissions (including Windows access rules) and flushes publication.

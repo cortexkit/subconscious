@@ -73,7 +73,8 @@ pub(super) fn old_name(app: App, value: &Value) -> Option<&'static str> {
         .find(|name| source.is_package(name))
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(serde::Deserialize, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(super) enum Identity {
     Registry(String),
     Path(String),

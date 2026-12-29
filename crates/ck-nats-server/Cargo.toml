@@ -22,7 +22,7 @@ cortexkit-windows-program-info = "0.1"
 
 [dev-dependencies]
 cortexkit-doctor-conformance = "=0.7.8"
-subc-transport = { path = "../subc-transport", version = "0.20.5" }
+subc-transport = { path = "../subc-transport", version = "0.20.6" }
 tempfile = "3"
 tokio = { version = "1", features = ["net", "test-util"] }
 

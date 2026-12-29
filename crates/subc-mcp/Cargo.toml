@@ -29,7 +29,7 @@ subc-control = { path = "../subc-control", version = "0.52.37" }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.8" }
 subc-os = { path = "../subc-os", version = "0.1.102" }
 subc-protocol = { path = "../subc-protocol", version = "0.40.29" }
-subc-transport = { path = "../subc-transport", version = "0.20.5" }
+subc-transport = { path = "../subc-transport", version = "0.20.6" }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "io-util", "io-std", "sync", "time", "process"] }
 
 [build-dependencies]

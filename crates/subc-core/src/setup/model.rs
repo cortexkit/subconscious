@@ -149,10 +149,10 @@ impl Component {
     /// Name for display to people.
     pub const fn display_name(self) -> Option<&'static str> {
         match self {
-            Self::Claustrum => self.built_in_name(),
+            Self::Core => Some("CortexKit"),
             Self::Account => Some("CortexKit account"),
             Self::AlfonsoDesktop => Some("Alfonso"),
-            _ => self.plain_name(),
+            _ => self.built_in_name(),
         }
     }
 
@@ -1479,6 +1479,15 @@ mod tests {
         );
         assert_eq!(Component::module_name(Some("Sample"), "sample"), "Sample");
         assert_eq!(Component::module_name(None, "sample"), "sample");
+    }
+
+    #[test]
+    fn every_component_has_a_name_for_people() {
+        use super::Component;
+        for component in Component::ALL {
+            let name = component.display_name().unwrap_or(component.label());
+            assert_ne!(name, component.label());
+        }
     }
 
     #[test]

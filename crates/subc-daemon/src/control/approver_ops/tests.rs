@@ -447,7 +447,7 @@ async fn approver_changed_reports_an_open_place_but_not_an_unchanged_view() {
         )));
     pairing.record(fixture.connection).await.unwrap();
     let opened = fixture.read_after(&empty).await;
-    assert_eq!(opened.open_devices, [device.clone()]);
+    assert_eq!(opened.open_devices, std::slice::from_ref(&device));
     fixture.notice(&opened).await;
 
     pairing.record(fixture.connection).await.unwrap();

@@ -270,7 +270,11 @@ impl RuntimeOwner {
         Ok(state.store.withdraw_daemon_restart(seen)?)
     }
 
-    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        test,
+        feature = "test-support",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     pub(crate) fn recorded_daemon_restart_for_test(
         &self,
     ) -> Option<crate::config_store::RestartIntent> {

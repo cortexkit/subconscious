@@ -9,6 +9,7 @@
 - `ck upgrade` and `ck upgrade --undo` leave a module's data alone unless CortexKit can confirm that the programs that used its old data have ended. An ordinary update that keeps the same store formats leaves those programs running. To ask for the check directly, use `ck module stop <id> --for-update --end-helpers`.
 - During an update or restart, `ck` says what a part of CortexKit is finishing and how long it may take. In a terminal, press **R** to restart it now instead of waiting. An unfinished answer starts again from the beginning.
 - `ck module logs` and the reports of `ck doctor` skip the zero bytes that a power cut leaves in a log.
+- Alfonso's Updates page shows every part's name. Context and Memory Manager stood there as "mc".
 
 ## 0.25.64
 

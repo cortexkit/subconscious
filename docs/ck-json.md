@@ -2118,8 +2118,8 @@ and unknown `reason.code`, `finish`, and `held[].code` strings.
 
 `updates` lists planned component replacements, Plexus catalog refreshes and a
 new version of the app to download.
-`id` is the component label; `name` is its display name or the label if it has
-none. `from` is the installed version of the lowest-label program in the
+`id` is the component label; `name` is its name for people.
+`from` is the installed version of the lowest-label program in the
 component that reports a known version, or null if none does. `to` is the
 index entry's `version`, falling back to its `release` tag. `finish` says what
 must restart: the module (`module_restart`), service (`service_restart`), or

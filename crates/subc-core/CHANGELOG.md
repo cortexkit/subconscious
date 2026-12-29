@@ -3,7 +3,6 @@
 ## 0.25.66
 
 - **Remote Builds is optional.** Add it with `ck setup motor`, or select it in `ck setup --choose`. It needs a CortexKit account with access to the build servers.
-
 - An update can be stopped with `ck upgrade --stop` until it changes something; Alfonso shows a button for it with one of its next versions.
 - If a join is still waiting or was refused, `ck hub join --cancel` can bring back this computer's own message hub.
 - CortexKit's own programs have a new icon, the coloured brain on night blue: in System Settings, in macOS's questions, and in Windows' Task Manager. Until now "Subconscious" had none, and the menu bar app a blurry one.

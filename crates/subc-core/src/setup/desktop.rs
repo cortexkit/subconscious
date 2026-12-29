@@ -153,7 +153,7 @@ pub(super) struct Place {
 /// The main program's path inside the app's folder on `target`.
 pub(super) fn main_program(target: AlphaTarget) -> &'static str {
     match target {
-        AlphaTarget::DarwinArm64 => "Contents/MacOS/alfonso-desktop",
+        AlphaTarget::DarwinArm64 | AlphaTarget::DarwinX64 => "Contents/MacOS/alfonso-desktop",
         AlphaTarget::LinuxX64 | AlphaTarget::LinuxArm64 => APP_ID,
         AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64 => "Alfonso.exe",
     }

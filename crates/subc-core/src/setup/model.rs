@@ -314,6 +314,7 @@ impl FromStr for CoreVersion {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AlphaTarget {
     DarwinArm64,
+    DarwinX64,
     LinuxX64,
     LinuxArm64,
     WindowsX64,
@@ -324,6 +325,7 @@ impl AlphaTarget {
     pub const fn label(self) -> &'static str {
         match self {
             Self::DarwinArm64 => "darwin-arm64",
+            Self::DarwinX64 => "darwin-x64",
             Self::LinuxX64 => "linux-x64",
             Self::LinuxArm64 => "linux-arm64",
             Self::WindowsX64 => "windows-x64",
@@ -332,17 +334,23 @@ impl AlphaTarget {
     }
 
     /// Every alpha tuple, for tables that must cover all of them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::DarwinArm64,
+        Self::DarwinX64,
         Self::LinuxX64,
         Self::LinuxArm64,
         Self::WindowsX64,
         Self::WindowsArm64,
     ];
 
+    pub const fn is_macos(self) -> bool {
+        matches!(self, Self::DarwinArm64 | Self::DarwinX64)
+    }
+
     pub fn from_parts(os: &str, arch: &str) -> Option<Self> {
         match (os, arch) {
             ("macos" | "darwin", "aarch64" | "arm64") => Some(Self::DarwinArm64),
+            ("macos" | "darwin", "x86_64" | "x64") => Some(Self::DarwinX64),
             ("linux", "x86_64" | "x64") => Some(Self::LinuxX64),
             ("linux", "aarch64" | "arm64") => Some(Self::LinuxArm64),
             ("windows", "x86_64" | "x64") => Some(Self::WindowsX64),
@@ -409,10 +417,14 @@ impl PlatformObservation {
         if let Some(target) = FIRST_INSTALL.get() {
             return Self::Supported(*target);
         }
-        let host = HostTarget::current();
-        AlphaTarget::from_parts(&host.os, &host.arch)
+        cortexkit_release_index::current_target()
+            .and_then(|label| {
+                AlphaTarget::ALL
+                    .into_iter()
+                    .find(|target| target.label() == label)
+            })
             .map(Self::Supported)
-            .unwrap_or(Self::Unsupported(host))
+            .unwrap_or_else(|| Self::Unsupported(HostTarget::current()))
     }
 }
 

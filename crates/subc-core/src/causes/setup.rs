@@ -164,6 +164,17 @@ pub const COMPUTER_NOT_SUPPORTED: Definition = Definition::new(
     Group::OTHER,
     "There is no release for this kind of computer. Use a supported computer.",
 );
+pub const INTEL_PACKAGES_PENDING: Definition = Definition::new(
+    "intel_packages_pending",
+    Group::PROVIDER,
+    "CortexKit for Intel Macs is coming, but some parts do not have downloads yet.",
+)
+.with_values(PART_NAMES);
+pub const INTEL_LOCAL_AI_UNAVAILABLE: Definition = Definition::new(
+    "intel_local_ai_unavailable",
+    Group::PROVIDER,
+    "The Local AI Engine isn't available for Intel Macs yet.",
+);
 pub const DISK_TOO_FULL: Definition = Definition::new(
     "disk_too_full",
     Group::DISK,
@@ -467,6 +478,8 @@ pub const DEFINITIONS: &[Definition] = &[
     CLOCK_WRONG,
     LIST_NOT_USABLE,
     COMPUTER_NOT_SUPPORTED,
+    INTEL_PACKAGES_PENDING,
+    INTEL_LOCAL_AI_UNAVAILABLE,
     DISK_TOO_FULL,
     FILES_NOT_SAVED,
     OTHER_CK_IN_THE_WAY,

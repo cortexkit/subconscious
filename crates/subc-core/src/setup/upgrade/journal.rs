@@ -1091,7 +1091,7 @@ impl SystemUpgradeBackend {
     }
 
     pub(super) fn retire_flat_daemon(&mut self) -> Result<(), String> {
-        if self.platform != AlphaTarget::DarwinArm64 {
+        if !self.platform.is_macos() {
             return Ok(());
         }
         // The update's own target for ck-subc is by now the program inside the

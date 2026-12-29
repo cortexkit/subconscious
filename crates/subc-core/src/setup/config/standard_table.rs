@@ -16,7 +16,7 @@ use standard::{Installation, System};
 
 fn system(target: AlphaTarget) -> System {
     match target {
-        AlphaTarget::DarwinArm64 => System::Macos,
+        AlphaTarget::DarwinArm64 | AlphaTarget::DarwinX64 => System::Macos,
         AlphaTarget::LinuxX64 | AlphaTarget::LinuxArm64 => System::Linux,
         AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64 => System::Windows,
     }

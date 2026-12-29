@@ -22,6 +22,7 @@ const SETUP_REPOSITORY = "cortexkit/alfonso-desktop";
 const SETUP_RELEASES = `https://github.com/${SETUP_REPOSITORY}/releases`;
 const SETUP_NAMES = new Set([
   "alfonso-setup-darwin-arm64.zip",
+  "alfonso-setup-darwin-x64.zip",
   "alfonso-setup-linux-arm64.zip",
   "alfonso-setup-linux-x64.zip",
   "alfonso-setup-windows-arm64.zip",

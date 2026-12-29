@@ -60,7 +60,10 @@ pub mod internet;
 mod interrupted;
 #[doc(hidden)]
 pub use interrupted::{unfinished, waits_for_setup, CutOff, Unfinished};
+mod intel;
 mod inventory;
+#[doc(hidden)]
+pub use intel::{preflight as intel_setup_preflight, report_engine_omission};
 pub(crate) mod kept_app;
 mod key_list;
 pub(crate) mod known_digests;

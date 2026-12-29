@@ -3324,14 +3324,9 @@ fn setup_macos_daemon_fixtures_include_bundle_metadata() {
 }
 
 fn host_target() -> String {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => "darwin-arm64".to_string(),
-        ("linux", "x86_64") => "linux-x64".to_string(),
-        ("linux", "aarch64") => "linux-arm64".to_string(),
-        ("windows", "x86_64") => "windows-x64".to_string(),
-        ("windows", "aarch64") => "windows-arm64".to_string(),
-        (os, arch) => format!("{os}-{arch}"),
-    }
+    cortexkit_release_index::current_target()
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH))
 }
 
 fn single_row_table<const N: usize>(headers: [&str; N], row: [&str; N]) -> String {

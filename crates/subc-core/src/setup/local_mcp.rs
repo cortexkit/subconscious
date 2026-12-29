@@ -52,9 +52,10 @@ const HEALTH_PAUSE: Duration = Duration::from_millis(500);
 /// Windows can't limit a server's access, so it has no launcher.
 pub(super) fn programs(target: AlphaTarget) -> &'static [&'static str] {
     match target {
-        AlphaTarget::DarwinArm64 | AlphaTarget::LinuxX64 | AlphaTarget::LinuxArm64 => {
-            &[LAUNCHER, ADAPTER]
-        }
+        AlphaTarget::DarwinArm64
+        | AlphaTarget::DarwinX64
+        | AlphaTarget::LinuxX64
+        | AlphaTarget::LinuxArm64 => &[LAUNCHER, ADAPTER],
         AlphaTarget::WindowsX64 | AlphaTarget::WindowsArm64 => &[ADAPTER],
     }
 }

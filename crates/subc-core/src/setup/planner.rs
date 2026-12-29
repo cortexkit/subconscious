@@ -321,7 +321,7 @@ fn planned_components(observed: &SetupObserved, request: &SetupRequest) -> BTree
     // still add the engine explicitly, and existing installs still need setup.
     if is_bare_setup(request)
         && !request.choose
-        && observed.listed_synapse_is_known_unsupported
+        && (observed.listed_synapse_is_known_unsupported || super::intel::engine_omitted(observed))
         && !observed.is_installed_for_selection(Component::Synapse)
     {
         selected.remove(&Component::Synapse);
@@ -352,6 +352,14 @@ fn plan_setup_with_text(
 
     if request.uninstall {
         return plan_uninstall(observed, plan);
+    }
+
+    if let Some(refusal) =
+        super::intel::plan_refusal(observed, request, |part| needs_placement(observed, part))
+    {
+        plan.permission_repair = false;
+        plan.outcomes.push(refusal);
+        return plan;
     }
 
     if request

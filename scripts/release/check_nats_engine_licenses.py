@@ -31,7 +31,8 @@ MODULE = ROOT / "engine/nats"
 STANDARD = "Go standard library"
 ARCHES = {"arm64": "arm64", "x64": "amd64"}
 RELEASES = (
-    ("darwin", "arm64"), ("linux", "x64"), ("linux", "arm64"), ("windows", "x64"), ("windows", "arm64"),
+    ("darwin", "arm64"), ("darwin", "x64"), ("linux", "x64"), ("linux", "arm64"),
+    ("windows", "x64"), ("windows", "arm64"),
 )
 # This text covers a BoringSSL object file that Go links only when it is built with
 # GOEXPERIMENT=boringcrypto. The engine isn't, and the rest of that folder is under

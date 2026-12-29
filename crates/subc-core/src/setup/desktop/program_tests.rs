@@ -11,13 +11,16 @@ fn setup_and_the_release_list_name_the_same_main_program() {
     .unwrap();
     for (target, system) in [
         (AlphaTarget::DarwinArm64, "darwin"),
+        (AlphaTarget::DarwinX64, "darwin"),
         (AlphaTarget::LinuxX64, "linux"),
         (AlphaTarget::LinuxArm64, "linux"),
         (AlphaTarget::WindowsX64, "windows"),
         (AlphaTarget::WindowsArm64, "windows"),
     ] {
         let placed = match target {
-            AlphaTarget::DarwinArm64 => format!("Alfonso.app/{}", main_program(target)),
+            AlphaTarget::DarwinArm64 | AlphaTarget::DarwinX64 => {
+                format!("Alfonso.app/{}", main_program(target))
+            }
             _ => main_program(target).to_owned(),
         };
         assert_eq!(table[APP_ID][system], placed, "{target}");

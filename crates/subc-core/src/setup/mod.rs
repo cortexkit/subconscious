@@ -74,9 +74,9 @@ mod message_plane;
 mod model;
 mod nats_migration;
 pub mod needs_approval;
-pub(crate) mod owner_control;
 #[allow(dead_code, reason = "the own-apps switch is not wired into setup yet")]
 pub(crate) mod own_apps;
+pub(crate) mod owner_control;
 mod path_entries;
 #[doc(hidden)]
 pub use owner_control::protection as settings_protection;

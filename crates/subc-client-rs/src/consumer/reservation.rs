@@ -201,6 +201,7 @@ impl SubcConsumer {
             }
         }
         let registration = PendingRegistration::new(Arc::clone(&self.shared), key, false);
+        let trusted = self.shared.trusts_origin_of(route);
         let shared = Arc::clone(&self.shared);
         let reply = PendingCallReply {
             future: Box::pin(async move {
@@ -208,7 +209,7 @@ impl SubcConsumer {
                 shared
                     .wait_for_reply(registration, rx, deadline)
                     .await?
-                    .into_pinned_reply(state.opted_in)
+                    .into_pinned_reply(state.opted_in, trusted)
             }),
         };
         Ok(RequestReservation { writer, key, reply })

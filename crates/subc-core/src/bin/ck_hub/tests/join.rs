@@ -1562,6 +1562,7 @@ async fn entorhinal_join_vectors_move_status_join_pending_waits_for_confirmation
         bus(Some(JOIN_HUB), "ok"),
         json!({"result":{"installed_hub_id":hub_id,"state":"join_pending"}}),
     );
+    calls.can_leave_hub(false);
     let (result, out, err) = calls.run(Action::Status, true).await;
     result.unwrap();
     assert!(err.is_empty());
@@ -1581,6 +1582,7 @@ async fn hub_status_shows_a_pending_join_as_waiting_for_confirmation() {
             bus(Some(NEW), "ok"),
             registry(Some(OLD), "join_pending"),
         );
+        calls.can_leave_hub(false);
         let (result, out, err) = calls.run(Action::Status, json).await;
         result.unwrap();
         assert!(err.is_empty());

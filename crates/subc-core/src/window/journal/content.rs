@@ -417,31 +417,105 @@ fn sync_tree(path: &Path) -> Result<(), String> {
     durable::parent(path)
 }
 
-pub(crate) fn floor_paths(tree: &Path) -> Result<Vec<PathBuf>, String> {
+/// The name of the file that says which format numbers a program must read for the data
+/// beside it and below it.
+pub(crate) const FLOOR_NAME: &str = "format-floor.json";
+/// How far below a module's data folder, or below the folder of a database, a floor file can
+/// lie, itself included. Without a limit, a folder with hundreds of thousands of small files
+/// keeps a finished update waiting for minutes.
+pub(crate) const FLOOR_DEPTH: usize = 4;
+
+/// The floor files below `tree`, whose own redirection is the caller's to refuse.
+/// Symlinks and reparse points aren't followed.
+pub(crate) fn floor_files(tree: &Path) -> Result<Vec<PathBuf>, String> {
     let mut floors = Vec::new();
-    let mut directories = vec![tree.to_owned()];
-    while let Some(dir) = directories.pop() {
-        for path in entries(&dir)? {
-            if path
-                .file_name()
-                .is_some_and(|name| name == "format-floor.json")
-            {
-                if file_info(&path)?.is_none() {
+    let mut directories = vec![(tree.to_owned(), 1)];
+    while let Some((directory, depth)) = directories.pop() {
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            // The module runs, and may clean up a folder while this looks through it.
+            Err(error) if error.kind() == io::ErrorKind::NotFound && depth > 1 => continue,
+            Err(error) => return Err(error_at(&directory, error)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|error| error_at(&directory, error))?;
+            // The folder's own listing says what an entry is. Only the few that count are
+            // asked for more.
+            let path = entry.path();
+            let kind = entry.file_type().map_err(|error| error_at(&path, error))?;
+            let is_floor = !kind.is_dir() && entry.file_name() == FLOOR_NAME;
+            if !is_floor && !(kind.is_dir() && depth < FLOOR_DEPTH) {
+                continue;
+            }
+            let Some(found) = info(&path)? else {
+                if is_floor {
                     return Err(error_at(&path, "floor file disappeared"));
                 }
-                floors.push(
-                    path.strip_prefix(tree)
-                        .expect("store descendant")
-                        .to_owned(),
-                );
-            } else if info(&path)?.is_some_and(|value| value.is_dir() && !is_reparse_point(&value))
-            {
-                directories.push(path);
+                continue;
+            };
+            if is_reparse_point(&found) {
+                continue;
+            }
+            if found.is_dir() {
+                directories.push((path, depth + 1));
+            } else if found.is_file() {
+                floors.push(path);
             }
         }
     }
     floors.sort();
     Ok(floors)
+}
+
+/// The same, as paths from the folder of a database.
+pub(crate) fn floor_paths(tree: &Path) -> Result<Vec<PathBuf>, String> {
+    let inside = |path: PathBuf| {
+        path.strip_prefix(tree)
+            .expect("store descendant")
+            .to_owned()
+    };
+    Ok(floor_files(tree)?.into_iter().map(inside).collect())
+}
+
+#[cfg(test)]
+mod floor_tests {
+    use super::*;
+    use cortexkit_test_support::ScratchDir;
+
+    #[test]
+    fn floors_are_found_four_folders_deep_and_nothing_below_is_opened() {
+        let root = ScratchDir::new("floor-files");
+        let deep = root.join("one/two/three");
+        fs::create_dir_all(deep.join("four/five")).unwrap();
+        for folder in [
+            root.to_path_buf(),
+            root.join("one"),
+            deep.clone(),
+            deep.join("four"),
+        ] {
+            fs::write(folder.join(FLOOR_NAME), "{}").unwrap();
+        }
+        fs::write(deep.join("other.json"), "{}").unwrap();
+        assert_eq!(
+            floor_paths(&root).unwrap(),
+            [
+                FLOOR_NAME,
+                "one/format-floor.json",
+                "one/two/three/format-floor.json"
+            ]
+            .map(PathBuf::from)
+        );
+        // A folder that can't be opened there would stop the walk if it looked.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let closed = deep.join("four");
+            fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+            let found = floor_paths(&root).map(|floors| floors.len());
+            fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(found, Ok(3));
+        }
+    }
 }
 
 #[cfg(test)]

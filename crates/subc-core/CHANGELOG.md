@@ -11,6 +11,7 @@
 - During an update or restart, `ck` says what a part of CortexKit is finishing and how long it may take. In a terminal, press **R** to restart it now instead of waiting. An unfinished answer starts again from the beginning.
 - `ck module logs` and the reports of `ck doctor` skip the zero bytes that a power cut leaves in a log.
 - Through the MCP gateway, Claude Code, Codex and Cursor get only those of CortexKit's code tools that they don't have themselves, once Agent Foundational Toolkit says which those are. A tool that you switch on in the gateway's settings stays on.
+- `ck upgrade` ends as soon as the update is done. With a large Agent Foundational Toolkit, it went on looking through the command output of all chats for minutes after "Done".
 - Module authors: the TypeScript client finds the service's connection file by itself.
 - Alfonso's Updates page shows every part's name. Context and Memory Manager stood there as "mc".
 

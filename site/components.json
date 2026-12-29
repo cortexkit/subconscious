@@ -134,5 +134,11 @@
     "repository": "cortexkit/colliculus",
     "name": "Voice and Media",
     "description": "Turns speech into text, and text into speech, images and video."
+  },
+  {
+    "id": "motor",
+    "repository": "cortexkit/motor",
+    "name": "Remote Builds",
+    "description": "Runs builds and tests on CortexKit's build servers. Your account needs access to them."
   }
 ]

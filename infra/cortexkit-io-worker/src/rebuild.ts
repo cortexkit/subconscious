@@ -519,7 +519,7 @@ async function buildEntry(
   };
 }
 
-async function mapConcurrent<T, U>(
+export async function mapConcurrent<T, U>(
   values: readonly T[],
   limit: number,
   fn: (value: T) => Promise<U>,

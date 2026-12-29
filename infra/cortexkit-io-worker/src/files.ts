@@ -4,6 +4,7 @@ import { githubDownload, type GitHubAsset } from "./github";
 import {
   KV_BUNDLE,
   KV_NEXT_BUNDLE,
+  mapConcurrent,
   parseIndexBundle,
   type DownloadBudget,
   type RebuildStorage,
@@ -16,6 +17,7 @@ const FILES_URL = `https://cortexkit.io${FILES_PATH}`;
 const COPIES = "copied-files.v1";
 /** An undo or an old list may still ask for a file that the list no longer names. */
 const KEPT_MS = 45 * 24 * 60 * 60 * 1000;
+const COPIES_AT_ONCE = 4;
 const FILE = /^([0-9a-f]{64})\/([A-Za-z0-9][A-Za-z0-9._+-]{0,199}\.zip)$/;
 
 /**
@@ -28,12 +30,17 @@ const FILE = /^([0-9a-f]{64})\/([A-Za-z0-9][A-Za-z0-9._+-]{0,199}\.zip)$/;
 export class FileCopies {
   private readonly wanted: { entry: AssetEntry; asset: GitHubAsset }[] = [];
 
-  private constructor(
-    private readonly env: Env,
-    private readonly storage: RebuildStorage,
-    private readonly now: number,
-    private readonly listed: Record<string, number>,
-  ) {}
+  private readonly env: Env;
+  private readonly storage: RebuildStorage;
+  private readonly now: number;
+  private readonly listed: Record<string, number>;
+
+  private constructor(env: Env, storage: RebuildStorage, now: number, listed: Record<string, number>) {
+    this.env = env;
+    this.storage = storage;
+    this.now = now;
+    this.listed = listed;
+  }
 
   static async open(env: Env, storage: RebuildStorage | undefined, now: number): Promise<FileCopies | null> {
     if (!env.RELEASE_FILES || !storage) return null;
@@ -61,21 +68,22 @@ export class FileCopies {
     budget: DownloadBudget,
   ): Promise<void> {
     const named = new Set([...listedFiles(components)].map(({ asset }) => asset));
-    for (const { entry, asset } of this.wanted) {
+    // The storage takes the bytes as they come from GitHub, so several files at once cost no memory.
+    await mapConcurrent(this.wanted, COPIES_AT_ONCE, async ({ entry, asset }) => {
       const key = FileCopies.key(asset, entry.sha256);
-      if (!key || !named.has(entry)) continue;
+      if (!key || !named.has(entry)) return;
       if (!Object.hasOwn(this.listed, key)) {
         if (budget.leftoverArchives > 0 || !budget.canStart(entry.bytes)) {
           budget.leftoverCopies += 1;
-          continue;
+          return;
         }
-        if (!await this.copy(fetchFn, asset, key, entry)) continue;
+        if (!await this.copy(fetchFn, asset, key, entry)) return;
         budget.copiedFiles += 1;
       }
-      if (this.env.LIST_OWN_FILES !== "1") continue;
+      if (this.env.LIST_OWN_FILES !== "1") return;
       entry.source_url = entry.url;
       entry.url = FILES_URL + key;
-    }
+    });
   }
 
   /** Whether the copy is there now. */

@@ -14,7 +14,16 @@ fi
 # The hardened runtime must start from a copy outside the per-user TMPDIR,
 # where macOS can delay its first system-policy check.
 work="$(mktemp -d /tmp/subc-archives.XXXXXX)"
-trap 'rm -rf "$work"' EXIT
+finished=
+cleanup() {
+  local rc=$?
+  rm -rf "$work"
+  if [ "$rc" -eq 0 ] && [ "${finished:-}" != 1 ]; then
+    rc=1
+  fi
+  exit "$rc"
+}
+trap cleanup EXIT
 export XDG_DATA_HOME="$work/data" XDG_CONFIG_HOME="$work/config" XDG_RUNTIME_DIR="$work/run"
 
 for program in ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-nats-engine ck-bus ck-menu ck-mcp-stdio-adapter ck-sandbox-launch; do
@@ -56,3 +65,4 @@ else
   python3 "$scripts/check_recognised_alfonso.py" "$work/Subconscious.app/Contents/MacOS/ck-subc" --rehearsal
 fi
 bash "$scripts/../../clients/script-runner-python/tests/smoke-signed.sh" "$work/ck-script-runner-python" "$(command -v python3)"
+finished=1

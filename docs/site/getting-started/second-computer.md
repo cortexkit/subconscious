@@ -29,7 +29,7 @@ At its end, setup says `Joined your other computers.` If a step is still open, i
 
 You can also do the steps one by one: `ck account login --pair` on the new computer, `ck callosum pair --computer <name>` on both computers, each naming the other, then `ck hub join <name of the hub computer>` on the new computer. To pair in the terminal view, type `ck`, press `6` for **Devices**, and press `c` (**Add a computer**).
 
-When a join with a report is done, `ck hub join` prints `done`, with the number of project and Fonso IDs that changed. If a Fonso is renamed, a line says `Fonso <old> is renamed <new>`.
+When a join with a report is done, `ck hub join` prints `done`, with the number of project and Fonso IDs that changed. If a Fonso is renamed, a line says `Fonso <old> is renamed <new>`. After it, look at your Fonsos' roles: see [Known limits](../troubleshooting/known-limits.md).
 
 If you see `Pair with <name> first.`, pair with that computer first. If you see `A computer that's already in the fleet must be awake and connected.`, wake the hub computer, check it's online, and run `ck setup join` again.
 

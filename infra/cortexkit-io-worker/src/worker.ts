@@ -3,7 +3,7 @@ import type { Env } from "./env";
 import { timingSafeEqualString } from "./hex";
 import { verifyGitHubSignature } from "./hmac";
 import { indexResponse } from "./index-response";
-import { FILES_PATH, serveFile } from "./files";
+import { DOWNLOAD_PATH, FILES_PATH, serveDownload, serveFile } from "./files";
 import { serveKeyList } from "./key-list";
 import { isListHeld, KV_BUNDLE, KV_NEXT_BUNDLE, KV_REFUSALS, loadIndexBundle } from "./rebuild";
 import privacy from "./pages/privacy.html";
@@ -64,6 +64,7 @@ export default {
       if (path === "/releases/v1/next/index.json.sig") return serveIndex(env, "sig", KV_NEXT_BUNDLE);
     }
     if (path.startsWith(FILES_PATH)) return serveFile(request, env, path);
+    if (url.pathname.startsWith(DOWNLOAD_PATH)) return serveDownload(request, env, url.pathname);
     if (path === "/releases/v1/health") {
       return serveHealth(request.method, env);
     }

@@ -32,12 +32,18 @@ service nor setup would accept it.
 
 GitHub serves a file at about 1 MB/s to some places, so the worker copies every archive that it
 lists into the R2 bucket `cortexkit-release-files` (`src/files.ts`) and serves it at
-`/releases/v1/files/<sha256>/<file name>`. R2 compares the checksum while it stores a file. With
-`LIST_OWN_FILES = "1"` the list names that address as `url`, and GitHub's as `source_url`. A file that
+`/releases/v1/files/<sha256>/<file name>`. The bucket compares the checksum while it stores a file.
+The deployed setting `LIST_OWN_FILES = "1"` names that address as `url` and GitHub's as `source_url`. A file that
 isn't copied yet is listed with GitHub's address, so a release never waits for its copy, and a copy
 that is missing is answered with a redirect to the GitHub address in the list. Copies are deleted 45
 days after a list last named them. To go back to GitHub's files, set `LIST_OWN_FILES` to `"0"` and
 deploy; the next rebuild writes the list.
+
+`GET` and `HEAD /download/<name>` redirect to the Alfonso Setup copy for the release in the
+public list, or to GitHub's latest download when a copy is unavailable. The supported ZIP names
+are `alfonso-setup-darwin-arm64.zip` and `alfonso-setup-{linux,windows}-{arm64,x64}.zip`.
+These installers stay out of the signed index. Before publishing, the worker copies them with the
+download budget remaining after the listed archives and keeps them under the same 45-day rule.
 
 ## Release floors
 

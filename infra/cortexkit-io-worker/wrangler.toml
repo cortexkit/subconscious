@@ -32,9 +32,9 @@ binding = "RELEASE_FILES"
 bucket_name = "cortexkit-release-files"
 
 [vars]
-# "1": the list names our own copies, with GitHub's address beside them. "0": it
-# names GitHub's files, while new files are still copied.
-LIST_OWN_FILES = "0"
+# The list names our copies, with GitHub's address beside them. Set "0" to
+# name only GitHub's files while continuing to make copies.
+LIST_OWN_FILES = "1"
 
 [[durable_objects.bindings]]
 name = "REBUILD_COORDINATOR"

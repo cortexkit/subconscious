@@ -15,7 +15,7 @@ There are two ways, and both install the same: the app **Alfonso Setup**, or one
 
 ## Install with Alfonso Setup
 
-1. Download Alfonso Setup for [x64](https://github.com/cortexkit/alfonso-desktop/releases/latest/download/alfonso-setup-windows-x64.zip) or [Arm64](https://github.com/cortexkit/alfonso-desktop/releases/latest/download/alfonso-setup-windows-arm64.zip). Most computers need x64. **Settings**, **System**, **About** says which one yours is.
+1. Download Alfonso Setup for [x64](https://cortexkit.io/download/alfonso-setup-windows-x64.zip) or [Arm64](https://cortexkit.io/download/alfonso-setup-windows-arm64.zip). Most computers need x64. **Settings**, **System**, **About** says which one yours is.
 2. Right-click the ZIP, choose **Extract All…**, and leave the files together in the new folder.
 3. Open **Alfonso Setup.exe** there. Windows can say that it protected your PC, because the app doesn't carry a publisher's signature yet. Press **More info**, then **Run anyway**.
 4. Follow the steps.

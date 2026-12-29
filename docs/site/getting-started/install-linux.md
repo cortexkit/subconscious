@@ -26,7 +26,7 @@ If that prints a list of variables, you're ready. If it fails over SSH or in a c
 
 This needs a desktop and glibc 2.34 or newer, as in Ubuntu 22.04, Debian 12 and Red Hat Enterprise Linux 9.
 
-1. Download Alfonso Setup for [x64](https://github.com/cortexkit/alfonso-desktop/releases/latest/download/alfonso-setup-linux-x64.zip) or [Arm64](https://github.com/cortexkit/alfonso-desktop/releases/latest/download/alfonso-setup-linux-arm64.zip), and extract the ZIP. Leave its files together.
+1. Download Alfonso Setup for [x64](https://cortexkit.io/download/alfonso-setup-linux-x64.zip) or [Arm64](https://cortexkit.io/download/alfonso-setup-linux-arm64.zip), and extract the ZIP. Leave its files together.
 2. Open **alfonso-setup** in the new folder.
 3. Follow the steps.
 

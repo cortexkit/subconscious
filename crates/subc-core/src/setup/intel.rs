@@ -17,7 +17,7 @@ use super::{
 
 const INTEL: AlphaTarget = AlphaTarget::DarwinX64;
 pub(super) const ENGINE_NOT_AVAILABLE: &str =
-    "The Local AI Engine isn't available for Intel Macs yet.";
+    "The Local AI Engine needs a Mac with Apple silicon. Search finds words here, and speech goes to a provider.";
 
 pub(super) fn pending_sentence(parts: &str) -> String {
     format!(

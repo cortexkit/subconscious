@@ -173,7 +173,7 @@ pub const INTEL_PACKAGES_PENDING: Definition = Definition::new(
 pub const INTEL_LOCAL_AI_UNAVAILABLE: Definition = Definition::new(
     "intel_local_ai_unavailable",
     Group::PROVIDER,
-    "The Local AI Engine isn't available for Intel Macs yet.",
+    "The Local AI Engine needs a Mac with Apple silicon. Search finds words here, and speech goes to a provider.",
 );
 pub const DISK_TOO_FULL: Definition = Definition::new(
     "disk_too_full",

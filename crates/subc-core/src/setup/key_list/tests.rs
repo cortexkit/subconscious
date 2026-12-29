@@ -330,7 +330,9 @@ fn local_read_reports_busy_when_the_store_lock_is_held() {
         .write(true)
         .open(fetcher.data_dir.join("trust").join(ROOT_ID).join("lock"))
         .unwrap();
-    held.try_lock().unwrap();
+    // Waits: a process that another test is just starting can hold a copy of the
+    // refresh's lock for a moment.
+    held.lock().unwrap();
     assert_eq!(KeyListSource::local(&fetcher), Err(KeyListReadError::Busy));
     assert_eq!(
         KeyListSource::refresh(&fetcher),

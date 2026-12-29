@@ -1107,10 +1107,11 @@ fn macos_process_type_undo_restores_the_plist_and_ownership_without_reloading() 
         let mut paths = runtime::runtime_paths(RuntimePlatform::Macos, &root.join("bin"), root);
         paths.daemon = daemon;
         let homes = format!(
-            "<key>XDG_DATA_HOME</key><string>{}</string>",
+            "<key>EnvironmentVariables</key><dict><key>XDG_DATA_HOME</key><string>{}</string></dict>",
             root.join("service-data").display(),
         );
-        let (old, new) = runtime::macos_process_type_templates(&paths, &homes).unwrap();
+        let seed = format!("<plist version=\"1.0\"><dict>{homes}</dict></plist>");
+        let (old, new) = runtime::macos_process_type_templates(&paths, &seed).unwrap();
         assert!(old.contains(&homes));
         let (before, mut after) = if reverse { (new, old) } else { (old, new) };
         if edited {

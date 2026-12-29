@@ -50,7 +50,7 @@ pub(in crate::setup) fn replace_optional(
 ) -> Result<bool, String> {
     let unchanged = |detail: &str| {
         crate::setup::messages::notice(format!(
-            "The service stayed running, but its launch policy at {} was left as it is: {detail}.",
+            "The new launch policy was not written to {}: {detail}.",
             target.display()
         ));
         Ok(false)

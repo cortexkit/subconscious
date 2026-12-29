@@ -1578,6 +1578,25 @@ The rows are for display. They stand in the view beside `plan`, never in
 `plan.changeset.apply_plan`, and the digest doesn't cover them. It covers the path,
 size and checksum of each program, as before.
 
+For a hand edit reviewed by `config.plan`, `plan.changeset.launch_manifests`
+names a module's changed launch entry in `entry` and each changed program file
+in a `program:<path>` member. Each has `old` and `new`; `old: null` means new,
+and `new: null` means removed. Inside a present side's `value`, a program has
+`path`, `raw` (the SHA-256 of its bytes), `length` and `file` (the file
+identity). The service captures `raw` when it makes the plan. At `config.apply`
+it checks the file again and refuses if the reviewed input has changed; one
+such refusal has the code `config_changed_since_review`.
+
+The launch manifest's `origin` is `other` for these hand-edit rows; it does
+not establish where the program came from. Other records can say `release` for
+a release declaration or `development` for a development declaration. These
+are distinct from the display rows' origins above. A reader that encounters a
+member it doesn't understand in `launch_manifests` or `policy_changes` must
+not offer Approve.
+
+Samples of hand edits are in
+[`vectors/config-plan-programs-v1/`](../vectors/config-plan-programs-v1/README.md).
+
 `programs` in the view of `config.stamp` has one row for every program file of
 every configured module. A page counts the releases and names the others. An
 absent `programs` means that there are none, or that the service is older.

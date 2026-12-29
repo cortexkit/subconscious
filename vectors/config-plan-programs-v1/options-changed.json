@@ -1,0 +1,94 @@
+{
+  "op": "config.plan",
+  "view": {
+    "base_revision": 1,
+    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "plan": {
+      "active_generations": {
+        "{\"module\":\"a\",\"project\":null}": 1,
+        "{\"module\":\"b\",\"project\":null}": 1,
+        "{\"module\":\"c\",\"project\":null}": 1,
+        "{\"module\":\"d\",\"project\":null}": 1,
+        "{\"module\":\"my-weather\",\"project\":null}": 1
+      },
+      "base_generation": 1,
+      "base_revision": 1,
+      "changeset": {
+        "affected_projects": [],
+        "apply_plan": {
+          "module_transitions": {},
+          "operation": "change",
+          "review": {
+            "supervisor_reconcile": true
+          },
+          "rollback_to": null
+        },
+        "fields": [],
+        "launch_manifests": {
+          "my-weather": {
+            "entry": {
+              "new": {
+                "kind": "value",
+                "value": {
+                  "args": [
+                    "--forecast"
+                  ],
+                  "env": {
+                    "UNITS": "metric"
+                  },
+                  "program": "/home/me/tools/weather",
+                  "registration_channel": true
+                }
+              },
+              "old": {
+                "kind": "value",
+                "value": {
+                  "program": "/home/me/tools/weather",
+                  "registration_channel": true
+                }
+              }
+            },
+            "origin": "other"
+          }
+        },
+        "policy_changes": [
+          {
+            "new": {
+              "kind": "value",
+              "value": {
+                "modules": {
+                  "my-weather": {
+                    "args": [
+                      "--forecast"
+                    ],
+                    "env": {
+                      "UNITS": "metric"
+                    },
+                    "program": "/home/me/tools/weather",
+                    "registration_channel": true
+                  }
+                },
+                "version": 1
+              }
+            },
+            "old": {
+              "kind": "value",
+              "value": {
+                "modules": {
+                  "my-weather": {
+                    "program": "/home/me/tools/weather",
+                    "registration_channel": true
+                  }
+                },
+                "version": 1
+              }
+            },
+            "path": "subc.jsonc"
+          }
+        ]
+      },
+      "daemon_incarnation": "example-daemon"
+    },
+    "unstamped": false
+  }
+}

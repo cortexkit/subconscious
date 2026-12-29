@@ -15,6 +15,9 @@ macro_rules! sandbox {
     };
 }
 
+#[path = "plan_program_vectors_tests.rs"]
+mod plan_program_vectors;
+
 fn write_program(path: &Path, content: &str) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();

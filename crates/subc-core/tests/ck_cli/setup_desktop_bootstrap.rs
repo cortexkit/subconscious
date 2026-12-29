@@ -99,6 +99,44 @@ fn assert_stream_refusal(output: Output, code: &str, retry: bool, args: &[&str])
     assert_eq!(events[2]["exit_code"], 2, "{args:?}: {stdout}");
 }
 
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+#[test]
+fn intel_setup_refuses_before_writing_files() {
+    assert_eq!(
+        host_target(),
+        "darwin-x64",
+        "run this test on Intel, not under Rosetta"
+    );
+    let fixture = EntryFixture {
+        root: TempDir::new("intel-setup-no-changes"),
+        index: serve_signed_index(|base| {
+            let (mut index, assets) = setup_index(base, None);
+            index["components"]["claustrum"]["assets"] = json!({
+                "darwin-arm64": index["components"]["claustrum"]["assets"]["darwin-x64"].clone()
+            });
+            (index, assets)
+        }),
+    };
+    for (args, retry) in [(&["setup", "--stream"][..], false), (&ENTRY[..], true)] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ck-under-test"));
+        configure(&mut command, fixture.root.path(), &fixture.index);
+        let output = command.args(args).output().unwrap();
+        let stdout = text(&output.stdout);
+        assert_stream_refusal(output, "intel_packages_pending", retry, args);
+        assert!(
+            stdout.contains("CortexKit for Intel Macs is coming"),
+            "{stdout}"
+        );
+        assert!(stdout.contains("Credential Vault"), "{stdout}");
+        assert!(!stdout.contains("Local AI Engine"), "{stdout}");
+        fixture.assert_no_files(args);
+    }
+    assert_eq!(
+        *fixture.index.requests.lock().unwrap(),
+        ["/index.json", "/index.json"]
+    );
+}
+
 #[test]
 fn setup_desktop_bootstrap_names_the_install_folder_with_unknown_files() {
     let fixture = EntryFixture::new();

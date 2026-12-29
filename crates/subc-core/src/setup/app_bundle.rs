@@ -124,7 +124,7 @@ impl AppBundle {
     /// The app that `binary` always ships in. A module's program can ship
     /// either way, so only its package tells: see [`Self::in_package`].
     pub(super) fn for_release(platform: AlphaTarget, binary: &str) -> Option<Self> {
-        if platform != AlphaTarget::DarwinArm64 {
+        if !platform.is_macos() {
             return None;
         }
         match binary {
@@ -145,7 +145,7 @@ impl AppBundle {
         if let Some(fixed) = Self::for_release(platform, binary) {
             return Ok(Some(fixed));
         }
-        if platform != AlphaTarget::DarwinArm64 {
+        if !platform.is_macos() {
             return Ok(None);
         }
         let Some(program) = module_app::module_program(binary) else {

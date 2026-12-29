@@ -106,27 +106,32 @@ impl Drop for Fixture {
     }
 }
 
+/// `expected`, or `Unknown` where this test process has `NoNewPrivs` itself.
+#[cfg(target_os = "linux")]
+fn without_the_flag(expected: Confinement) -> Confinement {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let set = status
+        .lines()
+        .filter_map(|line| line.strip_prefix("NoNewPrivs:"))
+        .any(|value| value.trim() == "1");
+    if set {
+        Confinement::Unknown
+    } else {
+        expected
+    }
+}
+
 #[test]
 fn confinement_unconfined_child_and_ended_process() {
     let mut fixture = Fixture::new();
     fixture.start(&[], false).unwrap();
     let (peer, socket) = fixture.accept().unwrap();
+    // Where the test runner sets the flag on everything, it says nothing.
     #[cfg(target_os = "linux")]
-    let inherited_no_new_privs = std::fs::read_to_string("/proc/self/status")
-        .unwrap()
-        .lines()
-        .any(|line| {
-            line.strip_prefix("NoNewPrivs:")
-                .is_some_and(|value| value.trim() == "1")
-        });
+    let expected = without_the_flag(Confinement::No);
     #[cfg(target_os = "macos")]
-    let inherited_no_new_privs = false;
-    if inherited_no_new_privs {
-        eprintln!("skipped the unconfined child expectation: the test runner sets NoNewPrivs on every child");
-        assert_eq!(peer.confined(), Confinement::Yes);
-    } else {
-        assert_eq!(peer.confined(), Confinement::No);
-    }
+    let expected = Confinement::No;
+    assert_eq!(peer.confined(), expected);
     drop(socket);
     assert!(fixture.child.as_mut().unwrap().wait().unwrap().success());
     assert_eq!(peer.confined(), Confinement::Unknown);
@@ -152,7 +157,7 @@ fn confinement_no_new_privs_on_child() {
     let mut fixture = Fixture::new();
     fixture.start(&[], true).unwrap();
     let (peer, _socket) = fixture.accept().unwrap();
-    assert_eq!(peer.confined(), Confinement::Yes);
+    assert_eq!(peer.confined(), without_the_flag(Confinement::Yes));
 }
 
 #[cfg(target_os = "linux")]

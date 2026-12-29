@@ -164,6 +164,17 @@ pub const COMPUTER_NOT_SUPPORTED: Definition = Definition::new(
     Group::OTHER,
     "There is no release for this kind of computer. Use a supported computer.",
 );
+pub const INTEL_PACKAGES_PENDING: Definition = Definition::new(
+    "intel_packages_pending",
+    Group::PROVIDER,
+    "CortexKit for Intel Macs is coming, but some parts do not have downloads yet.",
+)
+.with_values(PART_NAMES);
+pub const INTEL_LOCAL_AI_UNAVAILABLE: Definition = Definition::new(
+    "intel_local_ai_unavailable",
+    Group::PROVIDER,
+    "The Local AI Engine needs a Mac with Apple silicon. Search finds words here, and speech goes to a provider.",
+);
 pub const DISK_TOO_FULL: Definition = Definition::new(
     "disk_too_full",
     Group::DISK,
@@ -386,13 +397,18 @@ pub const UPDATE_FAILED: Definition = Definition::new(
     Group::UPDATE,
     "No part kept its updated version. Check the reason and try again later.",
 );
+const UPDATE_PARTS: &[StaticValueSpec] = &[
+    StaticValueSpec::new("updated", ValueType::Names).optional(),
+    StaticValueSpec::new("not_updated", ValueType::Names).optional(),
+];
 pub const UPDATE_NOT_FINISHED: Definition = Definition::new(
     "update_not_finished", Group::UPDATE,
     "The update did not finish and parts may be at different versions. Start it again to finish the update.",
-).with_values(&[
-    StaticValueSpec::new("updated", ValueType::Names).optional(),
-    StaticValueSpec::new("not_updated", ValueType::Names).optional(),
-]);
+).with_values(UPDATE_PARTS);
+pub const CORE_UPDATE_INCOMPLETE: Definition = Definition::new(
+    "core_update_incomplete", Group::UPDATE,
+    "The CortexKit service is updated, but the ck command still has the old version. Start the update again to finish it.",
+).with_values(UPDATE_PARTS);
 pub const CANNOT_VERIFY: Definition = Definition::new(
     "cannot_verify", Group::PERMISSION,
     "Nobody could be asked to verify the change, so nothing was approved. Check that confirmation works, then try again.",
@@ -414,6 +430,11 @@ pub const INSTALL_RECORDS_UNREADABLE: Definition = Definition::new(
 pub const UPDATE_PLAN_NOT_POSSIBLE: Definition = Definition::new(
     "update_plan_not_possible", Group::OTHER,
     "The updater could not make a safe plan for this installation. Check the installation before trying again.",
+);
+pub const SERVICE_NOT_INSTALLED_BY_SETUP: Definition = Definition::new(
+    "service_not_installed_by_setup",
+    Group::UPDATE,
+    "CortexKit Setup did not install this service, so ck cannot update it. Starting the update again will not help.",
 );
 pub const UPDATE_RECOVERY_FAILED: Definition = Definition::new(
     "update_recovery_failed", Group::UPDATE,
@@ -467,6 +488,8 @@ pub const DEFINITIONS: &[Definition] = &[
     CLOCK_WRONG,
     LIST_NOT_USABLE,
     COMPUTER_NOT_SUPPORTED,
+    INTEL_PACKAGES_PENDING,
+    INTEL_LOCAL_AI_UNAVAILABLE,
     DISK_TOO_FULL,
     FILES_NOT_SAVED,
     OTHER_CK_IN_THE_WAY,
@@ -513,11 +536,13 @@ pub const DEFINITIONS: &[Definition] = &[
     PERMISSIONS_WENT_BACK,
     UPDATE_FAILED,
     UPDATE_NOT_FINISHED,
+    CORE_UPDATE_INCOMPLETE,
     CANNOT_VERIFY,
     RELEASE_LIST_TOO_OLD,
     RELEASE_NOT_PUBLISHED,
     INSTALL_RECORDS_UNREADABLE,
     UPDATE_PLAN_NOT_POSSIBLE,
+    SERVICE_NOT_INSTALLED_BY_SETUP,
     UPDATE_RECOVERY_FAILED,
     UPDATE_RECOVERED,
     MODULE_WAITS_FOR_APPROVAL,

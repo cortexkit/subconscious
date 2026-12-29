@@ -63,7 +63,10 @@ mod interrupted;
 pub use interrupted::{unfinished, waits_for_setup, CutOff, Unfinished};
 #[doc(hidden)]
 pub mod installation_use;
+mod intel;
 mod inventory;
+#[doc(hidden)]
+pub use intel::{preflight as intel_setup_preflight, report_engine_omission};
 pub(crate) mod kept_app;
 mod key_list;
 pub(crate) mod known_digests;
@@ -124,6 +127,8 @@ mod update_first;
 pub use update_first::{row_component as update_row_component, UpdateFirst};
 mod upgrade;
 mod upgrade_check_report;
+#[doc(hidden)]
+pub mod upgrade_service;
 pub(crate) use install_journal::{move_install_image, moves_mapped_image};
 pub(crate) use upgrade::unfinished_install;
 #[doc(hidden)]

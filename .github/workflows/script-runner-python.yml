@@ -23,6 +23,7 @@ jobs:
           - {os: ubuntu-latest, target: x86_64-unknown-linux-gnu, sign: ""}
           - {os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, sign: ""}
           - {os: macos-latest, target: aarch64-apple-darwin, sign: "--sign"}
+          - {os: macos-latest, target: x86_64-apple-darwin, sign: "--sign"}
           # python-build-standalone ships libpython, OpenSSL and SQLite for Windows only as
           # DLLs, so the Windows runner builds CPython statically from the sources in
           # windows-sources.lock (tools/build_windows_cpython.py).
@@ -42,11 +43,20 @@ jobs:
             target/python-build/${{ matrix.target }}-openssl
           key: python-inputs-${{ matrix.target }}-${{ hashFiles('clients/script-runner-python/python-archives.lock', 'clients/script-runner-python/windows-sources.lock') }}
       - name: Build and test (on macOS also sign ad hoc and run the signed binary)
-        if: runner.os != 'Linux'
+        if: runner.os != 'Linux' && matrix.target != 'x86_64-apple-darwin'
         shell: bash
         env:
           DEVELOPER_ID_APPLICATION_IDENTITY: "-"
         run: bash scripts/release/build-script-runner-python.sh ${{ matrix.target }} ${{ matrix.sign }} --test
+      - uses: actions/setup-python@v6
+        if: matrix.target == 'x86_64-apple-darwin'
+        with:
+          python-version: '3.13'
+      - name: Build and sign the Intel runner (test natively in the candidate run)
+        if: matrix.target == 'x86_64-apple-darwin'
+        env:
+          DEVELOPER_ID_APPLICATION_IDENTITY: "-"
+        run: CK_PYTHON_HOST="$(command -v python3)" bash scripts/release/build-script-runner-python.sh ${{ matrix.target }} ${{ matrix.sign }}
       - name: Build and test in the release glibc 2.28 environment
         if: runner.os == 'Linux'
         run: bash scripts/release/build-script-runner-python-linux.sh ${{ matrix.target }} --test

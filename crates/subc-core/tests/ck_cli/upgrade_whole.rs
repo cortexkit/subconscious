@@ -127,6 +127,119 @@ fn upgrade_whole_without_a_backup_replaces_a_running_service() {
     update(&service, &release(&[]), "--no-backup");
 }
 
+#[test]
+fn upgrade_whole_refuses_a_hand_built_service_before_downloading() {
+    let service = Service::start(Origin::Usual);
+    let new = release(&["ck-aft"]);
+    let shown = service.ck(&new.index, &["--json", "upgrade", "--dry-run"]);
+    let plan: Value = serde_json::from_slice(&shown.stdout).unwrap();
+    let digest = plan["plan"]["digest"]
+        .as_str()
+        .expect("release service has a plan");
+
+    // The disk image is now hand-built, while the old service still runs.
+    service.put_hand_built_service_on_disk();
+    let before = service.state();
+    let shown = service.ck(&new.index, &["--json", "upgrade", "--check", "--report"]);
+    let report: Value = serde_json::from_slice(&shown.stdout).unwrap();
+    let reason = &report["index"]["reason"];
+    assert_eq!(report["index"]["state"], "unavailable", "{report}");
+    assert_eq!(reason["code"], "service_not_installed_by_setup");
+    assert_eq!(reason["retry"], false);
+    assert_eq!(reason["causes"][0]["code"], reason["code"]);
+    assert!(report["plan_digest"].is_null(), "{report}");
+    assert_eq!(report["updates"], json!([]));
+
+    let output = service.ck(
+        &new.index,
+        &["upgrade", "--stream", "--plan", digest, "--no-backup"],
+    );
+    let events = upgrade_run::lines(&output.stdout);
+    let error = events.iter().find(|line| line["type"] == "error").unwrap();
+    assert_eq!(output.status.code(), Some(2), "{}", said(&output, &service));
+    assert_eq!(error["code"], reason["code"]);
+    assert_eq!(error["retry"], false);
+    assert_eq!(error["sentence"], reason["message"]);
+    assert_eq!(error["causes"], reason["causes"]);
+    assert_eq!(events.last().unwrap()["upgrade"]["result"], "failed");
+    let last = service.ck(&new.index, &["--json", "upgrade", "--last"]);
+    let last: Value = serde_json::from_slice(&last.stdout).unwrap();
+    assert_eq!(last["run"]["error"]["causes"], error["causes"]);
+    assert_eq!(last["run"]["result"], "failed");
+    assert!(new
+        .index
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|path| !path.ends_with(".zip")));
+    assert_same(&before, &service.state(), &said(&output, &service));
+}
+
+#[test]
+fn upgrade_whole_does_not_count_a_core_companion_when_service_replacement_fails() {
+    let service = Service::start(Origin::Usual);
+    let new = service::release_without_service_identity();
+    let before = service.state();
+    let version = service.running_version();
+    let shown = service.ck(&new.index, &["--json", "upgrade", "--dry-run"]);
+    let plan: Value = serde_json::from_slice(&shown.stdout).unwrap();
+    let digest = plan["plan"]["digest"]
+        .as_str()
+        .expect("installed service has a plan");
+    let output = service.ck(
+        &new.index,
+        &["upgrade", "--stream", "--plan", digest, "--no-backup"],
+    );
+    let all = said(&output, &service);
+    let events = upgrade_run::lines(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{all}");
+    let core = events
+        .iter()
+        .find(|line| line["component"] == "core" && line["state"] == "failed")
+        .unwrap();
+    assert_eq!(core["text"], "not updated; the old version runs", "{all}");
+    assert!(
+        !events
+            .iter()
+            .any(|line| line["component"] == "core" && line["state"] == "done"),
+        "{all}"
+    );
+    let error = events.iter().find(|line| line["type"] == "error").unwrap();
+    assert_eq!(error["code"], "update_failed", "{all}");
+    assert!(
+        error["detail"].as_str().unwrap().contains(
+            "ck-subc destination-replacement failed: service build does not report build_git_sha"
+        ),
+        "{all}"
+    );
+    let summary = events
+        .iter()
+        .find(|line| line["type"] == "summary")
+        .unwrap();
+    let log = fs::read_to_string(summary["log_path"].as_str().unwrap()).unwrap();
+    assert!(
+        log.contains("target: \"ck-nats-server\", stage: \"post-verification\", status: Ok"),
+        "{log}"
+    );
+    assert_eq!(error["causes"][0]["code"], "update_failed");
+    assert!(
+        error["sentence"]
+            .as_str()
+            .unwrap()
+            .contains("every part still has its old version"),
+        "{all}"
+    );
+    assert_eq!(events.last().unwrap()["upgrade"]["result"], "failed");
+    let last = service.ck(&new.index, &["--json", "upgrade", "--last"]);
+    let last: Value = serde_json::from_slice(&last.stdout).unwrap();
+    assert_eq!(last["run"]["error"]["causes"], error["causes"]);
+    assert_eq!(last["run"]["error"]["sentence"], error["sentence"]);
+    assert_eq!(last["run"]["result"], "failed");
+    assert_same(&before, &service.state(), &all);
+    assert_eq!(service.running_version(), version, "{all}");
+}
+
 /// As in `ck upgrade | head -1`.
 #[test]
 fn upgrade_whole_goes_on_when_nobody_reads_its_output_any_more() {

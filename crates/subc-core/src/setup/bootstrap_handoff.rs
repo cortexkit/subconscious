@@ -87,6 +87,13 @@ fn continue_install(
     let inspect = || installed::inspect(root, refusal).map_err(Failure::NoChange);
     let mut found = inspect()?;
     if found == (Installed::Replace { unfinished: true }) {
+        if let PlatformObservation::Supported(target @ super::AlphaTarget::DarwinX64) =
+            PlatformObservation::current()
+        {
+            let index =
+                super::bootstrap_index::fetch(allow_test_source).map_err(Failure::NoChange)?;
+            super::intel::check_bootstrap(&index, target, true).map_err(Failure::NoChange)?;
+        }
         recover(root).map_err(|error| match error.class() {
             BootstrapErrorClass::SetupRunning => Failure::NoChange(error),
             _ => Failure::Partial(error),

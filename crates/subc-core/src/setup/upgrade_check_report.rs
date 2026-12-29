@@ -26,6 +26,7 @@ use super::{
         app_state, discover_snapshot_with_catalog, inventory_string, load_current_inventory,
         ownership_outcomes,
     },
+    upgrade_service::{replacement_refusal, UNMANAGED_SERVICE},
     waiting_app::{self, APP_NEEDS_NEWER_SYSTEM},
     Component, IndexReleaseSource, MacosTooOld, ManagedUpgradeTarget, PlanOutcome,
     PlatformObservation, UpdateCache, UpdateCheckError, UpgradeOperation, UpgradePlan,
@@ -40,6 +41,7 @@ pub async fn check_upgrade_report(
     executable: Result<PathBuf, String>,
     catalog: &[CatalogEntry],
     roster: impl Future<Output = Result<BTreeSet<String>, String>>,
+    running_build: impl Future<Output = Option<serde_json::Value>>,
 ) -> UpgradeCheckReport {
     let now_ms = super::upgrade_backup::now_ms();
     let mut report = UpgradeCheckReport {
@@ -136,6 +138,22 @@ pub async fn check_upgrade_report(
         index.as_ref().map(|index| &index.index),
     );
     let plan = super::plan_upgrade(&observed);
+    if let Some(detail) = replacement_refusal(&plan, &discovered, running_build).await {
+        tracing::debug!(%detail, "service replacement refused");
+        let (sentence, cause) =
+            super::upgrade_preview::plan_error_description(UNMANAGED_SERVICE, &detail);
+        let mut report = unavailable(report, UNMANAGED_SERVICE, sentence.into_owned());
+        if let Some(reason) = &mut report.index.reason {
+            reason
+                .extra
+                .insert("retry".into(), serde_json::Value::Bool(false));
+            reason.extra.insert(
+                "causes".into(),
+                crate::causes::wire(&crate::causes::one(cause.with_started("no"))),
+            );
+        }
+        return report;
+    }
     match describe_plan(&plan, &observed, &discovered, &metadata, index.as_ref()) {
         Ok(planned) => {
             report.updates = planned.updates;

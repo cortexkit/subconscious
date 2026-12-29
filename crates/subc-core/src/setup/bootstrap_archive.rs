@@ -115,6 +115,7 @@ fn fetch_for_target(
         .map_err(|error| BootstrapError::from_io(error.to_string(), &error))?;
 
     let index = source.fetch_index()?;
+    super::intel::check_bootstrap(&index, target, true)?;
     let selected = select(&index, target, bootstrap_version)?;
     let app = Component::AlfonsoDesktop.label();
     let lists_app = index
@@ -282,6 +283,7 @@ fn select(
     }
     let (binaries, root_name) = match target {
         AlphaTarget::DarwinArm64 => (core.assets.darwin_arm64, "ck"),
+        AlphaTarget::DarwinX64 => (core.assets.darwin_x64, "ck"),
         AlphaTarget::LinuxX64 => (core.assets.linux_x64, "ck"),
         AlphaTarget::LinuxArm64 => (core.assets.linux_arm64, "ck"),
         AlphaTarget::WindowsX64 => (core.assets.windows_x64, "ck.exe"),
@@ -357,6 +359,7 @@ struct SelectionCore {
 #[serde(rename_all = "kebab-case")]
 struct TargetAssets {
     darwin_arm64: Option<CkAsset>,
+    darwin_x64: Option<CkAsset>,
     linux_x64: Option<CkAsset>,
     linux_arm64: Option<CkAsset>,
     windows_x64: Option<CkAsset>,

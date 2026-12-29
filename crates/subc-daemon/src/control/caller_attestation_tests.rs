@@ -18,6 +18,8 @@ use subc_protocol::peer::CALLER_ATTESTATION_CAPABILITY;
 
 const OPEN_CORR: u64 = 41;
 
+#[path = "caller_attestation_wait_tests.rs"]
+mod attestation_wait;
 #[path = "first_party_mark_tests.rs"]
 mod first_party_mark;
 #[path = "settings_credentials_tests.rs"]

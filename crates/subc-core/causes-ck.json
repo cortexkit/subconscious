@@ -333,6 +333,23 @@
       "about": "The records on this computer could not be read before joining. Wait a moment and try again."
     },
     {
+      "code": "core_update_incomplete",
+      "group": "update",
+      "about": "The CortexKit service is updated, but the ck command still has the old version. Start the update again to finish it.",
+      "values": [
+        {
+          "name": "not_updated",
+          "type": "names",
+          "optional": true
+        },
+        {
+          "name": "updated",
+          "type": "names",
+          "optional": true
+        }
+      ]
+    },
+    {
       "code": "daemon_busy",
       "group": "wait",
       "about": "The service was running but did not answer in time. Wait a moment and try again."
@@ -873,6 +890,22 @@
       "code": "installer_too_new",
       "group": "wait",
       "about": "The available release is older than this installer can use. Try again later."
+    },
+    {
+      "code": "intel_local_ai_unavailable",
+      "group": "provider",
+      "about": "The Local AI Engine needs a Mac with Apple silicon. Search finds words here, and speech goes to a provider."
+    },
+    {
+      "code": "intel_packages_pending",
+      "group": "provider",
+      "about": "CortexKit for Intel Macs is coming, but some parts do not have downloads yet.",
+      "values": [
+        {
+          "name": "parts",
+          "type": "names"
+        }
+      ]
     },
     {
       "code": "interrupted",
@@ -2214,6 +2247,11 @@
       "code": "safety_level_unavailable",
       "group": "permission",
       "about": "The safety level could not be changed from here. Make the change from an app that can ask for confirmation."
+    },
+    {
+      "code": "service_not_installed_by_setup",
+      "group": "update",
+      "about": "CortexKit Setup did not install this service, so ck cannot update it. Starting the update again will not help."
     },
     {
       "code": "service_not_loaded",

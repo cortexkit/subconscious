@@ -19,6 +19,7 @@ pub(in super::super) async fn run(subc: Option<&Path>, json: bool) -> Result<(),
         running_executable().map_err(|error| error.to_string()),
         &catalog,
         fetch_supervised_roster_quiet(subc),
+        async { super::planning::running_build(discover_connection_file_quiet(subc)).await },
     )
     .await;
     let mut stdout = std::io::stdout().lock();

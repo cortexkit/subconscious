@@ -421,6 +421,7 @@ fn plain_plan_error_sentence(code: &str, detail: &str) -> Cow<'static, str> {
             "An update hasn't been published for this system yet. Try again later."
         }
         "discovery_failed" => "The records of this installation couldn't be read.",
+        super::upgrade_service::UNMANAGED_SERVICE => super::upgrade_service::UNMANAGED_SENTENCE,
         _ => "No safe update plan could be made for this installation. Nothing was changed.",
     };
     sentence.into()
@@ -462,7 +463,10 @@ pub fn answer(
 /// The `error` member of a dry run whose `plan` is null.
 pub fn plan_error(code: &str, detail: &str) -> Value {
     let (sentence, cause) = plan_error_description(code, detail);
-    let fields = json!({"code": code, "sentence": sentence});
+    let mut fields = json!({"code": code, "sentence": sentence});
+    if code == super::upgrade_service::UNMANAGED_SERVICE {
+        fields["retry"] = json!(false);
+    }
     crate::causes::one(cause).add_to_object(Some(fields))
 }
 
@@ -496,6 +500,7 @@ fn plan_error_cause(code: &str) -> cortexkit_causes::Cause {
         "unsupported_platform" => words::COMPUTER_NOT_SUPPORTED,
         "release_incomplete" => words::RELEASE_NOT_PUBLISHED,
         "discovery_failed" => words::INSTALL_RECORDS_UNREADABLE,
+        super::upgrade_service::UNMANAGED_SERVICE => words::SERVICE_NOT_INSTALLED_BY_SETUP,
         // A new release-check code may be returned by a newer service.
         _ => words::UPDATE_PLAN_NOT_POSSIBLE,
     })

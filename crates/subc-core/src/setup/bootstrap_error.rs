@@ -25,6 +25,8 @@ pub enum BootstrapErrorClass {
     NoSpace,
     CannotWrite,
     UnsupportedComputer,
+    IntelPackagesPending,
+    IntelLocalAiUnavailable,
     OtherCk,
     OtherApp,
     /// Another installer command holds the install lock.
@@ -39,6 +41,7 @@ pub struct BootstrapError {
     class: BootstrapErrorClass,
     detail: String,
     folder: Option<String>,
+    pending_parts: Vec<&'static str>,
     clock: Option<ClockWrong>,
 }
 
@@ -48,7 +51,16 @@ impl BootstrapError {
             class,
             detail: detail.into(),
             folder: None,
+            pending_parts: Vec::new(),
             clock: None,
+        }
+    }
+
+    pub(super) fn intel_pending(parts: Vec<&'static str>) -> Self {
+        Self {
+            detail: parts.join(", "),
+            pending_parts: parts,
+            ..Self::new(BootstrapErrorClass::IntelPackagesPending, "")
         }
     }
 
@@ -133,6 +145,8 @@ impl BootstrapError {
             BootstrapErrorClass::NoSpace => "no_space",
             BootstrapErrorClass::CannotWrite => "cannot_write",
             BootstrapErrorClass::UnsupportedComputer => "unsupported_computer",
+            BootstrapErrorClass::IntelPackagesPending => "intel_packages_pending",
+            BootstrapErrorClass::IntelLocalAiUnavailable => "intel_local_ai_unavailable",
             BootstrapErrorClass::OtherCk => "other_ck",
             BootstrapErrorClass::OtherApp => "other_app",
             BootstrapErrorClass::SetupRunning => "setup_running",
@@ -142,7 +156,7 @@ impl BootstrapError {
         }
     }
 
-    pub(super) fn cause(&self) -> cortexkit_causes::Cause {
+    pub fn cause(&self) -> cortexkit_causes::Cause {
         if let Some(clock) = &self.clock {
             return clock.cause();
         }
@@ -155,12 +169,26 @@ impl BootstrapError {
             Class::NoSpace => words::DISK_TOO_FULL,
             Class::CannotWrite => words::FILES_NOT_SAVED,
             Class::UnsupportedComputer => words::COMPUTER_NOT_SUPPORTED,
+            Class::IntelPackagesPending => words::INTEL_PACKAGES_PENDING,
+            Class::IntelLocalAiUnavailable => words::INTEL_LOCAL_AI_UNAVAILABLE,
             Class::OtherCk => words::OTHER_CK_IN_THE_WAY,
             Class::OtherApp => words::OTHER_APP_IN_THE_WAY,
             Class::SetupRunning => words::OTHER_INSTALLER_RUNNING,
             Class::UnknownFiles => words::FOLDER_HAS_UNKNOWN_FILES,
             Class::SetupUnavailable => words::SETUP_DID_NOT_START,
         });
+        if self.class == Class::IntelPackagesPending {
+            return cause.with_value(
+                "parts",
+                cortexkit_causes::Value::names(
+                    self.pending_parts
+                        .iter()
+                        .copied()
+                        .take(cortexkit_causes::MAX_NAMES),
+                    self.pending_parts.len() as u64,
+                ),
+            );
+        }
         if let Some(folder) = self.folder.as_deref() {
             let named = cause
                 .clone()
@@ -173,6 +201,9 @@ impl BootstrapError {
     }
 
     pub fn sentence(&self) -> Cow<'static, str> {
+        if self.class == BootstrapErrorClass::IntelPackagesPending {
+            return super::intel::pending_sentence(&self.detail).into();
+        }
         if let Some(clock) = &self.clock {
             return clock.sentence().into();
         }
@@ -210,6 +241,8 @@ impl BootstrapError {
             BootstrapErrorClass::UnsupportedComputer => {
                 "CortexKit doesn't run on this kind of computer yet."
             }
+            BootstrapErrorClass::IntelPackagesPending => unreachable!("pending parts are named"),
+            BootstrapErrorClass::IntelLocalAiUnavailable => super::intel::ENGINE_NOT_AVAILABLE,
             BootstrapErrorClass::OtherCk => {
                 "A program named ck that CortexKit didn't install is in the way. Move it aside, then try again. Setup changed nothing."
             }

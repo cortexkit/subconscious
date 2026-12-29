@@ -1,4 +1,4 @@
 # Path, counted lines, reason. Lower a pin when the file shrinks; remove it below 5000.
 # Raising a pin breaks the rule and needs a maintainer's explicit approval in review.
-crates/subc-client-rs/src/consumer.rs 7125 Rust client consumer; split by responsibility when next worked in
+crates/subc-client-rs/src/consumer.rs 7122 Rust client consumer; split by responsibility when next worked in
 crates/subc-mcp/src/main.rs 5974 MCP server entry point; split by operation

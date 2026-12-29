@@ -325,7 +325,7 @@ fn planned_components(observed: &SetupObserved, request: &SetupRequest) -> BTree
             .installation_parts
             .as_ref()
             .is_some_and(|parts| parts.own_apps_only())
-        && observed.listed_synapse_is_known_unsupported
+        && (observed.listed_synapse_is_known_unsupported || super::intel::engine_omitted(observed))
         && !observed.is_installed_for_selection(Component::Synapse)
     {
         selected.remove(&Component::Synapse);
@@ -356,6 +356,14 @@ fn plan_setup_with_text(
 
     if request.uninstall {
         return plan_uninstall(observed, plan);
+    }
+
+    if let Some(refusal) =
+        super::intel::plan_refusal(observed, request, |part| needs_placement(observed, part))
+    {
+        plan.permission_repair = false;
+        plan.outcomes.push(refusal);
+        return plan;
     }
 
     if request

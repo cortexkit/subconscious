@@ -29,9 +29,12 @@ pub(super) fn loopback(local: SocketAddr, peer: SocketAddr) -> Option<bool> {
 
 fn inspect(pid: u32) -> Option<bool> {
     let dir = format!("/proc/{pid}");
-    let nnp = fs::read_to_string(format!("{dir}/status"))
-        .ok()
-        .and_then(|status| no_new_privs(&status));
+    let flag = |of: &str| {
+        fs::read_to_string(format!("/proc/{of}/status"))
+            .ok()
+            .and_then(|status| no_new_privs(&status))
+    };
+    let nnp = telling_flag(flag(&pid.to_string()), flag("self"));
     // Landlock can confine a command without putting it in a new namespace.
     if nnp == Some(true) {
         return Some(true);
@@ -50,6 +53,13 @@ fn inspect(pid: u32) -> Option<bool> {
     // An unreadable signal must not turn into evidence that there is no sandbox.
     (nnp == Some(false) && cgroup == Some(false) && user == Some(false) && mount == Some(false))
         .then_some(false)
+}
+
+/// The peer's `NoNewPrivs`, where it says something about the peer. In a hardened
+/// container every process has it, the daemon too. The flag is then no sign of a
+/// sandbox, and since Landlock leaves no other one, its absence can't be known.
+fn telling_flag(peer: Option<bool>, own: Option<bool>) -> Option<bool> {
+    peer.filter(|&set| !set || own == Some(false))
 }
 
 fn different_namespace(dir: &str, namespace: &str) -> Option<bool> {
@@ -91,6 +101,15 @@ fn command_cgroup(groups: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confinement_flag_says_nothing_where_the_daemon_has_it_too() {
+        assert_eq!(telling_flag(Some(true), Some(false)), Some(true));
+        assert_eq!(telling_flag(Some(true), Some(true)), None);
+        assert_eq!(telling_flag(Some(true), None), None);
+        assert_eq!(telling_flag(Some(false), Some(true)), Some(false));
+        assert_eq!(telling_flag(None, Some(false)), None);
+    }
 
     #[test]
     fn confinement_cgroup_needs_an_exact_path_component() {

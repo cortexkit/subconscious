@@ -8,7 +8,10 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 
@@ -34,6 +37,7 @@ struct Module {
     id: String,
     upgrade_fixture: Option<String>,
     resumed: Arc<Notify>,
+    resume_health: Arc<AtomicBool>,
 }
 
 impl Module {
@@ -49,8 +53,12 @@ impl Module {
     fn e2e_carried(&self) -> bool {
         matches!(
             self.upgrade_fixture.as_deref(),
-            Some("e2e-carry" | "release-carry")
+            Some("e2e-carry" | "release-carry" | "release-attestation")
         )
+    }
+
+    fn tests_attestation_wait(&self) -> bool {
+        self.upgrade_fixture.as_deref() == Some("release-attestation")
     }
 
     fn look_for_helper(&self) {
@@ -75,6 +83,9 @@ impl Module {
         .await
         .unwrap_or_else(|_| panic!("{phase}: local consumer connection timed out"))
         .unwrap_or_else(|error| panic!("{phase}: local consumer connection failed: {error}"));
+        if self.tests_attestation_wait() && phase == "reconnected" {
+            self.event(json!({"event": "reconnected_opening"}));
+        }
         let payload = phase.as_bytes();
         let reply = consumer
             .call(
@@ -84,7 +95,11 @@ impl Module {
                 BindIdentity::new(phase, "live-upgrade"),
                 payload.to_vec(),
                 CallOptions {
-                    timeout: stage_timeout,
+                    timeout: if self.tests_attestation_wait() {
+                        Duration::from_secs(8)
+                    } else {
+                        stage_timeout
+                    },
                     ..Default::default()
                 },
             )
@@ -195,6 +210,9 @@ impl ModuleHandler for Module {
     }
 
     async fn on_connection_end(&self, end: ConnectionEnd) {
+        if self.tests_attestation_wait() {
+            self.resume_health.store(true, Ordering::Release);
+        }
         if self.e2e_carried() || self.upgrade_fixture.as_deref() == Some("slow-stop") {
             self.event(
                 json!({"event":"connection_end", "reason":end.as_str(), "pid":std::process::id()}),
@@ -221,6 +239,16 @@ impl ModuleHandler for Module {
     }
 
     async fn health(&self) -> subc_client_rs::HealthReport {
+        let hold = self.root.join("hold-resume-health");
+        if self.tests_attestation_wait()
+            && self.resume_health.load(Ordering::Acquire)
+            && hold.exists()
+        {
+            self.event(json!({"event": "health_held"}));
+            while hold.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
         machine_copy::health(&self.root, &self.id)
     }
 
@@ -228,6 +256,7 @@ impl ModuleHandler for Module {
         self.event(json!({
             "event":"bind", "principal":request.principal, "identity":request.identity,
             "claim":request.peer.caller.as_ref().map(|caller| &caller.claim),
+            "caller": request.peer.caller,
         }));
         if self.retains_nonce_consumer()
             && !matches!(&request.principal, Some(Principal::Reserved { module_id }) if module_id == &self.id)
@@ -300,6 +329,7 @@ async fn run() {
         }
     }
     let upgrade_fixture = std::env::var("CHANNEL_MODULE_UPGRADE_FIXTURE").ok();
+    let attestation_wait = upgrade_fixture.as_deref() == Some("release-attestation");
     let channel_nonce_consumer = upgrade_fixture.as_deref() == Some("channel-nonce-consumer");
     if channel_nonce_consumer {
         assert!(std::env::var_os("SUBC_REGISTRATION_FD").is_some());
@@ -311,30 +341,34 @@ async fn run() {
     );
     let manifest = if matches!(
         upgrade_fixture.as_deref(),
-        Some("release-carry" | "own-code")
+        Some("release-carry" | "release-attestation" | "own-code")
     ) {
         manifest.hosts_third_party_code(false).ready(true)
     } else {
         manifest
     };
-    let manifest = manifest
-        .provides(vec![ProviderRole::ToolProvider {
-            tools: vec![],
-            identity_scope: vec![],
-            concurrency: Concurrency::ModuleManaged,
-            emits_push: false,
-            sub_supervises: false,
-        }])
-        .capabilities(
-            (upgrade_fixture.as_deref() == Some("nonce-consumer")).then(|| {
-                CapabilityDeclarations {
-                    provides: vec![CALLER_ATTESTATION_CAPABILITY.into()],
-                    requires: vec![],
-                    must_never_reach: vec![],
-                }
-            }),
-        )
-        .build();
+    let manifest =
+        manifest
+            .provides(vec![ProviderRole::ToolProvider {
+                tools: vec![],
+                identity_scope: vec![],
+                concurrency: Concurrency::ModuleManaged,
+                emits_push: false,
+                sub_supervises: false,
+            }])
+            .capabilities(
+                (attestation_wait || upgrade_fixture.as_deref() == Some("nonce-consumer")).then(
+                    || CapabilityDeclarations {
+                        provides: vec![CALLER_ATTESTATION_CAPABILITY.into()],
+                        requires: vec![],
+                        must_never_reach: vec![],
+                    },
+                ),
+            )
+            .provider_declarations(attestation_wait.then(|| {
+                serde_json::from_value(json!({(id.clone()): {"items": ["test"]}})).unwrap()
+            }))
+            .build();
     let live_upgrade = channel_nonce_consumer
         || matches!(
             upgrade_fixture.as_deref(),
@@ -345,6 +379,7 @@ async fn run() {
                     | "helper-beside"
                     | "nonce-consumer"
                     | "release-carry"
+                    | "release-attestation"
             )
         );
     let module = Module {
@@ -352,6 +387,7 @@ async fn run() {
         id: id.clone(),
         upgrade_fixture: upgrade_fixture.clone(),
         resumed: Arc::new(Notify::new()),
+        resume_health: Arc::new(AtomicBool::new(false)),
     };
     module.look_for_helper();
     let (handle, serving) = ServeOptions::default()

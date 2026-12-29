@@ -1967,7 +1967,7 @@ impl SystemUpgradeBackend {
             return prepared.map_err(|error| error.to_string());
         }
         // On macOS an app needs system tools, and every program can come in one.
-        if self.platform == AlphaTarget::DarwinArm64 {
+        if self.platform.is_macos() {
             super::upgrade_assets::prepare_upgrade_asset_with_runner(
                 &mut self.assets,
                 target,

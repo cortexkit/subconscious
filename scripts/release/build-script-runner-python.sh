@@ -17,7 +17,7 @@
 # itself runs with CK_BUILD_PYTHON (default: python on PATH), any Python 3.10 or newer.
 #
 # --sign (macOS only) signs the binary with the hardened runtime and no entitlements, checks the
-# signature, and runs the signed copy. DEVELOPER_ID_APPLICATION_IDENTITY=- signs ad hoc, as CI
+# signature, and runs the signed copy on native builds. DEVELOPER_ID_APPLICATION_IDENTITY=- signs ad hoc, as CI
 # does; otherwise the identity comes from macos-sign-notarize.sh's own resolution.
 #
 # --test then runs the runner's tests against the same build.
@@ -179,7 +179,9 @@ if [[ "$sign" == --sign ]]; then
   # needs no entitlement; any entitlement here would be a signing mistake.
   entitlements="$(codesign -d --entitlements :- "$binary" 2>/dev/null || true)"
   [[ -z "$entitlements" ]] || fail "refusing signed runner: it carries entitlements: $entitlements"
-  "$root/$crate/tests/smoke-signed.sh" "$binary" "$CK_PYTHON_HOST"
+  if [[ "$host" == "$target" ]]; then
+    "$root/$crate/tests/smoke-signed.sh" "$binary" "$CK_PYTHON_HOST"
+  fi
 fi
 
 if [[ "$test" == --test ]]; then

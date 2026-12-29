@@ -575,21 +575,27 @@ pub(in crate::setup) fn daemon_build(value: &serde_json::Value) -> Result<Build,
 }
 
 pub(in crate::setup) fn installed_daemon_build(path: &Path) -> Result<Build, String> {
-    let output = crate::setup::components::run_probe_tolerating_text_busy(
+    daemon_build(&offline_daemon_build(
         path,
-        "--build-info",
-        crate::setup::components::ProbeSubject::PlacedBySetup,
-    )
-    .map_err(|error| format!("could not read build from {}: {error}", path.display()))?;
+        super::super::components::ProbeSubject::PlacedBySetup,
+    )?)
+}
+
+pub(in crate::setup) fn offline_daemon_build(
+    path: &Path,
+    subject: super::super::components::ProbeSubject,
+) -> Result<serde_json::Value, String> {
+    let output =
+        crate::setup::components::run_probe_tolerating_text_busy(path, "--build-info", subject)
+            .map_err(|error| format!("could not read build from {}: {error}", path.display()))?;
     if !output.status.success() {
         return Err(format!(
             "{} did not report its offline build identity",
             path.display()
         ));
     }
-    let value = serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("invalid build identity from {}: {error}", path.display()))?;
-    daemon_build(&value)
+    serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("invalid build identity from {}: {error}", path.display()))
 }
 
 pub(in crate::setup) fn module_build(

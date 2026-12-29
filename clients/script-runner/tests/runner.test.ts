@@ -20,6 +20,10 @@ beforeAll(async () => {
   dir = mkdtempSync(resolve("target/scratch/runner-"));
   executable = join(dir, process.platform === "win32" ? "runner.exe" : "runner");
   writeFileSync(join(dir, "refused.cjs"), 'console.log("DEPENDENCY_EVALUATED"); module.exports = {};');
+  if (process.env.CK_TEST_COMPILED_RUNNER) {
+    executable = resolve(process.env.CK_TEST_COMPILED_RUNNER);
+    return;
+  }
   const build = Bun.spawn([process.execPath, "scripts/build.ts"], {
     env: { ...env, RUNNER_OUTFILE: executable }, stdout: "pipe", stderr: "pipe",
   });

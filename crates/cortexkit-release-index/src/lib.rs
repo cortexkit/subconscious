@@ -111,8 +111,27 @@ fn deserialize_present_string<'de, D: serde::Deserializer<'de>>(
 
 /// The release target label for this host, if it is supported by setup.
 pub fn current_target() -> Option<&'static str> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    let mac_has_arm64 = *MAC_HAS_ARM64.get_or_init(|| {
+        std::process::Command::new("/usr/sbin/sysctl")
+            .args(["-n", "hw.optional.arm64"])
+            .output()
+            .is_ok_and(|output| output.status.success() && output.stdout.trim_ascii() == b"1")
+    });
+    #[cfg(not(all(target_os = "macos", target_arch = "x86_64")))]
+    let mac_has_arm64 = false;
+    target_for(std::env::consts::OS, std::env::consts::ARCH, mac_has_arm64)
+}
+
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+static MAC_HAS_ARM64: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+fn target_for(os: &str, process_arch: &str, mac_has_arm64: bool) -> Option<&'static str> {
+    match (os, process_arch) {
         ("macos", "aarch64") => Some("darwin-arm64"),
+        // Rosetta runs an x86_64 process on a Mac that needs arm64 packages.
+        ("macos", "x86_64") if mac_has_arm64 => Some("darwin-arm64"),
+        ("macos", "x86_64") => Some("darwin-x64"),
         ("linux", "x86_64") => Some("linux-x64"),
         ("linux", "aarch64") => Some("linux-arm64"),
         ("windows", "x86_64") => Some("windows-x64"),

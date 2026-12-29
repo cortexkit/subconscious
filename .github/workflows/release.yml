@@ -628,7 +628,7 @@ jobs:
   # The two script runners aren't among these parts: their builds sign what they embed, so
   # they stay in the job that has the certificate.
   macos-parts:
-    name: Build ${{ matrix.part }} (darwin-arm64)
+    name: Build ${{ matrix.part }} (darwin-${{ matrix.arch }})
     if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     permissions:
@@ -636,21 +636,33 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        arch: [arm64, x64]
         # test-ck is only for rehearsals: a ck that can read a test release index.
         part: ${{ fromJSON(inputs.candidate && '["programs", "engine"]' || '["programs", "engine", "test-ck"]') }}
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+            goarch: arm64
+          - arch: x64
+            target: x86_64-apple-darwin
+            goarch: amd64
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: ${{ matrix.target }}
 
       - name: Build release binaries
         if: ${{ matrix.part == 'programs' }}
-        run: cargo build --release --locked -p subc-core -p subc-mcp -p ck-nats-server -p ck-bus -p ck-menu -p mcp-stdio-adapter --bin ck --bin ck-subc --bin ck-subc-mcp --bin ck-nats-server --bin ck-bus --bin ck-menu --bin ck-mcp-stdio-adapter --bin ck-sandbox-launch
+        run: cargo build --release --locked --target ${{ matrix.target }} -p subc-core -p subc-mcp -p ck-nats-server -p ck-bus -p ck-menu -p mcp-stdio-adapter --bin ck --bin ck-subc --bin ck-subc-mcp --bin ck-nats-server --bin ck-bus --bin ck-menu --bin ck-mcp-stdio-adapter --bin ck-sandbox-launch
 
       - name: Keep the built files
         if: ${{ matrix.part == 'programs' }}
         run: |
+          mkdir -p target/release
+          cp target/${{ matrix.target }}/release/{ck,ck-subc,ck-subc-mcp,ck-nats-server,ck-bus,ck-menu,ck-mcp-stdio-adapter,ck-sandbox-launch} target/release/
           tar -czf part.tar.gz \
             target/release/{ck,ck-subc,ck-subc-mcp,ck-nats-server,ck-bus,ck-menu,ck-mcp-stdio-adapter,ck-sandbox-launch}
 
@@ -658,7 +670,7 @@ jobs:
         if: ${{ matrix.part == 'engine' }}
         env:
           GOOS: darwin
-          GOARCH: arm64
+          GOARCH: ${{ matrix.goarch }}
         run: bash scripts/go-toolchain.sh bash scripts/build-nats-engine.sh target/release/ck-nats-engine
 
       - name: Keep the built files
@@ -671,14 +683,16 @@ jobs:
       - name: Build test-support ck
         if: ${{ matrix.part == 'test-ck' }}
         run: |
-          cargo build --release --locked --target-dir target/rehearsal -p subc-core --bin ck-under-test --features test-support
+          cargo build --release --locked --target ${{ matrix.target }} --target-dir target/rehearsal -p subc-core --bin ck-under-test --features test-support
+          mkdir -p target/rehearsal/release
+          cp target/rehearsal/${{ matrix.target }}/release/ck-under-test target/rehearsal/release/
           tar -czf part.tar.gz \
             target/rehearsal/release/ck-under-test
 
       - name: Upload what this part built
         uses: actions/upload-artifact@v4
         with:
-          name: subc-core-part-darwin-arm64-${{ matrix.part }}
+          name: subc-core-part-darwin-${{ matrix.arch }}-${{ matrix.part }}
           path: part.tar.gz
           if-no-files-found: error
           compression-level: 0
@@ -689,8 +703,7 @@ jobs:
 
   macos-binaries:
     name: >-
-      ${{ inputs.candidate && 'Signed and notarized subconscious archives (darwin-arm64)' ||
-      'Signed rehearsal archives (darwin-arm64)' }}
+      ${{ inputs.candidate && 'Signed and notarized subconscious archives' || 'Signed rehearsal archives' }} (darwin-${{ matrix.arch }})
     if: github.event_name == 'workflow_dispatch'
     needs: macos-parts
     # GitHub retires each pinned macOS image (macos-14 on 2 November 2026,
@@ -699,19 +712,29 @@ jobs:
     runs-on: macos-latest
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x64
+            target: x86_64-apple-darwin
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: ${{ matrix.target }}
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.12'
+          python-version: '3.13'
 
       - name: Download what the parts built
         uses: actions/download-artifact@v4
         with:
-          pattern: subc-core-part-darwin-arm64-*
+          pattern: subc-core-part-darwin-${{ matrix.arch }}-*
           path: parts
       - name: Put the built files where one build would leave them
         shell: bash
@@ -722,12 +745,14 @@ jobs:
       - name: Check that every Go module in the NATS engine has its license recorded
         run: >-
           bash scripts/go-toolchain.sh python scripts/release/check_nats_engine_licenses.py
-          check darwin arm64 target/release/ck-nats-engine
+          check darwin ${{ matrix.arch }} target/release/ck-nats-engine
 
       - name: Check that the built programs answer ck doctor
+        if: matrix.arch == 'arm64'
         run: python3 scripts/release/check_doctor_manifests.py target/release
 
       - name: Refuse to publish a service that recognises no released Alfonso
+        if: matrix.arch == 'arm64'
         run: >-
           python3 scripts/release/check_recognised_alfonso.py target/release/ck-subc
           ${{ !inputs.candidate && '--rehearsal' || '' }}
@@ -743,7 +768,7 @@ jobs:
 
       # Before signing: the apps carry this file, so their signatures must cover it.
       - name: Generate the third-party notices of every archive
-        run: python scripts/release/third_party_notices.py generate darwin arm64 target/release/notices
+        run: python scripts/release/third_party_notices.py generate darwin ${{ matrix.arch }} target/release/notices
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -805,6 +830,8 @@ jobs:
 
       - name: Sign and package macOS archives (notarize candidates only)
         env:
+          MACOS_ARCH: ${{ matrix.arch }}
+          RUST_TARGET: ${{ matrix.target }}
           MACOS_DAEMON_PROFILE_B64: ${{ secrets.MACOS_DAEMON_PROFILE_B64 }}
           CANDIDATE: ${{ inputs.candidate }}
           APP_STORE_CONNECT_API_KEY_PATH: ${{ inputs.candidate && format('{0}/AuthKey_{1}.p8', runner.temp, secrets.APP_STORE_CONNECT_API_KEY_ID) || '' }}
@@ -828,11 +855,16 @@ jobs:
               base64.b64decode(os.environ["MACOS_DAEMON_PROFILE_B64"], validate=True)
           )
           PY
+          if [ "$MACOS_ARCH" = x64 ]; then
+            # The Intel job checks the finished archives without using Rosetta.
+            CK_PYTHON_HOST="$(command -v python3)"
+            export CK_RELEASE_CROSS_MACOS=1 CK_PYTHON_HOST
+          fi
           identity=$(bash scripts/release/macos-sign-notarize.sh target/release dist --print-identity)
-          DEVELOPER_ID_APPLICATION_IDENTITY="$identity" bash scripts/release/build-script-runner.sh aarch64-apple-darwin darwin arm64
-          DEVELOPER_ID_APPLICATION_IDENTITY="$identity" bash scripts/release/build-script-runner-python.sh aarch64-apple-darwin --sign
-          cp target/aarch64-apple-darwin/release/ck-script-runner-bun target/release/
-          cp target/aarch64-apple-darwin/release/ck-script-runner-python target/release/
+          DEVELOPER_ID_APPLICATION_IDENTITY="$identity" bash scripts/release/build-script-runner.sh "$RUST_TARGET" darwin "$MACOS_ARCH"
+          DEVELOPER_ID_APPLICATION_IDENTITY="$identity" bash scripts/release/build-script-runner-python.sh "$RUST_TARGET" --sign
+          cp "target/$RUST_TARGET/release/ck-script-runner-bun" target/release/
+          cp "target/$RUST_TARGET/release/ck-script-runner-python" target/release/
           # Keep the Developer ID signature and entitlements for ck setup,
           # without sending rehearsal binaries to Apple's notary service.
           if [ "$CANDIDATE" = true ]; then
@@ -842,13 +874,13 @@ jobs:
           fi
 
       - name: Check the third-party notices inside every finished archive
-        run: python scripts/release/third_party_notices.py check darwin arm64 dist
+        run: python scripts/release/third_party_notices.py check darwin ${{ matrix.arch }} dist
 
       - name: Upload candidate archives and digests
         if: inputs.candidate
         uses: actions/upload-artifact@v4
         with:
-          name: subc-core-candidate-darwin-arm64
+          name: subc-core-candidate-darwin-${{ matrix.arch }}
           path: dist/
           if-no-files-found: error
           compression-level: 0
@@ -861,7 +893,7 @@ jobs:
         if: ${{ !inputs.candidate }}
         uses: actions/upload-artifact@v4
         with:
-          name: subc-core-rehearsal-darwin-arm64
+          name: subc-core-rehearsal-darwin-${{ matrix.arch }}
           path: dist/
           if-no-files-found: error
           compression-level: 0
@@ -875,26 +907,46 @@ jobs:
           mv target/rehearsal/release/ck-under-test target/rehearsal/release/ck
           identity=$(bash scripts/release/macos-sign-notarize.sh target/rehearsal/release dist --print-identity)
           codesign --force --options runtime --timestamp --identifier ck --sign "$identity" target/rehearsal/release/ck
-          zip -q -j ck-test-support-darwin-arm64.zip target/rehearsal/release/ck
+          zip -q -j ck-test-support-darwin-${{ matrix.arch }}.zip target/rehearsal/release/ck
 
       - name: Upload test-support ck
         if: ${{ !inputs.candidate }}
         uses: actions/upload-artifact@v4
         with:
-          name: ck-test-support-darwin-arm64
-          path: ck-test-support-darwin-arm64.zip
+          name: ck-test-support-darwin-${{ matrix.arch }}
+          path: ck-test-support-darwin-${{ matrix.arch }}.zip
           if-no-files-found: error
           compression-level: 0
           # Rehearsal builds are signed but unpublished; keep them only long
           # enough to stage a test index.
           retention-days: 7
 
+  macos-intel-archives:
+    name: Start the finished Intel Mac archives
+    if: github.event_name == 'workflow_dispatch'
+    needs: macos-binaries
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          name: subc-core-${{ inputs.candidate && 'candidate' || 'rehearsal' }}-darwin-x64
+          path: dist
+      - name: Check signatures and start every program from its ZIP
+        run: bash scripts/release/check-macos-intel-archives.sh dist ${{ inputs.candidate && '--notarized' || '' }}
+
   # ck-aft is intentionally absent: its publication is a named cross-repository
   # dependency owned by the AFT repository's release lane.
   candidate-sums:
     name: Check the candidate's inventory and sum it up
     if: github.event_name == 'workflow_dispatch' && inputs.candidate
-    needs: [linux-binaries, windows-binaries, macos-binaries]
+    needs: [linux-binaries, windows-binaries, macos-binaries, macos-intel-archives]
     runs-on: ubuntu-latest
     permissions:
       contents: read

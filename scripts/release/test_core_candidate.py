@@ -134,7 +134,7 @@ class RunTests(Case):
             "status": "completed", "conclusion": "success", "head_sha": COMMIT,
             "repository": {"full_name": REPOSITORY}, "html_url": f"https://github.com/{REPOSITORY}/actions/runs/{RUN}",
         }
-        names = ["darwin-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64", "sums"]
+        names = ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64", "sums"]
         self.artifacts = [
             {"id": number, "name": f"subc-core-candidate-{name}", "expired": False} for number, name in enumerate(names, 1)
         ]
@@ -205,7 +205,7 @@ class RunTests(Case):
         self.assert_passes(*self.arguments())
 
     def test_an_incomplete_list_of_artifacts_is_refused(self):
-        self.assert_refused("only 6 were read", *self.arguments(total=101))
+        self.assert_refused("only 7 were read", *self.arguments(total=101))
 
 
 class CandidateCase(Case):
@@ -233,13 +233,13 @@ class FileTests(CandidateCase):
 
     def test_the_inventory_includes_both_cause_lists_and_their_sidecars(self):
         names = {name for files in rules.expected_files().values() for name in files}
-        # Eleven programs, one of them not for Windows, for five platforms, two pages and two cause lists.
-        self.assertEqual(len(names), 2 * (11 * 5 - 2 + 2 + 2))
+        # Eleven programs, one of them not for Windows, for six platforms, two pages and two cause lists.
+        self.assertEqual(len(names), 2 * (11 * 6 - 2 + 2 + 2))
         # The candidate run is the first to compare the two, an hour after the merge.
         packed = set(re.findall(r"causes-[a-z]+\.json", WORKFLOW.read_text()))
         self.assertEqual(packed, {name for name in names if name.startswith("causes-") and name.endswith(".json")})
         self.assertIn("causes-ck.json.sha256", rules.expected_files()["subc-core-candidate-linux-x64"])
-        for name in ("ck-darwin-arm64.zip", "ck-sandbox-launch-linux-arm64.zip.sha256", "module-ckbus.md"):
+        for name in ("ck-darwin-arm64.zip", "ck-darwin-x64.zip", "ck-sandbox-launch-linux-arm64.zip.sha256", "module-ckbus.md"):
             self.assertIn(name, names)
         self.assertNotIn("ck-sandbox-launch-windows-x64.zip", names)
 
@@ -251,7 +251,7 @@ class FileTests(CandidateCase):
         self.assertEqual(set(lines), {f"{sha(path.read_bytes())}  {path.name}" for path in paths})
 
     def test_a_complete_candidate_passes(self):
-        self.assertIn("114 files", self.assert_passes(*self.check()))
+        self.assertIn("136 files", self.assert_passes(*self.check()))
 
     def test_the_line_ending_of_a_windows_sidecar_is_accepted(self):
         self.write("subc-core-candidate-windows-x64", "ck-windows-x64.zip", b"x", "\r\n")
@@ -322,7 +322,7 @@ class DraftTests(CandidateCase):
         return "check-draft", self.json("assets.json", pages), self.sums
 
     def test_a_draft_with_every_file_passes(self):
-        self.assertIn("114 files of SHA256SUMS, 114 compared by digest.", self.assert_passes(*self.draft()))
+        self.assertIn("136 files of SHA256SUMS, 136 compared by digest.", self.assert_passes(*self.draft()))
 
     def test_a_draft_that_lacks_a_file_is_refused(self):
         # The last one is on the second page of GitHub's answer.
@@ -344,7 +344,7 @@ class DraftTests(CandidateCase):
     def test_a_file_without_a_digest_is_compared_by_name_and_counted(self):
         self.assets[0]["digest"] = None
         del self.assets[1]["digest"]
-        self.assertIn("112 compared by digest. GitHub gave no digest for 2.", self.assert_passes(*self.draft()))
+        self.assertIn("134 compared by digest. GitHub gave no digest for 2.", self.assert_passes(*self.draft()))
 
 
 class WorkflowTests(unittest.TestCase):
@@ -382,6 +382,19 @@ class WorkflowTests(unittest.TestCase):
             for name in re.findall(r"^          name: (subc-core-candidate-\S.*)$", job, re.M):
                 uploaded |= {name.replace("${{ matrix.arch }}", arch) for arch in arches or [""]}
         self.assertEqual(uploaded, {*rules.expected_files(), rules.SUMS_ARTIFACT})
+
+    def test_candidate_sums_wait_for_native_intel_archive_checks_but_not_test_suites(self):
+        parts = self.jobs["macos-parts"]
+        self.assertIn("runs-on: macos-latest", parts)
+        self.assertIn("target: x86_64-apple-darwin", parts)
+        self.assertIn("name: subc-core-part-darwin-${{ matrix.arch }}-${{ matrix.part }}", parts)
+        archives = self.jobs["macos-intel-archives"]
+        self.assertIn("needs: macos-binaries", archives)
+        self.assertIn("runs-on: macos-15-intel", archives)
+        self.assertIn("check-macos-intel-archives.sh", archives)
+        self.assertNotIn("macos-intel-tests", self.jobs)
+        self.assertRegex(self.jobs["candidate-sums"], r"needs: \[[^\n]*\bmacos-intel-archives\b")
+        self.assertNotIn("macos-intel-tests", self.jobs["candidate-sums"])
 
 
 class NotesTests(unittest.TestCase):

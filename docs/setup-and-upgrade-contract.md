@@ -311,6 +311,10 @@ operator repair.
 
 Installers get the list and files from `cortexkit.io`. The original GitHub
 release asset is the second way to download each file.
+Files are served at `https://cortexkit.io/releases/v1/files/<sha256>/<name>`;
+`GET` and `HEAD https://cortexkit.io/download/<name>` redirect to
+the Alfonso Setup archive for the Alfonso release in the public list, or to GitHub's latest
+download if no copy is available. Alfonso Setup archives are not part of the signed index.
 
 ### Kept index and first-party launches
 

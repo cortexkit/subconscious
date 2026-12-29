@@ -1013,10 +1013,67 @@ jobs:
       - name: Daemon library tests
         run: scripts/test-daemon-lib.sh --nextest
 
+  build-macos-intel:
+    name: Build (darwin-x64)
+    needs: find-tested-run
+    if: ${{ !cancelled() && needs.find-tested-run.outputs.run == '' }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: x86_64-apple-darwin
+      - name: Build the Intel programs on Apple silicon
+        run: >-
+          cargo build --locked --target x86_64-apple-darwin
+          -p subc-core -p subc-mcp -p ck-nats-server -p ck-bus -p ck-menu -p mcp-stdio-adapter
+          --bin ck --bin ck-subc --bin ck-subc-mcp --bin ck-nats-server --bin ck-bus --bin ck-menu --bin ck-mcp-stdio-adapter --bin ck-sandbox-launch
+      - name: Build the Intel NATS engine
+        env:
+          GOOS: darwin
+          GOARCH: amd64
+        run: bash scripts/go-toolchain.sh bash scripts/build-nats-engine.sh target/x86_64-apple-darwin/debug/ck-nats-engine
+      - name: Keep the executables and their file modes
+        run: |
+          cd target/x86_64-apple-darwin/debug
+          tar -czf "$RUNNER_TEMP/ck-intel.tar.gz" ck ck-subc ck-subc-mcp ck-nats-server ck-nats-engine ck-bus ck-menu ck-mcp-stdio-adapter ck-sandbox-launch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ck-intel-smoke
+          path: ${{ runner.temp }}/ck-intel.tar.gz
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 3
+
+  smoke-macos-intel:
+    name: Start (darwin-x64)
+    needs: build-macos-intel
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ck-intel-smoke
+      - name: Start the programs natively on macOS 15
+        run: |
+          mkdir programs
+          tar -xzf ck-intel.tar.gz -C programs
+          cd programs
+          export XDG_DATA_HOME="$RUNNER_TEMP/data" XDG_CONFIG_HOME="$RUNNER_TEMP/config" XDG_RUNTIME_DIR="$RUNNER_TEMP/run"
+          for program in ck ck-subc ck-subc-mcp ck-nats-server ck-nats-engine ck-bus ck-menu ck-mcp-stdio-adapter ck-sandbox-launch; do
+            test "$(lipo -archs "$program")" = x86_64
+            version=$("./$program" --version)
+            test -n "$version"
+            printf '%s: %s\n' "$program" "$version"
+          done
+
   test-verdict:
     name: Test verdict
     if: ${{ always() }}
-    needs: [find-tested-run, tested-before, lint, lint-macos, linux-system-tests, doc-tests, test-ubuntu, test-ubuntu-daemon, test-windows, test-windows-daemon, test-macos-daemon-lib]
+    needs: [find-tested-run, tested-before, lint, lint-macos, linux-system-tests, doc-tests, test-ubuntu, test-ubuntu-daemon, test-windows, test-windows-daemon, test-macos-daemon-lib, build-macos-intel, smoke-macos-intel]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

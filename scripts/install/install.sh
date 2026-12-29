@@ -187,16 +187,20 @@ fi
 case "$raw_os" in
   Darwin) os="darwin" ;;
   Linux) os="linux" ;;
-  *) refuse "unsupported-platform" "${raw_os}-${raw_arch}; supported tuples are darwin-arm64, linux-x64, linux-arm64, windows-x64, windows-arm64" ;;
+  *) refuse "unsupported-platform" "${raw_os}-${raw_arch}; supported tuples are darwin-arm64, darwin-x64, linux-x64, linux-arm64, windows-x64, windows-arm64" ;;
 esac
+# A terminal running under Rosetta reports x86_64; install for the hardware.
+if [[ "$os" == darwin && "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" == 1 ]]; then
+  raw_arch=arm64
+fi
 case "$raw_arch" in
   arm64|aarch64) arch="arm64" ;;
   x86_64|amd64) arch="x64" ;;
   *) arch="$raw_arch" ;;
 esac
 case "${os}-${arch}" in
-  darwin-arm64|linux-x64|linux-arm64) ;;
-  *) refuse "unsupported-platform" "${os}-${arch}; supported tuples are darwin-arm64, linux-x64, linux-arm64, windows-x64, windows-arm64" ;;
+  darwin-arm64|darwin-x64|linux-x64|linux-arm64) ;;
+  *) refuse "unsupported-platform" "${os}-${arch}; supported tuples are darwin-arm64, darwin-x64, linux-x64, linux-arm64, windows-x64, windows-arm64" ;;
 esac
 
 # ck checks this again. Here it saves the download. An answer that isn't a
@@ -311,7 +315,12 @@ ck_fields=$(awk -v target="${os}-${arch}" '
     print version
     print json_string(ck, "source_url")
   }
-' "$index_path") || refuse "release-incomplete" "ck asset for ${os}-${arch} is missing from $index_url"
+' "$index_path") || {
+  if [[ "$os-$arch" == darwin-x64 ]]; then
+    refuse "release-incomplete" "CortexKit for Intel Macs is coming, but the CortexKit command doesn't have a download yet."
+  fi
+  refuse "release-incomplete" "ck asset for ${os}-${arch} is missing from $index_url"
+}
 
 archive_url=$(printf '%s\n' "$ck_fields" | sed -n '1p')
 expected_digest=$(printf '%s\n' "$ck_fields" | sed -n '2p' | tr 'A-F' 'a-f')
@@ -384,6 +393,8 @@ check_profile "$profile_path"
 # ck places itself only from inside the temporary folder that TMPDIR names. On
 # macOS, mktemp may have made this one elsewhere, so TMPDIR has to follow it.
 if ! TMPDIR=$(dirname "$temp_dir") "$candidate" __install-bootstrap "$expected_digest" "$release_version"; then
+  # On Intel, ck can refuse before it changes anything. Its sentence says why.
+  if [[ "$os-$arch" == darwin-x64 ]]; then exit 1; fi
   refuse "placement-failed" "verified ck could not complete journaled placement"
 fi
 if ! (

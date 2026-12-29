@@ -563,7 +563,12 @@ on `RouteBindRequest.peer`, and the TypeScript SDK directly on `RouteBindRequest
   app under its platform policy. It records recognition, not permission to act
   on the person's behalf. See [Linux operator-app trust and limits](#linux-operator-app-trust-and-limits).
 - `caller` requires `caller-attestation/v1`. An absent or incomplete attestation
-  does not establish the opener as first-party. On binds to the vault, the
+  does not establish the opener as first-party. For a proven supervised caller,
+  the daemon can hold the open while registration and the first-party mark are
+  still pending, including after an in-place upgrade. If the latest health
+  probe answered without reporting ready, the daemon does not wait. It also
+  binds with the facts it has when the wait reaches its limit of up to five seconds.
+  On binds to the vault, the
   daemon also stamps `caller.settings_credentials` for a reserved module opener
   when settings approval is switched on (the configuration store has been
   stamped with `config.stamp`, see [control-plane.md](control-plane.md)). `refs` contains the sorted, unique
@@ -586,7 +591,8 @@ on `RouteBindRequest.peer`, and the TypeScript SDK directly on `RouteBindRequest
   another program or by letting its parent end. The daemon looks once, when the connection first opens a route to such a module.
   A check that does not finish within two seconds is `"unknown"`.
   - macOS: a Seatbelt profile applies to the process (`sandbox_check`).
-  - Linux: `NoNewPrivs: 1` is set on the process, it has another user or mount namespace than the daemon, or its cgroup path has an `aft.slice` component.
+  - Linux: `NoNewPrivs: 1` is set on the process and not on the daemon, it has another user or mount namespace than the daemon, or its cgroup path has an
+    `aft.slice` component. Where the daemon has the flag, too, as in a container started with `no-new-privileges`, a process that shows only the flag is `"unknown"`.
   - Windows: the process has an AppContainer token.
 
   `"no"` proves nothing about who started the program: a command that the person allowed outside the sandbox can be `"no"`, too.

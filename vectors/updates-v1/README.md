@@ -10,6 +10,7 @@ control operations.
 | `ck-mixed.json` | Update rows beside an unmanaged program at an uninstalled component's destination. Desktop is installed and current. |
 | `ck-index-stale.json` | The same installation after a successful report, with a stale signed index. App and unmanaged observations are unchanged. |
 | `ck-ownership-refused.json` | An unowned companion blocks the check before it fetches the index. |
+| `ck-service-not-installed-by-setup.json` | The signed list would replace the hand-built service. The check refuses before fetching any archives, with `retry: false`. |
 | `ck-held.json` | Basal is wholly held. Claustrum has both an update row and a held entry. |
 | `ck-current.json` | The installation, including Desktop, is current. No rows, but a digest is present. |
 | `ck-app-update.json` | A new version of the desktop app is listed. Its row finishes with `app_restart`. |
@@ -47,6 +48,9 @@ UPDATE_GOLDEN=1 cargo test -p subc-core --test updates_vectors updates_ck_vector
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- --exact control::updates::tests::vectors::updates_daemon_vectors_match_recordings
 (cd vectors/updates-v1 && sha256sum ck-*.json daemon-*.json daemon-*.jsonl > SHA256SUMS)
 ```
+
+Set `UPDATE_CK_GOLDEN_DIR` to an existing writable directory to record the CLI
+samples outside this directory.
 
 Without `UPDATE_GOLDEN=1` both tests record in two independent temporary roots,
 compare the bytes to each other and to the committed samples, and check the

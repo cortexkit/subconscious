@@ -330,6 +330,16 @@ impl SetupBackend {
         request: &SetupRequest,
         connection: Option<&Path>,
     ) -> Result<Self, String> {
+        Self::current_for_request_with_index(executable, request, connection, None)
+    }
+
+    #[doc(hidden)]
+    pub fn current_for_request_with_index(
+        executable: impl Into<PathBuf>,
+        request: &SetupRequest,
+        connection: Option<&Path>,
+        checked_index: Option<&super::SignedIndex>,
+    ) -> Result<Self, String> {
         // Opening the inventory can create lock files or recover an install.
         // Check the desktop session before either can happen.
         if RuntimePlatform::current() == RuntimePlatform::Macos
@@ -339,7 +349,7 @@ impl SetupBackend {
         {
             runtime::preflight_macos(&mut SystemCommandRunner)?;
         }
-        Self::current_with_connection(
+        let mut backend = Self::current_with_connection(
             executable,
             request.dry_run,
             !request.uninstall,
@@ -351,7 +361,11 @@ impl SetupBackend {
             } else {
                 Start::Ordinary
             },
-        )
+        )?;
+        if let Some(index) = checked_index {
+            backend.artifacts = backend.artifacts.with_setup_index(index.clone());
+        }
+        Ok(backend)
     }
 
     #[doc(hidden)]

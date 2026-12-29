@@ -123,7 +123,7 @@ fn expected(
     target: AlphaTarget,
 ) -> Result<BTreeMap<String, Expected>, String> {
     let main = desktop::main_program(target);
-    let bundle = target == AlphaTarget::DarwinArm64;
+    let bundle = target.is_macos();
     let linux = matches!(target, AlphaTarget::LinuxX64 | AlphaTarget::LinuxArm64);
     let mut entries = BTreeMap::new();
     let mut expanded = 0_u64;

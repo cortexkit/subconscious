@@ -52,3 +52,9 @@ pub(in crate::setup) fn preview() -> UpgradePreview {
         needs_approval: Vec::new(),
     }
 }
+
+pub(in crate::setup) fn preview_with_core_programs() -> UpgradePreview {
+    let mut preview = preview();
+    preview.parts[0].labels.extend(["ck-nats-server", "ck"]);
+    preview
+}

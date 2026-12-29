@@ -40,6 +40,16 @@ fn row<'a>(inventory: &'a Inventory, app: &Path) -> Option<&'a Value> {
     inventory.entry_for_path(KIND, app)
 }
 
+fn declined(inventory: &Inventory, app: &Path) -> bool {
+    row(inventory, app).is_some_and(|row| row[DECLINED] == true)
+}
+
+/// Would an automatic setup include the app if a download were listed?
+pub(in crate::setup) fn would_offer(inventory: &Inventory) -> Result<bool, String> {
+    let place = Place::from_env()?;
+    Ok(!declined(inventory, &place.app) && place.occupied(Some(inventory))?.is_none())
+}
+
 /// Note in the open transaction that the app in the archive can't run here, so
 /// that the next setup doesn't ask and download it again.
 pub(in crate::setup) fn note_too_old(
@@ -95,7 +105,7 @@ fn decide(
             ..AppOffer::default()
         };
     }
-    let declined = row(inventory, app).is_some_and(|row| row[DECLINED] == true);
+    let declined = declined(inventory, app);
     AppOffer {
         offer: (desktop == Desktop::Present && !declined).then_some(bytes),
         too_old: None,

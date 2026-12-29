@@ -128,6 +128,20 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
         }
     }
     request.first_install = options.expected_archive.is_some() || options.continues;
+    let checked_index = if options.expected_archive.is_some() {
+        None
+    } else {
+        match setup::intel_setup_preflight(&request) {
+            Ok(index) => index,
+            Err(error) => {
+                return refusal(
+                    error.code(),
+                    &error.sentence(),
+                    Some(error.cause().with_started("no")),
+                )
+            }
+        }
+    };
     let log = if options.expected_archive.is_some() {
         Ok(None)
     } else {
@@ -176,6 +190,7 @@ pub(in super::super) async fn stream_invocation(argv: &[OsString], ckni: bool) -
             connection: None,
             level,
             expected_archive: options.expected_archive.as_deref(),
+            checked_index: checked_index.as_ref(),
             updated: None,
             chosen: None,
             fresh_start: None,

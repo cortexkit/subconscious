@@ -19,6 +19,16 @@ case "$(uname -s)" in
 esac
 python=$(command -v python3 || command -v python)
 
+if [ "$kind" = update ] && [ "$(uname -sm)" = 'Darwin x86_64' ]; then
+  # There is no old Intel installation to update until the first public release.
+  public=$(curl -fsS -m 30 "$lists/index.json")
+  intel_ck=$("$python" -c 'import json,sys; print(json.load(sys.stdin)["components"]["core"]["assets"].get("darwin-x64", {}).get("ck", {}).get("url", ""))' <<< "$public")
+  if [ -z "$intel_ck" ]; then
+    echo 'The public list has no CortexKit command for Intel Macs yet, so only a fresh install can be tested.'
+    exit 0
+  fi
+fi
+
 core_of() {
   curl -fsS -m 30 "$1" 2>/dev/null |
     "$python" -c 'import json,sys; print(json.load(sys.stdin)["components"]["core"]["version"])' 2>/dev/null || true

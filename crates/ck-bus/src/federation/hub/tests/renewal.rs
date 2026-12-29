@@ -20,6 +20,7 @@ fn own_row(generation: Option<&str>) -> HubView {
     HubView::SelfHub {
         fingerprint: HUB_FP.to_string(),
         generation: generation.map(str::to_string),
+        resume_hub_id: None,
     }
 }
 
@@ -185,6 +186,20 @@ impl Earlier {
             assert!(began.elapsed().as_secs() < 1_000, "the hub never came back");
             tokio::time::advance(Duration::from_secs(1)).await;
         }
+    }
+
+    /// Lets `area` work until it serves the hub that this computer had before.
+    async fn comes_back(&self, area: &Arc<HubArea>) {
+        for _ in 0..60 {
+            area.step(Instant::now()).await;
+            tokio::task::yield_now().await;
+            if let Some(identity) = area.identity_json() {
+                assert_eq!(identity["spki_sha256"], json!(self.old.spki_sha256));
+                return;
+            }
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        panic!("the earlier hub never came back");
     }
 
     /// The one end that every way back leads to: a new id, empty account-wide streams, one
@@ -683,7 +698,8 @@ async fn a_vault_that_is_locked_or_away_is_waited_for_before_anything_changes() 
         assert_eq!(told_why(area, Principal::Direct, "ck").await, error);
         let fed = format!("fed-computer:{PEER_FP}");
         let callosum = reserved("callosum").unwrap();
-        assert_eq!(told_why(area, callosum, &fed).await, "null");
+        assert_eq!(told_why(area, callosum.clone(), &fed).await, "null");
+        assert_eq!(told_why(area, callosum, "callosum").await, error);
 
         *vault.refuses.lock().unwrap() = None;
         vault.down.store(false, Ordering::SeqCst);
@@ -741,6 +757,99 @@ async fn a_vault_that_locks_halfway_keeps_the_hub_off_until_it_opens() {
     *vault.refuses.lock().unwrap() = None;
     earlier.finishes(&area).await;
     earlier.assert_new_hub(&area, Some("3")).await;
+}
+
+fn back_to(hub_id: &str) -> HubView {
+    HubView::SelfHub {
+        fingerprint: HUB_FP.to_string(),
+        generation: Some("7".to_string()),
+        resume_hub_id: Some(hub_id.to_string()),
+    }
+}
+
+/// A computer whose join came to nothing gets its own hub back whole, although it was linked
+/// to another one and its row has a new generation.
+#[tokio::test(start_paused = true)]
+async fn a_computer_goes_back_to_the_hub_that_it_had() {
+    let earlier = Earlier::new().await;
+    let area = &earlier.fixture.area;
+    let (leaf, _store_dir) = crate::federation::leaf::tests::test_area();
+    let read = json!({ "method": "ckbus.own_hub_read", "params": {} });
+    let callosum = caller(reserved("callosum"), "callosum");
+    let own = json!({ "own_hub": { "hub_id": earlier.old.spki_sha256, "generation": "1" } });
+    let answer = format!("response {}", json!({ "result": own }));
+    earlier.away().await;
+    assert_eq!(
+        outcome_code(query(area, &leaf, Some(&callosum), &read).await),
+        answer
+    );
+    for refused in [
+        caller(Some(Principal::Direct), "ck"),
+        caller(reserved("nats-hub"), "ck-nats-server"),
+    ] {
+        assert_eq!(
+            outcome_code(query(area, &leaf, Some(&refused), &read).await),
+            "not admitted"
+        );
+    }
+    // A computer that started while another one was the hub hasn't read its record.
+    let started = earlier.restarted(Some("1"));
+    started.apply_hub(peer_hub());
+    started.step(Instant::now()).await;
+    assert_eq!(
+        outcome_code(query(&started, &leaf, Some(&callosum), &read).await),
+        answer
+    );
+
+    started.apply_hub(back_to(&earlier.old.spki_sha256));
+    let _wrapper = Wrapper::start(&started, &earlier.fixture.server).await;
+    earlier.comes_back(&started).await;
+    assert_eq!(started.health_metrics()["fed.hub_setup"], json!("ready"));
+    let record = earlier.fixture.record();
+    assert_eq!(record.spki_sha256, earlier.old.spki_sha256);
+    assert_eq!(record.role_generation.as_deref(), Some("7"));
+    assert_eq!(earlier.rotations(), 0);
+    assert!(earlier.set_aside().is_empty());
+    assert_eq!(
+        started.identity_json().unwrap()["spki_sha256"],
+        json!(earlier.old.spki_sha256)
+    );
+
+    // Once that is done callosum leaves `resume_hub_id` out. A restart keeps the hub, too.
+    let again = earlier.restarted(Some("7"));
+    let _wrapper = Wrapper::start(&again, &earlier.fixture.server).await;
+    earlier.comes_back(&again).await;
+    assert_eq!(earlier.rotations(), 0);
+}
+
+/// A computer that is to go back to a hub which isn't here gets no hub at all, never an
+/// empty one.
+#[tokio::test(start_paused = true)]
+async fn a_computer_that_lost_its_own_hub_gets_no_empty_one() {
+    let earlier = Earlier::new().await;
+    earlier.away().await;
+    let gone = earlier.fixture.files.store_root.join("hub.json");
+    assert!(gone.is_file());
+    for lost in [false, true] {
+        if lost {
+            fs::remove_file(&gone).unwrap();
+        }
+        let area = earlier.restarted(None);
+        area.apply_hub(back_to(&"ab".repeat(32)));
+        let _wrapper = Wrapper::start(&area, &earlier.fixture.server).await;
+        earlier.waits(&area, 60).await;
+        assert_eq!(area.current().listener, None);
+        assert_eq!(area.identity_json(), None);
+        let local: &dyn LocalHub = area.as_ref();
+        assert!(local.identity().await.is_err());
+        assert_eq!(area.health_metrics()["fed.hub_setup"], json!("failed"));
+        assert!(area
+            .setup_failure()
+            .unwrap()
+            .contains("isn't here any more"));
+        assert_eq!(earlier.rotations(), 0);
+        assert_eq!(gone.is_file(), !lost);
+    }
 }
 
 /// Every way to the old identity is closed, for the other computers and for this one.

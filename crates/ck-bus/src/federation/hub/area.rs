@@ -401,6 +401,20 @@ impl Inner {
         }
     }
 
+    /// Whether the hub recorded here isn't the one that this computer is to go back to.
+    fn is_another_hub(&self) -> bool {
+        match &self.view {
+            HubView::SelfHub {
+                resume_hub_id: Some(expected),
+                ..
+            } => self
+                .record
+                .as_ref()
+                .is_none_or(|record| record.spki_sha256 != *expected),
+            _ => false,
+        }
+    }
+
     /// Notes in `record`, which is about to be written, that its identity serves under the
     /// current hub row.
     fn note_role(&self, record: &mut HubRecord) {
@@ -695,11 +709,17 @@ impl HubArea {
         let HubView::SelfHub {
             fingerprint,
             generation,
+            resume_hub_id,
         } = &inner.view
         else {
             return;
         };
         if !inner.record_read {
+            return;
+        }
+        if resume_hub_id.is_some() {
+            // Nobody else served meanwhile, says callosum, so the messages here are current.
+            inner.role_settled = !inner.is_another_hub();
             return;
         }
         let Some(record) = &inner.record else {
@@ -772,7 +792,7 @@ impl HubArea {
             return;
         }
         self.start_following_devices();
-        if !self.ensure_record_read() || !self.renewed(now).await {
+        if !self.ensure_record_read() || self.refuses_another_hub() || !self.renewed(now).await {
             return;
         }
         self.record_role().await;
@@ -873,6 +893,27 @@ impl HubArea {
         }
         inner.record_read = true;
         self.judge_role(&mut inner);
+        true
+    }
+
+    /// Keeps a hub off that isn't the one this computer is to go back to. A new one would be
+    /// empty, and the person's own records would seem to be gone.
+    fn refuses_another_hub(&self) -> bool {
+        let mut inner = self.inner();
+        if !inner.is_another_hub() {
+            return false;
+        }
+        let reason = "The message hub that this computer had before isn't here any more.";
+        if inner.last_error.as_deref() != Some(reason) {
+            log_event(
+                "ckbus.federation.hub_setup_failed",
+                json!({ "reason": reason }),
+            );
+        }
+        inner.setup = SetupState::Failed;
+        inner.last_error = Some(reason.to_string());
+        drop(inner);
+        self.publish(None);
         true
     }
 
@@ -1749,7 +1790,7 @@ impl HubArea {
         if !matches!(inner.view, HubView::SelfHub { .. }) {
             return Some(json!({ "hub": null }));
         }
-        if !inner.record_read || inner.renewal.is_some() {
+        if !inner.record_read || inner.renewal.is_some() || inner.is_another_hub() {
             return None;
         }
         Some(match inner.record.as_ref() {
@@ -1761,9 +1802,43 @@ impl HubArea {
         })
     }
 
+    /// `ckbus.own_hub_read`: the hub that this computer ran last, also while another
+    /// computer is the hub. A computer whose join came to nothing goes back to it: callosum
+    /// then names this computer with `hub_id` as the row's `resume_hub_id`.
+    ///
+    /// `Ok(None)` while the hub is being made new.
+    pub fn own_hub_json(&self) -> Result<Option<Value>, String> {
+        let inner = self.inner();
+        if inner.renewal.is_some() {
+            return Ok(None);
+        }
+        let answer = |record: Option<&HubRecord>| {
+            Ok(Some(json!({
+                "own_hub": record.map(|record| json!({
+                    "hub_id": record.spki_sha256,
+                    "generation": record.role_generation,
+                })),
+            })))
+        };
+        if inner.record_read {
+            return answer(inner.record.as_ref());
+        }
+        // A computer that isn't the hub has had no reason to read its record.
+        match record::read(&self.deps.files.store_root) {
+            RecordFile::Absent => answer(None),
+            RecordFile::Present(record) => answer(Some(&record)),
+            RecordFile::Damaged { path, reason } => {
+                Err(format!("{} is damaged ({reason})", path.display()))
+            }
+        }
+    }
+
     fn identity(&self) -> Option<LocalHubIdentity> {
         let inner = self.inner();
-        if !matches!(inner.view, HubView::SelfHub { .. }) || inner.renewal.is_some() {
+        if !matches!(inner.view, HubView::SelfHub { .. })
+            || inner.renewal.is_some()
+            || inner.is_another_hub()
+        {
             return None;
         }
         inner.record.as_ref().map(|record| LocalHubIdentity {

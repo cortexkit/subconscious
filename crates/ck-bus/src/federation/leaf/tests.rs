@@ -940,6 +940,7 @@ async fn a_self_hub_that_answers_late_is_asked_again_within_seconds() {
     fixture.area.apply_hub(HubView::SelfHub {
         fingerprint: HUB.to_string(),
         generation: Some("8".to_owned()),
+        resume_hub_id: None,
     });
     fixture.at(0).await;
     assert_eq!(fixture.metric("fed.remote_state"), "self_hub_unavailable");
@@ -966,6 +967,7 @@ async fn a_self_hub_waits_for_the_local_hub_seam() {
     fixture.area.apply_hub(HubView::SelfHub {
         fingerprint: HUB.to_string(),
         generation: Some("8".to_owned()),
+        resume_hub_id: None,
     });
     fixture.at(0).await;
     assert!(fixture.remotes().is_empty());
@@ -980,6 +982,7 @@ async fn a_self_hub_waits_for_the_local_hub_seam() {
     fixture.area.apply_hub(HubView::SelfHub {
         fingerprint: HUB.to_string(),
         generation: Some("8".to_owned()),
+        resume_hub_id: None,
     });
     fixture.at(0).await;
     let remotes = fixture.remotes();
@@ -1020,6 +1023,7 @@ async fn a_self_hub_that_moved_is_dialed_at_its_new_port_at_once() {
     fixture.area.apply_hub(HubView::SelfHub {
         fingerprint: HUB.to_string(),
         generation: Some("8".to_owned()),
+        resume_hub_id: None,
     });
     fixture.at(0).await;
     *fixture.links.peer.lock().unwrap() = Some(("127.0.0.1".to_string(), 7422));
@@ -1053,6 +1057,7 @@ async fn a_self_hub_only_reports_outage_after_its_first_link() {
     let hub = HubView::SelfHub {
         fingerprint: HUB.to_owned(),
         generation: Some("1".to_owned()),
+        resume_hub_id: None,
     };
     let fixture = Fixture::with(local.clone(), Arc::new(AlwaysQuiet));
     fixture.area.apply_hub(HubView::None);
@@ -1369,6 +1374,7 @@ fn self_hub() -> HubView {
     HubView::SelfHub {
         fingerprint: HUB.to_owned(),
         generation: Some("1".to_owned()),
+        resume_hub_id: None,
     }
 }
 
@@ -1432,6 +1438,7 @@ async fn hub_change_to_and_from_this_computer_ends_module_credentials() {
     fixture.area.apply_hub(HubView::SelfHub {
         fingerprint: NEW_HUB.to_owned(),
         generation: Some("8".to_owned()),
+        resume_hub_id: None,
     });
     assert_eq!(fixture.told(), [Told::End(None)]);
     fixture.at(4).await;

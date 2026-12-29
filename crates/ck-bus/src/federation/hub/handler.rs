@@ -29,16 +29,18 @@ use super::{
     area::{HubArea, Refusal},
     hub_share, issue_code, tls_code, CALLOSUM_MODULE, FED_COMPUTER_HARNESS_PREFIX,
     HUB_IDENTITY_READ_OP, HUB_LEAF_ISSUE_OP, HUB_PORT_TAKEN_OP, HUB_SERVER_MODULE,
-    HUB_SERVER_WATCH_OP, HUB_STATUS_OP, HUB_TLS_SIGN_OP, PEER_SHARING_ROLE,
+    HUB_SERVER_WATCH_OP, HUB_STATUS_OP, HUB_TLS_SIGN_OP, OWN_HUB_READ_OP, PEER_SHARING_ROLE,
 };
 use crate::federation::leaf::{
     area::{log_event, LeafArea},
     hub::is_hex,
 };
 
-/// `ckbus.hub_identity_read` refuses with this retryable code while ck-bus can't yet
-/// tell which hub certificate it serves (see `HubArea::identity_json`).
+/// `ckbus.hub_identity_read` and `ckbus.own_hub_read` refuse with this retryable code while
+/// ck-bus can't yet tell which hub certificate it serves (see `HubArea::identity_json`).
 const HUB_IDENTITY_NOT_READY: &str = "not_ready";
+/// What `ckbus.own_hub_read` answers when the record of the hub can't be read.
+const OWN_HUB_UNREADABLE: &str = "hub_record_unreadable";
 /// The view and record normally load within a second of a start.
 const HUB_IDENTITY_RETRY_AFTER_MS: u64 = 1_000;
 
@@ -70,6 +72,10 @@ pub fn advertise(mut manifest: ModuleManifest) -> ModuleManifest {
                 (
                     HUB_IDENTITY_READ_OP,
                     "this computer's hub certificate pin and leaf port, for reserved:callosum",
+                ),
+                (
+                    OWN_HUB_READ_OP,
+                    "the hub that this computer had last, for reserved:callosum",
                 ),
                 (
                     HUB_LEAF_ISSUE_OP,
@@ -164,26 +170,26 @@ fn refuse(caller: Option<&Caller>, method: &str, who: &str) -> Option<HandlerOut
     ))
 }
 
-/// The local hub link, plus `hub_setup_error` for a direct caller while the hub that should
-/// run here can't start: what to tell the person. It can name a folder of this computer, so
-/// other computers don't get it. Plus `leaf_grant_digest` for a paired computer this hub issued a
-/// leaf credential to: what its permissions would be in a credential issued now. Only
-/// that computer is told, and only about itself.
+/// The local hub link, plus `hub_setup_error` for a direct caller and for callosum itself
+/// while the hub that should run here can't start: what to tell the person. It can name a
+/// folder of this computer, so other computers don't get it. Plus `leaf_grant_digest` for a
+/// paired computer this hub issued a leaf credential to: what its permissions would be in a
+/// credential issued now. Only that computer is told, and only about itself.
 fn status(area: &HubArea, leaf: &LeafArea, caller: Option<&Caller>) -> Option<HandlerOutcome> {
-    let admitted = caller.is_some_and(|caller| {
-        matches!(caller.principal, Some(Principal::Direct))
-            || (reserved(caller.principal.as_ref(), CALLOSUM_MODULE)
-                && caller.harness.starts_with(FED_COMPUTER_HARNESS_PREFIX))
-    });
-    if !admitted {
+    let callosum =
+        caller.is_some_and(|caller| reserved(caller.principal.as_ref(), CALLOSUM_MODULE));
+    let direct = caller.is_some_and(|caller| matches!(caller.principal, Some(Principal::Direct)));
+    if !direct && !callosum {
         return refuse(
             caller,
             HUB_STATUS_OP,
-            "a direct caller or a paired computer through reserved:callosum",
+            "a direct caller or reserved:callosum",
         );
     }
     let mut status = leaf.hub_status().to_json();
-    if caller.is_some_and(|caller| matches!(caller.principal, Some(Principal::Direct))) {
+    let for_another_computer = caller
+        .is_some_and(|caller| callosum && caller.harness.starts_with(FED_COMPUTER_HARNESS_PREFIX));
+    if !for_another_computer {
         if let Some(error) = area.setup_failure() {
             status["hub_setup_error"] = json!(error);
         }
@@ -194,6 +200,16 @@ fn status(area: &HubArea, leaf: &LeafArea, caller: Option<&Caller>) -> Option<Ha
         status["leaf_grant_digest"] = json!(digest);
     }
     Some(answer_json(status))
+}
+
+fn not_ready() -> HandlerOutcome {
+    HandlerOutcome::ErrorWithDetail {
+        code: HUB_IDENTITY_NOT_READY.to_string(),
+        message: "ck-bus has not loaded its hub view and record since it started, or its hub gets \
+                  a new key first; try again shortly"
+            .to_string(),
+        detail: json!({ "retry_after_ms": HUB_IDENTITY_RETRY_AFTER_MS }),
+    }
 }
 
 /// Answers the hub ops that reply once, or `None` for any other request.
@@ -256,16 +272,16 @@ pub async fn query(
             if !reserved(principal, CALLOSUM_MODULE) {
                 return not_admitted("reserved:callosum");
             }
-            Some(match area.identity_json() {
-                Some(identity) => answer_json(identity),
-                // Retryable, so callosum keeps its pin instead of reading a withdrawal.
-                None => HandlerOutcome::ErrorWithDetail {
-                    code: HUB_IDENTITY_NOT_READY.to_string(),
-                    message: "ck-bus has not loaded its hub view and record since it started, or \
-                              its hub gets a new key first; try again shortly"
-                        .to_string(),
-                    detail: json!({ "retry_after_ms": HUB_IDENTITY_RETRY_AFTER_MS }),
-                },
+            // Retryable, so callosum keeps its pin instead of reading a withdrawal.
+            Some(area.identity_json().map_or_else(not_ready, answer_json))
+        }
+        OWN_HUB_READ_OP => {
+            if !reserved(principal, CALLOSUM_MODULE) {
+                return not_admitted("reserved:callosum");
+            }
+            Some(match area.own_hub_json() {
+                Ok(answer) => answer.map_or_else(not_ready, answer_json),
+                Err(reason) => error(OWN_HUB_UNREADABLE, &reason),
             })
         }
         HUB_LEAF_ISSUE_OP => {

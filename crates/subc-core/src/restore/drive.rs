@@ -625,7 +625,8 @@ impl Worker<'_> {
     async fn undo(&mut self, row: &PlanModule, step: &Step, opening: u64) -> Result<(), Refusal> {
         let Some(placement) = self.journal.active_placement(&row.module) else {
             // Without a placement nothing was moved, whatever the folders look like.
-            return Ok(());
+            // An undo that was cut off right after the last move only lacks its sign.
+            return self.tell_undone(row);
         };
         let undo = undo_folder(step)?;
         self.check_bound_data(row, step)?;
@@ -634,7 +635,20 @@ impl Worker<'_> {
             let data = part.data.clone().ok_or_else(bad_folder)?;
             check_storage(step, row, &data)?;
             let roots = copy::roots(&data, undo, self.run, placement)?;
-            return self.journal.undo_placement(&row.module, placement, &roots);
+            // Afterwards, nothing shows any more whether the module ran on the restored data.
+            if let Some(restored) = self.journal.restored_at(placement) {
+                if self.journal.untold_undo(&row.module).is_none()
+                    && copy::was_taken_over(&data).map_err(|_| bad_folder())?
+                {
+                    self.journal.event(
+                        "undo_to_tell",
+                        json!({"module":row.module,"restored_at_ms":restored}),
+                    )?;
+                }
+            }
+            self.journal
+                .undo_placement(&row.module, placement, &roots)?;
+            return self.tell_undone(row);
         }
         made_undo_folder(step)?;
         let program = part.program.clone();
@@ -658,6 +672,20 @@ impl Worker<'_> {
         }
         self.journal
             .event("placement_undone", json!({"module":row.module}))?;
+        Ok(())
+    }
+
+    /// The module's old data is back in its folder, but it would take its next start for
+    /// an ordinary one and catch up what the restored data may have done already.
+    fn tell_undone(&mut self, row: &PlanModule) -> Result<(), Refusal> {
+        let Some(restored) = self.journal.untold_undo(&row.module) else {
+            return Ok(());
+        };
+        if let Some(data) = self.part(row)?.data.clone() {
+            copy::leave_undone(&data, self.run, restored).map_err(|_| bad_folder())?;
+        }
+        self.journal
+            .event("undo_told", json!({"module":row.module}))?;
         Ok(())
     }
 

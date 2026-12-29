@@ -533,6 +533,9 @@ identity before it opens `check`, and a new one before each `place`. The worker
 puts old folders under `whole/`, old entries under `entries/`, and anything taken
 back under `taken-back/`. The `restored.json` that a copied module finds at its
 first start names the one of the first two that holds its old data as `undo`.
+When a module that `ck` copies had taken the restored data over and is then undone,
+its old folder gets an `undone.json` (format in `cortexkit-restore`), so that the
+module doesn't catch up work that the restored data may have done already.
 Before a module's placement or undo is available, the service records the
 opening, syncs its entry in the private `restores/unfinished.json`, then
 confirms the opening. The file keeps the module stopped if the approved

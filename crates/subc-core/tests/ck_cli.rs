@@ -63,6 +63,9 @@ mod redirected_terminal;
 #[cfg(unix)]
 #[path = "ck_cli/setup_app_offer.rs"]
 mod setup_app_offer;
+#[cfg(unix)]
+#[path = "ck_cli/setup_bus_ports.rs"]
+mod setup_bus_ports;
 #[path = "ck_cli/setup_desktop_app.rs"]
 mod setup_desktop_app;
 #[path = "ck_cli/setup_desktop_bootstrap.rs"]

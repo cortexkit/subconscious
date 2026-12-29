@@ -68,6 +68,9 @@ pub(crate) trait DoctorHost: Send + Sync + 'static {
     fn port_in_use(&self) -> Option<PortConflict> {
         None
     }
+    fn message_bus_port_in_use(&self) -> Option<(u16, Option<String>)> {
+        None
+    }
     fn process_entry(&self, pid: u32) -> Option<ProcessEntry>;
     fn process_start_time_ms(&self, pid: u32) -> Option<u64>;
     fn process_start_time(&self, pid: u32) -> Option<u64>;
@@ -332,6 +335,10 @@ impl DoctorHost for SystemHost {
 
     fn port_in_use(&self) -> Option<PortConflict> {
         stack::named_port::conflict(&daemon_config::default_config_path())
+    }
+
+    fn message_bus_port_in_use(&self) -> Option<(u16, Option<String>)> {
+        setup::occupied_message_bus_port(&self.data_directory().ok()?)
     }
 
     fn process_entry(&self, pid: u32) -> Option<ProcessEntry> {

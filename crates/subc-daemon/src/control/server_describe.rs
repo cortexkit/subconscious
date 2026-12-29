@@ -34,6 +34,13 @@ impl ControlHandler {
         if self.offers_restores() {
             ops.extend(super::restore::CLIENT_OPS.iter().map(|op| (*op).to_owned()));
         }
+        if self.config_runtime.is_some() {
+            ops.extend(
+                advertised_ops::APPROVER_CLIENT_OPS
+                    .iter()
+                    .map(|op| (*op).to_owned()),
+            );
+        }
         if self.supervisor.machine_copy.is_some() {
             ops.extend(
                 advertised_ops::MACHINE_CLIENT_OPS

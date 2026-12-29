@@ -5,6 +5,7 @@ use cortexkit_approval_statement::{presence, settings, ApprovalKey};
 use subc_protocol::approver::{ApprovalProof, ApproverKind, ListedState, KEYS_V1};
 
 use super::OperatorConfirms;
+pub(super) use crate::config_store::approvers::device_fingerprint;
 use crate::{
     config_gate::runtime::RuntimeOwner,
     config_store::{
@@ -146,14 +147,6 @@ fn key_material<'a>(
         return Err(Judgement::UnknownKey);
     }
     Ok((list, key, proof, parsed))
-}
-
-pub(super) fn device_fingerprint(static_key: Option<&str>) -> Option<String> {
-    let static_key = static_key.filter(|key| valid_fingerprint(key))?;
-    let bytes = hex::decode(static_key).ok()?;
-    // Paired routes use the first sixteen hash bytes of the static key, not
-    // the fingerprint of the separate key that signs an approval.
-    Some(subc_config::raw_digest(&bytes).as_str()[7..39].to_owned())
 }
 
 pub(crate) struct Card<'a> {

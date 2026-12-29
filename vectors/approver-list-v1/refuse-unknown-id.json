@@ -1,0 +1,12 @@
+{
+  "request": {
+    "allow": false,
+    "id": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac",
+    "op": "approver.decide",
+    "revision": "7f3202db4e76bed2a1cee5fb6adcfc9c7940cde1de4092cccefe29c0651b8f7e"
+  },
+  "response": {
+    "code": "approver_id_unknown",
+    "message": "That device isn't in the approval list."
+  }
+}

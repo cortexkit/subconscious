@@ -13,6 +13,7 @@ import { promises as fs } from "node:fs";
 import { createHash } from "node:crypto";
 import { debuglog } from "node:util";
 
+import type { ApproverList } from "./approver.js";
 import { AuthError, authenticateClient } from "./auth.js";
 import { attestationInteger, callerOrigin, readRouteOpenTarget, type CallerOrigin, type ProviderDeclarations, type RouteOpenTarget } from "./attestation.js";
 import { ClaimError, isRetryableClaimCode } from "./claim.js";
@@ -1086,6 +1087,18 @@ export class SubcClient {
   async restore<const Request extends RestoreRequest>(request: Request): Promise<RestoreReply<Request["op"]>> {
     const timeout = request.op === "restore.begin" || request.op === "restore.undo" ? DEFAULT_REQUEST_TIMEOUT_MS + 290_000 : undefined;
     return this.parseJson(await this.controlRpc(this.encode(request), undefined, undefined, timeout)) as RestoreReply<Request["op"]>;
+  }
+
+  /** List devices that can approve here or are waiting. Use the owner's local socket. */
+  async approverList(): Promise<ApproverList<"approver.list">> {
+    return this.parseJson(await this.controlRpc(this.encode({ op: "approver.list" }))) as ApproverList<"approver.list">;
+  }
+
+  /** Use the ID and revision from one list. The request isn't replayed after a lost reply. */
+  async approverDecide(id: string, allow: boolean, revision: string): Promise<ApproverList<"approver.decide">> {
+    const timeout = allow ? DEFAULT_REQUEST_TIMEOUT_MS + 290_000 : undefined;
+    const request = this.encode({ op: "approver.decide", id, allow, revision });
+    return this.parseJson(await this.controlRpc(request, undefined, undefined, timeout)) as ApproverList<"approver.decide">;
   }
 
   /** Watch whole restore snapshots. Reopen after a reconnect. */

@@ -119,6 +119,7 @@ pub use reservation::{
 };
 use reverse_requests::{dispatch_reverse_request, withdraw_reverse_request, RouteQuestions};
 mod app_ops;
+mod approver_ops;
 mod operator_review;
 mod permission_setup;
 pub use {operator_review::*, permission_setup::PermissionSetupSubscription};

@@ -116,6 +116,17 @@ there was no corresponding record reported for that setting.
 [Module settings](control-plane.md#module-settings). Without `--json` it lists
 each setting with its value, where the value comes from, and the notes.
 
+### Devices that may approve
+
+`ck config approvers --json` prints one `approver.list` reply without a `schema`
+field. `ck config approvers allow <id or name> --json` and `ck config approvers
+remove <id or name> --json` print the `approver.decide` reply, which is the list
+after the request. With no answer to an allow question, the device still waits.
+Use the entry ID if more than one device has that name. If the service refuses
+the change as `approver_revision_old`, read the list again before deciding.
+See [Approval list for the owner](control-plane.md#approval-list-for-the-owner)
+for the wire fields and other refusals.
+
 ### In-place daemon upgrades
 
 `ck --json daemon upgrade --in-place` and `ckni --json daemon upgrade --in-place`

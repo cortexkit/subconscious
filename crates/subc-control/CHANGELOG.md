@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.39
+
+- Add the client wire types for `approver.list` and `approver.decide`.
+
 ## 0.52.38
 
 - Updates report whether they can be stopped and recognize `stopped` as an update result.

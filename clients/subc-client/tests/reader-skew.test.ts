@@ -342,6 +342,21 @@ describe("reader skew", () => {
     expect(h.requests[2]!.header.ty).toBe(FrameType.Cancel);
   });
 
+  test("approver list and decide use channel zero and preserve the wire lists", async () => {
+    const h = harness();
+    const fixture = (name: string) => JSON.parse(readFileSync(new URL(`../../../vectors/approver-list-v1/${name}.json`, import.meta.url), "utf8"));
+    const list = fixture("two-devices");
+    h.setHandler((frame) => h.reply(frame, list.response));
+    expect(await h.client.approverList()).toEqual(list.response);
+    const decision = fixture("allow-yes");
+    h.setHandler((frame) => h.reply(frame, decision.response));
+    expect(await h.client.approverDecide(decision.request.id, true, decision.request.revision)).toEqual(decision.response);
+    for (const [i, sample] of [list, decision].entries()) {
+      expect(h.requests[i]!.header.channel).toBe(0);
+      expect(JSON.parse(new TextDecoder().decode(h.requests[i]!.body))).toEqual(sample.request);
+    }
+  });
+
   test("catalog watch settles on stream end response and error without losing sibling calls", async () => {
     for (const terminal of [FrameType.StreamEnd, FrameType.Response, FrameType.Error]) {
       const h = harness();

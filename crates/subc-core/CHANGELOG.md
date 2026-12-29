@@ -2,6 +2,7 @@
 
 ## 0.25.67
 
+- `ck config approvers` shows which devices can approve on this computer and lets you allow or remove them.
 - **For modules:** a module can keep the person's settings in `<module id>.module.jsonc`, where a plugin of the same name reads `<module id>.jsonc` in a form of its own.
 
 ## 0.25.66

@@ -127,6 +127,55 @@ fn approver_question_refusal_removes_key_until_new_offer_and_yes_is_durable() {
     assert!(next.key.matches_taken(next.current(list).unwrap()));
 }
 
+#[test]
+fn approver_client_approval_time_is_compatible_with_older_sealed_readers() {
+    use subc_control::approver::ApproverOp;
+
+    let rig = Rig::new();
+    let mut store = rig.open(true);
+    commit(&mut store, CommitKind::Stamp);
+    take_over(&mut store, vec![]);
+    store.offer_approver(phone(2, 2), |_| false, 10).unwrap();
+    let asked = waiting(&mut store);
+    assert_eq!(store.answer_waiting_key(&asked, true), Ok(true));
+    drop(store);
+
+    let original = rig.bytes();
+    let mut old_view: Value = serde_json::from_slice(&original).unwrap();
+    let row = &mut old_view["body"]["approvers"]["keys"][&asked.fingerprint];
+    let time = row
+        .as_object_mut()
+        .unwrap()
+        .remove("allowed_ms")
+        .unwrap()
+        .as_u64()
+        .unwrap();
+    assert!(time > 10);
+    assert_eq!(row["since_ms"], 10);
+    let old_view: Envelope = serde_json::from_value(old_view).unwrap();
+    let key = rig.key.lock().unwrap().load().unwrap().unwrap().key;
+    // Older readers ignore the field in memory but verify the original bytes.
+    assert!(old_view.valid_mac(&key, &original));
+    assert!(!old_view.valid_mac(&key, &serde_json::to_vec(&old_view).unwrap()));
+
+    let mut store = rig.open(true);
+    assert_eq!(
+        store.list_approvers(ApproverOp::List).unwrap().keys[0].since_ms,
+        Some(time)
+    );
+    drop(store);
+    rig.publish_sealed_fixture(|body| {
+        body["approvers"]["keys"][&asked.fingerprint]
+            .as_object_mut()
+            .unwrap()
+            .remove("allowed_ms");
+    });
+    let mut store = rig.open(true);
+    let row = &store.list_approvers(ApproverOp::List).unwrap().keys[0];
+    assert_eq!(row.state, "taken");
+    assert_eq!(row.since_ms, None, "an offer date is not an approval date");
+}
+
 /// An older Connected Devices didn't record whether the vault holds its key.
 #[test]
 fn approver_key_only_loses_by_a_change_of_its_kind() {

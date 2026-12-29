@@ -4,15 +4,20 @@ use crate::{
     ForwardingTable, Registry,
 };
 use cortexkit_causes::Value;
-use subc_protocol::approver::{ApproverKind, ChangedPush, ListedState, CHANGED_V1};
+use std::sync::Weak;
+use subc_protocol::approver::{
+    ApproverKind, ChangedPush, ListedState, CHANGED_V1, STORE_UNAVAILABLE,
+};
 use tokio::sync::watch;
 
 type Enrollment = (String, String, Option<String>);
+type Decision = Result<bool, &'static str>;
+type Answer = watch::Sender<Option<Decision>>;
 
 #[derive(Default)]
 pub(super) struct Questions {
     serial: tokio::sync::Mutex<()>,
-    waiting: Mutex<HashMap<Enrollment, watch::Receiver<Option<bool>>>>,
+    waiting: Mutex<HashMap<Enrollment, Weak<Answer>>>,
 }
 
 impl OperatorConfirms {
@@ -21,33 +26,45 @@ impl OperatorConfirms {
         waiting: WaitingKey,
         forwarding: &Arc<ForwardingTable>,
         registry: &Arc<Registry>,
-    ) -> watch::Receiver<Option<bool>> {
+    ) -> watch::Receiver<Option<Decision>> {
         let id = waiting.identity();
         let mut pending = self
             .approver_questions
             .waiting
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        if let Some(question) = pending.get(&id) {
-            return question.clone();
+        if let Some(question) = pending.get(&id).and_then(Weak::upgrade) {
+            return question.subscribe();
         }
         let (answer, receiver) = watch::channel(None);
-        pending.insert(id.clone(), receiver.clone());
+        let answer = Arc::new(answer);
+        pending.insert(id.clone(), Arc::downgrade(&answer));
         let confirms = Arc::clone(self);
         let forwarding = Arc::downgrade(forwarding);
         let registry = Arc::clone(registry);
         tokio::spawn(async move {
             let _slot = confirms.approver_questions.serial.lock().await;
-            let allowed = confirms.ask_and_record(waiting, forwarding, registry).await;
+            let decision = confirms.ask_and_record(waiting, forwarding, registry).await;
             let mut pending = confirms
                 .approver_questions
                 .waiting
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            answer.send_replace(Some(allowed));
+            answer.send_replace(Some(decision));
             pending.remove(&id);
         });
         receiver
+    }
+
+    #[cfg(all(test, feature = "test-support", any(unix, windows)))]
+    pub(crate) fn approver_question_waiters(&self, waiting: &WaitingKey) -> usize {
+        self.approver_questions
+            .waiting
+            .lock()
+            .unwrap()
+            .get(&waiting.identity())
+            .and_then(Weak::upgrade)
+            .map_or(0, |answer| answer.receiver_count())
     }
 
     async fn ask_and_record(
@@ -55,17 +72,17 @@ impl OperatorConfirms {
         waiting: WaitingKey,
         forwarding: std::sync::Weak<ForwardingTable>,
         registry: Arc<Registry>,
-    ) -> bool {
+    ) -> Decision {
         if self
             .approver_list()
             .as_deref()
             .and_then(|list| waiting.current(list))
             != Some(&waiting.key)
         {
-            return false;
+            return Ok(false);
         }
         let Some(forwarding) = forwarding.upgrade() else {
-            return false;
+            return Ok(false);
         };
         let outcome = self
             .approve_approver_question(
@@ -81,7 +98,7 @@ impl OperatorConfirms {
         let allow = match outcome.presence_answer() {
             Some(subc_protocol::session::PresenceOutcome::Verified) => true,
             Some(subc_protocol::session::PresenceOutcome::Declined) => false,
-            _ => return false,
+            _ => return Ok(false),
         };
         let Some(store) = self
             .approver_store
@@ -89,23 +106,21 @@ impl OperatorConfirms {
             .ok()
             .and_then(|store| store.upgrade())
         else {
-            return false;
+            return Err(STORE_UNAVAILABLE);
         };
         tokio::task::spawn_blocking(move || {
-            let Ok((recorded, revision)) = store.update_approvers(|store| {
+            let (recorded, revision) = store.update_approvers(|store| {
                 store.track_approver_change(crate::config_store::wall_time_ms(), |store| {
                     store.answer_waiting_key(&waiting, allow)
                 })
-            }) else {
-                return false;
-            };
+            })?;
             if let Some(revision) = revision {
                 forwarding.send_approver_changed(&registry, revision);
             }
-            recorded && allow
+            Ok(recorded && allow)
         })
         .await
-        .unwrap_or(false)
+        .unwrap_or(Err(STORE_UNAVAILABLE))
     }
 
     pub(crate) async fn ask_to_reset_approvers(self: &Arc<Self>) -> bool {
@@ -194,8 +209,16 @@ impl ForwardingTable {
     }
 }
 
-pub(crate) async fn allowed(mut answer: watch::Receiver<Option<bool>>) -> bool {
-    answer.wait_for(Option::is_some).await.is_ok() && *answer.borrow() == Some(true)
+pub(crate) async fn allowed(answer: watch::Receiver<Option<Decision>>) -> bool {
+    settled(answer).await == Ok(true)
+}
+
+pub(crate) async fn settled(mut answer: watch::Receiver<Option<Decision>>) -> Decision {
+    let result = answer
+        .wait_for(Option::is_some)
+        .await
+        .map_err(|_| STORE_UNAVAILABLE)?;
+    result.expect("the decision is settled")
 }
 
 fn waiting_question(waiting: &WaitingKey) -> Question {

@@ -1,4 +1,5 @@
 use serde::{de::DeserializeOwned, Serialize};
+use subc_control::approver::{self as client, ApproverOp, ApproverRequest};
 use subc_protocol::approver::*;
 
 use super::*;
@@ -119,6 +120,10 @@ fn refuse(frame: &Frame, code: &'static str) -> Result<Vec<Frame>, RouterError> 
         LIST_FULL => "The approval list is full.",
         STORE_UNAVAILABLE => "The approval list cannot be read or written now.",
         SENDER_NOT_ALLOWED => "This connection can't access the approval list.",
+        client::REVISION_OLD => "The approval list has changed. Read the list again.",
+        client::ID_UNKNOWN => "That device isn't in the approval list.",
+        client::LOCAL_REQUIRED => "You can't remove this computer's approval key. The desktop app uses it to sign approvals you give here.",
+        client::CANNOT_ALLOW => "A device can't approve with a key held by the vault.",
         _ => "The approval list request was refused.",
     };
     control_error_frame(frame, code, message).map(|frame| vec![frame])
@@ -137,6 +142,92 @@ fn reply<T: Serialize>(
 }
 
 impl ControlHandler {
+    fn client_approver_owner(&self, connection: ConnectionId) -> bool {
+        let local = self
+            .local_connections
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&connection);
+        local
+            && self.config_owner_connection(connection)
+            && self.claims.binding(connection).is_none()
+            && self.supervisor.registration_spawn(connection).is_none()
+            && self
+                .registry
+                .module_id_for_connection(connection)
+                .is_ok_and(|id| id.is_none())
+    }
+
+    pub(super) async fn handle_client_approver(
+        &self,
+        connection: ConnectionId,
+        frame: Frame,
+    ) -> Result<Vec<Frame>, RouterError> {
+        if frame.header.channel != 0 || !self.client_approver_owner(connection) {
+            return Ok(vec![control_error_frame(
+                &frame,
+                "caller_not_authorized",
+                "Only a direct connection of this computer's owner can use the approval list.",
+            )?]);
+        }
+        let Ok(request) = serde_json::from_slice::<ApproverRequest>(&frame.body) else {
+            return Ok(vec![control_error_frame(
+                &frame,
+                "invalid_control_body",
+                "The approval list request is not valid.",
+            )?]);
+        };
+        let Some(runtime) = self.config_runtime.clone() else {
+            return refuse(&frame, STORE_UNAVAILABLE);
+        };
+        let store = Arc::clone(&runtime);
+        let result = tokio::task::spawn_blocking(move || {
+            store.update_approvers(|store| match request {
+                ApproverRequest::List {} => store.list_approvers(ApproverOp::List).map(|list| {
+                    crate::config_store::approvers::ClientDecision {
+                        list,
+                        waiting: None,
+                        changed: None,
+                    }
+                }),
+                ApproverRequest::Decide {
+                    id,
+                    allow,
+                    revision,
+                } => store.decide_approver(&id, allow, &revision),
+            })
+        })
+        .await
+        .unwrap_or(Err(STORE_UNAVAILABLE));
+        let decision = match result {
+            Ok(decision) => decision,
+            Err(code) => return refuse(&frame, code),
+        };
+        if let Some(revision) = decision.changed {
+            self.forwarding
+                .send_approver_changed(&self.registry, revision);
+        }
+        let Some(waiting) = decision.waiting else {
+            return reply(&frame, Ok(decision.list));
+        };
+        let answer = self.forwarding.operator_confirms().ask_about_waiting_key(
+            waiting,
+            &self.forwarding,
+            &self.registry,
+        );
+        if let Err(code) = crate::operator_confirm::approver_questions::settled(answer).await {
+            return refuse(&frame, code);
+        }
+        reply(
+            &frame,
+            tokio::task::spawn_blocking(move || {
+                runtime.update_approvers(|store| store.list_approvers(ApproverOp::Decide))
+            })
+            .await
+            .unwrap_or(Err(STORE_UNAVAILABLE)),
+        )
+    }
+
     pub(crate) fn approver_confirmation(&self, question: Question) -> Confirmation {
         Confirmation {
             question,

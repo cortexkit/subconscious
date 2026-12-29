@@ -1,0 +1,12 @@
+{
+  "request": {
+    "allow": false,
+    "id": "d4d5a15e3311097ca196aac44f08fd16fc8bb621aae34e95c45d3f81647784c6",
+    "op": "approver.decide",
+    "revision": "7f3202db4e76bed2a1cee5fb6adcfc9c7940cde1de4092cccefe29c0651b8f7e"
+  },
+  "response": {
+    "code": "approver_local_required",
+    "message": "You can't remove this computer's approval key. The desktop app uses it to sign approvals you give here."
+  }
+}

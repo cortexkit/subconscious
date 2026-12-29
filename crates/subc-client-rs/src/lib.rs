@@ -84,6 +84,7 @@ pub use policy_cache::{
     PolicyResolveError, PolicyResolver, PolicyResolverConfig, PolicyResolverFootprint,
     PolicyVerdict, ProjectRef, Subject, DEFAULT_POLICY_RESOLVER_MODULE_ID,
 };
+pub use subc_control::approver::{ApproverDevice, ApproverList, ApproverOp, ApproverRow};
 pub use subc_control::machine::{
     MachineBeginReply, MachineDecision, MachineFacts, MachinePending, MachineReplacement,
     MachineState, MachineStatusReply, MachineStep,

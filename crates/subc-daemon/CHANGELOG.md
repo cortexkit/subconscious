@@ -2,6 +2,7 @@
 
 ## 0.82.8
 
+- Local clients can see which devices may approve here, ask to allow a waiting device, or remove a device from the approval list.
 - `config.safety_question`: one of the lines that hold at every level says "settings", no longer "settings files".
 - `config.declare` accepts `<module id>.module.jsonc` as `user_file` beside `<module id>.jsonc`.
 

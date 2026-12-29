@@ -348,6 +348,8 @@ struct AuthorityState {
     development_daemon: bool,
     /// The spawn reported ready (a probe answered `ok` or `degraded`) at least once.
     ready: bool,
+    last_probe_not_ready: bool,
+    not_ready_probe_count: u64,
     /// The last generation this spawn acknowledged while it was, or became,
     /// its module's active generation.
     acknowledged_active: Option<u64>,
@@ -370,6 +372,29 @@ struct AuthorityState {
 }
 
 impl AuthorityState {
+    fn attestation_pending(&self) -> bool {
+        if !self.alive || self.stage == MarkStage::Lowered || self.last_probe_not_ready {
+            return false;
+        }
+        match self.attestation_registration {
+            AttestationRegistration::Pending => self.attestation_mark_possible(),
+            // The daemon checks the carried launch's proof after publishing its resume HELLO.
+            AttestationRegistration::Resuming => true,
+            AttestationRegistration::Refused => false,
+            AttestationRegistration::Accepted { probes_health } => {
+                if self.stage == MarkStage::Marked
+                    || self.status == MarkStatus::AcknowledgementRefused
+                    || (!probes_health && !self.ready)
+                {
+                    return false;
+                }
+                self.attestation_mark_possible()
+                    && (self.attestation_not_eligible != Some(self.attestation_evidence)
+                        || matches!(self.launch.image_proof, ImageProof::Pending(_)))
+            }
+        }
+    }
+
     fn stored_origin_qualifies_for_mark(&self) -> bool {
         self.alive
             && matches!(
@@ -570,6 +595,8 @@ impl SpawnAuthorityRecord {
                 status: MarkStatus::AwaitingAcknowledgement,
                 development_daemon: DEVELOPMENT_DAEMON,
                 ready: false,
+                last_probe_not_ready: false,
+                not_ready_probe_count: 0,
                 acknowledged_active: None,
                 acknowledgement_requested: None,
                 readiness_reported: false,
@@ -1179,32 +1206,27 @@ impl SpawnAuthorityRecord {
     }
 
     pub(crate) fn attestation_pending(&self) -> bool {
-        let state = self.lock();
-        if !state.alive || state.stage == MarkStage::Lowered {
-            return false;
-        }
-        match state.attestation_registration {
-            AttestationRegistration::Pending => state.attestation_mark_possible(),
-            // The daemon checks the carried launch's proof after publishing its resume HELLO.
-            AttestationRegistration::Resuming => true,
-            AttestationRegistration::Refused => false,
-            AttestationRegistration::Accepted { probes_health } => {
-                if state.stage == MarkStage::Marked
-                    || state.status == MarkStatus::AcknowledgementRefused
-                    || (!probes_health && !state.ready)
-                {
-                    return false;
-                }
-                state.attestation_mark_possible()
-                    && (state.attestation_not_eligible != Some(state.attestation_evidence)
-                        || matches!(state.launch.image_proof, ImageProof::Pending(_)))
-            }
-        }
+        self.lock().attestation_pending()
     }
 
     pub(crate) async fn wait_for_attestation(&self) {
-        let mut changes = self.attestation_changes.subscribe();
-        while self.attestation_pending() {
+        let (mut changes, not_ready_probe_count) = {
+            let state = self.lock();
+            (
+                self.attestation_changes.subscribe(),
+                state.not_ready_probe_count,
+            )
+        };
+        loop {
+            let pending = {
+                let state = self.lock();
+                // A ready reply can supersede a not-ready reply before the
+                // waiter runs. The not-ready reply still ended this open's wait.
+                state.not_ready_probe_count == not_ready_probe_count && state.attestation_pending()
+            };
+            if !pending {
+                break;
+            }
             if changes.changed().await.is_err() {
                 break;
             }
@@ -1225,7 +1247,18 @@ impl SpawnAuthorityRecord {
 
     /// The spawn reported ready.
     pub(crate) fn note_ready(&self) {
-        self.lock().ready = true;
+        let mut state = self.lock();
+        state.ready = true;
+        state.last_probe_not_ready = false;
+    }
+
+    /// Do not hold an open the spawn may need in order to become ready.
+    /// This does not change whether the spawn has already earned readiness.
+    pub(crate) fn note_not_ready(&self) {
+        let mut state = self.lock();
+        state.last_probe_not_ready = true;
+        state.not_ready_probe_count += 1;
+        self.attestation_changes.send_replace(());
     }
 
     /// The spawn acknowledged `generation`, which is now its module's active

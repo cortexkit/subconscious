@@ -161,11 +161,12 @@ impl RuntimeOwner {
     /// condition is held back only by its readiness: a module must reach
     /// ready without first-party grants, or it is never marked.
     pub(crate) fn mark_not_ready(&self, spawn: &DeliverySpawn) -> Result<()> {
-        if spawn.authority().is_none() {
+        let Some(record) = spawn.authority() else {
             return Ok(());
-        }
+        };
         let mut state = self.lock()?;
         state.delivery_records().track_mark(spawn);
+        record.note_not_ready();
         evaluate(self, &state, spawn);
         Ok(())
     }

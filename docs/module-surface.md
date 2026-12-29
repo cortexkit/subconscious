@@ -565,8 +565,9 @@ on `RouteBindRequest.peer`, and the TypeScript SDK directly on `RouteBindRequest
 - `caller` requires `caller-attestation/v1`. An absent or incomplete attestation
   does not establish the opener as first-party. For a proven supervised caller,
   the daemon can hold the open while registration and the first-party mark are
-  still pending, including after an in-place upgrade. If the wait reaches its
-  limit of up to five seconds, the daemon binds with the facts it has.
+  still pending, including after an in-place upgrade. If the latest health
+  probe answered without reporting ready, the daemon does not wait. It also
+  binds with the facts it has when the wait reaches its limit of up to five seconds.
   On binds to the vault, the
   daemon also stamps `caller.settings_credentials` for a reserved module opener
   when settings approval is switched on (the configuration store has been

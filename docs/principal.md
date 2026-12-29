@@ -141,9 +141,11 @@ The `target` attestation describes the target separately. See [the operating lim
 
 For targets that request caller attestation, the daemon can wait for a proven
 supervised caller's registration and first-party mark, including on resume.
-It stops waiting if registration is refused, if the mark cannot be granted,
-or after up to five seconds, and uses the facts available then. If the caller's
-spawn ends during the wait, the daemon refuses the open.
+The daemon uses the facts it has if registration is refused, the mark cannot
+be granted, or the wait reaches its limit of up to five seconds. It also ends
+the wait if a health probe answers without reporting ready, and later opens do
+not wait while that is the latest answer. If the caller's spawn ends during
+the wait, the daemon refuses the open.
 
 ## 4. SDK changes (attach-if-env-present)
 

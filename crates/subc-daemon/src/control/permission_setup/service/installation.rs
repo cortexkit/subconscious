@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use subc_control::{
     PermissionSetupInstallId, PermissionSetupInventoryModule, PermissionSetupInventoryReply,
@@ -6,6 +6,8 @@ use subc_control::{
     PermissionSetupResolveReply, PermissionSetupResolveRequest, PermissionSetupRow,
     PERMISSION_SETUP_MACOS_ROWS,
 };
+
+use crate::{clock::monotonic_now, supervise::ModuleState};
 
 use super::{
     control_response_body_frame, desktop::Desktop, setup_error, writer_marker, CallLease, Code,
@@ -27,6 +29,9 @@ mod signing;
 
 const CHANGED: Code = "target_changed";
 const UNVERIFIED: Code = "installation_unverified";
+/// A restart takes about a second until the module is recognised again.
+const SETTLE_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+const SETTLE_STEP: Duration = Duration::from_millis(50);
 
 enum ReadPlan {
     Inventory(Option<SetupRegistration>),
@@ -51,6 +56,13 @@ impl ControlHandler {
         admitted: Desktop,
         op: SetupOp,
     ) -> Result<(), Code> {
+        if matches!(op, SetupOp::Inventory) {
+            tokio::select! {
+                biased;
+                end = call.ended() => return end_read(end),
+                () = self.setup_module_settles() => {}
+            }
+        }
         let (plan, epoch, permit) = self.with_current_desktop(call, ctx, &admitted, |state| {
             let plan = self.plan_setup_read(frame, op)?;
             let permit = call
@@ -105,6 +117,46 @@ impl ControlHandler {
             self.setup_writer_lost(ctx);
         }
         Ok(())
+    }
+
+    /// Waits for a module that is just coming up. Browser and Computer Use
+    /// restarts itself as soon as the person grants it a permission, and that
+    /// is the moment when the person returns to the app and it reads the
+    /// inventory. An empty answer would say that nothing needs a permission.
+    async fn setup_module_settles(&self) {
+        let deadline = monotonic_now() + SETTLE_LIMIT;
+        while self.setup_registration().is_none()
+            && self.setup_module_comes_up()
+            && monotonic_now() < deadline
+        {
+            tokio::time::sleep(SETTLE_STEP).await;
+        }
+    }
+
+    /// Whether the module is registered but not recognised yet, or its process
+    /// is being started or replaced. A module that is stopped, switched off or
+    /// not installed has nothing to wait for.
+    fn setup_module_comes_up(&self) -> bool {
+        let module = PermissionSetupModule::Cerebellum.as_str();
+        if matches!(
+            self.registry.published_nonce_registration(module),
+            Ok(Some(_))
+        ) {
+            return true;
+        }
+        self.supervisor_status(module, 0)
+            .ok()
+            .flatten()
+            .is_some_and(|(status, _)| {
+                status.enabled
+                    && matches!(
+                        status.state,
+                        ModuleState::Starting
+                            | ModuleState::Running
+                            | ModuleState::Restarting
+                            | ModuleState::Draining
+                    )
+            })
     }
 
     fn plan_setup_read(&self, frame: &Frame, op: SetupOp) -> Result<ReadPlan, Code> {

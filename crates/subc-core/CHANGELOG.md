@@ -17,6 +17,7 @@
 - Through the MCP gateway, Claude Code, Codex and Cursor get only those of CortexKit's code tools that they don't have themselves, once Agent Foundational Toolkit says which those are. A tool that you switch on in the gateway's settings stays on.
 - `ck upgrade` ends as soon as the update is done. With a large Agent Foundational Toolkit, it went on looking through the command output of all chats for minutes after "Done".
 - Module authors: the TypeScript client finds the service's connection file by itself.
+- On a Mac, Alfonso's page "Computer permissions" keeps its content after you grant a permission. It could say that nothing needs one, until Alfonso was started again.
 - Alfonso's Updates page shows every part's name. Context and Memory Manager stood there as "mc".
 
 ## 0.25.65

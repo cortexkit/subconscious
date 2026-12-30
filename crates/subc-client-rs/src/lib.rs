@@ -671,6 +671,45 @@ impl ModuleHandle {
         }
         let body = serde_json::to_vec(&ModuleDrainReady::Ready {})
             .map_err(|err| DrainReadyError::Protocol(err.to_string()))?;
+        let reply = Self::send_drain_request(&shared, body).await?;
+        serde_json::from_slice::<ModuleDrainReady>(&reply)
+            .map_err(|err| DrainReadyError::Protocol(err.to_string()))?;
+        self.fence_consumer_dials();
+        Ok(())
+    }
+
+    /// Replace the report of work still running during this accepting drain.
+    /// Returns `Ok(false)` without sending anything on an older daemon. A
+    /// report, including an empty report, does not replace `drain_ready`.
+    pub async fn drain_waiting(
+        &self,
+        waiting: Vec<subc_protocol::session::DrainWaitingWork>,
+        more: Option<u64>,
+    ) -> Result<bool, DrainReadyError> {
+        use subc_protocol::session::{
+            ModuleDrainWaiting, ModuleDrainWaitingReply, DRAIN_WAITING_CAPABILITY,
+        };
+
+        let shared = self.shared();
+        if !shared
+            .daemon_capabilities
+            .iter()
+            .any(|cap| cap == DRAIN_WAITING_CAPABILITY)
+        {
+            return Ok(false);
+        }
+        let body = serde_json::to_vec(&ModuleDrainWaiting::new(waiting, more))
+            .map_err(|err| DrainReadyError::Protocol(err.to_string()))?;
+        let reply = Self::send_drain_request(&shared, body).await?;
+        serde_json::from_slice::<ModuleDrainWaitingReply>(&reply)
+            .map_err(|err| DrainReadyError::Protocol(err.to_string()))?;
+        Ok(true)
+    }
+
+    async fn send_drain_request(
+        shared: &ModuleHandleShared,
+        body: Vec<u8>,
+    ) -> Result<Vec<u8>, DrainReadyError> {
         let (corr, writer, rx) = {
             let mut inner = shared.lock_inner();
             if inner.closed {
@@ -683,16 +722,16 @@ impl ModuleHandle {
             let corr =
                 next_module_control_corr(&mut inner).ok_or(DrainReadyError::ConnectionClosed)?;
             let (tx, rx) = oneshot::channel();
-            inner.pending_drain_ready.insert(corr, tx);
+            inner.pending_drain_request.insert(corr, tx);
             (corr, writer, rx)
         };
         struct Waiter<'a>(&'a ModuleHandleShared, u64);
         impl Drop for Waiter<'_> {
             fn drop(&mut self) {
-                self.0.lock_inner().pending_drain_ready.remove(&self.1);
+                self.0.lock_inner().pending_drain_request.remove(&self.1);
             }
         }
-        let _waiter = Waiter(&shared, corr);
+        let _waiter = Waiter(shared, corr);
         let frame = Frame::build_with_version(
             shared.negotiated_ver,
             FrameType::Request,
@@ -716,12 +755,7 @@ impl ModuleHandle {
         .await
         .map_err(|_| DrainReadyError::Timeout)??;
         match reply.header.ty {
-            FrameType::Response => {
-                serde_json::from_slice::<ModuleDrainReady>(&reply.body)
-                    .map_err(|err| DrainReadyError::Protocol(err.to_string()))?;
-                self.fence_consumer_dials();
-                Ok(())
-            }
+            FrameType::Response => Ok(reply.body),
             FrameType::Error => {
                 let body = serde_json::from_slice(&reply.body)
                     .map_err(|err| DrainReadyError::Protocol(err.to_string()))?;
@@ -751,6 +785,7 @@ struct ModuleHandleShared {
     supports_operator_review: bool,
     supports_operator_review_ready: bool,
     supports_approver_keys: bool,
+    supports_approver_read: bool,
     supports_fleet_deliver: bool,
     supports_edit_note: bool,
     supports_activity: bool,
@@ -780,7 +815,7 @@ struct ModuleHandleState {
     pending_scope_served_by: HashMap<u64, oneshot::Sender<Frame>>,
     pending_config_calls: HashMap<u64, oneshot::Sender<Frame>>,
     pending_agent_commands: HashMap<u64, oneshot::Sender<Frame>>,
-    pending_drain_ready: HashMap<u64, oneshot::Sender<Frame>>,
+    pending_drain_request: HashMap<u64, oneshot::Sender<Frame>>,
     pending_restart_self: HashMap<u64, oneshot::Sender<Frame>>,
     pending_permission_setup: HashMap<u64, oneshot::Sender<Frame>>,
     pending_trust_keys: HashMap<u64, oneshot::Sender<Frame>>,
@@ -915,6 +950,10 @@ impl ModuleHandleShared {
                 .subc_ops
                 .iter()
                 .any(|op| op == subc_protocol::approver::TAKE_OVER_OP),
+            supports_approver_read: ack
+                .subc_ops
+                .iter()
+                .any(|op| op == subc_protocol::approver::READ_OP),
             supports_fleet_deliver: ack
                 .subc_ops
                 .iter()
@@ -948,7 +987,7 @@ impl ModuleHandleShared {
                 pending_scope_served_by: HashMap::new(),
                 pending_config_calls: HashMap::new(),
                 pending_agent_commands: HashMap::new(),
-                pending_drain_ready: HashMap::new(),
+                pending_drain_request: HashMap::new(),
                 pending_restart_self: HashMap::new(),
                 pending_permission_setup: HashMap::new(),
                 pending_trust_keys: HashMap::new(),
@@ -1715,7 +1754,7 @@ impl ModuleHandle {
         }
         if let Some(reply) = shared
             .lock_inner()
-            .pending_drain_ready
+            .pending_drain_request
             .remove(&frame.header.corr)
         {
             let _ = reply.send(frame);
@@ -1953,7 +1992,7 @@ impl ModuleHandleShared {
             inner.pending_operator_confirms.clear();
             inner.pending_activity_records.clear();
             inner.pending_scope_served_by.clear();
-            inner.pending_drain_ready.clear();
+            inner.pending_drain_request.clear();
             inner.pending_restart_self.clear();
             inner.pending_permission_setup.clear();
             inner.pending_trust_keys.clear();
@@ -2606,6 +2645,11 @@ pub trait ModuleHandler: Send + Sync + 'static {
     /// the callback runs off the connection reader.
     async fn presence_result(&self, _result: PresenceResult) {}
 
+    /// Observe a change to the approval list. Provide
+    /// [`subc_protocol::approver::CHANGED_V1`] in the manifest to opt in.
+    /// Delivery is best effort, and the callback runs off the connection reader.
+    async fn approver_changed(&self, _changed: subc_protocol::approver::ChangedPush) {}
+
     /// Atomically apply a complete view, or leave the previous view intact and
     /// return secret-free NACK reasons. Readiness is included in a successful
     /// return. Runs off the reader; health and drain hooks remain independent.
@@ -3060,6 +3104,8 @@ pub struct RouteBindRequest {
     /// - `peer_build` is sent only for `peer-build/v1`, when the opener is
     ///   `reserved:callosum` and its phone build claim was exactly `production`.
     ///   Otherwise it is absent; the opener's raw `build_class` is never relayed.
+    /// - `confined` is sent on direct binds to targets declaring `peer-confined/v1`.
+    ///   `No` does not prove who started the opener. An unavailable check is `Unknown`.
     ///
     /// The peer keys decode together. If they don't decode, the bind still
     /// reaches [`ModuleHandler::on_bind`] with all absent and a warning is
@@ -3629,6 +3675,11 @@ fn handle_control_push<H>(
 {
     if let Ok(result) = serde_json::from_slice::<PresenceResult>(&frame.body) {
         dispatcher.spawn(async move { handler.presence_result(result).await });
+        return;
+    }
+    if let Ok(changed) = serde_json::from_slice::<subc_protocol::approver::ChangedPush>(&frame.body)
+    {
+        dispatcher.spawn(async move { handler.approver_changed(changed).await });
         return;
     }
     match serde_json::from_slice::<ModuleControlCommand>(&frame.body) {
@@ -4836,6 +4887,55 @@ mod tests {
             )));
         });
         result.unwrap();
+    }
+
+    #[tokio::test]
+    async fn drain_waiting_requires_the_capability_and_does_not_send_readiness() {
+        use subc_protocol::session::{
+            DrainWaitingWork, DRAIN_WAITING_CAPABILITY, MODULE_DRAIN_WAITING_OP,
+        };
+        let (legacy, mut silent) = test_module_handle(&[MODULE_DRAIN_WAITING_OP]);
+        assert!(!legacy.drain_waiting(vec![], None).await.unwrap());
+        assert!(silent.try_recv().is_err());
+        let (tx, mut rx) = mpsc::channel(1);
+        let handle = ModuleHandle::new(
+            &ModuleHelloAckBody {
+                resume_token: None,
+                negotiated_ver: PROTOCOL_VERSION,
+                subc_ops: vec![],
+                subc_capabilities: vec![DRAIN_WAITING_CAPABILITY.into()],
+                storage: None,
+                machine_id: None,
+            },
+            tx,
+            1,
+            CancellationToken::new(),
+            tokio::runtime::Handle::current(),
+        );
+        let waiting = vec![DrainWaitingWork::new("consultation", 540_000).with_phase("answer")];
+        let (answer, ()) = tokio::join!(handle.drain_waiting(waiting, None), async {
+            let request = rx.recv().await.unwrap();
+            assert_eq!(
+                (
+                    request.header.ty,
+                    request.header.channel,
+                    request.header.epoch
+                ),
+                (FrameType::Request, 0, 0)
+            );
+            assert_eq!(
+                request.body,
+                include_str!("../../../vectors/drain-wait-v1/module-report.json")
+                    .trim_end()
+                    .as_bytes()
+            );
+            assert!(handle.handle_control_reply(control_reply(
+                FrameType::Response,
+                request.header.corr,
+                br#"{"op":"module.drain_waiting"}"#.to_vec()
+            )));
+        });
+        assert!(answer.unwrap());
     }
 
     #[test]
@@ -7264,6 +7364,39 @@ mod module_close_tests {
             .expect("the verdict handler must not hold the connection open")
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn approver_changed_reaches_the_handler_without_stalling_the_connection() {
+        use subc_protocol::approver::ChangedPush;
+
+        struct Handler(mpsc::UnboundedSender<ChangedPush>);
+
+        #[async_trait]
+        impl ModuleHandler for Handler {
+            async fn handle(&self, _ctx: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
+                HandlerOutcome::Response(body)
+            }
+
+            async fn approver_changed(&self, changed: ChangedPush) {
+                self.0.send(changed).unwrap();
+                std::future::pending::<()>().await;
+            }
+        }
+
+        let (seen, mut changes) = mpsc::unbounded_channel();
+        let mut served = serve_against_stand_in(Handler(seen)).await;
+        send(
+            &mut served.daemon,
+            control_push(br#"{"op":"approver.changed","revision":"r1","future_member":0}"#),
+        )
+        .await;
+        let changed = timeout(Duration::from_secs(2), changes.recv())
+            .await
+            .expect("the module must receive the change notice")
+            .unwrap();
+        assert_eq!(changed.revision, "r1");
+        ping_is_answered(&mut served, 43).await;
     }
 
     #[tokio::test]

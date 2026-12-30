@@ -54,7 +54,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
         UNINSTALL,
         flag("--convert", "plan conversion for aft"),
         flag("--confirm", "apply the requested conversion"),
-    ], detail = "With no component specified, install core and all available components, and offer the Alfonso app on a computer with a desktop. Explicit picks also install their requirements."),
+    ], detail = "With no component specified, install CortexKit and the available standard components. On a computer with a desktop, also offer the Alfonso app. Add Remote Builds with ck setup motor or select it in ck setup --choose. Explicit picks also install their requirements."),
     command!("setup operator-prompt", "", "set up Verify it's you on Linux, with administrator approval, or PowerShell 7 on Windows", false, [
         flag("--uninstall", "take back what this command set up"),
         flag("--stream", "ask in an app, which reads JSON lines"),
@@ -86,10 +86,11 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
         flag("--report", "print one update report (requires --check and --json)"),
         flag("--backup", "back up before the update"),
         flag("--no-backup", "don't back up before the update"),
-    ], detail = "Applying an upgrade also sets up the local hub and registry on a lone computer, leaving paired computers alone."),
+    ], detail = "Use ck upgrade --stop <run id> before the update starts making changes.\n\nApplying an upgrade also sets up the local hub and registry on a lone computer, leaving paired computers alone."),
     command!("upgrade --clean-up", "", "delete the old programs of updates that have run well for a day", false, [], hidden = true),
     command!("upgrade --last", "", "say how the newest update went", true, []),
     command!("upgrade --follow", "<run>", "print an update as JSON lines until it ends", false, []),
+    command!("upgrade --stop", "<run id>", "stop a running update before it changes anything", true, []),
     command!("upgrade --stream", "", "update as a process of its own and print JSON lines", false, [
         value("--plan", "<digest>", "the plan_digest that the person approved"),
         flag("--backup", "back up before the update"),

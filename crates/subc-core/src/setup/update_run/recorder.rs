@@ -23,6 +23,8 @@ use crate::setup::{
 use crate::window::sweep::DAY_MS;
 
 const APP: &str = Component::AlfonsoDesktop.label();
+const CORE: &str = Component::Core.label();
+const CK_COMMAND: &str = "the ck command";
 
 /// The app's own new version after a run.
 #[derive(Clone, Debug, Serialize)]
@@ -148,6 +150,8 @@ enum Progress {
     Waiting,
     Installing,
     Done,
+    /// The new service runs, but ck still needs its update.
+    ServiceUpdated,
     /// It failed or was left out, and its last line says so.
     Settled,
 }
@@ -158,8 +162,7 @@ struct Row {
     module_id: Option<String>,
     /// Programs that still have to prove that they work.
     unproved: BTreeSet<&'static str>,
-    /// Some of its programs work already.
-    proved: bool,
+    service_verified: bool,
     progress: Progress,
     /// Its module doesn't run, as before the update, in the words for that.
     still_down: Option<&'static str>,
@@ -218,7 +221,7 @@ impl Recorder {
                     .copied()
                     .filter(|label| part_of.get(label) == Some(&at))
                     .collect(),
-                proved: false,
+                service_verified: false,
                 progress: Progress::Waiting,
                 still_down: None,
                 left_out: false,
@@ -284,6 +287,10 @@ impl Recorder {
                     self.run.working(&row.component, line, None);
                 }
             }
+            StageStatus::Draining { .. } | StageStatus::DrainOver => {
+                // Structured waiting events come from the drain observation,
+                // not from the screen's rendering cadence.
+            }
             StageStatus::Ok(detail) => self.finished(stage, &event.target, part, detail),
             StageStatus::Failed(_) => {}
         }
@@ -335,7 +342,7 @@ impl Recorder {
             }
             "post-verification" => {
                 row.unproved.remove(target);
-                row.proved = true;
+                row.service_verified |= row.component == CORE && target == "ck-subc";
                 row.still_down = row.still_down.or(StillDown::words_in(detail));
                 if row.unproved.is_empty() {
                     self.done(part);
@@ -551,8 +558,18 @@ impl Recorder {
             if matches!(row.progress, Progress::Done | Progress::Settled) {
                 continue;
             }
-            row.progress = Progress::Settled;
+            if row.service_verified && row.unproved.contains("ck") {
+                row.progress = Progress::ServiceUpdated;
+                self.run.part_with_cause(
+                    &row.component,
+                    "failed",
+                    "The service is updated, but the ck command still has the old version.",
+                    causes::new(words::CORE_UPDATE_INCOMPLETE),
+                );
+                continue;
+            }
             if part == Some(at) {
+                row.progress = Progress::Settled;
                 self.run.part_with_cause(
                     &row.component,
                     "failed",
@@ -560,11 +577,13 @@ impl Recorder {
                     failure.cause(row),
                 );
             } else if row.component == APP && self.app_kept {
+                row.progress = Progress::Done;
                 self.run.done(
                     &row.component,
                     "ready; installed as soon as you close Alfonso",
                 );
             } else {
+                row.progress = Progress::Settled;
                 self.run.part_with_cause(
                     &row.component,
                     "skipped",
@@ -574,12 +593,19 @@ impl Recorder {
             }
         }
         self.name_not_running();
-        let stopped_at = part.map(|part| match failure {
-            Failure::KeptNew { .. } | Failure::Unknown => StoppedAt::Broken(part),
-            Failure::PutBack => StoppedAt::PutBack(part),
-            _ => StoppedAt::Other,
-        });
-        if failure == Failure::Download && !self.rows.iter().any(|row| row.proved) {
+        let stopped_at = part
+            .filter(|&at| self.rows[at].progress != Progress::ServiceUpdated)
+            .map(|part| match failure {
+                Failure::KeptNew { .. } | Failure::Unknown => StoppedAt::Broken(part),
+                Failure::PutBack => StoppedAt::PutBack(part),
+                _ => StoppedAt::Other,
+            });
+        if failure == Failure::Download
+            && !self
+                .rows
+                .iter()
+                .any(|row| matches!(row.progress, Progress::Done | Progress::ServiceUpdated))
+        {
             let (cause, sentence) = why_no_download(detail);
             self.run.error(
                 "download_failed",
@@ -601,9 +627,11 @@ impl Recorder {
         detail: Option<&str>,
         row_cause: Option<Cause>,
     ) -> UpdateRunResult {
-        // A part counts as updated as soon as its main program is: for
-        // CortexKit itself that is the service, long before the last tool.
-        let updated = |row: &Row| row.progress == Progress::Done || row.proved;
+        let split = self
+            .rows
+            .iter()
+            .any(|row| row.progress == Progress::ServiceUpdated);
+        let updated = |row: &Row| row.progress == Progress::Done;
         // The sentence begins with this part.
         let named = match stopped_at {
             StoppedAt::Broken(part) | StoppedAt::PutBack(part) => Some(part),
@@ -616,7 +644,7 @@ impl Recorder {
                 .filter(move |(at, row)| named != Some(*at) && updated(row) == wanted)
                 .map(|(_, row)| row)
         };
-        let done = names(rows(true));
+        let done = names(rows(true).map(|row| row.name.as_str()));
         let entries = |primary: Cause| {
             let permissions = self
                 .permissions
@@ -636,7 +664,7 @@ impl Recorder {
             StoppedAt::Broken(part) => {
                 format!("The new version of {} doesn't work. ", self.rows[part].name)
             }
-            StoppedAt::PutBack(part) if done.is_none() => {
+            StoppedAt::PutBack(part) if done.is_none() && !split => {
                 let sentence = format!(
                     "The new version of {} didn't work here, so every part has its old version again. {permissions}Try again later.",
                     self.rows[part].name
@@ -657,10 +685,7 @@ impl Recorder {
             StoppedAt::Other => String::new(),
         };
         sentence += &permissions;
-        if let Some((names, one)) = &done {
-            sentence += &format!("{names} {} updated. ", if *one { "is" } else { "are" });
-        }
-        if done.is_none() && named.is_none() {
+        if done.is_none() && named.is_none() && !split {
             let sentence =
                 "The update failed, and every part still has its old version. Try again later.";
             self.run.error(
@@ -674,18 +699,45 @@ impl Recorder {
         }
         let refused =
             |row: &&Row| row.left_out || (row.component == APP && self.app_refused.is_some());
-        if let Some((names, one)) = names(rows(false).filter(|row| !refused(row))) {
+        let old = || {
+            rows(false).filter(|row| !refused(row)).map(|row| {
+                if row.progress == Progress::ServiceUpdated {
+                    CK_COMMAND
+                } else {
+                    row.name.as_str()
+                }
+            })
+        };
+        let mut cause = causes::new(if split {
+            words::CORE_UPDATE_INCOMPLETE
+        } else {
+            words::UPDATE_NOT_FINISHED
+        })
+        .with_started("yes");
+        if split {
+            let count = old().count();
+            let (names, one) = if count > 3 {
+                (format!("{CK_COMMAND} and {} other parts", count - 1), false)
+            } else {
+                names(old()).expect("the ck command still has its old version")
+            };
+            let has = if one { "has" } else { "have" };
+            sentence = format!("The CortexKit service is updated, but the update isn't finished: {names} still {has} the old version. {sentence}");
+        }
+        if let Some((names, one)) = &done {
+            sentence += &format!("{names} {} updated. ", if *one { "is" } else { "are" });
+        }
+        if let Some((names, one)) = (!split).then(|| names(old())).flatten() {
             let has = if one { "has" } else { "have" };
             sentence += &format!("{names} still {has} the old version. ");
         }
         sentence += "Start the update again to finish it.";
-        let mut cause = causes::new(words::UPDATE_NOT_FINISHED).with_started("yes");
         for (name, value) in [
-            ("updated", cause_names(rows(true))),
             (
-                "not_updated",
-                cause_names(rows(false).filter(|row| !refused(row))),
+                "updated",
+                cause_names(rows(true).map(|row| row.name.as_str())),
             ),
+            ("not_updated", cause_names(old())),
         ] {
             if let Some(value) = value {
                 cause = cause.with_value(name, value);
@@ -750,9 +802,9 @@ fn failure_of(failure: &UpgradeExecutionFailure, backend: &SystemUpgradeBackend)
     }
 }
 
-/// The names of `rows`, and whether it is one name. Many names are a number.
-fn names<'a>(rows: impl Iterator<Item = &'a Row>) -> Option<(String, bool)> {
-    let names: Vec<_> = rows.map(|row| row.name.as_str()).collect();
+/// Join the names for a sentence. Count them instead if there are many.
+fn names<'a>(names: impl Iterator<Item = &'a str>) -> Option<(String, bool)> {
+    let names: Vec<_> = names.collect();
     let text = match names.as_slice() {
         [] => return None,
         [one] => (*one).to_owned(),
@@ -762,8 +814,8 @@ fn names<'a>(rows: impl Iterator<Item = &'a Row>) -> Option<(String, bool)> {
     Some((text, names.len() == 1))
 }
 
-fn cause_names<'a>(rows: impl Iterator<Item = &'a Row>) -> Option<CauseValue> {
-    let names = rows.map(|row| row.name.as_str()).collect::<Vec<_>>();
+fn cause_names<'a>(names: impl Iterator<Item = &'a str>) -> Option<CauseValue> {
+    let names = names.collect::<Vec<_>>();
     (!names.is_empty())
         .then(|| CauseValue::names(names.iter().take(MAX_NAMES).copied(), names.len() as u64))
 }

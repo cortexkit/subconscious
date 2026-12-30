@@ -871,7 +871,7 @@ mod unix {
             *self.before_candidate_refusal.lock().unwrap() = Some(pause);
         }
 
-        #[cfg(test)]
+        #[cfg(all(test, feature = "test-support"))]
         pub(in crate::control) fn pause_restart_withdrawal_for_test(&self, pause: AsyncTestPause) {
             *self.before_restart_withdrawal.lock().unwrap() = Some(pause);
         }

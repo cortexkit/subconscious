@@ -13,20 +13,18 @@ use crate::setup::{
     runtime::{self, RuntimePlatform},
     Component,
 };
-use crate::window::update::{ChangeAction, ChangeState, UpdateMetadata};
+use crate::window::update::{ChangeAction, ChangeState, NativeStores, UpdateMetadata};
 
 use super::{
     files,
     journal::{
         self,
+        content::{FLOOR_DEPTH, FLOOR_NAME},
         paths::{self, error_at},
         Action, Role, Snapshot,
     },
     placement,
 };
-
-const FLOOR_NAME: &str = "format-floor.json";
-const MAX_DEPTH: usize = 4;
 
 pub(super) fn check_daemon_version(
     root: &Path,
@@ -167,7 +165,7 @@ pub(super) fn check(
         }
         let native = metadata.and_then(|meta| meta.native_stores.get(module));
         let tree = native.map_or_else(|| data.join(module), |store| store.folder.clone());
-        let projected = projected_floors(&tree, dir, snapshot, metadata, native.is_some())?;
+        let projected = projected_floors(&tree, dir, snapshot, metadata, native)?;
         if let Some(metadata) = metadata.filter(|_| native.is_some()) {
             check_kept_data(module, &tree, snapshot, metadata, &projected)?;
         }
@@ -304,7 +302,7 @@ fn check_kept_data(
             .cloned()
             .ok_or_else(|| error_at(path, "invalid format floors: expected a floors object"))
     };
-    for path in live_floors(&tree, true)? {
+    for path in live_floors(&tree, metadata.native_stores.get(module))? {
         if !trees.iter().any(|tree| under(&path, tree)) {
             continue;
         }
@@ -382,31 +380,22 @@ fn map_path(
     }
 }
 
-/// Every floor file that is below `tree` now.
-fn live_floors(tree: &Path, native: bool) -> Result<Vec<PathBuf>, String> {
-    let mut found = Vec::new();
+/// Every floor file of the module's data folder, and those beside its databases, which
+/// can lie deeper.
+fn live_floors(tree: &Path, native: Option<&NativeStores>) -> Result<Vec<PathBuf>, String> {
     let live = paths::info(tree)?;
     if live.as_ref().is_some_and(is_reparse_point) {
         return Err(error_at(tree, "module data tree is redirected"));
     }
     let tree = paths::canonical(tree)?;
-    if live.is_some_and(|metadata| metadata.is_dir()) {
-        // Do not traverse symlinks or reparse points. Every ordinary tree at
-        // this depth matters, not just the directory containing a known store.
-        let mut dirs = vec![(tree, 0)];
-        while let Some((directory, depth)) = dirs.pop() {
-            for path in journal::entries(&directory)? {
-                let metadata =
-                    paths::info(&path)?.ok_or_else(|| error_at(&path, "data entry disappeared"))?;
-                if is_reparse_point(&metadata) {
-                    continue;
-                }
-                if metadata.is_file() && path.file_name().is_some_and(|name| name == FLOOR_NAME) {
-                    found.push(path);
-                } else if metadata.is_dir() && (native || depth + 1 < MAX_DEPTH) {
-                    dirs.push((path, depth + 1));
-                }
-            }
+    if !live.is_some_and(|metadata| metadata.is_dir()) {
+        return Ok(Vec::new());
+    }
+    let mut found = journal::content::floor_files(&tree)?;
+    for store in native.into_iter().flat_map(|native| native.formats.keys()) {
+        let beside = tree.join(store).with_file_name(FLOOR_NAME);
+        if !found.contains(&beside) && journal::content::file_info(&beside)?.is_some() {
+            found.push(beside);
         }
     }
     Ok(found)
@@ -417,7 +406,7 @@ fn projected_floors(
     dir: &Path,
     snapshot: &Snapshot,
     metadata: Option<&UpdateMetadata>,
-    native: bool,
+    native: Option<&NativeStores>,
 ) -> Result<BTreeMap<PathBuf, PathBuf>, String> {
     let mut result: BTreeMap<_, _> = live_floors(tree, native)?
         .into_iter()
@@ -439,7 +428,9 @@ fn projected_floors(
         let saved = placement::saved(dir, i + 1).join("floors");
         for floor in floors {
             let path = store_tree.join(&floor.path);
-            if depth_under(&path, &tree).is_some_and(|depth| native || depth <= MAX_DEPTH) {
+            if depth_under(&path, &tree)
+                .is_some_and(|depth| native.is_some() || depth <= FLOOR_DEPTH)
+            {
                 result.insert(path, saved.join(&floor.path));
             }
         }

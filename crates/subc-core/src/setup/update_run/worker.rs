@@ -64,7 +64,12 @@ pub fn start_worker(root: &Path, ck: &Path, args: &[OsString]) -> Result<Started
         .to_owned();
     let running = answer["running"].is_object().then(|| {
         let text = |key: &str| answer["running"][key].as_str().map(str::to_owned);
-        running_line(&run_id, text("phase"), text("component"))
+        running_line(
+            &run_id,
+            text("phase"),
+            text("component"),
+            answer["running"]["can_stop"] == true,
+        )
     });
     Ok(Started { run_id, running })
 }
@@ -74,6 +79,7 @@ pub(super) fn running_line(
     run_id: &str,
     phase: Option<String>,
     component: Option<String>,
+    can_stop: bool,
 ) -> Vec<u8> {
     let mut fields = error(
         "upgrade_running",
@@ -89,6 +95,7 @@ pub(super) fn running_line(
     fields["run_id"] = json!(run_id);
     fields["phase"] = json!(phase);
     fields["component"] = json!(component);
+    fields["can_stop"] = json!(can_stop);
     envelope(&mut fields, "error", 0);
     line(fields)
 }
@@ -125,7 +132,7 @@ pub fn answer_starter(root: &Path, token: &str) -> Option<UpdateRun> {
     let request = request_file(root, token);
     // Whoever asked may have given up while this process waited for its turn.
     let wanted = || request.exists();
-    let (run, answer) = match UpdateRun::begin_if(root, wanted) {
+    let (run, answer) = match UpdateRun::begin_if(root, true, wanted) {
         Ok(Some(Begin::Started(run))) => {
             let answer = json!({"run_id": run.id()});
             (Some(run), answer)
@@ -138,7 +145,7 @@ pub fn answer_starter(root: &Path, token: &str) -> Option<UpdateRun> {
                 ..
             } = *seen;
             let answer = json!({"run_id": run.run_id,
-                "running": {"phase": phase, "component": component}});
+                "running": {"phase": phase, "component": component, "can_stop": run.can_stop}});
             (None, answer)
         }
         Ok(None) => return None,

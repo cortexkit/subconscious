@@ -39,6 +39,8 @@ pub fn entry(argv: &[OsString]) -> Option<Result<(), String>> {
         let source = std::env::current_exe()
             .map_err(|error| format!("could not locate the bootstrap ck: {error}"))?;
         verify_extraction(&source)?;
+        crate::setup::intel::check_terminal_bootstrap()
+            .map_err(|error| error.sentence().into_owned())?;
         let root = apply::data_directory()?;
         place(
             &root,

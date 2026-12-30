@@ -139,6 +139,14 @@ declarations that a person approved for it. A lowered spawn shows `origin: other
 for the spawn acting on its own behalf, not for brokered or relayed callers.
 The `target` attestation describes the target separately. See [the operating limits](operating-the-daemon.md#first-party-mark).
 
+For targets that request caller attestation, the daemon can wait for a proven
+supervised caller's registration and first-party mark, including on resume.
+The daemon uses the facts it has if registration is refused, the mark cannot
+be granted, or the wait reaches its limit of up to five seconds. It also ends
+the wait if a health probe answers without reporting ready, and later opens do
+not wait while that is the latest answer. If the caller's spawn ends during
+the wait, the daemon refuses the open.
+
 ## 4. SDK changes (attach-if-env-present)
 
 `subc-client-rs` (`SubcConsumer`) and `@cortexkit/subc-client` (`SubcClient`):

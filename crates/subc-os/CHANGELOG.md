@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.103
+
+- Check a connection opener's process for Seatbelt, Linux confinement markers or an AppContainer token without trusting a reused PID.
+
 ## 0.1.102
 
 - On Windows, `process_priority::leave_background_priority` raises a process that Task Scheduler started below normal to the processor, disk and memory priority of an ordinary program.

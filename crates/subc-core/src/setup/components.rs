@@ -177,6 +177,11 @@ impl ReleaseArtifactSource {
         }
     }
 
+    pub(super) fn with_setup_index(mut self, index: SignedIndex) -> Self {
+        self.index = Some(Ok(index));
+        self
+    }
+
     pub(super) fn with_bootstrap_expectation(mut self, archive: &str, test_source: bool) -> Self {
         self.expected_bootstrap_archive = Some(archive.to_owned());
         self.bootstrap_test_source = Some(test_source);
@@ -242,9 +247,7 @@ impl ReleaseArtifactSource {
         component: Component,
     ) -> Result<ReleaseAvailability, String> {
         let target = self.target;
-        let needed = setup_binaries_for_target(component, target)
-            .iter()
-            .chain(extra_required_assets(component, target));
+        let mut needed = required_setup_assets(component, target);
         let index = self.loaded_index()?;
         let Some(entry) = index.components.get(component.label()) else {
             if component == Component::Mc {
@@ -253,7 +256,6 @@ impl ReleaseArtifactSource {
                 });
             }
             let missing_asset = needed
-                .into_iter()
                 .next()
                 .map(|binary| format!("{}-{}.zip", binary, target.label()))
                 .unwrap_or_else(|| component.label().to_string());
@@ -270,9 +272,8 @@ impl ReleaseArtifactSource {
         } else {
             entry.assets.get(target.label())
         };
-        let missing = needed
-            .copied()
-            .find(|binary| !target_assets.is_some_and(|assets| assets.contains_key(*binary)));
+        let missing =
+            needed.find(|binary| !target_assets.is_some_and(|assets| assets.contains_key(*binary)));
         Ok(match missing {
             Some(MENU_BINARY) => {
                 let version = entry.version.as_deref().unwrap_or(&entry.release);
@@ -910,6 +911,7 @@ pub fn module_program(component: Component) -> Option<&'static str> {
         Component::Occipital => Some("ck-occipital"),
         Component::Colliculus => Some("ck-colliculus"),
         Component::Engram => Some("ck-engram"),
+        Component::Motor => Some("ck-motor"),
     }
 }
 
@@ -938,6 +940,7 @@ const SUPERVISED_MODULE_IDS: &[(&str, &str)] = &[
     ("ck-occipital", "occipital"),
     ("ck-colliculus", "colliculus"),
     ("ck-engram", "engram"),
+    ("ck-motor", "motor"),
 ];
 
 /// Returns the managed program names and their corresponding daemon supervisor IDs.
@@ -968,6 +971,7 @@ pub(super) fn component_needs(component: Component) -> &'static [Component] {
         Basal => &[Core, Cingulate, Entorhinal],
         Callosum | Thalamus => &[Core, Claustrum],
         Colliculus => &[Core, Striatum, Claustrum, Fusiform],
+        Motor => &[Core, Account],
         Prefrontal | Occipital | Engram | AlfonsoDesktop => &[Core],
     }
 }
@@ -1026,10 +1030,20 @@ pub(super) fn is_new_component_module(component: Component, binary: &str) -> boo
 
 fn extra_required_assets(component: Component, target: AlphaTarget) -> &'static [&'static str] {
     match (component, target) {
-        (Component::Cerebellum, AlphaTarget::DarwinArm64) => &[super::apply::extension::ASSET],
+        (Component::Cerebellum, target) if target.is_macos() => &[super::apply::extension::ASSET],
         (Component::Plexus, _) => &[super::plexus_catalog::ASSET],
         _ => &[],
     }
+}
+
+pub(super) fn required_setup_assets(
+    component: Component,
+    target: AlphaTarget,
+) -> impl Iterator<Item = &'static str> {
+    setup_binaries_for_target(component, target)
+        .iter()
+        .chain(extra_required_assets(component, target))
+        .copied()
 }
 
 /// Programs a target may ship beside its component's required programs. Their
@@ -1040,7 +1054,9 @@ pub fn component_optional_binaries_for_target(
     target: AlphaTarget,
 ) -> &'static [&'static str] {
     match (component, target) {
-        (Component::Cerebellum, AlphaTarget::DarwinArm64) => &[CEREBELLUM_PIM, CEREBELLUM_FDA],
+        (Component::Cerebellum, AlphaTarget::DarwinArm64 | AlphaTarget::DarwinX64) => {
+            &[CEREBELLUM_PIM, CEREBELLUM_FDA]
+        }
         // Releases for these systems began without the Chrome native host.
         (
             Component::Cerebellum,
@@ -1115,6 +1131,7 @@ pub fn component_binaries_for_target(
             "ck-synapse-worker-ane-direct",
             "ck-synapse-worker-llama",
         ],
+        (Component::Synapse, AlphaTarget::DarwinX64) => &["ck-synapse", "ck-synapse-worker-llama"],
         (Component::Synapse, _)
             if cuda_bundle::applies(component, target, cuda_bundle::WORKER)
                 && nvidia_driver::present() =>
@@ -1138,7 +1155,9 @@ pub fn component_binaries_for_target(
         (Component::Astrocyte, _) => &["ck-astrocyte"],
         (Component::Striatum, _) => &["ck-striatum"],
         (Component::Broca, _) => &["ck-broca", "broca-session"],
-        (Component::Cerebellum, AlphaTarget::DarwinArm64) => &["ck-cerebellum", NATIVE_HOST],
+        (Component::Cerebellum, AlphaTarget::DarwinArm64 | AlphaTarget::DarwinX64) => {
+            &["ck-cerebellum", NATIVE_HOST]
+        }
         // Linux and Windows releases may also carry the Chrome native host and
         // the extension; see `component_optional_binaries_for_target`.
         (
@@ -1156,6 +1175,7 @@ pub fn component_binaries_for_target(
         (Component::Occipital, _) => &["ck-occipital"],
         (Component::Colliculus, _) => &["ck-colliculus"],
         (Component::Engram, _) => &["ck-engram"],
+        (Component::Motor, _) => &["ck-motor"],
         (Component::AlfonsoDesktop, _) => DESKTOP_BINARIES,
     }
 }
@@ -1249,7 +1269,11 @@ fn is_setup_installed_for_session(
             || desired_binary_is_owned(binary_home, MENU_BINARY, inventory))
 }
 
-fn desired_binary_is_owned(binary_home: &Path, binary: &str, inventory: &Inventory) -> bool {
+pub(super) fn desired_binary_is_owned(
+    binary_home: &Path,
+    binary: &str,
+    inventory: &Inventory,
+) -> bool {
     let path = desired_binary_path(binary_home, binary);
     path.is_file()
         && OWNED_BINARY_KINDS
@@ -3458,6 +3482,7 @@ mod tests {
             (Component::Occipital, "occipital", &["ck-occipital"][..]),
             (Component::Colliculus, "colliculus", &["ck-colliculus"][..]),
             (Component::Engram, "engram", &["ck-engram"][..]),
+            (Component::Motor, "motor", &["ck-motor"][..]),
         ] {
             for target in AlphaTarget::ALL {
                 assert_eq!(

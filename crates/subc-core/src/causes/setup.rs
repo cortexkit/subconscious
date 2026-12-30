@@ -7,6 +7,52 @@ const SYSTEM: &[StaticValueSpec] = &[
     StaticValueSpec::new("needs", ValueType::Name).optional(),
 ];
 
+const DRAIN_MODULE: StaticValueSpec =
+    StaticValueSpec::thing("module", cortexkit_causes::ThingOf::MODULE);
+const DRAIN_COUNT: StaticValueSpec = StaticValueSpec::new("count", ValueType::Count);
+const DRAIN_LEFT: StaticValueSpec = StaticValueSpec::new("left", ValueType::Name);
+const DRAIN_TIME: Definition = Definition::new(
+    "drain_time",
+    Group::WAIT,
+    "A duration in seconds or minutes, with a singular or plural unit.",
+)
+.with_values(&[
+    DRAIN_COUNT,
+    StaticValueSpec::choice("unit", &["second", "minute"]),
+]);
+const DRAIN_WORK_COUNT: Definition = Definition::new("drain_work_count", Group::WAIT,
+    "A count of turns, workers, consultations, side questions, automations, summaries, or items of other work.")
+    .with_values(&[DRAIN_COUNT, StaticValueSpec::choice("kind", &["chat", "worker", "consultation", "side_question", "automation", "summary", "other"])]);
+const DRAIN_WORK_MORE: Definition =
+    Definition::new("drain_work_more", Group::WAIT, "{count} more").with_values(&[DRAIN_COUNT]);
+const DRAIN_WAIT_NAMED: Definition = Definition::new("drain_wait_named", Group::WAIT,
+    "{module} finishes {work} before it restarts. It has been running for {age}; {left} are left at most. Name the oldest answer or tool call when its phase is known.")
+    .with_values(&[DRAIN_MODULE, StaticValueSpec::new("work", ValueType::Name),
+        StaticValueSpec::choice("phase", &["answer", "tool", "other"]), StaticValueSpec::new("age", ValueType::Name), DRAIN_LEFT]);
+const DRAIN_WAIT_GENERAL: Definition = Definition::new(
+    "drain_wait_general",
+    Group::WAIT,
+    "{module} finishes the work it's doing before it restarts. {left} are left at most.",
+)
+.with_values(&[DRAIN_MODULE, DRAIN_LEFT]);
+const DRAIN_WAIT_LEGACY: Definition = Definition::new(
+    "drain_wait_legacy",
+    Group::WAIT,
+    "{module} finishes the work it's doing before it restarts. This can take up to {limit}.",
+)
+.with_values(&[
+    StaticValueSpec::new("module", ValueType::Name),
+    StaticValueSpec::new("limit", ValueType::Name),
+]);
+const DRAIN_PRESS_R: Definition =
+    Definition::new("drain_press_r", Group::WAIT, "Press R to restart it now.");
+const DRAIN_RESTARTING_NOW: Definition = Definition::new(
+    "drain_restarting_now",
+    Group::WAIT,
+    "Restarting {module} now. The answer begins again from the start.",
+)
+.with_values(&[DRAIN_MODULE]);
+
 pub const ALREADY_OPENED: Definition = Definition::new(
     "already_opened",
     Group::OTHER,
@@ -118,6 +164,17 @@ pub const COMPUTER_NOT_SUPPORTED: Definition = Definition::new(
     Group::OTHER,
     "There is no release for this kind of computer. Use a supported computer.",
 );
+pub const INTEL_PACKAGES_PENDING: Definition = Definition::new(
+    "intel_packages_pending",
+    Group::PROVIDER,
+    "CortexKit for Intel Macs is coming, but some parts do not have downloads yet.",
+)
+.with_values(PART_NAMES);
+pub const INTEL_LOCAL_AI_UNAVAILABLE: Definition = Definition::new(
+    "intel_local_ai_unavailable",
+    Group::PROVIDER,
+    "The Local AI Engine needs a Mac with Apple silicon. Search finds words here, and speech goes to a provider.",
+);
 pub const DISK_TOO_FULL: Definition = Definition::new(
     "disk_too_full",
     Group::DISK,
@@ -178,6 +235,16 @@ pub const UPDATE_RUN_NOT_FOUND: Definition = Definition::new(
     Group::NOT_FOUND,
     "The update run is no longer available. Check the latest update instead.",
 );
+pub const UPDATE_STOP_TOO_LATE: Definition = Definition::new(
+    "update_stop_too_late",
+    Group::UPDATE,
+    "The update passed the point where it can be stopped without changes. Let it finish.",
+);
+pub const UPDATE_ALREADY_ENDED: Definition = Definition::new(
+    "update_already_ended",
+    Group::UPDATE,
+    "This update has already ended. Check how it finished.",
+);
 pub const UPDATE_DID_NOT_START: Definition = Definition::new(
     "update_did_not_start", Group::OTHER,
     "The updater did not report a run that could be followed. Check the latest update before trying again.",
@@ -195,6 +262,13 @@ pub const PARTS_CANNOT_BE_CHOSEN: Definition = Definition::new(
     "The selection contains parts that this setup does not offer. Leave them out to continue.",
 )
 .with_values(PART_NAMES);
+pub(crate) const REMOTE_BUILDS_DESCRIPTION: &str =
+    "Runs builds and tests on CortexKit's build servers. Your account needs access to them.";
+pub const REMOTE_BUILDS_DETAIL: Definition = Definition::new(
+    "remote_builds_detail",
+    Group::OTHER,
+    REMOTE_BUILDS_DESCRIPTION,
+);
 pub const SETUP_PART_FAILED: Definition = Definition::new(
     "setup_part_failed",
     Group::OTHER,
@@ -323,13 +397,18 @@ pub const UPDATE_FAILED: Definition = Definition::new(
     Group::UPDATE,
     "No part kept its updated version. Check the reason and try again later.",
 );
+const UPDATE_PARTS: &[StaticValueSpec] = &[
+    StaticValueSpec::new("updated", ValueType::Names).optional(),
+    StaticValueSpec::new("not_updated", ValueType::Names).optional(),
+];
 pub const UPDATE_NOT_FINISHED: Definition = Definition::new(
     "update_not_finished", Group::UPDATE,
     "The update did not finish and parts may be at different versions. Start it again to finish the update.",
-).with_values(&[
-    StaticValueSpec::new("updated", ValueType::Names).optional(),
-    StaticValueSpec::new("not_updated", ValueType::Names).optional(),
-]);
+).with_values(UPDATE_PARTS);
+pub const CORE_UPDATE_INCOMPLETE: Definition = Definition::new(
+    "core_update_incomplete", Group::UPDATE,
+    "The CortexKit service is updated, but the ck command still has the old version. Start the update again to finish it.",
+).with_values(UPDATE_PARTS);
 pub const CANNOT_VERIFY: Definition = Definition::new(
     "cannot_verify", Group::PERMISSION,
     "Nobody could be asked to verify the change, so nothing was approved. Check that confirmation works, then try again.",
@@ -351,6 +430,11 @@ pub const INSTALL_RECORDS_UNREADABLE: Definition = Definition::new(
 pub const UPDATE_PLAN_NOT_POSSIBLE: Definition = Definition::new(
     "update_plan_not_possible", Group::OTHER,
     "The updater could not make a safe plan for this installation. Check the installation before trying again.",
+);
+pub const SERVICE_NOT_INSTALLED_BY_SETUP: Definition = Definition::new(
+    "service_not_installed_by_setup",
+    Group::UPDATE,
+    "CortexKit Setup did not install this service, so ck cannot update it. Starting the update again will not help.",
 );
 pub const UPDATE_RECOVERY_FAILED: Definition = Definition::new(
     "update_recovery_failed", Group::UPDATE,
@@ -374,6 +458,14 @@ pub const MODULE_NEEDS_SERVICE_UPDATE: Definition = Definition::new(
 ).with_values(MODULE);
 
 pub const DEFINITIONS: &[Definition] = &[
+    DRAIN_TIME,
+    DRAIN_WORK_COUNT,
+    DRAIN_WORK_MORE,
+    DRAIN_WAIT_NAMED,
+    DRAIN_WAIT_GENERAL,
+    DRAIN_WAIT_LEGACY,
+    DRAIN_PRESS_R,
+    DRAIN_RESTARTING_NOW,
     ALREADY_OPENED,
     APP_BEING_PLACED,
     APP_DID_NOT_OPEN,
@@ -396,6 +488,8 @@ pub const DEFINITIONS: &[Definition] = &[
     CLOCK_WRONG,
     LIST_NOT_USABLE,
     COMPUTER_NOT_SUPPORTED,
+    INTEL_PACKAGES_PENDING,
+    INTEL_LOCAL_AI_UNAVAILABLE,
     DISK_TOO_FULL,
     FILES_NOT_SAVED,
     OTHER_CK_IN_THE_WAY,
@@ -409,9 +503,12 @@ pub const DEFINITIONS: &[Definition] = &[
     VAULT_WAITS_FOR_PASSWORD,
     VAULT_DID_NOT_RESTART,
     UPDATE_RUN_NOT_FOUND,
+    UPDATE_STOP_TOO_LATE,
+    UPDATE_ALREADY_ENDED,
     UPDATE_DID_NOT_START,
     PARTS_ARE_NEEDED,
     PARTS_CANNOT_BE_CHOSEN,
+    REMOTE_BUILDS_DETAIL,
     SETUP_PART_FAILED,
     SETUP_PART_LIMITED,
     SETUP_PART_SKIPPED,
@@ -439,11 +536,13 @@ pub const DEFINITIONS: &[Definition] = &[
     PERMISSIONS_WENT_BACK,
     UPDATE_FAILED,
     UPDATE_NOT_FINISHED,
+    CORE_UPDATE_INCOMPLETE,
     CANNOT_VERIFY,
     RELEASE_LIST_TOO_OLD,
     RELEASE_NOT_PUBLISHED,
     INSTALL_RECORDS_UNREADABLE,
     UPDATE_PLAN_NOT_POSSIBLE,
+    SERVICE_NOT_INSTALLED_BY_SETUP,
     UPDATE_RECOVERY_FAILED,
     UPDATE_RECOVERED,
     MODULE_WAITS_FOR_APPROVAL,

@@ -18,6 +18,7 @@ fn record_fixture(root: &Path) -> UpgradeBackupPlan {
         root: root.into(),
         files: BTreeMap::new(),
         stores: Vec::new(),
+        helpers_before_stores: BTreeSet::new(),
         native_stores: BTreeMap::new(),
         data_changes: BTreeMap::new(),
         capture_error: None,
@@ -95,6 +96,67 @@ fn upgrade_backup_records_part_labels_before_running_the_update() {
         assert_eq!(update.finished_ms, None);
     })
     .unwrap();
+}
+
+#[test]
+fn update_stop_removes_the_half_copied_backup() {
+    use crate::setup::update_run::{accept_stop_for_test, Begin, STOPPED_SENTENCE};
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let root = ScratchDir::new("upgrade-stop-backup");
+    let source = fs::File::create(root.join("module")).unwrap();
+    let size = 128 * 1024 * 1024;
+    source.set_len(size).unwrap();
+    drop(source);
+    let plan = record_fixture(&root);
+    let Begin::Started(run) = UpdateRun::begin_stoppable(&root).unwrap() else {
+        panic!("a new run")
+    };
+    run.phase(crate::setup::update_run::Phase::Backup);
+    let windows = root.join("windows");
+    thread::scope(|scope| {
+        let copying = scope.spawn(|| {
+            plan.apply_for_run(None, true, Some(&run), || {
+                panic!("a stopped update cannot apply")
+            })
+        });
+        let partial = || {
+            fs::read_dir(&windows)
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|entry| {
+                    let copied = entry.path().join("saved/.before-0");
+                    fs::metadata(copied).is_ok_and(|info| info.len() > 0 && info.len() < size)
+                })
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if partial() {
+                break;
+            }
+            assert!(
+                !copying.is_finished() && Instant::now() < deadline,
+                "saw staging with a partial backup file"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(accept_stop_for_test(&root, run.id()).unwrap(), Ok(()));
+        assert!(copying
+            .join()
+            .unwrap()
+            .unwrap_err()
+            .contains(STOPPED_SENTENCE));
+    });
+    assert!(!fs::read_dir(windows)
+        .unwrap()
+        .flatten()
+        .any(|entry| entry.path().is_dir()));
+    assert!(!Journal::exists(&root.join("installer-manifest.json")).unwrap());
 }
 
 #[test]
@@ -564,6 +626,7 @@ fn check_mc_release_rename_undo(write_floor: bool) {
         root: root.path().to_owned(),
         files: BTreeMap::new(),
         stores: Vec::new(),
+        helpers_before_stores: BTreeSet::new(),
         native_stores: BTreeMap::new(),
         data_changes: BTreeMap::new(),
         capture_error: None,

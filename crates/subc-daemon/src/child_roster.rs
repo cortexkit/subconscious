@@ -1191,6 +1191,10 @@ impl ChildRoster {
         &self,
         module_id: &str,
     ) -> Option<(u32, crate::live_children::RetainedReason)> {
+        #[cfg(windows)]
+        if let Some(reason) = crate::supervise::containment::retained_job(&self.containment) {
+            return Some((0, reason));
+        }
         #[cfg(any(target_os = "linux", windows))]
         if let Some(pid) = probe_blocking_pid(&self.inner, &probe_key(module_id)) {
             return Some((

@@ -248,6 +248,14 @@ pub(super) struct UndoCandidate {
 }
 
 impl UndoCandidate {
+    pub(super) fn modules_with_stores_to_put_back(&self) -> std::collections::BTreeSet<String> {
+        self.stores()
+            .into_iter()
+            .filter(SavedStore::goes_back)
+            .filter_map(|store| store.module)
+            .collect()
+    }
+
     pub fn state(&self, liveness: impl Fn(&Owner) -> Liveness) -> &'static str {
         match self.snapshot.state(&liveness) {
             State::Reverting => "reverting",

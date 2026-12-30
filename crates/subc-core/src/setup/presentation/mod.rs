@@ -278,6 +278,21 @@ type PresentationSink = Arc<
 
 static SINK: RwLock<Option<PresentationSink>> = RwLock::new(None);
 
+#[derive(Clone)]
+pub(in crate::setup) enum DrainInput {
+    Plain(Option<Arc<std::sync::atomic::AtomicBool>>),
+    Screen(Arc<dyn Fn() -> Arc<std::sync::atomic::AtomicBool> + Send + Sync>),
+}
+
+static DRAIN_INPUT: RwLock<Option<DrainInput>> = RwLock::new(None);
+
+pub(in crate::setup) fn drain_input() -> Option<DrainInput> {
+    DRAIN_INPUT
+        .read()
+        .expect("setup drain input lock poisoned")
+        .clone()
+}
+
 #[cfg(test)]
 thread_local! {
     static TEST_SINK: std::cell::RefCell<Option<PresentationSink>> = const { std::cell::RefCell::new(None) };
@@ -305,11 +320,24 @@ pub(super) fn with_test_listener<T>(listener: SetupEventSink, run: impl FnOnce()
 /// previous consumer, which keeps nested engine uses and tests independent.
 pub struct EventScope {
     previous: Option<PresentationSink>,
+    previous_drain_input: Option<DrainInput>,
 }
 
 impl Drop for EventScope {
     fn drop(&mut self) {
         *SINK.write().expect("setup event lock poisoned") = self.previous.take();
+        *DRAIN_INPUT
+            .write()
+            .expect("setup drain input lock poisoned") = self.previous_drain_input.take();
+    }
+}
+
+impl EventScope {
+    fn with_drain_input(self, input: DrainInput) -> Self {
+        *DRAIN_INPUT
+            .write()
+            .expect("setup drain input lock poisoned") = Some(input);
+        self
     }
 }
 
@@ -322,7 +350,14 @@ fn listen_with_stream(sink: PresentationSink) -> EventScope {
         .write()
         .expect("setup event lock poisoned")
         .replace(sink);
-    EventScope { previous }
+    let previous_drain_input = DRAIN_INPUT
+        .write()
+        .expect("setup drain input lock poisoned")
+        .take();
+    EventScope {
+        previous,
+        previous_drain_input,
+    }
 }
 
 fn active_sink() -> Option<PresentationSink> {

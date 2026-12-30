@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Sign, notarize, and package the darwin-arm64 subconscious release archives.
+# Sign, notarize, and package the macOS subconscious release archives.
 # Use --sign-only to package signed rehearsal archives without notarization.
 # <source-dir>/notices/ must already hold what third_party_notices.py generated.
 set -euo pipefail
 
 SOURCE_DIR="${1:?usage: $0 <source-dir> <dist-dir>}"
 DIST_DIR="${2:?usage: $0 <source-dir> <dist-dir>}"
+ARCH="${MACOS_ARCH:-arm64}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BINARIES=(ck ck-subc ck-subc-mcp ck-script-runner-bun ck-script-runner-python ck-nats-server ck-nats-engine ck-bus ck-menu ck-mcp-stdio-adapter ck-sandbox-launch)
 
@@ -13,6 +14,11 @@ fail() {
   echo "$*" >&2
   exit 1
 }
+
+case "$ARCH/${CK_RELEASE_CROSS_MACOS:-0}" in
+  arm64/0|x64/0|x64/1) ;;
+  *) fail "unsupported macOS packaging architecture: $ARCH" ;;
+esac
 
 bundle_name() {
   case "$1" in
@@ -79,34 +85,35 @@ for binary in "${BINARIES[@]}"; do # nonempty-array: literal release binaries
   fi
   codesign --verify --strict --verbose=2 "$binary_path"
 
-  # Execute the signed binary: the hardened runtime can break a binary whose
-  # signature still verifies perfectly, and nothing else runs the bytes that
-  # actually ship. Use a separate ckdev-<name> path (a renamed bundle for app
-  # binaries) to distinguish smoke runs from installed production executables.
-  # A copy, not a hard link: macOS caches one executable path for each inode.
-  smoke_name="ckdev-${binary#ck-}"
-  # Under /tmp, not $TMPDIR: a fresh executable under the per-user TMPDIR can
-  # stall its first system-policy evaluation for many minutes on macOS.
-  smoke_dir="$(mktemp -d /tmp/subc-smoke.XXXXXX)"
-  smoke_path="${smoke_dir}/${smoke_name}"
-  if [[ -n "$bundle" ]]; then
-    # Run the executable inside a renamed copy of the signed bundle. In
-    # particular, the daemon's entitlements require its embedded profile.
-    ditto "$binary_path" "$smoke_path.app"
-    smoke_path="$smoke_path.app/Contents/MacOS/$binary"
-  else
-    cp -p "$binary_path" "$smoke_path"
+  # For a cross-build the native job runs this check on the finished archives.
+  if [[ "${CK_RELEASE_CROSS_MACOS:-0}" == 0 ]]; then
+    # Execute the signed binary: the hardened runtime can break a binary whose
+    # signature still verifies perfectly. Use a separate ckdev-<name> path (a
+    # renamed bundle for apps) to distinguish the run from an installed app.
+    # A copy, not a hard link: macOS caches one executable path for each inode.
+    smoke_name="ckdev-${binary#ck-}"
+    # Under /tmp, not $TMPDIR: a fresh executable under the per-user TMPDIR can
+    # stall its first system-policy evaluation for many minutes on macOS.
+    smoke_dir="$(mktemp -d /tmp/subc-smoke.XXXXXX)"
+    smoke_path="${smoke_dir}/${smoke_name}"
+    if [[ -n "$bundle" ]]; then
+      # The daemon's entitlements require its embedded profile.
+      ditto "$binary_path" "$smoke_path.app"
+      smoke_path="$smoke_path.app/Contents/MacOS/$binary"
+    else
+      cp -p "$binary_path" "$smoke_path"
+    fi
+    version_output="$("$smoke_path" --version)" || { rm -rf "$smoke_dir"; fail "signed binary refuses to run: ${binary}"; }
+    rm -rf "$smoke_dir"
+    [[ -n "$version_output" ]] || fail "signed binary produced no --version output: ${binary}"
+    if [[ "$binary" == ck ]]; then
+      [[ "$version_output" == 'ck '* ]] || fail "unrecognized signed ck --version output: $version_output"
+      core_version=${version_output#ck }
+    elif [[ "$binary" == ck-menu && "$version_output" != "ck-menu $core_version" ]]; then
+      fail "signed ck-menu reports '$version_output', expected 'ck-menu $core_version'"
+    fi
+    echo "signed ${binary} runs: ${version_output}"
   fi
-  version_output="$("$smoke_path" --version)" || { rm -rf "$smoke_dir"; fail "signed binary refuses to run: ${binary}"; }
-  rm -rf "$smoke_dir"
-  [[ -n "$version_output" ]] || fail "signed binary produced no --version output: ${binary}"
-  if [[ "$binary" == ck ]]; then
-    [[ "$version_output" == 'ck '* ]] || fail "unrecognized signed ck --version output: $version_output"
-    core_version=${version_output#ck }
-  elif [[ "$binary" == ck-menu && "$version_output" != "ck-menu $core_version" ]]; then
-    fail "signed ck-menu reports '$version_output', expected 'ck-menu $core_version'"
-  fi
-  echo "signed ${binary} runs: ${version_output}"
 
   # awk must consume codesign's whole output: an early `exit` on the first
   # match leaves codesign writing into a closed pipe, and under pipefail that
@@ -121,7 +128,7 @@ for binary in "${BINARIES[@]}"; do # nonempty-array: literal release binaries
 done
 
 if [[ "${3:-}" == --sign-only ]]; then
-  exec "${SCRIPT_DIR}/package-unix-archives.sh" darwin arm64 "$SOURCE_DIR" "$DIST_DIR"
+  exec "${SCRIPT_DIR}/package-unix-archives.sh" darwin "$ARCH" "$SOURCE_DIR" "$DIST_DIR"
 fi
 
 : "${APP_STORE_CONNECT_API_KEY_PATH:?App Store Connect API key path is required}"
@@ -129,7 +136,7 @@ fi
 : "${APP_STORE_CONNECT_API_ISSUER_ID:?App Store Connect API issuer ID is required}"
 [[ -r "$APP_STORE_CONNECT_API_KEY_PATH" ]] || fail "App Store Connect API key is not readable: ${APP_STORE_CONNECT_API_KEY_PATH}"
 
-"${SCRIPT_DIR}/package-unix-archives.sh" darwin arm64 "$SOURCE_DIR" "$DIST_DIR"
+"${SCRIPT_DIR}/package-unix-archives.sh" darwin "$ARCH" "$SOURCE_DIR" "$DIST_DIR"
 
 record_staple_pending() {
   local archive="$1"
@@ -148,7 +155,7 @@ record_staple_pending() {
 }
 
 for binary in "${BINARIES[@]}"; do # nonempty-array: literal release binaries
-  archive="${DIST_DIR}/${binary}-darwin-arm64.zip"
+  archive="${DIST_DIR}/${binary}-darwin-${ARCH}.zip"
   bundle=$(bundle_name "$binary")
   xcrun notarytool submit "$archive" \
     --key "$APP_STORE_CONNECT_API_KEY_PATH" \

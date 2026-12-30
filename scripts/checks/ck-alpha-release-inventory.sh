@@ -7,7 +7,7 @@ finished=
 
 readonly DEFAULT_SUBCONSCIOUS_RELEASE_URL="https://github.com/cortexkit/subconscious/releases/latest/download"
 readonly DEFAULT_AFT_RELEASE_URL="https://github.com/cortexkit/aft/releases/latest/download"
-readonly SUPPORTED_TUPLES=("darwin-arm64" "linux-x64" "linux-arm64" "windows-x64" "windows-arm64")
+readonly SUPPORTED_TUPLES=("darwin-arm64" "darwin-x64" "linux-x64" "linux-arm64" "windows-x64" "windows-arm64")
 readonly SUBCONSCIOUS_BINARIES=("ck" "ck-subc" "ck-subc-mcp" "ck-script-runner-bun" "ck-script-runner-python" "ck-nats-server" "ck-nats-engine" "ck-bus" "ck-menu" "ck-mcp-stdio-adapter" "ck-sandbox-launch")
 readonly AFT_BINARIES=("ck-aft")
 # Modules whose documentation page (module-<id>.md) ships with the release.
@@ -257,7 +257,7 @@ finish() {
 }
 trap finish EXIT
 
-printf 'release-inventory: started supported-tuples=darwin-arm64,linux-x64,linux-arm64,windows-x64,windows-arm64\n'
+printf 'release-inventory: started supported-tuples=darwin-arm64,darwin-x64,linux-x64,linux-arm64,windows-x64,windows-arm64\n'
 check_lane "subconscious" "$subconscious_release_url" "${SUBCONSCIOUS_BINARIES[@]}" # nonempty-array: readonly literal binaries
 for page in "${MODULE_PAGES[@]}"; do # nonempty-array: readonly literal page list
   check_asset "$page" "subconscious" "$subconscious_release_url" "module-${page}.md"

@@ -2931,7 +2931,11 @@ fn server_describe_announces_cks_commands_to_clients_only() {
     let capabilities = response["capabilities"]
         .as_array()
         .expect("capability array");
-    for command in ["hub-commands/v1", "operator-prompt-setup/v1"] {
+    for command in [
+        "hub-commands/v1",
+        "operator-prompt-setup/v1",
+        "stop-ends-helpers/v1",
+    ] {
         assert!(
             capabilities.iter().any(|capability| capability == command),
             "{capabilities:?}"
@@ -10315,6 +10319,9 @@ mod scopes {
     }
     mod federated {
         include!("../scope_federated_tests.rs");
+    }
+    mod personal {
+        include!("../scope_personal_tests.rs");
     }
     mod authorize {
         include!("../route_authorize_tests.rs");

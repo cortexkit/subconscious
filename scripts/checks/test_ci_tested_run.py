@@ -131,12 +131,20 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(without, {
             "find-tested-run", "tested-before", "record-tested-files", "published-crate-semver", "build-cache",
             "test-verdict",
+            # Skipped together with the build that it starts.
+            "smoke-macos-intel",
         })
+        self.assertIn("    needs: build-macos-intel\n", jobs["smoke-macos-intel"])
+        # Without a condition of its own it would be skipped together with find-tested-run.
+        self.assertIn(
+            "    if: ${{ !cancelled() && needs.build-macos-intel.result == 'success' }}\n",
+            jobs["smoke-macos-intel"],
+        )
         for name in tested.OWN_JOBS:
             self.assertIn(f"    name: {name}\n", text)
         lanes = re.search(r"^    needs: \[(.*)\]$", jobs["test-verdict"], re.M)[1].split(", ")
         self.assertEqual(
-            {name for name in jobs if name.startswith(("lint", "test-", "doc-tests", "linux-"))} - {"test-verdict"},
+            {name for name in jobs if name.startswith(("lint", "test-", "doc-tests", "linux-")) or name.endswith("-macos-intel")} - {"test-verdict"},
             set(lanes) - {"find-tested-run", "tested-before"},
         )
 

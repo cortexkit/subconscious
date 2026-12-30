@@ -37,6 +37,7 @@ use subc_protocol::{
 mod activity;
 pub use activity::*;
 
+mod catalog_tool_metadata;
 mod scope_served_by;
 pub use scope_served_by::*;
 
@@ -130,7 +131,9 @@ mod supervisor_reads;
 pub use supervisor_reads::*;
 mod staged_upgrade;
 pub use staged_upgrade::*;
+mod drain_now;
 mod stop_for_update;
+pub use drain_now::{SupervisorDrain, SupervisorDrainNowReply, SupervisorDrainNowRequest};
 pub use stop_for_update::*;
 mod stopped;
 pub use stopped::{codes as stopped_codes, StoppedReason};
@@ -2898,6 +2901,9 @@ pub struct CatalogEntry {
         deserialize_with = "subc_protocol::hooks::deserialize_present"
     )]
     pub hooks: Option<ModuleHooks>,
+    /// Valid capability tags from the manifest, keyed by bare tool name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_tags: BTreeMap<String, Vec<String>>,
 }
 
 impl CatalogEntry {
@@ -2994,14 +3000,8 @@ impl CatalogEntry {
             requested_declarations: None,
             effective_declarations: None,
             hooks: None,
+            tool_tags: BTreeMap::new(),
         }
-    }
-
-    /// Mirrors the module's `hooks` declaration, also one that can't be read.
-    #[must_use]
-    pub fn with_hooks(mut self, hooks: Option<ModuleHooks>) -> Self {
-        self.hooks = hooks;
-        self
     }
 
     /// Set raw request payload limits mirrored from the registered manifest.
@@ -3370,6 +3370,9 @@ pub struct SupervisorEntry {
     /// Present and true while a draining module still admits routes and requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepting_drain: Option<bool>,
+    /// Detail available only while the module is in an accepting drain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drain: Option<SupervisorDrain>,
     /// Why admission was refused. This is an open string: readers must not
     /// match exhaustively. `registration_channel_unsupported` means the gated
     /// module lacks its support declaration, not a crash to restart.
@@ -3581,6 +3584,7 @@ impl SupervisorEntry {
             waiting_for_previous_pid: None,
             waiting_for_previous_detail: None,
             accepting_drain: None,
+            drain: None,
             enabled,
             configured_enabled: None,
             live,

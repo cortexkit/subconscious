@@ -47,6 +47,11 @@ pub fn file(root: &Path, id: &str) -> PathBuf {
     folder(root).join(format!("{id}{ENDING}"))
 }
 
+/// Stop decision alongside a run, named by the same validated id.
+pub fn stop_file(root: &Path, id: &str) -> PathBuf {
+    file(root, id).with_extension("stop")
+}
+
 /// Whether `text` has the form `20261222T160000Z-4f9a`. Later runs have greater
 /// ids.
 pub fn is_run_id(text: &str) -> bool {
@@ -138,6 +143,11 @@ pub fn read(root: &Path, id: &str) -> Result<Option<Seen>, String> {
         .read_to_end(&mut bytes)
         .map_err(at)?;
     let mut seen = parse(id, &bytes);
+    if bytes.is_empty() {
+        // Planning may still be fetching the index for the first stream line.
+        // Older runs have no stop file and cannot be stopped.
+        seen.run.can_stop = fs::read(stop_file(root, id)).is_ok_and(|state| state == b"O");
+    }
     if seen.run.state != UpdateRunState::Running
         || subc_os::is_readable_lock_held(&file).map_err(at)?
     {
@@ -147,6 +157,7 @@ pub fn read(root: &Path, id: &str) -> Result<Option<Seen>, String> {
     file.take(LIMIT).read_to_end(&mut bytes).map_err(at)?;
     seen = parse(id, &bytes);
     if seen.run.state == UpdateRunState::Running {
+        seen.run.can_stop = false;
         seen.run.started_at_ms = seen.run.started_at_ms.or_else(|| began_ms(id));
         if seen.planned.is_some() && seen.phase.is_none() && seen.component.is_none() {
             seen.run.state = UpdateRunState::Failed;
@@ -247,6 +258,9 @@ fn parse(id: &str, bytes: &[u8]) -> Seen {
             continue;
         };
         let run = &mut seen.run;
+        if let Some(can_stop) = line["can_stop"].as_bool() {
+            run.can_stop = can_stop;
+        }
         match line["type"].as_str() {
             Some("start") => {
                 run.plan_digest = text(&line, "plan_digest");
@@ -284,6 +298,7 @@ fn parse(id: &str, bytes: &[u8]) -> Seen {
                     });
             }
             Some("end") => {
+                run.can_stop = false;
                 run.finished_at_ms = line["at_ms"].as_u64();
                 run.result = serde_json::from_value(line["upgrade"]["result"].clone()).ok();
                 run.state = match run.result {
@@ -295,7 +310,12 @@ fn parse(id: &str, bytes: &[u8]) -> Seen {
                     }
                     _ => UpdateRunState::Failed,
                 };
-                if run.state == UpdateRunState::Failed {
+                if run.result == Some(UpdateRunResult::Stopped) {
+                    run.reason = Some("stopped".into());
+                    if let Some(sentence) = text(&line, "sentence") {
+                        run.extra.insert("sentence".into(), Value::String(sentence));
+                    }
+                } else if run.state == UpdateRunState::Failed {
                     run.error = error;
                 }
                 break;

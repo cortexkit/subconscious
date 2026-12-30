@@ -1455,6 +1455,55 @@ pub(super) async fn begin_forwarding_drain_with(
     reason: RouteCloseReason,
     drain_limit: DrainLimit,
 ) -> Result<StopNotice, SuperviseError> {
+    begin_forwarding_drain_with_notice(
+        forwarding,
+        context,
+        snapshot,
+        enabled,
+        reason,
+        drain_limit,
+        None,
+    )
+    .await
+}
+
+pub(super) async fn begin_update_drain(
+    spec: &ModuleSpec,
+    runtime: &SupervisorRuntimeConfig,
+    registry: &Registry,
+    snapshot: &SharedSnapshot,
+    end_helpers: bool,
+) -> Result<StopNotice, SuperviseError> {
+    let Some(forwarding) = runtime.forwarding.as_ref() else {
+        return Ok(StopNotice::NotSent);
+    };
+    begin_forwarding_drain_with_notice(
+        forwarding,
+        ForwardingDrainContext {
+            spec,
+            runtime,
+            registry,
+            scope: DrainScope::Active,
+        },
+        snapshot,
+        None,
+        RouteCloseReason::Restart,
+        runtime.drain_limit,
+        end_helpers.then_some(RouteCloseReason::Disable),
+    )
+    .await
+}
+
+async fn begin_forwarding_drain_with_notice(
+    forwarding: &ForwardingTable,
+    context: ForwardingDrainContext<'_>,
+    snapshot: &SharedSnapshot,
+    enabled: Option<bool>,
+    reason: RouteCloseReason,
+    drain_limit: DrainLimit,
+    module_notice: Option<RouteCloseReason>,
+) -> Result<StopNotice, SuperviseError> {
+    use crate::forwarding::{AcceptingDrainEnd, AcceptingDrainFinish};
     let ForwardingDrainContext {
         spec,
         runtime,
@@ -1483,8 +1532,10 @@ pub(super) async fn begin_forwarding_drain_with(
     };
 
     let mut accepting_drain = None;
+    let drain_started_at = Instant::now();
+    let accepting_budget = drain_limit.resolve(true);
     if scope == DrainScope::Active
-        && !drain_limit.resolve(true).is_zero()
+        && !accepting_budget.is_zero()
         && matches!(reason, RouteCloseReason::Restart | RouteCloseReason::Reload)
     {
         let registration = registry
@@ -1492,7 +1543,13 @@ pub(super) async fn begin_forwarding_drain_with(
             .map_err(SuperviseError::Registry)?;
         if let Some(registration) = registration.filter(declares_accepting_drain) {
             accepting_drain = forwarding
-                .begin_accepting_drain(&spec.module_id, registration.connection_id, reason)
+                .begin_accepting_drain(
+                    &spec.module_id,
+                    registration.connection_id,
+                    reason,
+                    drain_started_at,
+                    accepting_budget,
+                )
                 .map_err(SuperviseError::Forwarding)?;
         }
     }
@@ -1500,7 +1557,6 @@ pub(super) async fn begin_forwarding_drain_with(
     // Known only now: a module that declared the capability may still get an
     // ordinary drain, for example while the daemon is already shutting down.
     let drain_timeout = drain_limit.resolve(accepting);
-    let drain_started_at = Instant::now();
     let mut drain_deadline = drain_started_at + drain_timeout;
     let deadline_ms =
         unix_ms_now().saturating_add(u64::try_from(drain_timeout.as_millis()).unwrap_or(u64::MAX));
@@ -1518,7 +1574,15 @@ pub(super) async fn begin_forwarding_drain_with(
     if let Some((target, phase_ended)) = &mut accepting_drain {
         set_draining()?;
         info!(module_id = %spec.module_id, budget_ms = drain_timeout.as_millis() as u64, "module accepting drain began");
-        send_module_draining(&spec.module_id, reason, deadline_ms, target, false, true).await;
+        send_module_draining(
+            &spec.module_id,
+            module_notice.unwrap_or(reason),
+            deadline_ms,
+            target,
+            false,
+            true,
+        )
+        .await;
         let _ = tokio::time::timeout_at(drain_deadline, phase_ended.wait_for(|ended| *ended)).await;
     }
 
@@ -1529,24 +1593,36 @@ pub(super) async fn begin_forwarding_drain_with(
         let finished = forwarding
             .finish_accepting_drain(target.endpoint)
             .map_err(SuperviseError::Forwarding)?;
-        let (target, signalled) = match finished {
-            crate::forwarding::AcceptingDrainFinish::Ready { target, signalled } => {
-                (target, signalled)
-            }
-            crate::forwarding::AcceptingDrainFinish::Disconnected => {
+        let (target, cause) = match finished {
+            AcceptingDrainFinish::Ready { target, cause } => (target, cause),
+            AcceptingDrainFinish::Disconnected => {
                 info!(module_id = %spec.module_id, elapsed_ms = drain_started_at.elapsed().as_millis() as u64, "module accepting drain lost its connection");
                 return Ok(StopNotice::AcceptingDrain {
                     sent_over_connection: false,
                 });
             }
-            crate::forwarding::AcceptingDrainFinish::DaemonShutdown => {
+            AcceptingDrainFinish::DaemonShutdown => {
                 info!(module_id = %spec.module_id, "daemon shutdown took over the module accepting drain");
                 return Ok(StopNotice::DaemonShutdown);
             }
         };
-        let cause = if signalled { "drain_ready" } else { "budget" };
-        info!(module_id = %spec.module_id, cause, elapsed_ms = drain_started_at.elapsed().as_millis() as u64, "module accepting drain ready");
         drain_deadline = Instant::now() + ACCEPTING_DRAIN_IN_FLIGHT_WINDOW;
+        if cause == AcceptingDrainEnd::RestartNow {
+            // The first notice's deadline is no longer valid. Give the module
+            // the new deadline for ordinary in-flight requests before teardown.
+            let short_deadline =
+                unix_ms_now().saturating_add(ACCEPTING_DRAIN_IN_FLIGHT_WINDOW.as_millis() as u64);
+            send_module_draining(
+                &spec.module_id,
+                module_notice.unwrap_or(reason),
+                short_deadline,
+                &target,
+                false,
+                false,
+            )
+            .await;
+        }
+        info!(module_id = %spec.module_id, ?cause, elapsed_ms = drain_started_at.elapsed().as_millis() as u64, "module accepting drain ready");
         Some(target)
     } else {
         match scope {
@@ -1592,7 +1668,7 @@ pub(super) async fn begin_forwarding_drain_with(
                     reason,
                 )
             } else {
-                reason
+                module_notice.unwrap_or(reason)
             };
             send_module_draining(
                 &spec.module_id,

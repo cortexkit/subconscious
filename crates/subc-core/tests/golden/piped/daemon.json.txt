@@ -70,6 +70,7 @@ exit: Some(0)
     "route.closed",
     "supervisor.list",
     "supervisor.restart",
+    "supervisor.drain_now",
     "supervisor.swap",
     "supervisor.reload",
     "supervisor.rescan",

@@ -3,9 +3,10 @@ use std::collections::BTreeMap;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use cortexkit_approval_statement::{ApprovalKey, KeyKind};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use subc_protocol::approver::{
     self, ApproverAlg, ApproverKey, ApproverKind, ApproverPairing, EndWhat, ListedKey, ListedState,
-    TakeOverReply, TakeOverRequest, TakeOverResult, TakenOverNotice,
+    ReadReply, TakeOverReply, TakeOverRequest, TakeOverResult, TakenOverNotice,
 };
 
 use super::{wall_time_ms, ConfigStore};
@@ -233,8 +234,12 @@ impl Approvers {
     }
 
     fn reply(&self, result: TakeOverResult, now_ms: u64) -> TakeOverReply {
-        TakeOverReply::new(
-            result,
+        let (keys, open_devices) = self.view(now_ms);
+        TakeOverReply::new(result, keys, open_devices, self.notice.clone())
+    }
+
+    fn view(&self, now_ms: u64) -> (Vec<ListedKey>, Vec<String>) {
+        (
             self.keys
                 .iter()
                 .map(|(id, key)| key.listed(id.clone()))
@@ -244,7 +249,6 @@ impl Approvers {
                 .filter(|(_, pairing)| pairing.is_open(now_ms))
                 .map(|(id, _)| id.clone())
                 .collect(),
-            self.notice.clone(),
         )
     }
 
@@ -324,6 +328,12 @@ impl Approvers {
     }
 }
 
+fn view_revision(keys: &[ListedKey], open_devices: &[String]) -> String {
+    // Hash only the ordered lists the module can read, not names or store metadata.
+    let bytes = serde_json::to_vec(&(keys, open_devices)).expect("the approval view is JSON");
+    format!("{:x}", Sha256::digest(bytes))
+}
+
 impl Pairing {
     fn is_open(&self, now_ms: u64) -> bool {
         now_ms >= self.confirmed_ms
@@ -334,6 +344,49 @@ impl Pairing {
 }
 
 impl ConfigStore {
+    pub(crate) fn read_approver_view(&mut self, now_ms: u64) -> Result<ReadReply, Refusal> {
+        self.delivery_ready()
+            .map_err(|_| approver::STORE_UNAVAILABLE)?;
+        let list = self
+            .envelope
+            .body
+            .approvers
+            .as_ref()
+            .ok_or(approver::STORE_UNAVAILABLE)?;
+        let (keys, open_devices) = list.view(now_ms);
+        Ok(ReadReply::new(
+            view_revision(&keys, &open_devices),
+            keys,
+            open_devices,
+        ))
+    }
+
+    /// Track a service-initiated edit. Use the same time for both views so
+    /// expiry alone doesn't get attributed to the edit.
+    pub(crate) fn track_approver_change<T>(
+        &mut self,
+        now_ms: u64,
+        edit: impl FnOnce(&mut Self) -> Result<T, Refusal>,
+    ) -> Result<(T, Option<String>), Refusal> {
+        let view = |store: &Self| {
+            store
+                .envelope
+                .body
+                .approvers
+                .as_ref()
+                .map(|list| list.view(now_ms))
+        };
+        let before = view(self);
+        let result = edit(self)?;
+        let after = view(self);
+        let revision = if before == after {
+            None
+        } else {
+            after.map(|(keys, open_devices)| view_revision(&keys, &open_devices))
+        };
+        Ok((result, revision))
+    }
+
     /// Edit the list independently of settings generations, and report the
     /// result only after publication and any required anchor update.
     fn edit_approvers<T>(

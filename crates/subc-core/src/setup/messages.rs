@@ -18,6 +18,14 @@ pub(super) fn with_update_log<T>(log: &super::update_run::UpdateRun, run: impl F
     run()
 }
 
+pub(super) fn update_run() -> Option<super::update_run::UpdateRun> {
+    UPDATE_LOG.with(|slot| slot.borrow().clone())
+}
+
+pub(super) fn keeping_output() -> bool {
+    KEPT.with(|slot| slot.borrow().is_some())
+}
+
 /// A detail that doesn't call for action goes to the log, never to the person.
 pub(super) fn log_only(line: String) {
     if let Some(run) = UPDATE_LOG.with(|slot| slot.borrow().clone()) {

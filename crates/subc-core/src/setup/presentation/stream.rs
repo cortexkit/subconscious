@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use super::{
     listen_with_stream, part_name, EventScope, PartState, PresentationSink, SetupEvent, SetupLog,
-    ALREADY_CURRENT,
+    SetupPart, ALREADY_CURRENT,
 };
 use crate::causes::{self, setup as words};
 use crate::setup::{first_app::InstalledApp, setup_steps, Component, SetupChecklist};
@@ -547,7 +547,9 @@ impl SetupStream {
                     download_bytes(row.component)
                 };
                 json!({
-                    "label": plain(&part_name(row.component), 80), "detail": [], "tone": null,
+                    "label": plain(&part_name(row.component), 80),
+                    "detail": row.component.checklist_description().into_iter().collect::<Vec<_>>(),
+                    "tone": null,
                     "component": row.component.label(), "installed": row.installed,
                     "ticked": row.ticked, "locked": row.locked, "requires": row.requires,
                     "download_bytes": bytes,
@@ -868,19 +870,14 @@ impl State {
                 total_download_bytes,
                 ..
             } => {
-                let parts = parts.into_iter().map(|part| json!({
-                    // The app shows `name` as given, so it is the plain name; the
-                    // terminal's "Name (id)" label stays in `SetupPart::name`.
-                    "component": part.component.label(),
-                    "name": super::part_plain_name(part.component),
-                    "module_id": super::part_module_id(part.component),
-                    "action": part.action,
-                    "version": part.version, "from_version": part.from_version,
-                    "planned": plain(&part.planned, 500), "download_bytes": part.download_bytes,
-                    "limit": part.limit.map(|line| plain(&line, 500)),
-                })).chain(self.plans_operator_prompt.then(|| {
-                    operator_prompt_row("configure", OPERATOR_PROMPT_PLANNED)
-                })).collect::<Vec<_>>();
+                let parts = parts
+                    .into_iter()
+                    .map(plan_part_row)
+                    .chain(
+                        self.plans_operator_prompt
+                            .then(|| operator_prompt_row("configure", OPERATOR_PROMPT_PLANNED)),
+                    )
+                    .collect::<Vec<_>>();
                 let mut plan =
                     json!({"parts": parts, "total_download_bytes": total_download_bytes});
                 if !self.opening.is_empty() {
@@ -1007,6 +1004,24 @@ impl State {
         }
         self.event("part", fields);
     }
+}
+
+fn plan_part_row(part: SetupPart) -> Value {
+    let mut row = json!({
+        // The app shows `name` as given, so it is the plain name; the
+        // terminal's "Name (id)" label stays in `SetupPart::name`.
+        "component": part.component.label(),
+        "name": super::part_plain_name(part.component),
+        "module_id": super::part_module_id(part.component),
+        "action": part.action,
+        "version": part.version, "from_version": part.from_version,
+        "planned": plain(&part.planned, 500), "download_bytes": part.download_bytes,
+        "limit": part.limit.map(|line| plain(&line, 500)),
+    });
+    if part.component.is_optional() {
+        row["optional"] = json!(true);
+    }
+    row
 }
 
 fn operator_prompt_row(action: &str, planned: &str) -> Value {

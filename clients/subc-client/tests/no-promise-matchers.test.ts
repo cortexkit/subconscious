@@ -12,8 +12,9 @@ import { join, relative } from "node:path";
 const TESTS_DIR = import.meta.dir;
 // A property access on the `resolves` or `rejects` modifier, allowing
 // whitespace or a line break around the dot. Built from parts so this file's
-// own source never matches it.
-const MATCHER_MODIFIER = new RegExp(String.raw`\.\s*(?:resolves|rejects)\b`, "g");
+// own source never matches it. Node's assert.rejects awaits the promise like any
+// other function, so it doesn't count.
+const MATCHER_MODIFIER = new RegExp(String.raw`(?<!\bassert)\.\s*(?:resolves|rejects)\b`, "g");
 
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {

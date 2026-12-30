@@ -60,7 +60,10 @@ pub mod internet;
 mod interrupted;
 #[doc(hidden)]
 pub use interrupted::{unfinished, waits_for_setup, CutOff, Unfinished};
+mod intel;
 mod inventory;
+#[doc(hidden)]
+pub use intel::{preflight as intel_setup_preflight, report_engine_omission};
 pub(crate) mod kept_app;
 mod key_list;
 pub(crate) mod known_digests;
@@ -92,7 +95,8 @@ mod release_notices;
 #[doc(hidden)]
 pub mod release_stores;
 mod release_zip;
-mod restart_wait;
+#[doc(hidden)]
+pub mod restart_wait;
 mod retained_binary;
 pub(crate) mod runtime;
 pub(crate) mod start_failure;
@@ -118,12 +122,14 @@ mod update_first;
 pub use update_first::{row_component as update_row_component, UpdateFirst};
 mod upgrade;
 mod upgrade_check_report;
+#[doc(hidden)]
+pub mod upgrade_service;
 pub(crate) use install_journal::{move_install_image, moves_mapped_image};
 pub(crate) use upgrade::unfinished_install;
 #[doc(hidden)]
 pub use upgrade_check_report::check_upgrade_report;
 mod upgrade_backup;
-pub(crate) use upgrade_backup::write_update_metadata;
+pub(crate) use upgrade_backup::{carries_helpers, write_update_metadata};
 pub use upgrade_backup::{
     plan_backup, undo_deadline, undo_refusal, with_upgrade_output, BackupExecution,
     UpgradeBackupPlan,
@@ -132,7 +138,7 @@ pub mod update_run;
 pub(crate) mod upgrade_assets;
 mod upgrade_prefetch;
 #[doc(hidden)]
-pub use upgrade_prefetch::{prefetch, Downloading};
+pub use upgrade_prefetch::{prefetch, prefetch_for_run, Downloading};
 mod upgrade_executor;
 #[doc(hidden)]
 pub mod upgrade_preview;

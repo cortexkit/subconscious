@@ -2,6 +2,10 @@ import "./registration-helper.js";
 
 export * from "./consumer.js";
 export {
+  discoverConnectionFile, ConnectionFileDiscoveryError,
+  type ConnectionFileAttempt, type ConnectionFileDiscoveryCode, type ConnectionFileDiscoveryOptions,
+} from "./connection-file-discovery.js";
+export {
   ModuleConfig, configLayerBytes,
   type ConfigLayerSnapshot, type ConfigLeftOut, type ConfigView, type ConfigDeclaration,
   type ConfigReviewRequest, type ConfigReviewReply, type ConfigFieldChange, type ConfigRecordedValue,
@@ -58,6 +62,7 @@ export {
   type HealthCause,
   type HealthReport,
   type HealthStatus,
+  type DrainWaitingWork,
   type ProviderHandler,
   type ProviderHealthHandler,
   type ProviderRoleInput,
@@ -72,6 +77,7 @@ export {
   type VaultGrantInput,
 } from "./provider.js";
 export { prepareHelperClaim, type HelperClaimHandoff } from "./registration-channel.js";
+export type { PeerConfinement } from "./attestation.js";
 export type { ModuleHookInput } from "./hooks.js";
 export type {
   OperatorReview, OperatorReviewSection, OperatorReviewEntry, OperatorReviewConfirmation, OperatorReviewReadyReply,

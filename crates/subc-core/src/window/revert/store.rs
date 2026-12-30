@@ -178,7 +178,7 @@ impl Store<'_> {
         if self
             .target
             .file_name()
-            .is_some_and(|name| name == "format-floor.json")
+            .is_some_and(|name| name == content::FLOOR_NAME)
         {
             return Err(error_at(
                 self.target,
@@ -282,7 +282,7 @@ impl Store<'_> {
             let path = &member.name;
             let is_floor = path
                 .file_name()
-                .is_some_and(|name| name == "format-floor.json")
+                .is_some_and(|name| name == content::FLOOR_NAME)
                 && path
                     .components()
                     .all(|part| matches!(part, Component::Normal(_)));

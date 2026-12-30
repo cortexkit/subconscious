@@ -1,5 +1,15 @@
 # Daemon timeout configuration and pre-auth limits
 
+## Personal scope owners
+
+`personal_scope_owners` is a top-level list of module ids in `subc.jsonc`.
+It defaults to `["thalamus-harness"]`. An explicit list replaces the default,
+and `[]` disables personal scopes. Changes require a daemon restart. An id
+may not appear in both this list and either `scope_authority_owners` or
+`flow_scope_authority_owners`, including their defaults. See [personal chats](scopes.md#personal-chats-personal).
+
+## Timeouts
+
 `$XDG_CONFIG_HOME/cortexkit/subc.jsonc` supports drain and relay timeout keys
 at the daemon root as defaults or inside an individual module. The separate
 first-registration timeout is per-module only. Drain and relay resolution

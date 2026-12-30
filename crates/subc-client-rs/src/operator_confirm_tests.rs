@@ -1100,3 +1100,35 @@ async fn keys_go_only_to_a_service_that_keeps_them() {
     )));
     assert_eq!(call.await.unwrap(), 1);
 }
+
+#[tokio::test]
+async fn approver_read_requires_its_own_advertisement_and_decodes_the_view() {
+    use subc_protocol::approver::{READ_OP, TAKE_OVER_OP};
+    let (old, mut rx) = handle_on(tokio::runtime::Handle::current(), &[TAKE_OVER_OP]);
+    assert!(!old.supports_approver_read());
+    assert!(matches!(
+        old.approver_read().await,
+        Err(ScopeCallError::NotSupported { op: READ_OP })
+    ));
+    assert!(rx.try_recv().is_err());
+
+    let (handle, mut rx) = handle_on(tokio::runtime::Handle::current(), &[TAKE_OVER_OP, READ_OP]);
+    assert!(handle.supports_approver_read());
+    let mut call = Box::pin(handle.approver_read());
+    still_pending(call.as_mut()).await;
+    let request = rx.recv().await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&request.body).unwrap(),
+        serde_json::json!({"op":"approver.read"})
+    );
+    let device = "01".repeat(32);
+    assert!(handle.handle_control_reply(reply(
+        FrameType::Response,
+        request.header.corr,
+        serde_json::json!({"op":"approver.read", "revision":"r1", "keys":[], "open_devices":[device]}),
+    )));
+    let list = call.await.unwrap();
+    assert_eq!(list.revision, "r1");
+    assert!(list.keys.is_empty());
+    assert_eq!(list.open_devices, [device]);
+}

@@ -45,17 +45,13 @@ To make another computer the hub later, use `ck hub move`. See [Connect computer
 
 ## Cancel or leave
 
-To cancel a join you confirmed, run this on the joining computer:
+If the join is still waiting or was refused, run this on the joining computer:
 
 ```sh
 ck hub join --cancel
 ```
 
-Confirm when your computer asks. When it works, `ck` prints:
-
-```text
-Hub join cancelled. This computer keeps using its current hub records; run `ck hub status` to check.
-```
+Confirm when your computer asks. The computer goes back to its own message hub. If `ck` says it's still going back, run the same command again to check the result. If your version only forgets the pending join and `ck hub status` still shows no message hub connected, update CortexKit.
 
 You can cancel only before the join starts changing keys or records. After that, `ck` says the join can only finish now, and you can follow it with `ck hub status`.
 

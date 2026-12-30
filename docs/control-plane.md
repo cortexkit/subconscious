@@ -173,10 +173,11 @@ so over a second, client connection. Test:
 | `supervisor.spawn_snapshot` | The live supervised processes and the spawn-event cursor, read atomically. | |
 | `supervisor.spawn_subscribe` | Replay spawn events after `since`, then stream new ones. | Refusals: `spawn_cursor_incarnation_mismatch`, `spawn_cursor_too_old`, `spawn_subscriber_lagged`. Tests: `spawn_snapshot_then_subscribe_has_no_overlap_or_gap` (`crates/subc-core/tests/supervision.rs`), `spawn_subscribe_refuses_stale_and_foreign_cursors_with_typed_details` (`crates/subc-core/tests/supervision.rs`), `lagged_spawn_subscriber_receives_a_terminal_lagged_error_after_its_queued_frames` (`crates/subc-daemon/src/supervise/spawn_subscriber_lag_tests.rs`). |
 | `supervisor.restart` | Drain and restart a module. Optional `drain_timeout_ms` overrides the configured drain limit for this restart; `0` tears down without waiting. With no limit set anywhere, the restart waits up to 30 seconds, or up to 10 minutes for a module that declares `accepting-drain/v1` and has registered. `supervisor.list` reports the limit in force as `drain_timeout_ms`. A rescan updates the configured limit for the next drain. | Privileged. |
+| `supervisor.drain_now` | `{module_id}` ends the current accepting drain early, without starting another restart. Reply: `{module_id, ended}`; `ended: false` means there is no accepting drain left to end. An unknown supervised module id is refused as for restart. | Client connections only. Logged with the caller; no approval prompt, because the restart has already been authorized and happens in any case. |
 | `supervisor.swap` | Blue/green restart: start a replacement beside the running process and cut over when it reports ready. Optional `ready_timeout_ms` (default 100 s). | Privileged. Refused unless the module is configured `overlap: "safe"`. Test: `swap_of_an_exclusive_module_is_refused_and_spawns_nothing` (`crates/subc-core/tests/forwarding.rs`). |
 | `supervisor.reload` | Drain a running module's routes, stop its process and spawn it again; routes close with reason `reload`. The answer comes when the new process has registered, or after the module's `register_timeout_s` at the latest. | Privileged. Refused for a disabled module. |
 | `supervisor.set_enabled` | Stop and disable, or enable and start, a module. Enabling a module that is down after its crash budget ran out starts it again. | Privileged. Held in memory only, not written to `subc.jsonc`. Unstamped, an applying rescan restores configured enabled for every module. Stamped rescans cannot apply configuration. |
-| `supervisor.stop_for_update` | `{module_id, within_ms?}`. Stop a module as a restart does, without starting it again, and open an update window of `within_ms` (default 600000, 10 minutes). Replies `{op: "supervisor.stop_for_update", module_id, applied, until_ms}`, where `until_ms` is the window's end in Unix milliseconds; `applied` is false when the module was already stopped, and the window opens either way. While the window is open, `route.open` refusals say the module is coming back (section 2.1), and `supervisor.list` and `supervisor.health` entries carry `update_hold_until_ms`. | Privileged, with the same approval as `supervisor.set_enabled`. `within_ms` of 0 or above 1800000 (30 minutes) is refused `invalid_params` before anything stops. The window ends at any successful `supervisor.set_enabled` for the module (start or plain stop) or at its deadline; at the deadline the module stays stopped and the daemon logs one warning. Held in memory only: a daemon restart drops it. A new op rather than a field on `supervisor.set_enabled`, so a daemon without it refuses the request instead of doing a plain stop; check `subc_ops` first. |
+| `supervisor.stop_for_update` | `{module_id, within_ms?, end_helpers?}`. Stop a module as a restart does, without starting it again, and open an update window of `within_ms` (default 600000, 10 minutes). Replies `{op: "supervisor.stop_for_update", module_id, applied, until_ms}`, where `until_ms` is the window's end in Unix milliseconds; `applied` is false when the module was already stopped, and the window opens either way. While the window is open, `route.open` refusals say the module is coming back (section 2.1), and `supervisor.list` and `supervisor.health` entries carry `update_hold_until_ms`. | Privileged, with the same approval as `supervisor.set_enabled`. `within_ms` of 0 or above 1800000 (30 minutes) is refused `invalid_params` before anything stops. The window ends at any successful `supervisor.set_enabled` for the module (start or plain stop) or at its deadline; at the deadline the module stays stopped and the daemon logs one warning. Held in memory only: a daemon restart drops it. A new op rather than a field on `supervisor.set_enabled`, so a daemon without it refuses the request instead of doing a plain stop; check `subc_ops` first. |
 | `supervisor.rescan` | Unstamped, re-read `subc.jsonc` and reconcile the supervised set. `preview: true` computes changes without applying them. A module that can't be changed or started doesn't stop the others: every other change is applied, and `rescan_failed` then names each module that failed and why. | Privileged unless preview. An unstamped preview does not open module programs or record a proposal. Stamped apply returns `config_gated` without asking you to verify your presence. Stamped file previews and rejected applying rescans still record file changes as a proposal; previews compare against approved entries. |
 | `supervisor.rescan_checked` | Preview client-supplied candidate text, or apply a file whose hash and staged generation match a preview. | Privileged unless preview. Candidate preview records nothing. Stamped checked apply returns `config_gated` before the legacy prompt, with the existing request shape unchanged. |
 | `supervisor.authorize_module_control` | Ask for approval to perform module-control operations on this connection. | No request fields beyond `op`. See [Module-control approval](#module-control-approval). |
@@ -1085,6 +1086,18 @@ for that edit. The replacement reads the latest settings at start, including
 any live fields changed in the same edit, so the module does not need to refuse
 the new values at runtime. The daemon does not restart itself after a file edit.
 
+A change of only `live` and `new_sessions` settings restarts nothing and closes
+no route. The daemon sends the module `config.changed {generation, fields}`,
+where `fields` are JSON pointers. That is only a hint: the module fetches the
+whole view with `config.get`, takes it, and answers with `config.applied` if the
+view carries an attempt. The Rust client library does all of that and calls
+`ModuleHandler::config_apply` with the new view, the same function that gets the
+first view after a start.
+
+If one change holds settings of several kinds, the strongest kind decides for
+all of them, with Settings protection on or off: a `live` setting that is saved
+together with a `module_restart` setting arrives with the one restart.
+
 `x-ck-kind: "schedule"` marks a string setting that says when a background
 task runs. It belongs only on a plain `type: "string"` leaf. The value is
 either `""`, meaning off, or a five-field cron expression read in the
@@ -1513,6 +1526,12 @@ service answers `unknown_control_op`.
 
 Samples are in
 [`vectors/config-program-check-v1/`](../vectors/config-program-check-v1/README.md).
+
+When a supervised module is in an accepting drain, `supervisor.list` includes
+`drain: {started_ms_ago, ends_in_ms, waiting?, more?}` on its row. No report
+means `waiting` is absent, not `[]`. Ages in a report advance between reads.
+The whole `drain` field disappears when acceptance ends; older services omit
+it. Check `server.describe.subc_ops` before offering `supervisor.drain_now`.
 
 `supervisor.restart`, `supervisor.reload` and `supervisor.swap` make the same
 check for the installed file before anything stops. If the start would be
@@ -3664,6 +3683,24 @@ limit to finish running work. Hosts that the module carries over a restart live
 on. An older service used the reason `disable` with `terminal: true` here, gave
 running work 30 seconds, and ended the hosts.
 
+**`end_helpers: true`** is for a stop after which the module's stored data is replaced. A program that the
+module carries over a restart (`carry_containment`) could otherwise go on writing into the old file, or
+use a new one that it doesn't know. The daemon then:
+
+1. tells the module `module.draining` with the reason `disable`, so that it closes its helpers' work properly. For
+   clients nothing differs from an ordinary stop for an update: `restart`, `terminal: false`, `expected_back: true`. The
+   drain keeps its limit, also the long one of `accepting-drain/v1`;
+2. ends the module's container with everything in it, after the module has ended;
+3. checks that nothing of it runs any more, and only then answers. `helpers: "ended"` means the module had a container for carried programs and it was proven empty, whether or not something was still in it. `helpers: "none"` means there was no such container.
+
+If something of it still runs, or the daemon can't tell, the answer is the refusal `helpers_not_ended` with
+`detail.remaining`, the number of processes as far as it's known. The module stays stopped, its update window stays open, and the caller
+must leave the stored data alone. A stopped module is checked the same way, so a repeat is safe, and one after the
+refusal can succeed. On macOS and on Linux without cgroup placement the check covers the
+module's process group; a helper that left it is out of sight, as for the container itself (see [`daemon-config.md`](daemon-config.md)).
+
+The daemon advertises `stop-ends-helpers/v1` in `server.describe`. An older one ignores the member, so check the capability first, and take only a reply with `helpers` as the proof.
+
 Until the module has stopped, other operations on it wait, and so does a rescan that
 changes or removes it. Operations on other modules go on.
 
@@ -4433,6 +4470,7 @@ They do not count other replies or timeouts as failures.
 | --- | --- | --- |
 | `route.status` | Push | Report a status string for one of the module's routes, read back by `route.poll`. |
 | `module.drain_ready` | Request | On channel 0, `{"op":"module.drain_ready"}` ends an accepting module restart or reload, or signals that a v2 primary is ready for daemon shutdown. The daemon echoes the op on success (including repeats during an ordinary accepting drain), or replies `invalid_request` if this connection has no accepting drain. |
+| `module.drain_waiting` | Request | On channel 0, `{waiting: [{kind, phase?, since_ms}], more?}` replaces the primary's anonymous work summary during an accepting restart or reload. The daemon echoes the op on success. A wrong connection or inactive drain gives `drain_not_accepting`; a wrong body or a second report within one second gives `invalid_request`. Send only after `HELLO_ACK` advertises `drain-waiting/v1`. |
 | `module.restart_self` | Request | Ask for one planned restart of the calling module, for new settings or a newly granted OS permission (below). |
 | `catalog.update` | Request | Replace the module's `provides` roles, optionally its capability declaration, and optionally its readiness, without re-registering. Test: `catalog_update_refreshes_catalog_without_disrupting_bound_routes` (`crates/subc-core/tests/catalog_update.rs`). |
 | `catalog.update_role_declarations` | Request | Replace the module's complete `role_declarations` map, or clear it with `{}`, without changing provider roles, capabilities or readiness. Served since daemon 0.44.9. |
@@ -5177,7 +5215,7 @@ record or tombstone raises the store's minimum daemon version to 0.66.0.
 
 ### Keys that may approve
 
-The service keeps the list of the keys that may approve on this computer in its own settings record, and it checks the signature under a yes itself. On Windows, Linux and unsigned builds, that record uses digest-only integrity, so the list does not protect against a program that can write the same user's files. Connected Devices tells it about keys with four operations. The service accepts them only from the Connected Devices that it started; any other connection gets `approver_sender_not_allowed`.
+The service keeps the list of the keys that may approve on this computer in its own settings record, and it checks the signature under a yes itself. On Windows, Linux and unsigned builds, that record uses digest-only integrity, so the list does not protect against a program that can write the same user's files. The service accepts approver requests only from the Connected Devices that it started; any other connection gets `approver_sender_not_allowed`.
 
 A service configured with a settings store names `approver.take_over` among the operations of its hello answer. Connected Devices sends these operations, the member `proof`, and the members `approver_pairing` and `approver_key` of `operator.confirm` only then. An older service refuses a review's answer with a member that it doesn't know. Connected Devices names `approver.keys/v1` in its hello's `control_ops` as soon as each yes carries a proof.
 
@@ -5202,7 +5240,11 @@ Only Connected Devices can include `approver_pairing` or `approver_key` in `oper
 
 **`approver.end {what}`** with `{"device_key": …}` removes all keys of a device and its open place, with `{"key": …}` one key. The answer says how many keys went. It needs no question, because it only takes authority away.
 
-Errors: `approver_key_invalid` (the bytes don't fit `alg`, or a member is missing or has another form), `approver_computer_changed` (the list belongs to another static key; nothing changed), `approver_take_over_first` (an offer or an end before a take-over was answered on this registration), `approver_list_full` (64 keys), and `approver_store_unavailable` (the settings record can't be read or written now; send it again at the next registration).
+**`approver.read {}`** returns `{revision, keys, open_devices}` after the service has answered a take-over on this registration. The two lists have the same types and order as in that reply. The read changes nothing and starts no question. Compare the opaque `revision` only for equality: it differs when either list differs and can be equal after a restart. This operation is available when it appears in the service's hello answer.
+
+**`approver.changed {revision}`** is a best-effort channel-0 PUSH to Connected Devices if its manifest provides `approver.changed/v1`. The service sends it when an answer to a waiting key's question, a confirmed pairing or starting the list anew changes either list. Approver requests from that connection get their own replies instead. The push contains only the revision, and is not retried. An open pairing place that expires sends no notice. Read after take-over at the next registration, or at any time after take-over, to recover from a missed notice or see expired places.
+
+Errors: `approver_key_invalid` (the bytes don't fit `alg`, or a member is missing or has another form), `approver_computer_changed` (the list belongs to another static key; nothing changed), `approver_take_over_first` (an offer, end or read before a take-over was answered on this registration), `approver_list_full` (64 keys), and `approver_store_unavailable` (the settings record can't be read or written now; retry the request at the next registration).
 
 **A new computer identity.** Connected Devices creates a new identity when it starts without one, for example on a fresh setup or after a restore without its secrets. A trust import or exact copy keeps the identity. After `approver_computer_changed` the service asks once per registration, only on this computer, whether to start the list anew. Only an interactive yes changes it. The service then saves an empty list for the new identity and restarts Connected Devices so it registers again. Its next `approver.take_over` gets `already_taken` with the empty list; it doesn't take over the keys in that request. The devices must offer their keys as they register, and the keys wait. A no or no answer leaves the old list as it is.
 
@@ -5210,7 +5252,7 @@ Errors: `approver_key_invalid` (the bytes don't fit `alg`, or a member is missin
 
 From core 0.25.61, if Connected Devices names `approver.keys/v1`, a device's yes counts only if its proof fits, including for a `local` key. For an older Connected Devices the service keeps the old behavior and logs that it did not require a fitting proof. A no needs no proof. A refused yes is not a no. The service logs its judgement and reports a cause where the asker gets one: `approval_key_unknown`, `approval_key_waits`, or `approval_proof_invalid`. On a presence request, `any_device`, or a review, a refused yes is as if the device did not answer; this computer's question goes on. The service does not send another paired request for that question.
 
-**A waiting key.** When a proof fits in every other way for an open card or request, the service asks whether that device may approve on this computer. It asks on this computer and sends the question only to paired devices with a taken key, never to the waiting device. Only an interactive yes here or a yes with a fitting proof from one of those devices counts. There is one question per key and at most one of these questions open at a time. A yes saves the key as taken. A no removes it; the same key cannot lead to another question until its device offers it again. Without an answer the key keeps waiting. A service restart discards open questions and held answers, not the saved list.
+**A waiting key.** When a proof fits in every other way for an open card or request, the service asks whether that device may approve on this computer. It asks on this computer and sends the question only to paired devices with a taken key, never to the waiting device. Only an interactive yes here or a yes with a fitting proof from one of those devices counts. There is one question per key and at most one of these questions open at a time. A yes saves the key as taken. A no removes it; the same key cannot lead to another question until its device offers it again. Either change sends `approver.changed` to Connected Devices if it opted in. Without an answer the key keeps waiting. A service restart discards open questions and held answers, not the saved list.
 
 The service holds a settings card's yes while it asks about the key. Several open cards that receive a yes from the same waiting key share the question. After the person allows the key, the service checks the original yes again. It counts only if the card is still open and unexpired and the same key entry and pairing are still in the list. If the person does not allow the key, the still-current card can be filed again for the other devices. Presence and review answers from waiting keys are not held. The key question waits for its turn, and after the key is taken the device's next fitting yes counts.
 
@@ -5227,6 +5269,7 @@ only in `server.describe`.
 | --- | --- |
 | `manifest_registration_v1`, `channel_lifecycle_v1`, `ping_pong_v1`, `session_attach_v1`, `admission_facts_relay_v1` | Baseline features every current daemon has: module registration by `HELLO`, the route lifecycle, `PING`/`PONG`, `BindIdentity` on `route.open`, and the admission-facts relay. They carry no further contract; a client does not need to check them. |
 | `scopes/v1` | `route.open` accepts `scope`, and `scope.*` ops exist. |
+| `scope-personal/v1` | The daemon accepts personal scope records and sends their stamps only to modules that declare the same capability. |
 | `scope-workdir/v1` | Scope records accept optional `workdir` and `project_id`, fixed per epoch and not authority-gated. Binds carry them only to targets whose manifest `capabilities.provides` declares this capability; older targets' bind bytes stay unchanged. Scoped activity entries include them, and bound scoped workdirs contribute to live roots alongside bind roots. See [`scopes.md`](scopes.md) for validation and epoch refusal codes. |
 | `route-role-versions/v1` | `route.open` accepts `role_versions` and copies it to the bind. |
 | `catalog-events/v1` | `catalog.list` carries each module's declared `events`, so an entry without them means the module declares none. |
@@ -5245,6 +5288,7 @@ only in `server.describe`.
 | `hub-commands/v1` | `server.describe` only, never `HELLO_ACK`. The `ck` installed with this daemon has `ck hub status`, `ck hub move` and `ck hub join`; `ck` and the daemon ship and are placed together. An app checks it before telling the person to run one of them. |
 | `operator-prompt-setup/v1` | `server.describe` only, never `HELLO_ACK`, on every system. The `ck` installed with this daemon has [`ck setup operator-prompt --stream`](ck-json.md#only-what-an-administrator-has-to-allow), with which an app sets up what only an administrator can allow, and on Windows PowerShell 7. An app checks it before it shows a button for that. |
 | `settings-protection/v1` | `server.describe` only, never `HELLO_ACK`, and only beside `config.settings/v1`. Turning Settings protection on leaves running modules alone where a new start would change nothing, and every module starts again after a restart. An app offers "Turn on" only with it. Services before 0.25.41 could keep modules off. |
+| `stop-ends-helpers/v1` | `server.describe` only, never `HELLO_ACK`. `supervisor.stop_for_update` takes `end_helpers`. |
 | `config-level-all/v1` | `server.describe` only, never `HELLO_ACK`. Supports `config.plan_level_all` so that choosing a safety level writes matching defaults too. |
 
 A client checks for a capability before sending a field or op that depends on

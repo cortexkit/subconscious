@@ -15,6 +15,11 @@ use cortexkit_causes::{Group, StaticCauseDefinition};
 /// bound retries the bind itself (the sanctioned warm-bind-retry pattern).
 pub const DEFAULT_ROUTE_BIND_RELAY_TIMEOUT: Duration = Duration::from_secs(12);
 
+const MAX_CALLER_ATTESTATION_WAIT: Duration = Duration::from_secs(5);
+// Rust and TypeScript allow 30 s by default. Keep time for the configured
+// bind relay and reply. A caller's shorter local deadline is not on the wire.
+const CALLER_ATTESTATION_AND_BIND_BUDGET: Duration = Duration::from_secs(29);
+
 /// How many CONSECUTIVE full-budget relay timeouts against one target module
 /// open that module's bind-relay breaker.
 ///
@@ -897,6 +902,7 @@ impl ControlHandler {
                 _,
                 error_codes::TARGET_FLOW_UNSUPPORTED
                 | error_codes::TARGET_FEDERATED_UNSUPPORTED
+                | error_codes::TARGET_PERSONAL_UNSUPPORTED
                 | error_codes::TARGET_AGENT_RUN_UNSUPPORTED,
             ) => Some(PART_NEEDS_UPDATE),
             ("daemon_upgrade" | "reloading" | "relay_timed_out" | "relay_send_timed_out", _)
@@ -1356,11 +1362,10 @@ impl ControlHandler {
         );
 
         // The caller's attested principal, requested scope and harness, for
-        // every `route.open refused` line below. The connection's claim
-        // binding or launch nonce is checked here, once, and the answer is
-        // reused where the principal is enforced further down, so the order
-        // of refusals is unchanged.
-        let attested =
+        // every `route.open refused` line below. Reuse the initial identity
+        // check at admission. A carried nonce can gain authority only after
+        // resume, so the wait can check it again.
+        let mut attested =
             self.attest_route_open_consumer(ctx.connection_id, consumer_identity.as_ref());
         let mut caller = RouteOpenCaller::new(
             attested.as_ref().map(|attested| &attested.principal),
@@ -1448,10 +1453,62 @@ impl ControlHandler {
         // IF THE HANDSHAKE EVER ADMITS A PRINCIPAL THAT IS NOT THIS USER -- a
         // remote transport, a sandboxed caller, a shared-host mode -- THAT
         // PREMISE DIES AND THESE THREE REPLIES MUST COLLAPSE INTO ONE.
-        let admission_registry = self
-            .registry
-            .route_admission_snapshot()
-            .map_err(|err| RouterError::backend(0, frame.header.corr, err.to_string()))?;
+        let read_admission = || {
+            self.registry
+                .route_admission_snapshot()
+                .map_err(|err| RouterError::backend(0, frame.header.corr, err.to_string()))
+        };
+        let mut admission_registry = read_admission()?;
+        let can_receive_caller =
+            crate::scopes::admission::target_registration(&admission_registry, &target_module_id)
+                .is_ok_and(|registration| {
+                    caller_attestation::target_receives_caller(registration.capabilities.as_ref())
+                        && target_has_required_role(&target, &registration.roles)
+                });
+        if can_receive_caller
+            && (consumer_identity.is_some()
+                || attested
+                    .as_ref()
+                    .is_some_and(|opener| opener.spawn.is_some()))
+        {
+            let headroom = CALLER_ATTESTATION_AND_BIND_BUDGET
+                .saturating_sub(self.route_bind_relay_timeout_for(&target_module_id))
+                .saturating_sub(timings.phase_started_at.elapsed());
+            if self
+                .settle_route_open_caller(
+                    ctx.connection_id,
+                    consumer_identity.as_ref(),
+                    &mut attested,
+                    &target_module_id,
+                    MAX_CALLER_ATTESTATION_WAIT.min(headroom),
+                )
+                .await
+            {
+                // The target or the opener's own registration may have changed
+                // while this task slept. No bind slot or credit is held yet.
+                admission_registry = read_admission()?;
+                caller = RouteOpenCaller::new(
+                    attested.as_ref().map(|attested| &attested.principal),
+                    scope.as_ref(),
+                    &identity,
+                    &target,
+                );
+                if self.forwarding.upgrade_admission.phase().fenced()
+                    || self.supervisor.adoption_blocks(&target_module_id)
+                {
+                    let refusal = self.route_open_refusal_frame(
+                        ctx,
+                        &caller,
+                        &frame,
+                        &target_module_id,
+                        "daemon_upgrade",
+                        "module_reloading",
+                        "module is awaiting daemon upgrade recovery",
+                    )?;
+                    return Ok(self.deliver_route_open_fence_refusal(ctx, refusal));
+                }
+            }
+        }
         let Some(registration) =
             crate::scopes::admission::registered_target(&admission_registry, &target_module_id)
         else {
@@ -2146,6 +2203,14 @@ impl ControlHandler {
         let relay_capabilities = relay_registration
             .as_ref()
             .and_then(|registration| registration.capabilities.as_ref());
+        let confined = self
+            .route_peer_confinement(
+                ctx.connection_id,
+                &principal,
+                relay_capabilities,
+                relay_deadline,
+            )
+            .await;
         // The same captured endpoint governs stamp verification and wire
         // delivery. The opener's earlier by-id registration can be stale.
         let operator_app = self
@@ -2385,7 +2450,8 @@ impl ControlHandler {
                         caps.provides.iter().any(|cap| cap == PEER_BUILD_CAPABILITY)
                     }))
                 .then(|| subc_protocol::BUILD_CLASS_PRODUCTION.to_owned()),
-            );
+            )
+            .with_confined(confined);
         let relay_body = crate::bind_compat::encode_bind(
             &relay,
             &peer,

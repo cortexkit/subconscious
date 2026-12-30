@@ -717,7 +717,7 @@ async fn operator_app_native_connection_is_stamped_again_by_a_restarted_daemon()
     assert_eq!(fixture.pid(), original_pid);
 }
 
-async fn peer_build_bind(
+async fn peer_facts_bind(
     opener: Option<&str>,
     claim: Option<&str>,
     capabilities: Option<Value>,
@@ -768,7 +768,7 @@ async fn peer_build_bind(
 
 #[tokio::test]
 async fn peer_build_production_reaches_opted_in_target() {
-    let (bind, binding) = peer_build_bind(
+    let (bind, binding) = peer_facts_bind(
         Some("callosum"),
         Some("production"),
         Some(json!(["peer-build/v1"])),
@@ -793,13 +793,31 @@ async fn peer_build_requires_opt_in_and_callosums_exact_production_claim() {
                 if opted_in && opener == Some("callosum") && claim == Some("production") {
                     continue;
                 }
-                let (bind, _) = peer_build_bind(opener, claim, capabilities.clone()).await;
+                let (bind, _) = peer_facts_bind(opener, claim, capabilities.clone()).await;
                 let raw: Value = serde_json::from_slice(&bind.body).unwrap();
                 assert!(raw.get("peer_build").is_none(), "{opener:?} {claim:?} {capabilities:?}");
                 assert!(!String::from_utf8_lossy(&bind.body).contains("build_class"));
                 let legacy: LegacyBind = serde_json::from_slice(&bind.body).unwrap();
                 assert_eq!(bind.body, serde_json::to_vec(&legacy).unwrap());
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn peer_confined_reaches_only_direct_binds_to_opted_in_targets() {
+    for (opener, capabilities, expect_status) in [
+        (None, Some(json!(["peer-confined/v1"])), true),
+        (Some("other"), Some(json!(["peer-confined/v1"])), false),
+        (None, None, false),
+    ] {
+        let (bind, _) = peer_facts_bind(opener, None, capabilities).await;
+        if expect_status {
+            let raw: Value = serde_json::from_slice(&bind.body).unwrap();
+            assert_eq!(raw["confined"], "unknown");
+        } else {
+            let legacy: LegacyBind = serde_json::from_slice(&bind.body).unwrap();
+            assert_eq!(bind.body, serde_json::to_vec(&legacy).unwrap());
         }
     }
 }

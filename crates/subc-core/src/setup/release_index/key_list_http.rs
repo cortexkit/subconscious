@@ -39,15 +39,16 @@ pub(in super::super) fn get(
     etag: Option<&str>,
     body_limit: Option<usize>,
 ) -> Result<Response, String> {
-    request(url, deadline, etag, body_limit, false)
+    request(url, deadline, etag, body_limit, false, None)
 }
 
 pub(super) fn get_index(
     url: &str,
     deadline: Duration,
     follow_redirects: bool,
+    stop: Option<&dyn Fn() -> bool>,
 ) -> Result<Response, String> {
-    request(url, deadline, None, None, follow_redirects)
+    request(url, deadline, None, None, follow_redirects, stop)
 }
 
 fn request(
@@ -56,6 +57,7 @@ fn request(
     etag: Option<&str>,
     body_limit: Option<usize>,
     follow_redirects: bool,
+    stop: Option<&dyn Fn() -> bool>,
 ) -> Result<Response, String> {
     let workspace = temporary_path("signed-response");
     file_modes::create_private_directory(&workspace)?;
@@ -84,7 +86,7 @@ fn request(
         }
         command
     };
-    run_download(command, url, deadline)?;
+    run_download(command, url, deadline, stop)?;
     let header_bytes = fs::read(header_path).map_err(|error| error.to_string())?;
     let mut response = final_response(&String::from_utf8_lossy(&header_bytes))?;
     if response.status == 200 {

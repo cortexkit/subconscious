@@ -609,38 +609,41 @@ fn candidates_and_data_homes(
     } else {
         DataHomePaths::default()
     };
-    let data_paths: Vec<_> = data_homes
-        .caller
-        .iter()
-        .chain(&data_homes.installed)
-        .cloned()
-        .collect();
+    let data_paths = data_homes.ordered();
     let runtime_dir = non_empty_os_var("XDG_RUNTIME_DIR");
-    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
-    let mut candidates = discovery_candidates_with_environment(
+    // `su` and `sudo -u` don't set XDG_RUNTIME_DIR, although this user's service
+    // runs and has its file in the folder systemd made for it. A run with a HOME
+    // of its own is isolated on purpose and must not reach the real service.
+    #[cfg(target_os = "linux")]
+    let usual_runtime =
+        if explicit.is_none() && env_named.is_none_or(OsStr::is_empty) && runtime_dir.is_none() {
+            non_empty_os_var("HOME").and_then(|home| {
+                usual_runtime_dir(
+                    &home,
+                    &subc_os::real_user_home_dir().ok()?,
+                    rustix::process::geteuid().as_raw(),
+                )
+            })
+        } else {
+            None
+        };
+    #[cfg(not(target_os = "linux"))]
+    let usual_runtime: Option<PathBuf> = None;
+    let candidates = ordered_candidates(
         explicit,
         env_named,
         runtime_dir.as_deref(),
         &data_paths,
         &env::temp_dir(),
+        user_connection_token,
+        usual_runtime.as_deref(),
     );
-    // `su` and `sudo -u` don't set XDG_RUNTIME_DIR, although this user's service
-    // runs and has its file in the folder systemd made for it. A run with a HOME
-    // of its own is isolated on purpose and must not reach the real service.
-    #[cfg(target_os = "linux")]
-    if explicit.is_none()
-        && env_named.is_none_or(OsStr::is_empty)
-        && runtime_dir.is_none()
-        && non_empty_os_var("HOME")
-            .is_some_and(|home| subc_os::real_user_home_dir().is_ok_and(|real| real == home))
-    {
-        let usual = format!("/run/user/{}", rustix::process::geteuid().as_raw());
-        push_unique(
-            &mut candidates,
-            PathBuf::from(usual).join(CONNECTION_FILE_NAME),
-        );
-    }
     (candidates, data_homes)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn usual_runtime_dir(home: &OsStr, real_home: &Path, effective_uid: u32) -> Option<PathBuf> {
+    (real_home == home).then(|| PathBuf::from(format!("/run/user/{effective_uid}")))
 }
 
 /// Return the first usable connection file; only probe a path inferred from the
@@ -650,12 +653,14 @@ pub fn discover(explicit: Option<&Path>) -> Result<Discovered, DiscoveryError> {
     discover_with_probe(explicit, false).map(|found| found.discovered)
 }
 
-fn discovery_candidates_with_environment(
+fn ordered_candidates(
     explicit: Option<&Path>,
     env_named: Option<&OsStr>,
     runtime_dir: Option<&OsStr>,
     data_paths: &[PathBuf],
     temp_dir: &Path,
+    temp_token: impl FnOnce() -> String,
+    usual_runtime: Option<&Path>,
 ) -> Vec<PathBuf> {
     if let Some(path) = explicit {
         return vec![path.to_path_buf()];
@@ -692,9 +697,31 @@ fn discovery_candidates_with_environment(
     }
     push_unique(
         &mut candidates,
-        temp_dir.join(format!("subc-{}.connection.json", user_connection_token())),
+        temp_dir.join(format!("subc-{}.connection.json", temp_token())),
     );
+    if let Some(dir) = usual_runtime.filter(|_| runtime_dir.is_none()) {
+        push_unique(&mut candidates, dir.join(CONNECTION_FILE_NAME));
+    }
     candidates
+}
+
+#[cfg(test)]
+fn discovery_candidates_with_environment(
+    explicit: Option<&Path>,
+    env_named: Option<&OsStr>,
+    runtime_dir: Option<&OsStr>,
+    data_paths: &[PathBuf],
+    temp_dir: &Path,
+) -> Vec<PathBuf> {
+    ordered_candidates(
+        explicit,
+        env_named,
+        runtime_dir,
+        data_paths,
+        temp_dir,
+        user_connection_token,
+        None,
+    )
 }
 
 #[derive(Default)]
@@ -704,6 +731,10 @@ struct DataHomePaths {
 }
 
 impl DataHomePaths {
+    fn ordered(&self) -> Vec<PathBuf> {
+        self.caller.iter().chain(&self.installed).cloned().collect()
+    }
+
     fn from_environment() -> Self {
         let home = non_empty_os_var("HOME");
         // On Windows, the service never publishes in the data home it is given.
@@ -941,17 +972,21 @@ pub fn user_connection_token() -> String {
 
     #[cfg(not(unix))]
     {
-        for key in ["USER", "USERNAME", "HOME", "USERPROFILE"] {
-            if let Some(value) = non_empty_os_var(key) {
-                return sanitize_token(&value.to_string_lossy());
-            }
-        }
-
-        "unknown".to_string()
+        environment_connection_token(non_empty_os_var)
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(any(not(unix), test))]
+fn environment_connection_token(mut get_var: impl FnMut(&str) -> Option<OsString>) -> String {
+    for key in ["USER", "USERNAME", "HOME", "USERPROFILE"] {
+        if let Some(value) = get_var(key).filter(|value| !value.is_empty()) {
+            return sanitize_token(&value.to_string_lossy());
+        }
+    }
+    "unknown".to_string()
+}
+
+#[cfg(any(not(unix), test))]
 fn sanitize_token(raw: &str) -> String {
     let mut token = String::new();
     for ch in raw.chars() {
@@ -965,6 +1000,89 @@ fn sanitize_token(raw: &str) -> String {
         "unknown".to_string()
     } else {
         token
+    }
+}
+
+#[cfg(test)]
+mod discovery_vectors {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Case {
+        name: String,
+        platform: String,
+        env: BTreeMap<String, String>,
+        explicit_path: Option<PathBuf>,
+        installed_data_home: Option<PathBuf>,
+        account: Account,
+        temp_dir: PathBuf,
+        paths: Vec<PathBuf>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Account {
+        uid: Option<u32>,
+        effective_uid: Option<u32>,
+        real_home: Option<PathBuf>,
+    }
+
+    #[test]
+    fn connection_file_discovery_vectors_match_ordered_candidates() {
+        let vectors = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../vectors/connection-file-discovery-v1/cases.json");
+        let cases: Vec<Case> = serde_json::from_slice(&fs::read(vectors).unwrap()).unwrap();
+        for case in cases {
+            let windows = case.platform == "win32";
+            // Unix PathBuf can join the Windows vectors' forward-slash paths.
+            // Windows PathBuf cannot interpret a Unix path as absolute.
+            if cfg!(windows) && !windows {
+                continue;
+            }
+            let value = |name| {
+                case.env
+                    .get(name)
+                    .filter(|value| !value.is_empty())
+                    .map(OsStr::new)
+            };
+            let home = value("HOME");
+            let data_homes = DataHomePaths::new(
+                (!windows)
+                    .then(|| value(DATA_HOME))
+                    .flatten()
+                    .map(Path::new),
+                case.installed_data_home.as_deref(),
+                home.map(Path::new),
+            );
+            let usual_runtime = (case.platform == "linux")
+                .then(|| {
+                    usual_runtime_dir(
+                        home?,
+                        case.account.real_home.as_deref()?,
+                        case.account.effective_uid?,
+                    )
+                })
+                .flatten();
+            let token = || {
+                if windows {
+                    environment_connection_token(|name| case.env.get(name).map(OsString::from))
+                } else {
+                    case.account.uid.unwrap().to_string()
+                }
+            };
+            let actual = ordered_candidates(
+                case.explicit_path.as_deref(),
+                value("SUBC_CONNECTION_FILE"),
+                value("XDG_RUNTIME_DIR"),
+                &data_homes.ordered(),
+                &case.temp_dir,
+                token,
+                usual_runtime.as_deref(),
+            );
+            assert_eq!(actual, case.paths, "{}", case.name);
+        }
     }
 }
 

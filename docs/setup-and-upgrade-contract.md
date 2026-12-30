@@ -209,6 +209,16 @@ Rules:
   has to rise should recognise at its start what it already did, where it can.
   A test should run the public release on a migrated store before the number
   stays the same.
+  **Programs that a module carries over its restart** (`carry_containment`, for example the
+  chat programs of Third-Party Harnesses) go on running through an ordinary update of the module. When a
+  store's number changes, they end first: `ck` stops the module with `end_helpers`
+  ([control-plane.md](control-plane.md)) and waits for the proof that nothing of it runs, before it
+  copies the store or places anything. Undo and restore do the same before they put a store back. Without
+  the proof nothing is changed: `ck` starts the module's old version again and says which part couldn't be updated and why.
+  Undo checks with CortexKit before stopping the service. When the service doesn't answer,
+  `ck` checks the recorded process and container identities instead. If it can't show that
+  they are gone, it leaves the update in place. Close the named programs or restart the
+  computer, then run `ck upgrade --undo` again.
 - **`formats`** declares named data formats, not paths to files.
   The owner publishes it in `release-manifest.json` (`{"formats":{"grants":2}}`)
   and the ingester copies it into the component entry. An absent field, `null`,
@@ -251,7 +261,8 @@ Rules:
   refuses if that would lower or remove the floor of data that it doesn't put
   back, such as a named format, which has no copy.
   Floors are read without following symbolic links or reparse points; keep
-  the file next to the data it covers.
+  the file next to the data it covers. From core 0.25.66, `ck` looks for them in the data folder
+  and three levels of folders below it, and beside each declared store. A file that lies deeper isn't seen.
 - **Digests are verified at ingest.** The ingester downloads every listed
   archive once, computes sha256, and compares it to the sidecar; a mismatch
   refuses the whole release. `ck` still verifies the sidecar-equal digest
@@ -421,13 +432,19 @@ treated as managed binaries.
 
 The command surface is:
 
-- `ck setup` selects CortexKit and all components: `aft`, `mc`, `insula`, `claustrum`,
+- `ck setup` selects CortexKit and the standard components: `aft`, `mc`, `insula`, `claustrum`,
   `synapse`, `fusiform`, `cingulate`, `entorhinal`, `astrocyte`, `striatum`,
   `broca`, `cerebellum`, `plexus`, `basal`, `callosum`, `thalamus`, `prefrontal`,
   `occipital`, `colliculus`, and `engram`. The plan with
   `--verbose` says why bare setup left out an
-  optional component, including dependents whose needs could not be satisfied.
+  standard component, including dependents whose needs could not be satisfied.
   It still installs the rest. CortexKit and the vault cannot be left out.
+- Remote Builds (`motor`) is optional. Add it with `ck setup motor`, or tick it
+  in `ck setup --choose`. Bare setup, including first install and `--yes`, does
+  not install it. Setup includes the account program and configures the message
+  bus. Remote Builds starts without an account that can reach the build servers;
+  its health line says what's missing. Once installed, it gets updates and can
+  be removed like any other module.
 - `ck setup broca` selects one component. `ck setup --with cerebellum,cingulate`
   selects several. Explicit picks include their needs, transitively, and the
   plan names any missing ones added implicitly. A required component that cannot

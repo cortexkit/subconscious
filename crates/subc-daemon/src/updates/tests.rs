@@ -103,6 +103,60 @@ fn a_restart_does_not_read_the_previous_diagnostic_report() {
     );
 }
 
+#[tokio::test]
+async fn updates_status_reads_the_stop_boundary_and_result_without_a_release_check() {
+    use std::{fs::OpenOptions, io::Write as _};
+
+    let root = ScratchDir::new("updates-stop-status");
+    let updates = Updates::new(Some(root.join("ck")), None, || 12);
+    updates.read_app_records_in(root.to_path_buf());
+    let report = serde_json::from_value(future_report(false)).unwrap();
+    updates
+        .state
+        .lock()
+        .unwrap()
+        .publish(UpdatesStatus::new(Some(report), false));
+
+    let id = "20261222T160000Z-4f9a";
+    fs::create_dir(update_runs::folder(&root)).unwrap();
+    let mut run = OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(update_runs::file(&root, id))
+        .unwrap();
+    subc_os::hold_readable_lock(&run).unwrap();
+
+    let read = || async {
+        let reply = updates.status_with_current_run(false).await;
+        let apply = reply.status.apply.unwrap();
+        assert_eq!(Some(&apply), reply.status.report.unwrap().apply_value());
+        apply
+    };
+    writeln!(
+        run,
+        "{}",
+        json!({"type":"start", "at_ms":12, "can_stop":true})
+    )
+    .unwrap();
+    assert_eq!(read().await["can_stop"], true);
+    writeln!(run, "{}", json!({"type":"can_stop", "can_stop":false})).unwrap();
+    assert_eq!(read().await["can_stop"], false);
+
+    let sentence = "The update was stopped. Nothing was changed.";
+    writeln!(
+        run,
+        "{}",
+        json!({"type":"end", "at_ms":15, "exit_code":1,
+        "can_stop":false, "upgrade":{"result":"stopped"}, "sentence":sentence})
+    )
+    .unwrap();
+    drop(run);
+    let ended = read().await;
+    assert_eq!(ended["result"], "stopped");
+    assert_eq!(ended["sentence"], sentence);
+}
+
 #[test]
 fn a_lagging_subscriber_drains_four_ordered_changes_then_reopens_at_the_current_snapshot() {
     let updates = Updates::new(None, None, || 12);

@@ -511,9 +511,11 @@ async fn server_request_with_call_id_is_not_a_response() {
 
 #[tokio::test]
 async fn discovery_deadline_is_not_retried_and_reports_child_unresponsive() {
+    // The deadline covers the start of the child, too. On a busy Windows machine that
+    // alone can take longer than 200 ms, and then the refusal is another one.
     let handler = AdapterHandler::with_resolver(
         registry(
-            json!({"fixture": {"command":fixture_path(), "deadline_ms":200,
+            json!({"fixture": {"command":fixture_path(), "deadline_ms":3_000,
             "env":{"FIXTURE_MODE":{"value":"hang"}}}}),
         ),
         Arc::new(MissingResolver),

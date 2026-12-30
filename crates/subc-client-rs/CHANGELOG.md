@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.52.46
+
+- A request on a held route that the service refuses while the module drains (`module_reloading`) ends as `NotSent` with `DaemonRefusedBeforeForward`, as in `call`, so the caller can send it again. `CallError::code` returns the code for that cause.
+- `ModuleHandle::approver_read` reads the service's approval list. `ModuleHandler::approver_changed` receives change notices without blocking the connection.
+- Expose a direct opener's confinement status on `RouteBindRequest.peer` for providers declaring `peer-confined/v1`.
+- `ModuleHandle::drain_waiting` reports the kinds of work a module is finishing and does nothing on older services.
+
 ## 0.52.45
 
 - `ModuleHandler::presence_result` receives the service's verdict on a presence answer without blocking the connection.

@@ -137,10 +137,18 @@ impl InstallHold {
     /// Take the lock of an existing install without waiting. The root is never
     /// created and its permissions stay as they are.
     pub(super) fn take_now(manifest: &Path, command: &str) -> Result<Self, Refusal> {
+        Self::take_installed_within(manifest, command, Duration::ZERO)
+    }
+
+    pub(super) fn take_installed_within(
+        manifest: &Path,
+        command: &str,
+        wait: Duration,
+    ) -> Result<Self, Refusal> {
         Ok(Self::register(InstallLock::acquire_or_refuse(
             manifest,
             command,
-            Duration::ZERO,
+            wait,
             RootAccess::Installed,
         )?))
     }
@@ -209,6 +217,22 @@ impl InstallHold {
 
     pub(super) fn prune_downloads(&self) {
         self._lock.archive_cache().prune();
+    }
+
+    /// Once the update can change the installation, forget the download kept
+    /// by an earlier Setup. On an otherwise idle run this may be the only change.
+    #[doc(hidden)]
+    pub fn discard_first_app_for_run(
+        &self,
+        run: &super::update_run::UpdateRun,
+    ) -> Result<(), String> {
+        let root = self
+            ._lock
+            ._held
+            .lock
+            .parent()
+            .expect("lock is in the install root");
+        super::first_app::discard_for_run(root, run)
     }
 }
 

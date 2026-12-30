@@ -61,13 +61,15 @@ If `ck` stops waiting, it says the join carries on by itself. Run `ck hub status
 
 Programs can run the join with `--stream`: `ck` then prints one JSON object a line and reads the answers from its input. The [output reference](https://github.com/cortexkit/subconscious/blob/HEAD/docs/ck-json.md#ckhubjoineventv1) describes it.
 
-To cancel a join you confirmed, run this on the joining computer and confirm when asked:
+If the join is still waiting or was refused, run this on the joining computer and confirm when asked:
 
 ```sh
 ck hub join --cancel
 ```
 
-On success it prints `Hub join cancelled.` and the computer keeps its current hub records. You can't cancel a join that has already started changing keys or records; follow it with `ck hub status` instead.
+On success, the computer goes back to its own message hub. If `ck` says it's still going back, the work continues on its own. Run the same command again to check the result.
+
+Older versions can forget the pending join without bringing back the message hub. If `ck hub status` still shows no message hub connected, update CortexKit. You can't cancel a join that has already started changing keys or records; follow it with `ck hub status` instead.
 
 ## Computers that changed their shared lists separately
 

@@ -433,6 +433,20 @@ Devices acknowledges the decision with `machine.account_told` and the matching
 - Optional `hooks`: what the module does in chats. A module that doesn't declare
   it takes no part in them; see [below](#32-what-a-module-does-in-chats).
 
+#### Tool tags
+
+Use the optional `tool_tags` object to attach capability tags to bare tool names.
+For example, `"tool_tags": {"read": ["code.read/v1", "sample:stands_in.read/v1"]}`.
+Use a defined shared tag such as `code.read/v1`, or a custom tag of the form
+`<namespace>:<name>/v<number>`. A tool can have up to 16 different tags.
+The manifest accepts well-formed `host_group.<name>/v<number>` tags with or without a namespace.
+
+Use `host_basics` or `stands_in.<name>` in your own namespace for a tool that
+duplicates a common app tool. The MCP gateway uses these tags to hide duplicates
+by default in some apps. Other consumers can use the tags for discovery. An
+invalid entry is logged and left out of the catalog; it doesn't affect registration
+or other entries. Older daemons ignore the member.
+
 ### 3.2 What a module does in chats
 
 A module can take part in chats: read messages, add to them or change them, see
@@ -549,7 +563,12 @@ on `RouteBindRequest.peer`, and the TypeScript SDK directly on `RouteBindRequest
   app under its platform policy. It records recognition, not permission to act
   on the person's behalf. See [Linux operator-app trust and limits](#linux-operator-app-trust-and-limits).
 - `caller` requires `caller-attestation/v1`. An absent or incomplete attestation
-  does not establish the opener as first-party. On binds to the vault, the
+  does not establish the opener as first-party. For a proven supervised caller,
+  the daemon can hold the open while registration and the first-party mark are
+  still pending, including after an in-place upgrade. If the latest health
+  probe answered without reporting ready, the daemon does not wait. It also
+  binds with the facts it has when the wait reaches its limit of up to five seconds.
+  On binds to the vault, the
   daemon also stamps `caller.settings_credentials` for a reserved module opener
   when settings approval is switched on (the configuration store has been
   stamped with `config.stamp`, see [control-plane.md](control-plane.md)). `refs` contains the sorted, unique
@@ -566,8 +585,21 @@ on `RouteBindRequest.peer`, and the TypeScript SDK directly on `RouteBindRequest
   build fact, not the opener's raw identity claim; `build_class` itself never
   appears in bind bytes. The Rust SDK also exposes `peer_build()`.
 
-Absent peer facts are omitted, never `null`. Targets that do not declare
-`peer-build/v1` retain their existing bind bytes. A daemon advertises support
+- `confined` requires `peer-confined/v1` in the target manifest and is sent on every bind of a `direct` opener. It says whether the
+  process behind the opener's connection runs inside a sandbox: `"yes"`, `"no"` or `"unknown"` (the process couldn't be found or
+  examined). A program that a Fonso starts under AFT's sandbox is `"yes"`, and it can't leave the sandbox by starting
+  another program or by letting its parent end. The daemon looks once, when the connection first opens a route to such a module.
+  A check that does not finish within two seconds is `"unknown"`.
+  - macOS: a Seatbelt profile applies to the process (`sandbox_check`).
+  - Linux: `NoNewPrivs: 1` is set on the process and not on the daemon, it has another user or mount namespace than the daemon, or its cgroup path has an
+    `aft.slice` component. Where the daemon has the flag, too, as in a container started with `no-new-privileges`, a process that shows only the flag is `"unknown"`.
+  - Windows: the process has an AppContainer token.
+
+  `"no"` proves nothing about who started the program: a command that the person allowed outside the sandbox can be `"no"`, too.
+  An app that the system itself confines, such as a terminal inside a Flatpak, is `"yes"`; tell the person to start it from an ordinary terminal.
+
+Absent peer facts are omitted, never `null`. Targets that do not opt in to a
+peer fact retain their existing bind bytes. A daemon advertises support
 for peer-build delivery as `peer-build/v1` in HELLO_ACK `subc_capabilities`.
 Tests: `peer_build_production_reaches_opted_in_target` (`crates/subc-daemon/src/peer_manifest_tests.rs`),
 `peer_build_requires_opt_in_and_callosums_exact_production_claim` (`crates/subc-daemon/src/peer_manifest_tests.rs`), and
@@ -1102,6 +1134,19 @@ is listed under “No checks yet”.
   to finish. If `accepting` is absent, admission closes immediately as before;
   that includes daemon shutdown, older daemons and `ck module restart --now`.
   A daemon shutdown takes over any accepting drain already in progress.
+  When `HELLO_ACK.subc_capabilities` includes `drain-waiting/v1`, the primary
+  can also send `module.drain_waiting` on channel 0 during an accepting restart
+  or reload. Each report replaces the previous one. Send up to 16 anonymous
+  steps, oldest first, and use `more` to count any beyond those 16. The
+  `since_ms` of a step is its elapsed time, not a clock reading. `kind` and the
+  optional `phase` are open tokens of 1–64 lowercase letters, digits or
+  underscores. Use `chat`, `worker`, `consultation`, `side_question`,
+  `automation` or `summary`; use `answer` or `tool` for the phase if known.
+  Never include a name, title, id or free text. Report state changes at most
+  once a second. An empty `waiting` list only means no work can be named:
+  send `module.drain_ready` separately when ready. An operator can shorten the
+  wait; the module then receives another `module.draining` without `accepting`
+  and with the short in-flight deadline.
 - **Stop.** A registered module is expected to exit on its own after the
   module `GOODBYE`; the daemon sends it no signal, because a signal would race
   that stop. A `protocol: "none"` module, or a module that has not registered,

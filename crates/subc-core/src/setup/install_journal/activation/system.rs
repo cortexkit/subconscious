@@ -389,18 +389,28 @@ impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
     fn stop_for_update(&mut self, module: &str) -> Result<StopAnswer, String> {
         match &self.module_control {
             Some(control) => control
-                .stop_for_update(module)
+                .stop_for_update(module, false)
                 .map_err(|error| error.failed(&format!("module stop {module}"))),
             None => self.stop(Some(module)).map(|()| StopAnswer::Stopped),
         }
     }
 
-    fn draining(&mut self, module: &str) -> Option<crate::setup::restart_wait::Draining> {
-        self.module_row(module)
-            .ok()
-            .flatten()
+    fn draining(
+        &mut self,
+        module: &str,
+    ) -> Result<Option<crate::setup::restart_wait::Draining>, String> {
+        Ok(self
+            .module_row(module)?
             .as_ref()
-            .and_then(crate::setup::restart_wait::Draining::from_row)
+            .and_then(crate::setup::restart_wait::Draining::from_row))
+    }
+
+    fn offers_drain_now(&self) -> bool {
+        crate::setup::owner_control::offers_drain_now(self.connection_path().as_deref())
+    }
+
+    fn drain_now(&self, module: &str) -> bool {
+        crate::setup::owner_control::end_drain_now(self.connection_path().as_deref(), module)
     }
 
     fn stop_instruction(&self, module: Option<&str>) -> String {

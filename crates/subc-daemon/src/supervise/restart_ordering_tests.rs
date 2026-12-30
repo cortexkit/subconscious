@@ -458,10 +458,16 @@ mod accepting_drain {
 
     impl Rig {
         async fn new(opted_in: bool) -> Self {
+            Self::with_approval(opted_in, false).await
+        }
+
+        async fn with_approval(opted_in: bool, enforced: bool) -> Self {
             let registry = Arc::new(Registry::default());
             let forwarding = Arc::new(ForwardingTable::default());
             let liveness = Arc::new(SupervisorProcessLiveness::new());
+            let handle = SupervisorHandle::new();
             let supervisor = Supervisor::new_for_test(registry.clone(), RestartPolicy::default())
+                .with_handle(handle.clone())
                 .with_forwarding(forwarding.clone());
             let runtime = supervisor.runtime_config();
             let spec = ModuleSpec {
@@ -476,8 +482,25 @@ mod accepting_drain {
             })
             .unwrap();
             liveness.track(ID.into(), snapshot.clone());
-            let control = ControlHandler::with_forwarding(registry.clone(), forwarding.clone())
+            let mut control = ControlHandler::with_forwarding(registry.clone(), forwarding.clone())
                 .with_process_liveness(liveness.clone());
+            if enforced {
+                supervisor
+                    .register_configured_with_health(
+                        spec.clone(),
+                        true,
+                        HealthConfig::default(),
+                        None,
+                        RestartPolicy::default(),
+                        DEFAULT_REGISTER_TIMEOUT,
+                    )
+                    .unwrap();
+                control = control
+                    .with_supervisor(handle)
+                    .with_privileged_operator_prompt(
+                        crate::daemon_config::PrivilegedOperatorPrompt::Enforce,
+                    );
+            }
             let router = Router::with_control_handler(Arc::new(control));
             let (module, mut module_rx) = connection(101);
             let (client, client_rx) = connection(102);
@@ -517,6 +540,10 @@ mod accepting_drain {
                 .iter()
                 .any(|cap| cap == "accepting-drain/v1"));
             assert!(ack.subc_ops.iter().any(|op| op == "module.drain_ready"));
+            assert!(ack
+                .subc_capabilities
+                .iter()
+                .any(|cap| cap == "drain-waiting/v1"));
             Self {
                 spec,
                 runtime,
@@ -592,6 +619,196 @@ mod accepting_drain {
                 opened["route_epoch"].as_u64().unwrap() as u32,
             )
         }
+    }
+
+    async fn report(
+        router: &Router,
+        sender: &RouteCtx,
+        corr: u64,
+        waiting: serde_json::Value,
+        more: Option<u64>,
+    ) {
+        let mut request = json!({"op":"module.drain_waiting", "waiting":waiting});
+        if let Some(more) = more {
+            request["more"] = json!(more);
+        }
+        router
+            .route_for_connection(sender, frame(FrameType::Request, corr, request))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn accepting_drain_report_is_accepted_replaced_and_cleared_on_readiness() {
+        let mut rig = Rig::new(true).await;
+        assert!(rig.forwarding.accepting_drain_status(ID).unwrap().is_none());
+        let drain = rig.drain(LONG_BUDGET);
+        assert_eq!(body(&next(&mut rig.module_rx).await)["accepting"], true);
+        let row = || rig.forwarding.accepting_drain_status(ID).unwrap();
+        let started = row().unwrap();
+        assert!(started.waiting.is_none());
+        assert_eq!(started.ends_in_ms, 600_000);
+
+        report(
+            &rig.router,
+            &rig.module,
+            2,
+            json!([{"kind":"consultation","phase":"answer","since_ms":2000}]),
+            None,
+        )
+        .await;
+        assert_eq!(
+            body(&next(&mut rig.module_rx).await),
+            json!({"op":"module.drain_waiting"})
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(row().unwrap().waiting.unwrap()[0].since_ms, 3000);
+        report(&rig.router, &rig.module, 3, json!([]), None).await;
+        assert_eq!(
+            next(&mut rig.module_rx).await.header.ty,
+            FrameType::Response
+        );
+        assert_eq!(row().unwrap().waiting, Some(Vec::new()));
+        assert!(
+            !drain.is_finished(),
+            "a report does not stand in for readiness"
+        );
+        rig.ready(&rig.module, 4).await;
+        assert_eq!(
+            next(&mut rig.module_rx).await.header.ty,
+            FrameType::Response
+        );
+        assert!(!rig.forwarding.end_accepting_drain_now(ID).unwrap());
+        assert!(row().is_none());
+        drain.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn accepting_drain_report_is_refused_outside_the_drain_and_from_another_connection() {
+        let mut rig = Rig::new(true).await;
+        report(&rig.router, &rig.module, 2, json!([]), None).await;
+        assert_eq!(
+            body(&next(&mut rig.module_rx).await)["code"],
+            "drain_not_accepting"
+        );
+        let drain = rig.drain(LONG_BUDGET);
+        next(&mut rig.module_rx).await;
+        report(&rig.router, &rig.client, 3, json!([]), None).await;
+        assert_eq!(
+            body(&next(&mut rig.client_rx).await)["code"],
+            "drain_not_accepting"
+        );
+        assert!(rig
+            .forwarding
+            .accepting_drain_status(ID)
+            .unwrap()
+            .unwrap()
+            .waiting
+            .is_none());
+        rig.ready(&rig.module, 4).await;
+        drain.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn accepting_drain_rejects_bad_tokens_order_count_and_report_cadence_without_replacing_work(
+    ) {
+        let mut rig = Rig::new(true).await;
+        let drain = rig.drain(LONG_BUDGET);
+        next(&mut rig.module_rx).await;
+        let row = |kind: &str, since_ms| json!({"kind":kind,"since_ms":since_ms});
+        let valid = vec![row("open_kind", 2); 16];
+        report(&rig.router, &rig.module, 2, json!(valid), Some(3)).await;
+        assert_eq!(
+            next(&mut rig.module_rx).await.header.ty,
+            FrameType::Response
+        );
+        report(&rig.router, &rig.module, 3, json!([]), None).await;
+        assert_eq!(
+            body(&next(&mut rig.module_rx).await)["code"],
+            "invalid_request"
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        for invalid in [
+            vec![row("x", 0); 17],
+            vec![row("", 0)],
+            vec![row(&"x".repeat(65), 0)],
+            vec![row("Cookie value", 0)],
+            vec![row("tool", 0), row("tool", 1)],
+            vec![json!({"kind":"tool","phase":"not an op","since_ms":1})],
+            vec![json!({"kind":"tool","title":"private","since_ms":1})],
+        ] {
+            report(&rig.router, &rig.module, 4, json!(invalid), None).await;
+            assert_eq!(
+                body(&next(&mut rig.module_rx).await)["code"],
+                "invalid_request"
+            );
+        }
+        let unchanged = rig.forwarding.accepting_drain_status(ID).unwrap().unwrap();
+        assert_eq!(unchanged.waiting.unwrap().len(), 16);
+        assert_eq!(unchanged.more, Some(3));
+        rig.ready(&rig.module, 5).await;
+        drain.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn drain_now_closes_admission_once_and_replaces_the_accepting_notice() {
+        let mut rig = Rig::new(true).await;
+        let drain = rig.drain(LONG_BUDGET);
+        next(&mut rig.module_rx).await;
+        assert!(rig.forwarding.end_accepting_drain_now(ID).unwrap());
+        assert!(!rig.forwarding.end_accepting_drain_now(ID).unwrap());
+        assert!(rig.forwarding.accepting_drain_status(ID).unwrap().is_none());
+        let notice = body(&next(&mut rig.module_rx).await);
+        assert_eq!(notice["op"], "module.draining");
+        assert!(notice.get("accepting").is_none());
+        assert!(notice["deadline_ms"].as_u64().unwrap() <= unix_ms_now() + 5000);
+        assert_eq!(next(&mut rig.module_rx).await.header.ty, FrameType::Goodbye);
+        drain.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn drain_now_is_client_only_and_ends_under_enforce_without_filing_a_question() {
+        let mut rig = Rig::with_approval(true, true).await;
+        let drain = rig.drain(LONG_BUDGET);
+        next(&mut rig.module_rx).await;
+        let end = |module_id: &str| {
+            frame(
+                FrameType::Request,
+                2,
+                json!({"op":"supervisor.drain_now", "module_id":module_id}),
+            )
+        };
+        rig.router
+            .route_for_connection(&rig.module, end(ID))
+            .await
+            .unwrap();
+        assert_eq!(
+            body(&next(&mut rig.module_rx).await)["code"],
+            "unsupported_control_frame"
+        );
+        rig.router
+            .route_for_connection(&rig.client, end("not-supervised"))
+            .await
+            .unwrap();
+        assert_eq!(
+            body(&next(&mut rig.client_rx).await)["code"],
+            "unknown_module"
+        );
+        let started = Instant::now();
+        rig.router
+            .route_for_connection(&rig.client, end(ID))
+            .await
+            .unwrap();
+        assert_eq!(
+            body(&next(&mut rig.client_rx).await),
+            json!({"op":"supervisor.drain_now", "module_id":ID, "ended":true})
+        );
+        assert_eq!(
+            started.elapsed(),
+            Duration::ZERO,
+            "enforced approval did not join the wait"
+        );
+        drain.await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -710,6 +927,7 @@ mod accepting_drain {
         assert!(rig.forwarding.module_is_accepting_drain(ID).unwrap());
         assert!(!drain.is_finished());
         tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(!rig.forwarding.end_accepting_drain_now(ID).unwrap());
         assert_eq!(body(&next(&mut rig.client_rx).await)["op"], "route.closing");
         assert_eq!(started.elapsed(), LONG_BUDGET);
         assert!(!rig.forwarding.module_is_accepting_drain(ID).unwrap());
@@ -747,6 +965,7 @@ mod accepting_drain {
         rig.forwarding
             .cleanup_connection(rig.module.connection_id)
             .unwrap();
+        assert!(!rig.forwarding.end_accepting_drain_now(ID).unwrap());
         rig.registry
             .deregister_connection(rig.module.connection_id)
             .unwrap();
@@ -791,6 +1010,7 @@ mod accepting_drain {
             rig.forwarding.begin_daemon_drain().unwrap(),
             vec![(ID.into(), endpoint)]
         );
+        assert!(!rig.forwarding.end_accepting_drain_now(ID).unwrap());
         restart.await.unwrap().unwrap();
         assert_eq!(started.elapsed(), Duration::ZERO);
         assert!(rig.registry.get_module(ID).unwrap().is_some());
@@ -1083,6 +1303,15 @@ mod accepting_drain {
     /// clients see a restart, but the module stays down until it is started.
     #[tokio::test]
     async fn a_stop_for_an_update_drains_like_a_restart_and_starts_nothing() {
+        check_update_stop_notices(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_store_update_tells_the_module_disable_but_tells_clients_restart() {
+        check_update_stop_notices(true).await;
+    }
+
+    async fn check_update_stop_notices(end_helpers: bool) {
         let mut rig = Rig::new(true).await;
         let home = cortexkit_test_support::ScratchDir::new("accepting-drain-for-update");
         let spec = ModuleSpec {
@@ -1102,13 +1331,18 @@ mod accepting_drain {
             let module = module.clone();
             async move {
                 module
-                    .stop_for_update(Duration::from_secs(1800), None)
+                    .begin_stop_for_update(Duration::from_secs(1800), None, end_helpers)
                     .await
+                    .await
+                    .unwrap()
             }
         });
         let notice = next(&mut rig.module_rx).await;
         assert_eq!(body(&notice)["op"], "module.draining");
-        assert_eq!(body(&notice)["reason"], "restart");
+        assert_eq!(
+            body(&notice)["reason"],
+            if end_helpers { "disable" } else { "restart" }
+        );
         assert_eq!(body(&notice)["accepting"], true);
         assert_eq!(limit_ms(&notice), 600_000);
         rig.ready(&rig.module, 3).await;
@@ -1132,12 +1366,16 @@ mod accepting_drain {
             .deregister_connection(rig.module.connection_id)
             .unwrap();
         rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
-        let (applied, _) = timeout(Duration::from_secs(10), stop)
+        let (outcome, _) = timeout(Duration::from_secs(10), stop)
             .await
             .unwrap()
             .unwrap()
             .unwrap();
-        assert!(applied);
+        assert!(outcome.applied);
+        assert_eq!(
+            outcome.helpers,
+            end_helpers.then_some(subc_control::StopForUpdateHelpers::None)
+        );
 
         // The backoff is zero, so a start that anything asked for would have
         // come by now.

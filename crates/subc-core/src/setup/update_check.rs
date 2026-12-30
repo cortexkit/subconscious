@@ -157,6 +157,7 @@ pub struct IndexReleaseSource {
     /// When the list came from an earlier check instead of the network, the
     /// time of that check.
     checked_at_ms: Option<u64>,
+    run: Option<super::update_run::UpdateRun>,
 }
 
 impl IndexReleaseSource {
@@ -170,7 +171,14 @@ impl IndexReleaseSource {
             report_now_ms: None,
             cached: std::sync::Mutex::new(None),
             checked_at_ms: None,
+            run: None,
         }
+    }
+
+    #[doc(hidden)]
+    pub fn with_update_run(mut self, run: Option<&super::update_run::UpdateRun>) -> Self {
+        self.run = run.cloned();
+        self
     }
 
     /// The list of the last check while that is fresh, and a new one otherwise,
@@ -217,6 +225,7 @@ impl IndexReleaseSource {
             report_now_ms: None,
             cached: std::sync::Mutex::new(Some(Ok(SignedIndex::unsigned_fixture(index)))),
             checked_at_ms: None,
+            run: None,
         }
     }
 
@@ -248,12 +257,16 @@ impl IndexReleaseSource {
         }
         let url = self.url.clone();
         let deadline = self.deadline;
+        let run = self.run.clone();
         let result = if let Some(now_ms) = self.report_now_ms {
             tokio::task::spawn_blocking(move || {
                 release_index::fetch_index_for_report(&url, deadline, now_ms)
             })
         } else {
-            tokio::task::spawn_blocking(move || release_index::fetch_index(&url, deadline))
+            tokio::task::spawn_blocking(move || match run {
+                Some(run) => release_index::fetch_index_for_run(&url, deadline, &run),
+                None => release_index::fetch_index(&url, deadline),
+            })
         }
         .await
         .unwrap_or_else(|error| {
@@ -860,6 +873,7 @@ mod tests {
             deadline: Duration::from_secs(10),
             report_now_ms: None,
             checked_at_ms: None,
+            run: None,
             cached: Mutex::new(None),
         };
         let refusal = source.cloned_index().unwrap_err();

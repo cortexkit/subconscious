@@ -14,6 +14,7 @@ use super::{
     release_stores::{installed_named_formats, NamedFormats},
     store_snapshot,
     synapse::{cuda_bundle, nvidia_driver},
+    update_run::UpdateRun,
     upgrade::{self, ManagedUpgradeTarget},
     PlanOutcome, UpgradeOperation, UpgradePlan,
 };
@@ -51,6 +52,7 @@ pub struct UpgradeBackupPlan {
     root: PathBuf,
     files: BTreeMap<PathBuf, File>,
     stores: Vec<(String, store_snapshot::StorePlan)>,
+    helpers_before_stores: BTreeSet<String>,
     native_stores: BTreeMap<String, NativeStores>,
     data_changes: BTreeMap<String, DataChange>,
     capture_error: Option<String>,
@@ -114,6 +116,10 @@ impl UpgradeBackupPlan {
             .collect()
     }
 
+    pub(super) fn helpers_before_stores(&self) -> BTreeSet<String> {
+        self.helpers_before_stores.clone()
+    }
+
     /// Why the files or databases to back up couldn't be read.
     pub(super) fn capture_error(&self) -> Option<&str> {
         self.capture_error.as_deref()
@@ -173,7 +179,22 @@ impl UpgradeBackupPlan {
         backup: bool,
         apply: impl FnOnce() -> T,
     ) -> Result<BackupExecution<T>, String> {
+        self.apply_for_run(connection, backup, None, apply)
+    }
+
+    #[doc(hidden)]
+    pub fn apply_for_run<T>(
+        &self,
+        connection: Option<&Path>,
+        backup: bool,
+        run: Option<&UpdateRun>,
+        apply: impl FnOnce() -> T,
+    ) -> Result<BackupExecution<T>, String> {
         if !self.changes_install() {
+            if let Some(run) = run {
+                run.before_change()?;
+                super::first_app::discard_for_run(&self.root, run)?;
+            }
             return Ok(BackupExecution {
                 result: apply(),
                 recorded: false,
@@ -198,13 +219,19 @@ impl UpgradeBackupPlan {
             if path.is_symlink() && !file.binary {
                 continue;
             }
-            stage.capture_file(path, file.bundle, file.binary)?;
+            stage.capture_file_for_run(path, file.bundle, file.binary, run)?;
             if let Some(module) = &file.module {
                 stage.module_binary(path, module)?;
             }
         }
         for (index, (module, plan)) in self.stores.iter().filter(|_| backup).enumerate() {
-            let capture = plan.capture(&stage.directory().join(format!("store-{index}")))?;
+            // These stores must not even be copied until the supervisor has
+            // proved that the programs started by the module have ended.
+            if self.helpers_before_stores.contains(module) {
+                continue;
+            }
+            let capture =
+                plan.capture_for_run(&stage.directory().join(format!("store-{index}")), run)?;
             for store in &capture.stores {
                 if let Some(path) = &store.snapshot {
                     stage.snapshot(module, store.target.clone(), path, store.captured_ms)?;
@@ -218,6 +245,12 @@ impl UpgradeBackupPlan {
                     );
                 }
             }
+        }
+        if let Some(run) = run {
+            // Until this point the backup lives in a private staging directory.
+            // Publishing it creates the update's undo record.
+            run.before_change()?;
+            super::first_app::discard_for_run(&self.root, run)?;
         }
         let (result, recording) = upgrade_recording::record_during(stage.publish()?, apply);
         let update_id = recording.id().to_owned();
@@ -306,6 +339,24 @@ pub(super) fn recover(
     set.finish(recording, now_ms()).map(Some)
 }
 
+/// A new run that will recover an earlier one cannot promise an unchanged
+/// installation. Look without taking the locks or writing any recovery files.
+pub(super) fn recovery_pending(root: &Path) -> Result<bool, String> {
+    if super::install_journal::Journal::exists(&root.join("installer-manifest.json"))? {
+        return Ok(true);
+    }
+    if !root.join("windows").exists() {
+        return Ok(false);
+    }
+    let updates = Windows::at(root, None)
+        .map_err(|error| error.message)?
+        .open_upgrade_updates()?;
+    Ok(updates.iter().any(|update| {
+        upgrade_recording::stopped_halfway(update)
+            || upgrade_recording::stopped_without_backup(update)
+    }))
+}
+
 /// Complete the record of an update that stopped between two parts. The caller
 /// holds the install lock and has dealt with every install journal.
 pub(super) fn finish_stopped_halfway(root: &Path) -> Result<bool, String> {
@@ -356,6 +407,7 @@ pub(super) fn plan_backup_at(
         root,
         files: BTreeMap::new(),
         stores: Vec::new(),
+        helpers_before_stores: BTreeSet::new(),
         native_stores: BTreeMap::new(),
         data_changes: BTreeMap::new(),
         bytes: 0,
@@ -632,6 +684,19 @@ impl UpgradeBackupPlan {
                 (!formats.is_empty()).then_some(formats)
             })
             .unwrap_or_default();
+        let declared_formats = index.data_formats_for(found.target.component).transpose()?;
+        if declared_formats
+            .as_ref()
+            .and_then(|formats| formats.stores.as_ref())
+            .is_some_and(|declared| {
+                declared
+                    .iter()
+                    .any(|(path, number)| installed.get(path) != Some(number))
+            })
+            && carries_helpers(config, module)?
+        {
+            self.helpers_before_stores.insert(module.into());
+        }
         // The module can still make its first database before it is replaced, so
         // this folder is only checked for the last copies.
         let Some(folder) = data_folder(config, module, |homes| homes.data_home(module, false))?
@@ -647,7 +712,7 @@ impl UpgradeBackupPlan {
             },
         );
         self.data_changes.insert(module.into(), DataChange::Unknown);
-        let Some(formats) = index.data_formats_for(found.target.component).transpose()? else {
+        let Some(formats) = declared_formats else {
             return Ok(());
         };
         let Some(declared) = formats.stores else {
@@ -667,6 +732,21 @@ impl UpgradeBackupPlan {
         self.bytes = self.bytes.saturating_add(plan.backup_bytes);
         self.stores.push((module.into(), plan));
         Ok(())
+    }
+}
+
+pub(crate) fn carries_helpers(config: &Path, module: &str) -> Result<bool, String> {
+    let Some((_, document)) = super::config::read_registration_config(config)? else {
+        return Ok(false);
+    };
+    match document["modules"][module].get("carry_containment") {
+        None => Ok(false),
+        Some(value) => value.as_bool().ok_or_else(|| {
+            format!(
+                "CortexKit's settings do not say whether {} carries programs over a restart.",
+                Component::module_name(None, module)
+            )
+        }),
     }
 }
 

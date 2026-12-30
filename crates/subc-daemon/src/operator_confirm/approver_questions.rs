@@ -4,7 +4,7 @@ use crate::{
     ForwardingTable, Registry,
 };
 use cortexkit_causes::Value;
-use subc_protocol::approver::{ApproverKind, ListedState};
+use subc_protocol::approver::{ApproverKind, ChangedPush, ListedState, CHANGED_V1};
 use tokio::sync::watch;
 
 type Enrollment = (String, String, Option<String>);
@@ -74,7 +74,7 @@ impl OperatorConfirms {
                 Some(AnyDeviceContext::for_approver(
                     waiting.clone(),
                     &forwarding,
-                    registry,
+                    Arc::clone(&registry),
                 )),
             )
             .await;
@@ -92,8 +92,17 @@ impl OperatorConfirms {
             return false;
         };
         tokio::task::spawn_blocking(move || {
-            store.update_approvers(|store| store.answer_waiting_key(&waiting, allow)) == Ok(true)
-                && allow
+            let Ok((recorded, revision)) = store.update_approvers(|store| {
+                store.track_approver_change(crate::config_store::wall_time_ms(), |store| {
+                    store.answer_waiting_key(&waiting, allow)
+                })
+            }) else {
+                return false;
+            };
+            if let Some(revision) = revision {
+                forwarding.send_approver_changed(&registry, revision);
+            }
+            recorded && allow
         })
         .await
         .unwrap_or(false)
@@ -145,6 +154,43 @@ impl OperatorConfirms {
             remote,
         )
         .await
+    }
+}
+
+impl ForwardingTable {
+    pub(crate) fn send_approver_changed(&self, registry: &Registry, revision: String) {
+        use crate::supervise::ACCOUNT_BRIDGE;
+
+        let Some(connection) = super::phone::ready_presence_connection(registry, CHANGED_V1) else {
+            return;
+        };
+        let Ok(Some(registration)) = registry.get_module(ACCOUNT_BRIDGE) else {
+            return;
+        };
+        if registration.connection_id != connection {
+            return;
+        }
+        let Ok(Some(sink)) = self.config_delivery_sink(ACCOUNT_BRIDGE, connection) else {
+            return;
+        };
+        if sink.egress_terminal() {
+            return;
+        }
+        let Ok(body) = serde_json::to_vec(&ChangedPush::new(revision)) else {
+            return;
+        };
+        if let Ok(frame) = Frame::build_with_version(
+            registration.negotiated_ver,
+            subc_protocol::FrameType::Push,
+            crate::control::control_flags(),
+            0,
+            0,
+            0,
+            body,
+        ) {
+            // A missed notice must not delay a decision. The module can read again.
+            let _ = sink.try_send(frame);
+        }
     }
 }
 

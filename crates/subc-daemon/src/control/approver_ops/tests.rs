@@ -1,6 +1,18 @@
 use super::*;
 use serde_json::{json, Value};
 
+#[cfg(feature = "test-support")]
+use crate::{
+    config_gate::{
+        capture::{ConfigCapturer, OfflineProjectRegistry},
+        runtime::RuntimeOwner,
+    },
+    config_store::{approvers::WaitingKey, ConfigStore, StoreRoot},
+    operator_confirm::{
+        approver_questions, OperatorProvider, OperatorWithdraw, ProviderAnswer, ProviderResult,
+    },
+};
+
 fn register(handler: &ControlHandler, module: &str, connection: ConnectionId) {
     handler
         .registry
@@ -59,6 +71,15 @@ async fn approver_ops_refuse_clients_other_modules_and_unlaunched_bridge() {
             );
         }
     }
+    assert_eq!(
+        call(
+            &handler,
+            ConnectionId::new(2),
+            json!({"op":"approver.read"})
+        )
+        .await,
+        Err(SENDER_NOT_ALLOWED.into())
+    );
     for connection in 2..=3 {
         for (field, value) in [
             ("approver_key", json!("05".repeat(32))),
@@ -72,6 +93,382 @@ async fn approver_ops_refuse_clients_other_modules_and_unlaunched_bridge() {
             );
         }
     }
+}
+
+#[cfg(feature = "test-support")]
+struct ReadFixture {
+    _root: cortexkit_test_support::ScratchDir,
+    owner: Arc<RuntimeOwner>,
+    handler: ControlHandler,
+    connection: ConnectionId,
+    out: tokio::sync::mpsc::Receiver<crate::router::OutboundFrame>,
+}
+
+#[cfg(feature = "test-support")]
+impl ReadFixture {
+    fn new(capable: bool) -> Self {
+        let root = cortexkit_test_support::ScratchDir::new("approver-read");
+        let owner = Arc::new(RuntimeOwner::new(
+            "approver-read".into(),
+            ConfigStore::open_digest_only_for_tests(
+                StoreRoot::from_service_definition(root.to_path_buf()).unwrap(),
+            ),
+            ConfigCapturer {
+                fleet: Default::default(),
+                daemon_path: root.join("subc.jsonc"),
+                config_home: root.to_path_buf(),
+                projects: Arc::new(OfflineProjectRegistry),
+            },
+        ));
+        let handler = ControlHandler::default().with_explicit_config_store(owner.clone());
+        let connection = ConnectionId::new(1);
+        let mut manifest = ModuleManifest::builder(ACCOUNT_BRIDGE, "1.0.0")
+            .capabilities(capable.then_some(CapabilityDeclarations {
+                provides: vec![CHANGED_V1.into()],
+                requires: vec![],
+                must_never_reach: vec![],
+            }))
+            .build();
+        manifest.ready = Some(true);
+        let version = subc_protocol::PROTOCOL_VERSION;
+        let (tx, out) = tokio::sync::mpsc::channel(8);
+        handler
+            .registry
+            .register_unpublished_verified_with_control_ops(
+                manifest,
+                version,
+                connection,
+                vec![],
+                true,
+            )
+            .unwrap();
+        handler
+            .forwarding
+            .register_module_connection(
+                connection,
+                ACCOUNT_BRIDGE.into(),
+                version,
+                Concurrency::default(),
+                crate::FrameSink::new(tx),
+            )
+            .unwrap();
+        handler.registry.publish_registration(connection).unwrap();
+        let nonce = "approver-launch-nonce";
+        handler
+            .supervisor
+            .set_spawn_nonce(ACCOUNT_BRIDGE, nonce.into());
+        handler
+            .supervisor
+            .set_reserved_nonce(ACCOUNT_BRIDGE, nonce.into());
+        handler
+            .hello_launch_nonces
+            .lock()
+            .unwrap()
+            .record(connection, Some(nonce));
+        Self {
+            _root: root,
+            owner,
+            handler,
+            connection,
+            out,
+        }
+    }
+
+    async fn call(&self, body: Value) -> Result<Value, String> {
+        call(&self.handler, self.connection, body).await
+    }
+
+    async fn take_over(&self) -> TakeOverReply {
+        let reply = self
+            .call(json!({"op": TAKE_OVER_OP, "computer": "01".repeat(32), "devices": []}))
+            .await
+            .unwrap();
+        serde_json::from_value(reply).unwrap()
+    }
+
+    async fn read(&self) -> ReadReply {
+        serde_json::from_value(self.call(json!({"op": "approver.read"})).await.unwrap()).unwrap()
+    }
+
+    async fn read_after(&self, previous: &ReadReply) -> ReadReply {
+        let read = self.read().await;
+        let take_over = self.take_over().await;
+        assert_eq!(take_over.result, TakeOverResult::AlreadyTaken);
+        assert_eq!(read.keys, take_over.keys);
+        assert_eq!(read.open_devices, take_over.open_devices);
+        assert_ne!(read.revision, previous.revision);
+        assert_eq!(self.read().await, read);
+        read
+    }
+
+    async fn notice(&mut self, current: &ReadReply) {
+        let frame = tokio::time::timeout(Duration::from_secs(5), self.out.recv())
+            .await
+            .expect("the module must receive the change notice")
+            .unwrap()
+            .frame;
+        assert_eq!(
+            (
+                frame.header.ty,
+                frame.header.channel,
+                frame.header.epoch,
+                frame.header.corr
+            ),
+            (FrameType::Push, 0, 0, 0)
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&frame.body).unwrap(),
+            json!({"op":"approver.changed", "revision":current.revision})
+        );
+        self.quiet();
+    }
+
+    fn quiet(&mut self) {
+        assert!(matches!(
+            self.out.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn approver_read_is_advertised_only_with_a_settings_store() {
+    let fixture = ReadFixture::new(false);
+    let hello = Frame::build(FrameType::Hello, control_flags(), 0, 0, 1, vec![]).unwrap();
+    let ack = |handler: &ControlHandler| -> Vec<String> {
+        let frame = handler
+            .build_hello_ack(&hello, subc_protocol::PROTOCOL_VERSION, "probe")
+            .unwrap();
+        let ack: ModuleHelloAckBody = serde_json::from_slice(&frame.body).unwrap();
+        assert!(!ack.subc_capabilities.iter().any(|cap| cap == CHANGED_V1));
+        ack.subc_ops
+            .into_iter()
+            .filter(|op| op.starts_with("approver."))
+            .collect()
+    };
+    assert!(ack(&ControlHandler::default()).is_empty());
+    let recorded: Vec<String> = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../vectors/approver-v1/hello-ack-approver-ops.json"
+    )))
+    .unwrap();
+    assert_eq!(ack(&fixture.handler), recorded);
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn approver_read_requires_take_over_and_reports_an_unavailable_store() {
+    let fixture = ReadFixture::new(false);
+    for _ in 0..2 {
+        assert_eq!(
+            fixture.call(json!({"op":"approver.read"})).await,
+            Err(TAKE_OVER_FIRST.into())
+        );
+    }
+    assert_eq!(fixture.take_over().await.result, TakeOverResult::Taken);
+    let handler = ControlHandler {
+        config_runtime: None,
+        ..fixture.handler.clone()
+    };
+    assert_eq!(
+        call(&handler, fixture.connection, json!({"op":"approver.read"})).await,
+        Err(STORE_UNAVAILABLE.into())
+    );
+}
+
+#[cfg(feature = "test-support")]
+struct AnswerKey {
+    result: ProviderResult,
+    asked: tokio::sync::mpsc::UnboundedSender<()>,
+}
+
+#[cfg(feature = "test-support")]
+impl OperatorProvider for AnswerKey {
+    fn prompt(
+        &self,
+        _: &str,
+        _: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+    ) -> ProviderResult {
+        ProviderResult::Unavailable
+    }
+
+    fn ask(
+        &self,
+        _: &str,
+        _: Option<&crate::operator_confirm::LocalProgram>,
+        _: bool,
+        _: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
+    ) -> ProviderAnswer {
+        self.asked.send(()).unwrap();
+        ProviderAnswer {
+            result: self.result.clone(),
+            interactive: true,
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+fn key(seed: u8) -> (ApproverKey, String) {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    use p256::ecdsa::SigningKey;
+
+    let signer = SigningKey::from_slice(&[seed; 32]).unwrap();
+    let bytes = signer.verifying_key().to_encoded_point(false);
+    let fingerprint = cortexkit_approval_statement::ApprovalKey::parse(bytes.as_bytes())
+        .unwrap()
+        .fingerprint();
+    (
+        ApproverKey::own(
+            ApproverKind::Local,
+            ApproverAlg::P256,
+            URL_SAFE_NO_PAD.encode(bytes.as_bytes()),
+        ),
+        fingerprint,
+    )
+}
+
+#[cfg(feature = "test-support")]
+async fn settle_waiting(fixture: &ReadFixture, fingerprint: &str, allow: bool) {
+    let (asked, mut questions) = tokio::sync::mpsc::unbounded_channel();
+    let confirms = fixture.handler.forwarding.operator_confirms();
+    confirms.configure(
+        Arc::new(AnswerKey {
+            result: if allow {
+                ProviderResult::Approved
+            } else {
+                ProviderResult::Declined
+            },
+            asked,
+        }),
+        Default::default(),
+    );
+    let unchanged = fixture.read().await;
+    assert!(unchanged
+        .keys
+        .iter()
+        .any(|key| key.key == fingerprint && key.state == ListedState::Waits));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), questions.recv())
+            .await
+            .is_err(),
+        "reading a waiting key must not ask about it"
+    );
+    let list = fixture.owner.read_approvers().unwrap();
+    let waiting = WaitingKey::new(&list, fingerprint).unwrap();
+    let answer = confirms.ask_about_waiting_key(
+        waiting,
+        &fixture.handler.forwarding,
+        &fixture.handler.registry,
+    );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), approver_questions::allowed(answer))
+            .await
+            .unwrap(),
+        allow
+    );
+    assert_eq!(questions.try_recv(), Ok(()));
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn approver_read_matches_take_over_and_notices_follow_waiting_key_decisions() {
+    for capable in [true, false] {
+        let mut fixture = ReadFixture::new(capable);
+        assert_eq!(fixture.take_over().await.result, TakeOverResult::Taken);
+        let empty = fixture.read().await;
+        assert!(empty.keys.is_empty());
+        let (yes_key, yes) = key(11);
+        let (no_key, no) = key(12);
+        let mut read = empty.clone();
+        for key in [yes_key, no_key] {
+            assert_eq!(
+                fixture.call(json!(OfferRequest::new(key))).await.unwrap()["result"],
+                "waits"
+            );
+            read = fixture.read_after(&read).await;
+            fixture.quiet();
+        }
+        assert_eq!(read.keys.len(), 2);
+        assert!(read.keys.iter().all(|key| key.state == ListedState::Waits));
+        settle_waiting(&fixture, &yes, true).await;
+        let taken = fixture.read_after(&read).await;
+        assert_eq!(taken.keys.len(), 2);
+        assert!(taken
+            .keys
+            .iter()
+            .any(|key| key.key == yes && key.state == ListedState::Taken));
+        if capable {
+            fixture.notice(&taken).await;
+        } else {
+            fixture.quiet();
+        }
+
+        settle_waiting(&fixture, &no, false).await;
+        let only_yes = fixture.read_after(&taken).await;
+        assert_eq!(
+            only_yes.keys,
+            [ListedKey::new(
+                yes.clone(),
+                ApproverKind::Local,
+                ListedState::Taken
+            )]
+        );
+        if capable {
+            fixture.notice(&only_yes).await;
+        } else {
+            fixture.quiet();
+        }
+
+        assert_eq!(
+            fixture
+                .call(json!(EndRequest::new(EndWhat::Key(yes))))
+                .await
+                .unwrap()["removed"],
+            1
+        );
+        assert_eq!(fixture.read_after(&only_yes).await, empty);
+        fixture.quiet();
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn approver_changed_reports_an_open_place_but_not_an_unchanged_view() {
+    let mut fixture = ReadFixture::new(true);
+    fixture.take_over().await;
+    let empty = fixture.read().await;
+    let device = "02".repeat(32);
+    let pairing = fixture
+        .handler
+        .approver_confirmation(Question::Pairing(ApproverPairing::new(
+            device.clone(),
+            vec![],
+        )));
+    pairing.record(fixture.connection).await.unwrap();
+    let opened = fixture.read_after(&empty).await;
+    assert_eq!(opened.open_devices, std::slice::from_ref(&device));
+    fixture.notice(&opened).await;
+
+    pairing.record(fixture.connection).await.unwrap();
+    fixture
+        .handler
+        .approver_confirmation(Question::OwnKey("03".repeat(32)))
+        .record(fixture.connection)
+        .await
+        .unwrap();
+    assert_eq!(fixture.read().await, opened);
+    fixture.quiet();
+
+    assert_eq!(
+        fixture
+            .call(json!(EndRequest::new(EndWhat::DeviceKey(device))))
+            .await
+            .unwrap()["removed"],
+        0
+    );
+    assert_eq!(fixture.read_after(&opened).await, empty);
+    fixture.quiet();
 }
 
 #[test]

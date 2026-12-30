@@ -108,6 +108,7 @@ version_output=$("$binary" --version)
 minimum=$("$SCRIPT_DIR/macos-minimum-version.sh" "$binary")
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp "$notices" "$bundle/Contents/Resources/THIRD-PARTY-NOTICES.md"
+cp "$SCRIPT_DIR/assets/CortexKit.icns" "$bundle/Contents/Resources/CortexKit.icns"
 cp -p "$binary" "$bundle/Contents/MacOS/ck-subc"
 python3 - "$version_output" "$minimum" "$bundle/Contents/Info.plist" <<'PY'
 import plistlib
@@ -123,6 +124,7 @@ info = {
     "CFBundleName": "Subconscious",
     "CFBundleDisplayName": "Subconscious",
     "CFBundlePackageType": "APPL",
+    "CFBundleIconFile": "CortexKit.icns",
     "CFBundleVersion": match[1],
     "CFBundleShortVersionString": match[1],
     "LSUIElement": True,

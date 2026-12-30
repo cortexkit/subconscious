@@ -488,11 +488,14 @@ impl SystemUpgradeBackend {
             };
             let mut again = false;
             loop {
-                if self.runs(main)? {
-                    if !self.journal_activations.contains_key(main.label()) {
-                        // It was off when this update looked at it first.
-                        self.prepare_journal_target(main, &candidate)?;
-                    }
+                let running = self.runs(main)?;
+                if running && !self.journal_activations.contains_key(main.label()) {
+                    // It was off when this update looked at it first.
+                    self.prepare_journal_target(main, &candidate)?;
+                }
+                if self.rollback.helpers_before_stores.contains(module) {
+                    self.stop_carried_writers_for_placement(main, running)?;
+                } else if running {
                     self.stop_module_for_update(
                         main,
                         "old",
@@ -525,6 +528,9 @@ impl SystemUpgradeBackend {
                     ));
                 }
             }
+        } else if self.rollback.helpers_before_stores.contains(module) {
+            let running = self.runs(main)?;
+            self.stop_carried_writers_for_placement(main, running)?;
         }
         crate::window::upgrade_recording::record(|recording| recording.stores_in_use(module))?;
         self.keep_new_before_placement(target, prepared, program)
@@ -575,10 +581,15 @@ impl SystemUpgradeBackend {
                 // The old version may have run again and saved more than the copy has.
                 continue;
             }
-            if self.runs(main)? {
-                if !self.journal_activations.contains_key(main.label()) {
-                    started_since.push(main);
+            let running = self.runs(main)?;
+            if running && !self.journal_activations.contains_key(main.label()) {
+                started_since.push(main);
+            }
+            if self.rollback.helpers_before_stores.contains(module) {
+                if let Some(reason) = self.stop_carried_writers(main, running)? {
+                    return Err(reason);
                 }
+            } else if running {
                 self.stop_module_for_update(
                     main,
                     "new",
@@ -797,6 +808,92 @@ impl SystemUpgradeBackend {
         Ok(())
     }
 
+    fn stop_carried_writers_for_placement(
+        &mut self,
+        target: UpgradeTarget,
+        running: bool,
+    ) -> Result<(), String> {
+        let Some(reason) = self.stop_carried_writers(target, running)? else {
+            return Ok(());
+        };
+        // Nothing went into its destination. Close the prepared journal so
+        // that subsequent components cannot inherit this one's staging steps.
+        self.close_upgrade_journal(true)
+            .map_err(|error| format!("{reason} {error}"))?;
+        self.rollback.helper_refusals.insert(target.component);
+        for item in self
+            .targets
+            .values()
+            .filter(|item| item.target.component == target.component)
+        {
+            if let Some(prepared) = self.prepared.remove(item.target.label()) {
+                prepared.cleanup();
+            }
+        }
+        Err(reason)
+    }
+
+    fn stop_carried_writers(
+        &mut self,
+        target: UpgradeTarget,
+        running: bool,
+    ) -> Result<Option<String>, String> {
+        use super::super::install_journal::activation::StopAnswer;
+        let module = target
+            .module_id()
+            .ok_or("a store belongs to a supervised module")?;
+        let name = Component::module_name(None, module);
+        let journal = self
+            .inventory
+            .transaction()
+            .ok_or("module stop has no install transaction")?
+            .journal();
+        let previously_stopped = journal.stopped_by_update(module);
+        if running {
+            journal.note_update_stop(module, true)?;
+        }
+        let unsupported = || {
+            format!("{name} wasn't updated: this version of CortexKit can't check that the programs it had started have ended. Update CortexKit first.")
+        };
+        let Some(control) = self.module_control.as_ref() else {
+            journal.note_update_stop(module, previously_stopped)?;
+            return Ok(Some(unsupported()));
+        };
+        let reply = control.stop_for_update(module, true).map_err(|error| {
+            format!("{name} wasn't updated: CortexKit didn't confirm that the programs it had started have ended. {}", error.text)
+        })?;
+        match reply {
+            StopAnswer::Stopped | StopAnswer::WasOff => {
+                let by_update = previously_stopped || reply == StopAnswer::Stopped;
+                journal.note_update_stop(module, by_update)?;
+                if by_update {
+                    self.left_stopped.remove(module);
+                } else {
+                    self.left_stopped.insert(module.into());
+                }
+                Ok(None)
+            }
+            StopAnswer::HelpersUnsupported => {
+                journal.note_update_stop(module, previously_stopped)?;
+                Ok(Some(unsupported()))
+            }
+            StopAnswer::HelpersNotEnded | StopAnswer::Unknown => {
+                let reason = format!(
+                    "{name} wasn't updated: programs that it had started are still running."
+                );
+                if running || previously_stopped {
+                    // The service remembers the start request but will not
+                    // spawn the old image until its retained container is gone.
+                    match control.set_enabled(module, true) {
+                        Ok(()) => journal.note_update_stop(module, false)?,
+                        Err(error) => return Ok(Some(format!("{reason} CortexKit did not accept the request to start its previous version: {}", error.text))),
+                    }
+                }
+                Ok(Some(reason))
+            }
+        }
+    }
+
     /// Notes which new versions may have run by now although this update hasn't
     /// started them. Their old versions can't come back without their data.
     pub(super) fn note_unasked_starts(&mut self) {
@@ -904,6 +1001,9 @@ impl SystemUpgradeBackend {
             if prior.module_disabled() {
                 self.left_stopped.insert(module.into());
             }
+            if self.rollback.helpers_before_stores.contains(module) {
+                self.stop_carried_writers_for_placement(target, false)?;
+            }
             return Ok("module was not enabled; left stopped".into());
         }
         // Write the old live image and enabled state before issuing stop. An
@@ -921,9 +1021,11 @@ impl SystemUpgradeBackend {
         )?;
         self.journal_activations
             .insert(target.label().into(), index);
-        // None of these modules carries a process over its own restart, so the
-        // stop for an update ends the workers too, before their files change.
-        self.stop_module_for_update(target, "old", timeout)?;
+        if self.rollback.helpers_before_stores.contains(module) {
+            self.stop_carried_writers_for_placement(target, true)?;
+        } else {
+            self.stop_module_for_update(target, "old", timeout)?;
+        }
         Ok("module stopped for its update and no longer live".into())
     }
 
@@ -989,7 +1091,7 @@ impl SystemUpgradeBackend {
     }
 
     pub(super) fn retire_flat_daemon(&mut self) -> Result<(), String> {
-        if self.platform != AlphaTarget::DarwinArm64 {
+        if !self.platform.is_macos() {
             return Ok(());
         }
         // The update's own target for ck-subc is by now the program inside the

@@ -321,7 +321,7 @@ fn planned_components(observed: &SetupObserved, request: &SetupRequest) -> BTree
     // still add the engine explicitly, and existing installs still need setup.
     if is_bare_setup(request)
         && !request.choose
-        && observed.listed_synapse_is_known_unsupported
+        && (observed.listed_synapse_is_known_unsupported || super::intel::engine_omitted(observed))
         && !observed.is_installed_for_selection(Component::Synapse)
     {
         selected.remove(&Component::Synapse);
@@ -352,6 +352,14 @@ fn plan_setup_with_text(
 
     if request.uninstall {
         return plan_uninstall(observed, plan);
+    }
+
+    if let Some(refusal) =
+        super::intel::plan_refusal(observed, request, |part| needs_placement(observed, part))
+    {
+        plan.permission_repair = false;
+        plan.outcomes.push(refusal);
+        return plan;
     }
 
     if request
@@ -2472,6 +2480,47 @@ mod tests {
     }
 
     #[test]
+    fn setup_motor_is_opt_in_and_plans_its_dependencies() {
+        let mut observed = observed_setup();
+        let component = Component::Motor;
+        observed
+            .releases
+            .insert(component, ReleaseAvailability::Available);
+        let installs = |component| SetupOperation::InstallComponent { component };
+
+        for (first_install, yes) in [(false, false), (false, true), (true, false)] {
+            let mut request = SetupRequest::install(Vec::new());
+            request.first_install = first_install;
+            request.yes = yes;
+            let plan = plan_setup_for_stream(&observed, &request);
+            assert!(!plan
+                .operations
+                .iter()
+                .any(|op| op.component() == Some(component)));
+            assert!(!plan.validation.contains(&component));
+            let parts =
+                super::super::presentation::parts(&observed, &plan, &request, &BTreeMap::new());
+            assert!(!parts.iter().any(|part| part.component == component));
+        }
+
+        let plan = plan_setup(&observed, &SetupRequest::install(vec![component]));
+        assert!(plan.is_authorized(), "{:?}", plan.outcomes);
+        let position = |step| plan.operations.iter().position(|op| op == &step).unwrap();
+        assert!(position(installs(Component::Account)) < position(installs(component)));
+        assert!(position(SetupOperation::ConfigureMessageBus) < position(installs(component)));
+        assert!(plan.validation.contains(&component));
+
+        let installed = observed_checklist(&[component]);
+        let checklist = SetupChecklist::from_observed(&installed);
+        let without_motor = checklist_selection([]);
+        assert!(checklist
+            .plan(&installed, &without_motor)
+            .unwrap()
+            .operations
+            .contains(&SetupOperation::RemoveComponent { component }));
+    }
+
+    #[test]
     fn setup_synapse_can_be_chosen_even_if_a_full_run_would_skip_it() {
         let mut observed = observed_checklist(&[]);
         observed.listed_synapse_is_known_unsupported = true;
@@ -3844,7 +3893,7 @@ mod tests {
         )));
         assert!(preview_plan.outcomes.iter().any(|outcome| {
             outcome.to_string()
-                == "refusal: aft needs CortexKit 0.17.20 or later; CortexKit 0.17.19 is installed. Run `ck upgrade` first."
+                == "refusal: Agent Foundational Toolkit needs CortexKit 0.17.20 or later; CortexKit 0.17.19 is installed. Run `ck upgrade` first."
         }));
 
         let mut preview_executor = RecordingExecutor::default();
@@ -3928,7 +3977,7 @@ mod tests {
         )));
         assert!(plan.outcomes.iter().any(|outcome| {
             outcome.to_string().contains(
-                "aft needs CortexKit 0.17.20 or later, but the installed CortexKit version could not be read",
+                "Agent Foundational Toolkit needs CortexKit 0.17.20 or later, but the installed CortexKit version could not be read",
             )
         }));
     }
@@ -4014,7 +4063,7 @@ mod tests {
             .expect("configuration refusal");
         assert_eq!(
             reason,
-            "core settings need review. See the log, then try again."
+            "CortexKit settings need review. See the log, then try again."
         );
         assert!(!reason.contains(RAW));
     }
@@ -4502,7 +4551,7 @@ mod tests {
         assert!(plan.is_authorized(), "other targets must remain executable");
         assert!(plan.outcomes.iter().any(|outcome| {
             outcome.to_string()
-                == "refusal: aft needs CortexKit 0.18.0 or later, but the plan leaves CortexKit 0.17.34"
+                == "refusal: Agent Foundational Toolkit needs CortexKit 0.18.0 or later, but the plan leaves CortexKit 0.17.34"
         }));
     }
 
@@ -4595,7 +4644,7 @@ mod tests {
         assert!(!updates_target(&below_plan, upgrade_target("ck-aft")));
         assert!(below_plan.outcomes.iter().any(|outcome| {
             outcome.to_string().contains(
-                "aft needs CortexKit 0.17.20 or later, but the plan leaves CortexKit 0.17.19",
+                "Agent Foundational Toolkit needs CortexKit 0.17.20 or later, but the plan leaves CortexKit 0.17.19",
             )
         }));
 

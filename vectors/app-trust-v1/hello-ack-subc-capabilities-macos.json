@@ -6,6 +6,7 @@
   "admission_facts_relay_v1",
   "scopes/v1",
   "scope-federated/v1",
+  "scope-personal/v1",
   "scope-federated/v2",
   "caller-attestation/v1",
   "peer-build/v1",
@@ -24,6 +25,7 @@
   "route-close-reasons/v1",
   "route-open-expect-target/v1",
   "accepting-drain/v1",
+  "drain-waiting/v1",
   "app-trust-expected-cdhash/v1",
   "operator-confirm-answer-at/v1",
   "operator-confirm-words/v1"

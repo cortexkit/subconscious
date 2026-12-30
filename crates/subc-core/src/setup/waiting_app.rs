@@ -33,8 +33,8 @@ mod running;
 mod tests;
 
 pub use helper::{start_helper, wait_and_place};
-pub(super) use place::place_first;
-pub use place::{place_after_upgrade, place_now, tell_service_after};
+pub use place::{place_after_upgrade, place_after_upgrade_for_run, place_now, tell_service_after};
+pub(super) use place::{place_first, place_first_for_upgrade};
 pub(crate) use remove::{kept_after, remove_alone, waiting_version, Removal};
 pub use running::app_is_running;
 pub(super) use running::{in_the_way, take_app};

@@ -1785,6 +1785,16 @@ describe("SubcProvider bind stamps", () => {
     }
     expect("admission_facts" in plain).toBe(false);
   });
+
+  test("direct bind confinement keeps future words readable and old binds unchanged", async () => {
+    const body = protocolGolden("module_control_request_route_bind_with_confined");
+    expect((await acceptedBind(body)).confined).toBe("yes");
+    for (const confined of ["no", "unknown", "future-status"]) {
+      expect((await acceptedBind({ ...body, confined })).confined).toBe(confined);
+    }
+    expect("confined" in await acceptedBind({ ...body, confined: true })).toBe(false);
+    expect("confined" in await acceptedBind(protocolGolden("module_control_request_route_bind_without_consumer_capabilities"))).toBe(false);
+  });
 });
 
 // The POSIX descriptor launch path (SUBC_LAUNCH_NONCE_FD). On Windows the
@@ -2529,6 +2539,24 @@ test("accepting drain is reported per notice and sends a channel-0 readiness req
     await expectDrainPong(socket, reader);
     expect(accepting).toEqual([true, false]);
   }, {}, ["accepting-drain/v1"]);
+});
+
+test("drainWaiting is silent without the capability and otherwise sends a channel-0 report", async () => {
+  const waiting = [{ kind: "consultation", phase: "answer", since_ms: 540000 }];
+  await withDrainPeer(() => undefined, async (provider, socket, reader) => {
+    expect(await provider.drainWaiting(waiting)).toBe(false);
+    await expectDrainPong(socket, reader);
+  });
+  await withDrainPeer(() => undefined, async (provider, socket, reader) => {
+    const sent = provider.drainWaiting(waiting);
+    const deadline = Date.now() + 1000;
+    const request = await readFrame(reader, deadline);
+    expect(request.header.ty).toBe(FrameType.Request);
+    expect(request.header.channel).toBe(0);
+    expect(parseJson(request.body)).toEqual({ op: "module.drain_waiting", waiting });
+    await writeFrame(socket, buildFrame(FrameType.Response, CONTROL_FLAGS, 0, 0, request.header.corr, encodeJson({ op: "module.drain_waiting" })), deadline);
+    expect(await sent).toBe(true);
+  }, {}, ["drain-waiting/v1"]);
 });
 
 describe("route callbacks run beside the frame reader", () => {

@@ -155,14 +155,17 @@ changing the budget of a drain or swap already in progress. Some settings apply
 only when the daemon restarts, and rescan reports them as `restart_required`:
 `port`, `storage`,
 `admission_facts_carrier_module_id`, `admission_facts_targets`,
-`scope_authority_owners`, `flow_scope_authority_owners` and `privileged_operator_prompt`
+`scope_authority_owners`, `flow_scope_authority_owners`, `personal_scope_owners`,
+`federated_scope_owner` and `privileged_operator_prompt`
 (`RestartRequiredSection` in `crates/subc-daemon/src/daemon_config.rs`). An
 edit to a running module's `restart` block also waits for the next daemon start.
 
 `flow_scope_authority_owners` lists the module ids with the narrow flow-scope
 authority defined in `docs/scopes.md`. Its default is `["basal"]`, the automations
-module; an explicit list replaces the default. A module may not appear
-in both authority lists; config load refuses an overlap and names the module.
+module; an explicit list replaces the default. `personal_scope_owners` lists
+the modules allowed to mark scopes as personal chats. It defaults to
+`["thalamus-harness"]`. A module may appear in only one of the three lists;
+config load refuses overlap in the effective values and names the module.
 
 ### Safety levels and live daemon settings
 

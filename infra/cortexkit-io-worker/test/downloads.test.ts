@@ -88,12 +88,26 @@ describe("Alfonso Setup downloads", () => {
 
   it.each([
     "alfonso-setup-darwin-arm64.zip",
+    "alfonso-setup-darwin-x64.zip",
     "alfonso-setup-linux-arm64.zip",
     "alfonso-setup-linux-x64.zip",
     "alfonso-setup-windows-arm64.zip",
     "alfonso-setup-windows-x64.zip",
   ])("redirects a known name without a public bundle to GitHub: %s", async (name) => {
     await expectRedirect(await get(`/download/${name}`), latest(name), "no-store");
+  });
+
+  it("serves a verified Intel Mac setup ZIP without putting it in the signed parts list", async () => {
+    const name = "alfonso-setup-darwin-x64.zip";
+    const fixture = await release("v2.0.0", [name]);
+    const file = fixture.files[name];
+    expect(await run(fixture, memory())).toEqual({ ok: true });
+    const published = await bundle();
+    expect(published.setup).toEqual({ [name]: file.sha256 });
+    expect(published.body).not.toContain(name);
+    await expectRedirect(await get(`/download/${name}`), own(file.key), "public, max-age=300");
+    await bucket.delete(file.key);
+    await expectRedirect(await get(ownPath(file.key)), file.source, "no-store");
   });
 
   it("redirects a known name without a copy to GitHub and an old copy URL to the exact release", async () => {
@@ -117,7 +131,7 @@ describe("Alfonso Setup downloads", () => {
   });
 
   it("returns 404 for other names and 405 with Allow for other methods", async () => {
-    for (const name of ["alfonso-setup-darwin-x64.zip", APP, "toString", `${NAME}/`]) {
+    for (const name of ["alfonso-setup-darwin-i386.zip", APP, "toString", `${NAME}/`]) {
       expect((await get(`/download/${name}`)).status, name).toBe(404);
     }
     const unsupported = await get(download, base, "POST");

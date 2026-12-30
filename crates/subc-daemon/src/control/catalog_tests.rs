@@ -1,6 +1,8 @@
 use super::*;
 use subc_control::{CatalogWatchRequest, CatalogWatchResponse};
 
+include!("catalog_tool_tags_tests.rs");
+
 #[cfg(target_os = "linux")]
 #[path = "catalog_bench.rs"]
 mod perf;

@@ -35,6 +35,43 @@ fn time(text: &str) -> DateTime<Utc> {
 }
 
 #[test]
+fn drain_wait_stream_reports_changes_and_ten_second_heartbeats_then_ends_once() {
+    use crate::setup::restart_wait::WaitStream;
+    use subc_control::SupervisorDrain;
+    use subc_protocol::session::DrainWaitingWork;
+    let root = ScratchDir::new("upgrade-drain-report");
+    let run = started(root.path());
+    run.start(None, None);
+    let module = "example-runner";
+    let at = std::time::Instant::now();
+    UpdateRun::with_log(Some(&run), || {
+        let mut stream = WaitStream::new(module, module);
+        let report = |elapsed: u64| {
+            SupervisorDrain::new(420_000 + elapsed, 180_000 - elapsed).with_report(
+                vec![DrainWaitingWork::new("consultation", 542_000 + elapsed).with_phase("answer")],
+                None,
+            )
+        };
+        stream.observe(at, &report(0));
+        stream.observe(at + Duration::from_secs(9), &report(9_000));
+        stream.observe(at + Duration::from_secs(10), &report(10_000));
+        stream.end();
+        stream.end();
+        run.done(module, "updated");
+    });
+    let recorded = lines(root.path(), run.id());
+    assert_eq!(recorded.len(), 5);
+    let sample = include_str!("../../../../../vectors/drain-wait-v1/upgrade-wait.jsonl");
+    for (got, example) in recorded[1..].iter().zip(sample.lines()) {
+        let mut expected: Value = serde_json::from_str(example).unwrap();
+        // The shared drain fixture omits the update-run fields.
+        expected["can_stop"] = json!(false);
+        expected["seq"] = got["seq"].clone();
+        assert_eq!(*got, expected);
+    }
+}
+
+#[test]
 fn a_download_that_does_not_fit_says_so() {
     for detail in [
         "curl: (23) Failure writing output to destination, passed 5792 returned 2966",

@@ -622,8 +622,23 @@ fn with_client<T: Send>(
 /// standard, and judges again when it applies the plan.
 #[doc(hidden)]
 pub fn turn_on(connection: Option<&Path>) -> TurnOn {
+    turn_on_for_run(connection, None)
+}
+
+fn turn_on_for_run(
+    connection: Option<&Path>,
+    run: Option<&super::super::update_run::UpdateRun>,
+) -> TurnOn {
+    use super::super::update_run::{UpdateRun, STOPPED_SENTENCE};
     let missing = super::super::operator_prompt::missing().map(|missing| missing.prompt.message);
-    with_client(connection, |client| Box::pin(client.turn_on(missing))).unwrap_or_else(|error| {
+    let run = run.cloned();
+    with_client(connection, |client| Box::pin(async move {
+        tokio::select! {
+            biased;
+            () = UpdateRun::until_stopped(run.as_ref()) => TurnOn::Failed(STOPPED_SENTENCE.into()),
+            outcome = client.turn_on(missing, run.as_ref()) => outcome,
+        }
+    })).unwrap_or_else(|error| {
         // Without an answer nobody knows whether it's on, so nothing is said.
         super::super::presentation::log(format!("settings protection: {error}"));
         TurnOn::Unknown
@@ -635,7 +650,15 @@ pub fn turn_on(connection: Option<&Path>) -> TurnOn {
 /// every update would repeat it.
 #[doc(hidden)]
 pub fn turn_on_after_update(connection: Option<&Path>) -> Option<String> {
-    let outcome = turn_on(connection);
+    turn_on_after_update_for_run(connection, None)
+}
+
+#[doc(hidden)]
+pub fn turn_on_after_update_for_run(
+    connection: Option<&Path>,
+    run: Option<&super::super::update_run::UpdateRun>,
+) -> Option<String> {
+    let outcome = turn_on_for_run(connection, run);
     super::super::presentation::log(outcome.for_log());
     outcome.line().filter(|_| outcome == TurnOn::TurnedOn)
 }
@@ -649,7 +672,11 @@ pub fn standing(connection: Option<&Path>) -> Standing {
 }
 
 impl Client {
-    async fn turn_on(&mut self, nobody_to_ask: Option<String>) -> TurnOn {
+    async fn turn_on(
+        &mut self,
+        nobody_to_ask: Option<String>,
+        run: Option<&super::super::update_run::UpdateRun>,
+    ) -> TurnOn {
         match self.protection().await {
             None => return TurnOn::Unknown,
             Some((Protection::On, _)) => return TurnOn::AlreadyOn,
@@ -668,6 +695,12 @@ impl Client {
                 Ok(Judgement::Unknown) => return TurnOn::Unknown,
                 Err(error) => return TurnOn::Failed(error.text()),
             };
+            if let Some(run) = run {
+                // This standard plan is applied by policy, without a question.
+                if let Err(error) = run.before_change() {
+                    return TurnOn::Failed(error);
+                }
+            }
             match self.apply(&digest).await {
                 Ok(_) => return TurnOn::TurnedOn,
                 Err(error) if stale(code(&error)) => time::sleep(PAUSE).await,

@@ -1173,3 +1173,52 @@ fn a_restart_that_waits_for_running_work_says_so_until_it_ends() {
     assert_eq!(run.stages.len(), plan.stages.len());
     assert!(!draw(&run).contains("finishes the work"));
 }
+
+#[test]
+fn the_update_screen_offers_r_only_while_an_accepting_drain_can_end_early() {
+    use ck_ui::app::Request;
+    use ck_ui::upgrade::DrainAction;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let plan = daemon_plan();
+    let stage_ref = &plan.stages[0];
+    let mut run = Run::new(Snapshot::fixture_now(), &plan.stages);
+    let show = |run: &Run| {
+        let mut updates = checked(Ok(plan.clone()));
+        updates.run = Some(run.clone());
+        updates_session(updates)
+    };
+    let status = |action| StageStatus::Draining {
+        line: "Model Runner finishes 1 consultation before it restarts.".into(),
+        action,
+    };
+    let r = KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT);
+    run.record(stage(&stage_ref.target, &stage_ref.stage, status(None)));
+    let (mut app, snap) = show(&run);
+    assert!(!app.handle_key(r, &snap));
+    let action = DrainAction {
+        module_id: "example-runner".into(),
+        hint: "Press R to restart it now.".into(),
+        restarting: "Restarting Model Runner now. The answer begins again from the start.".into(),
+    };
+    run.record(stage(
+        &stage_ref.target,
+        &stage_ref.stage,
+        status(Some(action)),
+    ));
+    let (mut app, snap) = show(&run);
+    let frame = screen(&render(&app, &snap));
+    assert!(frame.contains("finishes 1 consultation"), "{frame}");
+    assert!(frame.contains("Press R to restart it now."), "{frame}");
+    assert!(app.handle_key(r, &snap));
+    assert!(app
+        .requests
+        .contains(&Request::DrainNow("example-runner".into())));
+    run.record(stage(
+        &stage_ref.target,
+        &stage_ref.stage,
+        StageStatus::DrainOver,
+    ));
+    let (mut app, snap) = show(&run);
+    assert!(!app.handle_key(r, &snap));
+    assert!(!screen(&render(&app, &snap)).contains("Press R"));
+}

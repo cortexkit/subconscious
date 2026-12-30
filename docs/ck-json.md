@@ -462,11 +462,23 @@ Recorded samples are in
 
 ### `ck.hub.join.cancel/v1`
 
-`hub join --cancel` returns `{cancelled:true, hub_id:string}` on success. The
-hub ID is 64 hexadecimal digits. If Entorhinal refuses cancellation, the command
-returns `{code:string, message:string}` and exits with status 1. `ckni --json` adds
-`schema:"ck.hub.join.cancel/v1"`; `ck --json` does not add a schema field.
-On a refusal, `detail.causes` accompanies the existing `code` and `message`.
+`hub join --cancel` returns `{cancelled:true, hub:"own"}` when this computer's
+own message hub is back. On installations without `hub-leave/v1`, success
+instead returns `{cancelled:true, hub_id:string}`. The hub ID is 64 hexadecimal
+digits, and success on those installations means only that the pending join
+was forgotten.
+
+A refusal returns `{code:string, message:string, detail:{causes:[...]}}` and
+exits with status 1. `hub_leave_pending` uses the same shape but exits with
+status 2: the work continues on its own. Run the same command again to check the
+result. `detail.hub_setup_error`, when present, is a string explaining why the
+message hub is not ready yet. `hub_leave_unavailable` means CortexKit needs an
+update; the command does not try the older cancellation. Unknown codes and a
+lost reply do not establish whether the cancellation happened.
+
+`ckni`, the non-interactive command for scripts, adds
+`schema:"ck.hub.join.cancel/v1"` with `--json`. `ck --json` does not add a schema
+field.
 
 ### `ck.module.resources/v1`
 
@@ -1197,6 +1209,11 @@ installed parts and every offered dependency they need, directly or indirectly.
 `selected` is where the cursor starts: the first unlocked row, or 0 when all
 rows are locked. It does not indicate which rows are ticked.
 
+Remote Builds (`motor`) is optional. It starts unticked unless installed. Its
+checklist row describes what it does in `detail`. The `plan.parts` array doesn't
+list an optional part merely because it is available. If an optional part is
+in the plan, its row includes `optional: true`. Other rows omit the field.
+
 Adding a removed part back installs and starts it again.
 
 **The last part, `operator_prompt`** (Linux, and on Windows for PowerShell 7, as described at the end). When CortexKit can't ask "Verify
@@ -1481,6 +1498,7 @@ are in [`vectors/ck-setup-stream-v1/`](../vectors/ck-setup-stream-v1/).
 ```text
 ck upgrade --stream --plan <digest> (--backup | --no-backup) [--parent-window <handle>]
 ck upgrade --follow <run id>
+ck upgrade --stop <run id> [--json]
 ```
 
 `--stream` starts an update and prints its lines. It asks no questions and reads
@@ -1506,27 +1524,45 @@ commands exit with the `exit_code` of the last line.
 The lines are those of setup, with these differences. Unknown types, fields,
 codes and phases can come later; ignore what you don't know.
 
+Each line recorded by a run has a boolean `can_stop`. It's true until just
+before the first change. A recovery run or a run started from the full-screen
+`ck` starts with it false. An older run
+doesn't have the member; treat it as false.
+
 | Type | For an update |
 |---|---|
 | `start` | `mode` is `upgrade`. New: `run_id`, `plan_digest` and `at_ms`. `version` is null when the plan comes later. |
 | `plan` | Each row also has `finish` (`service_restart`, `module_restart` or `app_restart`). `component` is an `id` of the [check report](#ckupgradecheckv1). There is no `plan` line when nothing could be planned. It comes after `prompt` when the run first had to finish an update that was cut off, and in a run from a terminal. In the second case `plan_digest` in `start` is null if a prompt came first. |
 | `prompt`, `prompt_end` | "Verify it's you", before anything is downloaded. Optional and repeatable: none when the service doesn't ask before it stops a module (`confirm_module_control`), one normally, and a second one after the service has restarted, because the approval ends with the old service. The second `sentence` says why. |
 | `phase` | New. `phase` is `download`, `backup`, `install`, `restart`, `check` or `sharing`, with a `text` for the person. Phases can repeat. `restart` is written before the service goes down, and nothing comes between the two. After it, nothing may come for minutes. |
+| `can_stop` | The run is about to make its first change. This line has `can_stop: false`; it is written before the change itself. |
+| `waiting` | A module still accepts work and is finishing steps before restart. `part` identifies the part in the plan; `module_id` identifies the supervised module. `waiting` lists anonymous `{kind, phase?, since_ms}` steps oldest first, `more` counts entries not shown, and `ends_in_ms` is the maximum time left. An empty list means no work can be named. Emitted when the work changes and at least every ten seconds while the wait is observed. |
+| `waiting_over` | The accepting wait for `module_id` ended. Later events show what happens to the part. |
 | `notice` | A sentence to keep visible. One comes when the run first completes an update that stopped between two parts, one after the plan when it first finished or undid the part at which an update was cut off, and one when an earlier run has found that the app's new version can't run on this computer. That version isn't in the plan then. |
 | `plan`, `end` | Can have `needs_approval` with the rows of [`ck.upgrade/v1`](#ckupgradev1): in `plan` what will be left out, as far as the release list tells, and in `upgrade` of `end` what was. `upgrade` of `end` can also have `not_running`, with the rows described there: modules that didn't run before the update and don't after it. The run is no failure, so `result` stays `updated`. |
 | `part` | `done`, `failed` and `skipped` are final. The `text` of a failed part says which version runs now. The app is `skipped` with `reason: "app_needs_newer_system"` when its new version can't run on this computer. The installed version stays, and the run is no failure. The same is true for `reason: "needs_approval"`: the service wouldn't have started the new version, and `text` says why. If only some programs of a part stay out, the part is `done` and a `notice` names the module. A part whose module doesn't run after the update, as before it, is `done`, too: its new version is installed, `text` says that it isn't running, and a `notice` near the end names it once more. A part that is updated and can't be used yet, because another part that it needs doesn't run, is `done` as well, and a `notice` near the end names both. |
 | `nothing_changed` | New: `reason`, which is `up_to_date`, `not_approved`, `needs_approval` when the service wouldn't have started any of the new files, or `app_needs_newer_system` when the only thing to update was a version of the app that can't run on this computer. A "no" from the person is no error, so there is no `error` line. |
 | `error` | Can have `detail`, as described above. A run from a terminal ends with the code `recovered` when what it put back after a cut-off update was `ck` itself. The `ck` that is there now goes on at once, as a new run. |
-| `end` | New: `at_ms` and `upgrade: {result, app, undo}`. `result` is `updated`, `partly`, `nothing_changed` or `failed`. `app` is the new version of the app, `{version, state}` with `waiting` or `placed`, or null. `undo` is `{update_id, available_until_ms}`, or null when there is no backup or when an undo would already be refused, for example because a new version has saved data that the old one can't read. An undo is possible until the new version has run well for a day, so `available_until_ms`, a day after the update, is the earliest end. `upgrade` is null when there was no run or when it was cut off. It can have `settings_protection: {"state": "on"}`, only when this run turned settings protection on. |
+| `end` | New: `at_ms` and `upgrade: {result, app, undo}`. `result` is `updated`, `partly`, `nothing_changed`, `stopped` or `failed`. When stopped, `app` and `undo` are null and the line carries `sentence: "The update was stopped. Nothing was changed."` Otherwise `app` is the new version of the app, `{version, state}` with `waiting` or `placed`, or null. `undo` is `{update_id, available_until_ms}`, or null when there is no backup or when an undo would already be refused, for example because a new version has saved data that the old one can't read. An undo is possible until the new version has run well for a day, so `available_until_ms`, a day after the update, is the earliest end. `upgrade` is null when there was no run or when it was cut off. It can have `settings_protection: {"state": "on"}`, only when this run turned settings protection on. |
 
 `at_ms` is wall-clock time, which can jump. Don't compute with it.
 
 Every `text` and `sentence` is one line of at most 300 characters, without
 control characters, paths or ids.
 
-Nothing in the app cancels a run after the approval. The person can still say no
-when a later prompt comes. Then the run ends as `partly`: what is updated stays,
-the rest goes on with its old version, and no part stays stopped.
+`--stop` (also in `ckni`) takes the id of the specific run, not the newest run.
+It can withdraw an open question, cancel downloads or stop a backup in progress,
+but it cannot stop a run that has already started making changes. Completed
+downloads are kept in the cache. After the first change the person can still
+say no to a later prompt; installed parts then keep their new versions.
+
+With `--json`, `--stop` prints one object. Exit status 0 with
+`{"stopped":true,"run_id":"…"}` means that the run ended without changes. If
+the stop is accepted but the run isn't finished within 15 seconds, the command
+exits 2 and reports `{"stopped":false,"accepted":true,"run_id":"…","sentence":"…"}`.
+Repeat the same command with the same id to check again. A refusal also exits 2,
+with `stopped: false`, `run_id`, `code`, `causes` and `sentence`. The codes are
+`too_late` (the run goes on), `already_ended`, and `run_not_found` (as for `--follow`).
 
 A part that doesn't work after its update goes back to its old version if that
 can still run: its databases are unchanged, or this run's backup has them and
@@ -1534,6 +1570,11 @@ they go back too. Otherwise the new version stays, and the part's `text` says
 that it doesn't run, and to run the check of CortexKit to see why. The part counts
 as updated: the next run goes on with the others, and a repaired release replaces
 it.
+
+CortexKit is `done` only when the service and `ck` are both at the planned
+version. If the new service runs but `ck` still needs its update, the core part
+is `failed` and the run is `partly`, with cause `core_update_incomplete`. The
+cause names the old command, not CortexKit as an updated part.
 
 When the databases of a part that keeps permissions went back, the `sentence` of
 the error also says that permissions removed since then may count again and new ones may be gone. For Approvals
@@ -1547,6 +1588,7 @@ it adds that answered questions may be asked again.
 | `vault_locked` | The vault waits for its password since the computer started. Nothing was changed. The run can start again once the person has opened the vault. |
 | `busy` | Another `ck` works on the installation. |
 | `macos_too_old` | This Mac's macOS is older than CortexKit supports. There is no run, `run_id` is null, and nothing was downloaded or changed. The `sentence` names both versions and what to do. |
+| `service_not_installed_by_setup` | The plan would replace the service, but Setup did not install it. The run refuses before downloading any archives, with `retry: false`. |
 | `download_failed` | Nothing was changed. If a proxy is the cause, the `sentence` names it. |
 | `update_failed` | Every part still has its old version, or the run couldn't finish an update that was cut off. |
 | `partly_updated` | Some parts are updated, and others aren't. Starting the update again finishes it. |
@@ -1554,10 +1596,10 @@ it adds that answered questions may be asked again.
 | `interrupted` | The process of the run ended without a last line. The command that prints adds this line and an `end`; the file doesn't have them. |
 | `bad_args`, `ckni`, `not_installed`, `run_not_found`, `not_started` | There is no run, and `run_id` is null. `ckni` means that `ckni`, the `ck` for scripts that never asks anything, was called. `not_started` can be tried again. |
 
-The `index.reason.code` values of the [check report](#ckupgradecheckv1) come when
-the release list can't be used.
+The other `index.reason.code` values of the [check report](#ckupgradecheckv1) come
+when no update can be planned.
 
-Exit codes: 0 updated, up to date or not approved; 1 partly updated, failed or
+Exit codes for the run: 0 updated, up to date or not approved; 1 partly updated, stopped, failed or
 interrupted; 2 refused before any change. Recorded samples are in
 [`vectors/ck-upgrade-run-v1/`](../vectors/ck-upgrade-run-v1/README.md).
 
@@ -2088,10 +2130,10 @@ of an installation that has none.
                  state:"waiting"|"placed"|"failed",
                  reason:string|null, at_ms:number,
                  error:{code:string, message:string}|null},
- apply?:{run_id:string, state:"running"|"succeeded"|"failed"|"interrupted",
+ apply?:{run_id:string, state:"running"|"succeeded"|"failed"|"interrupted", can_stop:boolean,
          result:string|null, reason:string|null, plan_digest:string|null,
          started_at_ms:number|null, finished_at_ms:number|null,
-         error:{code:string, sentence:string}|null}}
+         error:{code:string, sentence:string}|null, sentence?:string}}
 ```
 
 All keys except `app_placement` and `apply` are present, including nullable keys. `checked_at_ms` is the check's
@@ -2104,8 +2146,8 @@ and unknown `reason.code`, `finish`, and `held[].code` strings.
 
 `updates` lists planned component replacements, Plexus catalog refreshes and a
 new version of the app to download.
-`id` is the component label; `name` is its display name or the label if it has
-none. `from` is the installed version of the lowest-label program in the
+`id` is the component label; `name` is its name for people.
+`from` is the installed version of the lowest-label program in the
 component that reports a known version, or null if none does. `to` is the
 index entry's `version`, falling back to its `release` tag. `finish` says what
 must restart: the module (`module_restart`), service (`service_restart`), or
@@ -2162,7 +2204,9 @@ is none. Look at `result` and `reason` first: `state` is `failed` also when the
 person said no or closed `ck` at its question in a terminal (`result:
 "nothing_changed"`, `reason: "not_approved"`, `error: null`). `result` has the values of the stream's last line and is null
 while the run goes on and when it was interrupted. `reason` is `up_to_date`,
-`not_approved`, `app_needs_newer_system` or null. `error` is the run's last `error` line, with `recovered`
+`not_approved`, `app_needs_newer_system`, `stopped` or null. For `result: "stopped"`,
+`sentence` is the same as the last line of the stream and `error` is null. A reader
+of an older run record treats a missing `can_stop` as false. `error` is the run's last `error` line, with `recovered`
 where that has it. `ck` asks the service for a fresh check at the start and at the
 end of every run, so `updates.status` shows both at once.
 
@@ -2180,6 +2224,7 @@ The unavailable reason has a machine-readable `code` and a human-readable
 | --- | --- |
 | `discovery_failed` | Inventory or installed targets could not be read. |
 | `check_refused` | The ownership or planning checks refused to proceed. An ownership refusal happens before fetching the index, so `signed_at_ms` is null. |
+| `service_not_installed_by_setup` | The plan would replace the service, but Setup did not install it. Its installed or running build report lacks a valid `build_git_sha` or `build_lock_digest`. The reason includes `causes` and `retry: false`. A plan that leaves the service in place is not blocked for this reason. |
 | `offline` | The index could not be reached in the check's time budget. |
 | `index_stale` | The index is verified but too old. |
 | `signature_invalid` | The index signature did not verify. |

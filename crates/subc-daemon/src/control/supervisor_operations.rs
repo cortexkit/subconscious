@@ -465,11 +465,13 @@ impl ControlHandler {
                     .flatten()
                     .map(str::to_owned)
             });
-            let accepting_drain = status.state == crate::supervise::ModuleState::Draining
-                && self
-                    .forwarding
-                    .module_is_accepting_drain(&status.module_id)
-                    .map_err(RouterError::Forwarding)?;
+            let drain = if status.state == crate::supervise::ModuleState::Draining {
+                self.forwarding
+                    .accepting_drain_status(&status.module_id)
+                    .map_err(RouterError::Forwarding)?
+            } else {
+                None
+            };
             // Keep the retired field for status consumers that display whether
             // the daemon puts launch nonces in the environment.
             let mut observed = self.supervisor.observed_health(
@@ -541,7 +543,8 @@ impl ControlHandler {
             .with_update_hold_until_ms(update_hold_until_ms);
             entry.pending = pending;
             entry.observed = observed;
-            entry.accepting_drain = accepting_drain.then_some(true);
+            entry.accepting_drain = drain.is_some().then_some(true);
+            entry.drain = drain;
             modules.push(entry);
         }
         for module in &mut modules {
@@ -1143,6 +1146,49 @@ impl ControlHandler {
         )?])
     }
 
+    pub(super) fn handle_supervisor_drain_now(
+        &self,
+        ctx: &RouteCtx,
+        frame: Frame,
+    ) -> Result<Vec<Frame>, RouterError> {
+        use subc_control::{SupervisorDrainNowReply, SupervisorDrainNowRequest};
+
+        let Ok(request) = serde_json::from_slice::<SupervisorDrainNowRequest>(&frame.body) else {
+            return Ok(vec![control_error_frame(
+                &frame,
+                "invalid_control_body",
+                "malformed supervisor.drain_now body",
+            )?]);
+        };
+        let module_id = request.module_id;
+        self.log_supervisor_request_received(
+            ctx,
+            frame.header.corr,
+            SupervisorDrainNowRequest::OP,
+            Some(&module_id),
+            None,
+        )?;
+        if self.supervisor.get(&module_id).is_none() {
+            return Ok(vec![control_error_frame(
+                &frame,
+                "unknown_module",
+                format!("module_id '{module_id}' is not supervised"),
+            )?]);
+        }
+        // The authorized restart holds the lifecycle lock and will complete
+        // anyway. Only end its wait; do not ask for approval or launch anything.
+        let ended = !self.daemon_shutdown.is_set()
+            && self
+                .forwarding
+                .end_accepting_drain_now(&module_id)
+                .map_err(RouterError::Forwarding)?;
+        Ok(vec![control_response_body_frame(
+            &frame,
+            &SupervisorDrainNowReply::new(module_id, ended),
+            SupervisorDrainNowRequest::OP,
+        )?])
+    }
+
     /// `supervisor.swap`. Answered when the swap has cut over or failed, not
     /// when the old process has finished draining: a caller whose own lane
     /// rides the old process must get its reply before that drain waits on it.
@@ -1522,6 +1568,7 @@ impl ControlHandler {
         frame: Frame,
         module_id: String,
         within_ms: Option<u64>,
+        end_helpers: bool,
         requester: Principal,
     ) -> Result<Vec<Frame>, RouterError> {
         let within_ms = within_ms.unwrap_or(subc_control::STOP_FOR_UPDATE_DEFAULT_WITHIN_MS);
@@ -1549,7 +1596,11 @@ impl ControlHandler {
 
         self.route_outages.mark_operator_action(&module_id);
         let stop = module
-            .begin_stop_for_update(Duration::from_millis(within_ms), Some(requester))
+            .begin_stop_for_update(
+                Duration::from_millis(within_ms),
+                Some(requester),
+                end_helpers,
+            )
             .await;
         // Running work can get ten minutes. Until then only the operations on
         // this module wait, and not those on all others.
@@ -1559,8 +1610,23 @@ impl ControlHandler {
                 module_id: module_id.clone(),
             })
         });
-        let (applied, until_ms) = match stopped {
+        let (outcome, until_ms) = match stopped {
             Ok(stopped) => stopped,
+            Err(err @ crate::supervise::SuperviseError::HelpersNotEnded { remaining }) => {
+                self.capability_evaluator.wake_deadline_loop();
+                self.refresh_capability_requirements();
+                return Ok(vec![control_error_body_frame(
+                    &frame,
+                    ErrorBody {
+                        code: "helpers_not_ended".into(),
+                        message: err.to_string(),
+                        detail: crate::causes::with_cause(
+                            remaining.map(|remaining| serde_json::json!({"remaining": remaining})),
+                            crate::causes::new(crate::causes::HELPERS_NOT_ENDED),
+                        ),
+                    },
+                )?]);
+            }
             Err(err) => {
                 self.route_outages
                     .operator_action_ended_unrefused(&module_id);
@@ -1575,7 +1641,7 @@ impl ControlHandler {
                 )?]);
             }
         };
-        if !applied {
+        if !outcome.applied {
             self.route_outages
                 .operator_action_ended_unrefused(&module_id);
         }
@@ -1583,7 +1649,8 @@ impl ControlHandler {
         self.capability_evaluator.wake_deadline_loop();
         self.refresh_capability_requirements();
         let response =
-            subc_control::SupervisorStopForUpdateReply::new(module_id, applied, until_ms);
+            subc_control::SupervisorStopForUpdateReply::new(module_id, outcome.applied, until_ms)
+                .with_helpers(outcome.helpers);
         Ok(vec![control_response_body_frame(
             &frame,
             &response,

@@ -65,6 +65,104 @@ fn reserve_unstamped_delivery(
 }
 
 #[tokio::test]
+async fn caller_attestation_not_ready_releases_held_and_later_opens() {
+    let (_store, owner) = RuntimeOwner::unstamped_for_test();
+    let rig = rig().await;
+    owner.install_mark_publisher(Arc::new(publisher(&rig)));
+    let (mut primary, spawn, _module, _) =
+        network_primary_with_hello(&rig, "opening-module", false).await;
+    let delivery = reserve_unstamped(&owner, &spawn.authority, CallerOrigin::Release, true);
+    let mut target = unsupervised_target(&rig, "provider", &[CALLER_ATTESTATION_CAPABILITY]).await;
+    let declaration = json!({"items": ["test"]});
+    let mut manifest = tool_manifest("opening-module", &[], &[]);
+    manifest.hosts_third_party_code = Some(false);
+    manifest.provider_declarations =
+        Some(serde_json::from_value(json!({"provider": declaration})).unwrap());
+    let hello = subc_protocol::ModuleHelloBody {
+        module_capabilities: None,
+        resume_token: None,
+        manifest,
+        protocol_ver: PROTOCOL_VERSION,
+        control_ops: Some(vec![MODULE_CONTROL_OP_HEALTH_CHECK.into()]),
+        launch_nonce: None,
+    };
+    let hello = Frame::build(
+        FrameType::Hello,
+        control_flags(),
+        0,
+        0,
+        3,
+        serde_json::to_vec(&hello).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(primary.call(hello).await.header.ty, FrameType::HelloAck);
+    owner.publish_image_proof(&delivery, true);
+
+    let mint = request(subc_control::ClaimMintRequest::new(
+        ClaimPurpose::SelfConnection,
+    ));
+    let corr = mint.header.corr;
+    primary.send(mint).await;
+    let claim = loop {
+        let frame = primary.recv().await.unwrap();
+        if frame.header.corr == corr
+            && matches!(frame.header.ty, FrameType::Response | FrameType::Error)
+        {
+            assert_eq!(frame.header.ty, FrameType::Response, "{}", text(&frame));
+            break serde_json::from_slice::<subc_control::ClaimMintReply>(&frame.body)
+                .unwrap()
+                .claim;
+        }
+    };
+    let mut own = Net::new(rig.router.clone()).await;
+    assert_eq!(
+        own.call(request(ClaimPresentRequest::new(claim)))
+            .await
+            .header
+            .ty,
+        FrameType::Response
+    );
+    own.send(open_frame("provider", false, None)).await;
+    let quick = Duration::from_millis(750);
+    tokio::time::timeout(quick, async {
+        while spawn.authority.attestation_waiter_count() != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the open must wait before the first probe answer");
+
+    // Deliver the probe result through the same gate path as the supervisor.
+    owner.mark_not_ready(&delivery).unwrap();
+    let first = tokio::time::timeout(quick, async {
+        let bind = next_bind(&mut target).await;
+        ack(&mut target, &bind).await;
+        assert_eq!(open_reply(&mut own).await.header.ty, FrameType::Response);
+        body(&bind)
+    })
+    .await
+    .expect("a not-ready reply must release a held open");
+    let (second, reply) =
+        tokio::time::timeout(quick, open(&mut own, &mut target, "provider", false))
+            .await
+            .expect("a later open must not wait while the latest reply is not ready");
+    assert_eq!(reply.header.ty, FrameType::Response);
+    for bind in [first, second] {
+        assert_eq!(bind["caller"]["first_party"], false, "{bind}");
+        assert!(bind["caller"].get("declaration").is_none(), "{bind}");
+    }
+
+    owner.mark_ready(&delivery).unwrap();
+    let (third, reply) =
+        tokio::time::timeout(quick, open(&mut own, &mut target, "provider", false))
+            .await
+            .expect("an open after readiness must use the mark");
+    assert_eq!(reply.header.ty, FrameType::Response);
+    assert_eq!(third["caller"]["first_party"], true, "{third}");
+    assert_eq!(third["caller"]["declaration"], declaration);
+}
+
+#[tokio::test]
 async fn origin_recheck_settings_poll_lowers_only_withdrawn_spawns_on_the_wire() {
     use crate::program_origin::unstamped::{
         self,

@@ -38,6 +38,11 @@
       "about": "This CortexKit was copied from another computer. Say which one counts: ck machine"
     },
     {
+      "code": "helpers_not_ended",
+      "group": "other",
+      "about": "CortexKit could not confirm that the programs the module had started have ended. Its data was not changed."
+    },
+    {
       "code": "module_not_stopped",
       "group": "defect",
       "about": "A part of CortexKit didn't stop, so its data could not be exchanged. Continue the restore to try again."

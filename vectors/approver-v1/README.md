@@ -16,10 +16,13 @@ recorded statements with signatures that verify.
 | `offer.json` | A device registers its key at this moment. |
 | `offer-taken.json`, `offer-waits.json` | Its yes counts, or it has to wait until a person says yes to the key. |
 | `end-device.json`, `end-key.json`, `end-reply.json` | A device isn't paired any more, or one key ends. |
+| `read.json`, `read-reply.json` | Read the service's current list and its opaque revision without changing it. |
+| `changed.json` | A best-effort push to a module that provides `approver.changed/v1`. |
 | `announced.json` | The notice was shown. The answer is the same body. |
 | `confirm-pairing.json`, `confirm-own-key.json` | `operator.confirm` for a pairing, and for the key of Alfonso on this computer. |
 | `proof.json` | The member `proof` of `consent.answer`, of the answer to `presence.request` and of `presence.review_answer`. |
+| `hello-ack-approver-ops.json` | The approver operations in the service's hello answer when a settings store is configured. |
 
 The bodies are channel-0 JSON without frame headers. The test
 `approver_samples_are_the_real_bodies` in `crates/subc-protocol/tests/approver_vectors.rs`
-compares them with the types.
+compares them with the types. The daemon separately checks the approver entries in the hello answer.

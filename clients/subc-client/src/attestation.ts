@@ -39,7 +39,11 @@ export interface BindPeerFacts {
   observed_peer?: ObservedPeer;
   operator_app?: OperatorApp;
   peer_build?: string;
+  confined?: PeerConfinement;
 }
+
+/** A direct opener's confinement status. Only the exact word `no` means no sandbox was found. */
+export type PeerConfinement = "yes" | "no" | "unknown" | (string & {});
 
 /** Attestation captured for the target when this route opened, not a live catalog view. */
 export interface RouteOpenTarget {
@@ -102,8 +106,8 @@ export function readCaller(value: unknown): CallerAttestation | undefined {
  * @internal The facts are read as one value, as in Rust: if one is malformed,
  * all are absent. The bind still reaches the handler, which decides without them.
  */
-export function readBindPeerFacts(body: { observed_peer?: unknown; operator_app?: unknown; peer_build?: unknown }): BindPeerFacts {
-  const { observed_peer: peer, operator_app: app, peer_build: build } = body;
+export function readBindPeerFacts(body: { observed_peer?: unknown; operator_app?: unknown; peer_build?: unknown; confined?: unknown }): BindPeerFacts {
+  const { observed_peer: peer, operator_app: app, peer_build: build, confined } = body;
   const absent = (value: unknown): boolean => value === undefined || value === null;
   const isText = (value: unknown): value is string => typeof value === "string";
   const isU32 = (value: unknown): value is number =>
@@ -130,8 +134,12 @@ export function readBindPeerFacts(body: { observed_peer?: unknown; operator_app?
     if (!isText(build)) wrong = "peer_build";
     else facts.peer_build = build;
   }
+  if (!absent(confined)) {
+    if (!isText(confined)) wrong = "confined";
+    else facts.confined = confined;
+  }
   if (wrong === undefined) return facts;
-  console.warn(`route.bind ${wrong} is malformed; treating observed_peer, operator_app and peer_build as absent`);
+  console.warn(`route.bind ${wrong} is malformed; treating peer facts as absent`);
   return {};
 }
 

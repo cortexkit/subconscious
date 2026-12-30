@@ -44,7 +44,7 @@ pub(crate) fn supervisor_with_blocked_start(
         };
         begin.send(()).unwrap();
         go.await.unwrap();
-        reply.send(Ok(true)).unwrap();
+        reply.send(Ok(true.into())).unwrap();
     });
     (starting, allow, task)
 }
@@ -100,7 +100,7 @@ pub(crate) fn supervisor_with_stop_that_fails_once(
                 })
             } else {
                 module.inner.snapshot.lock().unwrap().process_alive = false;
-                Ok(true)
+                Ok(true.into())
             };
             reply.send(result).unwrap();
         }
@@ -617,6 +617,7 @@ async fn staged_unstamp_enable_preserves_a_live_child_instead_of_parking_it() {
         enabled: true,
         reset_budget: true,
         for_update: false,
+        helper_stop: HelperStop::Keep,
         requester: Some(Principal::Direct),
         reply: tx,
     };
@@ -634,7 +635,7 @@ async fn staged_unstamp_enable_preserves_a_live_child_instead_of_parking_it() {
         )
         .await
     );
-    assert!(rx.await.unwrap().unwrap());
+    assert!(rx.await.unwrap().unwrap().applied);
     let staged = module.status().unwrap();
     let parked = lock_snapshot(&module.inner.snapshot)
         .unwrap()

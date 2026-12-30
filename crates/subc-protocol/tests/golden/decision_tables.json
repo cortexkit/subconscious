@@ -46,6 +46,9 @@
     "target_changed": "terminal",
     "target_flow_unsupported": "terminal",
     "target_federated_unsupported": "terminal",
+    "target_personal_unsupported": "terminal",
+    "scope_personal_unsupported": "terminal",
+    "scope_personal_changed": "terminal",
     "federated_stamp_required": "terminal",
     "target_unavailable": "retryable",
     "unknown_module": "terminal"

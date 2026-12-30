@@ -135,7 +135,13 @@ impl Calls {
         };
         // Replay only the reply: ck sends no parameters, even though the
         // invalid_params sample was recorded with an unexpected field.
+        self.can_leave_hub(false);
         self.expect("entorhinal", "hub.join_cancel", json!({}), reply);
+    }
+
+    fn leave_hub(&mut self, reply: Result<Value, CallFailure>) {
+        self.can_leave_hub(true);
+        self.expect("callosum", "callosum.hub_leave", json!({}), reply);
     }
 
     pub(super) fn inventory(&mut self, devices: Value) {
@@ -263,7 +269,7 @@ async fn join_and_cancel_name_what_keeps_the_person_from_being_asked() {
 async fn join_cancel_reports_success_in_text_and_json() {
     let (result, out, err) = run_join_cancel(&["ck", "hub", "join", "--cancel"], None).await;
     result.unwrap();
-    assert_eq!(out, "Hub join cancelled. This computer keeps using its current hub records; run `ck hub status` to check.\n");
+    assert_eq!(out, "The pending join was forgotten. If `ck hub status` still shows no message hub connected, update CortexKit to get back to this computer's own message hub.\n");
     assert!(err.is_empty());
 
     let (result, out, err) =
@@ -274,6 +280,173 @@ async fn join_cancel_reports_success_in_text_and_json() {
         json!({"cancelled":true,"hub_id":JOIN_HUB})
     );
     assert!(err.is_empty());
+}
+
+#[tokio::test]
+async fn join_cancel_with_capability_restores_own_hub() {
+    let mut calls = Calls::default();
+    calls.leave_hub(Ok(json!({})));
+    let (result, out, err) = calls.run(Action::CancelJoin, true).await;
+    result.unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap(),
+        json!({"cancelled": true, "hub": "own"})
+    );
+    assert!(err.is_empty());
+
+    let mut calls = Calls::default();
+    calls.leave_hub(Ok(json!({})));
+    let (result, out, err) = calls.run(Action::CancelJoin, false).await;
+    result.unwrap();
+    assert_eq!(
+        out,
+        "Join cancelled. This computer's own message hub is serving again.\n"
+    );
+    assert!(err.is_empty());
+}
+
+#[tokio::test]
+async fn join_cancel_with_capability_explains_refusals_without_falling_back() {
+    for (code, cause, started, hint) in [
+        (
+            "no_join_pending",
+            "nothing_to_cancel",
+            "no",
+            "nothing to cancel",
+        ),
+        (
+            "join_not_cancellable",
+            "join_not_cancellable",
+            "no",
+            "can only finish",
+        ),
+        (
+            "hub_has_other_members",
+            "cancel_hub_has_other_members",
+            "no",
+            "Check which computers",
+        ),
+        (
+            "join_report_changed",
+            "cancel_join_changed",
+            "no",
+            "Run `ck hub join --cancel` again",
+        ),
+        (
+            "hub_move_held",
+            "cancel_hub_move_held",
+            "no",
+            "Wait for the move",
+        ),
+        (
+            "hub_not_ready",
+            "cancel_hub_unavailable",
+            "no",
+            "Wait a moment",
+        ),
+        (
+            "hub_leave_unavailable",
+            "cancel_unavailable",
+            "no",
+            "Update CortexKit",
+        ),
+        (
+            "operator_declined",
+            "cancel_verify_declined",
+            "no",
+            "wasn't confirmed",
+        ),
+        (
+            "operator_presence_unavailable",
+            "cancel_verify_unavailable",
+            "no",
+            "Verifying it's you",
+        ),
+        (
+            "unrecognized",
+            "cancel_unconfirmed",
+            "unknown",
+            "Could not confirm",
+        ),
+    ] {
+        let mut calls = Calls::default();
+        calls.leave_hub(Err(refusal(code, None)));
+        let (result, out, err) = calls.run(Action::CancelJoin, true).await;
+        assert!(
+            matches!(result, Err(CkError::RenderedExit { exit_code: 1 })),
+            "{code}"
+        );
+        let report: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(report["code"], code);
+        assert!(
+            report["message"].as_str().unwrap().contains(hint),
+            "{report}"
+        );
+        let causes = cortexkit_causes::Causes::from_detail(&report["detail"]).unwrap();
+        assert_eq!(causes.len(), 1);
+        assert_eq!(causes.first().code, cause);
+        assert_eq!(causes.first().started.as_ref().unwrap().as_str(), started);
+        assert!(err.is_empty(), "{code}");
+    }
+}
+
+#[tokio::test]
+async fn join_cancel_while_returning_to_own_hub_reports_progress_not_failure() {
+    let setup_error = "Another program is using the message hub's port.\n";
+    for (detail, expected_error) in [
+        (None, None),
+        (
+            Some(json!({"hub_setup_error": setup_error})),
+            Some(setup_error),
+        ),
+        (Some(json!({"hub_setup_error": 42})), None),
+    ] {
+        for json in [false, true] {
+            let mut calls = Calls::default();
+            calls.leave_hub(Err(refusal("hub_leave_pending", detail.clone())));
+            let (result, out, err) = calls.run(Action::CancelJoin, json).await;
+            assert!(matches!(
+                result,
+                Err(CkError::RenderedExit { exit_code: 2 })
+            ));
+            if json {
+                let report: Value = serde_json::from_str(&out).unwrap();
+                assert_eq!(report["code"], "hub_leave_pending");
+                assert!(report.get("cancelled").is_none());
+                assert_eq!(report["detail"]["hub_setup_error"].as_str(), expected_error);
+                let causes = cortexkit_causes::Causes::from_detail(&report["detail"]).unwrap();
+                assert_eq!(causes.first().code, "cancel_pending");
+                assert_eq!(causes.first().started.as_ref().unwrap().as_str(), "yes");
+                assert!(err.is_empty());
+            } else {
+                assert!(out.is_empty());
+                assert!(err.contains("It continues on its own. Run `ck hub join --cancel` again"));
+                if expected_error.is_some() {
+                    assert!(err.ends_with("Another program is using the message hub's port.\\n\n"));
+                } else {
+                    assert_eq!(err.lines().count(), 1, "{err}");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn join_cancel_with_a_lost_or_invalid_reply_is_unconfirmed() {
+    for reply in [
+        Err(CallFailure::NoReply),
+        Ok(json!({"result": {}})),
+        Ok(Value::Null),
+    ] {
+        let mut calls = Calls::default();
+        calls.leave_hub(reply);
+        let (result, out, err) = calls.run(Action::CancelJoin, true).await;
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "Could not confirm the cancellation; check `ck hub status` before retrying."
+        );
+        assert!(out.is_empty() && err.is_empty());
+    }
 }
 
 #[tokio::test]
@@ -359,6 +532,7 @@ fn join_cancel_requires_no_computer_and_appears_in_help() {
     assert!(matches!(
         parse_args(&["ck", "hub", "--help"]).unwrap().command,
         Command::Help(text) if text.contains("ck hub join --cancel [--json]")
+            && text.contains("brings back this computer's own message hub")
     ));
 }
 
@@ -1388,6 +1562,7 @@ async fn entorhinal_join_vectors_move_status_join_pending_waits_for_confirmation
         bus(Some(JOIN_HUB), "ok"),
         json!({"result":{"installed_hub_id":hub_id,"state":"join_pending"}}),
     );
+    calls.can_leave_hub(false);
     let (result, out, err) = calls.run(Action::Status, true).await;
     result.unwrap();
     assert!(err.is_empty());
@@ -1407,6 +1582,7 @@ async fn hub_status_shows_a_pending_join_as_waiting_for_confirmation() {
             bus(Some(NEW), "ok"),
             registry(Some(OLD), "join_pending"),
         );
+        calls.can_leave_hub(false);
         let (result, out, err) = calls.run(Action::Status, json).await;
         result.unwrap();
         assert!(err.is_empty());

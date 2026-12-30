@@ -137,7 +137,7 @@ fn check_trace(
     let mut declined_to_start = false;
     control
         .preflight_with(&paths.daemon, &paths.config_store_root, &settings, || {
-            let result = decision.start_for_preflight(platform, &paths, &mut runner);
+            let result = decision.start_for_preflight(platform, &paths, &mut runner, None);
             declined_to_start = matches!(result.as_ref(), Err(error) if error == NEXT_START);
             result
         })

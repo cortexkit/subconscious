@@ -153,9 +153,9 @@ describe("rebuild", () => {
     await kv.delete("index.json.sig");
   });
 
-  it("indexes Account's five release archives and requires_core without stores", async () => {
+  it("indexes Account's six release archives and requires_core without stores", async () => {
     const repository = "cortexkit/cortexkit-account";
-    const targets = ["darwin-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"];
+    const targets = ["darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"];
     const { doc } = await rebuildFixtures([
       { repository: "cortexkit/subconscious", tag: "subc-core-v0.24.125", zips: [] },
       {
@@ -495,9 +495,14 @@ describe("rebuild", () => {
       { layout: "in an app", names: ["Connected Devices.app/", resources, program] },
       { layout: "at the root", names: ["ck-callosum", "README"] },
     ])("gets the checksum of its program $layout", async ({ names }) => {
-      const { doc, refusals } = await rebuildFixtures([release(mac, names)]);
+      const intel = "ck-callosum-darwin-x64.zip";
+      const fixture = release(mac, names);
+      fixture.zips.push(intel);
+      fixture.zipBodies = { ...fixture.zipBodies, ...release(intel, names).zipBodies };
+      const { doc, refusals } = await rebuildFixtures([fixture]);
       expect(refusals).toEqual([]);
       expect(doc.components.callosum.assets["darwin-arm64"]["ck-callosum"].executable_sha256).toBe(ABC_SHA256);
+      expect(doc.components.callosum.assets["darwin-x64"]["ck-callosum"].executable_sha256).toBe(ABC_SHA256);
     });
 
     it.each([
@@ -552,7 +557,7 @@ describe("rebuild", () => {
     const repository = "cortexkit/alfonso-desktop";
     const app = "alfonso-desktop";
     const components = [ALFONSO_DESKTOP_RELEASE];
-    const targets = ["darwin-arm64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64"];
+    const targets = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "windows-arm64", "windows-x64"];
     // The archives as the app's own release scripts pack them.
     const members = (target: string) => target.startsWith("windows")
       ? ["Alfonso.exe", "alfonso-desktop-pdf.exe", "alfonso-launcher.exe"]

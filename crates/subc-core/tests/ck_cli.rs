@@ -558,6 +558,16 @@ fn help_does_not_name_undo_in_general_or_upgrade_help() {
     }
 }
 
+#[test]
+fn upgrade_stop_appears_in_upgrade_help() {
+    let output = ck_command().args(["upgrade", "--help"]).output().unwrap();
+    assert_exit(&output, 0);
+    assert_eq!(
+        text(&output.stdout),
+        include_str!("golden/ck-upgrade-help.txt")
+    );
+}
+
 /// Runs Cargo's `ck-under-test` through a link named `ckni` in its own temp
 /// folder, the way setup places it beside `ck`: a symlink on Unix, a copy
 /// named `ckni.exe` on Windows.
@@ -572,6 +582,27 @@ fn ckni_command(name: &str) -> (TempDir, Command) {
     let mut command = Command::new(&link);
     isolate_ck_command(&mut command);
     (dir, command)
+}
+
+#[test]
+fn upgrade_stop_is_available_in_ckni_and_requires_a_run_id() {
+    let (_dir, mut ckni) = ckni_command(&platform_binary("ckni"));
+    let missing = ckni.args(["upgrade", "--stop", "--json"]).output().unwrap();
+    assert_exit(&missing, 2);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&missing.stdout).unwrap()["code"],
+        "bad_args"
+    );
+    let (_dir, mut ckni) = ckni_command(&platform_binary("ckni"));
+    let unknown = ckni
+        .args(["--json", "upgrade", "--stop", "20210101T000000Z-abcd"])
+        .output()
+        .unwrap();
+    assert_exit(&unknown, 2);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&unknown.stdout).unwrap()["code"],
+        "run_not_found"
+    );
 }
 
 #[test]
@@ -3293,14 +3324,9 @@ fn setup_macos_daemon_fixtures_include_bundle_metadata() {
 }
 
 fn host_target() -> String {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => "darwin-arm64".to_string(),
-        ("linux", "x86_64") => "linux-x64".to_string(),
-        ("linux", "aarch64") => "linux-arm64".to_string(),
-        ("windows", "x86_64") => "windows-x64".to_string(),
-        ("windows", "aarch64") => "windows-arm64".to_string(),
-        (os, arch) => format!("{os}-{arch}"),
-    }
+    cortexkit_release_index::current_target()
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH))
 }
 
 fn single_row_table<const N: usize>(headers: [&str; N], row: [&str; N]) -> String {
@@ -3423,7 +3449,7 @@ fn setup_core_drift_floor_refusal_is_actionable_and_never_mutates() {
         assert_exit(&output, 1);
         assert_eq!(
             text(&output.stdout),
-            "aft needs CortexKit 0.17.20 or later; CortexKit 0.17.19 is installed. Run `ck upgrade` first.\n"
+            "Agent Foundational Toolkit needs CortexKit 0.17.20 or later; CortexKit 0.17.19 is installed. Run `ck upgrade` first.\n"
         );
         assert_eq!(fs::read(&config_path).unwrap(), config_bytes);
         assert_eq!(fs::read(&manifest_path).unwrap(), manifest_before);
@@ -5606,6 +5632,10 @@ fn bare_setup_dry_run_plans_the_new_stack_modules_from_the_signed_index() {
         "{stdout}"
     );
     assert!(!profile.exists());
+    assert!(
+        !stdout.contains("Remote Builds") && !stdout.contains("ck-motor"),
+        "{stdout}"
+    );
 }
 
 #[cfg(unix)]
@@ -6352,6 +6382,10 @@ impl UpgradeFixture {
 
     fn with_home(root: TempDir, home: PathBuf) -> Self {
         let cortexkit = home.join(".local/share/cortexkit");
+        fs::create_dir_all(cortexkit.parent().unwrap()).unwrap();
+        if !cortexkit.exists() {
+            subc_os::create_private_directory_exclusive(&cortexkit).unwrap();
+        }
         let bin = cortexkit.join("bin");
         fs::create_dir_all(&bin).unwrap();
         // A standalone server.conf makes the bus look hand-installed, so

@@ -161,11 +161,12 @@ impl RuntimeOwner {
     /// condition is held back only by its readiness: a module must reach
     /// ready without first-party grants, or it is never marked.
     pub(crate) fn mark_not_ready(&self, spawn: &DeliverySpawn) -> Result<()> {
-        if spawn.authority().is_none() {
+        let Some(record) = spawn.authority() else {
             return Ok(());
-        }
+        };
         let mut state = self.lock()?;
         state.delivery_records().track_mark(spawn);
+        record.note_not_ready();
         evaluate(self, &state, spawn);
         Ok(())
     }
@@ -255,8 +256,9 @@ pub(super) fn acknowledgement_refused(
     let Some(record) = spawn.and_then(DeliverySpawn::authority) else {
         return;
     };
-    if record.mark_facts().unmarked {
-        record.set_unmarked_status(MarkStatus::AcknowledgementRefused);
+    let facts = record.mark_facts();
+    if facts.unmarked {
+        record.set_unmarked_status(MarkStatus::AcknowledgementRefused, facts);
         tracing::warn!(
             module_id = record.module_id(),
             spawn = record.spawn_number(),
@@ -307,7 +309,8 @@ fn evaluate(owner: &RuntimeOwner, state: &OwnerState, spawn: &DeliverySpawn) -> 
         owner.mark_publisher().lower(record);
         return false;
     }
-    let status = blocker(state, spawn, record, view);
+    let facts = record.mark_facts();
+    let status = blocker(state, spawn, record, facts, view);
     match status {
         None => {
             if owner.mark_publisher().activate(record) {
@@ -320,7 +323,7 @@ fn evaluate(owner: &RuntimeOwner, state: &OwnerState, spawn: &DeliverySpawn) -> 
             }
         }
         Some(status) => {
-            if record.set_unmarked_status(status) {
+            if record.set_unmarked_status(status, facts) {
                 tracing::warn!(
                     module_id = record.module_id(),
                     spawn = record.spawn_number(),
@@ -338,9 +341,9 @@ fn blocker(
     state: &OwnerState,
     spawn: &DeliverySpawn,
     record: &SpawnAuthorityRecord,
+    facts: crate::spawn_authority::MarkFacts,
     view: MarkView,
 ) -> Option<MarkStatus> {
-    let facts = record.mark_facts();
     let (store, body) = state.store.loaded_admission_state();
     if store == StoreState::Unstamped {
         return if !facts.launch_origin_qualifies {

@@ -16,7 +16,7 @@ use super::status::Records;
 use super::{
     callosum, format_json_output, json, message, output_line, status, switch_failure, switch_hub,
     terminal_safe_string, time, CallFailure, CkError, Duration, Instant, ModuleCalls, Output,
-    Value, Write, DEFAULT_WAIT, POLL_INTERVAL, REGISTRY, TIMEOUT_EXIT_CODE,
+    Value, Write, DEFAULT_WAIT, HUB_LEAVE, POLL_INTERVAL, REGISTRY, TIMEOUT_EXIT_CODE,
 };
 
 const REPORT: &str = "hub.join_report";
@@ -737,12 +737,21 @@ pub(super) async fn follow_running(
 
 pub(super) async fn cancel(
     calls: &mut impl ModuleCalls,
+    can_leave: bool,
     output: Output<'_, impl Write, impl Write>,
     verbose: bool,
 ) -> Result<(), CkError> {
     const UNCONFIRMED: &str =
         "Could not confirm the cancellation; check `ck hub status` before retrying.";
-    let result = match registry_call(calls, CANCEL, json!({})).await {
+    let (module, reply) = if can_leave {
+        (
+            callosum::MODULE,
+            calls.call(callosum::MODULE, HUB_LEAVE, json!({})).await,
+        )
+    } else {
+        (REGISTRY, registry_call(calls, CANCEL, json!({})).await)
+    };
+    let result = match reply {
         Ok(result) => result,
         Err(CallFailure::Refused(refusal)) => {
             let code = refusal.code.as_str();
@@ -750,37 +759,77 @@ pub(super) async fn cancel(
                 .then(|| why_not_asked(refusal.detail.as_ref()))
                 .flatten()
                 .map(|why| format!("Nothing was cancelled: {why}."));
-            let reason = match code {
-                "no_join_pending" => "No confirmed hub join is waiting, so there is nothing to cancel.",
-                "join_not_cancellable" => "The join has already started changing keys or records and can only finish now. Run `ck hub status` to follow it.",
-                "operator_declined" => "The join continues: it wasn't confirmed that it's you (the question was declined or closed, or the password was wrong).",
-                "operator_presence_unavailable" => match &not_asked {
-                    Some(why) => why,
-                    None => "Nothing was cancelled. Verifying it's you didn't complete.",
-                },
-                "hub_unavailable" => "The hub connection isn't ready yet; try again shortly.",
-                _ => UNCONFIRMED,
+            let pending = can_leave && code == "hub_leave_pending";
+            let (reason, definition, started) = match (can_leave, code) {
+                (_, "no_join_pending") => (
+                    "No confirmed hub join is waiting, so there is nothing to cancel.",
+                    hub::NOTHING_TO_CANCEL, Started::NO,
+                ),
+                (_, "join_not_cancellable") => (
+                    "The join has already started changing keys or records and can only finish now. Run `ck hub status` to follow it.",
+                    hub::JOIN_NOT_CANCELLABLE, Started::NO,
+                ),
+                (_, "operator_declined") => (
+                    "The join continues: it wasn't confirmed that it's you (the question was declined or closed, or the password was wrong).",
+                    hub::CANCEL_VERIFY_DECLINED, Started::NO,
+                ),
+                (_, "operator_presence_unavailable") => (
+                    not_asked.as_deref().unwrap_or("Nothing was cancelled. Verifying it's you didn't complete."),
+                    hub::CANCEL_VERIFY_UNAVAILABLE, Started::NO,
+                ),
+                (false, "hub_unavailable") => (
+                    "The hub connection isn't ready yet; try again shortly.",
+                    hub::CANCEL_HUB_UNAVAILABLE, Started::NO,
+                ),
+                (true, "hub_not_ready") => (
+                    "The message hub isn't ready yet. Wait a moment and try again.",
+                    hub::CANCEL_HUB_UNAVAILABLE, Started::NO,
+                ),
+                (true, "hub_has_other_members") => (
+                    "This computer can't go back to its own message hub. Check which computers use it and whether this computer is still part of another fleet.",
+                    hub::CANCEL_HUB_HAS_OTHER_MEMBERS, Started::NO,
+                ),
+                (true, "join_report_changed") => (
+                    "The join changed while you were being asked. Run `ck hub join --cancel` again.",
+                    hub::CANCEL_JOIN_CHANGED, Started::NO,
+                ),
+                (true, "hub_move_held") => (
+                    "The message hub is moving. Wait for the move to finish, then try again.",
+                    hub::CANCEL_HUB_MOVE_HELD, Started::NO,
+                ),
+                (true, "hub_leave_pending") => (
+                    "This computer is going back to its own message hub. It continues on its own. Run `ck hub join --cancel` again to check the result.",
+                    hub::CANCEL_PENDING, Started::YES,
+                ),
+                (true, "hub_leave_unavailable") => (
+                    "This version can't bring back this computer's own message hub. Update CortexKit.",
+                    hub::CANCEL_UNAVAILABLE, Started::NO,
+                ),
+                _ => (UNCONFIRMED, hub::CANCEL_UNCONFIRMED, Started::UNKNOWN),
             };
+            let setup_error = refusal
+                .detail
+                .as_ref()
+                .filter(|_| pending)
+                .and_then(|detail| detail["hub_setup_error"].as_str());
+            let exit_code = if pending { TIMEOUT_EXIT_CODE } else { 1 };
             if output.json_output.enabled {
-                let (definition, started) = match code {
-                    "no_join_pending" => (hub::NOTHING_TO_CANCEL, Started::NO),
-                    "join_not_cancellable" => (hub::JOIN_NOT_CANCELLABLE, Started::NO),
-                    "operator_declined" => (hub::CANCEL_VERIFY_DECLINED, Started::NO),
-                    "operator_presence_unavailable" => {
-                        (hub::CANCEL_VERIFY_UNAVAILABLE, Started::NO)
-                    }
-                    "hub_unavailable" => (hub::CANCEL_HUB_UNAVAILABLE, Started::NO),
-                    _ => (hub::CANCEL_UNCONFIRMED, Started::UNKNOWN),
-                };
                 let cause = causes::new(definition).with_started(started);
-                let causes =
-                    hub::preceded_by(cause, hub::relayed(refusal.detail.as_ref(), REGISTRY));
+                let causes = hub::preceded_by(cause, hub::relayed(refusal.detail.as_ref(), module));
+                let mut detail = json!({"causes": causes});
+                if let Some(error) = setup_error {
+                    detail["hub_setup_error"] = json!(error);
+                }
                 let value = output
                     .json_output
-                    .value(&json!({"code": code, "message": reason, "detail": {"causes": causes}}));
+                    .value(&json!({"code": code, "message": reason, "detail": detail}));
                 output_line(output.out, format_args!("{}", format_json_output(&value)?))?;
-            } else if verbose {
+            } else if verbose || pending {
                 output_line(output.err, format_args!("{reason}"))?;
+                if let Some(error) = setup_error {
+                    let error = subc_core::terminal_text::one_line(error);
+                    output_line(output.err, format_args!("{error}"))?;
+                }
             } else {
                 return Err(message(reason));
             }
@@ -788,10 +837,25 @@ pub(super) async fn cancel(
                 let code = terminal_safe_string(code);
                 output_line(output.err, format_args!("Refusal code: {code}"))?;
             }
-            return Err(CkError::RenderedExit { exit_code: 1 });
+            return Err(CkError::RenderedExit { exit_code });
         }
         Err(_) => return Err(message(UNCONFIRMED)),
     };
+    if can_leave {
+        if !result.as_object().is_some_and(serde_json::Map::is_empty) {
+            return Err(message(UNCONFIRMED));
+        }
+        if output.json_output.enabled {
+            let value = output
+                .json_output
+                .value(&json!({"cancelled": true, "hub": "own"}));
+            return output_line(output.out, format_args!("{}", format_json_output(&value)?));
+        }
+        return output_line(
+            output.out,
+            format_args!("Join cancelled. This computer's own message hub is serving again."),
+        );
+    }
     let hub_id = result["hub_id"]
         .as_str()
         .filter(|id| id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()));
@@ -804,7 +868,7 @@ pub(super) async fn cancel(
             .value(&json!({"cancelled": true, "hub_id": hub_id}));
         output_line(output.out, format_args!("{}", format_json_output(&value)?))
     } else {
-        output_line(output.out, format_args!("Hub join cancelled. This computer keeps using its current hub records; run `ck hub status` to check."))
+        output_line(output.out, format_args!("The pending join was forgotten. If `ck hub status` still shows no message hub connected, update CortexKit to get back to this computer's own message hub."))
     }
 }
 

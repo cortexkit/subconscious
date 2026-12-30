@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.83.0
+
+- `permission.setup_inventory` waits up to five seconds for a module that is just restarting, instead of answering that nothing needs a permission.
+- A module's question is found in the word list as one whole sentence, and straight and curly quotes count as the same. Until now no module's question could be shown in another language.
+- `scope.sync` and `scope.apply` check `agent_id` like `on_behalf_of_agent`: 1 to 256 visible ASCII bytes.
+- The catalog serves module tool tags. Registration logs each invalid entry without dropping the other entries or rejecting the module.
+
+## 0.82.6
+
+- Connected Devices can read the approval list after take-over and receive a notice when a person's decision changes it.
+- Report whether the process behind a direct connection is confined to providers declaring `peer-confined/v1`.
+- Keep personal chats separate from managed scopes, and send their stamps only to providers that declare `scope-personal/v1`.
+- When a module is stopped to replace its data, CortexKit ends the programs it carries over a restart and checks that none are still running. A restore waits for the same check. Ordinary stops for an update still keep those programs running.
+- Listen for the kinds of work a module is finishing before restart. A client can end the wait early without asking for a second restart.
+
 ## 0.82.5
 
 - A module can start when its user or workspace file has a setting that this version doesn't know. The service uses the rest, names the unused setting without showing its value, and still refuses unknown settings in new edits through the service.

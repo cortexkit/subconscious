@@ -16,6 +16,7 @@ pub(crate) enum Question {
 pub(crate) struct Confirmation {
     question: Question,
     registry: std::sync::Weak<Registry>,
+    forwarding: std::sync::Weak<ForwardingTable>,
     runtime: Option<std::sync::Weak<crate::config_gate::runtime::RuntimeOwner>>,
     own_keys: OwnKeys,
 }
@@ -32,8 +33,9 @@ impl Confirmation {
             .ok_or(STORE_UNAVAILABLE)?;
         let question = self.question.clone();
         let own_keys = self.own_keys.clone();
+        let forwarding = self.forwarding.clone();
         tokio::task::spawn_blocking(move || {
-            runtime.update_approvers(|store| {
+            let revision = runtime.update_approvers(|store| {
                 if !registry
                     .get_module(ACCOUNT_BRIDGE)
                     .ok()
@@ -45,14 +47,23 @@ impl Confirmation {
                 }
                 match question {
                     Question::Pairing(pairing) => {
-                        store.confirm_approver_pairing(pairing, wall_time_ms())
+                        let now = wall_time_ms();
+                        store
+                            .track_approver_change(now, |store| {
+                                store.confirm_approver_pairing(pairing, now)
+                            })
+                            .map(|((), revision)| revision)
                     }
                     Question::OwnKey(fingerprint) => {
                         own_keys.remember(fingerprint);
-                        Ok(())
+                        Ok(None)
                     }
                 }
-            })
+            })?;
+            if let (Some(forwarding), Some(revision)) = (forwarding.upgrade(), revision) {
+                forwarding.send_approver_changed(&registry, revision);
+            }
+            Ok(())
         })
         .await
         .map_err(|_| STORE_UNAVAILABLE)?
@@ -107,7 +118,7 @@ fn refuse(frame: &Frame, code: &'static str) -> Result<Vec<Frame>, RouterError> 
         TAKE_OVER_FIRST => "Connected Devices must ask for the approval list first.",
         LIST_FULL => "The approval list is full.",
         STORE_UNAVAILABLE => "The approval list cannot be read or written now.",
-        SENDER_NOT_ALLOWED => "This connection can't change the approval list.",
+        SENDER_NOT_ALLOWED => "This connection can't access the approval list.",
         _ => "The approval list request was refused.",
     };
     control_error_frame(frame, code, message).map(|frame| vec![frame])
@@ -130,6 +141,7 @@ impl ControlHandler {
         Confirmation {
             question,
             registry: Arc::downgrade(&self.registry),
+            forwarding: Arc::downgrade(&self.forwarding),
             runtime: self.config_runtime.as_ref().map(Arc::downgrade),
             own_keys: self.approver_own_keys.clone(),
         }
@@ -157,7 +169,7 @@ impl ControlHandler {
             if !handler.approver_sender_allowed(connection) {
                 return refuse(&frame, SENDER_NOT_ALLOWED);
             }
-            if matches!(op.as_str(), OFFER_OP | END_OP)
+            if matches!(op.as_str(), OFFER_OP | END_OP | READ_OP)
                 && !handler
                     .registry
                     .approver_take_over_answered(ACCOUNT_BRIDGE, connection)
@@ -233,6 +245,20 @@ impl ControlHandler {
                             .map(EndReply::new)
                     }),
                 ),
+                READ_OP => reply(
+                    &frame,
+                    read::<ReadRequest>(&frame).and_then(|_| {
+                        runtime.update_approvers(|store| {
+                            if !handler
+                                .registry
+                                .approver_take_over_answered(ACCOUNT_BRIDGE, connection)
+                            {
+                                return Err(TAKE_OVER_FIRST);
+                            }
+                            store.read_approver_view(wall_time_ms())
+                        })
+                    }),
+                ),
                 ANNOUNCED_OP => reply(
                     &frame,
                     read::<AnnouncedRequest>(&frame).and_then(|request| {
@@ -280,19 +306,28 @@ impl ControlHandler {
         };
         let handler = self.clone();
         let reset = tokio::task::spawn_blocking(move || {
-            runtime.update_approvers(|store| {
+            let (reset, revision) = runtime.update_approvers(|store| {
                 if !handler.approver_sender_allowed(connection) {
                     return Err(SENDER_NOT_ALLOWED);
                 }
-                let reset = store.reset_approvers(&previous, computer, wall_time_ms())?;
+                let now = wall_time_ms();
+                let (reset, revision) = store.track_approver_change(now, |store| {
+                    store.reset_approvers(&previous, computer, now)
+                })?;
                 if reset {
                     handler.approver_own_keys.clear();
                     handler
                         .registry
                         .note_approver_reset(ACCOUNT_BRIDGE, connection);
                 }
-                Ok(reset)
-            })
+                Ok((reset, revision))
+            })?;
+            if let Some(revision) = revision {
+                handler
+                    .forwarding
+                    .send_approver_changed(&handler.registry, revision);
+            }
+            Ok::<_, &'static str>(reset)
         })
         .await;
         if matches!(reset, Ok(Ok(true))) {

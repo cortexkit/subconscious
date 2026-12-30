@@ -35,12 +35,16 @@ use super::{
 
 mod follow;
 mod recorder;
+mod stopping;
 #[cfg(test)]
 mod tests;
 mod worker;
 
 pub use follow::{follow, refuse, wait_until_gone, Refusal};
 pub use recorder::{AppState, Outcome, Recorder};
+#[cfg(test)]
+pub(crate) use stopping::request as accept_stop_for_test;
+pub use stopping::{stop_run, STOPPED_SENTENCE};
 pub use worker::{answer_starter, start_worker, Started};
 
 /// How many run files stay.
@@ -128,6 +132,7 @@ struct State {
     prompt_causes: Option<Causes>,
     /// It first has to finish or undo what an earlier command left.
     recovering: bool,
+    can_stop: bool,
     /// This run turned settings protection on.
     protected: bool,
     /// What the person reads about its failure.
@@ -141,11 +146,20 @@ impl UpdateRun {
     /// Start a run in the install at `root`, unless one goes on already. Of two
     /// starts at the same moment, one waits for the other and then finds it.
     pub fn begin(root: &Path) -> Result<Begin, String> {
-        Self::begin_if(root, || true).map(|begun| begun.expect("this start is wanted"))
+        Self::begin_if(root, false, || true).map(|begun| begun.expect("this start is wanted"))
+    }
+
+    /// Begin a run whose installer checks for a stop before it can change anything.
+    pub fn begin_stoppable(root: &Path) -> Result<Begin, String> {
+        Self::begin_if(root, true, || true).map(|begun| begun.expect("this start is wanted"))
     }
 
     /// The same, unless `wanted` says no once it is this start's turn.
-    fn begin_if(root: &Path, wanted: impl FnOnce() -> bool) -> Result<Option<Begin>, String> {
+    fn begin_if(
+        root: &Path,
+        stoppable: bool,
+        wanted: impl FnOnce() -> bool,
+    ) -> Result<Option<Begin>, String> {
         let folder = records::folder(root);
         file_modes::create_private_directory(&folder)?;
         let _starting = lock_starts(&folder)?;
@@ -166,6 +180,8 @@ impl UpdateRun {
             }
         }
         let id = next_id(ids.last().map(String::as_str), Utc::now())?;
+        let can_stop = stoppable && !super::upgrade_backup::recovery_pending(root)?;
+        stopping::initialize(root, &id, can_stop)?;
         let path = records::file(root, &id);
         let file = create_private(&path).map_err(|error| at(&path, error))?;
         subc_os::hold_readable_lock(&file).map_err(|error| at(&path, error))?;
@@ -195,6 +211,7 @@ impl UpdateRun {
                 last_prompt: None,
                 prompt_causes: None,
                 recovering: false,
+                can_stop,
                 protected: false,
                 failure: None,
                 #[cfg(test)]
@@ -281,6 +298,26 @@ impl UpdateRun {
             json!({"component": component, "state": "working", "text": person_text(text),
                 "done_bytes": done, "total_bytes": total}),
         );
+    }
+
+    pub(super) fn waiting(
+        &self,
+        part: &str,
+        module_id: &str,
+        drain: &subc_control::SupervisorDrain,
+    ) {
+        self.write(
+            "waiting",
+            json!({
+                "part": part, "module_id": module_id,
+                "waiting": drain.waiting.as_deref().unwrap_or_default(),
+                "more": drain.more.unwrap_or(0), "ends_in_ms": drain.ends_in_ms,
+            }),
+        );
+    }
+
+    pub(super) fn waiting_over(&self, module_id: &str) {
+        self.write("waiting_over", json!({"module_id": module_id}));
     }
 
     fn done(&self, component: &str, text: &str) {
@@ -373,6 +410,16 @@ impl UpdateRun {
 
     /// The last line, after the summary. Nothing can follow it.
     pub fn end(&self, outcome: &Outcome) {
+        // Without the lock a late stop may be told "accepted" for a run that changed things.
+        // Without the last line, everybody would take the finished run for a cut-off one.
+        let _decision = lock_starts(self.0.path.parent().expect("run folder"))
+            .map_err(|error| self.log(&error));
+        if self.has_ended() {
+            return;
+        }
+        let stopped = self.stop_requested();
+        let cancelled = Outcome::new(1, UpdateRunResult::Stopped);
+        let outcome = if stopped { &cancelled } else { outcome };
         let log_path = self.state().log.as_ref().map(|log| log.path().to_owned());
         self.write(
             "summary",
@@ -389,11 +436,14 @@ impl UpdateRun {
         if self.state().protected {
             upgrade["settings_protection"] = json!({"state": "on"});
         }
-        self.write(
-            "end",
-            json!({"exit_code": outcome.exit_code, "at_ms": now_ms(), "upgrade": upgrade}),
-        );
-        self.state().ended = true;
+        let mut fields =
+            json!({"exit_code": outcome.exit_code, "at_ms": now_ms(), "upgrade": upgrade});
+        if stopped {
+            fields["sentence"] = json!(STOPPED_SENTENCE);
+        }
+        let mut state = self.state();
+        state.can_stop = false;
+        state.ended = state.write("end", fields);
     }
 
     pub fn has_ended(&self) -> bool {
@@ -427,6 +477,10 @@ impl UpdateRun {
     /// End a run that stopped before the engine could say how far it got. `detail` is the
     /// technical cause. A "no" from the person is no error.
     pub fn stop_unfinished(&self, detail: Option<&str>) {
+        if self.stop_requested() {
+            self.end(&Outcome::new(1, UpdateRunResult::Stopped));
+            return;
+        }
         match self.last_prompt() {
             Some(PromptEvent::NotApproved) => {
                 if let Some(detail) = detail {
@@ -616,17 +670,19 @@ impl UpdateRun {
 }
 
 impl State {
-    fn write(&mut self, kind: &str, mut fields: Value) {
+    fn write(&mut self, kind: &str, mut fields: Value) -> bool {
         if self.ended {
-            return;
+            return false;
         }
         let seq = self.seq + 1;
         envelope(&mut fields, kind, seq);
+        fields["can_stop"] = json!(self.can_stop);
         let line = line(fields);
         match self.file.write_all(&line).and_then(|()| self.file.flush()) {
             Ok(()) => {
                 self.seq = seq;
                 self.written += line.len() as u64;
+                true
             }
             // The update goes on without this line, for example on a full disk.
             // A half-written one must not damage the next.
@@ -636,6 +692,7 @@ impl State {
                 if let Some(log) = self.log.as_mut() {
                     let _ = log.line(&format!("could not write to the run file: {error}"));
                 }
+                false
             }
         }
     }
@@ -683,9 +740,12 @@ pub fn running_sentence() -> &'static str {
 
 /// The start of a run, for one process at a time.
 fn lock_starts(folder: &Path) -> Result<File, String> {
+    lock_decisions(folder, Instant::now() + START_LIMIT)
+}
+
+fn lock_decisions(folder: &Path, deadline: Instant) -> Result<File, String> {
     let path = folder.join(".lock");
     let file = super::install_lock::open_lock_file(&path)?;
-    let deadline = Instant::now() + START_LIMIT;
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(file),
@@ -743,6 +803,7 @@ fn create_private(path: &Path) -> io::Result<File> {
 }
 
 fn remove(root: &Path, id: &str) {
+    let _ = fs::remove_file(stopping::decision_path(root, id));
     if let Err(error) = fs::remove_file(records::file(root, id)) {
         tracing::debug!(%error, id, "could not remove an old run file");
     }

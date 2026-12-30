@@ -611,7 +611,9 @@ Guaranteed:
   version 2.
 - A refusal the daemon authors carries an `ErrorBody` with a stable `code`.
 - `module_reloading`, `unknown_channel`, `stale_route_epoch` and trusted
-  `route_busy` on a data-plane request mean the module did not receive it.
+  `route_busy` on a data-plane request mean the module did not receive it, if the
+  daemon wrote the error (its frame carries the daemon-origin flag). A module can
+  answer with the same code after it has started the work; that proves nothing.
 - The credit-wait guarantee is per connection only if every route on that
   connection opted in. Other reader waits (including module queue sends,
   control operations and client reply sends) retain their existing behavior.

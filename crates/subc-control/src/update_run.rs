@@ -32,6 +32,8 @@ open_string_enum! {
         /// Some parts are updated and others aren't.
         Partly => "partly",
         NothingChanged => "nothing_changed",
+        /// The person stopped the run before it made any changes.
+        Stopped => "stopped",
         Failed => "failed",
     }
 }
@@ -65,10 +67,13 @@ pub struct UpdateRun {
     /// Later runs have greater ids, also when the clock was set back.
     pub run_id: String,
     pub state: UpdateRunState,
+    /// Whether a running update still accepts a stop request.
+    #[serde(default)]
+    pub can_stop: bool,
     /// Null until the run is finished, and for an interrupted one.
     #[serde(deserialize_with = "required_option")]
     pub result: Option<UpdateRunResult>,
-    /// Why nothing changed: `up_to_date`, `not_approved`, or
+    /// Why nothing changed: `up_to_date`, `not_approved`, `stopped`, or
     /// `app_needs_newer_system` if the only update was a version of the app
     /// that can't run on this computer. Null otherwise.
     #[serde(deserialize_with = "required_option")]
@@ -92,6 +97,7 @@ impl UpdateRun {
         Self {
             run_id: run_id.into(),
             state: UpdateRunState::Running,
+            can_stop: false,
             result: None,
             reason: None,
             plan_digest: None,
@@ -135,7 +141,7 @@ mod tests {
     fn a_run_has_every_member_and_keeps_what_newer_writers_add() {
         let running = json!({"run_id": "20261222T160000Z-4f9a", "state": "running",
             "result": null, "reason": null, "plan_digest": null, "started_at_ms": null,
-            "finished_at_ms": null, "error": null});
+            "finished_at_ms": null, "error": null, "can_stop": false});
         let run = UpdateRun::running("20261222T160000Z-4f9a");
         assert_eq!(serde_json::to_value(&run).unwrap(), running);
         assert_eq!(
@@ -158,5 +164,16 @@ mod tests {
                 "{member}"
             );
         }
+    }
+
+    #[test]
+    fn older_runs_cannot_be_stopped_and_stopped_is_a_known_result() {
+        let mut old = serde_json::to_value(UpdateRun::running("old")).unwrap();
+        old.as_object_mut().unwrap().remove("can_stop");
+        assert!(!serde_json::from_value::<UpdateRun>(old).unwrap().can_stop);
+        assert_eq!(
+            serde_json::from_value::<UpdateRunResult>(json!("stopped")).unwrap(),
+            UpdateRunResult::Stopped,
+        );
     }
 }

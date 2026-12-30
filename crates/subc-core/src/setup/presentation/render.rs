@@ -1087,7 +1087,16 @@ impl TerminalSession {
                 .expect("setup renderer lock poisoned")
                 .handle(event);
         });
-        listen(sink)
+        let scope = listen(sink);
+        if io::stdin().is_terminal() && io::stdout().is_terminal() {
+            scope.with_drain_input(super::DrainInput::Plain(
+                self.choice_input
+                    .as_ref()
+                    .map(|input| Arc::clone(&input.stopped)),
+            ))
+        } else {
+            scope
+        }
     }
 
     pub fn important(&self, line: &str) {

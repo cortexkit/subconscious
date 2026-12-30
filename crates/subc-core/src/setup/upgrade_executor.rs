@@ -153,6 +153,11 @@ pub enum RollbackDecision {
 }
 
 pub trait UpgradeExecutionBackend {
+    /// A part with a pre-placement refusal has no remaining steps to run.
+    fn defer_unchanged_part(&self, _target: UpgradeTarget) -> bool {
+        false
+    }
+
     fn module_left_stopped(&self, _target: UpgradeTarget) -> bool {
         false
     }
@@ -243,12 +248,12 @@ pub trait UpgradeExecutionBackend {
         Err("Plexus catalog placement is not implemented by this backend".into())
     }
     fn initiate_module_restart(&mut self, target: UpgradeTarget) -> Result<String, String>;
-    /// `say` takes a sentence for the person while the wait goes on.
+    /// `say` takes observations for the person while the wait goes on.
     fn poll_module_restart_completion(
         &mut self,
         target: UpgradeTarget,
         completion_timeout: Duration,
-        say: &mut dyn FnMut(String),
+        say: &mut dyn FnMut(ck_ui::upgrade::StageStatus),
     ) -> Result<String, String>;
     fn restart_daemon_via_service_manager(
         &mut self,
@@ -340,6 +345,12 @@ fn run_operations<B: UpgradeExecutionBackend>(
     let mut deferred = Vec::new();
     let mut skipped_menu = None;
     for operation in &plan.operations {
+        if operation
+            .target()
+            .is_some_and(|target| backend.defer_unchanged_part(target))
+        {
+            continue;
+        }
         if let Some((target, left)) = replaced_target(operation)
             .and_then(|target| Some((target, backend.needs_approval(target)?)))
         {
@@ -544,6 +555,14 @@ fn run_operations<B: UpgradeExecutionBackend>(
                     stage,
                     detail,
                 });
+            }
+            Err(reason) if backend.defer_unchanged_part(target) => {
+                report.evidence.push(UpgradeEvidence {
+                    target,
+                    stage,
+                    detail: format!("{FAILED}{reason}"),
+                });
+                deferred.push((target, stage, reason));
             }
             Err(reason) if backend.module_control_stopped() => {
                 if let Some(undone) = backend.undo_unstarted() {
@@ -1058,7 +1077,7 @@ mod tests {
             &mut self,
             _target: UpgradeTarget,
             completion_timeout: Duration,
-            _say: &mut dyn FnMut(String),
+            _say: &mut dyn FnMut(ck_ui::upgrade::StageStatus),
         ) -> Result<String, String> {
             // The completion budget must exceed the drain: a restart is the
             // drain plus the module's own startup.

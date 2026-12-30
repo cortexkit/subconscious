@@ -411,6 +411,7 @@ async fn finish_registry(
     calls: &mut impl ModuleCalls,
     json: bool,
     starting: impl FnOnce(),
+    before_change: impl FnOnce() -> bool,
 ) -> Option<HubStep> {
     let status = calls
         .call(REGISTRY_MODULE, REGISTRY_STATUS, json!({}))
@@ -423,6 +424,9 @@ async fn finish_registry(
     starting();
     if let Err(error) = wait_for_hub(calls).await {
         return Some(report(Err(error), json, true));
+    }
+    if !before_change() {
+        return None;
     }
     Some(match enable_registry_unasked(calls, json).await {
         Ok(result) => report(result, json, true),
@@ -467,11 +471,22 @@ pub(super) enum HubStep {
     Failed { message: String },
 }
 
+#[cfg(test)]
 async fn automatic_hub(
     calls: &mut impl ModuleCalls,
     devices_installed: bool,
     json: bool,
     starting: impl FnOnce(),
+) -> Option<HubStep> {
+    automatic_hub_guarded(calls, devices_installed, json, starting, || true).await
+}
+
+async fn automatic_hub_guarded(
+    calls: &mut impl ModuleCalls,
+    devices_installed: bool,
+    json: bool,
+    starting: impl FnOnce(),
+    before_change: impl FnOnce() -> bool,
 ) -> Option<HubStep> {
     let body = match read_devices(calls).await {
         Ok(body) => body,
@@ -488,7 +503,7 @@ async fn automatic_hub(
     };
     match hub {
         Hub::Missing => {}
-        Hub::ThisComputer => return finish_registry(calls, json, starting).await,
+        Hub::ThisComputer => return finish_registry(calls, json, starting, before_change).await,
         _ => return None,
     }
     let health = match calls.hub_health().await {
@@ -502,6 +517,9 @@ async fn automatic_hub(
         return None;
     }
     starting();
+    if !before_change() {
+        return None;
+    }
     Some(report(make_first_hub(calls, hub).await, json, true))
 }
 
@@ -676,6 +694,25 @@ pub(super) async fn run_automatic_with(
     json: bool,
     starting: impl FnOnce(),
 ) -> Option<HubStep> {
+    run_automatic_guarded(
+        subc,
+        bus_installed,
+        devices_installed,
+        json,
+        starting,
+        || true,
+    )
+    .await
+}
+
+pub(super) async fn run_automatic_guarded(
+    subc: Option<&Path>,
+    bus_installed: bool,
+    devices_installed: bool,
+    json: bool,
+    starting: impl FnOnce(),
+    mut before_change: impl FnMut() -> bool,
+) -> Option<HubStep> {
     if !bus_installed {
         return Some(skip(BUS_NOT_INSTALLED, json));
     }
@@ -688,9 +725,12 @@ pub(super) async fn run_automatic_with(
             return None;
         }
         // From here on the computer is what Connected Devices says.
+        if !before_change() {
+            return None;
+        }
         setup::remember_computer(SetupComputer::First);
     }
-    automatic_hub(&mut calls, devices_installed, json, starting).await
+    automatic_hub_guarded(&mut calls, devices_installed, json, starting, before_change).await
 }
 
 #[cfg(test)]

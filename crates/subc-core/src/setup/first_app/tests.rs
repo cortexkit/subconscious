@@ -9,8 +9,9 @@ use std::{io::Write as _, process::Command};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
 const VERSION: &str = "1.2.3";
-const TARGETS: [AlphaTarget; 3] = [
+const TARGETS: [AlphaTarget; 4] = [
     AlphaTarget::DarwinArm64,
+    AlphaTarget::DarwinX64,
     AlphaTarget::LinuxX64,
     AlphaTarget::WindowsX64,
 ];
@@ -33,7 +34,7 @@ fn layout(target: AlphaTarget) -> Vec<Entry> {
         (name.to_owned(), mode, bytes)
     };
     match target {
-        AlphaTarget::DarwinArm64 => {
+        AlphaTarget::DarwinArm64 | AlphaTarget::DarwinX64 => {
             let mut files = vec![
                 ("Contents".into(), FOLDER, Vec::new()),
                 entry("Contents/Info.plist", 0o644),
@@ -65,7 +66,7 @@ fn layout(target: AlphaTarget) -> Vec<Entry> {
 fn zip(target: AlphaTarget, entries: &[Entry]) -> Vec<u8> {
     let mut zip = ZipWriter::new(io::Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    let prefix = if target == AlphaTarget::DarwinArm64 {
+    let prefix = if target.is_macos() {
         // What the Mac archiver adds beside the app for extended attributes.
         zip.start_file("__MACOSX/._Alfonso.app", options).unwrap();
         zip.write_all(b"attributes").unwrap();

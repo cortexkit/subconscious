@@ -46,6 +46,8 @@ export interface ScopeAttributes {
   flow_code_hash?: string | null;
   flow_install_id?: string | null;
   run_id?: string | null;
+  /** Only true marks a personal chat; omit for a managed scope. */
+  personal?: true;
 }
 
 export interface ScopeParent {
@@ -150,7 +152,8 @@ export function scopeRecordWire(record: ScopeRecord): object {
   if (record.billed_to_parent !== undefined && typeof record.billed_to_parent !== "boolean") throw new TypeError("billed_to_parent must be a boolean");
   if (record.root_key != null && record.project_id == null) throw new TypeError("root_key requires project_id");
   const attributes = record.attributes ?? {};
-  fields(attributes, ["federated", "agent_id", "on_behalf_of_agent", "delegates", "flow_id", "flow_version", "flow_code_hash", "flow_install_id", "run_id"]);
+  fields(attributes, ["federated", "agent_id", "on_behalf_of_agent", "delegates", "flow_id", "flow_version", "flow_code_hash", "flow_install_id", "run_id", "personal"]);
+  if (attributes.personal !== undefined && attributes.personal !== true) throw new TypeError("attributes.personal must be true or absent");
   const wireAttributes = {
     federated: attributes.federated == null ? undefined : federatedWire(attributes.federated),
     agent_id: attributes.agent_id ?? undefined,
@@ -161,6 +164,7 @@ export function scopeRecordWire(record: ScopeRecord): object {
     flow_code_hash: attributes.flow_code_hash ?? undefined,
     flow_install_id: attributes.flow_install_id ?? undefined,
     run_id: attributes.run_id ?? undefined,
+    personal: attributes.personal,
   };
   const parent = record.parent;
   if (parent) fields(parent, ["owner", "scope_ref", "scope_epoch"]);

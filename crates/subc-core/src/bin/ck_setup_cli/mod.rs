@@ -51,12 +51,13 @@ usage:
 
   Components: aft, mc, insula, claustrum, account, synapse, fusiform, cingulate,
   entorhinal, astrocyte, striatum, broca, cerebellum, plexus, basal,
-  callosum, thalamus, prefrontal, occipital, colliculus, engram, alfonso-desktop.
+  callosum, thalamus, prefrontal, occipital, colliculus, engram, motor, alfonso-desktop.
 
-  Bare setup installs CortexKit and all available components. The plan with
+  Bare setup installs CortexKit and the available standard components. The plan with
   --verbose says why a component was left out. Explicit picks also install their
   needs: for example, ck setup --with basal adds cingulate and entorhinal (and
   their needs).
+  Add Remote Builds with ck setup motor or select it in ck setup --choose.
   Setup always includes Credential Vault and CortexKit account.
   On a computer with a desktop, bare setup also asks whether to install the
   Alfonso app. --yes includes it; without a terminal it's left out. After a No,
@@ -149,6 +150,11 @@ async fn setup_command_inner(
     if let Some(old) = unsupported_macos(request) {
         return Err(CkError::rejected(old.for_setup()));
     }
+    let checked_index =
+        setup::intel_setup_preflight(request).map_err(|error| CkError::Rejected {
+            message: error.sentence().into_owned(),
+            code: Some(error.code().into()),
+        })?;
     if installs(request) {
         machine_cli::refuse_if_held(connection).await?;
     }
@@ -197,6 +203,7 @@ async fn setup_command_inner(
                     connection,
                     level,
                     expected_archive: None,
+                    checked_index: checked_index.as_ref(),
                     updated: updated.as_ref(),
                     chosen: Some(&mut chosen),
                     fresh_start: Some(&mut fresh_start),
@@ -392,6 +399,7 @@ struct SetupRunOptions<'a> {
     connection: Option<&'a Path>,
     level: Option<SafetyLevel>,
     expected_archive: Option<&'a str>,
+    checked_index: Option<&'a setup::SignedIndex>,
     /// Set for the run after an update. It doesn't offer another one.
     updated: Option<&'a update_first::Updated>,
     /// Where a checklist run leaves its answer for the run after an update.
@@ -415,6 +423,7 @@ async fn run_setup(
         connection,
         level,
         expected_archive,
+        checked_index,
         updated,
         chosen,
         fresh_start,
@@ -518,7 +527,12 @@ async fn run_setup(
             stream,
             env!("CARGO_BIN_NAME") == "ck-under-test",
         ),
-        (None, _) => setup::SetupBackend::current_for_request(program, request, connection),
+        (None, _) => setup::SetupBackend::current_for_request_with_index(
+            program,
+            request,
+            connection,
+            checked_index,
+        ),
         (Some(_), None) => unreachable!("only stream setup parses an expected archive"),
     };
     if let Err(error) = &backend {
@@ -572,6 +586,7 @@ async fn run_setup(
                 connection,
                 level,
                 expected_archive,
+                checked_index,
                 updated: Some(&update),
                 chosen: None,
                 fresh_start: None,
@@ -653,6 +668,7 @@ async fn run_setup(
                     connection,
                     level,
                     expected_archive,
+                    checked_index,
                     updated: Some(&update),
                     chosen: None,
                     fresh_start: None,
@@ -941,6 +957,7 @@ async fn run_setup(
             ..app_offer::Told::default()
         };
         app_offer::say_what_is_missing(session, connection, request, &app, told).await;
+        setup::report_engine_omission(&observed, request);
         presentation::emit(SetupEvent::Summary { settings_path });
         return session
             .check()
@@ -955,6 +972,7 @@ async fn run_setup(
         backend
             .print_proposed_diffs(&plan, request)
             .map_err(CkError::Message)?;
+        setup::report_engine_omission(&observed, request);
         presentation::emit(SetupEvent::Summary { settings_path });
         return session
             .check()
@@ -1159,6 +1177,7 @@ async fn run_setup(
         sign_in: computer == Some(setup::SetupComputer::Additional),
     };
     app_offer::say_what_is_missing(session, connection, request, &app, told).await;
+    setup::report_engine_omission(&observed, request);
     newer_parts::say_if_newer(release_recheck).await;
     presentation::emit(SetupEvent::Summary { settings_path });
     session

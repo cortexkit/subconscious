@@ -2,6 +2,29 @@
 
 use super::*;
 
+/// An ack-only binding carries no route: the call's effect is applied on a
+/// separate transport, so it must not write to the provider route.
+#[derive(Debug, Clone)]
+pub(super) enum ToolBinding {
+    Forward(ForwardBinding),
+    AckOnly {
+        owner: ProviderTool,
+        acks: Arc<AtomicU64>,
+    },
+}
+
+impl ToolBinding {
+    pub(super) fn ack_only(module_id: &str, bare_name: &str, acks: Arc<AtomicU64>) -> Self {
+        Self::AckOnly {
+            owner: ProviderTool {
+                module_id: module_id.to_owned(),
+                bare_name: bare_name.to_owned(),
+            },
+            acks,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct ProviderTool {
     pub(super) module_id: String,
@@ -95,13 +118,14 @@ impl SessionState {
 
     #[cfg(test)]
     pub(super) fn replace_inner(&self, next: SessionInner) -> bool {
-        self.replace_inner_keeping(next, |_, _| false)
+        self.replace_inner_keeping(next, |_, _| false, |_| true)
     }
 
     pub(super) fn replace_inner_keeping(
         &self,
         mut next: SessionInner,
         keep_owner: impl Fn(&str, &ProviderTool) -> bool,
+        keep_ack: impl Fn(&ProviderTool) -> bool,
     ) -> bool {
         let mut inner = self.write_inner();
         let changed = inner.surface_mode != next.surface_mode || inner.tools != next.tools;
@@ -137,9 +161,12 @@ impl SessionState {
         }
 
         // Old tool lists can still use an inert acknowledgement. Retain the
-        // ack-only binding without advertising it or keeping a provider route.
+        // ack-only binding without advertising it or keeping a provider route,
+        // unless its provider now marks the tool as a duplicate of the host's.
         for (name, binding) in &inner.bindings {
-            if matches!(binding, ToolBinding::AckOnly { .. }) && !next.bindings.contains_key(name) {
+            if matches!(binding, ToolBinding::AckOnly { owner, .. } if keep_ack(owner))
+                && !next.bindings.contains_key(name)
+            {
                 next.bindings.insert(name.clone(), binding.clone());
             }
         }

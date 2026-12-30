@@ -125,6 +125,19 @@ impl From<LoginStartPolicy> for StateChanges {
 }
 
 impl Stack {
+    pub(crate) fn carrying_modules(
+        &self,
+        modules: &std::collections::BTreeSet<String>,
+    ) -> Result<std::collections::BTreeSet<String>, String> {
+        let mut carrying = std::collections::BTreeSet::new();
+        for module in modules {
+            if crate::setup::carries_helpers(&self.config, module)? {
+                carrying.insert(module.clone());
+            }
+        }
+        Ok(carrying)
+    }
+
     pub fn current(connection: Option<&Path>) -> Result<Self, String> {
         let root = setup::data_directory()?;
         let platform = RuntimePlatform::current();
@@ -483,6 +496,36 @@ pub struct LockedStack<'a> {
 }
 
 impl LockedStack<'_> {
+    pub(crate) fn stop_helpers_for_undo(
+        &self,
+        modules: &std::collections::BTreeSet<String>,
+    ) -> Result<(), String> {
+        if modules.is_empty()
+            || crate::setup::owner_control::stop_helpers_for_undo(
+                self.stack.connection.as_deref(),
+                modules,
+            )?
+        {
+            return Ok(());
+        }
+        let first = modules.first().expect("at least one module needs proof");
+        let refuse = crate::setup::owner_control::undo_helpers_unproven;
+        let run = subc_daemon::daemon_config::daemon_run_dir().map_err(|_| refuse(first))?;
+        let record = run.join("live-children.json");
+        if subc_daemon::live_children_quarantine_reason(&record).is_some() {
+            return Err(refuse(first));
+        }
+        let roster = subc_daemon::read_live_children_roster(&record)
+            .ok()
+            .flatten()
+            .ok_or_else(|| refuse(first))?;
+        for module in modules {
+            if !host::record_proves_module_ended(&roster, module) {
+                return Err(refuse(module));
+            }
+        }
+        Ok(())
+    }
     pub fn stop(
         &self,
         timeout: Duration,

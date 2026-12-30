@@ -17,7 +17,10 @@ impl ControlHandler {
         self
     }
 
-    pub(super) fn handle_updates_status(&self, frame: Frame) -> Result<Vec<Frame>, RouterError> {
+    pub(super) async fn handle_updates_status(
+        &self,
+        frame: Frame,
+    ) -> Result<Vec<Frame>, RouterError> {
         let Ok(request) = serde_json::from_slice::<UpdatesStatusRequest>(&frame.body) else {
             return Ok(vec![control_error_frame(
                 &frame,
@@ -27,7 +30,7 @@ impl ControlHandler {
         };
         Ok(vec![control_response_body_frame(
             &frame,
-            &self.updates.status(request.refresh),
+            &self.updates.status_with_current_run(request.refresh).await,
             UpdatesStatusRequest::OP,
         )?])
     }

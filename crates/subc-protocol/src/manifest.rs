@@ -22,6 +22,8 @@ pub use crate::provider_declarations::{
     validate_hello_provider_declarations, ProviderDeclarationsError,
 };
 
+mod tool_tags;
+
 /// Maximum compact JSON size of the complete per-role declaration map.
 pub const MAX_ROLE_DECLARATIONS_BYTES: usize = 16_384;
 
@@ -251,6 +253,10 @@ pub struct ModuleManifest {
     /// Absence preserves legacy bytes, and older daemons silently drop the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hooks: Option<ModuleHooks>,
+    /// Capability tags keyed by the names of this module's tools. Readers drop
+    /// invalid entries individually; the tags are discovery hints, not authority.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_tags: BTreeMap<String, Vec<String>>,
 }
 
 /// Incrementally constructs a [`ModuleManifest`] without fabricating absent facts.
@@ -286,6 +292,7 @@ pub struct ModuleManifestBuilder {
     role_declarations: BTreeMap<String, serde_json::Map<String, Value>>,
     provider_declarations: Option<ProviderDeclarations>,
     hooks: Option<ModuleHooks>,
+    tool_tags: BTreeMap<String, Vec<String>>,
 }
 
 impl ModuleManifest {
@@ -331,6 +338,7 @@ impl ModuleManifest {
             role_declarations: BTreeMap::new(),
             provider_declarations: None,
             hooks: None,
+            tool_tags: BTreeMap::new(),
         }
     }
 
@@ -348,6 +356,15 @@ impl ModuleManifest {
                     .any(|op| op.name == name && op.kind == ManagementOperationKind::Query),
                 _ => false,
             })
+    }
+
+    /// Reports entries dropped from the raw `tool_tags` member, for registration logs.
+    /// The reasons describe the error without including tag values.
+    pub fn rejected_tool_tags<'a>(
+        &'a self,
+        raw: Option<&'a Value>,
+    ) -> impl Iterator<Item = (&'a str, &'static str)> + 'a {
+        tool_tags::entries(self, raw).filter_map(|(name, tags)| Some((name, tags.err()?)))
     }
 }
 
@@ -584,6 +601,12 @@ impl ModuleManifestBuilder {
         self
     }
 
+    /// Declares capability tags by bare tool name.
+    pub fn tool_tags(mut self, tool_tags: BTreeMap<String, Vec<String>>) -> Self {
+        self.tool_tags = tool_tags;
+        self
+    }
+
     /// Finishes the manifest.
     pub fn build(self) -> ModuleManifest {
         ModuleManifest {
@@ -617,6 +640,7 @@ impl ModuleManifestBuilder {
             role_declarations: self.role_declarations,
             provider_declarations: self.provider_declarations,
             hooks: self.hooks,
+            tool_tags: self.tool_tags,
         }
     }
 }
@@ -705,6 +729,8 @@ struct ModuleManifestWire {
     provider_declarations: Option<ProviderDeclarations>,
     #[serde(default, deserialize_with = "crate::hooks::deserialize_present")]
     hooks: Option<ModuleHooks>,
+    #[serde(default)]
+    tool_tags: Option<Value>,
 }
 
 impl<'de> Deserialize<'de> for ModuleManifest {
@@ -778,6 +804,14 @@ impl<'de> Deserialize<'de> for ModuleManifest {
             .provider_declarations(wire.provider_declarations)
             .hooks(wire.hooks)
             .build();
+        manifest.tool_tags = tool_tags::entries(&manifest, wire.tool_tags.as_ref())
+            .filter_map(|(name, tags)| {
+                Some((
+                    name.to_owned(),
+                    tags.ok()?.into_iter().map(str::to_owned).collect(),
+                ))
+            })
+            .collect();
         manifest
             .validate_operation_payload()
             .map_err(D::Error::custom)?;

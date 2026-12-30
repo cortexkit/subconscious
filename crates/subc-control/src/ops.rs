@@ -19,6 +19,7 @@ pub const ROUTE_CLOSED: &str = "route.closed";
 pub const SUPERVISOR_LIST: &str = "supervisor.list";
 pub const SUPERVISOR_AUTHORIZE_MODULE_CONTROL: &str = "supervisor.authorize_module_control";
 pub const SUPERVISOR_RESTART: &str = "supervisor.restart";
+pub const SUPERVISOR_DRAIN_NOW: &str = "supervisor.drain_now";
 pub const SUPERVISOR_SWAP: &str = "supervisor.swap";
 pub const SUPERVISOR_RELOAD: &str = "supervisor.reload";
 pub const SUPERVISOR_RESCAN: &str = "supervisor.rescan";

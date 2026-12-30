@@ -397,6 +397,8 @@ async fn daemon_shutdown_v2_does_not_wait_on_a_primary_in_an_accepting_restart()
             WAITER,
             rig.waiter.ctx.connection_id,
             RouteCloseReason::Restart,
+            Instant::now(),
+            Duration::from_secs(600),
         )
         .unwrap()
         .unwrap();

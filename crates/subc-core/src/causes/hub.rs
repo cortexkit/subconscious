@@ -39,7 +39,12 @@ definitions! {
     VERIFY_NO_PRESENCE, "hub_verify_no_presence", PERMISSION, "The verification question could not be shown. Unlock the screen and try again there.";
     VERIFY_ROOT_USER, "hub_verify_root_user", PERMISSION, "The service is running as the administrator account and cannot verify you. Let it run under your own account.";
     VERIFY_TIMED_OUT, "hub_verify_timed_out", PERMISSION, "Nobody answered the verification question. Try again and answer it at this computer.";
+    CANCEL_HUB_HAS_OTHER_MEMBERS, "cancel_hub_has_other_members", SETTINGS, "This computer cannot go back to its own message hub. Check which computers use it and whether this computer is still part of another fleet.";
+    CANCEL_HUB_MOVE_HELD, "cancel_hub_move_held", WAIT, "The message hub is moving. Wait for the move to finish, then try again.";
     CANCEL_HUB_UNAVAILABLE, "cancel_hub_unavailable", CONNECTION, "The hub connection was not ready for cancellation. Wait a moment and try again.";
+    CANCEL_JOIN_CHANGED, "cancel_join_changed", WAIT, "The join changed while you were being asked. Run `ck hub join --cancel` again.";
+    CANCEL_PENDING, "cancel_pending", WAIT, "This computer is going back to its own message hub. Run `ck hub join --cancel` again to check the result.";
+    CANCEL_UNAVAILABLE, "cancel_unavailable", UPDATE, "This version cannot bring back this computer's own message hub. Update CortexKit.";
     CANCEL_UNCONFIRMED, "cancel_unconfirmed", CONNECTION, "The cancellation could not be confirmed. Check the hub status before retrying.";
     CANCEL_VERIFY_DECLINED, "cancel_verify_declined", PERMISSION, "Verification did not approve cancelling the join. Try again when you can verify.";
     CANCEL_VERIFY_UNAVAILABLE, "cancel_verify_unavailable", PERMISSION, "Verification could not be completed to cancel the join. Try again when you are at this computer.";

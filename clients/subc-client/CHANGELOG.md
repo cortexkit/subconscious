@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.32.3
+
+- Add `discoverConnectionFile` with typed discovery errors. `SubcClient.connect({})` can now find the local service without a connection-file path.
+
 ## 0.32.2
 
 - A restore's status has `backup_made_at_ms`, the time of the backup that comes back.

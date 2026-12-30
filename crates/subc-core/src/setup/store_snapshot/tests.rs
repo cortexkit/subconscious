@@ -238,9 +238,9 @@ fn vacuum_writes_to_a_precreated_owner_only_windows_file() {
     let source = dir.join("source.db");
     let output = dir.join("snapshot.db");
     drop(create_db(&source));
-    let reader = open_store_reader(&source).unwrap();
+    let mut reader = open_store_reader(&source).unwrap();
 
-    vacuum_into(&source, &reader, &output).unwrap();
+    vacuum_into(&source, &mut reader, &output, None).unwrap();
 
     subc_os::windows_acl::verify_owner_only(&File::open(&output).unwrap()).unwrap();
     let snapshot = open_store_reader(&output).unwrap();

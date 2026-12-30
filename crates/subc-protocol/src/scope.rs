@@ -26,6 +26,9 @@ pub use authorize::{
 /// A reader declares this only after implementing the federated provider rules.
 pub const SCOPE_FEDERATED_CAPABILITY: &str = "scope-federated/v1";
 
+/// A provider handles the personal chat without managed authority or billing.
+pub const SCOPE_PERSONAL_CAPABILITY: &str = "scope-personal/v1";
+
 /// Advertised by a daemon that accepts the federated scope members added in
 /// 0.37.4 (`origin_principal`, `peer_box_id`, `project`, a run's `run_id`, a
 /// flow's `agent_id`, the `app` peer class) in `scope.sync` and `scope.apply`,
@@ -245,7 +248,8 @@ pub const SCOPE_SERVED_BY_CAPABILITY: &str = "scope-served-by/v1";
 /// list (by default the module that owns agent sessions) may set them; a scope
 /// owned by any other module must leave them empty.
 /// The separate `federated` object is restricted to the configured federated
-/// owner instead, and never confers local-agent authority.
+/// owner instead, and never confers local-agent authority. Only a configured
+/// personal scope owner may set `personal`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -323,6 +327,13 @@ pub struct ScopeAttributes {
     /// A worker run binds only to a target providing [`WORKER_RUNS_CAPABILITY`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    /// `Some(true)` marks a personal chat. Absence means a managed scope.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_personal"
+    )]
+    pub personal: Option<bool>,
 }
 
 impl ScopeAttributes {
@@ -384,6 +395,12 @@ impl ScopeAttributes {
         self
     }
 
+    #[must_use]
+    pub fn with_personal(mut self, personal: bool) -> Self {
+        self.personal = personal.then_some(true);
+        self
+    }
+
     pub fn is_empty(&self) -> bool {
         self.federated.is_none()
             && self.agent_id.is_none()
@@ -394,7 +411,26 @@ impl ScopeAttributes {
             && self.flow_code_hash.is_none()
             && self.flow_install_id.is_none()
             && self.run_id.is_none()
+            && self.personal.is_none()
     }
+}
+
+fn deserialize_personal<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(deserializer).map(Some)
+}
+
+fn deserialize_record_attributes<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<ScopeAttributes, D::Error> {
+    let attributes = ScopeAttributes::deserialize(deserializer)?;
+    if attributes.personal == Some(false) {
+        return Err(serde::de::Error::custom(
+            "attributes.personal must be true or absent",
+        ));
+    }
+    Ok(attributes)
 }
 
 /// Check a flow id using the shared opaque-token rule: 1–256 printable,
@@ -437,6 +473,11 @@ pub fn validate_flow_install_id(
 /// `0x21`–`0x7E`. Errors name `run_id`.
 pub fn validate_run_id(run_id: &str) -> Result<(), crate::tool_call::OpaqueFieldError> {
     crate::tool_call::validate_opaque_field("run_id", run_id)
+}
+
+/// Check a scope's `agent_id`: an opaque token, like the ids beside it.
+pub fn validate_agent_id(agent: &str) -> Result<(), crate::tool_call::OpaqueFieldError> {
+    crate::tool_call::validate_opaque_field("agent_id", agent)
 }
 
 /// Check attribution using the agent token rule: 1–256 printable, non-space
@@ -558,7 +599,11 @@ pub struct ScopeRecord {
     pub child_owners: Vec<Principal>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carriers: Vec<ScopeCarrier>,
-    #[serde(default, skip_serializing_if = "ScopeAttributes::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "ScopeAttributes::is_empty",
+        deserialize_with = "deserialize_record_attributes"
+    )]
     pub attributes: ScopeAttributes,
 }
 

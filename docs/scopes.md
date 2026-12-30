@@ -322,9 +322,9 @@ the opener, else the stamp, else absent. The independent `scope-workdir/v1` gate
 on both stamp members is unchanged; declaring `bind-no-project/v1` does not enable
 those stamp members.
 
-`on_behalf_of_agent` uses the Fonso token rule: 1–256 printable, non-space ASCII bytes
-(`0x21`–`0x7E`). Malformed tokens refuse the whole sync or apply as `invalid_control_body`.
-It is mutually exclusive with `agent_id`, `delegates: true` and `flow_id`. Conflicting
+`agent_id` and `on_behalf_of_agent` use the Fonso token rule: 1–256 printable, non-space ASCII
+bytes (`0x21`–`0x7E`). Malformed tokens refuse the whole sync or apply as `invalid_control_body`.
+`on_behalf_of_agent` is mutually exclusive with `agent_id`, `delegates: true` and `flow_id`. Conflicting
 combinations refuse that record in sync or apply as `scope_attribute_not_permitted`. It may
 accompany `run_id`, which makes the record a *worker run* (see "Fonso-run identity" below).
 Adding, changing or removing attribution within
@@ -346,6 +346,38 @@ is the run's only identity.
 Bounds: at most 10,000 live scopes per owner and 4 KiB of attributes per scope; past either the
 sync or apply is refused by name and nothing is applied. Tombstones (section 6) are capped at
 1,000 per owner and evicted oldest first; that bound never refuses.
+
+### Personal chats: `personal`
+
+A person can use CortexKit from a chat in their own OpenCode or Pi, with their own sign-in and the app's own
+permission rules. No Fonso stands behind such a chat, and CortexKit's spending limits, saved keys and lasting
+permissions don't apply to it. `attributes.personal: true` says that a scope belongs to such a chat.
+**A stamp without `personal` is always a managed chat**, also when the reader expected a personal one.
+
+- `personal` (optional bool). `true` is the only value; `false` is `invalid_control_body`, so that nobody has to ask what it means.
+  It's fixed for the life of an epoch: adding or removing it is `scope_personal_changed`.
+- **Who may set it.** Only the owners in the daemon config key `personal_scope_owners` (default
+  `["thalamus-harness"]`, restart-required). Everybody else, also an owner in `scope_authority_owners`, is
+  refused per record with `scope_attribute_not_permitted`. A module may be in only one of the three lists.
+- **What it can't stand beside.** `agent_id`, `on_behalf_of_agent`, `delegates`, `run_id`, every flow field,
+  `billed_to_parent`, `child_owners` and kind `federated` are refused the same way. `workdir`, `project_id`, `root_key`,
+  `expires_at_ms` and `bind_proof_sha256` are allowed. The kinds are `head` for the chat, `worker` for a subagent
+  of the app and `ephemeral` for background work such as a summary.
+- **Parent.** A personal scope may have only a personal parent of the same owner, and a scope that isn't personal can't
+  have a personal parent. Both are `scope_parent_not_permitted`, while the parent is pending, too. So no other module gets a scope that looks
+  personal: work of its own for such a chat runs in a managed scope, with its limits, or through the owner.
+  If a pending link proves incompatible when the parent owner first syncs, the parent is accepted and the child's link ends, draining its routes with `scope_parent_ended`.
+- **Carriers** need explicit `targets`, as in a federated scope.
+- **Targets.** A route under a personal scope opens only to a module whose manifest provides `scope-personal/v1`.
+  Any other target is refused `target_personal_unsupported`, not retryable. `scope.describe` refuses a reader without it as
+  `scope_personal_unsupported`. By declaring it a module says that it knows the rules in section 7.
+
+The daemon advertises `scope-personal/v1` in HELLO_ACK and `server.describe`. An owner sends the attribute only then: an
+older daemon refuses the record.
+
+**The app's connection.** A command that a Fonso runs is a program of the same user and could connect as if it were the
+person's app. So before the owner accepts such a chat, it reads the bind's peer fact `confined`
+(see [`module-surface.md`](module-surface.md#4-routes-routebind)) and accepts only `"no"`.
 
 ### Expiry: `expires_at_ms`
 
@@ -1150,25 +1182,28 @@ caller may re-open within its own deadline.
 | `target_federated_unsupported` | `route.open`, admission and relay re-check | a federated flow or run claim targets a module without `scope-federated/v1` | no |
 | `scope_federated_unsupported` | `scope.describe` | the reader lacks `scope-federated/v1` for the federated owner | no |
 | `scope_federated_changed` | per upsert in sync or apply | paired-peer facts or remote claim identity changed within an epoch (not remote display names) | no |
-| `catalog_update_frozen_capability` | `catalog.update` | adding or removing `scope-federated/v1` on the same connection; re-register to change it | no |
+| `target_personal_unsupported` | `route.open`, admission and relay re-check | the target of a personal scope lacks `scope-personal/v1` | no |
+| `scope_personal_unsupported` | `scope.describe` | the reader of a personal scope lacks `scope-personal/v1` | no |
+| `scope_personal_changed` | per upsert in sync or apply | `personal` was added or removed within an epoch | no |
+| `catalog_update_frozen_capability` | `catalog.update` | adding or removing `scope-federated/v1` or `scope-personal/v1` on the same connection; re-register to change it | no |
 | `target_agent_run_unsupported` | `route.open`, admission and relay re-check | a Fonso run's target provides neither `call-modes/v1` nor `agent-run-scopes/v1`, or the run delegates and the target lacks `call-modes/v1`, or a worker run's target lacks `worker-runs/v1` | no |
 | `scope_unsupported` | carrier, before opening | the daemon does not advertise `scopes/v1` | no |
 | `not_registered` | `scope.sync`, `scope.apply`, `scope.describe` | the connection has no module registration | no |
 | `scope_sync_not_authority` | `scope.sync`, `scope.apply` | the connection fails the owner's authority check | no |
 | `scope_sync_required` | `scope.apply` | this connection must first take authority through an accepted full sync | no |
 | `scope_sync_stale` | `scope.sync`, `scope.apply` | the generation is not larger than the last accepted | no |
-| `invalid_control_body` | whole sync or apply | an empty or duplicate ref, a ref in both apply lists, or a malformed flow/run/federated identity field | no |
+| `invalid_control_body` | whole sync or apply | an empty or duplicate ref, a ref in both apply lists, a malformed flow/run/federated identity field, or `personal` present with a value other than `true` | no |
 | `scope_live_limit_exceeded` | whole sync or apply | an input list or resulting live set exceeds 10,000 scopes | no |
 | `scope_attributes_too_large` | whole sync or apply | a record's attributes exceed 4 KiB | no |
 | `scope_epoch_regressed` | per upsert in sync or apply | the epoch is lower than the one held | no |
 | `scope_attribute_not_permitted` | per upsert in sync or apply | a gated attribute from an unauthorized owner; a flow-scope owner setting `on_behalf_of_agent` or `run_id`, omitting `flow_id`, using a kind other than `head` or `ephemeral`, omitting installed identity on a gated `head`, or omitting `expires_at_ms` on a gated `ephemeral`; a federated kind/owner/attributes mismatch; local identity on a federated scope; `on_behalf_of_agent` with `agent_id`, `delegates` or `flow_id` (including a run carrying both attributions); or installed flow identity incomplete or without `flow_id` | no |
 | `scope_flow_identity_changed` | per upsert in sync or apply | `flow_version`, `flow_code_hash` or `flow_install_id` added, changed or removed within an epoch | no |
-| `scope_carrier_targets_invalid` | per upsert in sync or apply | a carrier's target list is empty or has more than 16 entries | no |
+| `scope_carrier_targets_invalid` | per upsert in sync or apply | a carrier's target list is empty or has more than 16 entries, or is omitted on a federated or personal scope | no |
 | `scope_delegates_without_agent` | per upsert in sync or apply | `delegates: true` without `agent_id` | no |
 | `scope_run_id_without_agent` | per upsert in sync or apply | `run_id` with neither `agent_id` nor `on_behalf_of_agent` | no |
 | `scope_run_id_with_flow_id` | per upsert in sync or apply | both `run_id` and `flow_id` | no |
 | `scope_run_id_delegates` | older peers' record validation only | legacy refusal for `run_id` with `delegates: true`; retained as a stable code, no longer emitted by this daemon's validation | no |
-| `scope_parent_not_permitted` | per upsert in sync or apply | `billed_to_parent` without a parent; the parent's owner has synced and the child owner lacks permission or the parent epoch is not live; a cycle; or a `parent` or `child_owners` link crossing the federated owner boundary | no |
+| `scope_parent_not_permitted` | per upsert in sync or apply | `billed_to_parent` without a parent; the parent's owner has synced and the child owner lacks permission or the parent epoch is not live; a cycle; a `parent` or `child_owners` link crossing the federated owner boundary; or a link violating the personal parent rule | no |
 | `scope_billing_identity_changed` | per upsert in sync or apply | the record tries to change the billing mode or verified billing identity for a retained ref | no |
 | `scope_kind_changed` | per upsert in sync or apply | `kind` differs from the held record at the same epoch | no |
 | `scope_epoch_ended` | per upsert in sync or apply | the ref@epoch has an owner-ended tombstone | no |
@@ -1196,14 +1231,14 @@ Which live routes a record change drains:
 | `flow_id` changed | every route under it | `scope_delegation_changed` |
 | `run_id` changed (including added or removed) | every route under it | `scope_delegation_changed` |
 | any other flow field, kind or `owner_authorized` changes in-place | every route under it | `scope_delegation_changed` |
-| `parent_state` becomes `ended` | every route under it | `scope_parent_ended` |
+| `parent_state` becomes `ended`, including when a late parent fails the personal parent rule | every route under the child | `scope_parent_ended` |
 | a billed link goes from `linked` to `pending` while resolving a new parent | every route under it | `scope_parent_ended` |
 | anything else (`child_owners`, a carrier or target added, `parent_state` from `pending` to `linked`, an unchanged record) | none | |
 
 A route whose stamp names an older `version` but is not in a drained row stays up: its stamp
 still grants no more than the current record does.
 
-Immutable field changes (kind and installed flow identity) are refused at the same epoch;
+Immutable field changes (such as kind, installed flow identity or `personal`) are refused at the same epoch;
 an accepted higher epoch closes the old routes as `scope_ended`. Owner-list changes currently
 require a restart, which closes all routes. The drain predicate also covers these identity
 inputs so a future in-place policy update cannot leave a route using outdated scope identity.
@@ -1285,6 +1320,15 @@ The capability promises the following behaviour, not just a decoder for the new 
 
 Only declare the capability once all these rules are implemented. Deploy readers before the
 federation owner begins creating scopes; until then existing routes and stamps are unchanged.
+
+### Providers declaring `scope-personal/v1`
+
+- Read `scope.attributes.personal` on every bind. Only `true` is a personal chat; anything else is managed.
+- For a personal chat, ask the person in their own app and never file a card with Approvals. Keep no lasting answer in CortexKit.
+- Give it no saved key, no sign-in and no permission of a Fonso, and never let its answers count for a Fonso, also not in
+  the same project.
+- Don't check or record a spending limit, and don't report its use as CortexKit's.
+- A model runner that runs chats on CortexKit's own accounts doesn't declare it.
 
 ### All scope-aware providers
 

@@ -106,9 +106,20 @@ impl StorePlan {
     /// an unused staging path on the journal's filesystem so the copies can
     /// be moved into the journal. Dropping the result removes any copies not moved.
     pub(super) fn capture(&self, staging: &Path) -> Result<CapturedStores, String> {
+        self.capture_for_run(staging, None)
+    }
+
+    pub(super) fn capture_for_run(
+        &self,
+        staging: &Path,
+        run: Option<&super::update_run::UpdateRun>,
+    ) -> Result<CapturedStores, String> {
         let staging = std::path::absolute(staging).map_err(|error| at(staging, error))?;
         let mut preparations = Vec::new();
         for candidate in &self.candidates {
+            if let Some(run) = run {
+                run.check_stop()?;
+            }
             let captured_ms = super::upgrade_backup::now_ms();
             let store = inspect_store(&self.data_folder, &candidate.relative)?;
             if store.bytes.is_none() {
@@ -133,7 +144,7 @@ impl StorePlan {
         };
         for (index, (relative, target, reader, captured_ms)) in preparations.into_iter().enumerate()
         {
-            let snapshot = if let Some(reader) = reader {
+            let snapshot = if let Some(mut reader) = reader {
                 let directory = match &captured.staging {
                     Some(directory) => directory,
                     None => {
@@ -147,7 +158,7 @@ impl StorePlan {
                     }
                 };
                 let output = directory.join(format!("{index}.db"));
-                vacuum_into(&target, &reader, &output)?;
+                vacuum_into(&target, &mut reader, &output, run)?;
                 Some(output)
             } else {
                 None
@@ -291,13 +302,44 @@ fn path_text(path: &Path) -> Result<&str, String> {
         .ok_or_else(|| at(path, "expected a UTF-8 path"))
 }
 
-fn vacuum_into(source: &Path, reader: &Connection, output: &Path) -> Result<(), String> {
+fn interrupt_on_stop(
+    reader: &mut Connection,
+    run: Option<&super::update_run::UpdateRun>,
+) -> Result<(), String> {
+    if let Some(run) = run {
+        run.check_stop()?;
+        let run = run.clone();
+        let mut next = std::time::Instant::now();
+        reader
+            .progress_handler(
+                2000,
+                Some(move || {
+                    let now = std::time::Instant::now();
+                    if now < next {
+                        return false;
+                    }
+                    next = now + std::time::Duration::from_millis(50);
+                    run.stop_requested()
+                }),
+            )
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn vacuum_into(
+    source: &Path,
+    reader: &mut Connection,
+    output: &Path,
+    run: Option<&super::update_run::UpdateRun>,
+) -> Result<(), String> {
     // SQLite accepts a pre-created empty output, preserving its permissions.
     let file = create_private_file(output).map_err(|error| at(output, error))?;
     // The Windows creation handle has DELETE access, which SQLite's open
     // does not share. Closing the handle leaves the owner's DACL in place.
     #[cfg(windows)]
     drop(file);
+    interrupt_on_stop(reader, run)?;
     reader
         .execute("VACUUM INTO ?1", [path_text(output)?])
         .map_err(|error| {
@@ -314,12 +356,13 @@ fn vacuum_into(source: &Path, reader: &Connection, output: &Path) -> Result<(), 
     if file.metadata().map_err(|error| at(output, error))?.len() == 0 {
         return Err(at(output, "VACUUM INTO left the output empty"));
     }
-    quick_check(output)?;
+    quick_check(output, run)?;
     file.sync_all().map_err(|error| at(output, error))
 }
 
-fn quick_check(path: &Path) -> Result<(), String> {
-    let db = open_store_reader(path)?;
+fn quick_check(path: &Path, run: Option<&super::update_run::UpdateRun>) -> Result<(), String> {
+    let mut db = open_store_reader(path)?;
+    interrupt_on_stop(&mut db, run)?;
     let check_error = |error: rusqlite::Error| at(path, format!("quick_check: {error}"));
     let mut check = db.prepare("PRAGMA quick_check").map_err(check_error)?;
     let mut rows = check.query([]).map_err(check_error)?;

@@ -317,12 +317,16 @@ impl Staging<'_> {
         &self.temp
     }
 
-    pub(crate) fn capture_file(
+    pub(crate) fn capture_file_for_run(
         &mut self,
         target: &Path,
         bundle: bool,
         binary: bool,
+        run: Option<&crate::setup::update_run::UpdateRun>,
     ) -> Result<(), String> {
+        if let Some(run) = run {
+            run.check_stop()?;
+        }
         let target = paths::placement(&self.set.windows.root, target)?;
         if binary {
             self.binaries.insert(target.clone());
@@ -337,9 +341,9 @@ impl Staging<'_> {
         let name = format!("saved/.before-{}", self.before.len());
         let copy = self.temp.join(&name);
         let digest = if bundle {
-            content::bundle_copy_checked(&target, &copy)?
+            content::bundle_copy_checked_for_run(&target, &copy, run)?
         } else {
-            content::copy_checked(&target, &copy)?
+            content::copy_checked_for_run(&target, &copy, run)?
         };
         self.before.insert(
             target,
@@ -972,12 +976,13 @@ impl Recording {
                 }
             }
         }
-        if !self
-            .metadata
-            .changes
-            .iter()
-            .any(|item| item.state == ChangeState::Done)
-        {
+        // A newer release list alone gives the person nothing to undo. With a record of it, the
+        // next undo would restart everything to put back a list, instead of reaching the update
+        // before this one.
+        if !self.metadata.changes.iter().any(|item| {
+            item.state == ChangeState::Done
+                && !matches!(item.action, ChangeAction::ReleaseIndex { .. })
+        }) {
             let directory = self.locked.directory().to_owned();
             let aside = directory.join("aside");
             if paths::info(&aside)?.is_some() {

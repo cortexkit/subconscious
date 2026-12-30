@@ -793,7 +793,7 @@ fn serve_command_while_warming(
             reply,
             ..
         } => {
-            let _ = reply.send(Ok(false));
+            let _ = reply.send(Ok(false.into()));
             None
         }
         SupervisorCommand::Restart { reply, .. } | SupervisorCommand::Reload { reply, .. } => {

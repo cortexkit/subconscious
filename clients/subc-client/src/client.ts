@@ -16,7 +16,8 @@ import { debuglog } from "node:util";
 import { AuthError, authenticateClient } from "./auth.js";
 import { attestationInteger, callerOrigin, readRouteOpenTarget, type CallerOrigin, type ProviderDeclarations, type RouteOpenTarget } from "./attestation.js";
 import { ClaimError, isRetryableClaimCode } from "./claim.js";
-import { ConnectionFileError, readConnectionFile, readConnectionFileWithLocalEndpoint, type ConnectionInfo, type ConnectionInfoWithLocalEndpoint } from "./connection-file.js";
+import { ConnectionFileError, readConnectionFile, readConnectionFileWithLocalEndpoint, readDiscoveryConnectionFile, type ConnectionInfo, type ConnectionInfoWithLocalEndpoint } from "./connection-file.js";
+import { discoverConnection } from "./connection-file-discovery.js";
 import {
   AdmissionClass,
   DAEMON_ORIGIN_FLAG,
@@ -663,7 +664,8 @@ interface Pending {
 }
 
 export interface ConnectOptions {
-  connectionFile: string;
+  /** Omit to discover the service's connection file. */
+  connectionFile?: string;
   /** Defaults to TCP. Local uses only the file's current local_endpoint, never TCP fallback. */
   transport?: "tcp" | "local";
   handshakeTimeoutMs?: number;
@@ -817,7 +819,8 @@ export function routeCloseReason(push: ControlPush): RouteCloseReason | undefine
 }
 
 interface NormalizedConnectOptions {
-  connectionFile: string;
+  connectionFile?: string;
+  discoveredConnectionFile?: string;
   transport: "tcp" | "local";
   handshakeTimeoutMs?: number;
   identity?: BindIdentity;
@@ -1778,9 +1781,19 @@ export class SubcClient {
   }
 
   private static async openConnection(opts: NormalizedConnectOptions, signal?: AbortSignal): Promise<OpenedConnection> {
-    const conn: ConnectionInfoWithLocalEndpoint = opts.transport === "local"
-      ? await readConnectionFileWithLocalEndpoint(opts.connectionFile)
-      : await readConnectionFile(opts.connectionFile);
+    const localTransport = opts.transport === "local";
+    let conn: ConnectionInfoWithLocalEndpoint;
+    if (opts.connectionFile !== undefined) {
+      conn = localTransport ? await readConnectionFileWithLocalEndpoint(opts.connectionFile)
+        : await readConnectionFile(opts.connectionFile);
+    } else if (opts.discoveredConnectionFile !== undefined) {
+      conn = (await readDiscoveryConnectionFile(opts.discoveredConnectionFile)).infoForTransport(localTransport);
+    } else {
+      const { path, file } = await discoverConnection();
+      conn = file.infoForTransport(localTransport);
+      // Reconnect to the same installation, not whatever discovery finds next.
+      opts.discoveredConnectionFile = path;
+    }
     const deadline = Date.now() + (opts.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS);
     const endpoint = conn.endpoints[0]!;
     let sock: SubcSocket;
@@ -3275,6 +3288,7 @@ export function isRetryableRouteOpenCode(code: string | undefined): boolean {
   if (code === "target_flow_unsupported") return false;
   if (code === "operator_carrier_required") return false;
   if (code === "target_federated_unsupported") return false;
+  if (code === "target_personal_unsupported" || code === "scope_personal_unsupported" || code === "scope_personal_changed") return false;
   if (code === "target_agent_run_unsupported") return false;
   if (code === "scope_bind_proof_required" || code === "scope_bind_proof_mismatch") return false;
   if (code === "scope_epoch_in_use") return false;

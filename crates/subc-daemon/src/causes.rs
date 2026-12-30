@@ -41,6 +41,11 @@ pub(crate) const CONTINUE_NO_PROGRESS: Definition = Definition::new(
     Group::DEFECT,
     "A restore was started again three times and finished no step. Continue it, or take it back.",
 );
+pub(crate) const HELPERS_NOT_ENDED: Definition = Definition::new(
+    "helpers_not_ended",
+    Group::OTHER,
+    "CortexKit could not confirm that the programs the module had started have ended. Its data was not changed.",
+);
 pub(crate) const MODULE_NOT_STOPPED: Definition = Definition::new(
     "module_not_stopped",
     Group::DEFECT,
@@ -251,6 +256,7 @@ pub(crate) mod tests {
                 COMPUTER_NEEDS_SIGN_IN,
                 CONTINUE_NO_PROGRESS,
                 COPIED_COMPUTER,
+                HELPERS_NOT_ENDED,
                 MODULE_NOT_STOPPED,
                 PART_BUSY,
                 PART_COMING_BACK,

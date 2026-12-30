@@ -128,8 +128,15 @@ fn a_second_update_only_requests_archives_not_verified_before_the_stop() {
     {
         let lock = acquire();
         let cache = lock.archive_cache().with_free(|_| Some(u64::MAX));
-        let (staged, failed) =
-            download_with_cache(&assets, false, false, |_| 1, &mut |_, _| (), Some(&cache));
+        let (staged, failed) = download_with_cache(
+            &assets,
+            false,
+            false,
+            &|| false,
+            |_| 1,
+            &mut |_, _| (),
+            Some(&cache),
+        );
         assert!(matches!(
             failed,
             Some((_, UpgradeAssetError::DigestMismatch { .. }))
@@ -146,6 +153,7 @@ fn a_second_update_only_requests_archives_not_verified_before_the_stop() {
         &assets,
         false,
         false,
+        &|| false,
         |_| 1,
         &mut |part, seen| reported.push((part, seen)),
         Some(&cache),
@@ -171,8 +179,15 @@ fn a_full_disk_keeps_no_archives_but_the_update_download_succeeds() {
     )
     .unwrap();
     let cache = lock.archive_cache().with_free(|_| Some(1));
-    let (_staged, failed) =
-        download_with_cache(&assets, true, false, |_| 1, &mut |_, _| (), Some(&cache));
+    let (_staged, failed) = download_with_cache(
+        &assets,
+        true,
+        false,
+        &|| false,
+        |_| 1,
+        &mut |_, _| (),
+        Some(&cache),
+    );
     assert!(failed.is_none());
     assert_eq!(server.asked(), [PROGRAMS[0]]);
     assert!(workspace(listed(&server, &targets[0])).is_some());
@@ -198,12 +213,19 @@ fn unpacked_programs_wait_beside_two_archives_at_most() {
             Some(4 * archive),
         )
     };
-    let (downloads, failed) = download_on(&assets, true, false, low_space, &mut |part, seen| {
-        if let Seen::Bytes(bytes) = seen {
-            reported.push((part, bytes));
-        }
-        look();
-    });
+    let (downloads, failed) = download_on(
+        &assets,
+        true,
+        false,
+        &|| false,
+        low_space,
+        &mut |part, seen| {
+            if let Seen::Bytes(bytes) = seen {
+                reported.push((part, bytes));
+            }
+            look();
+        },
+    );
     look();
     assert!(failed.is_none());
     let whole = 4 * SIZE as u64;
@@ -241,7 +263,7 @@ fn without_unpacking_an_archive_moves_to_the_step_that_takes_it() {
     let _alone = alone();
     let (targets, server) = programs(None);
     let assets = assets(&targets, &server);
-    let (downloads, _) = download(&assets, false, false, &mut |_, _| ());
+    let (downloads, _) = download(&assets, false, false, &|| false, &mut |_, _| ());
     let folder = downloads.folder.clone().unwrap();
     let whole = size(&folder);
     assert_eq!(whole, assets.iter().map(|asset| asset.bytes).sum::<u64>());
@@ -258,7 +280,7 @@ fn an_update_reports_a_program_it_cant_unpack_when_its_turn_comes() {
     let _alone = alone();
     let (targets, server) = programs(Some(1));
     let assets = assets(&targets, &server);
-    let (_downloads, failed) = download(&assets, true, false, &mut |_, _| ());
+    let (_downloads, failed) = download(&assets, true, false, &|| false, &mut |_, _| ());
     assert!(failed.is_none());
     assert_eq!(server.asked().len(), 4);
     assert!(workspace(listed(&server, &targets[0])).is_some());
@@ -286,7 +308,7 @@ fn a_failed_download_ends_the_update_and_leaves_nothing() {
     let (targets, server) = programs(None);
     let mut assets = assets(&targets, &server);
     assets[2].sha256 = "0".repeat(64);
-    let (downloads, failed) = download_on(&assets, true, false, |_| 1, &mut |_, _| ());
+    let (downloads, failed) = download_on(&assets, true, false, &|| false, |_| 1, &mut |_, _| ());
     let (asset, error) = failed.unwrap();
     assert_eq!(asset.target, targets[2]);
     assert!(matches!(error, UpgradeAssetError::DigestMismatch { .. }));
@@ -316,25 +338,32 @@ fn four_downloads_overlap_and_progress_sums_their_bytes_once() {
     let total: u64 = assets.iter().map(|a| a.bytes).sum();
     assets.push(assets[0].clone());
     let mut progress = Vec::new();
-    let (downloads, failed) = download_on(&assets, false, false, |_| 4, &mut |part, seen| {
-        assert_eq!(part, 0);
-        if let Seen::Bytes(bytes) = seen {
-            progress.push(bytes);
-            let (state, wake) = &*gate;
-            let mut state = state.lock().unwrap();
-            let three_halves = 3
-                * (archives
-                    .iter()
-                    .map(|archive| archive.bytes.len())
-                    .max()
-                    .unwrap()
-                    / 2) as u64;
-            if state.0 == 4 && bytes > three_halves && bytes < total {
-                state.1 = true;
-                wake.notify_all();
+    let (downloads, failed) = download_on(
+        &assets,
+        false,
+        false,
+        &|| false,
+        |_| 4,
+        &mut |part, seen| {
+            assert_eq!(part, 0);
+            if let Seen::Bytes(bytes) = seen {
+                progress.push(bytes);
+                let (state, wake) = &*gate;
+                let mut state = state.lock().unwrap();
+                let three_halves = 3
+                    * (archives
+                        .iter()
+                        .map(|archive| archive.bytes.len())
+                        .max()
+                        .unwrap()
+                        / 2) as u64;
+                if state.0 == 4 && bytes > three_halves && bytes < total {
+                    state.1 = true;
+                    wake.notify_all();
+                }
             }
-        }
-    });
+        },
+    );
     assert!(failed.is_none());
     assert!(
         gate.0.lock().unwrap().1,
@@ -372,7 +401,7 @@ fn low_temporary_space_fetches_only_one_file_at_a_time() {
         let sizes = || files.iter().map(|file| file.bytes);
         upgrade_workspace::download_lanes_for(sizes(), Some(4 * sizes().sum::<u64>() - 1))
     };
-    let (downloads, failed) = download_on(&assets, true, false, serial, &mut |_, _| ());
+    let (downloads, failed) = download_on(&assets, true, false, &|| false, serial, &mut |_, _| ());
     assert!(failed.is_none());
     assert_eq!(activity.1.load(Ordering::SeqCst), 1);
     assert_eq!(server.asked(), PROGRAMS);
@@ -391,7 +420,7 @@ fn a_required_network_failure_cancels_an_active_download_and_removes_files() {
         .unwrap();
     });
     let assets = assets(&targets[..2], &server);
-    let (downloads, failed) = download_on(&assets, true, false, |_| 4, &mut |_, _| ());
+    let (downloads, failed) = download_on(&assets, true, false, &|| false, |_| 4, &mut |_, _| ());
     let (asset, error) = failed.unwrap();
     assert_eq!(asset.target, targets[1]);
     assert!(matches!(error, UpgradeAssetError::Download { reason, .. } if reason.contains("404")));
@@ -412,7 +441,7 @@ fn an_unpack_failure_cancels_other_downloads_when_stopping_early() {
         send_file(stream, body, || ());
     });
     let assets = assets(&targets[..2], &server);
-    let (downloads, failed) = download_on(&assets, true, true, |_| 4, &mut |_, _| ());
+    let (downloads, failed) = download_on(&assets, true, true, &|| false, |_| 4, &mut |_, _| ());
     assert!(failed.is_none(), "the failed archive downloaded correctly");
     assert!(matches!(
         unpacked(listed(&server, &targets[1])),
@@ -467,7 +496,7 @@ fn an_optional_failure_does_not_stop_other_downloads() {
     let mut assets = assets(&targets, &server);
     assets[1].required = false;
     assets[1].sha256 = "0".repeat(64);
-    let (downloads, failed) = download_on(&assets, true, false, |_| 4, &mut |_, _| ());
+    let (downloads, failed) = download_on(&assets, true, false, &|| false, |_| 4, &mut |_, _| ());
     assert!(failed.is_none());
     assert_eq!(server.asked().len(), 4);
     assert!(workspace(listed(&server, &targets[1])).is_none());
@@ -502,7 +531,7 @@ fn a_server_that_allows_one_connection_gets_serial_retries() {
     });
     drop(listener);
     let assets = assets(&targets, &server);
-    let (downloads, failed) = download_on(&assets, false, false, |_| 4, &mut |_, _| ());
+    let (downloads, failed) = download_on(&assets, false, false, &|| false, |_| 4, &mut |_, _| ());
     assert!(failed.is_none(), "{failed:?}");
     assert_eq!(state.0.lock().unwrap().1, 3);
     assert_eq!(server.asked().len(), 7);

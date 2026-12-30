@@ -9,7 +9,7 @@ use tokio::time::{self, Instant};
 
 use super::{
     callosum, format_json_output, join::Name, message, output_line, refusal, terminal_safe_string,
-    CallFailure, CkError, JsonOutput, ModuleCalls, REGISTRY,
+    CallFailure, CkError, JsonOutput, ModuleCalls, HUB_LEAVE_CAPABILITY, REGISTRY,
 };
 
 const BUS: &str = "ckbus";
@@ -1014,6 +1014,22 @@ pub(super) async fn read_progress(
     for (row, sample) in progress.computers.iter_mut().zip(samples) {
         if let Some((bus, registry)) = sample {
             apply_sample(row, view, bus, registry);
+        }
+        if context == ProgressContext::Status
+            && row.this_computer
+            && (row.state == State::JoinPending
+                || row
+                    .causes
+                    .iter()
+                    .flatten()
+                    .any(|cause| cause["code"] == hub::LISTS_PARTED.code))
+            && calls.provides(callosum::MODULE, HUB_LEAVE_CAPABILITY).await
+        {
+            let reason = row.message.as_deref().unwrap_or(row.state.text());
+            row.message = Some(format!(
+                "{}. To go back to this computer's own message hub, run `ck hub join --cancel`.",
+                reason.trim_end_matches('.')
+            ));
         }
     }
     progress

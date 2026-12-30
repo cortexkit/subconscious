@@ -51,6 +51,15 @@ pub(super) fn publish_kept(
     index: &SignedIndex,
     copy: Option<&Path>,
 ) -> Result<(), String> {
+    publish_for_run(inventory, index, copy, None)
+}
+
+pub(super) fn publish_for_run(
+    inventory: &mut Inventory,
+    index: &SignedIndex,
+    copy: Option<&Path>,
+    run: Option<&super::update_run::UpdateRun>,
+) -> Result<(), String> {
     // In-memory planning fixtures carry no authenticated bytes.
     #[cfg(test)]
     if index.bytes.is_empty() && index.signature.is_empty() {
@@ -70,6 +79,9 @@ pub(super) fn publish_kept(
         }
     }
 
+    if let Some(run) = run {
+        run.before_change()?;
+    }
     let after = match copy.filter(|name| is_copy_of(&root, name, index)) {
         Some(name) => name.to_owned(),
         None => stage(&root, index)

@@ -17,6 +17,7 @@ pub(super) const APPROVER_MODULE_OPS: &[&str] = &[
     subc_protocol::approver::TAKE_OVER_OP,
     subc_protocol::approver::OFFER_OP,
     subc_protocol::approver::END_OP,
+    subc_protocol::approver::READ_OP,
     subc_protocol::approver::ANNOUNCED_OP,
 ];
 
@@ -43,6 +44,7 @@ pub(super) const SUBC_CONTROL_OPS: &[&str] = &[
     ops::ROUTE_CLOSED,
     ops::SUPERVISOR_LIST,
     ops::SUPERVISOR_RESTART,
+    ops::SUPERVISOR_DRAIN_NOW,
     ops::SUPERVISOR_SWAP,
     ops::SUPERVISOR_RELOAD,
     ops::SUPERVISOR_RESCAN,
@@ -128,6 +130,7 @@ pub(super) const MODULE_TO_SUBC_CONTROL_OPS: &[&str] = &[
     MODULE_TO_SUBC_OP_CATALOG_UPDATE,
     MODULE_TO_SUBC_OP_CATALOG_UPDATE_ROLE_DECLARATIONS,
     subc_protocol::session::MODULE_DRAIN_READY_OP,
+    subc_protocol::session::MODULE_DRAIN_WAITING_OP,
     subc_protocol::session::MODULE_RESTART_SELF_OP,
     "supervisor.live_roots",
     "supervisor.agent_commands",

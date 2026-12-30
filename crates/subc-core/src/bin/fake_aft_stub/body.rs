@@ -794,7 +794,8 @@ where
     let mut state = StubState::default();
 
     send_hello(&writer, &config).await?;
-    expect_hello_ack(read_half).await?;
+    state.reports_drain_waiting = expect_hello_ack(read_half).await?.subc_capabilities.iter().any(|cap| cap == subc_protocol::session::DRAIN_WAITING_CAPABILITY)
+        && env_flag("FAKE_AFT_REPORT_DRAIN_WAITING");
     spawn_containment_witness_if_requested(&config)?;
 
     if let Some(path) = config.launch_nonce_path.clone() {
@@ -1128,6 +1129,15 @@ async fn handle_frame(
                     reason,
                     deadline_ms,
                 } => {
+                    let accepting = serde_json::from_slice::<Value>(&frame.body).is_ok_and(|value| value["accepting"] == true);
+                    if accepting && state.reports_drain_waiting {
+                        use subc_protocol::session::{DrainWaitingWork, ModuleDrainWaiting};
+                        let report = ModuleDrainWaiting::new(vec![DrainWaitingWork::new("consultation", 540_000).with_phase("answer")], None);
+                        let report = Frame::build_with_version(frame.header.ver, FrameType::Request, control_flags(), 0, 0, 2_000_001,
+                            serde_json::to_vec(&report).map_err(StubError::Json)?,
+                        ).map_err(StubError::FrameBuild)?;
+                        send_outbound(writer, report).await?;
+                    }
                     record_event(
                         config,
                         json!({
@@ -2271,6 +2281,7 @@ struct StubState {
     route_bind_count: usize,
     in_flight: InFlightRegistry,
     respond_on_draining: Vec<Frame>,
+    reports_drain_waiting: bool,
 }
 
 impl Default for StubState {
@@ -2281,6 +2292,7 @@ impl Default for StubState {
             route_bind_count: 0,
             in_flight: Arc::new(Mutex::new(HashMap::new())),
             respond_on_draining: Vec::new(),
+            reports_drain_waiting: false,
         }
     }
 }

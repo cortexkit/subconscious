@@ -45,7 +45,7 @@ write_release() {
   for component in "$@"; do
     # Keep aligned with SUPPORTED_TUPLES in ck-alpha-release-inventory.sh;
     # the checker has no list-only or sourceable entry point.
-    for tuple in darwin-arm64 linux-x64 linux-arm64 windows-x64 windows-arm64; do
+    for tuple in darwin-arm64 darwin-x64 linux-x64 linux-arm64 windows-x64 windows-arm64; do
       os="${tuple%-*}"
       arch="${tuple#*-}"
       if [[ "$component" == ck-sandbox-launch && "$os" == windows ]]; then
@@ -76,7 +76,7 @@ grep -Fq 'inventory-lane: name=aft-external-dependency' "$pass_output" \
 grep -Fq 'component=ck-subc-mcp lane=subconscious archive=ck-subc-mcp-windows-x64.zip sidecar=ck-subc-mcp-windows-x64.zip.sha256' "$pass_output" \
   || fail 'subconscious Windows sidecar evidence was not recorded'
 for binary in ck-bus ck-menu; do
-  for tuple in darwin-arm64 linux-x64 linux-arm64 windows-x64 windows-arm64; do
+  for tuple in darwin-arm64 darwin-x64 linux-x64 linux-arm64 windows-x64 windows-arm64; do
     archive="$binary-$tuple.zip"
     grep -Fq "inventory-available: component=$binary lane=subconscious archive=$archive sidecar=$archive.sha256" "$pass_output" \
       || fail "$binary archive and sidecar evidence was not recorded for $tuple"

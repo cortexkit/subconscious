@@ -190,6 +190,7 @@ use drain::GaugeVerdict;
 use drain::StopNotice;
 pub(crate) use drain::{declares_accepting_drain, DrainLimit};
 pub use drain::{DEFAULT_ACCEPTING_DRAIN_TIMEOUT, DEFAULT_DRAIN_TIMEOUT};
+use restart::{EnabledOutcome, HelperStop};
 
 mod exit;
 #[cfg(test)]
@@ -2013,6 +2014,9 @@ pub enum SuperviseError {
     CommandClosed {
         module_id: String,
     },
+    HelpersNotEnded {
+        remaining: Option<usize>,
+    },
     /// A restart or reload arrived while a swap's candidate was warming. The
     /// swap owns the module until it cuts over or fails; a stop or disable
     /// would have aborted it instead.
@@ -2191,6 +2195,9 @@ impl fmt::Display for SuperviseError {
                     "supervisor command channel for module '{module_id}' is closed"
                 )
             }
+            Self::HelpersNotEnded { .. } => {
+                f.write_str("CortexKit could not confirm that the programs the module had started have ended.")
+            }
             Self::UpgradeInProgress => f.write_str("daemon upgrade is in progress"),
             Self::SwapInProgress { module_id } => write!(
                 f,
@@ -2250,6 +2257,7 @@ impl Error for SuperviseError {
             | Self::RegistrationStillActive { .. }
             | Self::StatePoisoned { .. }
             | Self::CommandClosed { .. }
+            | Self::HelpersNotEnded { .. }
             | Self::SwapInProgress { .. }
             | Self::UpgradeInProgress
             | Self::SwapRefused { .. }

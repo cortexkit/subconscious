@@ -79,6 +79,8 @@ fn release_source(archive: &str, allow_test_source: bool) -> Result<ReleaseArtif
     };
     let index =
         bootstrap_index::fetch(allow_test_source).map_err(|detail| refusal(&detail.to_string()))?;
+    crate::setup::intel::check_bootstrap(&index, target, true)
+        .map_err(|error| error.sentence().into_owned())?;
     Ok(ReleaseArtifactSource::from_signed_index(index, target)
         .with_bootstrap_expectation(archive, allow_test_source))
 }

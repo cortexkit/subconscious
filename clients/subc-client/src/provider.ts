@@ -17,7 +17,7 @@ import {
 import { ConnectionFileError, readConnectionFile, readConnectionFileWithLocalEndpoint, type ConnectionInfo } from "./connection-file.js";
 import {
   readBindPeerFacts, readCaller,
-  type CallerAttestation, type ObservedPeer, type OperatorApp, type ProviderDeclarations,
+  type CallerAttestation, type ObservedPeer, type OperatorApp, type PeerConfinement, type ProviderDeclarations,
 } from "./attestation.js";
 import { presentClaim, registrationOwner } from "./registration-channel.js";
 import { ClaimError } from "./claim.js";
@@ -493,6 +493,8 @@ export interface RouteBindRequest {
   operator_app?: OperatorApp;
   /** `production` for an attested phone build. Sent only to a module that provides `peer-build/v1`. */
   peer_build?: string;
+  /** Sent on direct binds to a provider declaring `peer-confined/v1`. */
+  confined?: PeerConfinement;
 }
 
 /** The members of a daemon's `route.bind` body as they arrive, before any of them is checked. */
@@ -511,6 +513,7 @@ interface RawRouteBind {
   observed_peer?: unknown;
   operator_app?: unknown;
   peer_build?: unknown;
+  confined?: unknown;
 }
 
 export interface ProviderEmitOptions {
@@ -1170,6 +1173,13 @@ export class SubcProvider {
       throw new SubcProviderError("accepting drains are not supported by the daemon", "not_supported", "not_sent");
     }
     await this.controlCall({ op: "module.drain_ready" });
+  }
+
+  /** Replace the work summary, at most once per second. An older daemon receives nothing. */
+  async drainWaiting(waiting: readonly DrainWaitingWork[], more?: number): Promise<boolean> {
+    if (!this.subcCapabilities.includes("drain-waiting/v1")) return false;
+    await this.controlCall({ op: "module.drain_waiting", waiting, more });
+    return true;
   }
 
   /**
@@ -2980,3 +2990,9 @@ function normalizeConsumerRole(role: ConsumerRoleInput): ConsumerRoleInput {
   }
 }
 
+/** An anonymous step in an accepting drain, ordered oldest first in a report. */
+export interface DrainWaitingWork {
+  kind: string;
+  phase?: string;
+  since_ms: number;
+}

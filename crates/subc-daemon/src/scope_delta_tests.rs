@@ -438,11 +438,10 @@ fn scope_apply_whole_call_refusals_preserve_authority_generation_and_unswept_sco
         ),
         (
             21,
-            vec![record("x", 1).with_attributes(
-                ScopeAttributes::new().with_agent_id(Some("x".repeat(MAX_SCOPE_ATTRIBUTE_BYTES))),
-            )],
+            vec![record("x", 1)
+                .with_attributes(ScopeAttributes::new().with_agent_id(Some("x".repeat(257))))],
             vec![],
-            error_codes::SCOPE_ATTRIBUTES_TOO_LARGE,
+            INVALID_CONTROL_BODY,
         ),
         (
             21,

@@ -141,6 +141,7 @@ mod observed_health_monitor;
 #[cfg(test)]
 use activity::ActivityRequestPause;
 
+mod peer_confinement;
 mod scopes;
 #[cfg(test)]
 use scopes::ScopeOutcomeCounts;
@@ -331,6 +332,7 @@ pub struct ControlHandler {
     /// from the daemon's own socket, so a privileged request can name its caller.
     caller_endpoints: Arc<Mutex<HashMap<ConnectionId, (SocketAddr, SocketAddr)>>>,
     route_openers: Arc<Mutex<HashMap<ConnectionId, RouteOpenerConnection>>>,
+    route_confinement: peer_confinement::ConfinementChecks,
     build_class_warned: Arc<Mutex<HashSet<ConnectionId>>>,
     observed_peers: Arc<Mutex<HashMap<ConnectionId, ObservedPeer>>>,
     captured_peers: Arc<Mutex<HashMap<ConnectionId, Arc<peer_identity::PeerCapture>>>>,
@@ -549,6 +551,7 @@ impl ControlHandler {
                 CAP_ADMISSION_FACTS_RELAY.to_string(),
                 CAP_SCOPES_V1.to_string(),
                 subc_protocol::scope::SCOPE_FEDERATED_CAPABILITY.to_string(),
+                subc_protocol::scope::SCOPE_PERSONAL_CAPABILITY.to_string(),
                 subc_protocol::scope::SCOPE_FEDERATED_V2_CAPABILITY.to_string(),
                 subc_protocol::peer::CALLER_ATTESTATION_CAPABILITY.to_string(),
                 PEER_BUILD_CAPABILITY.to_string(),
@@ -567,6 +570,7 @@ impl ControlHandler {
                 subc_protocol::ROUTE_CLOSE_REASONS_CAPABILITY.to_string(),
                 subc_control::ROUTE_OPEN_EXPECT_TARGET_CAPABILITY.to_string(),
                 subc_protocol::session::ACCEPTING_DRAIN_CAPABILITY.to_string(),
+                subc_protocol::session::DRAIN_WAITING_CAPABILITY.to_string(),
                 #[cfg(target_os = "macos")]
                 subc_control::APP_TRUST_EXPECTED_CDHASH_CAPABILITY.to_string(),
             ]),
@@ -592,6 +596,7 @@ impl ControlHandler {
             scope_expiry_requested: Arc::default(),
             caller_endpoints: Arc::new(Mutex::new(HashMap::new())),
             route_openers: Arc::new(Mutex::new(HashMap::new())),
+            route_confinement: peer_confinement::ConfinementChecks::default(),
             build_class_warned: Arc::new(Mutex::new(HashSet::new())),
             observed_peers: Arc::new(Mutex::new(HashMap::new())),
             captured_peers: Arc::new(Mutex::new(HashMap::new())),
@@ -730,6 +735,11 @@ impl ControlHandler {
     /// must be called before any module can sync.
     pub fn with_flow_scope_authority_owners(self, owners: Vec<String>) -> Self {
         self.change_start_settings(|settings| settings.flow_scope_authority_owners = owners)
+            .with_empty_scope_table()
+    }
+
+    pub fn with_personal_scope_owners(self, owners: Vec<String>) -> Self {
+        self.change_start_settings(|settings| settings.personal_scope_owners = owners)
             .with_empty_scope_table()
     }
 
@@ -932,6 +942,7 @@ impl ControlHandler {
         connection: ConnectionId,
         opener: RouteOpenerConnection,
     ) {
+        self.route_confinement.record(connection);
         self.route_openers
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -1516,7 +1527,7 @@ impl ControlHandler {
                     return self.handle_catalog_watch(ctx, frame);
                 }
                 match op.as_ref().map(|probe| probe.op.as_str()) {
-                    Some(ops::UPDATES_STATUS) => return self.handle_updates_status(frame),
+                    Some(ops::UPDATES_STATUS) => return self.handle_updates_status(frame).await,
                     Some(ops::UPDATES_WATCH) => return self.handle_updates_watch(ctx, frame),
                     _ => {}
                 }
@@ -1620,6 +1631,11 @@ impl ControlHandler {
                     .is_some_and(|probe| probe.op == subc_control::SCOPE_SERVED_BY_OP)
                 {
                     return self.handle_scope_served_by(ctx.connection_id, frame);
+                }
+                if op.as_ref().is_some_and(|probe| {
+                    probe.op == subc_protocol::session::MODULE_DRAIN_WAITING_OP
+                }) {
+                    return self.handle_module_drain_waiting(ctx.connection_id, frame);
                 }
                 if self
                     .forwarding
@@ -1738,6 +1754,12 @@ impl ControlHandler {
                     return self
                         .handle_stop_for_update_request(ctx, frame, dispatch_started_at)
                         .await;
+                }
+                if op
+                    .as_ref()
+                    .is_some_and(|probe| probe.op == ops::SUPERVISOR_DRAIN_NOW)
+                {
+                    return self.handle_supervisor_drain_now(ctx, frame);
                 }
 
                 let request = match parse_client_control_request(&frame.body) {
@@ -1897,6 +1919,7 @@ impl ControlHandler {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(&connection_id);
+        self.route_confinement.forget(connection_id);
         self.build_class_warned
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -2384,6 +2407,7 @@ impl ControlHandler {
                 frame,
                 request.module_id,
                 request.within_ms,
+                request.end_helpers,
                 requester,
             )
             .await;

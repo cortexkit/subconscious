@@ -99,6 +99,18 @@ async function sent(writes: Frame[], count = 1) {
 }
 
 describe("provider scope control", () => {
+  test("only true marks a personal scope, and old managed stamps have no mark", () => {
+    const record = (personal: unknown) => ({ ...minimal, attributes: { personal } }) as ScopeRecord;
+    expect(JSON.parse(JSON.stringify(scopeRecordWire(record(true))))).toMatchObject({ attributes: { personal: true } });
+    for (const invalid of [false, null, "true"]) expect(() => scopeRecordWire(record(invalid))).toThrow("attributes.personal");
+    const stamp = {
+      owner: { kind: "reserved", module_id: "chat-owner" }, ref: "chat",
+      scope_epoch: 1, kind: "head", owner_authorized: false,
+    };
+    expect(readScopeStamp(stamp)?.attributes).toEqual({});
+    expect(readScopeStamp({ ...stamp, attributes: { personal: true } })?.attributes.personal).toBe(true);
+    expect(readScopeStamp({ ...stamp, attributes: { personal: false } })?.attributes).toEqual({});
+  });
   test("parent billing is opt-in on records and survives bind decoding", () => {
     const record = {
       ...minimal,

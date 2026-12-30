@@ -523,6 +523,83 @@ fn call_mode_route_binds_match_golden_json_and_round_trip() {
 }
 
 #[test]
+fn personal_scope_records_and_route_binds_match_golden_json() {
+    use subc_protocol::scope::SCOPE_PERSONAL_CAPABILITY;
+
+    assert_eq!(SCOPE_PERSONAL_CAPABILITY, "scope-personal/v1");
+    let attributes = ScopeAttributes::new().with_personal(true);
+    let record = ScopeRecord::new("chat", 1, ScopeKind::Head).with_attributes(attributes.clone());
+    assert_golden("scope_record_personal", &record);
+    let mut raw = serde_json::to_value(&record).unwrap();
+    for invalid in [
+        Value::Bool(false),
+        Value::Null,
+        Value::String("true".into()),
+    ] {
+        raw["attributes"]["personal"] = invalid;
+        assert!(serde_json::from_value::<ScopeRecord>(raw.clone()).is_err());
+    }
+    raw["attributes"] = serde_json::json!({"other": true});
+    assert!(serde_json::from_value::<ScopeRecord>(raw).is_err());
+
+    let mut bind = module_control_request(None, None);
+    let ModuleControlRequest::RouteBind { scope, .. } = &mut bind else {
+        unreachable!();
+    };
+    *scope = Some(
+        ScopeStamp::new(
+            Principal::Reserved {
+                module_id: "chat-owner".into(),
+            },
+            "chat",
+            1,
+            ScopeKind::Head,
+        )
+        .with_attributes(attributes),
+    );
+    assert_route_bind_golden(
+        "module_control_request_route_bind_with_personal_scope",
+        &bind,
+        &RouteBindPeer::new(),
+    );
+}
+
+#[test]
+fn route_bind_confined_round_trips_and_absence_preserves_legacy_bytes() {
+    use subc_protocol::peer::{PeerConfinement, PEER_CONFINED_CAPABILITY};
+    assert_eq!(PEER_CONFINED_CAPABILITY, "peer-confined/v1");
+    let bind = module_control_request(None, None);
+    let absent = RouteBindPeer::new();
+    assert_eq!(
+        encode_route_bind(&bind, &absent).unwrap(),
+        serde_json::to_vec(&bind).unwrap()
+    );
+    let peer = absent.with_confined(Some(PeerConfinement::Yes));
+    assert_route_bind_golden(
+        "module_control_request_route_bind_with_confined",
+        &bind,
+        &peer,
+    );
+    for (word, expected) in [
+        ("yes", PeerConfinement::Yes),
+        ("no", PeerConfinement::No),
+        ("unknown", PeerConfinement::Unknown),
+        (
+            "future-status",
+            PeerConfinement::Other("future-status".into()),
+        ),
+    ] {
+        let body = serde_json::json!({"confined": word});
+        let decoded: RouteBindPeer = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(decoded.confined.as_ref(), Some(&expected));
+        assert_eq!(serde_json::to_value(decoded).unwrap(), body);
+    }
+    assert!(
+        serde_json::from_value::<RouteBindPeer>(serde_json::json!({"confined": true})).is_err()
+    );
+}
+
+#[test]
 fn route_bind_peer_build_round_trips_and_absence_preserves_legacy_bytes() {
     assert_eq!(PEER_BUILD_CAPABILITY, "peer-build/v1");
     let bind = module_control_request(None, None);

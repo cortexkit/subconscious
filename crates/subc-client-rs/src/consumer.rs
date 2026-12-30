@@ -2515,10 +2515,7 @@ impl SubcConsumer {
 
             // Snapshot trust for the route's generation before awaiting its reply;
             // a reconnect must not lend a newer daemon's guarantees to an old frame.
-            let daemon_origin_trusted = {
-                let inner = self.shared.lock_inner();
-                inner.generation == route.handle.connection_token() && inner.daemon_origin_trusted
-            };
+            let daemon_origin_trusted = self.shared.trusts_origin_of(&route.handle);
             let response = self
                 .shared
                 .send_request_with_slot(
@@ -2601,13 +2598,7 @@ impl SubcConsumer {
                         &body.code,
                     ) =>
                 {
-                    return Err(CallError::not_sent_with_cause(
-                        format!(
-                            "daemon refused before forwarding: {} ({})",
-                            body.code, body.message
-                        ),
-                        NotSentCause::DaemonRefusedBeforeForward { code: body.code },
-                    ));
+                    return Err(CallError::daemon_refused_before_forward(body));
                 }
                 Ok(TerminalFrame::Error { body, flags }) => {
                     return Err(CallError::from_established_route_error(flags, body));
@@ -3072,11 +3063,7 @@ impl CallError {
                 NotSentCause::RouteOpenRefused { code } if code == error_codes::TARGET_CHANGED => {
                     Some(code)
                 }
-                NotSentCause::DaemonRefusedBeforeForward { code }
-                    if code == error_codes::ROUTE_BUSY =>
-                {
-                    Some(code)
-                }
+                NotSentCause::DaemonRefusedBeforeForward { code } => Some(code),
                 _ => None,
             },
             Self::OutcomeUnknown(_)
@@ -3087,6 +3074,16 @@ impl CallError {
 
     fn not_sent(reason: impl Into<String>) -> Self {
         Self::not_sent_with_cause(reason, NotSentCause::BeforeQueue)
+    }
+
+    fn daemon_refused_before_forward(body: ErrorBody) -> Self {
+        Self::not_sent_with_cause(
+            format!(
+                "daemon refused before forwarding: {} ({})",
+                body.code, body.message
+            ),
+            NotSentCause::DaemonRefusedBeforeForward { code: body.code },
+        )
     }
 
     fn not_sent_with_cause(reason: impl Into<String>, cause: NotSentCause) -> Self {

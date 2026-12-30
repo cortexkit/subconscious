@@ -93,11 +93,13 @@ pub enum Refusal {
     NotInstalled,
     MacosTooOld(MacosTooOld),
     RunNotFound,
+    TooLate,
+    AlreadyEnded,
     NotStarted,
 }
 
 impl Refusal {
-    fn words(&self) -> (&'static str, Cow<'static, str>) {
+    pub(super) fn words(&self) -> (&'static str, Cow<'static, str>) {
         let (code, sentence) = match self {
             Self::BadArgs => (
                 "bad_args",
@@ -109,19 +111,26 @@ impl Refusal {
                 "CortexKit isn't set up on this computer yet.",
             ),
             Self::RunNotFound => ("run_not_found", "This update isn't known any more."),
+            Self::TooLate => (
+                "too_late",
+                "This update can't be stopped safely. Let it finish.",
+            ),
+            Self::AlreadyEnded => ("already_ended", "This update has already ended."),
             Self::NotStarted => ("not_started", "The update couldn't be started. Try again."),
             Self::MacosTooOld(old) => return (MacosTooOld::CODE, old.for_update().into()),
         };
         (code, sentence.into())
     }
 
-    fn cause(&self) -> Option<cortexkit_causes::Cause> {
+    pub(super) fn cause(&self) -> Option<cortexkit_causes::Cause> {
         use crate::causes::{self, setup as words};
         Some(match self {
             Self::BadArgs | Self::Ckni => return None,
             Self::MacosTooOld(old) => old.cause(),
             Self::NotInstalled => causes::new(words::NOT_INSTALLED).with_started("no"),
             Self::RunNotFound => causes::new(words::UPDATE_RUN_NOT_FOUND),
+            Self::TooLate => causes::new(words::UPDATE_STOP_TOO_LATE),
+            Self::AlreadyEnded => causes::new(words::UPDATE_ALREADY_ENDED),
             Self::NotStarted => causes::new(words::UPDATE_DID_NOT_START),
         })
     }

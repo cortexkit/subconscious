@@ -32,6 +32,8 @@ cp "target/$target/release/$library" "clients/subc-client/native/subc-registrati
 cd clients/script-runner
 bun install --frozen-lockfile
 bun run typecheck
+# The oldest Intel Mac supported by macOS 15 is the 2017 iMac Pro (Xeon W
+# with AVX2). The standard Bun x64 build does not need the baseline variant.
 export BUN_COMPILE_TARGET="bun-${platform/win32/windows}-$arch"
 bun run build
 suffix=""

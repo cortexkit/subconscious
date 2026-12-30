@@ -13,7 +13,7 @@ use serde_json::Value;
 use subc_control::{
     operator_prompt::NOT_AUTHENTICATED, ClientControlRequest as Request,
     SupervisorAuthorizeModuleControlReply, SupervisorAuthorizeModuleControlRequest,
-    SupervisorStopForUpdateRequest,
+    SupervisorStopForUpdateReply, SupervisorStopForUpdateRequest, STOP_ENDS_HELPERS_CAPABILITY,
 };
 use subc_protocol::{error_codes, ErrorBody, Flags, Frame, FrameType, Priority};
 use subc_transport::{
@@ -245,6 +245,7 @@ pub enum PromptEvent {
 pub type PromptWatcher = Arc<dyn Fn(PromptEvent, Option<cortexkit_causes::Causes>) + Send + Sync>;
 
 struct Session {
+    update_run: Option<super::update_run::UpdateRun>,
     path: Option<PathBuf>,
     client: Option<Client>,
     grant: Grant,
@@ -281,6 +282,7 @@ impl ModuleControl {
                     .map_err(|error| error.to_string())?,
             ))),
             session: Arc::new(Mutex::new(Session {
+                update_run: None,
                 path: path.map(Path::to_owned),
                 client: None,
                 grant: Grant::Unchecked,
@@ -296,6 +298,22 @@ impl ModuleControl {
     /// Tell `watcher` about every prompt from now on.
     pub(super) fn watch_prompts(&self, watcher: Option<PromptWatcher>) {
         self.session.lock().expect("module control state").watcher = watcher;
+    }
+
+    pub(super) fn watch_update(&self, run: Option<&super::update_run::UpdateRun>) {
+        self.session
+            .lock()
+            .expect("module control state")
+            .update_run = run.cloned();
+        self.watch_prompts(run.map(super::update_run::UpdateRun::prompt_watcher));
+    }
+
+    pub(super) fn update_run(&self) -> Option<super::update_run::UpdateRun> {
+        self.session
+            .lock()
+            .expect("module control state")
+            .update_run
+            .clone()
     }
 
     fn block<T: Send>(&self, future: impl std::future::Future<Output = T> + Send) -> T {
@@ -344,6 +362,7 @@ impl ModuleControl {
         platform: super::runtime::RuntimePlatform,
         decision: super::protected::Decision,
     ) -> Result<(), String> {
+        let run = self.update_run();
         self.preflight_with(
             &paths.daemon,
             &paths.config_store_root,
@@ -353,9 +372,12 @@ impl ModuleControl {
                     platform,
                     paths,
                     &mut super::runtime::SystemCommandRunner,
+                    run.as_ref(),
                 )
             },
-        )
+        )?;
+        run.as_ref()
+            .map_or(Ok(()), super::update_run::UpdateRun::check_stop)
     }
 
     pub(super) fn preflight_with(
@@ -419,7 +441,15 @@ impl ModuleControl {
 
     fn try_connect(&self, wait: Option<Duration>) -> Result<(), String> {
         let mut session = self.session.lock().expect("module control state");
-        self.block(session.connect(wait))
+        let session = &mut *session;
+        let run = session.update_run.clone();
+        self.block(async {
+            tokio::select! {
+                biased;
+                () = super::update_run::UpdateRun::until_stopped(run.as_ref()) => Err(super::update_run::STOPPED_SENTENCE.into()),
+                result = session.connect(wait) => result,
+            }
+        })
     }
 
     fn authorize(&self) -> Result<(), String> {
@@ -486,11 +516,15 @@ impl ModuleControl {
     /// answers when the module has ended, which can take longer than this waits,
     /// so the caller has to look whether it runs. Only the answer says who has
     /// stopped it: the person can have done it just before.
-    pub(super) fn stop_for_update(&self, module: &str) -> Result<StopAnswer, StepError> {
+    pub(super) fn stop_for_update(
+        &self,
+        module: &str,
+        end_helpers: bool,
+    ) -> Result<StopAnswer, StepError> {
         let mut session = self.session.lock().expect("module control state");
-        self.block(session.stop_for_update(module, self.rerun))
+        self.block(session.stop_for_update(module, self.rerun, end_helpers))
             .or_else(|error| {
-                if error.exit == TIMED_OUT {
+                if error.exit == TIMED_OUT && !end_helpers {
                     Ok(StopAnswer::Unknown)
                 } else {
                     Err(error)
@@ -588,11 +622,23 @@ impl Session {
             return Err(error.clone());
         }
         let asking = super::presentation::terminal_for_question();
+        let run = self.update_run.as_ref();
         let client = self.client.as_mut().expect("connected");
         // The reply comes only after the prompt, so whoever shows the prompt
         // has to know before whether there is one.
         let watcher = self.watcher.clone();
-        let asks = watcher.is_some() && client.confirms_module_control().await == Some(true);
+        let asks = if watcher.is_some() {
+            tokio::select! {
+                biased;
+                () = super::update_run::UpdateRun::until_stopped(run) => {
+                    self.client.take();
+                    return Err(super::update_run::STOPPED_SENTENCE.into());
+                }
+                confirms = client.confirms_module_control() => confirms == Some(true),
+            }
+        } else {
+            false
+        };
         if let Some(watcher) = watcher.as_ref().filter(|_| asks) {
             watcher(
                 PromptEvent::Asking {
@@ -601,13 +647,24 @@ impl Session {
                 None,
             );
         }
-        let reply = client
-            .request(
+        let reply = tokio::select! {
+            biased;
+            () = super::update_run::UpdateRun::until_stopped(run) => None,
+            reply = client.request(
                 SupervisorAuthorizeModuleControlRequest::Authorize {},
                 CONTROL_RESPONSE_TIMEOUT + operator_budget(),
-            )
-            .await;
+            ) => Some(reply),
+        };
         drop(asking);
+        let Some(reply) = reply else {
+            // The grant is connection-local. Disconnecting withdraws the prompt
+            // and drops even a grant that arrived at the same time as the stop.
+            self.client.take();
+            if let Some(watcher) = watcher.filter(|_| asks) {
+                watcher(PromptEvent::NotApproved, None);
+            }
+            return Err(super::update_run::STOPPED_SENTENCE.into());
+        };
         let received = (self.now)();
         self.approved_before |= reply.is_ok();
         // A "no" is told also when the service didn't say beforehand that it asks.
@@ -781,6 +838,7 @@ impl Session {
         &mut self,
         module: &str,
         rerun: &str,
+        end_helpers: bool,
     ) -> Result<StopAnswer, StepError> {
         let read = |answer: Value| match answer["applied"].as_bool() {
             Some(true) => StopAnswer::Stopped,
@@ -796,6 +854,27 @@ impl Session {
             ops.iter()
                 .any(|op| op == SupervisorStopForUpdateRequest::OP)
         });
+        let timeout = if end_helpers {
+            if !offered
+                || !service["capabilities"]
+                    .as_array()
+                    .is_some_and(|caps| caps.iter().any(|cap| cap == STOP_ENDS_HELPERS_CAPABILITY))
+            {
+                return Ok(StopAnswer::HelpersUnsupported);
+            }
+            let list = client
+                .request(Request::SupervisorList {}, CONTROL_RESPONSE_TIMEOUT)
+                .await?;
+            module_rows(&list)
+                .iter()
+                .find(|row| row["module_id"].as_str() == Some(module))
+                .and_then(|row| row["drain_timeout_ms"].as_u64())
+                .map(Duration::from_millis)
+                .unwrap_or(subc_daemon::DEFAULT_ACCEPTING_DRAIN_TIMEOUT)
+                .saturating_add(Duration::from_secs(5))
+        } else {
+            CONTROL_RESPONSE_TIMEOUT
+        };
         if !offered {
             let request = Request::SupervisorSetEnabled {
                 module_id: module.into(),
@@ -811,12 +890,30 @@ impl Session {
         let within = Some(subc_control::STOP_FOR_UPDATE_MAX_WITHIN_MS);
         let answer = client
             .request(
-                SupervisorStopForUpdateRequest::new(module, within),
-                CONTROL_RESPONSE_TIMEOUT,
+                SupervisorStopForUpdateRequest::new(module, within).with_end_helpers(end_helpers),
+                timeout,
             )
             .await;
         match answer {
+            Ok(answer) if end_helpers => Ok(
+                match serde_json::from_value::<SupervisorStopForUpdateReply>(answer) {
+                    Ok(reply) if reply.proves_helpers_ended(module) => {
+                        if reply.applied {
+                            StopAnswer::Stopped
+                        } else {
+                            StopAnswer::WasOff
+                        }
+                    }
+                    _ => StopAnswer::HelpersNotEnded,
+                },
+            ),
             Ok(answer) => Ok(read(answer)),
+            Err(RpcError::Refusal(Some(body), _))
+                if end_helpers && body.code == "helpers_not_ended" =>
+            {
+                Ok(StopAnswer::HelpersNotEnded)
+            }
+            Err(RpcError::Timeout(_)) if end_helpers => Ok(StopAnswer::HelpersNotEnded),
             Err(RpcError::Timeout(_)) => Ok(StopAnswer::Unknown),
             Err(error) => Err(error.into()),
         }
@@ -982,6 +1079,70 @@ pub(crate) fn update_undo_needs_confirmation(connection: Option<&Path>) -> bool 
     service_setting(connection, "confirm_update_undo") != Some(false)
 }
 
+/// A service reply is better than a disk record: the service still owns the
+/// container it is checking. A missing reply allows the caller to inspect the
+/// durable roster; an explicit refusal is not an invitation to bypass it.
+pub(crate) fn stop_helpers_for_undo(
+    connection: Option<&Path>,
+    modules: &std::collections::BTreeSet<String>,
+) -> Result<bool, String> {
+    let owner = ModuleControl::new(connection, "ck upgrade --undo")?;
+    let enabled = {
+        let answered = owner.block(async {
+            let found = connection_file::discover(connection).ok()?;
+            let mut client = Client::connect(&found.path).await.ok()?;
+            client
+                .request(Request::ServerDescribe {}, CONTROL_RESPONSE_TIMEOUT)
+                .await
+                .ok()?;
+            let enabled = client
+                .request(Request::SupervisorList {}, CONTROL_RESPONSE_TIMEOUT)
+                .await
+                .ok()?;
+            Some((found.path, client, enabled))
+        });
+        let Some((path, client, enabled)) = answered else {
+            return Ok(false);
+        };
+        let mut session = owner.session.lock().expect("module control state");
+        session.path = Some(path);
+        session.client = Some(client);
+        enabled
+    };
+    let mut stopped = Vec::new();
+    for module in modules {
+        match owner.stop_for_update(module, true) {
+            Ok(StopAnswer::Stopped) => stopped.push(module),
+            Ok(StopAnswer::WasOff) => {}
+            result => {
+                if matches!(
+                    result,
+                    Ok(StopAnswer::Unknown | StopAnswer::HelpersNotEnded)
+                ) && module_rows(&enabled).iter().any(|row| {
+                    row["module_id"].as_str() == Some(module.as_str())
+                        && row["enabled"].as_bool() == Some(true)
+                }) {
+                    stopped.push(module);
+                }
+                for previous in stopped {
+                    let _ = owner.set_enabled(previous, true);
+                }
+                let mut reason = undo_helpers_unproven(module);
+                if matches!(result, Ok(StopAnswer::HelpersUnsupported)) {
+                    reason.push_str(" This version of CortexKit cannot check the programs itself.");
+                }
+                return Err(reason);
+            }
+        }
+    }
+    Ok(true)
+}
+
+pub(crate) fn undo_helpers_unproven(module: &str) -> String {
+    let name = super::Component::module_name(None, module);
+    format!("Nothing was undone: CortexKit could not confirm that the programs {name} had started have ended. Close those programs or restart this computer, then run ck upgrade --undo again.")
+}
+
 /// Whether the service asks the person before it stops or starts a module. A
 /// service that doesn't answer is asked through its settings on disk.
 pub(super) fn confirms_module_control(connection: Option<&Path>) -> bool {
@@ -1062,6 +1223,42 @@ fn service_setting(connection: Option<&Path>, name: &str) -> Option<bool> {
         let path = connection_file::discover(connection).ok()?.path;
         let mut client = Client::connect(&path).await.ok()?;
         client.daemon_settings().await?[name].as_bool()
+    })
+}
+
+pub(super) fn offers_drain_now(connection: Option<&Path>) -> bool {
+    drain_control(connection, None).unwrap_or(false)
+}
+
+pub(super) fn end_drain_now(connection: Option<&Path>, module: &str) -> bool {
+    drain_control(connection, Some(module)).unwrap_or(false)
+}
+
+fn drain_control(connection: Option<&Path>, module: Option<&str>) -> Option<bool> {
+    use subc_control::{SupervisorDrainNowReply, SupervisorDrainNowRequest};
+    let owner = ModuleControl::new(connection, "ck upgrade").ok()?;
+    owner.block(async {
+        let path = connection_file::discover(connection).ok()?.path;
+        let mut client = Client::connect(&path).await.ok()?;
+        let description = client
+            .request(Request::ServerDescribe {}, CONTROL_RESPONSE_TIMEOUT)
+            .await
+            .ok()?;
+        if !super::restart_wait::shows_restart_now(&description) {
+            return Some(false);
+        }
+        let Some(module) = module else {
+            return Some(true);
+        };
+        let reply = client
+            .request(
+                SupervisorDrainNowRequest::new(module),
+                CONTROL_RESPONSE_TIMEOUT,
+            )
+            .await
+            .ok()?;
+        let reply: SupervisorDrainNowReply = serde_json::from_value(reply).ok()?;
+        Some(reply.module_id == module && reply.ended)
     })
 }
 

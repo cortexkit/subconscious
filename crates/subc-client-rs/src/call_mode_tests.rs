@@ -150,6 +150,22 @@ async fn peer_build_reaches_bind_handlers_and_is_absent_on_legacy_binds() {
 }
 
 #[tokio::test]
+async fn peer_confined_reaches_bind_handlers_and_is_absent_on_legacy_binds() {
+    use subc_protocol::peer::PeerConfinement;
+
+    let request = decoded_bind_with(None, None, json!({"confined": "yes"})).await;
+    assert_eq!(request.peer.confined, Some(PeerConfinement::Yes));
+    let future = decoded_bind_with(None, None, json!({"confined": "future-status"})).await;
+    assert_eq!(
+        future.peer.confined,
+        Some(PeerConfinement::Other("future-status".into()))
+    );
+    assert_eq!(decoded_bind(None, None).await.peer.confined, None);
+    let malformed = decoded_bind_with(None, None, json!({"confined": true})).await;
+    assert!(malformed.peer.is_empty());
+}
+
+#[tokio::test]
 async fn absent_call_mode_on_a_run_bind_reads_codemode() {
     let request = decoded_bind(Some(scope(json!({ "run_id": "run-a" }))), None).await;
     assert_eq!(request.call_mode, CallMode::Codemode);

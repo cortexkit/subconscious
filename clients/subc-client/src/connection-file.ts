@@ -4,7 +4,10 @@
 // read, exactly as the Rust reader does, so a substituted or leaked
 // (group/world-readable) key is a loud failure rather than a silent downgrade.
 
-import { promises as fs } from "node:fs";
+import { constants, promises as fs } from "node:fs";
+import { userInfo } from "node:os";
+import { win32 } from "node:path";
+import { TextDecoder } from "node:util";
 
 import { PROTOCOL_VERSION } from "./envelope.js";
 
@@ -75,9 +78,7 @@ function validate(info: ConnectionInfo): void {
  * 0600: its owner could have written their own endpoint and key, and this
  * client would then authenticate to them. A wider mode on our own file means the
  * secret has leaked. `expectedUid` is undefined where the platform has no
- * effective uid (Windows), and the owner check is skipped there. On Windows the
- * file inherits the per-user profile directory ACL at create time and there are
- * no portable mode bits to re-check, matching the Rust no-op.
+ * effective uid (Windows). The explicit reader has no Windows ACL check.
  */
 function verifyOwnerOnly(path: string, stat: { uid: number; mode: number }, expectedUid: number | undefined): void {
   if (process.platform === "win32") return;
@@ -113,13 +114,80 @@ export async function readConnectionFileForUid(
   expectedUid: number | undefined,
   includeLocalEndpoint = false,
 ): Promise<ConnectionInfoWithLocalEndpoint> {
+  return readChecked(path, expectedUid, false).then((file) => file.infoForTransport(includeLocalEndpoint));
+}
+
+/** @internal Discovery always applies the stricter reader, including on reconnect. */
+export function readDiscoveryConnectionFile(path: string): Promise<CheckedConnectionFile> {
+  return readChecked(path, process.geteuid?.(), true);
+}
+
+interface CheckedConnectionFile {
+  info: ConnectionInfo;
+  infoForTransport(includeLocalEndpoint: boolean): ConnectionInfoWithLocalEndpoint;
+}
+
+async function checkWindowsProfilePath(path: string) {
+  const profile = userInfo().homedir;
+  const relative = win32.relative(profile, path);
+  if (!/^[a-z]:[\\/]/i.test(path) || !/^[a-z]:[\\/]/i.test(profile) || !relative
+      || relative === ".." || relative.startsWith("..\\") || win32.isAbsolute(relative)
+      || path.slice(3).split(/[\\/]/).some((part) => /[.: ]$|:/.test(part))) {
+    throw new ConnectionFileError(`connection file ${path} is not inside the user profile`);
+  }
+  const resolved = win32.normalize(path);
+  const file = await fs.lstat(resolved, { bigint: true });
+  if (!file.isFile()) {
+    throw new ConnectionFileError(`connection file ${path} is not a regular file`);
+  }
+  for (let component = win32.dirname(resolved); ; component = win32.dirname(component)) {
+    if (!(await fs.lstat(component)).isDirectory()) {
+      throw new ConnectionFileError(`connection file ${path} is not reached through ordinary files and directories`);
+    }
+    if (component === win32.dirname(component)) break;
+  }
+  if (win32.normalize(await fs.realpath(resolved)).toLowerCase() !== resolved.toLowerCase()) {
+    throw new ConnectionFileError(`connection file ${path} resolves through a link or reparse point`);
+  }
+  return file;
+}
+
+async function readChecked(
+  path: string, expectedUid: number | undefined, discovery: boolean,
+): Promise<CheckedConnectionFile> {
   // Check the opened file, not a second lookup of the path: if the path were
   // replaced between a stat and the read, an unchecked key would get through.
-  const handle = await fs.open(path, "r");
+  const unix = process.platform !== "win32";
+  const profileFile = discovery && !unix ? await checkWindowsProfilePath(path) : undefined;
+  const handle = await fs.open(path, discovery && unix
+    ? constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY
+    : "r");
   let raw: string;
   try {
-    verifyOwnerOnly(path, await handle.stat(), expectedUid);
-    raw = await handle.readFile({ encoding: "utf8" });
+    const stat = await handle.stat();
+    if (discovery && !stat.isFile()) {
+      throw new ConnectionFileError(`connection file ${path} is not a regular file`);
+    }
+    if (discovery && unix && expectedUid === undefined) {
+      throw new ConnectionFileError(`cannot verify the effective uid for connection file ${path}`);
+    }
+    if (profileFile) {
+      const opened = await handle.stat({ bigint: true });
+      if (opened.ino !== profileFile.ino || opened.dev !== profileFile.dev) {
+        throw new ConnectionFileError(`connection file ${path} changed while opening it`);
+      }
+    }
+    verifyOwnerOnly(path, stat, expectedUid);
+    if (discovery) {
+      const bytes = await handle.readFile();
+      try {
+        raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+      } catch {
+        throw new ConnectionFileError(`connection file ${path} is not UTF-8`);
+      }
+    } else {
+      raw = await handle.readFile({ encoding: "utf8" });
+    }
   } finally {
     await handle.close();
   }
@@ -127,11 +195,15 @@ export async function readConnectionFileForUid(
   try {
     parsed = JSON.parse(raw) as Record<string, unknown>;
   } catch (err) {
-    throw new ConnectionFileError(`connection file JSON read failed for ${path}: ${String(err)}`);
+    throw new ConnectionFileError(`connection file JSON read failed for ${path}${discovery ? "" : `: ${String(err)}`}`);
   }
 
+  if (discovery && (!parsed || typeof parsed !== "object" || Array.isArray(parsed)
+      || !uint(parsed.pid, 0xffff_ffff) || typeof parsed.daemon_ver !== "string")) {
+    throw new ConnectionFileError(`connection file ${path} must include a numeric pid and a daemon_ver string`);
+  }
   const wireVersion = parsed.wire_version;
-  if (wireVersion !== undefined && wireVersion !== PROTOCOL_VERSION) {
+  if (wireVersion !== undefined && !(discovery && wireVersion === null) && wireVersion !== PROTOCOL_VERSION) {
     throw new ConnectionFileError(
       `connection file wire_version ${String(wireVersion)} but this client speaks ${PROTOCOL_VERSION}; the client library must be upgraded`,
     );
@@ -143,7 +215,8 @@ export async function readConnectionFileForUid(
   }
   const endpoints: Endpoint[] = endpointsRaw.map((e) => {
     const ep = e as Record<string, unknown>;
-    if (typeof ep.host !== "string" || typeof ep.port !== "number") {
+    if (!ep || typeof ep.host !== "string" || typeof ep.port !== "number"
+        || (discovery && !uint(ep.port, 0xffff))) {
       throw new ConnectionFileError("connection file endpoint must be { host: string, port: number }");
     }
     return { host: ep.host, port: ep.port };
@@ -158,15 +231,22 @@ export async function readConnectionFileForUid(
     daemonVer: (parsed.daemon_ver as string) ?? "",
   };
   validate(info);
-  if (includeLocalEndpoint && parsed.local_endpoint != null) {
-    const endpoint = parsed.local_endpoint as Record<string, unknown>;
-    if (endpoint.kind === "unix" && typeof endpoint.path === "string" && endpoint.path.length > 0) {
-      info.localEndpoint = { kind: "unix", path: endpoint.path };
-    } else if (endpoint.kind === "pipe" && typeof endpoint.name === "string" && endpoint.name.length > 0) {
-      info.localEndpoint = { kind: "pipe", name: endpoint.name };
-    } else {
+  return {
+    info,
+    infoForTransport(includeLocalEndpoint) {
+      if (!includeLocalEndpoint || parsed.local_endpoint == null) return info;
+      const endpoint = parsed.local_endpoint as Record<string, unknown>;
+      if (endpoint.kind === "unix" && typeof endpoint.path === "string" && endpoint.path.length > 0) {
+        return { ...info, localEndpoint: { kind: "unix", path: endpoint.path } };
+      }
+      if (endpoint.kind === "pipe" && typeof endpoint.name === "string" && endpoint.name.length > 0) {
+        return { ...info, localEndpoint: { kind: "pipe", name: endpoint.name } };
+      }
       throw new ConnectionFileError("connection file local_endpoint must name a unix path or pipe name");
-    }
-  }
-  return info;
+    },
+  };
+}
+
+function uint(value: unknown, max: number): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max;
 }

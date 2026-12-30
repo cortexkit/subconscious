@@ -467,6 +467,7 @@ impl ControlHandler {
         }
         capabilities.push(super::server_describe::CAP_HUB_COMMANDS.to_string());
         capabilities.push(super::server_describe::CAP_OPERATOR_PROMPT_SETUP.to_string());
+        capabilities.push(subc_control::STOP_ENDS_HELPERS_CAPABILITY.into());
         if capabilities
             .iter()
             .any(|capability| capability == subc_control::config::CONFIG_SETTINGS_CAPABILITY)
@@ -1074,6 +1075,7 @@ impl ControlHandler {
             admission_facts_targets,
             scope_authority_owners,
             flow_scope_authority_owners,
+            personal_scope_owners,
             federated_scope_owner,
             privileged_operator_prompt,
             modules,
@@ -1085,6 +1087,7 @@ impl ControlHandler {
             config.admission_facts_targets,
             config.scope_authority_owners,
             config.flow_scope_authority_owners,
+            config.personal_scope_owners,
             config.federated_scope_owner,
             config.privileged_operator_prompt,
             config.modules,
@@ -1116,6 +1119,9 @@ impl ControlHandler {
                 }
                 RestartRequiredSection::FlowScopeAuthorityOwners => {
                     flow_scope_authority_owners != current.flow_scope_authority_owners
+                }
+                RestartRequiredSection::PersonalScopeOwners => {
+                    personal_scope_owners != current.personal_scope_owners
                 }
                 RestartRequiredSection::FederatedScopeOwner => {
                     federated_scope_owner != current.federated_scope_owner

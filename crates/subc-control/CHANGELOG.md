@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.52.38
+
+- Updates report whether they can be stopped and recognize `stopped` as an update result.
+
+## 0.52.37
+
+- Catalog entries include a module's accepted tool capability tags when present.
+
+## 0.52.36
+
+- `supervisor.stop_for_update` accepts `end_helpers` on services that advertise `stop-ends-helpers/v1`, and reports whether the carried container was proven empty or there was none.
+- `supervisor.list` can say what a module is waiting for and how much time is left before restart. `supervisor.drain_now` shortens that wait without starting another restart.
+
 ## 0.52.35
 
 - A note about an unused setting can name a user or workspace file instead of a project. Workspace notes carry `workspace_id`; neither kind carries `project_id`.

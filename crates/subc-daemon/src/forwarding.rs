@@ -243,7 +243,7 @@ mod route_authority;
 mod target_authority;
 
 use accepting_drain::AcceptingDrain;
-pub(crate) use accepting_drain::AcceptingDrainFinish;
+pub(crate) use accepting_drain::{AcceptingDrainEnd, AcceptingDrainFinish, ReportDrainWaiting};
 use by_owner::ByOwner;
 use capability_fence::refuse_acked_bind_locked;
 pub(crate) use capability_fence::CapabilityFence;

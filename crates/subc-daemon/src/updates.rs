@@ -176,6 +176,31 @@ impl Updates {
         }
     }
 
+    /// The release check may be cached, but the decision to stop a run is not.
+    pub(crate) async fn status_with_current_run(&self, refresh: bool) -> UpdatesStatusReply {
+        let mut reply = self.status(refresh);
+        if let (Some(install), Some(report)) =
+            (self.install.get().cloned(), reply.status.report.as_mut())
+        {
+            let run = match tokio::task::spawn_blocking(move || update_runs::newest_value(&install))
+                .await
+            {
+                Ok(Ok(run)) => run,
+                _ => {
+                    // A stale true is unsafe if the run file cannot be read.
+                    let mut run = report.apply_value().cloned();
+                    if let Some(fields) = run.as_mut().and_then(serde_json::Value::as_object_mut) {
+                        fields.insert("can_stop".into(), false.into());
+                    }
+                    run
+                }
+            };
+            reply.status.apply = run.clone();
+            report.set_apply(run);
+        }
+        reply
+    }
+
     fn request_refresh(&self, state: &mut State) -> UpdatesRefresh {
         match state.phase {
             Phase::Pending | Phase::Disabled => UpdatesRefresh::Pending,

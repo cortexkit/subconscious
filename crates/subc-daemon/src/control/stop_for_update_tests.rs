@@ -231,8 +231,8 @@ async fn stop_for_update_v1_vectors() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/stop-for-update-v1");
     let update = std::env::var_os("UPDATE_STOP_FOR_UPDATE_VECTORS").is_some();
     let until_ms = 1_800_000_600_000;
-    for (name, within_ms) in [("stop-for-update", None), ("stop-for-update-within", Some(300_000))] {
-        let request = SupervisorStopForUpdateRequest::new("sample-reader", within_ms);
+    for (name, within_ms, end_helpers) in [("stop-for-update", None, false), ("stop-for-update-within", Some(300_000), false), ("stop-ends-helpers", None, true)] {
+        let request = SupervisorStopForUpdateRequest::new("sample-reader", within_ms).with_end_helpers(end_helpers);
         let request_bytes = serde_json::to_vec(&request).unwrap();
         let frame = Frame::build(
             FrameType::Request,
@@ -245,7 +245,8 @@ async fn stop_for_update_v1_vectors() {
         .unwrap();
         let reply = control_response_body_frame(
             &frame,
-            &subc_control::SupervisorStopForUpdateReply::new("sample-reader", true, until_ms),
+            &subc_control::SupervisorStopForUpdateReply::new("sample-reader", true, until_ms)
+                .with_helpers(end_helpers.then_some(subc_control::StopForUpdateHelpers::Ended)),
             "stop_for_update vector",
         )
         .unwrap();

@@ -47,6 +47,11 @@ case "$1" in
   *) exit 2 ;;
 esac
 EOF
+cat >"$stub_dir/sysctl" <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" == '-n hw.optional.arm64' ]] || exit 2
+printf '%s\n' "${CK_TEST_ARM_HARDWARE:-0}"
+EOF
 cat >"$stub_dir/curl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -91,7 +96,7 @@ if [[ "$url" == *index.json ]]; then
     ck_json="{}"
   fi
   cat >"$out" <<INDEX
-{"schema":1,"channel":"alpha","generated_at_ms":1788425000000,"components":{"core":{"repository":"cortexkit/subconscious","release":"subc-core-v0.16.0","version":"0.16.0","assets":{"linux-x64":{"ck":{"url":"https://release.fixture.example/ck-linux-x64.zip","sha256":$sha_json,"bytes":16,"reports":"0.16.0"}},"darwin-arm64":{"ck":{"url":"https://release.fixture.example/ck-darwin-arm64.zip","sha256":$sha_json,"bytes":16,"reports":"0.16.0"}},"linux-arm64":{"ck":{"url":"https://release.fixture.example/ck-linux-arm64.zip","sha256":$sha_json,"bytes":16,"reports":"0.16.0"}}}}}}
+{"schema":1,"channel":"alpha","generated_at_ms":1788425000000,"components":{"core":{"repository":"cortexkit/subconscious","release":"subc-core-v0.16.0","version":"0.16.0","assets":{"linux-x64":{"ck":{"url":"https://release.fixture.example/ck-linux-x64.zip","sha256":$sha_json,"bytes":16,"reports":"0.16.0"}},"darwin-arm64":{"ck":{"url":"https://release.fixture.example/ck-darwin-arm64.zip","sha256":$sha_json,"bytes":16,"reports":"0.16.0"}},"darwin-x64":{"ck":{"url":"https://release.fixture.example/ck-darwin-x64.zip","sha256":$sha_json,"bytes":16,"reports":"0.16.0"}},"linux-arm64":{"ck":{"url":"https://release.fixture.example/ck-linux-arm64.zip","sha256":$sha_json,"bytes":16,"reports":"0.16.0"}}}}}}
 INDEX
   if [[ "${CK_TEST_MISSING_ASSET:-}" == "1" ]]; then
     cat >"$out" <<'INDEX'
@@ -225,7 +230,7 @@ cat >"$stub_dir/sw_vers" <<'EOF'
 [[ "${CK_TEST_MACOS:-}" != fails ]] || exit 1
 printf '%s\n' "${CK_TEST_MACOS-15.7}"
 EOF
-chmod +x "$stub_dir/uname" "$stub_dir/curl" "$stub_dir/unzip" "$stub_dir/systemctl" "$stub_dir/chmod" "$stub_dir/sw_vers" "$stub_dir/mktemp"
+chmod +x "$stub_dir/uname" "$stub_dir/sysctl" "$stub_dir/curl" "$stub_dir/unzip" "$stub_dir/systemctl" "$stub_dir/chmod" "$stub_dir/sw_vers" "$stub_dir/mktemp"
 
 # The script names sw_vers by its full path, where no stand-in can lie. The tests
 # run a copy that differs only in that path.
@@ -359,6 +364,19 @@ mkdir -p "$darwin_home"
 run_installer "$darwin_home" "$darwin_home/output" CK_TEST_OS=Darwin CK_TEST_ARCH=arm64 || fail 'Darwin journal handover failed'
 grep -Fxq 'https://release.fixture.example/ck-darwin-arm64.zip' "$darwin_home/requests.log" || fail 'wrong Darwin archive'
 
+for hardware in intel rosetta; do
+  home="$test_root/$hardware"
+  mkdir -p "$home"
+  case "$hardware" in
+    intel) flag=0; arch=x64 ;;
+    rosetta) flag=1; arch=arm64 ;;
+  esac
+  run_installer "$home" "$home/output" CK_TEST_OS=Darwin CK_TEST_ARCH=x86_64 CK_TEST_ARM_HARDWARE="$flag" \
+    || fail "$hardware journal handover failed"
+  grep -Fxq "https://release.fixture.example/ck-darwin-$arch.zip" "$home/requests.log" \
+    || fail "$hardware chose the wrong Mac archive"
+done
+
 temp_home="$test_root/foreign-temp"
 mkdir -p "$temp_home" "$test_root/system temp" "$test_root/shell-temp"
 run_installer "$temp_home" "$temp_home/output" CK_TEST_OS=Darwin CK_TEST_ARCH=arm64 \
@@ -466,15 +484,20 @@ expect_refusal() {
 # linux-arm64 became a supported tuple when the arm runner leg shipped; the
 # refusal fixture keeps a genuinely unsupported architecture.
 expect_refusal unsupported-platform \
-  'unsupported-platform: linux-riscv64; supported tuples are darwin-arm64, linux-x64, linux-arm64, windows-x64, windows-arm64' \
+  'unsupported-platform: linux-riscv64; supported tuples are darwin-arm64, darwin-x64, linux-x64, linux-arm64, windows-x64, windows-arm64' \
   CK_TEST_OS=Linux CK_TEST_ARCH=riscv64 CK_TEST_KERNEL=generic
 expect_refusal unsupported-os \
-  'unsupported-platform: FreeBSD-x86_64; supported tuples are darwin-arm64, linux-x64, linux-arm64, windows-x64, windows-arm64' \
+  'unsupported-platform: FreeBSD-x86_64; supported tuples are darwin-arm64, darwin-x64, linux-x64, linux-arm64, windows-x64, windows-arm64' \
   CK_TEST_OS=FreeBSD CK_TEST_ARCH=x86_64 CK_TEST_KERNEL=generic
 expect_refusal missing-archive release-incomplete \
   CK_TEST_OS=Linux CK_TEST_ARCH=x86_64 CK_TEST_KERNEL=generic CK_TEST_DOWNLOAD_FAILURE=archive
 expect_refusal missing-sidecar release-incomplete \
   CK_TEST_OS=Linux CK_TEST_ARCH=x86_64 CK_TEST_KERNEL=generic CK_TEST_MISSING_ASSET=1
+expect_refusal intel-before-release \
+  "release-incomplete: CortexKit for Intel Macs is coming, but the CortexKit command doesn't have a download yet." \
+  CK_TEST_OS=Darwin CK_TEST_ARCH=x86_64 CK_TEST_MISSING_ASSET=1
+[[ ! -e "$test_root/intel-before-release-home/.local/share/cortexkit" ]] \
+  || fail 'unavailable Intel release changed the install folder'
 expect_refusal digest-mismatch digest-mismatch \
   CK_TEST_OS=Linux CK_TEST_ARCH=x86_64 CK_TEST_KERNEL=generic CK_TEST_DIGEST_MISMATCH=1
 expect_refusal extraction-failed extraction-failed \

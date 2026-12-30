@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20.6
+
+- Check the connection-file candidate order against the same examples as the TypeScript client. Discovery behavior is unchanged.
+
 ## 0.20.5
 
 - `connect_local` connects to the service's local endpoint on every system. On Windows it waits up to five seconds while the service's pipe is busy, which happens when two programs connect at the same moment.

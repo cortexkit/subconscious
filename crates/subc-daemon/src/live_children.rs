@@ -597,7 +597,9 @@ fn quarantine_record_named(
     }
 }
 
-pub(crate) fn quarantine_block(path: &Path) -> Option<String> {
+/// The presence of a quarantine marker means past child identities are lost.
+/// A newer readable roster cannot prove that those earlier children are gone.
+pub fn quarantine_block(path: &Path) -> Option<String> {
     let directory = path.parent().unwrap_or_else(|| Path::new("."));
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let prefix = format!("{name}.quarantined.");

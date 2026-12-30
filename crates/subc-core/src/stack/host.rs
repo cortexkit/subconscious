@@ -312,6 +312,81 @@ fn container_empty(child: &LiveChild) -> bool {
     false
 }
 
+/// A stopped leader does not identify a stopped tree. Use the same boot,
+/// process and container observations as stack stop, without sending a signal.
+pub(super) fn record_proves_module_ended(roster: &LiveChildrenRoster, module: &str) -> bool {
+    let rows = || {
+        roster
+            .children
+            .iter()
+            .filter(|child| child.module_id == module)
+    };
+    if rows().next().is_none() {
+        return true;
+    }
+    if !rows().any(|child| child.container.is_some()) {
+        return false;
+    }
+    rows().all(|child| {
+        if same_boot(child) == Some(false) {
+            return true;
+        }
+        let gone = match process(child.pid) {
+            ProcessReading::Gone => true,
+            ProcessReading::Alive(birth) => child.start_time.is_some_and(|then| then != birth),
+            ProcessReading::Unreadable => false,
+        };
+        gone && match &child.container {
+            Some(_) => container_empty(child),
+            None => child.cgroup_name.as_ref().is_none_or(|name| {
+                rows().any(|row| row.container.is_some() && row.cgroup_name.as_ref() == Some(name))
+            }),
+        }
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn offline_undo_requires_an_empty_recorded_container_not_only_a_gone_leader() {
+    use std::{os::unix::process::CommandExt, process::Command};
+    let mut helper = Command::new("/bin/sleep")
+        .arg("60")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let identity = subc_os::process_group::inspect(helper.id())
+        .unwrap()
+        .unwrap();
+    let mut roster = LiveChildrenRoster {
+        version: 2,
+        children: vec![LiveChild {
+            module_id: "worker".into(),
+            pid: identity.pid,
+            protocol: subc_control::ModuleProtocol::Subc,
+            // The recorded process creation time does not identify this process,
+            // but the process is still in the recorded group and session.
+            start_time: Some(identity.start_time.saturating_add(1)),
+            executable: None,
+            cgroup_name: None,
+            container: Some(subc_daemon::ContainerIdentity {
+                pgid: Some(identity.pgid),
+                created_start_time: Some(identity.start_time.saturating_add(1)),
+                boot_id: Some(subc_os::boot_id::current().unwrap()),
+                session_id: Some(identity.session_id),
+                cgroup_path: None,
+            }),
+        }],
+        retained_reasons: Default::default(),
+    };
+    let proven_while_running = record_proves_module_ended(&roster, "worker");
+    helper.kill().unwrap();
+    helper.wait().unwrap();
+    assert!(!proven_while_running);
+    assert!(record_proves_module_ended(&roster, "worker"));
+    roster.children[0].container = None;
+    assert!(!record_proves_module_ended(&roster, "worker"));
+}
+
 #[cfg(all(test, target_os = "macos"))]
 #[test]
 fn stopped_module_group_is_empty_even_when_system_pids_cannot_be_inspected() {

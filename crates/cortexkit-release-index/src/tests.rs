@@ -18,6 +18,50 @@ const FIXTURE_INDEX: &[u8] = br#"{
   }, "core": {"release": "v1.2.3"}}
 }"#;
 
+#[test]
+fn release_target_uses_mac_hardware_not_rosetta_architecture() {
+    assert_eq!(target_for("macos", "x86_64", false), Some("darwin-x64"));
+    assert_eq!(target_for("macos", "x86_64", true), Some("darwin-arm64"));
+    assert_eq!(target_for("macos", "aarch64", false), Some("darwin-arm64"));
+    assert_eq!(target_for("linux", "x86_64", true), Some("linux-x64"));
+    assert_eq!(target_for("macos", "i686", false), None);
+}
+
+#[test]
+fn signed_index_distinguishes_all_six_platforms() {
+    let paths = [
+        "ck-darwin-arm64.zip",
+        "ck-darwin-x64.zip",
+        "ck-linux-arm64.zip",
+        "ck-linux-x64.zip",
+        "ck-windows-arm64.zip",
+        "ck-windows-x64.zip",
+    ];
+    let assets = paths.into_iter().map(|name| {
+        let target = &name[3..name.len() - 4];
+        (target.to_owned(), serde_json::json!({"ck": {"url": format!("https://example.com/{name}"), "sha256": "fixture"}}))
+    }).collect::<serde_json::Map<_, _>>();
+    let bytes = serde_json::to_vec(&serde_json::json!({
+        "schema": 1, "channel": "stable", "generated_at_ms": 0,
+        "components": {"core": {"release": "subc-core-v1.2.3", "assets": assets}}
+    }))
+    .unwrap();
+    let key = fixture_key();
+    let signature = sign(&key, &bytes);
+    let index =
+        verify_and_parse_with_key(&bytes, &signature, &key.verifying_key().to_bytes()).unwrap();
+    let assets = &index.components["core"].assets;
+    assert_eq!(assets.len(), 6);
+    assert_eq!(
+        assets["darwin-x64"]["ck"].url,
+        "https://example.com/ck-darwin-x64.zip"
+    );
+    assert_eq!(
+        assets["darwin-arm64"]["ck"].url,
+        "https://example.com/ck-darwin-arm64.zip"
+    );
+}
+
 pub(super) fn fixture_key() -> SigningKey {
     // The public RFC 8032 test vector seed is never used to sign releases.
     let seed = include_str!("../tests/fixtures/index-signing-seed.b64").trim();

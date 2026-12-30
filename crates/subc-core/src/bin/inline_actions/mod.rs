@@ -8,6 +8,8 @@ use ck_ui::live::actions::{self, ActionSource, Reading};
 use ck_ui::live::{LiveProcess, State};
 use ck_ui::model::ActionKind;
 use ck_ui::time::Timestamp;
+use subc_control::{SupervisorDrainNowReply, SupervisorDrainNowRequest};
+use subc_core::setup::restart_wait::{shows_restart_now, DrainDisplay, DrainDisplayMode, DrainKey};
 
 use super::*;
 use std::io::Write;
@@ -46,6 +48,13 @@ pub(super) async fn run(
         gauges: std::sync::Mutex::new(None),
         inline,
         shows_progress: inline && not_following.is_none(),
+        restart: kind == ActionKind::Restart,
+        drain_display: std::sync::Mutex::new(DrainDisplay::new(if inline {
+            DrainDisplayMode::Terminal
+        } else {
+            DrainDisplayMode::Lines
+        })),
+        offers_restart_now: std::sync::Mutex::new(None),
     };
     if let Some(reason) = not_following {
         source.send(kind, module, drain_timeout_ms).await?;
@@ -61,7 +70,11 @@ pub(super) async fn run(
         true,
         |_phase, text| {
             // The line would land in the middle of the question for the password.
-            if inline && text != line && !ck_terminal_confirm::is_asking() {
+            if inline
+                && text != line
+                && !ck_terminal_confirm::is_asking()
+                && !source.drain_display.lock().unwrap().showing()
+            {
                 print!(
                     "\r\x1b[2K{}",
                     glyphs::text(&ck_ui::draw::trunc(
@@ -74,14 +87,43 @@ pub(super) async fn run(
             }
         },
     );
-    let outcome = tokio::select! {
-        result = following => result,
-        _ = tokio::signal::ctrl_c() => {
-            if inline { print!("\r\x1b[2K"); }
-            println!("Stopped watching; the action was not cancelled. Check it with ck module list.");
+    tokio::pin!(following);
+    let interrupt = tokio::signal::ctrl_c();
+    tokio::pin!(interrupt);
+    let outcome = loop {
+        let interrupted = tokio::select! {
+            result = &mut following => break result,
+            _ = &mut interrupt => true,
+            _ = tokio::time::sleep(Duration::from_millis(70)), if inline && source.restart => {
+                let key = source.drain_display.lock().unwrap().key();
+                match key {
+                    Ok(Some(DrainKey::Interrupted)) => true,
+                    Ok(Some(DrainKey::RestartNow)) => {
+                        source.drain_display.lock().unwrap().end();
+                        let ended = source.end_drain().await.unwrap_or(false);
+                        source.drain_display.lock().unwrap().requested(module, ended);
+                        false
+                    }
+                    Err(_) => {
+                        source.drain_display.lock().unwrap().end();
+                        false
+                    }
+                    Ok(None) => false,
+                }
+            }
+        };
+        if interrupted {
+            source.drain_display.lock().unwrap().end();
+            if inline {
+                print!("\r\x1b[2K");
+            }
+            println!(
+                "Stopped watching; the action was not cancelled. Check it with ck module list."
+            );
             return Ok(());
         }
     };
+    source.drain_display.lock().unwrap().end();
     if inline {
         print!("\r\x1b[2K");
     }
@@ -140,6 +182,64 @@ struct CliAction<'a> {
     inline: bool,
     /// A line with the progress may be on the screen.
     shows_progress: bool,
+    restart: bool,
+    drain_display: std::sync::Mutex<DrainDisplay>,
+    offers_restart_now: std::sync::Mutex<Option<bool>>,
+}
+
+impl CliAction<'_> {
+    async fn end_drain(&self) -> Result<bool, CkError> {
+        let mut client = CkClient::connect(discover_connection_file(Some(&self.path))?).await?;
+        let result = client
+            .rpc_value_with_timeout(
+                SupervisorDrainNowRequest::new(&self.module),
+                CONTROL_RESPONSE_TIMEOUT,
+            )
+            .await?;
+        let result: SupervisorDrainNowReply = serde_json::from_value(result)?;
+        Ok(result.module_id == self.module && result.ended)
+    }
+
+    async fn observe_drain(
+        &self,
+        client: &mut CkClient,
+        row: Option<&subc_control::SupervisorEntry>,
+    ) {
+        let Some(drain) = row.and_then(|row| row.drain.as_ref()) else {
+            let mut display = self.drain_display.lock().unwrap();
+            if let Some(row) =
+                row.filter(|row| row.state == "draining" && row.accepting_drain == Some(true))
+            {
+                if let Some(line) = display.observe_legacy(&self.module, row.drain_timeout_ms) {
+                    println!("{line}");
+                }
+            } else {
+                display.end();
+            }
+            return;
+        };
+        let can_offer_key =
+            self.drain_display.lock().unwrap().can_offer_key() && !ck_terminal_confirm::is_asking();
+        let mut offered = *self.offers_restart_now.lock().unwrap();
+        if offered.is_none() && can_offer_key {
+            offered = Some(
+                client
+                    .rpc_value(ClientControlRequest::ServerDescribe {})
+                    .await
+                    .is_ok_and(|description| shows_restart_now(&description)),
+            );
+            *self.offers_restart_now.lock().unwrap() = offered;
+        }
+        let line = self.drain_display.lock().unwrap().observe(
+            std::time::Instant::now(),
+            &self.module,
+            drain,
+            can_offer_key && offered == Some(true),
+        );
+        if let Some(line) = line {
+            println!("{line}");
+        }
+    }
 }
 
 impl ActionSource for CliAction<'_> {
@@ -166,6 +266,13 @@ impl ActionSource for CliAction<'_> {
             if let ClientControlResponse::SupervisorList { modules, .. } =
                 serde_json::from_value(roster)?
             {
+                if self.restart {
+                    self.observe_drain(
+                        &mut client,
+                        modules.iter().find(|row| row.module_id == self.module),
+                    )
+                    .await;
+                }
                 state.record_roster(modules, Timestamp::system_now());
             }
             let health = client

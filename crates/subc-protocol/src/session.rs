@@ -835,6 +835,76 @@ pub enum ModuleDrainReady {
     Ready {},
 }
 
+/// A daemon that accepts work summaries during an accepting drain advertises this in HELLO_ACK.
+pub const DRAIN_WAITING_CAPABILITY: &str = "drain-waiting/v1";
+pub const MODULE_DRAIN_WAITING_OP: &str = "module.drain_waiting";
+pub const DRAIN_NOT_ACCEPTING: &str = "drain_not_accepting";
+pub const DRAIN_WAITING_MAX_ROWS: usize = 16;
+
+/// One step still running, without a name, title or identifier.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct DrainWaitingWork {
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    /// Age of this step at the time of the report, not a wall clock timestamp.
+    pub since_ms: u64,
+}
+
+impl DrainWaitingWork {
+    pub fn new(kind: impl Into<String>, since_ms: u64) -> Self {
+        Self {
+            kind: kind.into(),
+            phase: None,
+            since_ms,
+        }
+    }
+
+    pub fn with_phase(mut self, phase: impl Into<String>) -> Self {
+        self.phase = Some(phase.into());
+        self
+    }
+}
+
+/// Replace the current work summary on the reporting module's primary connection.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ModuleDrainWaiting {
+    op: DrainWaitingOp,
+    /// At most 16 steps in order of decreasing age.
+    pub waiting: Vec<DrainWaitingWork>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more: Option<u64>,
+}
+
+impl ModuleDrainWaiting {
+    pub fn new(waiting: Vec<DrainWaitingWork>, more: Option<u64>) -> Self {
+        Self {
+            op: DrainWaitingOp::Report,
+            waiting,
+            more,
+        }
+    }
+}
+
+/// Acknowledgement of a work summary; has no effect on route admission.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "op")]
+#[non_exhaustive]
+pub enum ModuleDrainWaitingReply {
+    #[serde(rename = "module.drain_waiting")]
+    Recorded {},
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+enum DrainWaitingOp {
+    #[serde(rename = "module.drain_waiting")]
+    Report,
+}
+
 /// Module-to-daemon channel-0 op with which a supervised module asks the daemon
 /// to restart it. See [`ModuleRestartSelf`].
 pub const MODULE_RESTART_SELF_OP: &str = "module.restart_self";

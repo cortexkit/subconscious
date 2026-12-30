@@ -75,10 +75,23 @@ pub enum StageStatus {
     Started,
     /// It is still running, and this sentence says why it takes long.
     Waiting(String),
+    /// An accepting drain, for which the service may offer an early end.
+    Draining {
+        line: String,
+        action: Option<DrainAction>,
+    },
+    DrainOver,
     /// It finished; the engine's account of what it did.
     Ok(String),
     /// It failed; the engine's reason, shown as it is.
     Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DrainAction {
+    pub module_id: String,
+    pub hint: String,
+    pub restarting: String,
 }
 
 /// A stage starting or ending.
@@ -206,6 +219,11 @@ pub trait UpgradeService: Send + Sync + 'static {
         report: &mut dyn FnMut(UpgradeEvent),
         ask: &mut dyn FnMut(RollbackQuestion) -> Option<RollbackChoice>,
     ) -> UpgradeOutcome;
+
+    /// Shortens the current accepting drain; does not start another restart.
+    fn drain_now(&self, _module: &str) -> bool {
+        false
+    }
 }
 
 /// A stage as the wizard reads it: "<target> " and what the stage does.
@@ -234,6 +252,10 @@ pub enum StageState {
     Running,
     /// Running, with the sentence that says why it takes long.
     Waiting(String),
+    Draining {
+        line: String,
+        action: Option<DrainAction>,
+    },
     Done(String),
     Failed(String),
 }
@@ -288,6 +310,8 @@ impl Run {
                 let state = match event.status {
                     StageStatus::Started => StageState::Running,
                     StageStatus::Waiting(line) => StageState::Waiting(line),
+                    StageStatus::Draining { line, action } => StageState::Draining { line, action },
+                    StageStatus::DrainOver => StageState::Running,
                     StageStatus::Ok(detail) => StageState::Done(detail),
                     StageStatus::Failed(reason) => StageState::Failed(reason),
                 };
@@ -298,7 +322,10 @@ impl Run {
                         && s.stage == event.stage
                         && matches!(
                             s.state,
-                            StageState::Pending | StageState::Running | StageState::Waiting(_)
+                            StageState::Pending
+                                | StageState::Running
+                                | StageState::Waiting(_)
+                                | StageState::Draining { .. }
                         )
                 });
                 match slot {
@@ -315,6 +342,31 @@ impl Run {
 
     pub fn finished(&self) -> bool {
         self.outcome.is_some()
+    }
+
+    pub fn drain_action(&self) -> Option<&DrainAction> {
+        if self.finished() || self.open_question().is_some() {
+            return None;
+        }
+        self.stages.iter().find_map(|stage| match &stage.state {
+            StageState::Draining { action, .. } => action.as_ref(),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn drain_ended_by_key(&mut self, module: &str) {
+        for stage in &mut self.stages {
+            if let StageState::Draining {
+                action: Some(action),
+                ..
+            } = &stage.state
+            {
+                if action.module_id == module {
+                    stage.state = StageState::Waiting(action.restarting.clone());
+                    break;
+                }
+            }
+        }
     }
 }
 

@@ -276,7 +276,8 @@ pub struct LineFacts<'a> {
 }
 
 fn capture_stamp_time(line: &str) -> Option<SystemTime> {
-    split_capture_stamp(line).map(|(at_ms, _)| UNIX_EPOCH + Duration::from_millis(at_ms))
+    split_capture_stamp(line.trim_start_matches('\0'))
+        .map(|(at_ms, _)| UNIX_EPOCH + Duration::from_millis(at_ms))
 }
 
 /// A line's own leading timestamp, read without requiring the rest of the
@@ -694,7 +695,30 @@ impl<'a> SourceLines<'a> {
         self.push_at(line, counts, output, source_order, 0);
     }
 
+    /// After a power cut, a file can hold a run of zero bytes where the last lines before it
+    /// were to go: its new length had reached the disk, its new text hadn't. The zeros end the
+    /// line before them and belong to no line.
     fn push_at(
+        &mut self,
+        line: &str,
+        counts: &mut LogFilterCounts,
+        output: &mut impl LogSink,
+        source_order: &mut usize,
+        offset: u64,
+    ) {
+        if !line.contains('\0') {
+            return self.push_text(line, counts, output, source_order, offset);
+        }
+        let mut at = offset;
+        for part in line.split('\0') {
+            if !part.is_empty() {
+                self.push_text(part, counts, output, source_order, at);
+            }
+            at += part.len() as u64 + 1;
+        }
+    }
+
+    fn push_text(
         &mut self,
         line: &str,
         counts: &mut LogFilterCounts,

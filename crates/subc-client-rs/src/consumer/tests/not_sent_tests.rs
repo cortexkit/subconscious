@@ -367,6 +367,71 @@ async fn final_refusal_preserves_non_delivery_proof_or_reports_the_terminal_erro
     }
 }
 
+/// The caller of a held route sends the request again itself, so it has to see the proof.
+#[tokio::test(start_paused = true)]
+async fn held_route_refusal_while_draining_proves_non_delivery() {
+    for code in [
+        error_codes::MODULE_RELOADING,
+        error_codes::UNKNOWN_CHANNEL,
+        error_codes::STALE_ROUTE_EPOCH,
+    ] {
+        for (daemon_ver, marked) in [("0.37.15", true), ("0.37.15", false), ("0.37.14", true)] {
+            for reserved in [false, true] {
+                let (shared, consumer, mut receiver) = route_open_stand_in(seeded_random(1));
+                shared.lock_inner().daemon_origin_trusted = trusts_daemon_origin(daemon_ver);
+                let handle = RouteHandle::new(41, 1, 1);
+                let route = RouteState::windows(handle, Some(4), None);
+                let target = RouteTarget::ToolProvider {
+                    module_id: "held".into(),
+                };
+                let key = RouteKey::new(&target, &BindIdentity::new("test", "held"), None, None);
+                shared.lock_inner().cache_route(key, route);
+                let request = async {
+                    if reserved {
+                        let body = RequestBody::new(b"ask".to_vec()).unwrap();
+                        let deadline = Instant::now() + Duration::from_secs(5);
+                        consumer
+                            .reserve(&handle, deadline)
+                            .await?
+                            .send_with_reply(body, false, CallOptions::default())
+                            .1
+                            .await
+                    } else {
+                        consumer
+                            .request_cancellable_with_reply(
+                                &handle,
+                                b"ask".to_vec(),
+                                false,
+                                CallOptions::default(),
+                            )
+                            .1
+                            .await
+                    }
+                };
+                let refuse = async {
+                    refuse_request(&shared, receiver.recv().await.unwrap(), code, marked).await;
+                };
+                let (reply, ()) = tokio::join!(request, refuse);
+                let err = reply.unwrap_err();
+                assert_eq!(err.code(), Some(code));
+                if code == error_codes::MODULE_RELOADING
+                    && marked
+                    && trusts_daemon_origin(daemon_ver)
+                {
+                    assert_not_sent(
+                        &err,
+                        NotSentCause::DaemonRefusedBeforeForward { code: code.into() },
+                        true,
+                    );
+                } else {
+                    assert_eq!(err.never_forwarded(), None);
+                    assert_eq!(err.is_route_dead(), code != error_codes::MODULE_RELOADING);
+                }
+            }
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn retry_then_route_open_failure_keeps_the_whole_call_bit_and_refusal() {
     for marked in [true, false] {

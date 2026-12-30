@@ -11,8 +11,15 @@
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use subc_control::SupervisorDrain;
 
 use super::Component;
+
+mod display;
+mod words;
+pub(in crate::setup) use display::WaitStream;
+pub use display::{shows_restart_now, DrainDisplay, DrainDisplayMode, DrainKey};
+pub(in crate::setup) use words::{press_r, restarting_line};
 
 /// A shorter drain needs no explanation: most restarts are over by then.
 const SAY_AFTER: Duration = Duration::from_secs(5);
@@ -23,20 +30,31 @@ const LOOK_EVERY: Duration = Duration::from_secs(1);
 const AFTER_DRAIN: Duration = Duration::from_secs(35);
 
 /// A module's row in the daemon's module list while its old process drains.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Draining {
     /// The module still takes work and is finishing what it runs.
     accepting: bool,
     limit: Duration,
+    detail: Option<SupervisorDrain>,
 }
 
 impl Draining {
+    pub(super) fn detail(&self) -> Option<&SupervisorDrain> {
+        self.detail.as_ref()
+    }
+
     pub(super) fn from_row(row: &Value) -> Option<Self> {
-        (row["state"].as_str() == Some("draining")).then(|| Self {
-            accepting: row["accepting_drain"].as_bool() == Some(true),
-            limit: row["drain_timeout_ms"]
-                .as_u64()
-                .map_or(subc_daemon::DEFAULT_DRAIN_TIMEOUT, Duration::from_millis),
+        (row["state"].as_str() == Some("draining")).then(|| {
+            let detail: Option<SupervisorDrain> = serde_json::from_value(row["drain"].clone()).ok();
+            let limit = detail
+                .as_ref()
+                .map(|drain| drain.started_ms_ago.saturating_add(drain.ends_in_ms))
+                .or_else(|| row["drain_timeout_ms"].as_u64());
+            Self {
+                accepting: detail.is_some() || row["accepting_drain"].as_bool() == Some(true),
+                limit: limit.map_or(subc_daemon::DEFAULT_DRAIN_TIMEOUT, Duration::from_millis),
+                detail,
+            }
         })
     }
 
@@ -81,46 +99,60 @@ impl RestartWait {
         now >= self.deadline
     }
 
-    /// Looks at the module when it is time to, through `look`. Returns the
-    /// sentence to show, at most once per wait.
-    pub(super) fn follow(
+    /// `None` means it is not time to look yet; `Some(None)` means the list
+    /// did not show an accepting drain. Those observations must not be confused
+    /// or the presentation would repeatedly remove and redraw the same wait.
+    pub(super) fn observe(
         &mut self,
         now: Instant,
-        module: &str,
-        look: impl FnOnce() -> Option<Draining>,
-    ) -> Option<String> {
+        look: impl FnOnce() -> Result<Option<Draining>, ()>,
+    ) -> Option<Option<Draining>> {
         if now < self.next_look {
             return None;
         }
         self.next_look = now + LOOK_EVERY;
-        let draining = look()?;
+        let Some(draining) = look().ok()? else {
+            return Some(None);
+        };
         self.longest_drain = self.longest_drain.max(draining.limit);
         // The daemon ends every drain by itself: it spends the limit at most
         // once on the drain and once on the exit. The bound only keeps a
         // daemon that never does from holding this wait for ever.
         let bound = self.started + self.longest_drain * 2 + AFTER_DRAIN + self.completion;
         self.deadline = self.deadline.max((now + self.completion).min(bound));
-        if self.told || !draining.accepting || now.duration_since(self.started) < SAY_AFTER {
+        Some(draining.accepting.then_some(draining))
+    }
+
+    pub(super) fn tell_legacy(
+        &mut self,
+        now: Instant,
+        module: &str,
+        drain: &Draining,
+    ) -> Option<String> {
+        if self.told || drain.detail.is_some() || now.duration_since(self.started) < SAY_AFTER {
             return None;
         }
         self.told = true;
         Some(sentence(
             Component::module_display_name(module).unwrap_or(module),
-            draining.limit,
+            drain.limit,
         ))
+    }
+
+    #[cfg(test)]
+    pub(super) fn follow(
+        &mut self,
+        now: Instant,
+        module: &str,
+        look: impl FnOnce() -> Option<Draining>,
+    ) -> Option<String> {
+        let drain = self.observe(now, || Ok(look()))??;
+        self.tell_legacy(now, module, &drain)
     }
 }
 
 fn sentence(name: &str, limit: Duration) -> String {
-    let (count, unit) = if limit < Duration::from_secs(60) {
-        (limit.as_millis().div_ceil(1000), "second")
-    } else {
-        (limit.as_millis().div_ceil(60_000), "minute")
-    };
-    let plural = if count == 1 { "" } else { "s" };
-    format!(
-        "{name} finishes the work it's doing before it restarts. This can take up to {count} {unit}{plural}."
-    )
+    words::legacy_line(name, limit.as_millis().try_into().unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]
@@ -129,6 +161,89 @@ mod tests {
     use serde_json::json;
 
     const COMPLETION: Duration = Duration::from_secs(180);
+
+    #[test]
+    fn restart_wait_names_only_fixed_kinds_and_phases_and_preserves_a_general_sentence() {
+        use subc_protocol::session::DrainWaitingWork;
+        let drain = SupervisorDrain::new(420_000, 180_000)
+            .with_report(vec![DrainWaitingWork::new("consultation", 540_000)], None);
+        assert_eq!(words::waiting_line("broca", &drain), "Model Runner finishes 1 consultation before it restarts. It has been running for 9 minutes; 3 minutes are left at most.");
+        let unknown = SupervisorDrain::new(10_000, 20_000).with_report(
+            vec![DrainWaitingWork::new("unfamiliar_kind", 12_000).with_phase("unfamiliar_phase")],
+            None,
+        );
+        let line = words::waiting_line("broca", &unknown);
+        assert!(
+            line.contains("other work") && !line.contains("unfamiliar"),
+            "{line}"
+        );
+        for drain in [
+            SupervisorDrain::new(0, 60_000),
+            SupervisorDrain::new(0, 60_000).with_report(vec![], None),
+        ] {
+            let line = words::waiting_line("broca", &drain);
+            assert!(
+                line.contains("finishes the work") && line.ends_with("1 minute is left at most."),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn restart_wait_without_a_terminal_says_only_changes_at_most_once_a_minute() {
+        use subc_protocol::session::DrainWaitingWork;
+        let mut display = DrainDisplay::new(DrainDisplayMode::Lines);
+        let now = Instant::now();
+        let waiting = |kind, elapsed| {
+            SupervisorDrain::new(elapsed, 600_000 - elapsed)
+                .with_report(vec![DrainWaitingWork::new(kind, elapsed)], None)
+        };
+        let first = display
+            .observe(now, "broca", &waiting("chat", 0), true)
+            .unwrap();
+        assert!(!first.contains("Press R"));
+        assert!(display
+            .observe(
+                now + Duration::from_secs(59),
+                "broca",
+                &waiting("consultation", 59_000),
+                true
+            )
+            .is_none());
+        assert!(display
+            .observe(
+                now + Duration::from_secs(60),
+                "broca",
+                &waiting("chat", 60_000),
+                true
+            )
+            .is_none());
+        let changed = display
+            .observe(
+                now + Duration::from_secs(61),
+                "broca",
+                &waiting("consultation", 61_000),
+                true,
+            )
+            .unwrap();
+        assert!(changed.contains("1 consultation"));
+        assert!(display.key().unwrap().is_none());
+    }
+
+    #[test]
+    fn restart_wait_with_an_older_service_keeps_the_old_sentence_and_no_key() {
+        let mut display = DrainDisplay::new(DrainDisplayMode::Lines);
+        let legacy = display.observe_legacy("broca", Some(600_000)).unwrap();
+        assert_eq!(legacy, "Model Runner finishes the work it's doing before it restarts. This can take up to 10 minutes.");
+        assert!(display.observe_legacy("broca", Some(600_000)).is_none());
+        assert!(display.key().unwrap().is_none());
+        assert!(!shows_restart_now(
+            &json!({"subc_ops":["supervisor.restart"]})
+        ));
+        assert!(shows_restart_now(
+            &json!({"subc_ops":["supervisor.restart", "supervisor.drain_now"]})
+        ));
+    }
 
     fn draining(accepting: bool, limit_ms: u64) -> Option<Draining> {
         let list = json!({"modules": [

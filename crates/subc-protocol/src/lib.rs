@@ -224,6 +224,12 @@ pub mod error_codes {
     pub const SCOPE_FEDERATED_UNSUPPORTED: &str = "scope_federated_unsupported";
     /// Federated facts cannot change within a scope epoch.
     pub const SCOPE_FEDERATED_CHANGED: &str = "scope_federated_changed";
+    /// The target cannot interpret a personal scope stamp safely.
+    pub const TARGET_PERSONAL_UNSUPPORTED: &str = "target_personal_unsupported";
+    /// The reader did not declare support for personal scopes.
+    pub const SCOPE_PERSONAL_UNSUPPORTED: &str = "scope_personal_unsupported";
+    /// The owner tried to add or remove the personal mark in a live epoch.
+    pub const SCOPE_PERSONAL_CHANGED: &str = "scope_personal_changed";
     /// An agent-run-scoped route targets a module providing neither
     /// `agent-run-scopes/v1` nor `call-modes/v1`, or a delegating run targets a
     /// module without `call-modes/v1`. TERMINAL: removing `run_id` or delegation
@@ -429,6 +435,9 @@ pub mod error_codes {
                 | TARGET_FLOW_UNSUPPORTED
                 | FEDERATED_STAMP_REQUIRED
                 | TARGET_FEDERATED_UNSUPPORTED
+                | TARGET_PERSONAL_UNSUPPORTED
+                | SCOPE_PERSONAL_UNSUPPORTED
+                | SCOPE_PERSONAL_CHANGED
                 | TARGET_AGENT_RUN_UNSUPPORTED
                 | SCOPE_BIND_PROOF_REQUIRED
                 | SCOPE_BIND_PROOF_MISMATCH

@@ -47,6 +47,7 @@ impl SubcConsumer {
         opts.reject_scope()?;
         let deadline = Instant::now() + opts.timeout;
         let route = self.shared.route_state(*handle)?;
+        let trusted = self.shared.trusts_origin_of(handle);
         let permit = route.acquire(false, deadline, cancel.as_ref()).await?;
         let (retry_body, mut progress) = match mode {
             PinnedRequestMode::RetryBusy => (Some(body.clone()), None),
@@ -93,14 +94,27 @@ impl SubcConsumer {
                     self.shared.validate_current_handle(*handle)?;
                     body = retry_body.clone();
                 }
-                terminal => return terminal.into_pinned_reply(route.opted_in),
+                terminal => return terminal.into_pinned_reply(route.opted_in, trusted),
             }
         }
     }
 }
 
+impl Shared {
+    /// Whether the service of the connection that `route` belongs to marks its own errors.
+    /// Ask before waiting for a reply: after a reconnect this is about another service.
+    pub(super) fn trusts_origin_of(&self, route: &RouteHandle) -> bool {
+        let inner = self.lock_inner();
+        inner.generation == route.connection_token() && inner.daemon_origin_trusted
+    }
+}
+
 impl TerminalFrame {
-    pub(super) fn into_pinned_reply(self, opted_in: bool) -> Result<CallReply, CallError> {
+    pub(super) fn into_pinned_reply(
+        self,
+        opted_in: bool,
+        daemon_origin_trusted: bool,
+    ) -> Result<CallReply, CallError> {
         match self {
             Self::Response { body, flags, .. } => Ok(CallReply {
                 body,
@@ -114,6 +128,18 @@ impl TerminalFrame {
                 if error_codes::is_route_busy_retryable(flags, &body.code, opted_in) =>
             {
                 Err(busy_error(&body))
+            }
+            // The other codes that prove this also end the held route. They stay
+            // `RouteDead`, which tells the caller to open a new one.
+            Self::Error { body, flags }
+                if body.code == error_codes::MODULE_RELOADING
+                    && is_daemon_refusal_before_forward(
+                        daemon_origin_trusted,
+                        flags,
+                        &body.code,
+                    ) =>
+            {
+                Err(CallError::daemon_refused_before_forward(body))
             }
             Self::Error { body, flags } => {
                 Err(CallError::from_established_route_error(flags, body))

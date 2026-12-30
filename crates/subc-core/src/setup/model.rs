@@ -38,11 +38,12 @@ pub enum Component {
     Occipital,
     Colliculus,
     Engram,
+    Motor,
     AlfonsoDesktop,
 }
 
 impl Component {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::Core,
         Self::Aft,
         Self::Mc,
@@ -65,8 +66,25 @@ impl Component {
         Self::Occipital,
         Self::Colliculus,
         Self::Engram,
+        Self::Motor,
         Self::AlfonsoDesktop,
     ];
+
+    /// An optional part is installed only when the person chooses it.
+    pub(super) const fn is_optional(self) -> bool {
+        matches!(self, Self::Motor)
+    }
+
+    pub(super) fn default_components() -> impl Iterator<Item = Self> {
+        Self::ALL.into_iter().filter(|part| !part.is_optional())
+    }
+
+    pub(super) const fn checklist_description(self) -> Option<&'static str> {
+        match self {
+            Self::Motor => Some(crate::causes::setup::REMOTE_BUILDS_DESCRIPTION),
+            _ => None,
+        }
+    }
 
     pub const fn label(self) -> &'static str {
         match self {
@@ -92,6 +110,7 @@ impl Component {
             Self::Occipital => "occipital",
             Self::Colliculus => "colliculus",
             Self::Engram => "engram",
+            Self::Motor => "motor",
             Self::AlfonsoDesktop => "alfonso-desktop",
         }
     }
@@ -132,7 +151,8 @@ impl Component {
             | Self::Prefrontal
             | Self::Occipital
             | Self::Colliculus
-            | Self::Engram => true,
+            | Self::Engram
+            | Self::Motor => true,
         }
     }
 
@@ -149,10 +169,10 @@ impl Component {
     /// Name for display to people.
     pub const fn display_name(self) -> Option<&'static str> {
         match self {
-            Self::Claustrum => self.built_in_name(),
+            Self::Core => Some("CortexKit"),
             Self::Account => Some("CortexKit account"),
             Self::AlfonsoDesktop => Some("Alfonso"),
-            _ => self.plain_name(),
+            _ => self.built_in_name(),
         }
     }
 
@@ -294,6 +314,7 @@ impl FromStr for CoreVersion {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AlphaTarget {
     DarwinArm64,
+    DarwinX64,
     LinuxX64,
     LinuxArm64,
     WindowsX64,
@@ -304,6 +325,7 @@ impl AlphaTarget {
     pub const fn label(self) -> &'static str {
         match self {
             Self::DarwinArm64 => "darwin-arm64",
+            Self::DarwinX64 => "darwin-x64",
             Self::LinuxX64 => "linux-x64",
             Self::LinuxArm64 => "linux-arm64",
             Self::WindowsX64 => "windows-x64",
@@ -312,17 +334,23 @@ impl AlphaTarget {
     }
 
     /// Every alpha tuple, for tables that must cover all of them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::DarwinArm64,
+        Self::DarwinX64,
         Self::LinuxX64,
         Self::LinuxArm64,
         Self::WindowsX64,
         Self::WindowsArm64,
     ];
 
+    pub const fn is_macos(self) -> bool {
+        matches!(self, Self::DarwinArm64 | Self::DarwinX64)
+    }
+
     pub fn from_parts(os: &str, arch: &str) -> Option<Self> {
         match (os, arch) {
             ("macos" | "darwin", "aarch64" | "arm64") => Some(Self::DarwinArm64),
+            ("macos" | "darwin", "x86_64" | "x64") => Some(Self::DarwinX64),
             ("linux", "x86_64" | "x64") => Some(Self::LinuxX64),
             ("linux", "aarch64" | "arm64") => Some(Self::LinuxArm64),
             ("windows", "x86_64" | "x64") => Some(Self::WindowsX64),
@@ -389,10 +417,14 @@ impl PlatformObservation {
         if let Some(target) = FIRST_INSTALL.get() {
             return Self::Supported(*target);
         }
-        let host = HostTarget::current();
-        AlphaTarget::from_parts(&host.os, &host.arch)
+        cortexkit_release_index::current_target()
+            .and_then(|label| {
+                AlphaTarget::ALL
+                    .into_iter()
+                    .find(|target| target.label() == label)
+            })
             .map(Self::Supported)
-            .unwrap_or(Self::Unsupported(host))
+            .unwrap_or_else(|| Self::Unsupported(HostTarget::current()))
     }
 }
 
@@ -1316,6 +1348,31 @@ pub enum UpgradeOperation {
 }
 
 impl UpgradeOperation {
+    pub(super) const fn target(&self) -> Option<UpgradeTarget> {
+        match self {
+            Self::ObservePlatform => None,
+            Self::ConfigureMessageHub { target }
+            | Self::AddRegistrationChannel { target }
+            | Self::RepairDesktop { target }
+            | Self::GrantMessageKeys { target }
+            | Self::ConfigureMessageBus { target }
+            | Self::DownloadAndVerify { target }
+            | Self::CreateRollbackCopy { target }
+            | Self::StopModule { target }
+            | Self::ReplaceDestination { target }
+            | Self::WarmExecute { target }
+            | Self::RefreshPlexusCatalog { target }
+            | Self::InitiateModuleRestart { target }
+            | Self::StartModule { target }
+            | Self::PollModuleRestartCompletion { target }
+            | Self::RestartDaemonViaServiceManager { target }
+            | Self::PollDaemonServiceReady { target }
+            | Self::PostVerify { target }
+            | Self::InstallLocalMcp { target }
+            | Self::KeepApp { target } => Some(*target),
+        }
+    }
+
     pub const fn mutates(&self) -> bool {
         !matches!(self, Self::ObservePlatform)
     }
@@ -1454,6 +1511,15 @@ mod tests {
         );
         assert_eq!(Component::module_name(Some("Sample"), "sample"), "Sample");
         assert_eq!(Component::module_name(None, "sample"), "sample");
+    }
+
+    #[test]
+    fn every_component_has_a_name_for_people() {
+        use super::Component;
+        for component in Component::ALL {
+            let name = component.display_name().unwrap_or(component.label());
+            assert_ne!(name, component.label());
+        }
     }
 
     #[test]

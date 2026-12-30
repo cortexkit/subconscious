@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.25.66
+
+- **Remote Builds is optional.** Add it with `ck setup motor`, or select it in `ck setup --choose`. It needs a CortexKit account with access to the build servers.
+- CortexKit's own programs come for Intel Macs, too. A whole installation there has to wait until every part has an Intel download; until then Setup names the missing parts and changes nothing.
+- After a start or an update, a part that reads its keys from the vault gets them at the first try. Until now one could be refused and stay without its keys until it was restarted.
+- If `ck upgrade` can't replace the service, `ck` and Alfonso no longer say CortexKit is updated. The update check explains when Setup didn't install the service and refuses before downloading the update.
+- An update can be stopped with `ck upgrade --stop` until it changes something; Alfonso shows a button for it with one of its next versions.
+- If a join is still waiting or was refused, `ck hub join --cancel` can bring back this computer's own message hub.
+- CortexKit's own programs have a new icon, the coloured brain on night blue: in System Settings, in macOS's questions, and in Windows' Task Manager. Until now "Subconscious" had none, and the menu bar app a blurry one.
+- Connected Devices can check which devices may approve settings on this computer and learn when a device is allowed or refused.
+- When Settings protection kept an update from being installed, `ck upgrade --undo` no longer offers to undo "message bus" and restarts everything for nothing. It goes to the update before that one.
+- `ck upgrade` and `ck upgrade --undo` leave a module's data alone unless CortexKit can confirm that the programs that used its old data have ended. An ordinary update that keeps the same store formats leaves those programs running. To ask for the check directly, use `ck module stop <id> --for-update --end-helpers`.
+- During an update or restart, `ck` says what a part of CortexKit is finishing and how long it may take. In a terminal, press **R** to restart it now instead of waiting. An unfinished answer starts again from the beginning.
+- `ck module logs` and the reports of `ck doctor` skip the zero bytes that a power cut leaves in a log.
+- Through the MCP gateway, Claude Code, Codex and Cursor get only those of CortexKit's code tools that they don't have themselves, once Agent Foundational Toolkit says which those are. A tool that you switch on in the gateway's settings stays on.
+- `ck upgrade` ends as soon as the update is done. With a large Agent Foundational Toolkit, it went on looking through the command output of all chats for minutes after "Done".
+- Module authors: the TypeScript client finds the service's connection file by itself.
+- On a Mac, Alfonso's page "Computer permissions" keeps its content after you grant a permission. It could say that nothing needs one, until Alfonso was started again.
+- Alfonso's Updates page shows every part's name. Context and Memory Manager stood there as "mc".
+
 ## 0.25.65
 
 - Alfonso Setup installs CortexKit on a computer that already has our plugins for OpenCode or Pi, such as Magic Context. Those keep their data in CortexKit's folder. Setup ended there with "Setup couldn't save its files on this computer" or "CortexKit's folder on this computer holds files that Setup doesn't know". It now leaves the plugins' folders alone, and closes CortexKit's folder for other people who use the same computer. The installer for the terminal didn't have this problem.

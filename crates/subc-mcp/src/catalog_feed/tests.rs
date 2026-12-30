@@ -11,6 +11,7 @@ use settings::{compose_gateway_config, parse_managed_config};
 use std::sync::atomic::AtomicUsize;
 use tokio::io::DuplexStream;
 
+mod host_tool_baseline;
 mod restart_wait;
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -85,7 +86,6 @@ impl FakeService {
         offline: Option<(&str, subc_control::CatalogState)>,
     ) {
         let mut state = self.state();
-        state.generation += 1;
         let provides = state
             .binds_conversations
             .then(|| MCP_CONVERSATION_BINDING_CAPABILITY.to_owned());
@@ -121,6 +121,11 @@ impl FakeService {
             entry.state = Some(phase);
             state.modules.push(entry);
         }
+        Self::publish_catalog_change(&mut state);
+    }
+
+    fn publish_catalog_change(state: &mut ServiceState) {
+        state.generation += 1;
         let generation = state.generation;
         state
             .watchers
@@ -407,11 +412,22 @@ impl HostSession {
     ) -> Self {
         let config = parse_managed_config(config, Path::new("test.jsonc")).unwrap();
         let (effective, _) = compose_gateway_config(Some(config), None, DEFAULT_HARNESS);
+        Self::open_configured(subc, effective, DEFAULT_HARNESS, launch, host, lifecycle).await
+    }
+
+    async fn open_configured(
+        subc: &SubcClient,
+        effective: GatewayConfig,
+        harness: &str,
+        launch: Option<&str>,
+        host: Host,
+        lifecycle: ClientLifecycleMode,
+    ) -> Self {
         let hello = ShimHello {
             schema: SHIM_SCHEMA_VERSION,
             operation: ShimOperation::SettingsGet,
             project_root: env::temp_dir(),
-            harness: DEFAULT_HARNESS.to_owned(),
+            harness: harness.to_owned(),
             shim_session_id: generated_id("shim").unwrap(),
             instance_token: launch.map(str::to_owned),
         };

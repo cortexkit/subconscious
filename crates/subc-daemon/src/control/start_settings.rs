@@ -20,6 +20,7 @@ pub(super) struct StartSettings {
     /// Kept beside the scope table so a rescan can report a changed value.
     pub(super) scope_authority_owners: Vec<String>,
     pub(super) flow_scope_authority_owners: Vec<String>,
+    pub(super) personal_scope_owners: Vec<String>,
     pub(super) federated_scope_owner: String,
     /// Rescan never changes the policy that guards rescan itself.
     pub(super) privileged_operator_prompt: PrivilegedOperatorPrompt,
@@ -39,6 +40,7 @@ impl Default for StartSettings {
             flow_scope_authority_owners: crate::daemon_config::default_flow_scope_authority_owners(
             ),
             federated_scope_owner: crate::daemon_config::default_federated_scope_owner(),
+            personal_scope_owners: crate::daemon_config::default_personal_scope_owners(),
             privileged_operator_prompt: PrivilegedOperatorPrompt::default(),
             route_bind_relay_timeout: DEFAULT_ROUTE_BIND_RELAY_TIMEOUT,
             route_bind_relay_timeouts: BTreeMap::new(),
@@ -55,6 +57,7 @@ impl StartSettings {
             admission_facts_targets: config.admission_facts_targets.clone(),
             scope_authority_owners: config.scope_authority_owners.clone(),
             flow_scope_authority_owners: config.flow_scope_authority_owners.clone(),
+            personal_scope_owners: config.personal_scope_owners.clone(),
             federated_scope_owner: config.federated_scope_owner.clone(),
             privileged_operator_prompt: config.privileged_operator_prompt,
             route_bind_relay_timeout: config
@@ -75,6 +78,7 @@ impl StartSettings {
     pub(super) fn scope_table(&self) -> ScopeTable {
         ScopeTable::new(self.scope_authority_owners.iter().cloned())
             .with_flow_scope_authority_owners(self.flow_scope_authority_owners.iter().cloned())
+            .with_personal_scope_owners(self.personal_scope_owners.clone())
             .with_federated_owner(self.federated_scope_owner.clone())
     }
 }

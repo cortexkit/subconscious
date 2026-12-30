@@ -271,6 +271,31 @@ impl ControlHandler {
                 )?]);
             }
         }
+        // A refused HELLO may leave a nonce-backed child alive. Wake its
+        // pending opens without treating the refused connection as its primary.
+        struct WakeAttestationOnRefusal(Option<Arc<crate::supervise::RegistrationSpawn>>);
+        impl Drop for WakeAttestationOnRefusal {
+            fn drop(&mut self) {
+                if let Some(spawn) = &self.0 {
+                    spawn.authority.note_attestation_hello_refused();
+                }
+            }
+        }
+        let _attestation_attempt = WakeAttestationOnRefusal(
+            channel_spawn
+                .clone()
+                .or_else(|| resume.as_ref().map(|resume| resume.spawn.clone()))
+                .or_else(|| {
+                    if prefix_binding.is_some() {
+                        return None;
+                    }
+                    let value = hello_value.as_ref().ok()?;
+                    self.supervisor.nonce_hello_spawn(
+                        value["manifest"]["module_id"].as_str()?,
+                        value["launch_nonce"].as_str()?,
+                    )
+                }),
+        );
         struct RefuseUnregisteredChannel {
             spawn: Option<Arc<crate::supervise::RegistrationSpawn>>,
             sink: Option<crate::FrameSink>,
@@ -564,6 +589,16 @@ impl ControlHandler {
         if let Some(Err(reason)) = hello.manifest.hooks.as_ref().map(ModuleHooks::entries) {
             let module_id = &hello.manifest.module_id;
             warn!(module_id, %reason, "the module's hooks list can't be read; the catalog serves it as malformed");
+        }
+        for (tool_name, reason) in hello
+            .manifest
+            .rejected_tool_tags(hello_value["manifest"].get("tool_tags"))
+        {
+            let module_id = &hello.manifest.module_id;
+            warn!(
+                module_id,
+                tool_name, reason, "dropping tool_tags entry from HELLO"
+            );
         }
 
         if hello.protocol_ver != hello.manifest.protocol_ver {
@@ -891,6 +926,9 @@ impl ControlHandler {
                 },
             );
         let control_ops = effective_module_control_ops(hello.control_ops);
+        let probes_health = control_ops
+            .iter()
+            .any(|op| op == MODULE_CONTROL_OP_HEALTH_CHECK);
         let prefix_submodule = verification.prefix_owner.is_some();
         let nonce_spawn = (!prefix_submodule && channel_spawn.is_none())
             .then(|| {
@@ -1082,6 +1120,9 @@ impl ControlHandler {
                 .flatten()
                 .is_some()
             {
+                if let Some(authority) = &hello_authority {
+                    authority.record.note_attestation_hello(probes_health);
+                }
                 self.file_development_widening(
                     hello_authority.map(|authority| authority.record),
                     differing_declarations,
@@ -1331,7 +1372,9 @@ impl ControlHandler {
                 .retire_unused_registration_channel(&registration.manifest.module_id, false);
         }
         self.file_development_widening(
-            hello_authority.map(|authority| authority.record),
+            hello_authority
+                .as_ref()
+                .map(|authority| authority.record.clone()),
             differing_declarations,
         );
         #[cfg(windows)]
@@ -1355,6 +1398,9 @@ impl ControlHandler {
             // to this exact spawn and cannot revive it if retirement wins.
             drop(_registration_publication);
             origin.publish(owner);
+        }
+        if let Some(authority) = hello_authority {
+            authority.record.note_attestation_hello(probes_health);
         }
 
         Ok(reply)
@@ -1803,6 +1849,69 @@ impl ControlHandler {
             error_codes::INVALID_REQUEST,
             "this module connection has no accepting drain",
         )?])
+    }
+
+    pub(super) fn handle_module_drain_waiting(
+        &self,
+        connection: ConnectionId,
+        frame: Frame,
+    ) -> Result<Vec<Frame>, RouterError> {
+        use crate::forwarding::ReportDrainWaiting;
+        use subc_protocol::session::{
+            ModuleDrainWaiting, ModuleDrainWaitingReply, DRAIN_NOT_ACCEPTING,
+            DRAIN_WAITING_MAX_ROWS,
+        };
+
+        let token = |text: &str| {
+            (1..=64).contains(&text.len())
+                && text
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+        };
+        let report = serde_json::from_slice::<ModuleDrainWaiting>(&frame.body)
+            .ok()
+            .filter(|report| {
+                report.waiting.len() <= DRAIN_WAITING_MAX_ROWS
+                    && (report.more.unwrap_or(0) == 0
+                        || report.waiting.len() == DRAIN_WAITING_MAX_ROWS)
+                    && report
+                        .waiting
+                        .iter()
+                        .all(|row| token(&row.kind) && row.phase.as_deref().is_none_or(token))
+                    && report
+                        .waiting
+                        .windows(2)
+                        .all(|rows| rows[0].since_ms >= rows[1].since_ms)
+            });
+        let Some(report) = report else {
+            return Ok(vec![control_error_frame(
+                &frame,
+                error_codes::INVALID_REQUEST,
+                "invalid drain waiting report",
+            )?]);
+        };
+        let reply = match self
+            .forwarding
+            .report_drain_waiting(connection, report)
+            .map_err(RouterError::Forwarding)?
+        {
+            ReportDrainWaiting::Recorded => control_response_body_frame(
+                &frame,
+                &ModuleDrainWaitingReply::Recorded {},
+                "module.drain_waiting",
+            )?,
+            ReportDrainWaiting::NotAccepting => control_error_frame(
+                &frame,
+                DRAIN_NOT_ACCEPTING,
+                "this module connection has no accepting drain",
+            )?,
+            ReportDrainWaiting::TooSoon => control_error_frame(
+                &frame,
+                error_codes::INVALID_REQUEST,
+                "send at most one drain waiting report per second",
+            )?,
+        };
+        Ok(vec![reply])
     }
 
     pub(super) fn handle_module_control_request(

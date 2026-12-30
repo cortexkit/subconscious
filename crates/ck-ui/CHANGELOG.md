@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.65
+
+- Updates show the work a module is finishing before restart, and accept **R** to restart it early when the service supports it.
+
 ## 0.9.64
 
 - No change in behaviour: its dependencies are newer.

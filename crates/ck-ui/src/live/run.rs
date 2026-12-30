@@ -1420,6 +1420,34 @@ async fn handle_requests(shared: Arc<Shared>, mut rx: mpsc::UnboundedReceiver<Re
                 tokio::spawn(rescan_preview(Arc::clone(&shared), ticket, candidate));
             }
             Request::Upgrade => start_upgrade(&shared, &asks),
+            Request::DrainNow(module) => {
+                let accepted = shared
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .upgrade
+                    .run
+                    .as_ref()
+                    .and_then(crate::upgrade::Run::drain_action)
+                    .is_some_and(|action| action.module_id == module);
+                if let Some(service) = shared.upgrade.clone().filter(|_| accepted) {
+                    let shared = Arc::clone(&shared);
+                    tokio::spawn(async move {
+                        let requested = module.clone();
+                        let ended =
+                            tokio::task::spawn_blocking(move || service.drain_now(&requested))
+                                .await
+                                .unwrap_or(false);
+                        if ended {
+                            shared.update_from(Source::UpgradeCheck, |s| {
+                                if let Some(run) = &mut s.upgrade.run {
+                                    run.drain_ended_by_key(&module);
+                                }
+                            });
+                        }
+                    });
+                }
+            }
             Request::Rollback(choice) => {
                 if let Some(sender) = answer.take() {
                     let _ = sender.send(choice);

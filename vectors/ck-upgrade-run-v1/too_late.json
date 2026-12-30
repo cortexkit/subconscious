@@ -1,0 +1,1 @@
+{"causes":[{"code":"update_stop_too_late","group":"update","module":"ck"}],"code":"too_late","run_id":"20261222T160000Z-4f9a","sentence":"This update can't be stopped safely. Let it finish.","stopped":false}

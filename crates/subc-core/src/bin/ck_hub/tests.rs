@@ -160,6 +160,15 @@ impl Calls {
         self.sample(true, ckbus, entorhinal);
     }
 
+    fn can_leave_hub(&mut self, supported: bool) {
+        self.expect(
+            "callosum",
+            "provides",
+            json!({"capability": "hub-leave/v1"}),
+            Ok(json!(supported)),
+        );
+    }
+
     async fn run(&mut self, action: Action, json: bool) -> (Result<(), CkError>, String, String) {
         self.run_verbose(action, json, false).await
     }
@@ -710,6 +719,9 @@ async fn status_says_in_words_that_the_shared_lists_were_changed_separately() {
             let mut calls = Calls::default();
             calls.roster(peer_hub(), "away");
             calls.sample(false, bus(Some(NEW), link), registry.clone());
+            if state == parted {
+                calls.can_leave_hub(false);
+            }
             let (result, out, _) = calls.run(Action::Status, json).await;
             result.unwrap();
             if json {
@@ -726,6 +738,34 @@ async fn status_says_in_words_that_the_shared_lists_were_changed_separately() {
                     "{out}"
                 );
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn status_suggests_cancelling_a_local_waiting_or_refused_join_when_supported() {
+    for (state, expected_state) in [
+        ("join_pending", "join_pending"),
+        ("fenced", "needs_attention"),
+    ] {
+        for supported in [false, true] {
+            let mut calls = Calls::default();
+            calls.roster(peer_hub(), "established");
+            calls.both_sample(bus(Some(NEW), "ok"), registry(Some(OLD), state));
+            calls.can_leave_hub(supported);
+            let (result, out, err) = calls.run(Action::Status, true).await;
+            result.unwrap();
+            let document: Value = serde_json::from_str(&out).unwrap();
+            let rows = document["computers"].as_array().unwrap();
+            assert_eq!(rows[0]["state"], expected_state);
+            let has_hint = |row: &Value| {
+                row["message"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("`ck hub join --cancel`"))
+            };
+            assert_eq!(has_hint(&rows[0]), supported, "{state}");
+            assert!(!has_hint(&rows[1]), "{state}");
+            assert!(err.is_empty());
         }
     }
 }

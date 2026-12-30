@@ -3,10 +3,10 @@ use std::{path::PathBuf, time::Duration};
 use serde_json::{json, Value};
 use subc_control::{ClientControlRequest, ClientControlResponse};
 use subc_core::setup::own_apps::{Transport, WireFailure};
-use subc_protocol::{ErrorBody, FrameType};
+use subc_protocol::{ErrorBody, FrameType, RouteTarget};
 use tokio::time::{self, Instant};
 
-use super::super::{discover_connection_file, open_management, CkClient, CkError};
+use super::super::{discover_connection_file, open_target, CkClient, CkError};
 
 pub(super) struct Connection {
     publication: PathBuf,
@@ -47,6 +47,20 @@ impl From<CkError> for RouteFailure {
     }
 }
 
+/// Magic Context moves an app's data on a service of its own, which only a
+/// local installer may open. Its management surface doesn't know these calls.
+fn target(module: &str, method: &str) -> RouteTarget {
+    let module_id = module.to_owned();
+    if method.starts_with("app_move.") {
+        RouteTarget::InternalService {
+            module_id,
+            service_id: "mc-app-move/v1".to_owned(),
+        }
+    } else {
+        RouteTarget::ManagementSurface { module_id }
+    }
+}
+
 fn refusal(body: &[u8]) -> WireFailure {
     serde_json::from_slice::<ErrorBody>(body).map_or(WireFailure::NoReply, |error| {
         WireFailure::Refused(error.code)
@@ -65,7 +79,7 @@ impl Transport for Connection {
         let mut client = self.take_client(deadline).await?;
         let route = time::timeout_at(
             deadline,
-            open_management(&mut client, module, "setup-connect"),
+            open_target(&mut client, target(module, method), "setup-connect"),
         )
         .await
         .map_err(|_| WireFailure::NotSent)?

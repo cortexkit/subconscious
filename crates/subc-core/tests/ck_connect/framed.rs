@@ -305,6 +305,7 @@ async fn serve(
     .await
     .unwrap();
     let mut late = None;
+    let mut target = Value::Null;
     while let Ok(Some(frame)) = read_frame(&mut socket).await {
         if frame.header.ty == FrameType::Goodbye {
             continue;
@@ -323,6 +324,7 @@ async fn serve(
         let (kind, body) = if control && request["op"] == "route.open" {
             assert!(request["scope"].is_null());
             assert!(request["consumer_identity"].is_null());
+            target = request["target"].clone();
             let ack = ClientControlResponse::RouteOpen {
                 route_channel: 42,
                 route_epoch: 7,
@@ -335,7 +337,17 @@ async fn serve(
                 request["op"].as_str().unwrap()
             } else {
                 assert_eq!((frame.header.channel, frame.header.epoch), (42, 7));
-                request["method"].as_str().unwrap()
+                let method = request["method"].as_str().unwrap();
+                assert_eq!(
+                    target["service_id"],
+                    if method.starts_with("app_move.") {
+                        json!("mc-app-move/v1")
+                    } else {
+                        Value::Null
+                    },
+                    "{method} on {target}"
+                );
+                method
             };
             let first_fault =
                 method == fail_method && !std::mem::replace(&mut state.borrow_mut().fired, true);

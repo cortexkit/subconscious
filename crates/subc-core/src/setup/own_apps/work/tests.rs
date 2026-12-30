@@ -52,7 +52,7 @@ async fn waiting_only_reads_and_displays_safe_folder_names_until_the_app_is_clos
     };
     let mut showed = 0;
     wait_closed(&mut parts, &[App::Pi], true, true, 10, |blocked| {
-        assert!(matches!(blocked, [Waiting::Open { app: App::Pi, names }] if names == &["folder�with� controls"]));
+        assert!(matches!(blocked, [Waiting::Open { app: App::Pi, names }] if names == &["folder?with? controls"]));
         showed += 1;
     }).await.unwrap();
     assert_eq!(showed, 1);

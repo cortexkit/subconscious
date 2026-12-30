@@ -47,7 +47,7 @@ mod config_cli;
 mod connection_choice;
 use catalog_text::catalog_readiness_text;
 use connection_choice::{discover_connection_file, fetch_supervised_roster};
-use management_route::open_management;
+use management_route::{open_management, open_target};
 pub(crate) mod doctor_cli;
 #[cfg(test)]
 use doctor_cli::{collect_daemon_triage, TRIAGE_LOG_MAX_BYTES};

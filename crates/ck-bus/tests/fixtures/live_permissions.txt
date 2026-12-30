@@ -160,6 +160,7 @@ allow broca subscribe ck.box_goldenfixture.live.cingulate.grant_revoke.v1.broca
 allow broca subscribe ck.box_goldenfixture.live.fusiform.catalog_changed.v1
 allow broca subscribe ck.box_goldenfixture.live.magic-context.compaction.>
 allow broca subscribe ck.box_goldenfixture.live.prefrontal.late_result_ready.v1.broca
+allow broca subscribe ck.box_goldenfixture.live.striatum.preferences_changed.v1
 allow cerebellum publish $JS.ACK.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum_revokes.>
 allow cerebellum publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_CEREBELLUM_VIEWS
 allow cerebellum publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES

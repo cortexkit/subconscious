@@ -91,7 +91,13 @@ async fn the_room_check_adds_up_what_the_other_modules_still_miss() {
         // What can't be read may have to be fetched again.
         (&["prepare_foreign_folder"], "first", 5_000_000),
     ] {
-        let route = Recorded::new(names);
+        let mut route = Recorded::new(names);
+        // It was recorded for a real preparation, not for a check.
+        for record in &mut route.records {
+            if record.name == "prepare_foreign_folder" {
+                record.call.params["check_only"] = json!(true);
+            }
+        }
         assert_eq!(
             missing_of_others(&route, RUN, &modules, own).await,
             left,

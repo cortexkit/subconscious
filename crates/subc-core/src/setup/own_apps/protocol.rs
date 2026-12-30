@@ -134,7 +134,21 @@ pub(super) struct PersonalApp {
     pub(super) store: Option<PathBuf>,
     pub(super) entry: Entry,
     pub(super) running: Option<Vec<Running>>,
-    pub(super) default_model: Option<String>,
+    pub(super) default_model: Option<DefaultModel>,
+}
+
+/// The model the app starts a chat with, by the app's own names.
+#[derive(Deserialize)]
+pub(super) struct DefaultModel {
+    provider: String,
+    model: String,
+}
+
+impl DefaultModel {
+    /// As the settings of the old plugins write a model.
+    pub(super) fn name(&self) -> String {
+        format!("{}/{}", self.provider, self.model)
+    }
 }
 
 impl PersonalApp {

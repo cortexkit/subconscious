@@ -60,7 +60,7 @@ impl Transport for Wire {
                     apps.insert(0, json!({
                         "harness":"opencode2", "version":"2.0", "supported":true, "config_dir":self.app,
                         "entry":{"file":self.app.join("opencode.jsonc"),"key":"plugins","value":self.root.join("thalamus-harness/personal/app/opencode2")},
-                        "running":[],
+                        "running":[], "default_model":{"provider":"openai","model":"gpt-6.3"},
                     }));
                 }
                 json!({"apps":apps})

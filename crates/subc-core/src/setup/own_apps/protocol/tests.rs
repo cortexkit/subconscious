@@ -177,3 +177,14 @@ fn a_new_report_kind_or_reason_is_still_counted_as_left_behind() {
     );
     assert_eq!(row("chat".into(), "unknown".into()).group(), "left behind");
 }
+
+#[test]
+fn an_apps_default_model_is_written_as_the_old_plugins_write_a_model() {
+    let row = json!({
+        "harness": "opencode2", "version": "2.7.0", "supported": true, "config_dir": "/c",
+        "store": "/s", "entry": {"file": "/c/opencode.json", "key": "plugins", "value": "/v"},
+        "running": [], "default_model": {"provider": "openai", "model": "gpt-6.3"},
+    });
+    let app: super::PersonalApp = serde_json::from_value(row).unwrap();
+    assert_eq!(app.default_model.unwrap().name(), "openai/gpt-6.3");
+}

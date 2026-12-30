@@ -295,7 +295,7 @@ impl<P: SettingsParts, I: Interaction> Driver<'_, P, I> {
                 };
                 work.profiles.push((claim.app, id));
                 if let Some(model) = &row.default_model {
-                    work.default_models.insert(claim.app, model.clone());
+                    work.default_models.insert(claim.app, model.name());
                 }
                 save(&self.work_path(active, "work.json"), &work)?;
             }

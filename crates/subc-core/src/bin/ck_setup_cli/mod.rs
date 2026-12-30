@@ -313,7 +313,7 @@ fn ask_on_terminal(
             // A small window would cut the text off.
             Some(_) => session.with_terminal(ask_plain).and_then(|answer| answer),
             None => {
-                session.freeze();
+                session.before_question();
                 ask_plain()
             }
         },
@@ -322,6 +322,44 @@ fn ask_on_terminal(
         setup::presentation::log(format!("could not ask: {error}"));
         None
     })
+}
+
+/// Ask on the terminal whether the plan on the page may run. `opening` is what the
+/// page says above the parts.
+fn confirm_on_terminal(
+    session: &setup::presentation::SetupSession,
+    question: ck_ui::setup::Question,
+    opening: &[String],
+) -> Result<bool, CkError> {
+    if let Some(screen) = session.screen() {
+        let whole_page = terminal_size::terminal_size().is_none_or(|(width, height)| {
+            ck_ui::screens::setup::header_fits(&opening.join("\n"), &question, width.0, height.0)
+        });
+        return Ok(if whole_page {
+            screen.ask(question)
+        } else {
+            ask_on_terminal(Some(session), &opening::question(opening))
+        } == Some(0));
+    }
+    let answer = confirm_setup(&mut io::stdin().lock(), &mut io::stdout().lock())
+        .map_err(|error| CkError::Message(format!("could not confirm setup: {error}")));
+    session.account_for_answer_line();
+    answer
+}
+
+/// End a run whose plan the person declined.
+fn declined(
+    session: &setup::presentation::SetupSession,
+    vault: &Vault,
+) -> Result<SetupCompletion, CkError> {
+    if *vault == Vault::New {
+        return Err(CkError::Message(NEW_VAULT_NOT_FINISHED.into()));
+    }
+    setup::presentation::emit(setup::presentation::SetupEvent::NothingChanged);
+    session
+        .check()
+        .map(|()| SetupCompletion::Skipped)
+        .map_err(CkError::Message)
 }
 
 /// Whether the run puts something on this computer. Removing CortexKit and a look
@@ -473,6 +511,7 @@ async fn run_setup(
     let installation = opening::installation(request);
     // Let an unattended run refuse a locked vault before looking at other parts.
     let mut resuming = None;
+    let mut asked_about_points = false;
     if early_page && stream.is_none() && expected_archive.is_none() && updated.is_none() {
         if let Some(installation) = installation {
             let mut left = opening::pending(
@@ -482,13 +521,24 @@ async fn run_setup(
             )
             .await;
             if opening::asks_about_pending(&left) {
-                let lines =
-                    opening::preview(program, connection, request, session, &mut left).await;
-                if ask_on_terminal(Some(session), &opening::question(&lines)) != Some(0) {
-                    presentation::emit(SetupEvent::NothingChanged);
-                    return Ok(SetupCompletion::Skipped);
+                let page =
+                    opening::page_without_plan(program, connection, request, session, &mut left)
+                        .await;
+                asked_about_points = page.is_some();
+                if let Some(lines) = page {
+                    if ask_on_terminal(Some(session), &opening::question(&lines)) != Some(0) {
+                        presentation::emit(SetupEvent::NothingChanged);
+                        return Ok(SetupCompletion::Skipped);
+                    }
+                    // Without the screen, these lines still stand above the next question.
+                    if session.screen().is_some() {
+                        presentation::emit(SetupEvent::Opening { lines });
+                    }
+                } else {
+                    presentation::emit(SetupEvent::Opening {
+                        lines: opening::points(&left),
+                    });
                 }
-                presentation::emit(SetupEvent::Opening { lines });
             }
             resuming = Some(left);
         }
@@ -832,22 +882,28 @@ async fn run_setup(
         }
     }
     let checks_only = opening_page.as_ref().is_some_and(|page| !page.changes);
-    if let (Some(stream), Some(left), Some(page)) = (stream, &resuming, &opening_page) {
-        if opening::asks_about_pending(left) && early_page && checks_only {
+    // A plan that changes nothing needs no yes. The open points do, because the
+    // questions about them come next.
+    if let (Some(left), Some(page)) = (&resuming, &opening_page) {
+        if opening::asks_about_pending(left) && early_page && checks_only && !asked_about_points {
             let paused = backend
                 .pause_confirmation(&plan, request)
                 .map_err(CkError::Message)?;
-            if stream.ask(
-                opening::question(&page.lines),
-                presentation::StreamQuestion::new("confirm_plan", "Cancel setup"),
-            ) != Some(0)
-            {
-                presentation::emit(SetupEvent::NothingChanged);
-                return Ok(SetupCompletion::Skipped);
+            let confirmed = match stream {
+                Some(stream) => {
+                    stream.ask(
+                        opening::question(&page.lines),
+                        presentation::StreamQuestion::new("confirm_plan", "Cancel setup"),
+                    ) == Some(0)
+                }
+                None => confirm_on_terminal(session, opening::confirm_plan(), &page.lines)?,
+            };
+            if !confirmed {
+                return declined(session, &vault);
             }
             backend
                 .resume_confirmation(paused, request, &observed, &plan)
-                .map_err(|error| setup_preflight_error(Some(stream), error))?;
+                .map_err(|error| setup_preflight_error(stream, error))?;
         }
     }
     let checks_program_files = plan.checks_program_files();
@@ -1075,29 +1131,17 @@ async fn run_setup(
                     presentation::confirm_question(false)
                 };
                 question.body.extend(back_note.iter().cloned());
-                if let Some(screen) = session.screen() {
-                    return Ok(screen.ask(question) == Some(0));
-                }
-                if request.uninstall && !json {
-                    for line in question.body {
-                        session.important(&line);
+                if session.screen().is_none() && request.uninstall && !json {
+                    for line in &question.body {
+                        session.important(line);
                     }
                 }
-                let answer = confirm_setup(&mut io::stdin().lock(), &mut io::stdout().lock())
-                    .map_err(|error| CkError::Message(format!("could not confirm setup: {error}")));
-                session.account_for_answer_line();
-                answer
+                let opening = opening_page.as_ref().map_or(&[][..], |page| &page.lines);
+                confirm_on_terminal(session, question, opening)
             },
         )?;
     if !confirmed {
-        if vault == Vault::New {
-            return Err(CkError::Message(NEW_VAULT_NOT_FINISHED.into()));
-        }
-        presentation::emit(SetupEvent::NothingChanged);
-        return session
-            .check()
-            .map(|()| SetupCompletion::Skipped)
-            .map_err(CkError::Message);
+        return declined(session, &vault);
     }
     // A new computer must join before the vault can see the other computer's key.
     // Ask before applying so a first computer can set up recovery at the vault step.

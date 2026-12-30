@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.68
+
+- The setup screen can show several lines above the list of parts: a heading and what it stands for.
+
 ## 0.9.67
 
 - Built with the newest client library.

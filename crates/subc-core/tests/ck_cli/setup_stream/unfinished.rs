@@ -448,23 +448,182 @@ async fn the_terminal_opens_with_the_administrator_points_before_asking_anything
         serve_signed_index(|base| setup_index(base, None))
     });
     let service = Service::start("setup-page", answers(GOOD)).await;
+    // Nothing is left to change, so only the open points need an answer.
+    computer.stream("ready", Some(&service));
     computer.write("proc/sys/kernel/yama/ptrace_scope", "0\n");
     let command = computer.command("rule", Some(&service), &["setup", "--first-computer"]);
-    let (code, shown) = in_terminal(&command, &[("Choose an answer [1]:", "2\n")]);
+    let (code, shown) = in_terminal(&command, &[("Continue? [y/N]", "n\n")]);
     assert_eq!(code, 0, "{shown}");
-    let (first_page, _) = shown.split_once("Choose an answer [1]:").unwrap();
-    let expected = [
-        "CortexKit is installed. Still open:",
+    let (first_page, _) = shown.split_once("Continue? [y/N]").unwrap();
+    assert_eq!(
+        open_points(first_page),
+        ["- Verify it's you", "- Saved keys"]
+    );
+    for other in ["This installs", "Setup also"] {
+        assert!(!first_page.contains(other), "{first_page}");
+    }
+    assert!(shown.contains("Nothing was changed."), "{shown}");
+}
+
+const STILL_OPEN: &str = "CortexKit is installed. Still open:";
+
+/// The points that stand directly under the heading, before anything else.
+fn open_points(page: &str) -> Vec<&str> {
+    let (_, under) = page
+        .split_once(STILL_OPEN)
+        .unwrap_or_else(|| panic!("no heading: {page}"));
+    under
+        .lines()
+        .skip(1)
+        .map(str::trim)
+        .take_while(|line| line.starts_with("- ") && !line.contains("  "))
+        .collect()
+}
+
+/// Every page that the full screen showed, until it gave the terminal back.
+fn pages(shown: &str) -> Vec<String> {
+    let (on_screen, _) = shown
+        .rsplit_once("\x1b[?1049l")
+        .expect("the full screen closed");
+    let mut terminal = vt100::Parser::new(40, 200, 0);
+    on_screen
+        .split_inclusive("\x1b[?25l")
+        .map(|frame| {
+            terminal.process(frame.as_bytes());
+            terminal.screen().contents()
+        })
+        .collect()
+}
+
+/// An installed computer with two open points and a part that setup repairs.
+fn with_open_points(name: &str) -> Computer {
+    let computer =
+        Computer::with_index(name, |_| serve_signed_index(|base| setup_index(base, None)));
+    loosen_setup_binary_mode(&computer.fixture);
+    computer.write("proc/sys/kernel/yama/ptrace_scope", "0\n");
+    computer
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_run_in_a_terminal_asks_once_under_the_open_points() {
+    use super::super::vault_password::in_terminal;
+
+    let service = Service::start("setup-once", answers(GOOD)).await;
+    let points = ["- Verify it's you", "- Saved keys"];
+
+    let computer = with_open_points("setup-once-plain");
+    let command = computer.command("rule", Some(&service), &["setup", "--first-computer"]);
+    // Another question about the plan would never get its answer.
+    let answers = [("Continue? [y/N]", "y\n"), ("Choose an answer [1]:", "2\n")];
+    let (code, shown) = in_terminal(&command, &answers);
+    assert_eq!(code, 0, "{shown}");
+    assert_eq!(shown.matches("Continue").count(), 1, "{shown}");
+    assert_eq!(shown.matches(STILL_OPEN).count(), 1, "{shown}");
+    assert_eq!(open_points(&shown), points, "{shown}");
+
+    let computer = with_open_points("setup-once-screen");
+    let mut command = computer.command("rule", Some(&service), &["setup", "--first-computer"]);
+    command.env("TERM", "xterm-256color");
+    let answers = [
+        ("Continue setup?", "\r"),
+        ("that only an administrator can allow", "\x1b"),
+        ("Press Enter to close", "\r"),
+    ];
+    let (code, shown) = in_terminal(&command, &answers);
+    assert_eq!(code, 0, "{shown}");
+    let pages = pages(&shown);
+    let asks: Vec<_> = pages
+        .iter()
+        .filter(|page| page.contains("❯ Continue"))
+        .collect();
+    assert!(!asks.is_empty(), "{shown}");
+    for page in &asks {
+        assert!(page.contains("Continue setup?"), "{page}");
+        assert!(page.contains("Setup also repairs"), "{page}");
+        assert!(page.contains("will configure"), "{page}");
+    }
+    for page in pages.iter().filter(|page| page.contains(STILL_OPEN)) {
+        assert_eq!(open_points(page), points, "{page}");
+    }
+}
+
+/// The password comes before the plan is known, so the points stand above it
+/// without a question of their own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_locked_vault_asks_for_its_password_under_the_open_points() {
+    use super::super::vault_password::in_terminal;
+
+    for (name, screen) in [("plain", false), ("screen", true)] {
+        let vault = TempDir::new(&format!("setup-locked-points-{name}-vault"));
+        fs::write(vault.join("chosen"), "correct horse battery\n").unwrap();
+        let open = vault.join("open");
+        let service = Service::start(
+            &format!("locked-{name}"),
+            Arc::new(move |name, body| {
+                answers(State {
+                    locked: !open.exists(),
+                    ..GOOD
+                })(name, body)
+            }),
+        )
+        .await;
+        let computer = with_open_points(&format!("setup-locked-points-{name}"));
+        let mut command = computer.command("rule", Some(&service), &["setup", "--first-computer"]);
+        command.env("CK_TEST_VAULT_PASSWORD", vault.path());
+        let mut steps = vec![("Password:", "correct horse battery\r")];
+        if screen {
+            command.env("TERM", "xterm-256color");
+            steps.extend([("Continue setup?", "\x1b"), ("Press Enter to close", "\r")]);
+        } else {
+            steps.push(("Continue? [y/N]", "n\n"));
+        }
+        let (code, shown) = in_terminal(&command, &steps);
+        assert_eq!(code, 0, "{shown}");
+        let (before, after) = if screen {
+            let pages = pages(&shown);
+            let first = |text: &str| {
+                let page = pages.iter().find(|page| page.contains(text));
+                page.unwrap_or_else(|| panic!("{text}: {shown}")).clone()
+            };
+            (first("Password:"), first("Continue setup?"))
+        } else {
+            let (before, after) = shown.split_once("Password: ").unwrap();
+            (before.to_owned(), after.to_owned())
+        };
+        assert_eq!(
+            open_points(&before),
+            [
+                "- Your vault is locked since this computer started.",
+                "- Verify it's you",
+                "- Saved keys"
+            ],
+            "{shown}"
+        );
+        assert!(!before.contains("Continue"), "{before}");
+        assert_eq!(open_points(&after), ["- Verify it's you", "- Saved keys"]);
+    }
+}
+
+#[test]
+fn the_app_question_stands_under_the_open_points() {
+    use super::super::{setup_desktop_app::app_index, vault_password::in_terminal};
+
+    let computer = Computer::with_index("setup-points-app", |_| app_index());
+    computer.write("proc/sys/kernel/yama/ptrace_scope", "0\n");
+    let mut command = computer.command("rule", None, &["setup", "--first-computer"]);
+    command.env("CK_TEST_DESKTOP_COMPUTER", "present");
+    let answers = [("Choose an answer [1]:", "2\n"), ("Continue? [y/N]", "n\n")];
+    let (code, shown) = in_terminal(&command, &answers);
+    assert_eq!(code, 0, "{shown}");
+    let (before, after) = shown.split_once("Install the Alfonso app, too?").unwrap();
+    let points = [
         "- Verify it's you",
         "- Saved keys",
-        "1. Continue",
-        "2. Cancel",
+        "- Alfonso isn't installed.",
     ];
-    assert!(
-        expected.iter().all(|line| first_page.contains(line)),
-        "{first_page}"
-    );
-    assert!(!first_page.contains("This installs"), "{first_page}");
+    assert_eq!(open_points(before), points, "{shown}");
+    assert!(!before.contains("Continue"), "{shown}");
+    assert_eq!(open_points(after), points, "{shown}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

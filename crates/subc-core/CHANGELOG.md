@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.69
+
+- When you run Setup again in a terminal, it asks once whether to continue. What is still open stands under its heading, above the list of parts.
+
 ## 0.25.68
 
 - Setup keeps an optional part installed if it won't start or reports a problem. It goes on with the other parts and names the problem at the end, including when you run Setup again. The service, Credential Vault, and Message Bus still have to work.

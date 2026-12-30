@@ -1,4 +1,4 @@
-//! The `ck setup` screen: the title, the line saying what setup does, a row
+//! The `ck setup` screen: the title, what setup does, a row
 //! per part that changes in place, the messages under it, and one panel at
 //! a time (a question, the approval notice, or the summary), with the key
 //! hints at the bottom like the app's other screens.
@@ -31,8 +31,10 @@ const MORE_AFTER_CLOSING: &str = "The rest shows in the terminal when you close 
 
 const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-/// The first row of the part list.
+/// The first row of the part list under a header with one line.
 const LIST_Y: i32 = 5;
+/// The rows of the part list that a longer header leaves visible.
+const LEAST_PARTS: usize = 3;
 const PANEL_X: i32 = 2;
 const FULL_BODY_Y: i32 = 2;
 const FOOTER_ROWS: i32 = 2;
@@ -55,6 +57,35 @@ pub fn paragraph_question_fits(question: &Question, columns: u16, rows: u16) -> 
             .all(|choice| width(choice) as i32 + 8 <= w)
         && question_panel(question, panel_inner_width(w)).height(true) as i32
             <= i32::from(rows) - FULL_BODY_Y - FOOTER_ROWS
+}
+
+/// Whether a page with parts shows the whole `header` above them while it asks
+/// `question`. Where it doesn't, the question itself has to say what the header says.
+pub fn header_fits(header: &str, question: &Question, columns: u16, rows: u16) -> bool {
+    let w = panel_width(i32::from(columns));
+    let room = (i32::from(rows) - FOOTER_ROWS - LIST_Y).max(0) as usize;
+    let panel = question_panel(question, panel_inner_width(w));
+    header_has_room(
+        &header_lines(header, w as usize),
+        LEAST_PARTS,
+        Some(&panel),
+        room,
+    )
+}
+
+fn header_lines(header: &str, w: usize) -> Vec<String> {
+    let mut lines = header.lines();
+    let first = lines.next().map(|line| trunc(line, w));
+    first
+        .into_iter()
+        .chain(lines.flat_map(|line| wrap_verbatim(line, w)))
+        .collect()
+}
+
+fn header_has_room(lines: &[String], parts: usize, panel: Option<&Panel>, room: usize) -> bool {
+    lines.len() <= 1
+        || lines.len() - 1 + parts.min(LEAST_PARTS) + panel.map_or(0, |p| p.height(false) + 1)
+            <= room
 }
 
 /// Draws the whole frame into `buf`.
@@ -118,7 +149,7 @@ pub fn draw(c: &mut Canvas, view: &SetupView) {
     c.hline(0, 1, c.w);
     let x = PANEL_X;
     let w = panel_width(c.w);
-    let room = (c.h - FOOTER_ROWS - LIST_Y).max(0) as usize;
+    let mut room = (c.h - FOOTER_ROWS - LIST_Y).max(0) as usize;
     let mut panel = panel(view, panel_inner_width(w), room);
     if let Some(panel) = &mut panel {
         let parts_rows = view.rows.len() + usize::from(!view.rows.is_empty());
@@ -138,6 +169,7 @@ pub fn draw(c: &mut Canvas, view: &SetupView) {
             return;
         }
     }
+    let mut y = LIST_Y;
     if let Some(checklist) = &view.checklist {
         c.put(x, 3, &trunc(&checklist.status, w as usize), St::D);
     } else if view.header.is_empty() {
@@ -146,7 +178,16 @@ pub fn draw(c: &mut Canvas, view: &SetupView) {
             c.put(x, 3, &trunc(LOOKING, w as usize), St::D);
         }
     } else {
-        c.put(x, 3, &trunc(&view.header, w as usize), St::NONE);
+        let header = header_lines(&view.header, w as usize);
+        // A heading without the lines under it would seem to stand for the parts.
+        if header_has_room(&header, view.rows.len(), panel.as_ref(), room) {
+            for (row, line) in header.iter().enumerate() {
+                c.put(x, 3 + row as i32, line.trim_end(), St::NONE);
+            }
+            let more = header.len().saturating_sub(1);
+            y += more as i32;
+            room -= more;
+        }
     }
 
     let messages: Vec<String> = view
@@ -158,7 +199,6 @@ pub fn draw(c: &mut Canvas, view: &SetupView) {
     let left = room.saturating_sub(panel_rows);
     let (window, shown_messages) = fit(&view.rows, messages.len(), left);
 
-    let mut y = LIST_Y;
     let name_w = view
         .rows
         .iter()

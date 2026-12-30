@@ -50,15 +50,17 @@ pub(super) fn asks_about_pending(left: &[LeftOver]) -> bool {
         .any(|item| !matches!(item, LeftOver::NoAlfonso | LeftOver::VaultLocked))
 }
 
-/// A terminal can ask for approval or the vault's password before Setup has an
-/// authorized plan. Look without making changes so the opening page comes first.
-pub(super) async fn preview(
+/// Look without making changes whether this run gets to the page with its plan.
+/// That page names the open points and has the only question about them. The lines
+/// for a page of their own come back where it can't follow: an update runs first,
+/// the look fails, or the plan is refused.
+pub(super) async fn page_without_plan(
     program: &Path,
     connection: Option<&Path>,
     request: &SetupRequest,
     session: &setup::presentation::SetupSession,
     left: &mut Vec<LeftOver>,
-) -> Vec<String> {
+) -> Option<Vec<String>> {
     let mut preview = SetupRequest {
         dry_run: true,
         ..request.clone()
@@ -82,7 +84,7 @@ pub(super) async fn preview(
         Ok(looked) => looked,
         Err(error) => {
             presentation::log(format!("could not preview setup: {error}"));
-            return lines(left, &[], &BTreeSet::new(), false);
+            return Some(lines(left, &[], &BTreeSet::new(), false));
         }
     };
     let request = &preview;
@@ -90,15 +92,23 @@ pub(super) async fn preview(
     let (observed, rows) = if let Some(update) = &update {
         match update_first::review(program, connection).await {
             Ok((_, rows)) if update.is_done_by(&rows) => (update.after(), rows),
-            _ => return lines(left, &[], &BTreeSet::new(), false),
+            _ => return Some(lines(left, &[], &BTreeSet::new(), false)),
         }
     } else {
         (&observed, Vec::new())
     };
     let plan = setup::plan_setup(observed, request);
+    if update.is_none() && plan.is_authorized() {
+        return None;
+    }
     let mut started = backend.presentation_start(observed, &plan, request);
     setup::UpdateFirst::add_to_plan(&mut started, &rows);
-    for_plan(left, &started, &plan).lines
+    Some(for_plan(left, &started, &plan).lines)
+}
+
+/// The open points alone, for a question that comes before the plan is known.
+pub(super) fn points(left: &[LeftOver]) -> Vec<String> {
+    lines(left, &[], &BTreeSet::new(), false)
 }
 
 pub(super) struct Page {

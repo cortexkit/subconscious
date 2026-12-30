@@ -747,7 +747,7 @@ dependencies = [
 
 [[package]]
 name = "ck-ui"
-version = "0.9.67"
+version = "0.9.68"
 dependencies = [
  "chrono",
  "ck-ui",
@@ -4286,7 +4286,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.25.68"
+version = "0.25.69"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

@@ -5,8 +5,10 @@ use ck_ui::setup::{Checklist, ChecklistRow, Mark, PasswordForm, Question, Row, S
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// Every setup frame, by golden name.
-pub const FRAMES: [&str; 31] = [
+pub const FRAMES: [&str; 33] = [
     "setup-confirm-120x36",
+    "setup-open-points-120x40",
+    "setup-open-points-80x24",
     "setup-uninstall-confirm-80x24",
     "setup-uninstall-summary-80x24",
     "setup-working-120x36",
@@ -46,6 +48,31 @@ const NAMES: [&str; 6] = [
     "Browser and Computer Use (cerebellum)",
     "Agent Coordination (prefrontal)",
     "Service Connections (plexus)",
+];
+
+/// Every part of an installation, as a second run lists them.
+const INSTALLED: [&str; 21] = [
+    "CortexKit",
+    "Credential Vault",
+    "Message Bus",
+    "Model Runner",
+    "Code Tools",
+    "Browser and Computer Use",
+    "Agent Coordination",
+    "Service Connections",
+    "Connected Devices",
+    "CortexKit account",
+    "Local AI Engine",
+    "Magic Context",
+    "Scheduler",
+    "Web Search",
+    "Backup and Restore",
+    "Notifications",
+    "Files",
+    "Terminal",
+    "Skills",
+    "Tool Gateway",
+    "Alfonso",
 ];
 
 const CHROME: &str = "installed; the agent browser stays off until Google Chrome is installed.";
@@ -109,6 +136,28 @@ pub fn view(name: &str) -> SetupView {
                 "Install CortexKit?",
                 &[],
                 &["Install", "Cancel"],
+            ));
+        }
+        "setup-open-points-120x40" | "setup-open-points-80x24" => {
+            view.header = "CortexKit is installed. Still open:\n- Recovery key\n- Local AI Engine\nSetup also repairs 2 parts.".into();
+            view.rows = INSTALLED
+                .iter()
+                .enumerate()
+                .map(|(index, name)| Row {
+                    name: name.to_string(),
+                    mark: Planned,
+                    text: if index % 5 == 3 {
+                        "already current"
+                    } else {
+                        "will configure"
+                    }
+                    .into(),
+                })
+                .collect();
+            view.question = Some(Question::new(
+                "Continue setup?",
+                &[],
+                &["Continue", "Cancel"],
             ));
         }
         "setup-uninstall-confirm-80x24" => {

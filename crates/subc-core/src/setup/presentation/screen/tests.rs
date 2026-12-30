@@ -280,6 +280,59 @@ fn the_rows_show_the_plan_until_a_part_starts_then_change_in_place() {
 }
 
 #[test]
+fn both_pages_of_another_run_keep_the_open_points_under_their_heading() {
+    let opening = [
+        "CortexKit is installed. Still open:",
+        "- Recovery key",
+        "- Local AI Engine",
+        "Setup also repairs 2 parts.",
+    ];
+    let scratch = ScratchDir::new("setup-open-points");
+    let mut screen = renderer(&scratch, false);
+    let log = SetupLog::at(scratch.path().join("plain.log")).unwrap();
+    let mut plain = TerminalRenderer::new(Vec::new(), log, true, true, false);
+    let events = [
+        SetupEvent::Opening {
+            lines: opening.map(str::to_owned).into(),
+        },
+        SetupEvent::Started {
+            parts: vec![part(Component::Core, "CortexKit", 0)],
+            total_download_bytes: 0,
+            dry_run: false,
+            removing: false,
+        },
+    ];
+    for event in events {
+        screen.handle(event.clone());
+        plain.handle(event);
+    }
+    let printed = String::from_utf8(plain.output().clone()).unwrap();
+    let (above, parts) = printed.split_once("\n\n").unwrap();
+    assert_eq!(above, format!("CortexKit setup\n{}", opening.join("\n")));
+    assert!(parts.contains("CortexKit  will install"), "{printed}");
+
+    // They stay there while the parts change.
+    for state in [
+        None,
+        Some(PartState::Working {
+            phrase: "configuring".into(),
+        }),
+    ] {
+        if let Some(state) = state {
+            screen.handle(SetupEvent::Part {
+                component: Component::Core,
+                state,
+            });
+        }
+        let page = view(&screen);
+        assert_eq!(page.header.lines().collect::<Vec<_>>(), opening);
+        assert!(page.messages.is_empty(), "{:?}", page.messages);
+    }
+    screen.handle(SetupEvent::NothingChanged);
+    assert_eq!(view(&screen).header, "");
+}
+
+#[test]
 fn uninstall_question_names_only_the_vault_that_is_installed() {
     for (vault, sentence) in [
         (false, "Your chats and settings stay on this computer."),

@@ -136,8 +136,9 @@ pub enum Tone {
 /// Everything the setup screen shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SetupView {
-    /// The one line under the title that says what setup does, such as
+    /// What setup does, under the title and above the parts, such as
     /// "This installs CortexKit Stack (3 modules, download about 24 MB).".
+    /// Its first line can be a heading for the lines after it.
     /// Empty while setup is still looking at this computer.
     pub header: String,
     pub rows: Vec<Row>,

@@ -429,10 +429,10 @@ impl ScreenRenderer {
     /// Copies what the events said into the screen's view. The screen owns
     /// the open question and the spinner.
     pub fn fill(&self, view: &mut SetupView) {
-        view.header = if let Some(line) = self.opening.first() {
+        view.header = if !self.opening.is_empty() {
             // The opening described the computer before this run, not the result.
             if self.finished.is_none() {
-                line.clone()
+                self.opening.join("\n")
             } else {
                 String::new()
             }
@@ -452,12 +452,6 @@ impl ScreenRenderer {
             .messages
             .iter()
             .chain(&self.screen_only)
-            .chain(
-                self.opening
-                    .iter()
-                    .skip(1)
-                    .take_while(|_| self.finished.is_none()),
-            )
             .cloned()
             .collect();
         view.prompt = self.prompt.clone();
@@ -1111,6 +1105,15 @@ impl SetupSession {
     pub fn freeze(&self) {
         if let Self::Plain(session) = self {
             session.freeze();
+        }
+    }
+
+    /// The plain renderer stops redrawing its rows before a question, and first
+    /// prints an opening that the plan hasn't shown yet. The screen has it already.
+    #[doc(hidden)]
+    pub fn before_question(&self) {
+        if let Self::Plain(session) = self {
+            session.before_question();
         }
     }
 

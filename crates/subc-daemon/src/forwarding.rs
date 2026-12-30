@@ -26,7 +26,9 @@ use subc_control::{
 };
 use subc_protocol::{
     manifest::Concurrency,
-    session::{HealthAnswer, LiveRoot, ModuleControlResponse, ModuleControlResponseToModule},
+    session::{
+        HealthAnswer, HealthStatus, LiveRoot, ModuleControlResponse, ModuleControlResponseToModule,
+    },
     BindIdentity, ErrorBody, Flags, FrameType, Principal, Priority,
 };
 use tokio::sync::{oneshot, Semaphore};
@@ -659,6 +661,13 @@ struct HealthProbeTombstone {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) struct LastHealthAnswer {
+    corr: u64,
+    status: HealthStatus,
+    pub(crate) summary: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 struct RouteReservation {
     client_key: ClientRouteKey,
     module_key: ModuleRouteKey,
@@ -839,6 +848,7 @@ struct ForwardingInner {
     next_control_corr: HashMap<ModuleEndpointId, u64>,
     pending_control_rpcs: HashMap<(ModuleEndpointId, u64), PendingModuleControlRpcEntry>,
     health_probe_tombstones: HashMap<(ModuleEndpointId, u64), HealthProbeTombstone>,
+    last_health_answers: HashMap<ModuleEndpointId, LastHealthAnswer>,
 }
 
 #[derive(Debug, Clone)]
@@ -2613,6 +2623,21 @@ impl ForwardingTable {
             }))
     }
 
+    pub(crate) fn last_failing_health_answer(
+        &self,
+        module_id: &str,
+        connection: ConnectionId,
+    ) -> Result<Option<LastHealthAnswer>, ForwardingError> {
+        let inner = self.read_inner()?;
+        Ok(inner
+            .modules_by_id
+            .get(module_id)
+            .filter(|module| module.endpoint.connection_id == connection)
+            .and_then(|module| inner.last_health_answers.get(&module.endpoint))
+            .filter(|answer| answer.status == HealthStatus::Failing)
+            .cloned())
+    }
+
     pub(crate) fn complete_module_control_rpc(
         &self,
         connection_id: ConnectionId,
@@ -2621,6 +2646,19 @@ impl ForwardingTable {
         outcome: ModuleControlRpcOutcome,
     ) -> Result<ModuleControlRpcCompletion, ForwardingError> {
         let now = Instant::now();
+        // Check module text before taking the forwarding lock. Reuse the
+        // plain-text rule for summaries shown by supervisor.list.
+        let failing_summary = match &outcome {
+            ModuleControlRpcOutcome::Health(answer, _)
+                if answer.report().status == HealthStatus::Failing =>
+            {
+                answer.report().summary.as_deref().filter(|summary| {
+                    crate::health_summary::health_summary_problem(summary).is_none()
+                })
+            }
+            _ => None,
+        }
+        .map(str::to_owned);
         let mut inner = self.write_inner()?;
         let Some(endpoint) = inner.endpoint_by_connection.get(&connection_id).copied() else {
             return Ok(ModuleControlRpcCompletion::Unknown);
@@ -2653,7 +2691,25 @@ impl ForwardingTable {
                 _ => outcome,
             };
             let dropped_causes = match &outcome {
-                ModuleControlRpcOutcome::Health(_, counts) => *counts,
+                ModuleControlRpcOutcome::Health(answer, counts) => {
+                    // Control correlations increase in request order on each
+                    // endpoint. A slower probe cannot replace a newer answer.
+                    if inner
+                        .last_health_answers
+                        .get(&endpoint)
+                        .is_none_or(|last| corr > last.corr)
+                    {
+                        inner.last_health_answers.insert(
+                            endpoint,
+                            LastHealthAnswer {
+                                corr,
+                                status: answer.report().status,
+                                summary: failing_summary,
+                            },
+                        );
+                    }
+                    *counts
+                }
                 _ => None,
             };
             if pending.sender.send(outcome).is_ok() {
@@ -4372,6 +4428,7 @@ fn remove_module_connection_locked(
     inner.daemon_shutdown_waits.remove(&endpoint);
     inner.daemon_drain_results.remove(&endpoint);
     let module_id = inner.module_id_by_endpoint.remove(&endpoint);
+    inner.last_health_answers.remove(&endpoint);
     inner.warned_health_causes.remove(&endpoint);
     if let Some(module_id) = module_id.as_ref() {
         if inner

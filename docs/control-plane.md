@@ -123,6 +123,7 @@ its id and a title when the service knows it from the release catalog.
 | `part_coming_back` | `wait` | A backup is being brought back, and the part starts again when its data is back. |
 | `part_needs_update` | `update` | The target or a required capability is not provided. While an installed, enabled module that provides the capability isn't registered yet, it's `part_starting`. |
 | `part_not_installed` | `not_found` | The part is unknown here or was removed. |
+| `part_not_working` | `other` | The part is not ready and its current process last reported failing health. |
 | `part_settings_unreadable` | `settings` | The service can't read its record of approved settings, so it starts no part. |
 | `part_starting` | `wait` | The part is starting or is not ready yet. |
 | `part_stopped` | `other` | The part stopped, failed or disappeared while opening the route. |
@@ -3695,6 +3696,15 @@ even for an otherwise retryable code. An absent verdict means unknown, including
 when the supervisor's recovery state cannot be read.
 `ck module stop` disables the module until `ck module start`, so callers get the
 refusal at once rather than waiting through the stop.
+
+A registered, supervised module that declares itself not ready keeps the
+`module_warming` code. If the current process last answered `failing`, the
+daemon sends `expected_back: false`. It uses the health `summary` as the
+message if the summary passes the same plain-text and length checks as in
+`supervisor.list`. Otherwise it uses the usual message. No health answer, an
+`ok` answer or a `degraded` answer leaves `expected_back: true`, however long
+the module takes to start. A ready module can still serve routes when it reports
+`failing`.
 
 A module stopped with `supervisor.stop_for_update` (`ck module stop <id>
 --for-update`) is expected back while its update window is open: its refusals

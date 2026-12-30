@@ -37,6 +37,8 @@ const PROBE_WINDOW: Duration = Duration::from_millis(75);
 const PAST_THE_VERDICT: Duration = Duration::from_millis(250);
 /// A module whose first `route.open` the fake daemon doesn't answer in time.
 const SLOW_MODULE: &str = "liveness-slow";
+const FAILING_REFUSAL: &str =
+    include_str!("../../../vectors/service-causes-v1/part_not_working.json");
 const FIRST_CHANNEL: u16 = 41;
 const NEXT_CHANNEL: u16 = 42;
 const LATE_CHANNEL: u16 = 43;
@@ -56,6 +58,7 @@ enum DaemonMode {
     /// Never answers the first open of `SLOW_MODULE`, and `catalog.list` keeps it
     /// from reading for `PAST_THE_VERDICT`.
     BusyWithCatalog,
+    FailingAtOpen,
 }
 
 /// What the fake daemon has seen on all its connections.
@@ -89,6 +92,23 @@ impl Drop for FakeDaemon {
     fn drop(&mut self) {
         self.server_task.abort();
     }
+}
+
+#[tokio::test]
+async fn route_open_does_not_retry_module_warming_when_not_expected_back() {
+    let daemon = start_fake_daemon(DaemonMode::FailingAtOpen).await;
+    let consumer = SubcConsumer::connect(&daemon.connection_file, consumer_options())
+        .await
+        .expect("connect consumer");
+    let refusal = consumer
+        .open_route(target(), identity(), call_options(Duration::from_secs(3)))
+        .await
+        .unwrap_err();
+    let expected = serde_json::from_str::<subc_protocol::ErrorBody>(FAILING_REFUSAL).unwrap();
+    assert_eq!(expected.code, "module_warming");
+    assert_eq!(refusal.route_open_refusal(), Some(&expected));
+    assert_eq!(daemon.seen.slow_opens.load(Ordering::Relaxed), 1);
+    consumer.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -562,6 +582,19 @@ async fn serve_connection(
                         }
                         (_, false) => opened(NEXT_CHANNEL),
                     }
+                }
+                ClientControlRequest::RouteOpen { .. } if mode == DaemonMode::FailingAtOpen => {
+                    if seen.slow_opens.fetch_add(1, Ordering::Relaxed) == 0 {
+                        send_control(
+                            &writer,
+                            &frame,
+                            FrameType::Error,
+                            FAILING_REFUSAL.as_bytes().to_vec(),
+                        )
+                        .await?;
+                        continue;
+                    }
+                    opened(FIRST_CHANNEL)
                 }
                 ClientControlRequest::RouteOpen { .. } => opened(FIRST_CHANNEL),
                 ClientControlRequest::CatalogList { .. } if mode == DaemonMode::BusyWithCatalog => {

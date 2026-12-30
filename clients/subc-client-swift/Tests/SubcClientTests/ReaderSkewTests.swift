@@ -285,6 +285,7 @@ final class ReaderSkewTests: XCTestCase {
         XCTAssertFalse(serviceRefusal.routeOpenMayRetry)
 
         for (code, detail, expectedBack, mayRetry) in [
+            ("module_warming", ["expected_back": false], false, false),
             ("target_unavailable", nil, nil, true),
             ("target_unavailable", ["reason": "capacity"], nil, true),
             ("target_unavailable", ["expected_back": true], true, true),

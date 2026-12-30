@@ -9035,6 +9035,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn outage_wait_stops_for_module_warming_when_the_target_is_not_expected_back() {
+        let refusal: OutageRefusal = serde_json::from_str(include_str!(
+            "../../../vectors/service-causes-v1/part_not_working.json"
+        ))
+        .unwrap();
+        let now = time::Instant::now();
+        assert_eq!(refusal.code, "module_warming");
+        assert_eq!(
+            outage_pause(
+                &refusal,
+                now,
+                now + restart_wait::SERVICE_WAIT,
+                OUTAGE_RETRY_DELAY_INITIAL,
+            ),
+            None
+        );
+        assert!(
+            !outage_text(&outage_tool_result("failing-recovery", &refusal))
+                .contains(OUTAGE_RETRY_HINT)
+        );
+    }
+
     pub(super) fn with_tuning_env(
         test_name: &str,
         overrides: &[(&str, &str)],

@@ -30,7 +30,7 @@ use super::{
 
 pub(super) mod index;
 
-const KEY_LIST_PATH: &str = "/.well-known/cortexkit-keys.json";
+const KEY_LIST_PATH: &str = "/daemon/cortexkit-keys.json";
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
@@ -293,7 +293,7 @@ fn system_fetcher() -> Result<Option<Arc<Fetcher>>, String> {
     FETCHER
         .get_or_init(|| {
             let (root, bundle) = release_trust::bundled();
-            let (data_dir, base) = (super::data_directory()?, "https://cortexkit.io");
+            let (data_dir, base) = (super::data_directory()?, "http://127.0.0.1:8799");
             Ok(Arc::new(Fetcher::new(
                 data_dir,
                 root,

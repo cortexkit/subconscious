@@ -21,9 +21,9 @@ pub const LOCK_TIMEOUT: Duration = Duration::from_millis(250);
 #[cfg(any(test, not(feature = "test-support")))]
 fn fleet() -> (TrustRoot, &'static [u8]) {
     let root = TrustRoot {
-        key_id: "fleet-root-1".into(),
+        key_id: "public-trial-root-2026-12".into(),
         public_key: VerifyingKey::from_bytes(&hex_literal::hex!(
-            "b55bb510e0e1b51dd5d28d1e0d9b2770d59b35daea641fb52e3cd90cb39742db"
+            "4b7cb960a5809afed2dcc5241f1d2d65d9c5d3fce8e5deaf8db764e110342da3"
         ))
         .expect("valid fleet root"),
     };

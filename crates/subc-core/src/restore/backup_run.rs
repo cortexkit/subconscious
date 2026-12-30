@@ -35,23 +35,28 @@ pub(super) enum Preparation {
     Prepared {},
 }
 
-fn missing_bytes(planned: u64, prepared: u64) -> u64 {
+pub(super) fn missing_bytes(planned: u64, prepared: u64) -> u64 {
     planned.saturating_sub(prepared)
 }
 
-/// What is still missing of the whole backup. Backup and Restore counts one module per
-/// call. A module without entries doesn't come from the backup.
-pub(super) async fn missing(
+/// What is still missing of the backup for all modules but `own`. Backup and Restore
+/// counts one module per call. A module without entries doesn't come from the backup.
+/// One that it can't answer for counts whole: its own step says what is wrong with it.
+pub(super) async fn missing_of_others(
     route: &impl Route,
     run: &str,
     modules: &[PlanModule],
-) -> Result<u64, Refusal> {
+    own: &str,
+) -> u64 {
     let mut missing = 0_u64;
-    for row in modules.iter().filter(|row| !row.entries.is_empty()) {
-        let prepared = prepared_bytes(route, run, &row.module).await?;
+    for row in modules {
+        if row.module == own || row.entries.is_empty() {
+            continue;
+        }
+        let prepared = prepared_bytes(route, run, &row.module).await.unwrap_or(0);
         missing = missing.saturating_add(missing_bytes(row.bytes.unwrap_or(0), prepared));
     }
-    Ok(missing)
+    missing
 }
 
 #[cfg(test)]
@@ -81,7 +86,11 @@ struct PrepareCheck {
     prepared_bytes: u64,
 }
 
-async fn prepared_bytes(route: &impl Route, run: &str, module: &str) -> Result<u64, Refusal> {
+pub(super) async fn prepared_bytes(
+    route: &impl Route,
+    run: &str,
+    module: &str,
+) -> Result<u64, Refusal> {
     let PrepareCheck { prepared_bytes } = request(
         route,
         "engram.restore_prepare",

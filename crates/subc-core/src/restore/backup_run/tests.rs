@@ -68,40 +68,36 @@ fn row(module: &str, bytes: Option<u64>, entries: &[&str]) -> PlanModule {
 }
 
 #[tokio::test]
-async fn the_room_check_adds_up_what_each_module_still_misses() {
+async fn the_room_check_adds_up_what_the_other_modules_still_miss() {
     let modules = [
         row("first", Some(96_000), &["first/store"]),
         row("claustrum", None, &[]),
         row("second", Some(5_000_000), &["second/store"]),
     ];
-    for (names, left) in [
+    for (names, own, left) in [
+        (&["check_only_incomplete_folder"][..], "first", 5_000_000),
         (
-            &["check_only_nothing", "check_only_incomplete_folder"][..],
-            5_096_000,
-        ),
-        (
-            &[
-                "check_only_partial_plan_prepared_module",
-                "check_only_partial_plan_missing_module",
-            ],
+            &["check_only_partial_plan_missing_module"],
+            "first",
             5_000_000,
         ),
         // The folder is a little smaller than the plan said.
+        (&["check_only_all_second_module"], "first", 70_720),
         (
-            &[
-                "check_only_all_first_module",
-                "check_only_all_second_module",
-            ],
-            70_720,
+            &["check_only_nothing", "check_only_all_second_module"],
+            "other",
+            166_720,
         ),
+        // What can't be read may have to be fetched again.
+        (&["prepare_foreign_folder"], "first", 5_000_000),
     ] {
         let route = Recorded::new(names);
         assert_eq!(
-            missing(&route, RUN, &modules).await.unwrap(),
+            missing_of_others(&route, RUN, &modules, own).await,
             left,
             "{names:?}"
         );
-        assert_eq!(route.asked.borrow().len(), 2);
+        assert_eq!(route.asked.borrow().len(), names.len());
     }
 }
 

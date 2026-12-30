@@ -407,8 +407,13 @@ impl Worker<'_> {
         _step: &Step,
         wait: &mut Wait,
     ) -> Result<(), Refusal> {
+        let prepared = backup_run::prepared_bytes(self.host, self.run, &row.module).await?;
         if !self.room_checked {
-            let missing = backup_run::missing(self.host, self.run, &self.plan.modules).await?;
+            let others =
+                backup_run::missing_of_others(self.host, self.run, &self.plan.modules, &row.module)
+                    .await;
+            let missing =
+                others.saturating_add(backup_run::missing_bytes(row.bytes.unwrap_or(0), prepared));
             let free = self.host.download_disk()?.free_bytes;
             if missing > free {
                 return Err(no_room(&row.module, missing, free));

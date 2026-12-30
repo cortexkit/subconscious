@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.105
+
+- Add `tokio_spawn_passing`: a child gets chosen descriptors, and no other child of the process can receive them.
+
 ## 0.1.104
 
 - Make private file copies without following links. Use a copy-on-write clone when the filesystem supports it on macOS or Linux.

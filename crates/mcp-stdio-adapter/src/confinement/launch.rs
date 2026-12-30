@@ -2,7 +2,7 @@
 
 use std::{
     ffi::OsString,
-    os::fd::{AsRawFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd, OwnedFd},
     path::Path,
     sync::Arc,
     time::Duration,
@@ -69,19 +69,19 @@ impl Confinement {
 /// Spawn the launcher with the read end of a profile pipe and the write end of
 /// a failure pipe. Returns this process's ends.
 ///
-/// Both pipes are made, passed on and closed here while the child-creation lock
-/// is held. Every other child of the adapter takes that lock, so none can
-/// inherit an end while it is inheritable. A leaked failure pipe would keep the
-/// verdict open, and a leaked profile pipe would show the profile to a server.
+/// Only the launcher receives an end. A leaked failure pipe would keep the verdict
+/// open, and a leaked profile pipe would show the profile to a server.
 fn spawn(
     launcher: &Path,
     program: &str,
     args: &[String],
     configure: impl FnOnce(&mut Command),
 ) -> std::io::Result<(Child, OwnedFd, OwnedFd)> {
-    let _creation = subc_os::child_spawn::creation_lock();
-    let (profile_child, profile_parent) = std::io::pipe()?;
-    let (failure_parent, failure_child) = std::io::pipe()?;
+    let ((profile_child, profile_parent), (failure_parent, failure_child)) = {
+        // macOS makes a pipe first and closes it to children in a second step.
+        let _creation = subc_os::child_spawn::creation_lock();
+        (std::io::pipe()?, std::io::pipe()?)
+    };
     let mut command = Command::new(launcher);
     command
         .arg("--profile-fd")
@@ -95,13 +95,9 @@ fn spawn(
         // server behind every process the launcher puts in between.
         .process_group(0);
     configure(&mut command);
-    let inheritable = rustix::io::FdFlags::empty();
-    rustix::io::fcntl_setfd(&profile_child, inheritable)?;
-    rustix::io::fcntl_setfd(&failure_child, inheritable)?;
-    let child = command.spawn();
-    // Close the inheritable ends before the lock is released.
-    drop((profile_child, failure_child));
-    Ok((child?, profile_parent.into(), failure_parent.into()))
+    let passed = [profile_child.as_fd(), failure_child.as_fd()];
+    let child = subc_os::child_spawn::tokio_spawn_passing(&mut command, &passed)?;
+    Ok((child, profile_parent.into(), failure_parent.into()))
 }
 
 /// Send the profile and wait for the failure pipe to close or name a reason.

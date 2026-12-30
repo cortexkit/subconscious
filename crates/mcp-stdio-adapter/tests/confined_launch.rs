@@ -420,8 +420,9 @@ async fn starts_at_the_same_moment_do_not_share_descriptors() {
     }
 }
 
-/// The race above is too narrow to fail reliably, so also check its cause: an
-/// ordinary start waits while a confined start has inheritable descriptors.
+/// The race above is too narrow to fail reliably, so also check one of its causes: an
+/// ordinary start waits while a confined start makes its pipes, which macOS leaves
+/// inheritable for a moment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_ordinary_start_waits_for_the_child_creation_lock() {
     let rig = Rig::new("mcp-launch-lock");

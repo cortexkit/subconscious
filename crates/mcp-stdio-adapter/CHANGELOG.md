@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.16
+
+- On macOS, a local MCP server with limited Access can no longer receive pipes of CortexKit or of another server that starts at the same moment.
+
 ## 0.12.15
 
 - Built with the newest `subc-control`.

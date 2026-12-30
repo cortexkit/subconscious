@@ -1,0 +1,16 @@
+{
+  "code": "parts_need_update",
+  "detail": {
+    "parts": [
+      {
+        "module_id": "cerebellum",
+        "name": "Browser and Computer Use"
+      },
+      {
+        "module_id": "plexus",
+        "name": "Service Connections"
+      }
+    ]
+  },
+  "message": "Update Browser and Computer Use and Service Connections first."
+}

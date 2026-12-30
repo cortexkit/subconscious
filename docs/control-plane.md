@@ -5241,6 +5241,35 @@ against one of the held records is still running; retry). A module whose setting
 its held rows as they are rather than failing the call. Holding any fleet
 record or tombstone raises the store's minimum daemon version to 0.66.0.
 
+### A computer moves to another account
+
+A person can sign a computer in to another account and keep its chats, projects and saved keys. Its permissions end then: every agent asks again. A shared permission stops counting by itself, because it names the fleet. A permission that a part keeps only on this computer doesn't, so each part hears of the move through one fact:
+
+```json
+{"account_change": {"id": "6f1d2c0ab4e84937a5c8e2f07b91d354", "state": "waiting"}}
+```
+
+`id` is another one for each move and says nothing about either account. `null` means that the computer never moved, or went back before anybody said yes.
+
+| `state` | What a part does |
+| --- | --- |
+| `waiting` | The person hasn't answered yet. The part uses none of its permissions for agents, and asks no question. It ends nothing. |
+| `accepted` | If the part hasn't handled this `id` yet, it ends its permissions in one step of its own store, closes its open questions, writes down the `id`, and goes on. It keeps every "Don't allow", and makes a shared one of the earlier fleet its own (`Guard::denies_kept` in `cortexkit-fleet-guard`). |
+| anything else | The same as `waiting`. |
+
+A part with an empty store only writes down the first `id` that it sees. It must be able to handle the same `id` twice.
+
+**Connected Devices tells the service** with `account.change_set`: at each registration, before it gives anybody a key book, and at each change. The service writes the fact down, tells every running part, and answers. Only then may Connected Devices put another fleet into the key book. So no part sees the new book while an old permission of this computer still works. The service accepts this only from the Connected Devices that it started (`account_change_sender_not_allowed`).
+
+- The answer names the parts that answered (`told`) and those that didn't within five seconds (`silent`). A silent part is told again at its next registration.
+- `accepted` is refused with `parts_need_update` while an installed part keeps permissions, but doesn't provide `account-change/v1`. `detail.parts` names each one, also those that are stopped or switched off.
+- With `check: true` nothing changes. Connected Devices asks this before it asks the person.
+- `account_change_store_unavailable`: nothing changed; send it again.
+
+**The service tells a part** that provides `account-change/v1` with `module.account_change`: directly after the hello answer, and again at each change. It opens no route to the part until the part has answered the first one, but waits no longer than ten seconds. A part answers when it has written down what it does. The service names `account-change/v1` in `subc_capabilities`; an older service never sends this.
+
+The bodies are `subc_protocol::account_change`; samples are in [`vectors/account-change-v1`](../vectors/account-change-v1/README.md).
+
 ### Keys that may approve
 
 The service keeps the list of the keys that may approve on this computer in its own settings record, and it checks the signature under a yes itself. On Windows, Linux and unsigned builds, that record uses digest-only integrity, so the list does not protect against a program that can write the same user's files. The service accepts approver requests only from the Connected Devices that it started; any other connection gets `approver_sender_not_allowed`.

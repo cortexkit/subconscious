@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.120
+
+- Built with the newest `subc-control`.
+
 ## 0.13.119
 
 - Automations (`basal`) may hear that the matches of a mail rule have changed, from Service Connections and from Browser and Computer Use. It gets no stored events with it.

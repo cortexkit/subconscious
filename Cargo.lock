@@ -634,7 +634,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.119"
+version = "0.13.120"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -2672,7 +2672,7 @@ dependencies = [
 
 [[package]]
 name = "mcp-stdio-adapter"
-version = "0.12.14"
+version = "0.12.15"
 dependencies = [
  "cortexkit-cli-output",
  "cortexkit-log",
@@ -4433,7 +4433,7 @@ dependencies = [
 
 [[package]]
 name = "subc-mcp"
-version = "0.2.73"
+version = "0.2.74"
 dependencies = [
  "async-trait",
  "cortexkit-cli-output",

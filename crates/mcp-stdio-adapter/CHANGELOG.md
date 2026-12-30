@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.15
+
+- Built with the newest `subc-control`.
+
 ## 0.12.14
 
 - No change in behaviour: its dependencies are newer.

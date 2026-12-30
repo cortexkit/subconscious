@@ -239,7 +239,7 @@ fn stream(
     for (kind, most) in [("start", 1), ("plan", 1), ("end", 1)] {
         assert!(kinds(&events, kind).count() <= most, "{events:?}");
     }
-    if let (Some(name), Some(folder)) = (sample, std::env::var_os("CK_RECORD_SETUP_STREAM")) {
+    if let Some(name) = sample {
         for event in &events {
             for (key, example) in [
                 ("log_path", "/example/state/cortexkit/setup/setup.log"),
@@ -250,7 +250,18 @@ fn stream(
                 }
             }
         }
-        fs::write(Path::new(&folder).join(format!("{name}.jsonl")), recorded).unwrap();
+        let file = format!("{name}.jsonl");
+        if let Some(folder) = std::env::var_os("CK_RECORD_SETUP_STREAM") {
+            fs::write(Path::new(&folder).join(file), recorded).unwrap();
+        } else {
+            let samples =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/ck-setup-stream-v1");
+            assert_eq!(
+                recorded,
+                fs::read_to_string(samples.join(&file)).unwrap(),
+                "{file}"
+            );
+        }
     }
     (code, events)
 }

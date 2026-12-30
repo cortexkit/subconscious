@@ -37,12 +37,24 @@ pub struct Connect {
     pub missing_keys: BTreeSet<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub projects_left: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<String>,
 }
 
 pub fn needs_resume(root: &Path) -> Result<bool, Refusal> {
     offered()?;
     let journal = Journal::read(root).map_err(|_| recovery_error())?;
-    Ok(journal.active.is_some())
+    Ok(journal.active.is_some() || journal.back.is_some())
+}
+
+pub(super) fn lock_error(err: LockError) -> Refusal {
+    match err {
+        LockError::Busy(_) => Refusal::new(
+            "connect_running",
+            "Another command is changing this CortexKit installation.",
+        ),
+        _ => recovery_error(),
+    }
 }
 
 pub async fn connect(
@@ -59,13 +71,30 @@ pub async fn connect(
             "Run this command in a terminal, or add `--yes`.",
         ));
     }
-    let mut lock = Locked::acquire(root).map_err(|err| match err {
-        LockError::Busy(_) => Refusal::new(
-            "connect_running",
-            "Another command is changing this CortexKit installation.",
-        ),
-        _ => recovery_error(),
-    })?;
+    let mut lock = Locked::acquire(root).map_err(lock_error)?;
+    if let Some(back) = &lock.current().back {
+        pages::notice(ui, super::back_pages::pending(&back.apps).sentence);
+        drop(lock);
+        return super::back::disconnect(
+            root,
+            super::back::BackOptions {
+                apps: Vec::new(),
+                yes: options.yes,
+                wait_minutes: options.wait_minutes,
+            },
+            wire,
+            ui,
+            interrupt,
+        )
+        .await;
+    }
+    super::back::retry_notices(&mut lock, &mut Parts { wire }).await?;
+    if !lock.current().went_back.is_empty() {
+        return Err(Refusal::new(
+            "went_back_pending",
+            super::back_pages::NOTICE_PENDING,
+        ));
+    }
     let manifest = root.join("installer-manifest.json");
     let config = subc_daemon::daemon_config::default_config_home().join("cortexkit");
     let mut live = Live {
@@ -225,7 +254,7 @@ pub async fn connect(
 }
 
 impl Connect {
-    fn new(
+    pub(super) fn new(
         state: &'static str,
         exit_code: i32,
         code: Option<String>,
@@ -241,6 +270,7 @@ impl Connect {
             key_left_in: None,
             missing_keys: BTreeSet::new(),
             projects_left: Vec::new(),
+            notices: Vec::new(),
         }
     }
 }

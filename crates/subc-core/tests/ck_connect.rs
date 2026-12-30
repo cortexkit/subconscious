@@ -19,6 +19,7 @@ fn released_connect_is_not_offered_and_has_no_help() {
     for args in [
         &["connect", "--json"][..],
         &["connect", "--report", "--json"],
+        &["connect", "--clean-up", "--yes", "--json"],
         &["connect", "opencode", "--yes", "--json"],
     ] {
         let output = command(args);
@@ -30,16 +31,23 @@ fn released_connect_is_not_offered_and_has_no_help() {
     let output = command(&["connect", "--help"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("isn't offered yet"));
+    let output = command(&["disconnect", "opencode", "--yes", "--json"]);
+    let unknown = command(&["not-a-ck-command", "opencode", "--yes", "--json"]);
+    assert!(!output.status.success());
+    assert_eq!(output.status.code(), unknown.status.code());
+    assert!(!temp.path().join("cortexkit/setup/own-apps").exists());
     for args in [
         &["--help"][..],
         &["help", "connect"],
+        &["help", "disconnect"],
         &["--ck-cli-face-reserved-names"],
     ] {
         let output = command(args);
         assert!(!String::from_utf8_lossy(&output.stdout).contains("ck connect"));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("ck disconnect"));
         assert!(!String::from_utf8_lossy(&output.stdout)
             .lines()
-            .any(|line| line.trim() == "connect"));
+            .any(|line| matches!(line.trim(), "connect" | "disconnect")));
     }
 }
 

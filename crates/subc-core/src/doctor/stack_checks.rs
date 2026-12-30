@@ -352,6 +352,12 @@ fn own_apps_findings(root: &std::path::Path) -> Vec<Finding> {
             "install.own_apps_between_steps", Layer::Install, Severity::Warning,
             "Between the two: run `ck connect` again", json!({"step":step,"command":"ck connect"}),
         ),
+        Diagnostic::GoingBack(sentence) => Finding::new(
+            "install.own_apps_disconnecting", Layer::Install, Severity::Warning, sentence, json!({}),
+        ),
+        Diagnostic::WentBackPending(sentence) => Finding::new(
+            "install.own_apps_went_back_pending", Layer::Install, Severity::Warning, sentence, json!({}),
+        ),
         Diagnostic::Unrecorded(app) => {
             let (app, cmd) = match app {
                 App::OpenCode => ("OpenCode", "ck connect opencode"),

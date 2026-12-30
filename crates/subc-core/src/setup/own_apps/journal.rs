@@ -101,6 +101,38 @@ pub(super) struct Completed {
     pub(super) moved_data: bool,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum BackStep {
+    Entries,
+    Settings,
+    Notify,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Back {
+    pub(super) id: String,
+    pub(super) apps: Vec<App>,
+    pub(super) step: BackStep,
+    pub(super) after: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WentBack {
+    pub(super) apps: Vec<App>,
+    pub(super) move_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SettingsBack {
+    pub(super) move_id: String,
+    pub(super) apps: Vec<App>,
+    pub(super) aft: bool,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Journal {
@@ -109,6 +141,12 @@ pub(super) struct Journal {
     pub(super) completed: Vec<Completed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) approved_settings: Option<Approved>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) back: Option<Back>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) went_back: Vec<WentBack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) settings_back: Vec<SettingsBack>,
 }
 
 impl Default for Journal {
@@ -118,6 +156,9 @@ impl Default for Journal {
             active: None,
             completed: Vec::new(),
             approved_settings: None,
+            back: None,
+            went_back: Vec::new(),
+            settings_back: Vec::new(),
         }
     }
 }
@@ -136,6 +177,19 @@ impl Journal {
             _ => false,
         };
         self.schema == SCHEMA
+            && !(self.active.is_some() && self.back.is_some())
+            && self
+                .back
+                .as_ref()
+                .is_none_or(|back| valid_id(&back.id) && valid_apps(&back.apps))
+            && self
+                .went_back
+                .iter()
+                .all(|back| valid_apps(&back.apps) && back.move_id.as_deref().is_none_or(valid_id))
+            && self
+                .settings_back
+                .iter()
+                .all(|back| valid_id(&back.move_id) && valid_apps(&back.apps))
             && self.active.as_ref().is_none_or(|active| {
                 valid_id(&active.id)
                     && (active.requested.is_empty() || valid_apps(&active.requested))
@@ -174,6 +228,12 @@ pub(super) fn directory(root: &Path) -> PathBuf {
     root.join("setup").join("own-apps")
 }
 
+pub(super) fn new_id() -> Result<String, ()> {
+    let mut nonce = [0; 16];
+    getrandom::fill(&mut nonce).map_err(|_| ())?;
+    Ok(format!("mv_{:032x}", u128::from_ne_bytes(nonce)))
+}
+
 pub(super) enum LockError {
     Busy(Option<Step>),
     Unreadable,
@@ -186,6 +246,8 @@ pub(super) struct Locked {
     journal: Journal,
     #[cfg(test)]
     pub(super) write_hook: Option<fn(Option<Position>, bool)>,
+    #[cfg(test)]
+    pub(super) back_write_hook: Option<fn(Option<&Back>, bool)>,
 }
 
 impl Locked {
@@ -215,11 +277,27 @@ impl Locked {
             journal,
             #[cfg(test)]
             write_hook: None,
+            #[cfg(test)]
+            back_write_hook: None,
         })
     }
 
     pub(super) fn current(&self) -> &Journal {
         &self.journal
+    }
+
+    pub(super) fn remove_finished(&self) -> Result<(), ()> {
+        if self.journal.active.is_some()
+            || self.journal.back.is_some()
+            || !self.journal.completed.is_empty()
+        {
+            return Err(());
+        }
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(()),
+        }
     }
 
     pub(super) fn update(&mut self, edit: impl FnOnce(&mut Journal)) -> Result<(), ()> {
@@ -237,6 +315,10 @@ impl Locked {
         if let Some(hook) = self.write_hook {
             hook(journal.active.as_ref().map(|active| active.position), false);
         }
+        #[cfg(test)]
+        if let Some(hook) = self.back_write_hook {
+            hook(journal.back.as_ref(), false);
+        }
         file_modes::SyncedTemporary::write_private(&self.path, &bytes)
             .map_err(|_| ())?
             .replace(&self.path)
@@ -244,6 +326,10 @@ impl Locked {
         #[cfg(test)]
         if let Some(hook) = self.write_hook {
             hook(journal.active.as_ref().map(|active| active.position), true);
+        }
+        #[cfg(test)]
+        if let Some(hook) = self.back_write_hook {
+            hook(journal.back.as_ref(), true);
         }
         self.journal = journal;
         Ok(())

@@ -22,7 +22,7 @@ fn specs() -> impl Iterator<Item = &'static CommandSpec> {
     COMMANDS
         .iter()
         .flat_map(|group| group.iter())
-        .filter(|spec| super::CONNECT_OFFERED || spec.path != "connect")
+        .filter(|spec| super::CONNECT_OFFERED || !matches!(spec.path, "connect" | "disconnect"))
 }
 
 fn named_option(options: &'static [OptionSpec], name: &str) -> Option<&'static OptionSpec> {

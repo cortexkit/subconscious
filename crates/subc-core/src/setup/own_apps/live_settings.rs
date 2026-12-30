@@ -12,7 +12,7 @@ use super::{
     discovery,
     driver::{self, Search, SettingsParts, SettingsPlan},
     engine,
-    entries::App,
+    entries::{self, App},
     journal,
     machine::Failure,
     pages::{self, Choice, Presentation, Question, Survey},
@@ -227,6 +227,268 @@ struct Saved<'a> {
 impl<T: Transport, P: Presentation> Live<'_, T, P> {
     fn work_path(&self, id: &str) -> PathBuf {
         journal::directory(self.root).join(id).join("settings.json")
+    }
+
+    fn back_path(&self, id: &str) -> PathBuf {
+        journal::directory(self.root)
+            .join(id)
+            .join("back-settings.json")
+    }
+
+    pub(super) async fn consolidate(&mut self) -> Result<bool, Refusal> {
+        let path = self.clean_up_path();
+        let mut transaction = if let Some(transaction) = driver::load::<Staged>(&path)? {
+            if transaction.is_approved() {
+                return Ok(true);
+            }
+            transaction
+        } else {
+            let mut files = Vec::new();
+            for module in [AFT, CONTEXT] {
+                let alternate = self.file(module, true);
+                let Some(converted) = FileEdit::read(&alternate)? else {
+                    continue;
+                };
+                let original = self.file(module, false);
+                let before = FileEdit::read(&original)?;
+                let before_backup = if let Some(bytes) = before.as_ref() {
+                    let backup = self.config.join(format!("{module}.jsonc.before-clean-up"));
+                    match FileEdit::read(&backup)? {
+                        Some(saved) if saved == *bytes => (),
+                        Some(_) => return Err(settings::io()),
+                        None => entries::apply(&backup, None, bytes).map_err(|_| settings::io())?,
+                    }
+                    Some(settings::SavedFile::new(backup, bytes))
+                } else {
+                    None
+                };
+                files.push(ModuleEdit {
+                    module: module.into(),
+                    alternate: false,
+                    edit: FileEdit {
+                        path: original,
+                        before: None,
+                        after: Some(converted.clone()),
+                        before_backup,
+                        after_backup: None,
+                    },
+                });
+                files.push(ModuleEdit {
+                    module: module.into(),
+                    alternate: true,
+                    edit: FileEdit {
+                        path: alternate,
+                        before: Some(converted),
+                        after: None,
+                        before_backup: None,
+                        after_backup: None,
+                    },
+                });
+            }
+            if files.is_empty() {
+                return Ok(true);
+            }
+            let transaction = Staged::new(files, Vec::new());
+            driver::save(&path, &transaction)?;
+            transaction
+        };
+        let mut control = SettingsControl {
+            wire: self.wire.wire,
+            manifest: self.manifest,
+            waiting: |text: &str| pages::notice(self.ui, text),
+            changed: |path: &Path| super::back_pages::changed_settings(self.ui, path),
+        };
+        let save = |transaction: &Staged| driver::save(&path, transaction);
+        let approved = match transaction.apply(&mut control, save).await {
+            Ok(_) => true,
+            Err(_) => !transaction.undo_unapproved(&mut control, save).await?,
+        };
+        if !approved {
+            let bytes = entries::read(&path)
+                .map_err(|_| settings::io())?
+                .ok_or_else(settings::io)?;
+            entries::apply_delete(&path, &bytes).map_err(|_| settings::io())?;
+        }
+        Ok(approved)
+    }
+
+    fn clean_up_path(&self) -> PathBuf {
+        journal::directory(self.root).join("clean-up-settings.json")
+    }
+
+    pub(super) fn back_settings_kept(&self, id: &str) -> Result<bool, Refusal> {
+        Ok(driver::load::<BackSettings>(&self.back_path(id))?
+            .is_some_and(|work| work.kept == Some(true)))
+    }
+
+    pub(super) async fn go_back(
+        &mut self,
+        id: &str,
+        jobs: &[journal::SettingsBack],
+    ) -> Result<bool, Refusal> {
+        let path = self.back_path(id);
+        let mut work = match driver::load::<BackSettings>(&path)? {
+            Some(work) => work,
+            None => {
+                let mut files = BTreeMap::<PathBuf, ModuleEdit>::new();
+                let mut keys = BTreeSet::new();
+                let consolidation =
+                    driver::load::<Staged>(&self.clean_up_path())?.filter(Staged::is_approved);
+                for job in jobs.iter().rev() {
+                    let Some(old) = driver::load::<Work>(&self.work_path(&job.move_id))? else {
+                        continue;
+                    };
+                    let source: driver::Work = driver::load(
+                        &journal::directory(self.root)
+                            .join(&job.move_id)
+                            .join("work.json"),
+                    )?
+                    .ok_or_else(driver::recovery_error)?;
+                    let profiles = source
+                        .profiles
+                        .iter()
+                        .filter(|(app, _)| job.apps.contains(app))
+                        .map(|(_, id)| id.as_str())
+                        .collect();
+                    keys.extend(
+                        old.transaction
+                            .created_keys
+                            .into_iter()
+                            .filter(|id| !old.missing_keys.contains(id)),
+                    );
+                    for row in old.transaction.files {
+                        let member = match row.module.as_str() {
+                            AFT if !job.aft => continue,
+                            AFT if row.alternate => "",
+                            AFT => "semantic",
+                            CONTEXT if row.alternate => "",
+                            APP_SETTINGS => "personal_apps",
+                            ROUTING => "personal_models",
+                            _ => return Err(settings::io()),
+                        };
+                        let path = &row.edit.path;
+                        if path != &self.file(&row.module, true)
+                            && path != &self.file(&row.module, false)
+                        {
+                            return Err(settings::io());
+                        }
+                        let current = if let Some(prior) = files.get(path) {
+                            prior.edit.after.clone()
+                        } else {
+                            FileEdit::read(path)?
+                        };
+                        if row.alternate && current.is_none() {
+                            // Clean-up moved the alternate into the ordinary
+                            // file. The old bytes are in its pinned backup.
+                            let original = self.file(&row.module, false);
+                            if let Some(moved) = consolidation.as_ref().and_then(|stage| {
+                                stage.files.iter().find(|edit| {
+                                    edit.edit.path == original && edit.edit.after == row.edit.after
+                                })
+                            }) {
+                                let current = FileEdit::read(&original)?;
+                                if current == moved.edit.after {
+                                    files.entry(original.clone()).or_insert_with(|| ModuleEdit {
+                                        module: row.module.clone(),
+                                        alternate: false,
+                                        edit: FileEdit {
+                                            path: original,
+                                            before: current,
+                                            after: None,
+                                            before_backup: None,
+                                            after_backup: moved.edit.before_backup.clone(),
+                                        },
+                                    });
+                                } else {
+                                    super::back_pages::changed_settings(self.ui, &original);
+                                }
+                                continue;
+                            }
+                        }
+                        let (after, changed) = settings::inverse::revert(
+                            &row.edit,
+                            current.clone(),
+                            member,
+                            &profiles,
+                        )?;
+                        if changed {
+                            super::back_pages::changed_settings(self.ui, path);
+                        }
+                        if current == after {
+                            continue;
+                        }
+                        if let Some(prior) = files.get_mut(path) {
+                            prior.edit.after = after;
+                        } else {
+                            files.insert(
+                                path.clone(),
+                                ModuleEdit {
+                                    module: row.module,
+                                    alternate: row.alternate,
+                                    edit: FileEdit {
+                                        path: path.clone(),
+                                        before: current,
+                                        after,
+                                        before_backup: None,
+                                        after_backup: None,
+                                    },
+                                },
+                            );
+                        }
+                    }
+                }
+                for id in &keys {
+                    super::back_pages::key(self.ui, id);
+                }
+                let files = files
+                    .into_values()
+                    .filter(|row| {
+                        row.edit.before != row.edit.after || row.edit.after_backup.is_some()
+                    })
+                    .collect();
+                let work = BackSettings {
+                    transaction: Staged::new(files, Vec::new()),
+                    kept: None,
+                };
+                driver::save(&path, &work)?;
+                work
+            }
+        };
+        if let Some(kept) = work.kept {
+            return Ok(!kept);
+        }
+        if work.transaction.files.is_empty() {
+            return Ok(true);
+        }
+        let mut control = SettingsControl {
+            wire: self.wire.wire,
+            manifest: self.manifest,
+            waiting: |text: &str| pages::notice(self.ui, text),
+            changed: |path: &Path| super::back_pages::changed_settings(self.ui, path),
+        };
+        let mut save = |transaction: &Staged| {
+            driver::save(
+                &path,
+                &SavedBackSettings {
+                    transaction,
+                    kept: None,
+                },
+            )
+        };
+        let applied = match work.transaction.apply(&mut control, &mut save).await {
+            Ok(_) => true,
+            Err(_) => {
+                // A refusal must not undo the app edits. If the approval is
+                // still unresolved, leave its staged plan for a later retry.
+                match work.transaction.undo_unapproved(&mut control, save).await {
+                    Ok(restored) => !restored,
+                    Err(_) => false,
+                }
+            }
+        };
+        work.kept = Some(!applied);
+        driver::save(&path, &work)?;
+        Ok(applied)
     }
 
     fn file(&self, module: &str, alternate: bool) -> PathBuf {
@@ -462,6 +724,18 @@ impl<T: Transport, P: Presentation> Live<'_, T, P> {
         }
         Ok(())
     }
+}
+
+#[derive(Deserialize, Serialize)]
+struct BackSettings {
+    transaction: Staged,
+    kept: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct SavedBackSettings<'a> {
+    transaction: &'a Staged,
+    kept: Option<bool>,
 }
 
 fn context_slot(slot: &str) -> Option<&'static str> {

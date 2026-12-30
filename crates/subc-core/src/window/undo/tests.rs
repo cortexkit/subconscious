@@ -100,6 +100,7 @@ fn undo_warns_about_the_recovery_key_only_when_restoring_a_vault_copy() {
 #[test]
 fn a_plain_yes_is_not_enough_once_the_person_has_to_verify() {
     let answer = |verified| Confirmed {
+        own_apps: None,
         update: OLDER.into(),
         question: "Undo Update?".into(),
         verified,

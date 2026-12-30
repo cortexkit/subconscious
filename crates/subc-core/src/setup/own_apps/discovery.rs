@@ -72,9 +72,7 @@ pub(super) fn open_code_one(settings_dir: &Path) -> bool {
     ["opencode.jsonc", "opencode.json", "tui.jsonc", "tui.json"]
         .into_iter()
         .any(|file| match entries::read(&settings_dir.join(file)) {
-            Ok(Some(bytes)) => {
-                !entries::old_plugin_lines(App::OpenCode, &bytes, "plugin").is_empty()
-            }
+            Ok(Some(bytes)) => entries::old_plugin_or_unreadable(App::OpenCode, &bytes, "plugin"),
             Ok(None) => false,
             Err(_) => true,
         })

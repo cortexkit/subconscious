@@ -19,12 +19,15 @@ pub(super) const OFFERED: bool = setup::installation_use::OWN_APPS_RELEASED
     || (setup::installation_use::OWN_APPS_OFFERED
         && (cfg!(test) || matches!(env!("CARGO_BIN_NAME").as_bytes(), b"ck-under-test")));
 
-pub(super) const HELP: &str = "usage:\n  ck connect [--json]\n  ck connect opencode|pi … [--yes] [--search small-model|local-engine] [--wait <minutes>] [--json]\n  ck connect --report [--json]\n\nck connect shows which of your apps use CortexKit.\nck connect opencode switches OpenCode to the CortexKit plugin.";
+pub(super) const HELP: &str = "usage:\n  ck connect [--json]\n  ck connect opencode|pi … [--yes] [--search small-model|local-engine] [--wait <minutes>] [--json]\n  ck connect --report [--json]\n  ck connect --clean-up [--yes] [--json]\n\nck connect shows which of your apps use CortexKit.\nck connect opencode switches OpenCode to the CortexKit plugin.\nck connect --clean-up deletes what only the old plugins used.\n\nExit codes: 0 finished or unchanged, 2 usage, 3 service unavailable, 4 incomplete, 5 apps still open, 130 interrupted.";
+pub(super) const BACK_HELP: &str = "usage:\n  ck disconnect opencode|pi … [--yes] [--wait <minutes>] [--json]\n\nck disconnect opencode switches it back to what was there before.\n\nExit codes: 0 finished or unchanged, 2 usage, 3 service unavailable, 4 incomplete, 5 apps still open, 130 interrupted.";
 
 #[derive(Debug)]
 pub(super) enum Action {
     Status,
     Report,
+    Cleanup { yes: bool },
+    Back(own_apps::BackOptions),
     Change(own_apps::ConnectOptions),
 }
 
@@ -35,7 +38,24 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Action, CkError> {
     if matches!(tail, [arg] if arg == "--report") {
         return Ok(Action::Report);
     }
-    let usage = || CkError::Usage(HELP.into());
+    if let Some((flag, args)) = tail.split_first() {
+        if flag == "--clean-up" {
+            return match args {
+                [] => Ok(Action::Cleanup { yes: false }),
+                [flag] if flag == "--yes" => Ok(Action::Cleanup { yes: true }),
+                _ => Err(CkError::Usage(HELP.into())),
+            };
+        }
+    }
+    parse_change(tail, false)
+}
+
+pub(super) fn parse_back(tail: &[OsString]) -> Result<Action, CkError> {
+    parse_change(tail, true)
+}
+
+fn parse_change(tail: &[OsString], back: bool) -> Result<Action, CkError> {
+    let usage = || CkError::Usage(if back { BACK_HELP } else { HELP }.into());
     let mut options = own_apps::ConnectOptions {
         apps: Vec::new(),
         yes: false,
@@ -44,6 +64,7 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Action, CkError> {
         from_setup: false,
     };
     let mut args = tail.iter();
+    let mut has_wait = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("opencode") if !options.apps.contains(&own_apps::App::OpenCode) => {
@@ -53,14 +74,15 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Action, CkError> {
                 options.apps.push(own_apps::App::Pi)
             }
             Some("--yes") if !options.yes => options.yes = true,
-            Some("--search") if options.search.is_none() => {
+            Some("--search") if !back && options.search.is_none() => {
                 options.search = Some(match args.next().and_then(|arg| arg.to_str()) {
                     Some("small-model") => own_apps::Search::SmallModel,
                     Some("local-engine") => own_apps::Search::LocalEngine,
                     _ => return Err(usage()),
                 });
             }
-            Some("--wait") => {
+            Some("--wait") if !has_wait => {
+                has_wait = true;
                 options.wait_minutes = args
                     .next()
                     .and_then(|arg| arg.to_str())
@@ -71,7 +93,16 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Action, CkError> {
             _ => return Err(usage()),
         }
     }
-    Ok(if tail.is_empty() {
+    Ok(if back {
+        if options.apps.is_empty() {
+            return Err(usage());
+        }
+        Action::Back(own_apps::BackOptions {
+            apps: options.apps,
+            yes: options.yes,
+            wait_minutes: options.wait_minutes,
+        })
+    } else if tail.is_empty() {
         Action::Status
     } else {
         Action::Change(options)
@@ -112,7 +143,15 @@ pub(super) async fn run(
             Ok(_) => Action::Status,
             Err(error) => return fail(&error.code, &error.sentence, 4, json_output),
         },
-        Action::Change(options) if !terminal && !options.yes => {
+        ref action
+            if !terminal
+                && match action {
+                    Action::Change(options) => !options.yes,
+                    Action::Back(options) => !options.yes,
+                    Action::Cleanup { yes } => !yes,
+                    _ => false,
+                } =>
+        {
             return fail(
                 "connect_requires_yes",
                 "Run this command in a terminal, or add `--yes`.",
@@ -139,13 +178,37 @@ pub(super) async fn run(
         }
     };
     let result = match action {
+        Action::Back(options) => {
+            let ui = ui::Ui::new(None, terminal, json_output.enabled);
+            let mut outcome =
+                match own_apps::disconnect(&root, options, &mut wire, &ui, ui.interrupt()).await {
+                    Ok(outcome) => outcome,
+                    Err(error) => return fail(&error.code, &error.sentence, 4, json_output),
+                };
+            outcome.notices = ui.take_notices();
+            return json_output
+                .completion(&outcome, outcome.exit_code, || outcome.sentence.clone());
+        }
+        Action::Cleanup { yes } => {
+            let ui = ui::Ui::new(None, terminal, json_output.enabled);
+            let mut outcome = match own_apps::clean_up(&root, yes, &mut wire, &ui).await {
+                Ok(outcome) => outcome,
+                Err(error) => return fail(&error.code, &error.sentence, 4, json_output),
+            };
+            outcome.notices = ui.take_notices();
+            return json_output
+                .completion(&outcome, outcome.exit_code, || outcome.sentence.clone());
+        }
         Action::Change(options) => {
             let ui = ui::Ui::new(None, terminal, json_output.enabled);
-            let outcome =
+            let mut outcome =
                 match own_apps::connect(&root, options, &mut wire, &ui, ui.interrupt()).await {
                     Ok(outcome) => outcome,
                     Err(error) => return fail(&error.code, &error.sentence, 4, json_output),
                 };
+            if outcome.state == "disconnected" {
+                outcome.notices = ui.take_notices();
+            }
             return json_output
                 .completion(&outcome, outcome.exit_code, || outcome.sentence.clone());
         }
@@ -159,6 +222,9 @@ pub(super) async fn run(
                     if status.step.is_some() {
                         println!("Between the two: run `ck connect` again");
                     }
+                    if let Some(back) = &status.disconnect {
+                        println!("{back}");
+                    }
                 }
                 json!({"mode":"status", "status":status})
             }),
@@ -169,7 +235,7 @@ pub(super) async fn run(
                     pages.push(rows);
                 } else {
                     for row in rows {
-                        println!("{}: {}", row.reason, row.count);
+                        println!("{}", row.sentence());
                     }
                 }
             })
@@ -182,6 +248,52 @@ pub(super) async fn run(
         Ok(_) => Ok(()),
         Err(error) => fail(&error.code, &error.sentence, 4, json_output),
     }
+}
+
+pub(super) async fn before_removal(
+    root: &Path,
+    confirmed: Option<&own_apps::BackSummary>,
+    session: Option<&SetupSession>,
+    publication: Option<&Path>,
+    terminal: bool,
+    json: bool,
+) -> Result<own_apps::RemovalHold, CkError> {
+    if let Some(guard) = own_apps::removal_without_apps(root).map_err(setup_error)? {
+        return Ok(guard);
+    }
+    let confirmed = confirmed
+        .ok_or_else(|| CkError::Message("CortexKit couldn't complete this step.".into()))?;
+    let ui = ui::Ui::new(session, terminal, json);
+    let mut wire = transport::Connection::open(publication)
+        .await
+        .map_err(|_| CkError::Message("CortexKit couldn't complete this step.".into()))?;
+    let (guard, outcome) =
+        own_apps::before_removal(root, confirmed, &mut wire, &ui, ui.interrupt())
+            .await
+            .map_err(setup_error)?;
+    if outcome.exit_code != 0 {
+        let output = JsonOutput::from(json);
+        if !json {
+            if let Some(stream) = session.and_then(SetupSession::stream) {
+                stream.forward_error(
+                    outcome.code.as_deref().unwrap_or("disconnect_incomplete"),
+                    &outcome.sentence,
+                    true,
+                    None,
+                );
+                return Err(CkError::RenderedExit {
+                    exit_code: outcome.exit_code,
+                });
+            }
+        }
+        fail(
+            outcome.code.as_deref().unwrap_or("disconnect_incomplete"),
+            &outcome.sentence,
+            outcome.exit_code,
+            output,
+        )?;
+    }
+    Ok(guard)
 }
 
 fn fail(code: &str, sentence: &str, exit: i32, json_output: JsonOutput) -> Result<(), CkError> {
@@ -263,7 +375,7 @@ pub(super) async fn after_setup(
     Ok(())
 }
 
-fn setup_error(error: own_apps::Refusal) -> CkError {
+pub(super) fn setup_error(error: own_apps::Refusal) -> CkError {
     CkError::Rejected {
         code: Some(error.code),
         message: error.sentence,

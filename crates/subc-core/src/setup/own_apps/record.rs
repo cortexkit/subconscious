@@ -185,6 +185,17 @@ pub(super) fn erase_moving(root: &Path, id: &str, claims: &[Claim]) -> Result<()
     Ok(())
 }
 
+pub(super) fn erase_switched(root: &Path, app: App, id: Option<&str>) -> Result<(), Refusal> {
+    let path = path(root, app);
+    if let Some((bytes, record)) = read(&path)? {
+        if Some(record.move_id.as_str()) != id || record.state != Marker::NewPlugin {
+            return Err(error());
+        }
+        entries::apply_delete(&path, &bytes).map_err(|_| error())?;
+    }
+    Ok(())
+}
+
 pub(super) struct Lease {
     task: tokio::task::JoinHandle<()>,
     state: Arc<Mutex<LeaseState>>,

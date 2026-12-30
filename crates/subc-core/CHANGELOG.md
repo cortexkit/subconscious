@@ -5,6 +5,7 @@
 - If CortexKit's download server cannot supply an install or update file, Setup can try GitHub instead.
 - `ck config approvers` shows which devices can approve on this computer and lets you allow or remove them.
 - **For modules:** a module can keep the person's settings in `<module id>.module.jsonc`, where a plugin of the same name reads `<module id>.jsonc` in a form of its own.
+- `ck mcp` lists outside apps and the tool groups you can replace. Use `ck mcp replace` to switch groups to CortexKit's tools and `ck mcp give-back` to switch back. `ck doctor` reports when the app's settings and the gateway's settings disagree.
 
 ## 0.25.66
 
@@ -20,8 +21,7 @@
 - `ck upgrade` and `ck upgrade --undo` leave a module's data alone unless CortexKit can confirm that the programs that used its old data have ended. An ordinary update that keeps the same store formats leaves those programs running. To ask for the check directly, use `ck module stop <id> --for-update --end-helpers`.
 - During an update or restart, `ck` says what a part of CortexKit is finishing and how long it may take. In a terminal, press **R** to restart it now instead of waiting. An unfinished answer starts again from the beginning.
 - `ck module logs` and the reports of `ck doctor` skip the zero bytes that a power cut leaves in a log.
-- Outside apps connected through the MCP gateway keep their own file, command and search tools by default. A tool you switch on in the gateway's settings stays on.
-- `ck mcp` lists outside apps and the tool groups you can replace. Use `ck mcp replace` to switch groups to CortexKit's tools and `ck mcp give-back` to switch back. `ck doctor` reports when the app's settings and the gateway's settings disagree.
+- Through the MCP gateway, Claude Code, Codex and Cursor get only those of CortexKit's code tools that they don't have themselves, once Agent Foundational Toolkit says which those are. A tool that you switch on in the gateway's settings stays on.
 - `ck upgrade` ends as soon as the update is done. With a large Agent Foundational Toolkit, it went on looking through the command output of all chats for minutes after "Done".
 - Module authors: the TypeScript client finds the service's connection file by itself.
 - On a Mac, Alfonso's page "Computer permissions" keeps its content after you grant a permission. It could say that nothing needs one, until Alfonso was started again.

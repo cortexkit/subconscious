@@ -115,6 +115,43 @@ pub(super) fn old_plugin_lines(app: App, bytes: &[u8], member: &str) -> Vec<usiz
     result().unwrap_or_default()
 }
 
+pub(super) fn old_plugin_or_unreadable(app: App, bytes: &[u8], member: &str) -> bool {
+    let check =
+        || {
+            let text = std::str::from_utf8(bytes).ok()?;
+            let json = subc_jsonc::jsonc_to_json(text).ok()?;
+            let document = serde_json::from_str::<Value>(&json).ok()?;
+            let Some(list) = document.as_object()?.get(member) else {
+                return Some(false);
+            };
+            Some(list.as_array()?.iter().any(|entry| {
+                source::old_name(app, entry).is_some_and(|name| name.starts_with('@'))
+            }))
+        };
+    check().unwrap_or(true)
+}
+
+pub(super) fn saved_entry_lines(
+    bytes: &[u8],
+    app: App,
+) -> Result<Vec<(&'static str, usize)>, Refusal> {
+    let settings = Settings::read(Some(bytes), app)?;
+    let Some(array) = settings.array else {
+        return Ok(Vec::new());
+    };
+    Ok(settings
+        .entries
+        .iter()
+        .zip(array.elements)
+        .filter_map(|(value, element)| {
+            Some((
+                source::old_name(app, value)?,
+                line_at(settings.text, element.value.start),
+            ))
+        })
+        .collect())
+}
+
 /// Old plugins chosen for removal, and the tools the person disabled in Agent
 /// Foundational Toolkit (AFT).
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
@@ -317,6 +354,45 @@ pub(crate) enum LeftAloneReason {
 pub(crate) struct ChangedNewEntry {
     pub name: String,
     pub text: String,
+    pub line: usize,
+}
+
+fn line_at(text: &str, start: usize) -> usize {
+    text[..start].bytes().filter(|byte| *byte == b'\n').count() + 1
+}
+
+pub(super) fn plan_remove_loader(
+    bytes: Option<&[u8]>,
+    app: App,
+    loader: &str,
+) -> Result<BackAction, Refusal> {
+    let settings = Settings::read(bytes, app)?;
+    let Some(array) = settings.array else {
+        return Ok(BackAction::Unchanged);
+    };
+    let value = Value::String(loader.to_owned());
+    let identity = source::identity(source::entry(app, &value).ok_or(Refusal::InvalidNewEntry)?);
+    let changes: Vec<_> = settings
+        .entries
+        .iter()
+        .map(|value| {
+            if source::is(app, value, &identity) {
+                ArrayChange::Remove
+            } else {
+                ArrayChange::Keep
+            }
+        })
+        .collect();
+    let text = splice(
+        settings.text,
+        checked_edit(array.edit(settings.text, &changes))?,
+    )
+    .0;
+    Ok(if text == settings.text {
+        BackAction::Unchanged
+    } else {
+        BackAction::Write(text)
+    })
 }
 
 /// `None` means no file exists; `Some(&[])` means an existing empty file.
@@ -480,6 +556,7 @@ pub(crate) fn plan_back(bytes: Option<&[u8]>, record: &Record) -> Result<Back, R
                     back.changed_new_entries.push(ChangedNewEntry {
                         name: record.installed.name().to_owned(),
                         text: raw.to_owned(),
+                        line: line_at(original, element.annotated_span().start),
                     });
                 }
                 ArrayChange::Remove

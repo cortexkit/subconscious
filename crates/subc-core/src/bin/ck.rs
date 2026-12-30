@@ -4553,6 +4553,9 @@ fn parse_command(domain: &str, tail: &[OsString]) -> Result<Command, CkError> {
     if domain == "connect" {
         return connect_cli::parse(tail).map(Command::Connect);
     }
+    if domain == "disconnect" && connect_cli::OFFERED {
+        return connect_cli::parse_back(tail).map(Command::Connect);
+    }
     if !is_builtin_domain(domain) {
         return Ok(Command::External {
             domain: domain.to_string(),

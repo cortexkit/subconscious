@@ -61,7 +61,9 @@ const TOP_HELP_BASE: &str = "ck — CortexKit operator CLI\n\nusage:\n  ck [--su
 const TOP_HELP_TAIL: &str = "flags:\n  --subc <file>   use a specific connection file (default: auto-discover)\n  --json          raw JSON output instead of tables\n  --verbose       include diagnostic detail and complete metrics\n\nrun 'ck <domain>' with no verb to see that domain's commands";
 
 pub(super) fn is_builtin_domain(domain: &str) -> bool {
-    domain == "connect" || BUILTIN_DOMAINS.contains(&domain)
+    domain == "connect"
+        || CONNECT_OFFERED && domain == "disconnect"
+        || BUILTIN_DOMAINS.contains(&domain)
 }
 
 pub(super) fn topic_help(topic: Option<&str>) -> String {
@@ -82,6 +84,7 @@ pub(super) fn topic_help(topic: Option<&str>) -> String {
         Some("machine") => machine_cli::HELP,
         Some("mcp") => mcp_cli::HELP,
         Some("connect") if CONNECT_OFFERED => super::connect_cli::HELP,
+        Some("disconnect") if CONNECT_OFFERED => super::connect_cli::BACK_HELP,
         Some("activity") => activity::HELP,
         Some("app") => app_cli::HELP,
         Some("stack") => stack_cli::HELP,
@@ -97,6 +100,7 @@ pub(super) fn top_help() -> String {
     let mut out = String::from(TOP_HELP_BASE);
     if CONNECT_OFFERED {
         out.push_str("\n  connect   show which of your apps use CortexKit");
+        out.push_str("\n  disconnect   switch back to the old plugins");
     }
     for domain in &external {
         out.push_str(&format!("\n  {:<9} {}", domain.name, domain.headline));
@@ -116,6 +120,7 @@ pub(super) fn print_static_domains() {
         .collect::<Vec<_>>();
     if CONNECT_OFFERED {
         domains.push("connect".into());
+        domains.push("disconnect".into());
     }
     for external in discover_external_domains() {
         if !domains.iter().any(|domain| domain == &external.name) {
@@ -135,5 +140,9 @@ mod tests {
         let help = super::topic_help(Some("connect"));
         assert!(help.contains("ck connect --report"));
         assert!(help.contains("--search small-model|local-engine"));
+        assert!(super::top_help()
+            .lines()
+            .any(|line| line.starts_with("  disconnect ")));
+        assert!(super::topic_help(Some("disconnect")).contains("--wait <minutes>"));
     }
 }

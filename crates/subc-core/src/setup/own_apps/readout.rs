@@ -17,6 +17,8 @@ pub struct Status {
     pub apps: Vec<AppStatus>,
     pub movement: Option<MoveProgress>,
     pub index: Option<IndexProgress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disconnect: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -46,7 +48,13 @@ pub async fn status(
     wire: &mut impl Transport,
 ) -> Result<Status, Refusal> {
     offered()?;
-    let journal = journal::Journal::read(root).map_err(|_| recovery_error())?;
+    let mut journal = journal::Journal::read(root).map_err(|_| recovery_error())?;
+    if !journal.went_back.is_empty() {
+        if let Ok(mut lock) = journal::Locked::acquire(root) {
+            super::back::retry_notices(&mut lock, &mut Parts { wire }).await?;
+            journal = lock.current().clone();
+        }
+    }
     let step = journal
         .active
         .as_ref()
@@ -118,6 +126,10 @@ pub async fn status(
         step,
         movement,
         index,
+        disconnect: journal
+            .back
+            .as_ref()
+            .map(|back| super::back_pages::pending(&back.apps).sentence),
     })
 }
 
@@ -125,6 +137,22 @@ pub async fn status(
 pub struct ReportGroup {
     pub reason: &'static str,
     pub count: u64,
+}
+
+impl ReportGroup {
+    pub fn sentence(&self) -> String {
+        if self.reason == "changed_in_both" {
+            let count = self.count;
+            let changed = if count == 1 {
+                "memory was changed"
+            } else {
+                "memories were changed"
+            };
+            format!("{count} {changed} on both sides. CortexKit keeps its own text; the old one stays in the old database.")
+        } else {
+            format!("{}: {}", self.reason, self.count)
+        }
+    }
 }
 
 pub async fn report(
@@ -170,6 +198,8 @@ fn invalid_report() -> Refusal {
 
 pub(crate) enum Diagnostic {
     Between(u8),
+    GoingBack(String),
+    WentBackPending(&'static str),
     Unrecorded(entries::App),
     Unreadable,
     ProjectPlugin(String),
@@ -179,13 +209,27 @@ pub(crate) fn doctor(root: &Path) -> Vec<Diagnostic> {
     if offered().is_err() {
         return Vec::new();
     }
+    let mut pending = Vec::new();
     match journal::Journal::read(root) {
         Ok(journal) => {
             if let Some(active) = journal.active {
                 return vec![Diagnostic::Between(active.position.step().number())];
             }
+            if let Some(back) = journal.back {
+                pending.push(Diagnostic::GoingBack(
+                    super::back_pages::pending(&back.apps).sentence,
+                ));
+            }
+            if !journal.went_back.is_empty() {
+                pending.push(Diagnostic::WentBackPending(
+                    super::back_pages::NOTICE_PENDING,
+                ));
+            }
         }
         Err(()) => return vec![Diagnostic::Unreadable],
+    }
+    if !pending.is_empty() {
+        return pending;
     }
     let Some(home) = crate::mcp_apps::user_home() else {
         return Vec::new();

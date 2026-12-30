@@ -160,28 +160,47 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
 ];
 
 pub(super) const CONNECT: &[CommandSpec] = if OWN_APPS_OFFERED {
-    &[CommandSpec {
-        path: "connect",
-        arguments: "[opencode|pi …]",
-        summary: "show which of your apps use CortexKit",
-        options: &[
-            flag("--report", "show what was left behind"),
-            flag("--yes", "continue without a terminal question"),
-            value(
-                "--search",
-                "small-model|local-engine",
-                "choose search by meaning",
-            ),
-            value(
-                "--wait",
-                "minutes",
-                "wait for open apps (default: 10 minutes)",
-            ),
-        ],
-        json: true,
-        hidden: false,
-        detail: "ck connect opencode switches OpenCode to the CortexKit plugin.",
-    }]
+    &[
+        CommandSpec {
+            path: "connect",
+            arguments: "[opencode|pi …]",
+            summary: "show which of your apps use CortexKit",
+            options: &[
+                flag("--report", "show what was left behind"),
+                flag("--clean-up", "delete what only the old plugins used"),
+                flag("--yes", "continue without a terminal question"),
+                value(
+                    "--search",
+                    "small-model|local-engine",
+                    "choose search by meaning",
+                ),
+                value(
+                    "--wait",
+                    "minutes",
+                    "wait for open apps (default: 10 minutes)",
+                ),
+            ],
+            json: true,
+            hidden: false,
+            detail: "ck connect opencode switches OpenCode to the CortexKit plugin.",
+        },
+        CommandSpec {
+            path: "disconnect",
+            arguments: "opencode|pi …",
+            summary: "switch back to the old plugins",
+            options: &[
+                flag("--yes", "continue without a terminal question"),
+                value(
+                    "--wait",
+                    "minutes",
+                    "wait for open apps (default: 10 minutes)",
+                ),
+            ],
+            json: true,
+            hidden: false,
+            detail: "ck disconnect opencode switches it back to what was there before.\n\nExit codes: 0 finished or unchanged, 2 usage, 3 service unavailable, 4 incomplete, 5 apps still open, 130 interrupted.",
+        },
+    ]
 } else {
     &[]
 };

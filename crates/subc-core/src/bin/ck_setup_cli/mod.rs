@@ -1012,7 +1012,20 @@ async fn run_setup(
         ckni_refuses_to_ask(ckni, request, stdin_terminal, stdout_terminal)?;
     }
     let asks = !confirmed && setup_would_ask(request, stdin_terminal, stdout_terminal);
-    let paused = asks
+    let back_root = (request.uninstall && super::connect_cli::OFFERED)
+        .then(setup::data_directory)
+        .transpose()
+        .map_err(CkError::Message)?;
+    let back_summary = back_root
+        .as_deref()
+        .map(setup::own_apps::back_summary)
+        .transpose()
+        .map_err(super::connect_cli::setup_error)?
+        .flatten();
+    let back_note = back_summary
+        .as_ref()
+        .map(|summary| summary.before_removal(false));
+    let mut paused = asks
         .then(|| backend.pause_confirmation(&plan, request))
         .transpose()
         .map_err(CkError::Message)?;
@@ -1026,19 +1039,21 @@ async fn run_setup(
                     let mut meta =
                         presentation::StreamQuestion::new("confirm_plan", "Cancel setup");
                     meta.danger = request.uninstall.then_some(0);
-                    let question = opening_page.as_ref().map_or_else(
+                    let mut question = opening_page.as_ref().map_or_else(
                         || presentation::confirm_question(request.uninstall),
                         |page| opening::question(&page.lines),
                     );
+                    question.body.extend(back_note.iter().cloned());
                     return Ok(stream.ask(question, meta) == Some(0));
                 }
-                let question = if request.uninstall {
+                let mut question = if request.uninstall {
                     presentation::uninstall_question(vault_installed)
                 } else if resuming.is_some() || updated.is_some() {
                     opening::confirm_plan()
                 } else {
                     presentation::confirm_question(false)
                 };
+                question.body.extend(back_note.iter().cloned());
                 if let Some(screen) = session.screen() {
                     return Ok(screen.ask(question) == Some(0));
                 }
@@ -1068,6 +1083,24 @@ async fn run_setup(
     if federation && has_vault && plan.configures_message_bus() && questions.computers {
         computer = computer.or_else(|| ask_computer(session, may_ask));
     }
+    let back_guard = if let Some(root) = back_root.as_deref() {
+        if paused.is_none() {
+            paused = Some(backend.begin_question().map_err(CkError::Message)?);
+        }
+        Some(
+            super::connect_cli::before_removal(
+                root,
+                back_summary.as_ref(),
+                Some(session),
+                connection,
+                stdin_terminal && stdout_terminal,
+                json,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     if let Some(paused) = paused {
         backend
             .resume_confirmation(paused, request, &observed, &plan)
@@ -1117,6 +1150,11 @@ async fn run_setup(
             .check()
             .map(|()| SetupCompletion::Completed)
             .map_err(CkError::Message);
+    }
+    if let Some(guard) = back_guard {
+        guard
+            .forget_journal()
+            .map_err(super::connect_cli::setup_error)?;
     }
     if checks_only {
         backend.note_repairs_found();

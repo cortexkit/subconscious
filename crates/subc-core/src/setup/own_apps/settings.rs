@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 
 use super::{entries, entries::App, protocol::Refusal, switch_files};
 
+pub(super) mod inverse;
 #[cfg(test)]
 mod tests;
 pub(super) mod transaction;
@@ -117,8 +118,34 @@ pub(super) fn merge_models(old: Option<&Value>, moved: Vec<Value>) -> Result<Val
 #[derive(Deserialize, Serialize)]
 pub(super) struct FileEdit {
     pub(super) path: PathBuf,
-    before: Option<String>,
-    after: String,
+    pub(super) before: Option<String>,
+    pub(super) after: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) before_backup: Option<SavedFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) after_backup: Option<SavedFile>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(super) struct SavedFile {
+    path: PathBuf,
+    hash: entries::Fingerprint,
+}
+
+impl SavedFile {
+    pub(super) fn new(path: PathBuf, contents: &str) -> Self {
+        Self {
+            path,
+            hash: entries::fingerprint(contents.as_bytes()),
+        }
+    }
+
+    fn read(&self) -> Result<String, Refusal> {
+        let text = FileEdit::read(&self.path)?.ok_or_else(io)?;
+        (entries::fingerprint(text.as_bytes()) == self.hash)
+            .then_some(text)
+            .ok_or_else(io)
+    }
 }
 
 pub(super) fn io() -> Refusal {
@@ -148,7 +175,9 @@ impl FileEdit {
         Ok(Some(Self {
             path,
             before: None,
-            after,
+            after: Some(after),
+            before_backup: None,
+            after_backup: None,
         }))
     }
 
@@ -170,49 +199,69 @@ impl FileEdit {
         Ok(Some(Self {
             path,
             before,
-            after,
+            after: Some(after),
+            before_backup: None,
+            after_backup: None,
         }))
     }
 
     pub(super) fn publish(&self) -> Result<(), Refusal> {
         let current = Self::read(&self.path)?;
-        if current.as_deref() == Some(&self.after) {
+        let after = Self::snapshot(&self.after, self.after_backup.as_ref())?;
+        if current == after {
             return Ok(());
         }
-        if current != self.before {
+        if current != Self::snapshot(&self.before, self.before_backup.as_ref())? {
             return Err(Refusal::new(
                 "settings_file_changed",
                 "A module's settings file changed while CortexKit was working.",
             ));
         }
-        entries::apply(
-            &self.path,
-            current.as_deref().map(str::as_bytes),
-            &self.after,
-        )
-        .map_err(|_| io())
+        self.replace(current.as_deref(), after.as_deref())
     }
 
     pub(super) fn restore_unapproved(&self) -> Result<bool, Refusal> {
         let current = Self::read(&self.path)?;
-        if current == self.before {
+        let before = Self::snapshot(&self.before, self.before_backup.as_ref())?;
+        if current == before {
             return Ok(true);
         }
-        if current.as_deref() != Some(&self.after) {
+        if current != Self::snapshot(&self.after, self.after_backup.as_ref())? {
             return Ok(false);
         }
-        match &self.before {
-            Some(before) => entries::apply(&self.path, Some(self.after.as_bytes()), before),
-            None => entries::apply_delete(&self.path, self.after.as_bytes()),
-        }
-        .map_err(|_| io())?;
+        self.replace(current.as_deref(), before.as_deref())?;
         Ok(true)
+    }
+
+    fn snapshot(
+        inline: &Option<String>,
+        backup: Option<&SavedFile>,
+    ) -> Result<Option<String>, Refusal> {
+        backup.map_or_else(|| Ok(inline.clone()), |file| file.read().map(Some))
+    }
+
+    fn replace(&self, before: Option<&str>, after: Option<&str>) -> Result<(), Refusal> {
+        match after {
+            Some(after) => entries::apply(&self.path, before.map(str::as_bytes), after),
+            None => before.map_or(Ok(()), |before| {
+                entries::apply_delete(&self.path, before.as_bytes())
+            }),
+        }
+        .map_err(|_| io())
     }
 
     pub(super) fn approved_file(&self) -> ApprovedFile {
         ApprovedFile {
             path: self.path.clone(),
-            hash: entries::fingerprint(self.after.as_bytes()),
+            hash: self
+                .after_backup
+                .as_ref()
+                .map(|file| file.hash)
+                .or_else(|| {
+                    self.after
+                        .as_deref()
+                        .map(|text| entries::fingerprint(text.as_bytes()))
+                }),
         }
     }
 }
@@ -228,14 +277,14 @@ pub(super) struct Approved {
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct ApprovedFile {
     path: PathBuf,
-    hash: entries::Fingerprint,
+    hash: Option<entries::Fingerprint>,
 }
 
 impl Approved {
     pub(super) fn matches_files(&self) -> Result<bool, Refusal> {
         for file in &self.files {
             let current = entries::read(&file.path).map_err(|_| io())?;
-            if switch_files::pin(current.as_deref()) != Some(file.hash) {
+            if switch_files::pin(current.as_deref()) != file.hash {
                 return Ok(false);
             }
         }

@@ -16,7 +16,27 @@ mod tests;
 const HARNESSES: &str = "thalamus-harness";
 const CONTEXT: &str = "magic-context";
 const AFT: &str = "aft";
+pub(super) const WENT_BACK: &str = "app_move.went_back";
 pub(super) const UNREADABLE: &str = "A part of CortexKit gave an answer that `ck` can't read. Nothing was changed. Update CortexKit and try again.";
+
+pub(super) async fn went_back(
+    parts: &mut impl OwnAppsParts,
+    notice: &super::journal::WentBack,
+) -> Result<(), Refusal> {
+    let mut body = json!({"apps": notice.apps.iter().map(|app| app.wire()).collect::<Vec<_>>()});
+    if let Some(id) = &notice.move_id {
+        body["move_id"] = json!(id);
+    }
+    let reply: Value = decode(
+        parts
+            .call(CONTEXT, WENT_BACK, body, Duration::from_secs(10))
+            .await?,
+    )?;
+    match (notice.move_id.as_ref(), reply.get("move")) {
+        (None, Some(Value::Null)) | (Some(_), Some(Value::Object(_))) => Ok(()),
+        _ => Err(Refusal::unreadable()),
+    }
+}
 
 const ENVIRONMENT: &[&str] = &[
     "PATH",
@@ -422,6 +442,7 @@ impl ReportRow {
             "no_project" => "no project",
             "not_in_chat" => "not in the chat",
             "already_there" => "already there",
+            "changed_in_both" => "changed_in_both",
             _ => "left behind",
         }
     }

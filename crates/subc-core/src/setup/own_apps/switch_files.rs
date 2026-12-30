@@ -19,8 +19,8 @@ pub(super) struct Target {
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Edit {
-    target: Target,
-    record: Record,
+    pub(super) target: Target,
+    pub(super) record: Record,
 }
 
 #[derive(Debug)]

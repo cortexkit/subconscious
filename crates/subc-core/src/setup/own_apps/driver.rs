@@ -88,14 +88,14 @@ pub(super) struct Driver<'a, P, I> {
 }
 
 #[derive(Deserialize, Serialize)]
-struct Work {
-    targets: Vec<Target>,
-    claims: Vec<Claim>,
+pub(super) struct Work {
+    pub(super) targets: Vec<Target>,
+    pub(super) claims: Vec<Claim>,
     waits_for_closed: bool,
     moves_data: bool,
     old_plugin_stays: bool,
     search: Option<Search>,
-    profiles: Vec<(App, String)>,
+    pub(super) profiles: Vec<(App, String)>,
     #[serde(default)]
     default_models: BTreeMap<App, String>,
 }
@@ -579,7 +579,7 @@ impl<P: SettingsParts, I: Interaction> Actions for Driver<'_, P, I> {
     }
 }
 
-fn edit_refusal(error: &switch_files::Problem) -> Refusal {
+pub(super) fn edit_refusal(error: &switch_files::Problem) -> Refusal {
     let path = protocol::terminal_name(&error.path.to_string_lossy());
     if error.reason == entries::Refusal::Changed {
         Refusal::new(

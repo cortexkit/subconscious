@@ -2,7 +2,7 @@ use std::{
     io::{self, Write},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::Duration,
 };
@@ -19,6 +19,7 @@ pub(super) struct Ui<'a> {
     terminal: bool,
     json: bool,
     stopped: Arc<AtomicBool>,
+    notices: Mutex<Vec<String>>,
 }
 
 impl<'a> Ui<'a> {
@@ -28,7 +29,17 @@ impl<'a> Ui<'a> {
             terminal,
             json,
             stopped: Arc::new(AtomicBool::new(false)),
+            notices: Mutex::new(Vec::new()),
         }
+    }
+
+    pub(super) fn take_notices(&self) -> Vec<String> {
+        std::mem::take(
+            &mut *self
+                .notices
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()),
+        )
     }
 
     pub(super) async fn interrupt(&self) {
@@ -107,6 +118,11 @@ impl Presentation for Ui<'_> {
         }
         if !self.json {
             render(event);
+        } else if let Event::Notice { text } = event {
+            self.notices
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push(text);
         }
     }
 }

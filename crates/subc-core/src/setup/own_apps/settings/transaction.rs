@@ -128,6 +128,10 @@ impl Staged {
         matches!(self.phase, Phase::Prepared)
     }
 
+    pub(in crate::setup::own_apps) fn is_approved(&self) -> bool {
+        matches!(self.phase, Phase::Approved { .. })
+    }
+
     fn modules(&self) -> BTreeSet<&str> {
         self.files.iter().map(|edit| edit.module.as_str()).collect()
     }
@@ -309,7 +313,35 @@ impl Staged {
         let expected: BTreeSet<_> = self
             .files
             .iter()
+            // A module declaring its ordinary filename again reports that
+            // path, not the alternate path it no longer reads.
+            .filter(|row| {
+                !(row.alternate && row.edit.after.is_none() && row.edit.after_backup.is_none())
+            })
             .map(|row| (row.module.as_str(), row.edit.path.as_path()))
+            .collect();
+        let alternate_removals: BTreeSet<_> = self
+            .files
+            .iter()
+            .filter(|row| {
+                row.alternate && row.edit.after.is_none() && row.edit.after_backup.is_none()
+            })
+            .map(|row| {
+                (
+                    row.module.as_str(),
+                    row.edit
+                        .path
+                        .with_file_name(format!("{}.jsonc", row.module)),
+                )
+            })
+            .collect();
+        let expected: BTreeSet<_> = expected
+            .into_iter()
+            .chain(
+                alternate_removals
+                    .iter()
+                    .map(|(module, path)| (*module, path.as_path())),
+            )
             .collect();
         view["nothing_to_approve"] != true
             && rows(&view["refusals"]).is_empty()

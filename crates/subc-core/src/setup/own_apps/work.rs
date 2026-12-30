@@ -24,14 +24,14 @@ pub(super) fn app_name(app: App) -> &'static str {
     }
 }
 
-fn cli_name(app: App) -> &'static str {
+pub(super) fn cli_name(app: App) -> &'static str {
     match app {
         App::OpenCode => "opencode",
         App::Pi => "pi",
     }
 }
 
-fn app_rows(inventory: &Inventory, app: App) -> Result<&protocol::PersonalApp, Refusal> {
+pub(super) fn app_rows(inventory: &Inventory, app: App) -> Result<&protocol::PersonalApp, Refusal> {
     let mut matching = inventory.apps.iter().filter(|row| row.app() == Some(app));
     let Some(row) = matching.next().filter(|row| row.supported) else {
         return Err(Refusal::new(

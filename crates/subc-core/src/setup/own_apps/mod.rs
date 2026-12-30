@@ -1,5 +1,8 @@
 //! Connecting a person's apps to CortexKit.
 
+mod back;
+mod back_pages;
+mod cleanup;
 mod connection;
 mod discovery;
 mod driver;
@@ -19,6 +22,11 @@ mod switch_files;
 mod vault;
 mod work;
 
+pub use back::{
+    back_summary, before_removal, disconnect, removal_without_apps, BackOptions, BackSummary,
+    RemovalHold,
+};
+pub use cleanup::clean_up;
 pub use connection::{Transport, WireFailure};
 pub use driver::Search;
 pub use entries::App;

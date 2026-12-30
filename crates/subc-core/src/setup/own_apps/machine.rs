@@ -94,12 +94,11 @@ pub(super) async fn run(
         recovering_finish = active.position == Position::Before(Step::Finish);
         active.clone()
     } else {
-        let mut nonce = [0; 16];
-        if getrandom::fill(&mut nonce).is_err() {
+        let Ok(id) = super::journal::new_id() else {
             return Outcome::JournalWriteFailed;
-        }
+        };
         let active = Active {
-            id: format!("mv_{:032x}", u128::from_ne_bytes(nonce)),
+            id,
             requested,
             position: Position::Before(Step::Look),
         };

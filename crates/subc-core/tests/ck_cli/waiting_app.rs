@@ -660,7 +660,19 @@ fn waiting_app_alone_is_undone_without_touching_anything_else() {
         let args = [&["upgrade", "--undo"], args].concat();
         install.command(&args).output().unwrap()
     };
-    install.keep();
+    let open = install.open();
+    let update = install
+        .command(&["upgrade", "--backup"])
+        .env("CK_TEST_UPGRADE_PROTECTION", "unstamped")
+        .output()
+        .unwrap();
+    assert_exit(&update, 0);
+    assert!(install.waits());
+    assert!(!fs::read_dir(install.root().join("windows"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| entry.path().is_dir()));
     let list = undo(&["--list"]);
     assert_exit(&list, 0);
     assert_eq!(
@@ -685,6 +697,7 @@ fn waiting_app_alone_is_undone_without_touching_anything_else() {
     assert_eq!(report["app"]["staged"], Value::Null);
     assert!(report.get("app_placement").is_none());
     assert_eq!(report["updates"][0]["id"], APP);
+    open.close();
 
     install.keep();
     let undone = undo(&["--json"]);
@@ -716,7 +729,7 @@ fn waiting_app_that_was_placed_meanwhile_is_not_undone() {
     assert_exit(&undone, 0);
     assert_eq!(
         text(&undone.stdout),
-        format!("Alfonso {NEW} is already installed.\n")
+        format!("Alfonso stays at {NEW}. An undo doesn't change it.\n")
     );
     assert_eq!(outcome(&install.place()), ("placed", ""));
     install.assert_new();

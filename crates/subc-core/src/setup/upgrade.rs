@@ -2439,10 +2439,14 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
                 kept
             })
         })();
+        let archive_sha256 = prepared.archive_sha256.clone();
         prepared.cleanup();
         kept?;
         let root = self.inventory.manifest().parent();
         super::waiting_app::kept(root.ok_or("the install manifest has no folder")?);
+        crate::window::upgrade_recording::record(|recording| {
+            recording.kept_app(&version, &archive_sha256)
+        })?;
         Ok((true, super::waiting_app::ready(&version)))
     }
 

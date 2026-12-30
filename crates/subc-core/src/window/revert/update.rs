@@ -30,6 +30,7 @@ pub(super) struct Restore<'a> {
 
 enum Step {
     Journal(usize, Option<placement::Undo>),
+    JournalMark(usize),
     Sidecar(usize, Sidecar),
     ReleaseIndex(usize),
     Program(Program),
@@ -461,7 +462,7 @@ impl<'a> Restore<'a> {
             } else {
                 // Mark the legacy record without restoring a step skipped or
                 // rolled back by the installer.
-                self.steps.push(Step::Journal(index, None));
+                self.steps.push(Step::JournalMark(index));
             }
         }
         Ok(())
@@ -587,7 +588,11 @@ impl<'a> Restore<'a> {
         result: &mut RevertResult,
     ) -> Result<(), String> {
         // The inventory is put back in one write, even when it has several rows.
-        let total = self.steps.len()
+        let total = self
+            .steps
+            .iter()
+            .filter(|step| !matches!(step, Step::JournalMark(_)))
+            .count()
             + self.self_steps.len()
             + usize::from(
                 self.inventory
@@ -600,7 +605,9 @@ impl<'a> Restore<'a> {
             env.progress(super::UndoStep::Restoring { current, total });
         };
         for step in std::mem::take(&mut self.steps) {
-            next();
+            if !matches!(step, Step::JournalMark(_)) {
+                next();
+            }
             self.apply(step, locked, env, result)?;
         }
         let rows = self.rows();
@@ -634,16 +641,17 @@ impl<'a> Restore<'a> {
     ) -> Result<(), String> {
         match step {
             Step::Journal(index, undo) => {
-                let active = self.metadata.changes.iter().find(|item| matches!(item.action, ChangeAction::Journal { index: i } | ChangeAction::Snapshot { index: i, .. } if i == index)).is_none_or(|item| item.state == ChangeState::Done);
                 if let Some(undo) = undo {
                     undo.apply(self.dir)?;
-                } else if active {
-                    if let Some(store) =
-                        store_step(self.dir, index - 1, &self.snapshot.steps[index - 1].step)
-                    {
-                        store.undo(|path| env.integrity(path), |point| env.checkpoint(point))?;
-                    }
+                } else if let Some(store) =
+                    store_step(self.dir, index - 1, &self.snapshot.steps[index - 1].step)
+                {
+                    store.undo(|path| env.integrity(path), |point| env.checkpoint(point))?;
                 }
+                env.checkpoint("before-undo-mark")?;
+                append(locked, Record::Undone { index }, result)?;
+            }
+            Step::JournalMark(index) => {
                 env.checkpoint("before-undo-mark")?;
                 append(locked, Record::Undone { index }, result)?;
             }

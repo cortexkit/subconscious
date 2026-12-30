@@ -84,9 +84,15 @@ impl Summary {
                     total: step_count,
                 });
                 let dir = journal::dir(root, &snapshot.id).expect("decoded window id");
+                let note = super::super::update::UpdateMetadata::read(&dir)
+                    .ok()
+                    .flatten()
+                    .filter(|metadata| !metadata.legacy && metadata.owner.is_some())
+                    .map(|metadata| metadata.title)
+                    .or(snapshot.note);
                 Self {
                     id: snapshot.id,
-                    note: snapshot.note,
+                    note,
                     state,
                     step_count,
                     disk_bytes: content::tree_size(&dir).ok(),

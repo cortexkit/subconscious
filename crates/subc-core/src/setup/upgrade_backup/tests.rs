@@ -1,6 +1,9 @@
 use super::*;
 use crate::{
-    setup::install_journal::{bootstrap::FileRecovery, open_journal, Journal},
+    setup::{
+        install_journal::{bootstrap::FileRecovery, open_journal, Journal},
+        UpgradeTarget,
+    },
     window::{
         journal::Action,
         update::{ChangeAction, ChangeState, UpdateMetadata},
@@ -24,6 +27,7 @@ fn record_fixture(root: &Path) -> UpgradeBackupPlan {
         capture_error: None,
         names: BTreeSet::from(["Fixture".into()]),
         parts: BTreeSet::new(),
+        settings: None,
         bytes: 0,
         kept_app_bytes: 0,
         nvidia_part_bytes: 0,
@@ -82,6 +86,239 @@ fn read_update(root: &Path) -> (PathBuf, UpdateMetadata) {
         .unwrap();
     let update = UpdateMetadata::read(&dir).unwrap().unwrap();
     (dir, update)
+}
+
+const SETTINGS_BEFORE: &[u8] = b"{\"version\":1}\n";
+const SETTINGS_AFTER: &[u8] = b"{\"version\":1,\"modules\":{}}\n";
+
+fn settings_plan(
+    root: &Path,
+    inventory: &mut Inventory,
+    replace_program: bool,
+) -> UpgradeBackupPlan {
+    let path = root.join("subc.jsonc");
+    super::super::file_modes::write_atomic(&path, SETTINGS_BEFORE, 0o600, 0o600).unwrap();
+    inventory.record("configuration", &path, serde_json::Map::new());
+    inventory.save().unwrap();
+    let bus = UpgradeTarget {
+        component: Component::Core,
+        binary: "ck-bus",
+        module_id: Some("ckbus"),
+    };
+    let program = UpgradeTarget {
+        component: Component::Core,
+        binary: "ck-script-runner-python",
+        module_id: None,
+    };
+    let destination = root.join("python-runner");
+    let mut operations = vec![UpgradeOperation::ConfigureMessageBus { target: bus }];
+    if replace_program {
+        fs::write(&destination, b"old program").unwrap();
+        operations.push(UpgradeOperation::ReplaceDestination { target: program });
+    }
+    let index = serde_json::from_value(json!({
+        "schema": 1, "channel": "alpha", "generated_at_ms": 1, "components": {},
+    }))
+    .unwrap();
+    plan_backup_at(
+        root.to_owned(),
+        inventory,
+        &UpgradePlan {
+            operations,
+            outcomes: Vec::new(),
+        },
+        &[ManagedUpgradeTarget {
+            target: program,
+            destination,
+            installed_version: "1.0.0".into(),
+            installed_archive_sha256: None,
+            registration_channel_missing: false,
+            waiting_archive_sha256: None,
+        }],
+        &index,
+        None,
+        false,
+    )
+    .unwrap()
+}
+
+fn write_bus_settings(root: &Path, inventory: &mut Inventory, bytes: &[u8], mode: u32) {
+    upgrade_recording::named_settings_change("message bus", None, || {
+        inventory.start_transaction().unwrap();
+        inventory
+            .transaction()
+            .unwrap()
+            .write(&root.join("subc.jsonc"), bytes, mode)
+            .unwrap();
+        inventory.commit_transaction(&mut FileRecovery).unwrap();
+    });
+}
+
+#[test]
+fn finished_upgrade_undo_does_not_touch_unchanged_bus_settings() {
+    let dir = ScratchDir::new("unchanged-bus-with-program");
+    let root = dir.path();
+    let mut inventory = inventory(root);
+    let backup = settings_plan(root, &mut inventory, true);
+    backup
+        .apply(None, true, || {
+            assert!(read_update(root).1.title.contains("message bus"));
+            write_bus_settings(root, &mut inventory, SETTINGS_BEFORE, 0o600);
+            inventory.start_transaction().unwrap();
+            inventory
+                .transaction()
+                .unwrap()
+                .write(&root.join("python-runner"), b"new program", 0o755)
+                .unwrap();
+            inventory.commit_transaction(&mut FileRecovery).unwrap();
+        })
+        .unwrap();
+    let (_, record) = read_update(root);
+    assert!(record.finished_ms.is_some());
+    assert!(
+        record.title.starts_with("Updated CortexKit at "),
+        "{}",
+        record.title
+    );
+    let windows = Windows::at(root, None).unwrap();
+    assert_eq!(
+        windows.list().unwrap().windows[0].note.as_deref(),
+        Some(record.title.as_str())
+    );
+    // A settings edit made after the update is not part of this undo at all.
+    drop(inventory);
+    let config = root.join("subc.jsonc");
+    fs::write(&config, SETTINGS_AFTER).unwrap();
+    let result = windows.undo_with_test_stack();
+    assert_eq!(result.exit(), 0, "{}", result.human());
+    assert_eq!(fs::read(config).unwrap(), SETTINGS_AFTER);
+    assert_eq!(
+        fs::read(root.join("python-runner")).unwrap(),
+        b"old program"
+    );
+    assert_eq!(
+        record
+            .changes
+            .iter()
+            .filter(|change| change.state == ChangeState::Undone)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn finished_upgrade_retires_the_record_if_only_the_release_list_changed() {
+    let dir = ScratchDir::new("unchanged-bus-and-release-list");
+    let root = dir.path();
+    let mut inventory = inventory(root);
+    let backup = settings_plan(root, &mut inventory, false);
+    let execution = backup
+        .apply(None, true, || {
+            write_bus_settings(root, &mut inventory, SETTINGS_BEFORE, 0o600);
+            upgrade_recording::record(|recording| {
+                recording.add(
+                    None,
+                    ChangeAction::ReleaseIndex {
+                        before: None,
+                        after: root.join("release-index/new"),
+                        backup: None,
+                    },
+                )
+            })
+            .unwrap();
+        })
+        .unwrap();
+    assert!(!execution.recorded);
+    assert_eq!(execution.update_id, None);
+    assert!(Windows::at(root, None)
+        .unwrap()
+        .open_upgrade_updates()
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn finished_upgrade_undo_keeps_changes_to_settings_content_or_mode() {
+    let cases: &[(&[u8], u32)] = if cfg!(unix) {
+        &[(SETTINGS_AFTER, 0o600), (SETTINGS_BEFORE, 0o640)]
+    } else {
+        &[(SETTINGS_AFTER, 0o600)]
+    };
+    for &(contents, mode) in cases {
+        let dir = ScratchDir::new("changed-bus-settings");
+        let root = dir.path();
+        let mut inventory = inventory(root);
+        let backup = settings_plan(root, &mut inventory, false);
+        let execution = backup
+            .apply(None, true, || {
+                write_bus_settings(root, &mut inventory, contents, mode);
+            })
+            .unwrap();
+        assert!(execution.recorded);
+        assert!(read_update(root)
+            .1
+            .title
+            .starts_with("Updated message bus at "));
+        drop(inventory);
+        let result = Windows::at(root, None).unwrap().undo_with_test_stack();
+        assert_eq!(result.exit(), 0, "{}", result.human());
+        let config = root.join("subc.jsonc");
+        assert_eq!(fs::read(&config).unwrap(), SETTINGS_BEFORE);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(config).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+}
+
+#[test]
+fn interrupted_upgrade_undo_keeps_the_captured_settings_even_if_unchanged() {
+    let dir = ScratchDir::new("interrupted-bus-settings");
+    let root = dir.path();
+    let mut inventory = inventory(root);
+    let backup = settings_plan(root, &mut inventory, false);
+    let execution = backup
+        .apply(None, true, || {
+            let contents = if cfg!(unix) {
+                SETTINGS_BEFORE
+            } else {
+                SETTINGS_AFTER
+            };
+            write_bus_settings(root, &mut inventory, contents, 0o600);
+            // A later operation has an open install journal. The update has not
+            // reached its normal finish, so it must keep the original settings.
+            inventory.start_transaction().unwrap();
+        })
+        .unwrap();
+    assert_eq!(execution.finished_ms, None);
+    let (window, record) = read_update(root);
+    assert_eq!(record.changes[0].state, ChangeState::Done);
+    assert_eq!(fs::read(window.join("saved/1")).unwrap(), SETTINGS_BEFORE);
+    inventory.undo_transaction(&mut FileRecovery).unwrap();
+    drop(inventory);
+    let config = root.join("subc.jsonc");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // The interrupted record still has the original mode, even though its
+        // write set the same mode and bytes. Make restoration observable.
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o640)).unwrap();
+    }
+    let result = Windows::at(root, None).unwrap().undo_with_test_stack();
+    assert_eq!(result.exit(), 0, "{}", result.human());
+    assert_eq!(fs::read(&config).unwrap(), SETTINGS_BEFORE);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(config).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 }
 
 #[test]
@@ -632,6 +869,7 @@ fn check_mc_release_rename_undo(write_floor: bool) {
         capture_error: None,
         names: BTreeSet::from(["Magic Context".into()]),
         parts: BTreeSet::new(),
+        settings: None,
         bytes: 0,
         kept_app_bytes: 0,
         nvidia_part_bytes: 0,

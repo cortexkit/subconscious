@@ -2355,7 +2355,7 @@ including when the operation is refused:
 ```text
 {schema:"ck.upgrade.undo/v1", action:"undo"|"list"|"forget",
  updates:[Update], restored:[string], error:{code:string, message:string}|null,
- waiting_app?:string, waiting_app_removed?:string}
+ waiting_app?:string, waiting_app_removed?:string, app_unchanged?:string}
 
 Update = {id:string, title:string, finished:number|null, state:string,
           modules:[string], stores:[{path:string, snapshot_time:number}]}
@@ -2371,13 +2371,14 @@ Undo discards writes made to a store since its snapshot and does not put
 back vault grants and keys, the message bus's trust files, or the hub choice.
 
 `waiting_app` appears only in `list`: the version of Alfonso that is downloaded
-and is installed when Alfonso closes. An update that brought only Alfonso has no
-entry in `updates`, because none of the installed files changed. While its
-version waits, `undo` deletes that download, names it in `waiting_app_removed`
-and leaves `updates` and `restored` empty. Nothing restarts and nobody has to
-confirm it. The next `undo` then concerns the update before it. If the version
-was installed in the meantime, `undo` succeeds with neither member and changes
-nothing.
+and is installed when Alfonso closes. When `undo` deletes the download brought
+by the selected update, `waiting_app_removed` names that version. If that
+version is already installed, undo leaves it in place and names it in
+`app_unchanged`. Older update records may not identify the version they brought.
+An update that brought only Alfonso has no entry in `updates`, because none of
+the installed files changed. While its version waits, `undo` leaves `updates`
+and `restored` empty. Nothing restarts and nobody has to confirm it. The next
+`undo` then concerns the update before it.
 
 Once the person has agreed, `undo` runs in a process of its own and goes on when
 the command that started it ends. After Ctrl-C, the command prints nothing to

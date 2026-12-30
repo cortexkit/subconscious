@@ -58,6 +58,7 @@ pub struct UpgradeBackupPlan {
     capture_error: Option<String>,
     names: BTreeSet<String>,
     parts: BTreeSet<&'static str>,
+    settings: Option<SettingsPlan>,
     pub bytes: u64,
     /// The size of a new version of the desktop app that is kept until the app
     /// is closed. It isn't part of the backup but needs space too.
@@ -65,6 +66,11 @@ pub struct UpgradeBackupPlan {
     /// What a new program for NVIDIA cards takes while it is installed. Every
     /// other program fits into the space that stays free anyway.
     nvidia_part_bytes: u64,
+}
+
+struct SettingsPlan {
+    path: PathBuf,
+    names: BTreeMap<String, Option<&'static str>>,
 }
 
 #[derive(Debug)]
@@ -207,9 +213,10 @@ impl UpgradeBackupPlan {
             return Err(error.clone());
         }
         let now = now_ms();
-        let title = title(&self.names, &local_time(now, "%H:%M"));
-        let mut stage = set.stage(title, now)?;
-        stage.parts(self.parts.iter().map(|&part| part.to_owned()).collect());
+        let time = local_time(now, "%H:%M");
+        let planned_settings = self.settings.iter().flat_map(|settings| &settings.names);
+        let mut stage = set.stage(self.title(planned_settings.clone(), &time), now)?;
+        stage.parts(self.parts_with_settings(planned_settings));
         if !backup {
             stage.without_backup();
         } else {
@@ -252,13 +259,27 @@ impl UpgradeBackupPlan {
             run.before_change()?;
             super::first_app::discard_for_run(&self.root, run)?;
         }
-        let (result, recording) = upgrade_recording::record_during(stage.publish()?, apply);
+        let track_settings = self
+            .settings
+            .as_ref()
+            .filter(|s| backup && !s.path.is_symlink());
+        if let Some(settings) = track_settings {
+            stage.track_settings(&settings.path)?;
+        }
+        let (result, mut recording) = upgrade_recording::record_during(stage.publish()?, apply);
         let update_id = recording.id().to_owned();
         let pending =
             super::install_journal::Journal::exists(&self.root.join("installer-manifest.json"))?;
         let finished_ms = if pending {
             None
         } else {
+            if track_settings.is_some() {
+                let changed = recording.finish_settings();
+                recording.describe(
+                    self.title(changed.iter(), &time),
+                    self.parts_with_settings(changed.iter()),
+                );
+            }
             set.finish(recording, now_ms())?
         };
         Ok(BackupExecution {
@@ -271,6 +292,24 @@ impl UpgradeBackupPlan {
 
     fn windows(&self, connection: Option<&Path>) -> Result<Windows, String> {
         Windows::at(&self.root, connection).map_err(|error| error.message)
+    }
+
+    fn title<'a>(
+        &self,
+        settings: impl Iterator<Item = (&'a String, &'a Option<&'static str>)>,
+        time: &str,
+    ) -> String {
+        let names = self.names.iter().chain(settings.map(|(name, _)| name));
+        title(&names.cloned().collect(), time)
+    }
+
+    fn parts_with_settings<'a>(
+        &self,
+        settings: impl Iterator<Item = (&'a String, &'a Option<&'static str>)>,
+    ) -> Vec<String> {
+        let mut parts = self.parts.clone();
+        parts.extend(settings.filter_map(|(_, part)| *part));
+        parts.into_iter().map(str::to_owned).collect()
     }
 }
 
@@ -415,6 +454,7 @@ pub(super) fn plan_backup_at(
         nvidia_part_bytes: 0,
         names: BTreeSet::new(),
         parts: BTreeSet::new(),
+        settings: None,
         capture_error: None,
     };
     let mut sized_stores = BTreeSet::new();
@@ -476,6 +516,7 @@ pub(super) fn plan_backup_at(
             }
         }
     }
+    let mut settings_names = BTreeMap::new();
     for operation in &plan.operations {
         match operation {
             UpgradeOperation::ConfigureMessageHub { target } => {
@@ -487,18 +528,21 @@ pub(super) fn plan_backup_at(
                     if super::message_plane::plan_hub(&config, &home, &backup.root, &connection)?
                         .is_some()
                     {
-                        backup.names.insert("settings".into());
+                        settings_names.insert("settings".into(), None);
                         backup.file(config.clone(), false, false);
                     }
                 }
             }
             UpgradeOperation::AddRegistrationChannel { target } => {
-                backup.name_part(target.component);
+                settings_names.insert(
+                    target.component.person_name().into(),
+                    Some(target.component.label()),
+                );
                 backup.file(config.clone(), false, false);
             }
             UpgradeOperation::ConfigureMessageBus { .. } => {
                 if super::bus::may_write_config(inventory, &backup.root.join("nats"), &config)? {
-                    backup.names.insert("message bus".into());
+                    settings_names.insert("message bus".into(), None);
                     backup.file(config.clone(), false, false);
                 }
             }
@@ -535,6 +579,16 @@ pub(super) fn plan_backup_at(
             }
             _ => {}
         }
+    }
+    if backup
+        .files
+        .get(&config)
+        .is_some_and(|file| !file.binary && !file.bundle)
+    {
+        backup.settings = Some(SettingsPlan {
+            path: config,
+            names: settings_names,
+        });
     }
     for path in backup.files.keys() {
         match backup_file_bytes(path) {
@@ -927,7 +981,7 @@ fn title(names: &BTreeSet<String>, time: &str) -> String {
     const NAMED: usize = 5;
     let names: Vec<_> = names.iter().map(String::as_str).collect();
     let what = match names.as_slice() {
-        [] => "settings".into(),
+        [] => "CortexKit".into(),
         [one] => (*one).to_owned(),
         [first @ .., last] if names.len() <= NAMED => format!("{} and {last}", first.join(", ")),
         _ => {

@@ -391,22 +391,26 @@ fn run_operations<B: UpgradeExecutionBackend>(
             UpgradeOperation::ConfigureMessageHub { target } => (
                 *target,
                 "message-hub-entry",
-                backend
-                    .configure_message_hub(*target)
-                    .map(|(changed, detail)| {
-                        report.changed |= changed;
-                        detail
-                    }),
+                crate::window::upgrade_recording::named_settings_change("settings", None, || {
+                    backend.configure_message_hub(*target)
+                })
+                .map(|(changed, detail)| {
+                    report.changed |= changed;
+                    detail
+                }),
             ),
             UpgradeOperation::AddRegistrationChannel { target } => (
                 *target,
                 "registration-channel-entry",
-                backend
-                    .add_registration_channel(*target)
-                    .map(|(changed, detail)| {
-                        report.changed |= changed;
-                        detail
-                    }),
+                crate::window::upgrade_recording::named_settings_change(
+                    target.component.person_name(),
+                    Some(target.component.label()),
+                    || backend.add_registration_channel(*target),
+                )
+                .map(|(changed, detail)| {
+                    report.changed |= changed;
+                    detail
+                }),
             ),
             UpgradeOperation::GrantMessageKeys { target } => (
                 *target,
@@ -421,12 +425,15 @@ fn run_operations<B: UpgradeExecutionBackend>(
             UpgradeOperation::ConfigureMessageBus { target } => (
                 *target,
                 MESSAGE_BUS_STAGE,
-                backend
-                    .configure_message_bus(*target)
-                    .map(|(changed, detail)| {
-                        report.changed |= changed;
-                        detail
-                    }),
+                crate::window::upgrade_recording::named_settings_change(
+                    "message bus",
+                    None,
+                    || backend.configure_message_bus(*target),
+                )
+                .map(|(changed, detail)| {
+                    report.changed |= changed;
+                    detail
+                }),
             ),
             UpgradeOperation::InstallLocalMcp { target } => (
                 *target,

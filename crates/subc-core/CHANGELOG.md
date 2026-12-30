@@ -6,6 +6,8 @@
 - `ck config approvers` shows which devices can approve on this computer and lets you allow or remove them.
 - **For modules:** a module can keep the person's settings in `<module id>.module.jsonc`, where a plugin of the same name reads `<module id>.jsonc` in a form of its own.
 - `ck mcp` lists outside apps and the tool groups you can replace. Use `ck mcp replace` to switch groups to CortexKit's tools and `ck mcp give-back` to switch back. `ck doctor` reports when the app's settings and the gateway's settings disagree.
+- `ck upgrade --undo` no longer puts back unchanged settings or names them as part of the update. If only Alfonso was downloaded, undo removes the waiting version without restarting CortexKit.
+- After undoing an update, `ck upgrade --undo` tells you if Alfonso's new version stayed installed or its waiting download was removed.
 
 ## 0.25.66
 

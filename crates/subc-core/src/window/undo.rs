@@ -20,7 +20,7 @@ use crate::{
         install_journal::Journal,
         path_for_people,
         runtime::RuntimePlatform,
-        waiting_app::{self, Removal},
+        waiting_app::{self, Removal, UndoApp},
     },
 };
 
@@ -195,9 +195,12 @@ pub struct UndoReport {
     /// The version of the desktop app that waits until the app is closed.
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting_app: Option<String>,
-    /// That version, after an undo that only deleted it.
+    /// The version whose waiting download this undo deleted.
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting_app_removed: Option<String>,
+    /// The version this update brought that was already installed before undo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    app_unchanged: Option<String>,
     #[serde(skip)]
     message: Option<String>,
     #[serde(skip)]
@@ -555,6 +558,7 @@ impl UndoReport {
             error: None,
             waiting_app: None,
             waiting_app_removed: None,
+            app_unchanged: None,
             message: None,
             abandoned: false,
             exit: 0,
@@ -759,6 +763,11 @@ impl UndoReport {
                     );
                 } else {
                     self.message = result.report.message;
+                    match result.app {
+                        Some(UndoApp::Removed(version)) => self.waiting_app_removed = Some(version),
+                        Some(UndoApp::Unchanged(version)) => self.app_unchanged = Some(version),
+                        None => {}
+                    }
                 }
             }
             UndoAction::Forget => self.forget(windows, newest, confirm_forget)?,
@@ -783,7 +792,7 @@ impl UndoReport {
                 self.waiting_app_removed = Some(version.to_owned());
             }
             Removal::AlreadyInstalled => {
-                self.message = Some(format!("Alfonso {version} is already installed."));
+                self.app_unchanged = Some(version.to_owned());
             }
             Removal::Changed => {
                 return Err("The newest update changed; run `ck upgrade --undo` again.".into());
@@ -933,6 +942,9 @@ impl UndoReport {
                     text.push('\n');
                     text.push_str(message);
                 }
+                if self.waiting_app_removed.is_some() {
+                    text.push_str("\nThe new Alfonso that waited was removed.");
+                }
             }
             UndoAction::Forget => {
                 text.push_str(&format!(
@@ -943,6 +955,14 @@ impl UndoReport {
                     text.push_str(" The interrupted update’s saved copies remain on disk.");
                 }
             }
+        }
+        if let Some(version) = &self.app_unchanged {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&format!(
+                "Alfonso stays at {version}. An undo doesn't change it."
+            ));
         }
         text
     }

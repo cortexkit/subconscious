@@ -188,6 +188,7 @@ impl Trial {
         let mut components = serde_json::Map::new();
         let mut mutations = Vec::new();
         let mut entries = Vec::new();
+        let mut made_at = None;
         for module in &self.parts {
             // Two parts have another name in the release lists.
             let product = match module.as_str() {
@@ -274,6 +275,7 @@ impl Trial {
                 document["computer"] = json!({"name": "Study",
                     "machine_id": if same { "HERE_MACHINE_ID" } else { LOST }});
                 assert_eq!(document["this_computer"] == true, same, "{module}");
+                made_at = made_at.max(document["made_at_ms"].as_u64());
                 fs::write(ready.join("restore.json"), document.to_string()).unwrap();
                 for entry in document["entries"].as_array().unwrap() {
                     let bytes = size(&ready.join(entry["path"].as_str().unwrap()));
@@ -291,6 +293,10 @@ impl Trial {
         let backup_path = rig.root.join("fixture/backup");
         let mut backup = read_json(&backup_path);
         backup["inventory"]["entries"] = entries.into();
+        // What a part began after its backup is counted from here on.
+        if let Some(made_at) = made_at.filter(|_| backup_of_this_computer()) {
+            backup["inventory"]["backup"]["made_at_ms"] = made_at.into();
+        }
         let identities: Vec<_> = (self.parts.iter())
             .map(|module| self.from.join(module).join("identity.json"))
             .filter(|path| path.is_file())

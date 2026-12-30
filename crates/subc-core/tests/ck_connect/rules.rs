@@ -1,4 +1,4 @@
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 
 use super::{fs, json, json_reply, Path, Rig, Value, BEFORE};
 

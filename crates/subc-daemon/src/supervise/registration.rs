@@ -320,7 +320,7 @@ impl RegistrationSpawn {
         }
     }
 
-    fn retire_unused(&self) {
+    pub(crate) fn retire_unused(&self) {
         let transition = self.transition.lock().unwrap_or_else(|p| p.into_inner());
         if !self.registered() {
             self.nonce_registered.store(true, Ordering::Release);
@@ -717,21 +717,21 @@ impl SupervisorHandle {
             .then_some(spawn)
     }
 
-    pub(crate) fn retire_unused_registration_channel(&self, module: &str, candidate: bool) {
-        // Successful registration claims the id even when legacy policy did
-        // not require a nonce. Resolve its unused endpoint from our launch
-        // history, not a credential supplied by that registration.
-        let launch = self
-            .registration_launches
+    /// The launch whose unused channel a successful legacy HELLO replaces.
+    /// Capture it before queuing the ACK: a launch of the same module that
+    /// starts later hasn't been replaced by this registration.
+    pub(crate) fn registration_launch(
+        &self,
+        module: &str,
+        candidate: bool,
+    ) -> Option<Arc<RegistrationSpawn>> {
+        self.registration_launches
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .iter()
             .rev()
             .filter_map(Weak::upgrade)
-            .find(|spawn| spawn.module_id == module && spawn.is_candidate() == candidate);
-        if let Some(launch) = launch {
-            launch.retire_unused();
-        }
+            .find(|spawn| spawn.module_id == module && spawn.is_candidate() == candidate)
     }
     #[cfg(test)]
     pub(crate) fn capture_registration_channels_for_test(&self) {

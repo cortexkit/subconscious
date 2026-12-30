@@ -1,6 +1,9 @@
 use super::*;
 
-use crate::supervise::resume_hello::{self, HelloToken, PreparedAck, ResumeAttempt};
+use crate::supervise::{
+    resume_hello::{self, HelloToken, PreparedAck, ResumeAttempt},
+    RegistrationSpawn,
+};
 use subc_protocol::session::PRESENCE_REQUEST_OP;
 
 /// Module-originated ops the daemon answers but does not advertise in
@@ -1075,7 +1078,6 @@ impl ControlHandler {
                 },
                 token,
             )?;
-            let module_id = hello.manifest.module_id.clone();
             let mut differing_declarations = Default::default();
             let reply = self.register_swap_candidate(
                 connection_id,
@@ -1103,15 +1105,6 @@ impl ControlHandler {
                     }
                     spawn.hello_accepted();
                 }
-            } else if self
-                .registry
-                .get_module_by_connection(connection_id)
-                .ok()
-                .flatten()
-                .is_some()
-            {
-                self.supervisor
-                    .retire_unused_registration_channel(&module_id, true);
             }
             if self
                 .registry
@@ -1212,11 +1205,17 @@ impl ControlHandler {
         self.hold_between_registry_and_forwarding();
 
         let mut reply = Vec::new();
+        let mut unused_channel = None;
         // Registry readers must wait from before the ACK can be read until
         // publication. Nest forwarding inside the registry lock, never reverse.
         let publication = self
             .registry
             .publish_registration_after(connection_id, || {
+                if channel_spawn.is_none() && !prefix_submodule {
+                    unused_channel = self
+                        .supervisor
+                        .registration_launch(&registration.manifest.module_id, false);
+                }
                 if let Some(sink) = sink {
                     // The forwarding table's module store is also the daemon-to-module
                     // control-RPC lane, so every HELLO gets a live endpoint even when the
@@ -1367,9 +1366,8 @@ impl ControlHandler {
             if !resuming {
                 spawn.hello_accepted();
             }
-        } else if !prefix_submodule {
-            self.supervisor
-                .retire_unused_registration_channel(&registration.manifest.module_id, false);
+        } else if let Some(launch) = unused_channel {
+            launch.retire_unused();
         }
         self.file_development_widening(
             hello_authority
@@ -1439,7 +1437,9 @@ impl ControlHandler {
         let module_id = manifest.module_id.clone();
         // Closing a swap and publishing its candidate must be ordered. The
         // spawn role proves which slot is intended, not that the slot is open.
-        self.supervisor
+        let mut unused_channel = None;
+        let reply = self
+            .supervisor
             .with_swap_candidate_admission(&module_id, || {
                 let reply = self.publish_swap_candidate(
                     connection_id,
@@ -1451,6 +1451,7 @@ impl ControlHandler {
                     hello_ack,
                     hello_authority,
                     differing_declarations,
+                    &mut unused_channel,
                     #[cfg(windows)]
                     launch_nonce,
                 );
@@ -1468,7 +1469,17 @@ impl ControlHandler {
                     "swap_token_invalid",
                     "swap ended before candidate HELLO publication",
                 )?])
-            })
+            })?;
+        if let Some(launch) = unused_channel.filter(|_| {
+            self.registry
+                .get_module_by_connection(connection_id)
+                .ok()
+                .flatten()
+                .is_some()
+        }) {
+            launch.retire_unused();
+        }
+        Ok(reply)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1483,6 +1494,7 @@ impl ControlHandler {
         hello_ack: PreparedAck<'_>,
         hello_authority: Option<&HelloAuthority>,
         differing_declarations: &mut ProviderDeclarations,
+        unused_channel: &mut Option<Arc<RegistrationSpawn>>,
         #[cfg(windows)] launch_nonce: Option<&str>,
     ) -> Result<Vec<Frame>, RouterError> {
         let module_id = manifest.module_id.clone();
@@ -1535,6 +1547,9 @@ impl ControlHandler {
         let publication = self
             .registry
             .publish_registration_after(connection_id, || {
+                if !hello_authority.is_some_and(|authority| authority.via_channel) {
+                    *unused_channel = self.supervisor.registration_launch(&module_id, true);
+                }
                 if let Some(sink) = sink {
                     // Same ordering as an ordinary HELLO: queue the ACK before
                     // inserting the endpoint, and keep registry readers excluded

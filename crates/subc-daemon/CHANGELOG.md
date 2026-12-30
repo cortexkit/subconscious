@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.84.1
+
+- A module that starts just after another connection registers the same name keeps its own channel. It can register once that name is free.
+
 ## 0.84.0
 
 - On a computer whose place another one took, the sentence points to that other computer, no longer to `ck machine`: the way back is still closed.

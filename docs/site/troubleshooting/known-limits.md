@@ -136,6 +136,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Bringing back a computer that you removed.** If you took a computer out under Connected Devices and want it back, run `ck account login --pair` on that computer and follow what it says. Then pair the computer with your other computers again. Your other computers may show the Fonsos that live there as "Another computer", and can't open their chats: run `ck agents take <Fonso>` for each of them on the computer that came back.
 
+**Opening Alfonso from the Start menu on Windows while it's open.** Its window doesn't come to the front. Instead, a small window says that Alfonso is already open. Click Alfonso in the taskbar. This holds up to Alfonso 0.3.0.
+
 **Answering another computer's questions with Alfonso on Windows.** In Alfonso 0.2.1 the setup for it ends at once with "Couldn't set up approvals … Nothing changed". Windows refuses the name under which Alfonso wants to keep its key. Answer on your phone, in Alfonso on a Mac, or on the computer that asks. Alfonso 0.2.2 repairs it.
 
 **A permission for a saved key that you gave from another computer.** It can be missing from the list on the computer where you look, also when both are up to date. To take it away, open *Permissions* in Alfonso on the computer whose Fonso uses it.

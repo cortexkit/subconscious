@@ -87,6 +87,8 @@ pub(super) fn write_summary(
             || matches!(
                 note.id.as_str(),
                 "network.inspected"
+                    | "account.password_missing"
+                    | "service.operator_prompt"
                     | "install.timed_out"
                     | "disk.timed_out"
                     | "window.closed_low_space"
@@ -506,7 +508,7 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
         (Layer::Service, "service.unknown") if text("hint").is_some() => P::say("Couldn't tell whether the stack's background service is running").hint(text("hint")),
         (Layer::Service, "service.unknown") => P::say("Couldn't tell whether the stack's background service is running").run("ck stack status"),
         (Layer::Service, "service.stale_marker") => P::say("The stack is running, but the last stop is still recorded"),
-        (Layer::Service, "service.operator_prompt" | "service.program_protection") => {
+        (Layer::Service, "account.password_missing" | "service.operator_prompt" | "service.program_protection") => {
             let row = P::say(finding.summary.trim_end_matches('.').replace('`', ""));
             match text("command") {
                 Some(command) => row.run(command),

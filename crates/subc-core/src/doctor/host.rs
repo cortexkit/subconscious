@@ -87,8 +87,11 @@ pub(crate) trait DoctorHost: Send + Sync + 'static {
     fn settings_directory(&self) -> Option<PathBuf>;
     fn local_connection_file(&self) -> Result<Option<PathBuf>, String>;
     fn disk_space(&self, path: &Path) -> Option<DiskSpace>;
+    fn platform(&self) -> setup::runtime::RuntimePlatform {
+        setup::runtime::RuntimePlatform::current()
+    }
     /// What keeps "Verify it's you" from being asked on this computer, if anything.
-    fn operator_prompt(&self) -> Option<subc_control::operator_prompt::OperatorPrompt> {
+    fn operator_prompt(&self) -> Option<setup::operator_prompt::Missing> {
         None
     }
     /// Whether other programs may look into a running one here, although Linux could
@@ -394,8 +397,8 @@ impl DoctorHost for SystemHost {
         subc_os::host::disk_space(path)
     }
 
-    fn operator_prompt(&self) -> Option<subc_control::operator_prompt::OperatorPrompt> {
-        setup::operator_prompt::missing().map(|missing| missing.prompt)
+    fn operator_prompt(&self) -> Option<setup::operator_prompt::Missing> {
+        setup::operator_prompt::missing_for_doctor()
     }
 
     fn programs_unprotected(&self) -> Option<bool> {

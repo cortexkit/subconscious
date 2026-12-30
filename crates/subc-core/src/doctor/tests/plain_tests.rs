@@ -43,7 +43,11 @@ fn resources() -> Finding {
     )
 }
 
-fn render(report: &DoctorReport, running_modules: Option<usize>, verbose: bool) -> Vec<u8> {
+pub(super) fn render(
+    report: &DoctorReport,
+    running_modules: Option<usize>,
+    verbose: bool,
+) -> Vec<u8> {
     let mut out = Vec::new();
     plain::write_summary(
         &mut out,

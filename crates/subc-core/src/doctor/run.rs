@@ -887,11 +887,10 @@ fn pass(
     findings.extend(stack_checks::programs_emulated(host.as_ref()));
     findings.extend(local_findings(install_result, Layer::Install, "install"));
     findings.extend(local_findings(disk.receive(), Layer::Disk, "disk"));
-    findings.extend(local_findings(
-        operator_prompt.receive(),
-        Layer::Service,
-        "operator_prompt",
-    ));
+    // A check that couldn't read the facts doesn't say the question won't work.
+    if let Check::Finished(rows) = operator_prompt.receive() {
+        findings.extend(rows);
+    }
     // It reads two files of this computer, so an unfinished look says nothing.
     if let Check::Finished(finding) = program_protection.receive() {
         findings.extend(finding);

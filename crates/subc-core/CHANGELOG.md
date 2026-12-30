@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.68
+
+- On Linux, `ck doctor` says when this computer can't ask "Verify it's you" and shows what to run. The JSON report now names a missing password `account.password_missing` instead of `service.operator_prompt`.
+
 ## 0.25.67
 
 - `ck hub join` lets you review and rejoin shared lists that split from your main computer's. It keeps a copy of the old list and leaves permissions paused while other computers report. Use `ck hub join --resume-permissions` to review the risk and resume sooner on this computer.

@@ -136,6 +136,22 @@ fn doctor_stream_vectors_check() {
                 "CortexKit binaries are installed",
                 json!({"binaries":{"ck":"1.0.0"}}),
             ),
+            Finding::sample_observation(
+                "account.password_missing",
+                Layer::Service,
+                S::Info,
+                "ck",
+                "This computer can't ask \"Verify it's you\" yet, so it can't approve changes.",
+                json!({"state":"password_missing", "reason":null, "command":"sudo passwd ada"}),
+            ),
+            Finding::sample_observation(
+                "service.operator_prompt",
+                Layer::Service,
+                S::Info,
+                "ck",
+                "This computer can't ask \"Verify it's you\" yet, so it can't approve changes.",
+                json!({"state":"setup_required", "reason":"rule_missing", "command":"ck setup operator-prompt"}),
+            ),
         ],
         vec![
             Module("crashed", M::Crashed, vec![]),

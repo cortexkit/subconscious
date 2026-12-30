@@ -186,6 +186,15 @@ pub const PASSWORD_CONDITION: &str =
 
 /// Look what is missing. This can take up to three seconds; nobody is asked.
 pub fn missing() -> Option<Missing> {
+    read_missing(true)
+}
+
+/// Doctor won't suggest a password repair unless the need for one is known.
+pub(crate) fn missing_for_doctor() -> Option<Missing> {
+    read_missing(false)
+}
+
+fn read_missing(include_password_hint: bool) -> Option<Missing> {
     // A test's result must not depend on the polkit of the computer it runs on, so
     // `.cargo/config.toml` sets this for every test. A test build that a person
     // installs doesn't have it, and looks at the real computer.
@@ -204,11 +213,15 @@ pub fn missing() -> Option<Missing> {
             outdated,
             subc_daemon::operator_prompt::read(),
         )?;
-        missing.password_unknown = missing.rule && subc_presence::password_is_unknown();
+        missing.password_unknown =
+            include_password_hint && missing.rule && subc_presence::password_is_unknown();
         Some(missing)
     }
     #[cfg(not(target_os = "linux"))]
-    None
+    {
+        let _ = include_password_hint;
+        None
+    }
 }
 
 /// What is missing for a person who typed `ck setup operator-prompt`. Unlike

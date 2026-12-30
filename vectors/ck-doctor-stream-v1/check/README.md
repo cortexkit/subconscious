@@ -3,7 +3,7 @@
 Invocation: `ck doctor --json --stream`. Stdin is not read. The fixtures inject the clock, run id, display name and stack/module results; each helper completes in a fixed order.
 
 - `healthy`: no error findings; daemon and running-module summaries.
-- `findings`: attention and fine findings, safe and risky plans, evidence (`--evidence`), module notes, timeout, failure and skipped groups.
+- `findings`: attention and fine findings, including the Linux "Verify it's you" notes, safe and risky plans, evidence (`--evidence`), module notes, timeout, failure and skipped groups.
 - `no-checks`: a module does not provide checks yet.
 - `daemon-down`: a daemon error and a local module helper result.
 - `explains-from`: a valid `--from` file moves the named module up and marks its finding.

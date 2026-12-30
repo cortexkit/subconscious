@@ -9,7 +9,7 @@ use std::{
 
 use serde::Serialize;
 use serde_json::json;
-use subc_control::operator_prompt::SETUP_COMMAND;
+use subc_control::operator_prompt::{OperatorPrompt, OperatorPromptState, SETUP_COMMAND};
 use subc_os::{MemoryKind, ResourceUsage};
 
 use crate::{
@@ -17,6 +17,7 @@ use crate::{
         inspected_network::Obstacle,
         left_over::without_protection,
         proxy::{OfTerminal, Place, SIGN_IN_ISNT_SAVED},
+        runtime::RuntimePlatform,
         AppDamage, DamagedApp,
     },
     stack::{manager::Job, named_port::PortConflict, ManagerState, MarkerState},
@@ -535,21 +536,59 @@ pub(super) fn versions_finding(versions: &BTreeMap<String, String>) -> Finding {
     )
 }
 
-/// A computer where nobody can confirm anything can't pair a phone, and refuses
-/// what needs a confirmation.
+/// Report each known obstacle separately so the person can fix them in order.
 pub(super) fn operator_prompt(host: &dyn DoctorHost) -> Vec<Finding> {
-    host.operator_prompt()
-        .map(|prompt| {
-            Finding::new(
-                "service.operator_prompt",
-                Layer::Service,
-                Severity::Warning,
-                &prompt.message,
-                json!({"state": prompt.state, "reason": prompt.reason, "command": prompt.command()}),
+    if host.platform() != RuntimePlatform::Linux {
+        return Vec::new();
+    }
+    let Some(missing) = host.operator_prompt() else {
+        return Vec::new();
+    };
+    const CANNOT_APPROVE: &str =
+        "This computer can't ask \"Verify it's you\" yet, so it can't approve changes.";
+    let note = |id, prompt: &OperatorPrompt, severity, summary: &str| {
+        Finding::new(
+            id,
+            Layer::Service,
+            severity,
+            summary,
+            json!({"state": prompt.state, "reason": prompt.reason, "command": prompt.command()}),
+        )
+    };
+    let mut findings = Vec::new();
+    let prompt = &missing.prompt;
+    match prompt.state {
+        OperatorPromptState::PasswordMissing => findings.push(note(
+            "account.password_missing",
+            prompt,
+            Severity::Info,
+            CANNOT_APPROVE,
+        )),
+        OperatorPromptState::NotPossible => findings.push(note(
+            "service.operator_prompt",
+            prompt,
+            Severity::Warning,
+            &prompt.message,
+        )),
+        _ => {}
+    }
+    if missing.rule {
+        let (rule, summary) = if missing.outdated {
+            (
+                OperatorPrompt::rule_outdated(),
+                "This computer can ask \"Verify it's you\" only at its own screen.",
             )
-        })
-        .into_iter()
-        .collect()
+        } else {
+            (OperatorPrompt::rule_missing(), CANNOT_APPROVE)
+        };
+        findings.push(note(
+            "service.operator_prompt",
+            &rule,
+            Severity::Info,
+            summary,
+        ));
+    }
+    findings
 }
 
 /// The same setting that setup offers to change, also on a computer without Alfonso.

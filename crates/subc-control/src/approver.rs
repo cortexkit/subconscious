@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub const LIST: &str = "approver.list";
 pub const DECIDE: &str = "approver.decide";
+pub const START_ANEW: &str = "approver.start_anew";
 pub const REVISION_OLD: &str = "approver_revision_old";
 pub const ID_UNKNOWN: &str = "approver_id_unknown";
 pub const LOCAL_REQUIRED: &str = "approver_local_required";
@@ -58,6 +59,62 @@ pub struct ApproverDevice {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum StartAnewOp {
+    #[serde(rename = "approver.start_anew")]
+    Op,
+}
+
+/// Start the approval list anew after Connected Devices got a new identity.
+///
+/// The service asks the person in the terminal of the caller or in the system's own window,
+/// and only while Connected Devices can't use the list because it belongs to the old
+/// identity. Otherwise the answer comes without a question, so a caller can always send it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartAnewRequest {
+    op: StartAnewOp,
+}
+
+impl StartAnewRequest {
+    pub fn new() -> Self {
+        Self {
+            op: StartAnewOp::Op,
+        }
+    }
+}
+
+impl Default for StartAnewRequest {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StartAnewReply {
+    op: StartAnewOp,
+    pub result: StartAnewResult,
+}
+
+impl StartAnewReply {
+    pub fn new(result: StartAnewResult) -> Self {
+        Self {
+            op: StartAnewOp::Op,
+            result,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum StartAnewResult {
+    /// The list is empty now, and Connected Devices starts again to use it.
+    StartedAnew,
+    /// The list already belongs to this computer's identity. Nobody was asked.
+    NothingToDo,
 }
 
 fn is_false(value: &bool) -> bool {

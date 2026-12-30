@@ -1,0 +1,19 @@
+{
+  "request": {
+    "op": "approver.start_anew"
+  },
+  "response": {
+    "code": "operator_declined",
+    "detail": {
+      "causes": [
+        {
+          "code": "verify_declined",
+          "group": "permission",
+          "module": "subc"
+        }
+      ],
+      "reason": "person"
+    },
+    "message": "operator confirmation refused"
+  }
+}

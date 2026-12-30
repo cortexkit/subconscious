@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.41
+
+- Client wire types for `approver.start_anew`.
+
 ## 0.52.40
 
 - Update reports carry optional dated Markdown for each release and links to a shared Core notes row: `UpgradeCheckRow::changelog()` and `changelog_in()`.

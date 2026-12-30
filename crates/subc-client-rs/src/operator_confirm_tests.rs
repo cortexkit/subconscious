@@ -1074,6 +1074,39 @@ async fn a_question_names_the_pairing_or_the_key_only_to_a_service_that_keeps_th
     }
 }
 
+/// A service that doesn't know `approver_list` ignores it and asks a second time after the
+/// take-over, so it isn't sent the member.
+#[tokio::test]
+async fn a_question_starts_the_list_anew_only_with_a_service_that_can() {
+    use subc_protocol::approver::LIST_START_ANEW_V1;
+    for capability in [LIST_START_ANEW_V1, "another/v1"] {
+        let can = capability == LIST_START_ANEW_V1;
+        let (handle, mut rx) = handle_with(
+            tokio::runtime::Handle::current(),
+            &[OPERATOR_CONFIRM_OP],
+            &[capability],
+        );
+        assert_eq!(handle.supports_approver_list_start_anew(), can);
+        let route = handle.route_handle(7, 3);
+        let question = OperatorQuestion::new("Start over?").start_approver_list_anew();
+        let mut call = Box::pin(handle.ask_operator(question, &route));
+        still_pending(call.as_mut()).await;
+        let request = rx.recv().await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(
+            body.get("approver_list"),
+            can.then(|| serde_json::json!("start_anew")).as_ref()
+        );
+        assert!(handle.handle_control_reply(reply(
+            FrameType::Response,
+            request.header.corr,
+            serde_json::json!({"op":"operator.confirm", "outcome":"confirmed",
+                "answered_at":"this_computer", "interactive":true}),
+        )));
+        assert!(call.await.unwrap().is_from_person_at_this_computer());
+    }
+}
+
 #[tokio::test]
 async fn keys_go_only_to_a_service_that_keeps_them() {
     use subc_protocol::approver::{EndWhat, TAKE_OVER_OP};

@@ -371,6 +371,7 @@ async fn answer_at_vectors_match_the_real_exchange() {
             .unwrap()
         ),
     )];
+    let mut samples = Vec::new();
     for (name, at_prompt, answer_at, with_review) in [
         ("confirmed-by-a-person.json", true, "this_computer", false),
         (
@@ -406,7 +407,13 @@ async fn answer_at_vectors_match_the_real_exchange() {
             FrameType::Error => "ERROR",
             other => panic!("{name}: unexpected {other:?}"),
         };
-        let mut sample = json!({"request": request, "reply": {"type": kind, "body": body(&reply)}});
+        samples.push((
+            name,
+            json!({"request": request, "reply": {"type": kind, "body": body(&reply)}}),
+        ));
+    }
+    samples.extend(approver_list_tests::samples().await);
+    for (name, mut sample) in samples {
         sample.sort_all_objects();
         files.push((
             name,

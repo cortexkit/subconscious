@@ -1,6 +1,9 @@
 use std::fmt::Write as _;
 
-use subc_control::approver::{ApproverList, ApproverOp, ApproverRequest, ApproverRow};
+use subc_control::approver::{
+    ApproverList, ApproverOp, ApproverRequest, ApproverRow, StartAnewReply, StartAnewRequest,
+    StartAnewResult,
+};
 
 use super::*;
 
@@ -50,6 +53,49 @@ pub(super) async fn run(
     } else {
         print!("{}", text(&list));
         Ok(())
+    }
+}
+
+const START_ANEW: &str = "If Connected Devices gave this computer a new identity, this empties the list of devices that may approve here. CortexKit asks whether it's you first.";
+
+pub(super) async fn start_anew(
+    client: &mut CkClient,
+    json_output: JsonOutput,
+) -> Result<(), CkError> {
+    if !json_output.enabled {
+        println!("{START_ANEW}");
+    }
+    let timeout = CONTROL_RESPONSE_TIMEOUT.saturating_add(OPERATOR_RESPONSE_BUDGET);
+    let reply = match client
+        .rpc_value_with_timeout(StartAnewRequest::new(), timeout)
+        .await
+    {
+        Err(CkError::ResponseTimeout { timeout }) => {
+            return Err(CkError::OutcomeUnknown {
+                operation: "starting the approval list anew".into(),
+                verify_command: "ck config approvers".into(),
+                timeout,
+            })
+        }
+        result => result?,
+    };
+    let result = started(&reply)?;
+    if json_output.enabled {
+        print_json(&reply)
+    } else {
+        println!("{result}");
+        Ok(())
+    }
+}
+
+fn started(reply: &Value) -> Result<&'static str, CkError> {
+    let reply: Option<StartAnewReply> = serde_json::from_value(reply.clone()).ok();
+    match reply.map(|reply| reply.result) {
+        Some(StartAnewResult::StartedAnew) => Ok("The list is empty now, and Connected Devices starts again. Your devices can't approve here until you allow them again: when they connect, see them with ck config approvers."),
+        Some(StartAnewResult::NothingToDo) => Ok("Nothing to do: Connected Devices has no new identity that the list would have to follow. The list stays as it is."),
+        _ => Err(CkError::Message(
+            "The service didn't say whether the approval list was started anew. See it with ck config approvers.".into(),
+        )),
     }
 }
 
@@ -162,6 +208,26 @@ mod tests {
         assert!(text.contains("Unnamed device · waits for your permission\n"));
         assert!(text.contains("Willow · phone · may not approve\n"));
         assert!(!text.contains('\u{1b}'));
+    }
+
+    #[test]
+    fn config_cli_approvers_start_anew_says_what_happened() {
+        let words = |result: &str| started(&json!({"op":"approver.start_anew", "result":result}));
+        assert!(words("started_anew")
+            .unwrap()
+            .starts_with("The list is empty now"));
+        assert!(words("nothing_to_do").unwrap().starts_with("Nothing to do"));
+        assert!(words("later_result").is_err());
+        assert!(started(&json!({"op":"approver.list", "result":"nothing_to_do"})).is_err());
+    }
+
+    #[test]
+    fn config_cli_approvers_start_anew_can_ask_in_the_terminal() {
+        let words = ["approvers", "start-anew"].map(Into::into);
+        assert!(matches!(
+            parse(&words),
+            Ok(Command::Config(Action::StartApproversAnew))
+        ));
     }
 
     #[test]

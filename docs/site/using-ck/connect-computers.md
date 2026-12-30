@@ -109,6 +109,14 @@ ck config approvers
 
 To allow a device, run `ck config approvers allow <name>`. You verify that it's you on this computer. To take one off, run `ck config approvers remove <name>`; that asks nothing. You can allow a removed device again later. If two devices have the same name, use the ID from the list.
 
+If you gave this computer a new identity in Connected Devices, the old list no longer fits, and no device can approve here. CortexKit then asks whether to start the list anew. On a computer without a screen, or if you missed the question, run:
+
+```sh
+ck config approvers start-anew
+```
+
+You verify that it's you, and the list is empty. When a device connects again, it waits for your permission. If there's no new identity, the command says so and changes nothing.
+
 If you lose a device, remove it here first. Then remove it from your account.
 
 ## Windows: message hub still in the Roaming folder

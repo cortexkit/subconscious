@@ -78,6 +78,122 @@ fn decide(id: &str, allow: bool, revision: &str) -> Value {
     })
 }
 
+fn start_anew() -> Value {
+    json!(client::StartAnewRequest::new())
+}
+
+/// Connected Devices names another identity than the list has. The service's own question
+/// about it ends without an answer.
+async fn refuse_new_identity(
+    fixture: &ReadFixture,
+    answer: &std::sync::mpsc::Sender<ProviderAnswer>,
+    questions: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+) {
+    assert_eq!(
+        fixture.take_over_as(&"09".repeat(32)).await,
+        Err(COMPUTER_CHANGED.into())
+    );
+    assert!(shown(questions).await.contains("new identity"));
+    answer.send(ProviderResult::NoPresence.into()).unwrap();
+    // The next question starts only when this one is over.
+    drop(
+        fixture
+            .handler
+            .forwarding
+            .operator_confirms()
+            .approver_question_slot()
+            .await,
+    );
+}
+
+#[tokio::test]
+async fn approver_client_start_anew_asks_nobody_without_a_new_identity() {
+    let fixture = ReadFixture::new(false);
+    let handler = &fixture.handler;
+    observe_owner(handler, LOCAL, true);
+    let (answer, mut questions) = hold_answer(&fixture);
+    let nothing = json!({"op": "approver.start_anew", "result": "nothing_to_do"});
+    // Before the first take-over, after one that fits, and after one that isn't valid.
+    assert_eq!(
+        call(handler, LOCAL, start_anew()).await,
+        Ok(nothing.clone())
+    );
+    fixture.take_over().await;
+    assert_eq!(
+        call(handler, LOCAL, start_anew()).await,
+        Ok(nothing.clone())
+    );
+    refuse_new_identity(&fixture, &answer, &mut questions).await;
+    assert_eq!(
+        fixture.take_over_as("not a key").await,
+        Err(KEY_INVALID.into())
+    );
+    assert_eq!(
+        call(handler, LOCAL, start_anew()).await,
+        Ok(nothing.clone())
+    );
+
+    // A registration that names the list's own identity again has no new one either.
+    assert!(fixture.take_over_as(&"09".repeat(32)).await.is_err());
+    fixture.take_over().await;
+    assert_eq!(call(handler, LOCAL, start_anew()).await, Ok(nothing));
+    assert!(questions.try_recv().is_err(), "nobody was asked");
+    assert_eq!(fixture.computer(), "01".repeat(32));
+}
+
+#[tokio::test]
+async fn approver_client_start_anew_waits_for_the_open_question_and_needs_a_persons_yes() {
+    let fixture = ReadFixture::new(false);
+    let handler = &fixture.handler;
+    observe_owner(handler, LOCAL, true);
+    seed_list(&fixture, vec![phone(7, Some("Juniper Phone")).0]);
+    let (answer, mut questions) = hold_answer(&fixture);
+    assert_eq!(
+        fixture.take_over_as(&"09".repeat(32)).await,
+        Err(COMPUTER_CHANGED.into())
+    );
+    shown(&mut questions).await;
+
+    // The service's own question is open, so the caller's one waits for its end.
+    let ask = || {
+        let handler = handler.clone();
+        tokio::spawn(async move { call(&handler, LOCAL, start_anew()).await })
+    };
+    let asked = ask();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(questions.try_recv().is_err(), "two questions at once");
+    answer.send(ProviderResult::NoPresence.into()).unwrap();
+    assert!(shown(&mut questions).await.contains("new identity"));
+    let reply = |result, interactive| ProviderAnswer {
+        result,
+        interactive,
+    };
+    answer.send(reply(ProviderResult::Declined, true)).unwrap();
+    assert_eq!(asked.await.unwrap(), Err("operator_declined".into()));
+
+    let asked = ask();
+    shown(&mut questions).await;
+    answer.send(reply(ProviderResult::Approved, false)).unwrap();
+    assert_eq!(
+        asked.await.unwrap(),
+        Err("operator_presence_unavailable".into())
+    );
+    assert_eq!(fixture.computer(), "01".repeat(32));
+
+    let asked = ask();
+    shown(&mut questions).await;
+    answer.send(reply(ProviderResult::Approved, true)).unwrap();
+    assert_eq!(asked.await.unwrap().unwrap()["result"], "started_anew");
+    assert_eq!(fixture.computer(), "09".repeat(32));
+    assert!(list(handler).await.keys.is_empty());
+    // Until Connected Devices has started again, there is nothing more to do.
+    assert_eq!(
+        call(handler, LOCAL, start_anew()).await.unwrap()["result"],
+        "nothing_to_do"
+    );
+    assert!(questions.try_recv().is_err());
+}
+
 #[tokio::test]
 async fn approver_client_requires_direct_local_owner() {
     let fixture = ReadFixture::new(false);
@@ -85,7 +201,7 @@ async fn approver_client_requires_direct_local_owner() {
     observe_owner(handler, LOCAL, true);
     let current = list(handler).await;
     assert!(current.keys.is_empty());
-    for op in [client::LIST, client::DECIDE] {
+    for op in [client::LIST, client::DECIDE, client::START_ANEW] {
         assert!(handler.client_ops().iter().any(|name| name == op));
         assert!(!ControlHandler::default()
             .client_ops()
@@ -101,6 +217,7 @@ async fn approver_client_requires_direct_local_owner() {
     for request in [
         json!(ApproverRequest::List {}),
         decide("unknown", false, &current.revision),
+        start_anew(),
     ] {
         for connection in [network, unobserved, fixture.connection] {
             assert_eq!(
@@ -522,6 +639,34 @@ async fn approver_client_vectors_are_handler_bodies() {
         .unwrap()
         .iter()
         .any(|row| row["id"] == second_id && row["state"] == "taken"));
+
+    record(
+        &mut records,
+        handler,
+        LOCAL,
+        "start-anew-nothing-to-do",
+        start_anew(),
+    )
+    .await;
+    refuse_new_identity(&fixture, &answer, &mut questions).await;
+    for (name, result) in [
+        ("refuse-start-anew-declined", ProviderResult::Declined),
+        ("start-anew", ProviderResult::Approved),
+    ] {
+        let send = async {
+            shown(&mut questions).await;
+            answer
+                .send(ProviderAnswer {
+                    result,
+                    interactive: true,
+                })
+                .unwrap();
+        };
+        tokio::join!(
+            record(&mut records, handler, LOCAL, name, start_anew()),
+            send
+        );
+    }
 
     let no_store = ControlHandler::default();
     observe_owner(&no_store, LOCAL, true);

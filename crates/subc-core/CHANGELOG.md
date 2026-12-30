@@ -2,6 +2,9 @@
 
 ## 0.25.69
 
+- `ck config approvers start-anew` empties the list of devices that may approve here after Connected Devices gave this computer a new identity. It asks whether it's you in the terminal, so it also works on a server without a screen.
+- Connected Devices hears about a changed list of approving devices when it names `approver.changed/v1` in its hello's `control_ops`. The documented way, in the manifest, was refused at every start, so nobody could receive the notice.
+- `ck config approvers` accepts `--json` and is in `ck config --help`. Until now it was refused as an unknown option.
 - When you run Setup again in a terminal, it asks once whether to continue. What is still open stands under its heading, above the list of parts.
 - Setup no longer says that settings were written when nobody answered its question. It only names your settings file.
 - `ck config protect off` says when it couldn't ask you, instead of sending you to Alfonso for "more than one change".

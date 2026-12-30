@@ -1490,7 +1490,7 @@ impl ControlHandler {
             config_store::approvers::{valid_fingerprint, valid_label},
             control::approver_ops,
         };
-        use subc_protocol::session::OperatorConfirmAnswerAt;
+        use subc_protocol::{approver::ApproverListChange, session::OperatorConfirmAnswerAt};
         let review = crate::operator_confirm::review::SensitiveReview::classify(&frame.body);
         let registration = self
             .registry
@@ -1672,16 +1672,26 @@ impl ControlHandler {
         ) {
             return malformed(&frame);
         }
-        let question = match (request.approver_pairing.take(), request.approver_key.take()) {
-            (None, None) => None,
-            (Some(pairing), None)
+        let question = match (
+            request.approver_pairing.take(),
+            request.approver_key.take(),
+            request.approver_list.take(),
+        ) {
+            (None, None, None) => None,
+            (Some(pairing), None, None)
                 if valid_fingerprint(&pairing.device_key)
                     && pairing.may_add.iter().all(|kind| valid_label(kind)) =>
             {
                 Some(approver_ops::Question::Pairing(pairing))
             }
-            (None, Some(key)) if valid_fingerprint(&key) => {
+            (None, Some(key), None) if valid_fingerprint(&key) => {
                 Some(approver_ops::Question::OwnKey(key))
+            }
+            (None, None, Some(ApproverListChange::StartAnew)) => {
+                // The yes empties the list of this computer, so only a person here can
+                // give it: no paired device is asked and no shortcut applies.
+                request.answer_at = Some(OperatorConfirmAnswerAt::ThisComputer);
+                Some(approver_ops::Question::StartAnew)
             }
             _ => return malformed(&frame),
         };

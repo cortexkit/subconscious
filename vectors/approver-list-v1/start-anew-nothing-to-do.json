@@ -1,0 +1,9 @@
+{
+  "request": {
+    "op": "approver.start_anew"
+  },
+  "response": {
+    "op": "approver.start_anew",
+    "result": "nothing_to_do"
+  }
+}

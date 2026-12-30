@@ -14,6 +14,7 @@ pub struct OperatorQuestion {
     pub(super) at_this_computer: bool,
     pairing: Option<subc_protocol::approver::ApproverPairing>,
     key: Option<String>,
+    start_list_anew: bool,
 }
 
 impl OperatorQuestion {
@@ -27,6 +28,7 @@ impl OperatorQuestion {
             at_this_computer: false,
             pairing: None,
             key: None,
+            start_list_anew: false,
         }
     }
 
@@ -81,6 +83,20 @@ impl OperatorQuestion {
         self
     }
 
+    /// The yes gives this computer a new identity and also starts the service's list of
+    /// approval keys anew: the next take-over with another `computer` is answered with an
+    /// empty list and asks nobody. The service adds a sentence about that to the summary,
+    /// and both together have at most 200 characters. Only a person at this computer can
+    /// answer. Not together with [`Self::approver_pairing`] or [`Self::approver_key`].
+    ///
+    /// A service for which [`ModuleHandle::supports_approver_list_start_anew`] is false isn't
+    /// sent this. It asks the question as it stands, and asks again after the take-over.
+    #[must_use]
+    pub fn start_approver_list_anew(mut self) -> Self {
+        self.start_list_anew = true;
+        self
+    }
+
     fn request(self, route: &RouteHandle) -> OperatorConfirmRequest {
         let mut request = OperatorConfirmRequest::new(self.summary, route.channel, route.epoch)
             .with_kind(self.kind)
@@ -88,6 +104,9 @@ impl OperatorQuestion {
         request.words = self.words;
         request.approver_pairing = self.pairing;
         request.approver_key = self.key;
+        request.approver_list = self
+            .start_list_anew
+            .then_some(subc_protocol::approver::ApproverListChange::StartAnew);
         if self.at_this_computer {
             request = request.with_answer_at_this_computer();
         }
@@ -128,6 +147,7 @@ impl ModuleHandle {
         if !shared.supports_approver_keys {
             (question.pairing, question.key) = (None, None);
         }
+        question.start_list_anew &= shared.supports_approver_list_start_anew();
         let request = question.request(caller_route);
         let reply = self
             .send_confirm(&shared, request, caller_route, duration)

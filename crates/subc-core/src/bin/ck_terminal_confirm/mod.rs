@@ -58,7 +58,9 @@ fn may_ask(command: &Command) -> bool {
                 | ModuleCommand::ReleaseReserved { .. }
         ),
         Command::Config(
-            config_cli::Action::Protect { .. } | config_cli::Action::ApproveProgram { .. },
+            config_cli::Action::Protect { .. }
+            | config_cli::Action::ApproveProgram { .. }
+            | config_cli::Action::StartApproversAnew,
         ) => true,
         Command::Config(config_cli::Action::Approvers { decision }) => {
             matches!(decision, Some((true, _)))

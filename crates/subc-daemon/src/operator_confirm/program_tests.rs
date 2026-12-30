@@ -125,6 +125,28 @@ async fn a_programs_own_request_is_asked_about_that_program() {
     assert!(confirms.lock().programs.is_empty());
 }
 
+/// A question about the approval list appears in the terminal of the command that asked for
+/// it. The one that the service asks by itself has no terminal.
+#[tokio::test]
+async fn approver_list_question_is_asked_about_the_program_that_asked_for_it() {
+    use crate::operator_confirm::approver_questions::Caller;
+    let asked = Arc::new(Asked::default());
+    let f = Fixture::new(asked.clone(), OperatorLimits::default());
+    let confirms = f.forwarding.operator_confirms();
+    let program = Connected::new();
+    let (ctx, _rx) = ctx(7, 8);
+    confirms.record_program(ctx.connection_id, program.evidence());
+    let request = frame(FrameType::Request, 1, serde_json::json!({}));
+    let caller = Caller {
+        ctx: &ctx,
+        frame: &request,
+        identity: &CallerIdentity::default(),
+    };
+    confirms.ask_to_reset_approvers(Some(caller)).await;
+    confirms.ask_to_reset_approvers(None).await;
+    assert_eq!(asked.take(), [Some(program.child.id()), None]);
+}
+
 #[tokio::test]
 async fn a_modules_question_is_asked_about_the_program_that_opened_its_route() {
     let asked = Arc::new(Asked::default());

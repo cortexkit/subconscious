@@ -40,7 +40,9 @@ impl<'a> SensitiveReview<'a> {
     }
 
     pub(crate) fn names_approver(&self) -> bool {
-        self.0.contains_key("approver_pairing") || self.0.contains_key("approver_key")
+        crate::control::approver_ops::CONFIRM_MEMBERS
+            .iter()
+            .any(|name| self.0.contains_key(*name))
     }
 
     fn field<T: serde::Deserialize<'a>>(&self, key: &str) -> Option<T> {
@@ -1771,7 +1773,11 @@ impl ReviewPrompt {
                         return ProviderResult::Unavailable;
                     }
                     let program = prompt.confirms.program(Some(prompt.program_of));
-                    let window = prompt.confirms.window_text("subc", words.as_ref(), &text);
+                    let words = crate::prompt_words::NativeWords {
+                        phrase: words,
+                        ..Default::default()
+                    };
+                    let window = prompt.confirms.window_text("subc", &words, &text);
                     let publish = Box::new(move |handle| control.publish(handle));
                     match window {
                         crate::prompt_words::WindowText::Legacy(text) => prompt

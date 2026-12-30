@@ -119,7 +119,8 @@ struct ReadFixture {
 
 #[cfg(feature = "test-support")]
 impl ReadFixture {
-    fn new(capable: bool) -> Self {
+    /// Connected Devices registers. With `notices`, it asks to hear about changes.
+    fn new(notices: bool) -> Self {
         let root = cortexkit_test_support::ScratchDir::new("approver-read");
         let owner = Arc::new(RuntimeOwner::new(
             "approver-read".into(),
@@ -135,37 +136,8 @@ impl ReadFixture {
         ));
         let handler = ControlHandler::default().with_explicit_config_store(owner.clone());
         let connection = ConnectionId::new(1);
-        let mut manifest = ModuleManifest::builder(ACCOUNT_BRIDGE, "1.0.0")
-            .capabilities(capable.then_some(CapabilityDeclarations {
-                provides: vec![CHANGED_V1.into()],
-                requires: vec![],
-                must_never_reach: vec![],
-            }))
-            .build();
+        let mut manifest = ModuleManifest::builder(ACCOUNT_BRIDGE, "1.0.0").build();
         manifest.ready = Some(true);
-        let version = subc_protocol::PROTOCOL_VERSION;
-        let (tx, out) = tokio::sync::mpsc::channel(8);
-        handler
-            .registry
-            .register_unpublished_verified_with_control_ops(
-                manifest,
-                version,
-                connection,
-                vec![],
-                true,
-            )
-            .unwrap();
-        handler
-            .forwarding
-            .register_module_connection(
-                connection,
-                ACCOUNT_BRIDGE.into(),
-                version,
-                Concurrency::default(),
-                crate::FrameSink::new(tx),
-            )
-            .unwrap();
-        handler.registry.publish_registration(connection).unwrap();
         let nonce = "approver-launch-nonce";
         handler
             .supervisor
@@ -173,11 +145,41 @@ impl ReadFixture {
         handler
             .supervisor
             .set_reserved_nonce(ACCOUNT_BRIDGE, nonce.into());
+        // A real HELLO, because it refuses names that no module can declare.
+        let hello = subc_protocol::ModuleHelloBody {
+            module_capabilities: None,
+            resume_token: None,
+            protocol_ver: manifest.protocol_ver,
+            manifest,
+            control_ops: Some(vec![if notices { CHANGED_V1 } else { KEYS_V1 }.into()]),
+            launch_nonce: Some(nonce.into()),
+        };
+        let hello = Frame::build(
+            FrameType::Hello,
+            control_flags(),
+            0,
+            0,
+            1,
+            serde_json::to_vec(&hello).unwrap(),
+        )
+        .unwrap();
+        let (tx, mut out) = tokio::sync::mpsc::channel(8);
+        let refused = handler
+            .handle_hello_checked(
+                connection,
+                Some(crate::FrameSink::new(tx)),
+                hello,
+                false,
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(refused.is_empty(), "HELLO was refused");
+        assert_eq!(out.try_recv().unwrap().frame.header.ty, FrameType::HelloAck);
         handler
-            .hello_launch_nonces
-            .lock()
-            .unwrap()
-            .record(connection, Some(nonce));
+            .forwarding
+            .cutover_candidate(ACCOUNT_BRIDGE)
+            .unwrap();
         Self {
             _root: root,
             owner,
@@ -255,6 +257,13 @@ fn approver_read_is_advertised_only_with_a_settings_store() {
             .unwrap();
         let ack: ModuleHelloAckBody = serde_json::from_slice(&frame.body).unwrap();
         assert!(!ack.subc_capabilities.iter().any(|cap| cap == CHANGED_V1));
+        // The feature comes with the operations, so only with a settings store.
+        assert_eq!(
+            ack.subc_capabilities
+                .iter()
+                .any(|cap| cap == LIST_START_ANEW_V1),
+            ack.subc_ops.iter().any(|op| op == TAKE_OVER_OP)
+        );
         ack.subc_ops
             .into_iter()
             .filter(|op| op.starts_with("approver."))
@@ -386,8 +395,8 @@ async fn settle_waiting(fixture: &ReadFixture, fingerprint: &str, allow: bool) {
 #[cfg(feature = "test-support")]
 #[tokio::test]
 async fn approver_read_matches_take_over_and_notices_follow_waiting_key_decisions() {
-    for capable in [true, false] {
-        let mut fixture = ReadFixture::new(capable);
+    for notices in [true, false] {
+        let mut fixture = ReadFixture::new(notices);
         assert_eq!(fixture.take_over().await.result, TakeOverResult::Taken);
         let empty = fixture.read().await;
         assert!(empty.keys.is_empty());
@@ -411,7 +420,7 @@ async fn approver_read_matches_take_over_and_notices_follow_waiting_key_decision
             .keys
             .iter()
             .any(|key| key.key == yes && key.state == ListedState::Taken));
-        if capable {
+        if notices {
             fixture.notice(&taken).await;
         } else {
             fixture.quiet();
@@ -427,7 +436,7 @@ async fn approver_read_matches_take_over_and_notices_follow_waiting_key_decision
         ];
         listed.sort_by(|a, b| a.key.cmp(&b.key));
         assert_eq!(only_yes.keys, listed);
-        if capable {
+        if notices {
             fixture.notice(&only_yes).await;
         } else {
             fixture.quiet();
@@ -484,6 +493,146 @@ async fn approver_changed_reports_an_open_place_but_not_an_unchanged_view() {
     );
     assert_eq!(fixture.read_after(&opened).await, empty);
     fixture.quiet();
+}
+
+#[cfg(feature = "test-support")]
+impl ReadFixture {
+    /// The person has said yes to a new identity of this computer.
+    async fn say_yes_to_start_anew(&self) {
+        self.handler
+            .approver_confirmation(Question::StartAnew)
+            .record(self.connection)
+            .await
+            .unwrap();
+    }
+
+    async fn take_over_as(&self, computer: &str) -> Result<Value, String> {
+        self.call(json!({"op": TAKE_OVER_OP, "computer": computer, "devices": []}))
+            .await
+    }
+
+    fn computer(&self) -> String {
+        self.owner.read_approvers().unwrap().computer.clone()
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn approver_start_anew_yes_counts_for_ten_minutes_and_only_for_its_list() {
+    let (first, second, third) = ("01".repeat(32), "02".repeat(32), "03".repeat(32));
+
+    let fixture = ReadFixture::new(false);
+    fixture.take_over().await;
+    fixture.say_yes_to_start_anew().await;
+    let now = crate::clock::monotonic_now();
+    let yes = &fixture.handler.approver_start_anew;
+    let left = yes.lock().as_ref().unwrap().1 - now;
+    assert!(left <= Duration::from_secs(600) && left > Duration::from_secs(500));
+    yes.lock().as_mut().unwrap().1 = now;
+    assert_eq!(
+        fixture.take_over_as(&second).await,
+        Err(COMPUTER_CHANGED.into())
+    );
+    assert_eq!(fixture.computer(), first);
+
+    // The list changed its owner after the yes, in some other way.
+    let fixture = ReadFixture::new(false);
+    fixture.take_over().await;
+    fixture.say_yes_to_start_anew().await;
+    fixture
+        .owner
+        .update_approvers(|store| store.reset_approvers(&first, second.clone(), 1))
+        .unwrap();
+    assert_eq!(
+        fixture.take_over_as(&third).await,
+        Err(COMPUTER_CHANGED.into())
+    );
+    assert_eq!(fixture.computer(), second);
+
+    // Without a list, the yes stands for nothing.
+    let fixture = ReadFixture::new(false);
+    fixture.say_yes_to_start_anew().await;
+    assert!(fixture.handler.approver_start_anew.computer().is_none());
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn approver_start_anew_yes_serves_only_the_genuine_connected_devices() {
+    let mut fixture = ReadFixture::new(true);
+    let first = TakeOverRequest::new("01".repeat(32), vec![key(11).0]);
+    fixture.call(json!(first)).await.unwrap();
+    fixture.say_yes_to_start_anew().await;
+    let another = ConnectionId::new(2);
+    register(&fixture.handler, "another-module", another);
+    let take_over = json!({"op": TAKE_OVER_OP, "computer": "02".repeat(32), "devices": []});
+    for connection in [another, ConnectionId::new(3)] {
+        assert_eq!(
+            call(&fixture.handler, connection, take_over.clone()).await,
+            Err(SENDER_NOT_ALLOWED.into())
+        );
+        assert_eq!(fixture.computer(), "01".repeat(32));
+    }
+    let reply = fixture.call(take_over).await.unwrap();
+    assert_eq!(reply["result"], "already_taken");
+    assert_eq!(fixture.computer(), "02".repeat(32));
+    let empty = fixture.read().await;
+    assert!(empty.keys.is_empty());
+    fixture.notice(&empty).await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn approver_start_anew_yes_survives_a_list_that_cannot_be_saved() {
+    use crate::config_store::testing::PausePoint;
+
+    let fixture = ReadFixture::new(false);
+    fixture.take_over().await;
+    fixture.say_yes_to_start_anew().await;
+    let second = "02".repeat(32);
+    fixture
+        .owner
+        .update_approvers(|store| {
+            store.set_test_publication_failure(PausePoint::BeforeRename);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        fixture.take_over_as(&second).await,
+        Err(STORE_UNAVAILABLE.into())
+    );
+    fixture
+        .owner
+        .update_approvers(|store| {
+            store.clear_test_publication_failure();
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(fixture.computer(), "01".repeat(32));
+
+    // The change goes to the audit like one after the service's own question. A key of an
+    // app here that was confirmed for the old list doesn't count for the new one.
+    fixture.handler.approver_own_keys.remember("05".repeat(32));
+    let (logs, _guard) = crate::router::test_log::log_capture(tracing::Level::INFO);
+    let body = serde_json::to_vec(&TakeOverRequest::new(second.clone(), vec![key(11).0])).unwrap();
+    let taken_over = fixture
+        .owner
+        .update_approvers(|store| {
+            fixture
+                .handler
+                .start_anew_with_yes(store, &body, &second, 7)
+                .unwrap()
+        })
+        .unwrap();
+    assert!(taken_over.started_anew);
+    assert!(taken_over.reply.keys.is_empty());
+    assert_eq!(fixture.computer(), second);
+    assert!(!fixture
+        .handler
+        .approver_own_keys
+        .confirmed(&"05".repeat(32)));
+    assert!(fixture.handler.approver_start_anew.computer().is_none());
+    let logs = crate::router::test_log::captured_logs(&logs);
+    assert!(logs.contains("change=\"started_anew\""), "{logs}");
 }
 
 #[test]

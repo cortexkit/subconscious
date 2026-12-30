@@ -274,6 +274,7 @@ pub struct ControlHandler {
     catalog_readiness_revision: Arc<std::sync::atomic::AtomicU64>,
     config_runtime: Option<Arc<crate::config_gate::runtime::RuntimeOwner>>,
     approver_own_keys: approver_ops::OwnKeys,
+    approver_start_anew: approver_ops::StartAnewYes,
     config_review_admission: Arc<dyn crate::config_gate::ReviewAdmission>,
     config_review_admission_is_default: bool,
     activity: Option<crate::activity::ActivityLedger>,
@@ -523,6 +524,7 @@ impl ControlHandler {
             claims: Arc::new(claims::Claims::default()),
             config_runtime: None,
             approver_own_keys: Default::default(),
+            approver_start_anew: Default::default(),
             config_review_admission: Arc::new(crate::config_gate::MissingReviewAdmission),
             config_review_admission_is_default: true,
             activity: None,
@@ -1084,7 +1086,7 @@ impl ControlHandler {
                 || serde_json::from_slice::<SupervisorStopForUpdateRequest>(&frame.body).is_ok()
                 || matches!(serde_json::from_slice::<subc_control::approver::ApproverRequest>(&frame.body),
                     Ok(subc_control::approver::ApproverRequest::Decide { allow: true, .. }))
-                || serde_json::from_slice::<ControlOpProbe>(&frame.body).is_ok_and(|probe| probe.op == ops::RESTORE_BEGIN))
+                || serde_json::from_slice::<ControlOpProbe>(&frame.body).is_ok_and(|probe| probe.op == ops::RESTORE_BEGIN || probe.op == subc_control::approver::START_ANEW))
     }
 
     pub(crate) async fn handle_control_frame_timed(
@@ -1504,7 +1506,7 @@ impl ControlHandler {
                 if op.as_ref().is_some_and(|probe| {
                     advertised_ops::APPROVER_CLIENT_OPS.contains(&probe.op.as_str())
                 }) {
-                    return Box::pin(self.handle_client_approver(ctx.connection_id, frame)).await;
+                    return Box::pin(self.handle_client_approver(ctx, frame)).await;
                 }
                 if let Some(probe) = op.as_ref().filter(|probe| machine::is_op(&probe.op)) {
                     return Box::pin(self.handle_machine(ctx, frame, &probe.op)).await;

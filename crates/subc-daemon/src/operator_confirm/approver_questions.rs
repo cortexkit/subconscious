@@ -6,7 +6,7 @@ use crate::{
 use cortexkit_causes::Value;
 use std::sync::Weak;
 use subc_protocol::approver::{
-    ApproverKind, ChangedPush, ListedState, CHANGED_V1, STORE_UNAVAILABLE,
+    ApproverKind, ChangedPush, ListedState, CHANGED_V1, STORE_UNAVAILABLE, TAKE_OVER_OP,
 };
 use tokio::sync::watch;
 
@@ -16,8 +16,15 @@ type Answer = watch::Sender<Option<Decision>>;
 
 #[derive(Default)]
 pub(super) struct Questions {
-    serial: tokio::sync::Mutex<()>,
+    serial: Arc<tokio::sync::Mutex<()>>,
     waiting: Mutex<HashMap<Enrollment, Weak<Answer>>>,
+}
+
+/// The request that a question about approval keys answers, and who sent it.
+pub(crate) struct Caller<'a> {
+    pub(crate) ctx: &'a RouteCtx,
+    pub(crate) frame: &'a Frame,
+    pub(crate) identity: &'a CallerIdentity,
 }
 
 impl OperatorConfirms {
@@ -93,6 +100,7 @@ impl OperatorConfirms {
                     &forwarding,
                     Arc::clone(&registry),
                 )),
+                None,
             )
             .await;
         let allow = match outcome.presence_answer() {
@@ -123,15 +131,49 @@ impl OperatorConfirms {
         .unwrap_or(Err(STORE_UNAVAILABLE))
     }
 
-    pub(crate) async fn ask_to_reset_approvers(self: &Arc<Self>) -> bool {
-        let _slot = self.approver_questions.serial.lock().await;
+    /// Wait until no other question about approval keys is open. Hold the slot from the
+    /// question until its answer is saved, and check under it whether to ask at all: the
+    /// question before can have settled the matter.
+    pub(crate) async fn approver_question_slot(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        Arc::clone(&self.approver_questions.serial)
+            .lock_owned()
+            .await
+    }
+
+    /// Ask whether to start the approval list anew. `caller` is the program that asked for
+    /// it, whose terminal can show the question; without one, the service asks by itself.
+    pub(crate) async fn ask_to_reset_approvers(
+        self: &Arc<Self>,
+        caller: Option<Caller<'_>>,
+    ) -> Outcome {
         let question = Question::new(false, |_| {
             "This computer has a new identity in your account. Start its list of approving devices anew?".into()
         }).with_words(crate::prompt_words::service_phrase("ask_reset_approvers"));
-        self.approve_approver_question("approver.take_over", question, None)
+        let operation = if caller.is_some() {
+            subc_control::approver::START_ANEW
+        } else {
+            TAKE_OVER_OP
+        };
+        self.approve_approver_question(operation, question, None, caller)
             .await
-            .code
-            == "confirmed"
+    }
+
+    /// End the question that the service asks by itself after a refused take-over, because
+    /// the list was started anew in the meantime.
+    pub(crate) fn withdraw_approver_reset_question(self: &Arc<Self>) {
+        self.withdraw_matching(
+            |request| {
+                request.module_id == TAKE_OVER_OP
+                    && matches!(
+                        request.kind,
+                        RequestKind::Privileged {
+                            prompt: ClientPrompt::Approver,
+                            ..
+                        }
+                    )
+            },
+            "caller_cancelled",
+        );
     }
 
     async fn approve_approver_question(
@@ -139,9 +181,31 @@ impl OperatorConfirms {
         operation: &'static str,
         mut question: Question,
         remote: Option<AnyDeviceContext>,
+        caller: Option<Caller<'_>>,
     ) -> Outcome {
         // This question belongs to the service, not to the device or a caller's route.
         question.record = "Approval key list".into();
+        if let Some(Caller {
+            ctx,
+            frame,
+            identity,
+        }) = caller
+        {
+            return self
+                .approve_client(
+                    ctx,
+                    frame,
+                    operation,
+                    question,
+                    identity.description(),
+                    DeclineKey::for_caller(identity, ctx.connection_id),
+                    None,
+                    ClientPrompt::Approver,
+                    None,
+                    remote,
+                )
+                .await;
+        }
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
         let ctx = RouteCtx {
             connection_id: ConnectionId::new(0),
@@ -176,7 +240,10 @@ impl ForwardingTable {
     pub(crate) fn send_approver_changed(&self, registry: &Registry, revision: String) {
         use crate::supervise::ACCOUNT_BRIDGE;
 
-        let Some(connection) = super::phone::ready_presence_connection(registry, CHANGED_V1) else {
+        let lists_it = |registration: &crate::registry::ModuleRegistration| {
+            registration.control_ops.iter().any(|op| op == CHANGED_V1)
+        };
+        let Some(connection) = super::phone::ready_connected_devices(registry, lists_it) else {
             return;
         };
         let Ok(Some(registration)) = registry.get_module(ACCOUNT_BRIDGE) else {

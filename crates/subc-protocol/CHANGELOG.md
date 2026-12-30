@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.40.31
+
+- `OperatorConfirmRequest::approver_list` with `ApproverListChange::StartAnew`: the yes to a new identity of this computer also starts its list of approval keys anew. A service that understands it advertises `approver-list-start-anew/v1` (`approver::LIST_START_ANEW_V1`).
+- `approver::CHANGED_V1` belongs in the hello's `control_ops`, not in the manifest's `capabilities.provides`, which refuses its name.
+
 ## 0.40.30
 
 - `ListedKey.removed`: a person took this approval key off the list. Its state is `waits`, so earlier readers know that it can't approve.

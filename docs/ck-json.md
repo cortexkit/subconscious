@@ -160,6 +160,13 @@ remove <id or name> --json` print the `approver.decide` reply, which is the list
 after the request. With no answer to an allow question, the device still waits.
 Use the entry ID if more than one device has that name. If the service refuses
 the change as `approver_revision_old`, read the list again before deciding.
+
+`ck config approvers start-anew --json` prints the `approver.start_anew` reply:
+`{"op":"approver.start_anew","result":"started_anew"}` after a yes, or
+`"result":"nothing_to_do"` when Connected Devices has no new identity. Then nobody
+is asked, nothing changes, and the exit code is 0 as well. A no or no answer is an
+error with the service's code, such as `operator_declined`.
+
 See [Approval list for the owner](control-plane.md#approval-list-for-the-owner)
 for the wire fields and other refusals.
 

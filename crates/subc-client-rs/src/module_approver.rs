@@ -20,6 +20,14 @@ impl ModuleHandle {
         self.shared().supports_approver_read
     }
 
+    /// Whether a question on the current connection can also start the list anew. See
+    /// [`OperatorQuestion::start_approver_list_anew`].
+    ///
+    /// [`OperatorQuestion::start_approver_list_anew`]: crate::OperatorQuestion::start_approver_list_anew
+    pub fn supports_approver_list_start_anew(&self) -> bool {
+        self.shared().supports_approver_list_start_anew()
+    }
+
     /// The first of these calls on every registration. See [`TakeOverRequest`].
     pub async fn approver_take_over(
         &self,
@@ -67,5 +75,13 @@ impl ModuleHandle {
             return Err(ScopeCallError::NotSupported { op });
         }
         self.machine_call(request).await
+    }
+}
+
+impl crate::ModuleHandleShared {
+    pub(crate) fn supports_approver_list_start_anew(&self) -> bool {
+        self.daemon_capabilities
+            .iter()
+            .any(|capability| capability == LIST_START_ANEW_V1)
     }
 }

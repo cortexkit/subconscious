@@ -33,6 +33,8 @@ pub enum PromptForm {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct NativeWords {
     pub(crate) phrase: Option<Phrase>,
+    /// A sentence of the service after a module's phrase.
+    pub(crate) note: Option<Phrase>,
     /// The native fallback can name a third-party module first without changing the audit or review.
     pub(crate) fallback: Option<String>,
 }
@@ -120,20 +122,28 @@ pub(crate) enum WindowText<'a> {
     Catalog(String),
 }
 
+/// Put a sentence of the service after a module's question, which may end without a full stop.
+pub(crate) fn with_note(question: &str, note: &str) -> String {
+    let ended = question
+        .trim_end_matches(['"', '\'', '”', '’', ')'])
+        .ends_with(['.', '?', '!', '…']);
+    format!("{question}{} {note}", if ended { "" } else { "." })
+}
+
 pub(crate) fn window_text<'a>(
     catalog: &dyn PromptWords,
     owner: &str,
-    phrase: Option<&Phrase>,
+    words: &NativeWords,
     fallback: &'a str,
 ) -> WindowText<'a> {
-    let Some(phrase) = phrase else {
+    if words.phrase.is_none() {
         return WindowText::Legacy(fallback);
     };
     let language = enabled_language(catalog, &system_languages(), ENABLED_LANGUAGES);
     render_window(
         catalog,
         owner,
-        Some(phrase),
+        words,
         fallback,
         language,
         window_form(std::env::consts::OS),
@@ -151,13 +161,27 @@ fn window_form(os: &str) -> PromptForm {
 fn render_window<'a>(
     catalog: &dyn PromptWords,
     owner: &str,
-    phrase: Option<&Phrase>,
+    words: &NativeWords,
     fallback: &'a str,
     language: &str,
     form: PromptForm,
 ) -> WindowText<'a> {
-    match phrase
+    match words
+        .phrase
+        .as_ref()
         .and_then(|phrase| catalog.render(phrase, owner, language, form))
+        .and_then(|text| {
+            let Some(note) = &words.note else {
+                return Some(text);
+            };
+            let note = catalog.render(note, "subc", language, form)?;
+            // macOS puts a full stop of its own after the reason.
+            let note = match form {
+                PromptForm::Reason => note.strip_suffix('.').unwrap_or(&note),
+                PromptForm::Question => &note,
+            };
+            Some(with_note(&text, note))
+        })
         .filter(|text| fits_window(text))
     {
         Some(text) => WindowText::Catalog(text),
@@ -244,6 +268,7 @@ pub(crate) mod tests {
         ) -> Option<String> {
             match (phrase.code.as_str(), language, form) {
                 ("oversize", _, _) => Some("x".repeat(201)),
+                ("note_empty", "en", _) => Some("It is empty then.".into()),
                 ("ask_pair", "en", _) => Some("Pair “Ada’s phone”?".into()),
                 ("ask_reset_cache", "en", PromptForm::Reason) => Some("reset the cache".into()),
                 ("ask_reset_cache", "en", PromptForm::Question) => Some("Reset the cache?".into()),
@@ -251,6 +276,39 @@ pub(crate) mod tests {
                 _ => None,
             }
         }
+    }
+
+    fn words(phrase: Option<Phrase>) -> NativeWords {
+        NativeWords {
+            phrase,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn prompt_words_put_the_services_sentence_after_the_modules_question() {
+        let mut both = words(Some(Phrase::new("ask_reset_cache")));
+        both.note = Some(Phrase::new("note_empty"));
+        let show = |words: &NativeWords, form| match render_window(
+            &Catalog, "fixture", words, "", "en", form,
+        ) {
+            WindowText::Catalog(text) => Some(text),
+            WindowText::Legacy(_) => None,
+        };
+        assert_eq!(
+            show(&both, PromptForm::Question).unwrap(),
+            "Reset the cache? It is empty then."
+        );
+        assert_eq!(
+            show(&both, PromptForm::Reason).unwrap(),
+            "reset the cache. It is empty then"
+        );
+        // A sentence that can't be shown is never left out.
+        both.note = Some(Phrase::new("unknown"));
+        assert_eq!(show(&both, PromptForm::Question), None);
+        both.note = Some(Phrase::new("oversize"));
+        assert_eq!(show(&both, PromptForm::Question), None);
+        assert_eq!(with_note("Use “Desk.”", "Next."), "Use “Desk.” Next.");
     }
 
     #[test]
@@ -262,7 +320,7 @@ pub(crate) mod tests {
             render_window(
                 &Catalog,
                 "fixture",
-                Some(&phrase),
+                &words(Some(phrase.clone())),
                 "legacy",
                 enabled_language(&Catalog, &locales, enabled),
                 window_form(os),
@@ -312,7 +370,7 @@ pub(crate) mod tests {
                 render_window(
                     &Catalog,
                     "fixture",
-                    phrase.as_ref(),
+                    &words(phrase),
                     "legacy",
                     "en",
                     PromptForm::Question

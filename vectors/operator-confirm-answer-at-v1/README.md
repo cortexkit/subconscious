@@ -12,10 +12,22 @@ runs. The names and the summary are invented.
 | `refused-unknown-answer-at.json` | An unknown value of `answer_at`. The service refuses it before it asks anybody. |
 | `refused-with-review.json` | `answer_at` together with `review`, refused in the same way. |
 
+These show the same for `approver_list: "start_anew"`, with which only Connected
+Devices asks. It is answered as if `answer_at` were there:
+
+| File | Body |
+| --- | --- |
+| `start-anew-confirmed.json` | A person confirmed. `question` is the text that the person read, with the service's own sentence at the end of the summary. |
+| `refused-start-anew-unknown-value.json` | An unknown value of `approver_list`. |
+| `refused-start-anew-with-pairing.json`, `refused-start-anew-with-review.json` | The member together with `approver_pairing` or `review`. |
+| `refused-start-anew-from-another-module.json` | The member from a module that isn't Connected Devices. |
+
+In the refused ones, `question` is `null`: nobody was asked.
+
 Except for `request.json`, each file holds the request body and the reply, with the
 reply's frame type (`RESPONSE` or `ERROR`) and body. The keys are sorted.
 
-The replies come from the service's real handler. The two confirmations use test
+The replies come from the service's real handler. The confirmations use test
 providers, because a test can't answer the operating system's prompt. The service
 hands out `route_channel` and `route_epoch`, so the samples show fixed numbers
 instead.

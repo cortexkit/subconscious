@@ -601,6 +601,14 @@ impl ConfigStore {
         })
     }
 
+    /// Which computer identity the list belongs to, if there is a list.
+    pub(crate) fn approver_computer(&mut self) -> Result<Option<String>, Refusal> {
+        self.delivery_ready()
+            .map_err(|_| approver::STORE_UNAVAILABLE)?;
+        let list = self.envelope.body.approvers.as_ref();
+        Ok(list.map(|list| list.computer.clone()))
+    }
+
     pub(crate) fn reset_approvers(
         &mut self,
         previous: &str,

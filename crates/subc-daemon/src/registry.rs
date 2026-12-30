@@ -83,6 +83,9 @@ struct RegisteredModule {
     readiness_changed_at: Option<tokio::time::Instant>,
     approver_take_over_answered: bool,
     approver_reset_asked: bool,
+    /// The `computer` of the last take-over, if it was refused because the approval list
+    /// belongs to another one.
+    approver_refused_computer: Option<String>,
     approver_reset_written: bool,
 }
 
@@ -94,6 +97,7 @@ impl RegisteredModule {
             readiness_changed_at: None,
             approver_take_over_answered: false,
             approver_reset_asked: false,
+            approver_refused_computer: None,
             approver_reset_written: false,
         }
     }
@@ -780,6 +784,7 @@ impl Registry {
                 .filter(|registration| registration.connection_id == connection)
             {
                 registration.approver_take_over_answered = true;
+                registration.approver_refused_computer = None;
             }
         }
     }
@@ -788,6 +793,7 @@ impl Registry {
         &self,
         module: &str,
         connection: ConnectionId,
+        computer: String,
     ) -> bool {
         let Ok(mut inner) = self.lock_inner() else {
             return false;
@@ -800,7 +806,30 @@ impl Registry {
             return false;
         };
         registration.approver_take_over_answered = false;
+        registration.approver_refused_computer = Some(computer);
         !std::mem::replace(&mut registration.approver_reset_asked, true)
+    }
+
+    /// The last take-over was refused for another reason than a different computer.
+    pub(crate) fn forget_approver_computer_changed(&self, module: &str, connection: ConnectionId) {
+        if let Ok(mut inner) = self.lock_inner() {
+            if let Some(registration) = inner
+                .modules
+                .get_mut(module)
+                .filter(|r| r.connection_id == connection)
+            {
+                registration.approver_refused_computer = None;
+            }
+        }
+    }
+
+    /// The active registration whose last take-over was refused because the approval list
+    /// belongs to another computer, and the `computer` that it named.
+    pub(crate) fn approver_refused_computer(&self, module: &str) -> Option<(ConnectionId, String)> {
+        let inner = self.lock_inner().ok()?;
+        let registration = inner.modules.get(module)?;
+        let computer = registration.approver_refused_computer.clone()?;
+        Some((registration.connection_id, computer))
     }
 
     pub(crate) fn approver_registration_needs_restart(
@@ -824,6 +853,7 @@ impl Registry {
                 .filter(|r| r.connection_id == connection)
             {
                 registration.approver_take_over_answered = false;
+                registration.approver_refused_computer = None;
                 registration.approver_reset_written = true;
             }
         }

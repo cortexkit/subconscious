@@ -1,0 +1,19 @@
+{
+  "question": "approve a request from Connected Devices: Give this computer a new identity in Connected Devices? Every pairing on it ends. Your devices can't approve here until you allow them again. (requested by a local program)",
+  "reply": {
+    "body": {
+      "answered_at": "this_computer",
+      "interactive": true,
+      "op": "operator.confirm",
+      "outcome": "confirmed"
+    },
+    "type": "RESPONSE"
+  },
+  "request": {
+    "approver_list": "start_anew",
+    "op": "operator.confirm",
+    "route_channel": 3,
+    "route_epoch": 1,
+    "summary": "Give this computer a new identity in Connected Devices? Every pairing on it ends."
+  }
+}

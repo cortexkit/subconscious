@@ -233,6 +233,24 @@ pub(super) fn ready_presence_connection_with(
     registry: &Registry,
     capabilities: &[&str],
 ) -> Option<ConnectionId> {
+    ready_connected_devices(registry, |registration| {
+        registration
+            .manifest
+            .capabilities
+            .as_ref()
+            .is_some_and(|caps| {
+                capabilities
+                    .iter()
+                    .all(|required| caps.provides.iter().any(|cap| cap == required))
+            })
+    })
+}
+
+/// The connection of the ready Connected Devices that proved its launch, if `accepts` it.
+pub(super) fn ready_connected_devices(
+    registry: &Registry,
+    accepts: impl Fn(&crate::registry::ModuleRegistration) -> bool,
+) -> Option<ConnectionId> {
     let (_, registrations) = registry.list_modules_with_nonce_verification().ok()?;
     registrations
         .into_iter()
@@ -240,15 +258,7 @@ pub(super) fn ready_presence_connection_with(
             (verified
                 && registration.manifest.module_id == PHONE_MODULE
                 && registration.ready
-                && registration
-                    .manifest
-                    .capabilities
-                    .as_ref()
-                    .is_some_and(|caps| {
-                        capabilities
-                            .iter()
-                            .all(|required| caps.provides.iter().any(|cap| cap == required))
-                    }))
+                && accepts(&registration))
             .then_some(registration.connection_id)
         })
 }

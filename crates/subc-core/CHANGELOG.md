@@ -21,6 +21,7 @@
 - Update checks include dated Markdown release notes across skipped versions. Use `ck upgrade --check --changes` to read them in the terminal.
 - `ck upgrade` finishes faster on a computer with much data: it no longer opens the folder of every single chat and job to look for format floors.
 - While an update waits for a part, the terminal says that only the current steps have to end, not whole tasks.
+- `ck doctor` shows what a module says about a serious problem beyond its one sentence: a longer explanation and the commands it suggests, for example how to start again after a database is damaged. For smaller problems, `--verbose` shows them. `ck` doesn't run these commands. The JSON report and the stream have them as `detail` and `commands`.
 
 ## 0.25.67
 

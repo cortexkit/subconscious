@@ -240,6 +240,14 @@ pub struct Finding {
     /// The validated fix declaration of a program finding.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fix: Option<cortexkit_doctor::Fix>,
+    /// The module's longer explanation, whose lines end with `\n`. In a terminal,
+    /// indent every line of it, so that none can pass for a line of `ck`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// Commands the module suggests to the person, who decides whether to type
+    /// them. Nobody approved them: never run them, and never offer to.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<String>,
     /// The command that offers the step which the module names for this finding,
     /// when `ck` knows that step on this computer.
     #[serde(skip)]
@@ -292,6 +300,8 @@ impl Finding {
             evidence: serde_json::to_value(evidence)
                 .expect("findings use JSON-compatible evidence"),
             fix: None,
+            detail: None,
+            commands: Vec::new(),
             setup_command: None,
             subject: String::new(),
             check: "",

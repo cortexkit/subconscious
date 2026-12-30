@@ -1739,6 +1739,11 @@ pub fn install_component<S: ArtifactSource>(
 pub(super) struct InstalledPrograms(Vec<(PathBuf, String)>);
 
 impl InstalledPrograms {
+    #[cfg(test)]
+    pub(super) fn none() -> Self {
+        Self(Vec::new())
+    }
+
     pub(super) fn check_on_disk(&self) -> Result<(), String> {
         for (path, expected) in &self.0 {
             if super::install_journal::files::program_digest(path)?.as_ref() != Some(expected) {

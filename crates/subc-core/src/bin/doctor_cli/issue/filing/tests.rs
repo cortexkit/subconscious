@@ -158,6 +158,40 @@ fn doctor_issue_causes_project_only_module_and_code() {
 }
 
 #[test]
+fn doctor_issue_has_the_modules_detail_and_commands_once_and_unchanged() {
+    let scratch = ScratchDir::new("doctor-issue-module-text");
+    let data = scratch.path();
+    let mut program = program(data, "alpha");
+    let logs = Logs {
+        changed: AtomicBool::new(false),
+        reads: AtomicU32::new(0),
+    };
+    let detail = "The store can't be read.\nMove it aside to start again.";
+    let commands = ["ck module stop alpha", "ck module start alpha"];
+    let finding = program.check.findings()[0]
+        .clone()
+        .with_detail(detail)
+        .unwrap()
+        .with_commands(commands.map(String::from).to_vec())
+        .unwrap();
+    program.check = CheckOutput::new(vec![finding]).unwrap();
+    let targets = [(&program, manifest_for("alpha", ALPHA_TAIL))];
+    let public = prepare_preview(data, targets, &logs, "", |_| true).unwrap();
+    let context = report_context(data, Duration::ZERO).unwrap();
+    let id = ModuleId::new("alpha").unwrap();
+    let local = build_local_report(&context, &id, &program.check).unwrap();
+    for body in [public.targets[0].text.as_bytes(), &local] {
+        let report: Value = serde_json::from_slice(body).unwrap();
+        assert_eq!(report["findings"][0]["detail"], detail);
+        assert_eq!(report["findings"][0]["commands"], json!(commands));
+        let text = std::str::from_utf8(body).unwrap();
+        for part in ["Move it aside", commands[0], commands[1]] {
+            assert_eq!(text.matches(part).count(), 1, "{part}: {text}");
+        }
+    }
+}
+
+#[test]
 fn the_title_names_the_worst_finding_and_never_an_info_one() {
     let data = ScratchDir::new("ck-issue-title");
     let title = |rows: &[(&str, Severity)]| {

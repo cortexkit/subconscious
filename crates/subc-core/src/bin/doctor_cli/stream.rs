@@ -609,6 +609,13 @@ impl<'a, W: Write> Check<'a, W> {
         if let Some(causes) = &row.causes {
             finding["causes"] = json!(causes);
         }
+        if let Some(detail) = &row.detail {
+            finding["detail"] = json!(detail);
+        }
+        // Never in `next`: an app offers to run what stands there.
+        if !row.commands.is_empty() {
+            finding["commands"] = json!(row.commands);
+        }
         self.grouped("finding", json!({"group":group,"finding":finding}))
     }
 
@@ -983,6 +990,57 @@ mod tests {
             json!([{"label": "Enter its password", "command": "ck auth unlock"}])
         );
         assert!(first["fix"].is_null());
+    }
+
+    #[test]
+    fn doctor_stream_never_offers_to_run_what_a_module_suggests() {
+        let row = |id: &str, severity| {
+            let layer = Layer::ModuleProgram;
+            Finding::sample_observation(id, layer, severity, "vault", "The store", json!([]))
+        };
+        let detail = "The store can't be read.\nMove it aside to start again.";
+        let commands = ["ck module stop vault", "ck module start vault"];
+        let mut rows = vec![row("store.plain", Severity::Warning)];
+        for (id, severity) in [
+            ("store.damaged", Severity::Error),
+            ("store.old", Severity::Warning),
+            ("store.seen", Severity::Info),
+        ] {
+            let mut row = row(id, severity);
+            row.detail = Some(detail.into());
+            row.commands = commands.map(String::from).to_vec();
+            rows.push(row);
+        }
+        let module = ModuleCheck {
+            id: "vault".into(),
+            outcome: ModuleOutcome::Findings,
+            findings: rows.len(),
+            detail: None,
+            mode: None,
+        };
+        let mut bytes = Vec::new();
+        let mut events = Events::new(&mut bytes);
+        Check::new(&mut events, None, false, false)
+            .module(module, rows)
+            .unwrap();
+        let findings: Vec<_> = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|frame| frame["type"] == "finding")
+            .map(|mut frame| frame["finding"].take())
+            .collect();
+        assert_eq!(findings.len(), 4);
+        for finding in findings {
+            assert_eq!(finding["next"], json!([]), "{finding}");
+            if finding["id"] == "store.plain" {
+                assert!(finding.get("detail").is_none(), "{finding}");
+                assert!(finding.get("commands").is_none(), "{finding}");
+            } else {
+                assert_eq!(finding["detail"], detail);
+                assert_eq!(finding["commands"], json!(commands));
+            }
+        }
     }
 
     #[test]

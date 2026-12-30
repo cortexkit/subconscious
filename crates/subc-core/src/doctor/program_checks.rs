@@ -672,6 +672,8 @@ fn record(
                 .for_module(&id)
                 .with_module_causes(finding.causes());
                 row.fix = Some(finding.fix().clone());
+                row.detail = finding.detail().map(str::to_owned);
+                row.commands = finding.commands().to_vec();
                 row.setup_command = setup_steps::is_offered(&id, finding)
                     .then_some(subc_control::operator_prompt::SETUP_COMMAND);
                 pass.findings.push(row);

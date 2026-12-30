@@ -63,6 +63,8 @@ A module's "starting", "restarting" or "finishing work before it stops" is a pas
 
 For more detail on each finding, run `ck doctor --verbose`. For the whole report in a form scripts can read, run `ck doctor --json`.
 
+For a serious problem, a module can add a longer explanation and up to four commands. They stand below the problem, further to the right, under a line such as "Credential Vault suggests:". `ck` doesn't run these commands. Read them, and type them yourself if you agree. For smaller problems and notes, `ck doctor --verbose` shows them.
+
 ## Module checks
 
 Many modules come with their own check, which `ck doctor` runs. A module check can find problems inside the module and offer to repair them.

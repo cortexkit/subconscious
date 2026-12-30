@@ -254,6 +254,27 @@ fn doctor_stream_vectors_check() {
         )],
     );
 
+    let mut damaged = observation("store.damaged", S::Error, "The store is damaged");
+    damaged.detail = Some(
+        "The store can't be read, so nothing in it can be used.\nIf you have no backup, move it aside. The vault then starts with an empty one."
+            .into(),
+    );
+    damaged.commands = [
+        "ck module stop vault",
+        "mv ~/.local/share/cortexkit/vault/store.db ~/.local/share/cortexkit/vault/store.db.damaged",
+        "ck module start vault",
+    ]
+    .map(String::from)
+    .to_vec();
+    sample(
+        &mut suite,
+        "module-advice",
+        None,
+        1,
+        vec![],
+        vec![Module("vault", M::Findings, vec![damaged])],
+    );
+
     std::fs::write(&from_file, b"{}").unwrap();
     let Err(message) = from::read(&from_file) else {
         panic!("invalid fixture was accepted")

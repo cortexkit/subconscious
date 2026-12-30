@@ -1629,30 +1629,50 @@ pub(super) fn check_module_start(
     control: &mut activation::system::SystemControl<'_, impl CommandRunner>,
     validator: &mut impl Validator,
 ) -> Result<(), String> {
-    use super::super::{comeback::Verdict, conversion::REQUIRED_COMPONENTS};
-
-    let Some(programs) = steps
-        .installed_programs
-        .as_ref()
-        .filter(|_| !REQUIRED_COMPONENTS.contains(&component))
-    else {
+    if programs_that_may_stay_down(component, steps).is_none() {
         if needs_request {
             activation::replay(step, control)?;
         }
         return activation::wait_verified(step, control);
-    };
-    let module = component.module_id().expect("only modules are started");
+    }
     let started = validator.now();
     steps.start_observed_at = Some(started);
     if needs_request && !activation::request_activation(step, control)? {
         return Ok(());
     }
+    wait_for_optional_start(component, steps, started, validator, || {
+        control.observe_setup_start(step)
+    })
+}
+
+/// The programs this run installed, if CortexKit works without this part.
+fn programs_that_may_stay_down(
+    component: Component,
+    steps: &ComponentSteps,
+) -> Option<&components::InstalledPrograms> {
+    steps
+        .installed_programs
+        .as_ref()
+        .filter(|_| !super::super::conversion::REQUIRED_COMPONENTS.contains(&component))
+}
+
+fn wait_for_optional_start(
+    component: Component,
+    steps: &mut ComponentSteps,
+    started: std::time::Instant,
+    validator: &mut impl Validator,
+    mut observe: impl FnMut() -> Result<activation::SetupStart, String>,
+) -> Result<(), String> {
+    use super::super::comeback::Verdict;
+
+    let module = component.module_id().expect("only modules are started");
     let deadline = started + validation::MODULE_SETTLE_DEADLINE;
     let mut comeback = validation::comeback();
+    // Once another process answered for this part, only the expected program counts.
     let mut conflict = None;
     loop {
         let status = validation::module_status(validator, module);
-        let observation = match control.observe_setup_start(step) {
+        let observation = match observe() {
             Ok(activation::SetupStart::Verified) => return Ok(()),
             Ok(activation::SetupStart::Conflict(error)) => {
                 conflict = Some(error);
@@ -1670,7 +1690,9 @@ pub(super) fn check_module_start(
             && matches!(observation, Ok(true))
             && (verdict == down || now >= deadline && comeback.at_deadline() == down)
         {
-            programs.check_on_disk()?;
+            programs_that_may_stay_down(component, steps)
+                .ok_or("a part that CortexKit needs must start")?
+                .check_on_disk()?;
             steps.health_problem = Some(validation::HealthProblem::down(status.as_ref()));
             return Ok(());
         }

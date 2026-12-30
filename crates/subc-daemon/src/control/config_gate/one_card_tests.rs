@@ -621,6 +621,11 @@ async fn config_one_card_too_large_for_the_surface_waits_for_this_computer() {
         reason(&fixture).as_deref(),
         Some("approve this change in Alfonso on this computer")
     );
+    let status = fixture.owner.polled_status().unwrap();
+    assert_eq!(
+        status.pending_settings_card_code.as_deref(),
+        Some("only_this_computer")
+    );
     assert_eq!(read(&fixture, A), "{\"limit\":2}");
     // It doesn't hold up a change in another file.
     write(&fixture, B, "{\"limit\":2}");

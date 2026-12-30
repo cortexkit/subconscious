@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.119
+
+- Automations (`basal`) may hear that the matches of a mail rule have changed, from Service Connections and from Browser and Computer Use. It gets no stored events with it.
+- `ck-bus doctor check` reads the data folder if `cortexkit` is a link to another folder. Until now it ended without a report.
+
 ## 0.13.118
 
 - No change in behaviour: its dependencies are newer.

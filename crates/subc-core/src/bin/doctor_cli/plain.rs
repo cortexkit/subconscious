@@ -478,6 +478,8 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
     }
 
     match (finding.layer, finding.id.as_str()) {
+        (Layer::Install, "install.part_missing") => P::say(&finding.summary).run("ck setup"),
+        (Layer::Install, "install.setup_choices_unreadable") => P::say(&finding.summary),
         (Layer::Install, "install.binary_missing") => P::say(format!("This installation is missing {}", text("binary").unwrap_or("a required program"))).run(setup_command(text("component"))),
         (Layer::Install, "install.binary_changed") => P::say(format!("{} was changed after it was installed", text("binary").unwrap_or("An installed program"))).run(setup_command(text("component"))),
         (Layer::Install, "install.app_missing") => P::say(format!("The app of {} is missing, so it can't start", text("name").unwrap_or("a module"))).run(setup_command(text("component"))),

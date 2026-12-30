@@ -14,7 +14,8 @@ const SAVED_KEY: &str = "example-saved-key";
 #[path = "program_vectors_tests.rs"]
 mod programs;
 
-struct Presence(AtomicBool);
+/// Answers the system's question and keeps its last text.
+struct Presence(AtomicBool, std::sync::Mutex<String>);
 
 impl Presence {
     fn set(&self, approved: bool) {
@@ -29,9 +30,10 @@ impl OperatorProvider for Presence {
 
     fn prompt(
         &self,
-        _: &str,
+        text: &str,
         _: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
     ) -> ProviderResult {
+        text.clone_into(&mut self.1.lock().unwrap());
         if self.0.load(Ordering::Relaxed) {
             ProviderResult::Approved
         } else {
@@ -136,7 +138,7 @@ impl VectorRig {
         // The samples show each approval by itself. With this step, the service
         // would add a generation of its own after the one of `config.stamp`.
         capture.owner.project_carry_test.lock().unwrap().off = true;
-        let presence = Arc::new(Presence(AtomicBool::new(true)));
+        let presence = Arc::new(Presence(AtomicBool::new(true), Default::default()));
         handler
             .forwarding()
             .operator_confirms()

@@ -699,7 +699,7 @@ async fn join_times_out_waiting_for_the_report_and_can_resume() {
     assert!(out.ends_with("done\n") && err.is_empty());
 }
 
-const PARTED: &str = "Not joined: this computer and your other computers changed their shared lists separately. Nothing is lost, but this version of CortexKit can't join them again.";
+const PARTED: &str = "Not joined: this computer and your other computers changed their shared lists separately. Update Fonsos and Projects, then try again.";
 
 /// Both sides went on alone after a common beginning. No report comes then, however long
 /// the command waits. A computer that joined another hub earlier still shows that report.

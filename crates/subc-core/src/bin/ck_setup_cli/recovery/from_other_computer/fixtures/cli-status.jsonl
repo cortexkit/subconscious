@@ -1,0 +1,14 @@
+{"case":"setup_skip"}
+{"case":"receipt","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"waiting","expires_at_ms":45000}}
+{"case":"duplicate_request","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"waiting","expires_at_ms":45000}}
+{"case":"interrupted","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"interrupted","expires_at_ms":45000,"code":"recovery_transfer_interrupted"}}
+{"case":"cancelling","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"cancelled","expires_at_ms":45000}}
+{"case":"expired","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"expired","expires_at_ms":45000,"code":"recovery_transfer_expired"}}
+{"case":"lost_start_reply","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"waiting","expires_at_ms":45000}}
+{"case":"declined","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"declined","expires_at_ms":45000,"code":"recovery_transfer_declined"}}
+{"case":"failed","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"failed","expires_at_ms":45000,"code":"store_error"}}
+{"case":"requesting","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"requesting","expires_at_ms":45000}}
+{"case":"approved","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"approved","expires_at_ms":45000}}
+{"case":"committing","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"committing","expires_at_ms":45000}}
+{"case":"stored","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"stored","expires_at_ms":45000}}
+{"case":"unfinished","recovery_transfer":{"request_id":"22222222222222222222222222222222","state":"unfinished","expires_at_ms":45000,"code":"recovery_change_unfinished"}}

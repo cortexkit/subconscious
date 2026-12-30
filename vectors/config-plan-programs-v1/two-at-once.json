@@ -1,0 +1,145 @@
+{
+  "op": "config.plan",
+  "view": {
+    "base_revision": 1,
+    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "plan": {
+      "active_generations": {
+        "{\"module\":\"a\",\"project\":null}": 1,
+        "{\"module\":\"b\",\"project\":null}": 1,
+        "{\"module\":\"basal\",\"project\":null}": 1,
+        "{\"module\":\"c\",\"project\":null}": 1,
+        "{\"module\":\"d\",\"project\":null}": 1
+      },
+      "base_generation": 1,
+      "base_revision": 1,
+      "changeset": {
+        "affected_projects": [],
+        "apply_plan": {
+          "module_transitions": {
+            "basal": {
+              "deferred_live_fields": [],
+              "explanation": "The complete generation activates only after every required transition and readiness check finishes.",
+              "transition": "module_restart",
+              "waits_for_daemon_restart": false,
+              "waits_for_next_start": false,
+              "whole_generation": true
+            },
+            "my-weather": {
+              "deferred_live_fields": [],
+              "explanation": "The complete generation activates only after every required transition and readiness check finishes.",
+              "transition": "module_restart",
+              "waits_for_daemon_restart": false,
+              "waits_for_next_start": false,
+              "whole_generation": true
+            }
+          },
+          "operation": "change",
+          "review": {
+            "supervisor_reconcile": true
+          },
+          "rollback_to": null
+        },
+        "fields": [],
+        "launch_manifests": {
+          "basal": {
+            "origin": "other",
+            "program:/home/me/bin/ck-basal": {
+              "new": {
+                "kind": "value",
+                "value": {
+                  "file": {
+                    "device": "1",
+                    "inode": "1",
+                    "platform": "unix"
+                  },
+                  "length": 15,
+                  "path": "/home/me/bin/ck-basal",
+                  "raw": "sha256:b4d0aeaaa470fa77ba1d83786d0c90430b46dd45df2205a6a3f903c7ffe96e37"
+                }
+              },
+              "old": {
+                "kind": "value",
+                "value": {
+                  "file": {
+                    "device": "1",
+                    "inode": "1",
+                    "platform": "unix"
+                  },
+                  "length": 15,
+                  "path": "/home/me/bin/ck-basal",
+                  "raw": "sha256:56473951122c8845ea7f2c7e025116384b577f82762fad367d47efb8061fd527"
+                }
+              }
+            },
+            "program_changed_since_active": true
+          },
+          "my-weather": {
+            "entry": {
+              "new": {
+                "kind": "value",
+                "value": {
+                  "program": "/home/me/tools/weather",
+                  "registration_channel": true
+                }
+              },
+              "old": null
+            },
+            "origin": "other",
+            "program:/home/me/tools/weather": {
+              "new": {
+                "kind": "value",
+                "value": {
+                  "file": {
+                    "device": "1",
+                    "inode": "1",
+                    "platform": "unix"
+                  },
+                  "length": 11,
+                  "path": "/home/me/tools/weather",
+                  "raw": "sha256:7cf8f3021379b2033d448b5f544558344643e8f32a119fb345460edb474a94a0"
+                }
+              },
+              "old": null
+            }
+          }
+        },
+        "policy_changes": [
+          {
+            "new": {
+              "kind": "value",
+              "value": {
+                "modules": {
+                  "basal": {
+                    "program": "/home/me/bin/ck-basal",
+                    "registration_channel": true
+                  },
+                  "my-weather": {
+                    "program": "/home/me/tools/weather",
+                    "registration_channel": true
+                  }
+                },
+                "version": 1
+              }
+            },
+            "old": {
+              "kind": "value",
+              "value": {
+                "modules": {
+                  "basal": {
+                    "program": "/home/me/bin/ck-basal",
+                    "registration_channel": true
+                  }
+                },
+                "version": 1
+              }
+            },
+            "path": "subc.jsonc"
+          }
+        ]
+      },
+      "daemon_incarnation": "example-daemon"
+    },
+    "unstamped": false
+  }
+}

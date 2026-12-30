@@ -64,6 +64,7 @@ pub(super) struct Planned {
     /// Alfonso is on this computer, or this run installs it. It needs the setting,
     /// too, and not only commands that use saved keys.
     app: bool,
+    own_apps_only: bool,
     /// The module that knows whether packages are missing is there at the end.
     ask_module: bool,
     /// What that module said.
@@ -150,6 +151,7 @@ pub(super) fn plan(
         prompt,
         protection,
         app,
+        own_apps_only: super::installation_use::small(request),
         ask_module,
         needed: None,
     })
@@ -176,7 +178,14 @@ fn items(planned: &Planned, terminal: bool) -> Vec<Item> {
         } else {
             "Without this, nobody can confirm anything on this computer."
         };
-        let mut text = vec![format!("Before something important, such as pairing a phone, CortexKit asks for your own password. {without}")];
+        let important = if planned.own_apps_only {
+            "Before something important"
+        } else {
+            "Before something important, such as pairing a phone,"
+        };
+        let mut text = vec![format!(
+            "{important} CortexKit asks for your own password. {without}"
+        )];
         if rule.password_unknown {
             text.push(
                 if terminal {
@@ -369,6 +378,7 @@ fn look(prompt: Option<Missing>) -> Planned {
         prompt,
         protection: app_protection_state(app),
         app,
+        own_apps_only: false,
         ask_module: true,
         needed: setup_steps::find(),
     }
@@ -482,6 +492,7 @@ pub(super) fn before_pairing(session: &SetupSession) -> Option<String> {
         prompt: Some(missing()?),
         protection: Protection::On,
         app: false,
+        own_apps_only: false,
         ask_module: false,
         needed: None,
     };
@@ -1048,6 +1059,7 @@ mod tests {
                 Protection::On
             },
             app: alfonso,
+            own_apps_only: false,
             ask_module: true,
             needed: step.map(Needed::sample),
         }

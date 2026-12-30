@@ -184,6 +184,13 @@ impl Computer {
     }
 
     fn owner_with(&self, projects: Arc<dyn ProjectRegistry>) -> Arc<RuntimeOwner> {
+        let owner = self.owner_before_registrations(projects);
+        self.declare(&owner, 10, "aft", AFT);
+        self.declare(&owner, 11, "cerebellum", BROWSER);
+        owner
+    }
+
+    fn owner_before_registrations(&self, projects: Arc<dyn ProjectRegistry>) -> Arc<RuntimeOwner> {
         let owner = RuntimeOwner::new(
             "standard-installation".into(),
             ConfigStore::open_digest_only_for_tests(
@@ -197,10 +204,7 @@ impl Computer {
             },
         )
         .with_installation(Some(self.installation.clone()));
-        let owner = Arc::new(owner);
-        self.declare(&owner, 10, "aft", AFT);
-        self.declare(&owner, 11, "cerebellum", BROWSER);
-        owner
+        Arc::new(owner)
     }
 
     pub(in super::super) fn declare(
@@ -846,6 +850,19 @@ fn a_changed_setting_needs_the_review() {
     );
 }
 
+/// Until a module has run, the judge looks at the file that the module is going to
+/// declare: its own one where that exists, however the other one looks.
+#[test]
+fn the_file_of_a_module_that_hasnt_run_is_its_own_one_if_there_is_one() {
+    let computer = computer!(the_file_of_a_module_that_hasnt_run_is_its_own_one_if_there_is_one);
+    let owner = computer.owner();
+    computer.write_settings("insula", r#"{"send": true}"#);
+    computer.write_settings("insula.module", r#"{"send": true}"#);
+    let row = plan(&owner, PlanKind::Stamp).not_standard.remove(0);
+    assert_eq!(row.code, codes::SETTINGS_NOT_DECLARED);
+    assert!(row.file.unwrap().ends_with("insula.module.jsonc"));
+}
+
 /// The module of a plugin that is older than CortexKit leaves the plugin's
 /// settings file alone and declares no settings. Its file has no effect here, so
 /// it keeps nothing from going on. But that counts only from the module's own
@@ -953,6 +970,49 @@ fn values_that_only_open_has_need_the_review_also_as_built_in_ones() {
         &reach(r#"{"locked": {"value": 1, "line": "None"}}"#),
     );
     assert_eq!(plan(&owner, PlanKind::Stamp).standard, Some(true));
+}
+
+#[test]
+fn settings_protection_turns_on_with_only_the_parts_for_own_apps() {
+    let computer = computer!(settings_protection_turns_on_with_only_the_parts_for_own_apps);
+    let installed = [
+        "aft",
+        "magic-context",
+        "claustrum",
+        "fusiform",
+        "entorhinal",
+        "striatum",
+        "thalamus-harness",
+        "subc-mcp",
+        "ckbus",
+        "nats-server",
+        "nats-hub",
+    ];
+    computer.edit(|document| {
+        document["modules"]
+            .as_object_mut()
+            .unwrap()
+            .retain(|id, _| installed.contains(&id.as_str()));
+        document
+            .as_object_mut()
+            .unwrap()
+            .remove("reserved_capabilities");
+    });
+    for module in standard::MODULES
+        .iter()
+        .filter(|module| !installed.contains(&module.id))
+    {
+        for program in computer.programs(module) {
+            std::fs::remove_file(program).unwrap();
+        }
+    }
+    std::fs::remove_file(computer.settings_path("cerebellum")).unwrap();
+
+    let owner = computer.owner_before_registrations(Arc::new(NoProjects));
+    computer.declare(&owner, 10, "aft", AFT);
+    let view = plan(&owner, PlanKind::Stamp);
+    assert_eq!(view.standard, Some(true), "{:#?}", view.not_standard);
+    assert_eq!(turn_on(&owner).unwrap(), 1);
 }
 
 /// The MCP gateway runs the code of others, so it never counts as ours. Every

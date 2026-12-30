@@ -30,6 +30,7 @@ mod ck_help;
 mod ck_hub;
 mod ck_hub_setup;
 mod ck_module_restart;
+mod connect_cli;
 use ck_module_restart::{module_restart, module_swap};
 mod ck_rescan_text;
 mod ck_setup_cli;
@@ -46,7 +47,7 @@ mod config_cli;
 mod connection_choice;
 use catalog_text::catalog_readiness_text;
 use connection_choice::{discover_connection_file, fetch_supervised_roster};
-use management_route::open_management;
+use management_route::{open_management, open_target};
 pub(crate) mod doctor_cli;
 #[cfg(test)]
 use doctor_cli::{collect_daemon_triage, TRIAGE_LOG_MAX_BYTES};
@@ -58,6 +59,7 @@ mod inline_views;
 mod log_tail;
 mod machine_cli;
 mod management_route;
+mod mcp_cli;
 mod module_list_cli;
 mod module_status;
 mod quota_cli;
@@ -378,6 +380,12 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
     if let Command::App(action) = args.command {
         return app_cli::run(action, args.subc.as_deref(), json_output).await;
     }
+    if let Command::Mcp(action) = args.command {
+        return mcp_cli::run(action, args.subc.as_deref(), json_output).await;
+    }
+    if let Command::Connect(action) = args.command {
+        return connect_cli::run(action, args.subc.as_deref(), json_output).await;
+    }
 
     let connected = async {
         let resolved = discover_connection_file(args.subc.as_deref())?;
@@ -440,7 +448,7 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
 
     let result = match args.command {
         Command::Config(request) => config_cli::run(&mut client, request, json_output).await,
-        Command::Dashboard | Command::App(_) => unreachable!("handled before connecting"),
+        Command::Dashboard | Command::App(_) | Command::Mcp(_) | Command::Connect(_) => unreachable!("handled before connecting"),
         Command::Module(ModuleCommand::CheckScript { .. }) => unreachable!("handled before connecting"),
         Command::Module(ModuleCommand::List) => {
             module_list_cli::module_list(
@@ -1052,6 +1060,8 @@ struct CkArgs {
 }
 
 enum Command {
+    Mcp(mcp_cli::Action),
+    Connect(connect_cli::Action),
     DaemonAnnounceRestart,
     DaemonUpgradeInPlace,
     /// Prints the compile-time test-support state so integration tests reject a
@@ -4250,6 +4260,12 @@ fn setup_no_change_summary(
 
     let mut installed = setup::Component::ALL
         .into_iter()
+        .filter(|component| {
+            request
+                .installation_parts
+                .as_ref()
+                .is_none_or(|parts| parts.includes(*component))
+        })
         .filter(|component| *component != setup::Component::Core)
         .filter(|component| observed.component_state(*component) == setup::ComponentState::Correct)
         .map(|component| component.module_id().unwrap_or(component.label()))
@@ -4534,6 +4550,12 @@ fn parse_args(argv: impl IntoIterator<Item = OsString>) -> Result<CkArgs, CkErro
 }
 
 fn parse_command(domain: &str, tail: &[OsString]) -> Result<Command, CkError> {
+    if domain == "connect" {
+        return connect_cli::parse(tail).map(Command::Connect);
+    }
+    if domain == "disconnect" && connect_cli::OFFERED {
+        return connect_cli::parse_back(tail).map(Command::Connect);
+    }
     if !is_builtin_domain(domain) {
         return Ok(Command::External {
             domain: domain.to_string(),
@@ -4551,6 +4573,7 @@ fn parse_command(domain: &str, tail: &[OsString]) -> Result<Command, CkError> {
         "app" => app_cli::parse(tail),
         "hub" => ck_hub::parse(tail),
         "config" => config_cli::parse(tail),
+        "mcp" => mcp_cli::parse(tail),
         "stack" => stack_cli::parse(tail),
         // Reject retired domains here rather than searching PATH for their binaries.
         "policy-root" => Err(CkError::Usage(

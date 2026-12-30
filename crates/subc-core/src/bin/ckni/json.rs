@@ -38,6 +38,14 @@ pub(crate) enum JsonForm {
 pub(crate) fn json_form(command: &Command) -> JsonForm {
     match command {
         Command::Config(_) | Command::App(_) => JsonForm::Exempt,
+        Command::Connect(_) => JsonForm::Schema("ck.connect/v1"),
+        Command::Mcp(super::super::mcp_cli::Action::List) => JsonForm::Schema("ck.mcp.apps/v1"),
+        Command::Mcp(super::super::mcp_cli::Action::Change { replace: true, .. }) => {
+            JsonForm::Schema("ck.mcp.replace/v1")
+        }
+        Command::Mcp(super::super::mcp_cli::Action::Change { replace: false, .. }) => {
+            JsonForm::Schema("ck.mcp.give-back/v1")
+        }
         Command::Safety(safety_cli::Action::Show) => JsonForm::Schema("ck.safety.status/v1"),
         Command::Safety(safety_cli::Action::Set(_)) => JsonForm::Schema("ck.safety.set/v1"),
         Command::Stack(action) => match action {
@@ -76,7 +84,9 @@ pub(crate) fn json_form(command: &Command) -> JsonForm {
         Command::Hub(action) => match action {
             ck_hub::Action::Status => JsonForm::Schema("ck.hub.status/v1"),
             ck_hub::Action::Move { .. } => JsonForm::Schema("ck.hub.move/v1"),
-            ck_hub::Action::Join { .. } => JsonForm::Schema("ck.hub.join/v1"),
+            ck_hub::Action::Join { .. } | ck_hub::Action::ResumePermissions => {
+                JsonForm::Schema("ck.hub.join/v1")
+            }
             ck_hub::Action::CancelJoin => JsonForm::Schema("ck.hub.join.cancel/v1"),
         },
         Command::Quota { .. } => JsonForm::Schema("ck.quota/v1"),
@@ -135,6 +145,8 @@ impl JsonOutput {
                         | Command::UpgradeRecord(_)
                         | Command::Doctor(_)
                         | Command::Safety(_)
+                        | Command::Mcp(_)
+                        | Command::Connect(_)
                 )) {
             match json_form(command) {
                 JsonForm::Schema(schema) => Some(schema),
@@ -479,6 +491,26 @@ mod tests {
                 "setup operator-prompt",
                 PlainOutput::PipedText,
                 JsonForm::None("setup"),
+            ),
+            (
+                "connect",
+                PlainOutput::PipedText,
+                JsonForm::Schema("ck.connect/v1"),
+            ),
+            (
+                "mcp",
+                PlainOutput::PipedText,
+                JsonForm::Schema("ck.mcp.apps/v1"),
+            ),
+            (
+                "mcp replace claude-code files",
+                PlainOutput::PipedText,
+                JsonForm::Schema("ck.mcp.replace/v1"),
+            ),
+            (
+                "mcp give-back claude-code files",
+                PlainOutput::PipedText,
+                JsonForm::Schema("ck.mcp.give-back/v1"),
             ),
             (
                 "upgrade --check",

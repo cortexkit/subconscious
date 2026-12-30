@@ -29,7 +29,7 @@ This prints one line per computer, with its name and its state, under the headin
 | `needs to be paired again` | The computer left your account and came back. The line names the command that pairs it again. |
 | `removed from your account, no access here` | The computer was removed from your account. |
 | `needs attention: fenced` | The computer is held back and needs attention before it can continue. |
-| `… and your other computers changed their shared lists separately` | See [below](#computers-that-changed-their-shared-lists-separately). |
+| `Its shared list split from the main computer's` | Review the differences on the affected computer. See [below](#computers-that-changed-their-shared-lists-separately). |
 
 If this computer isn't connected to the hub, its line can say the reason instead, and what to do.
 
@@ -55,7 +55,7 @@ What happens:
 
 A computer that's already in the fleet must be awake and connected for the join to start. If it isn't, `ck` stops waiting after a few minutes and says so. This computer then uses the new hub already, but the join isn't finished. Run `ck hub join` again when the other computer is connected.
 
-If `ck` says that this computer and your other computers changed their shared lists separately, the join can't go on. See [below](#computers-that-changed-their-shared-lists-separately).
+If `ck` says that this computer and your other computers changed their shared lists separately, see [below](#computers-that-changed-their-shared-lists-separately).
 
 If `ck` stops waiting, it says the join carries on by itself. Run `ck hub status` to see its progress.
 
@@ -75,7 +75,9 @@ Older versions can forget the pending join without bringing back the message hub
 
 Your computers keep a shared list of Fonsos and projects, and its latest state is on the hub. If one computer goes on as its own hub for a while, for example because the hub can't be reached, both sides can change that list. Then the two lists have the same beginning and no longer fit together.
 
-When you connect such a computer again, `ck hub join` stops after a few seconds and says that this computer and your other computers changed their shared lists separately. `ck hub status` says the same in that computer's line. Nothing is lost: the Fonsos and projects of both sides stay where they are. But this version of CortexKit can't join the lists again, and trying again doesn't help.
+On the affected computer, run `ck hub join <main computer>` in a terminal. Look at what comes from each list and decide what to keep. `ck` asks about every removal separately before asking you to verify it's you. Your local files and folders stay untouched, and a copy of the list from before the join is kept. If an older version of Fonsos and Projects cannot compare the lists, update it first.
+
+If you stop watching after confirming, the join goes on. Run the same command again to see where it stands. When permissions stay paused, let the computers that are named reconnect. If you need to resume sooner on this computer, run `ck hub join --resume-permissions`. Review which computers are missing and the risk in the verification question: permission changes they hold may not have been checked yet.
 
 ## ck hub move
 
@@ -90,6 +92,24 @@ You can name this computer or a paired computer. Your computer asks you to appro
 `ck` waits up to 15 minutes for the move. To change that, add `--wait <minutes>`. If `ck` stops waiting, the move carries on by itself; run `ck hub status` to follow it. If the move can't finish because the new hub waits for a join that nobody can confirm, `ck` says so and names the command that goes back to the old hub.
 
 When the move is done, `ck` lists any computers that were offline. Those finish when they reconnect.
+
+## Which devices may approve here
+
+A paired phone or computer can answer CortexKit's questions for this computer once you allow it. To see the list, run:
+
+```sh
+ck config approvers
+```
+
+| The list says | What it means |
+| --- | --- |
+| may approve | Its answers count on this computer. |
+| waits for your permission | It asked, and its answers don't count yet. |
+| may not approve | You removed it. Its answers don't count. |
+
+To allow a device, run `ck config approvers allow <name>`. You verify that it's you on this computer. To take one off, run `ck config approvers remove <name>`; that asks nothing. You can allow a removed device again later. If two devices have the same name, use the ID from the list.
+
+If you lose a device, remove it here first. Then remove it from your account.
 
 ## Windows: message hub still in the Roaming folder
 

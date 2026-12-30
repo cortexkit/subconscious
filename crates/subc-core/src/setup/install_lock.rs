@@ -69,6 +69,7 @@ struct Held {
     _file: File,
     lock: PathBuf,
     holder: PathBuf,
+    sources: super::archive_source::Run,
 }
 
 /// The lock an applying command (`ck upgrade`, the app's upgrade) takes
@@ -237,6 +238,10 @@ impl InstallHold {
 }
 
 impl InstallLock {
+    pub(super) fn sources(&self) -> &super::archive_source::Run {
+        &self._held.sources
+    }
+
     pub(super) fn archive_cache(&self) -> super::archive_cache::ArchiveCache<'_> {
         super::archive_cache::ArchiveCache::new(
             self,
@@ -372,6 +377,7 @@ impl InstallLock {
                 _file: file,
                 lock: path,
                 holder,
+                sources: super::archive_source::Run::default(),
             }),
         })
     }

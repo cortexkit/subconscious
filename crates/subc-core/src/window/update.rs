@@ -32,6 +32,8 @@ pub struct UpdateMetadata {
     /// Stable component labels from the update plan, not display names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) parts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) kept_app: Option<KeptApp>,
     #[serde(default)]
     pub health: BTreeMap<String, Observation>,
     /// The modules that didn't run or reported a failure before the update. `None`
@@ -60,6 +62,13 @@ pub struct UpdateMetadata {
     /// One-based sidecar changes restored by undo. Legacy steps also have journal marks.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub undo_done: BTreeSet<usize>,
+}
+
+/// A version this update downloaded for placement outside the update itself.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct KeptApp {
+    pub(crate) version: String,
+    pub(crate) archive_sha256: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -246,6 +255,7 @@ impl UpdateMetadata {
             unbacked_committed: false,
             modules: Vec::new(),
             parts: Vec::new(),
+            kept_app: None,
             health: BTreeMap::new(),
             down_before: None,
             not_ready_before: BTreeSet::new(),

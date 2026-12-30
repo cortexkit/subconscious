@@ -215,12 +215,8 @@ async fn approver_phone_holds_a_yes_until_an_interactive_local_yes_or_no() {
                 ConsentResponse::new(&card, ConsentDecision::Declined),
             );
             assert!(apply.await.unwrap().is_err());
-            assert!(!fixture
-                .owner
-                .read_approvers()
-                .unwrap()
-                .keys
-                .contains_key(&fingerprint));
+            let listed = fixture.owner.read_approvers().unwrap();
+            assert!(listed.keys[&fingerprint].removed_ms.is_some());
         }
         fixture.stop().await;
     }

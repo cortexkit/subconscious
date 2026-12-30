@@ -60,6 +60,9 @@ fn may_ask(command: &Command) -> bool {
         Command::Config(
             config_cli::Action::Protect { .. } | config_cli::Action::ApproveProgram { .. },
         ) => true,
+        Command::Config(config_cli::Action::Approvers { decision }) => {
+            matches!(decision, Some((true, _)))
+        }
         Command::Config(config_cli::Action::Ask(request)) => matches!(
             request,
             ConfigControlRequest::Apply { .. }
@@ -70,6 +73,8 @@ fn may_ask(command: &Command) -> bool {
                 | ConfigControlRequest::PlaceProgram { .. }
         ),
         Command::Safety(action) => matches!(action, safety_cli::Action::Set(_)),
+        Command::Mcp(action) => matches!(action, super::mcp_cli::Action::Change { .. }),
+        Command::Connect(_) => false,
         Command::App(action) => matches!(
             action,
             app_cli::Action::Open(_) | app_cli::Action::Trust(_) | app_cli::Action::Untrust(_)

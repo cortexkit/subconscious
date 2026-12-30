@@ -49,6 +49,8 @@ Some company networks let programs reach the internet only through a proxy. `ck 
 2. The proxy in CortexKit's settings.
 3. On macOS and Windows, the proxy in the system's network settings.
 
+Allow `cortexkit.io` for the release list and files. Allow `github.com` and `release-assets.githubusercontent.com` as a second way to get the files.
+
 CortexKit's parts, such as the one that talks to your AI provider, don't start from your terminal. They don't know its variables, and some of them may not use the proxy in the system's network settings either. So save the proxy in CortexKit's settings.
 
 ### Save the proxy for CortexKit

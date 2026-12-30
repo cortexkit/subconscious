@@ -14,7 +14,7 @@ use subc_os::{open_regular_nofollow, retained_file_identity, OpenRegularError};
 use super::{
     file_modes,
     install_lock::{self, InstallHold, InstallLock},
-    presentation, release_index,
+    presentation,
 };
 
 const FOLDER: &str = "release-archives";
@@ -28,6 +28,10 @@ pub(super) struct ArchiveCache<'a> {
 }
 
 impl<'a> ArchiveCache<'a> {
+    pub(super) fn sources(&self) -> &super::archive_source::Run {
+        self._lock.sources()
+    }
+
     pub(super) fn new(lock: &'a InstallLock, root: &Path) -> Self {
         Self {
             folder: root.join(FOLDER),
@@ -220,11 +224,11 @@ pub(super) fn upgrade_lock() -> Option<InstallLock> {
 /// at their point of use. Verify here too, before adding a new cache entry.
 pub(super) fn download(
     cache: Option<&ArchiveCache<'_>>,
-    url: &str,
+    addresses: super::archive_source::Addresses<'_>,
     digest: &str,
     destination: &Path,
-) -> Result<(), String> {
-    if super::upgrade_prefetch::take(url, destination) {
+) -> Result<(), super::archive_source::FileError> {
+    if super::upgrade_prefetch::take(digest, destination) {
         return Ok(());
     }
     if let Some(cache) = cache {
@@ -232,11 +236,11 @@ pub(super) fn download(
             return Ok(());
         }
     }
-    release_index::download(url, destination)?;
+    let local = super::archive_source::Run::default();
+    let sources = cache.map_or(&local, ArchiveCache::sources);
+    super::archive_source::download_watched(sources, addresses, digest, destination)?;
     if let Some(cache) = cache {
-        if super::upgrade_assets::sha256_file(destination).is_ok_and(|actual| actual == digest) {
-            cache.keep(destination, digest);
-        }
+        cache.keep(destination, digest);
     }
     Ok(())
 }

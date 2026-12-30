@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod app_pipe;
+mod app_tool_groups;
 mod catalog_feed;
 mod connecting;
 mod connection_publish;
@@ -1313,6 +1314,7 @@ struct ForwardBinding {
     module_id: String,
     /// Whether the provider declares `MCP_CONVERSATION_BINDING_CAPABILITY`.
     conversation_binding: bool,
+    tools_not_offered: Arc<[String]>,
 }
 
 #[derive(Debug, Clone)]
@@ -1326,6 +1328,7 @@ struct DesiredProvider {
     /// Whether the catalog entry declares `MCP_CONVERSATION_BINDING_CAPABILITY`.
     conversation_binding: bool,
     tools: Vec<DesiredTool>,
+    tools_not_offered: Arc<[String]>,
 }
 
 #[derive(Debug, Clone)]
@@ -1985,6 +1988,12 @@ async fn handle_shim_connection(
     .await?;
 
     let attached = attach_session(&subc, &hello, config?).await?;
+    let _outside = attached
+        .state
+        .read_config()
+        .effective
+        .uses_outside_app_baseline()
+        .then(|| subc.settings.outside_session(&hello.harness));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let reconcile_gate = Arc::new(Mutex::new(()));
     let prompt_routes: Arc<dyn PromptRouteClient> = Arc::new(SubcPromptRouteClient::new(
@@ -2053,16 +2062,19 @@ async fn handle_shim_connection(
 async fn attach_session(
     subc: &SubcClient,
     hello: &ShimHello,
-    config: ConfigSnapshot,
+    mut config: ConfigSnapshot,
 ) -> Result<AttachedSession> {
-    let catalog = catalog_list(subc).await?;
-    let desired = desired_session_from_catalog(&config.effective, &catalog.modules)?;
     let identity = BindIdentity::new(hello.harness.clone(), bind_session_from_hello(hello)?);
 
     let gateway_owned = hello
         .instance_token
         .as_deref()
         .is_some_and(valid_instance_token);
+    if gateway_owned {
+        config.effective.keep_managed_tools();
+    }
+    let catalog = catalog_list(subc).await?;
+    let desired = desired_session_from_catalog(&config.effective, &catalog.modules)?;
     tracing::info!(session = %identity.session, owner = if gateway_owned { "gateway" } else { "subc-mcp" }, "MCP session owner selected");
     // Not the bind session: all connections of a launch have the same instance token.
     let mut relay_session = RelaySession::new(hello.shim_session_id.clone());
@@ -2446,7 +2458,7 @@ fn desired_session_from_catalog(
         }
 
         let mut tools = Vec::new();
-        for tool in manifest_tools {
+        for tool in &manifest_tools {
             if let Err(message) = validate_mcp_name_component("tool name", &tool.name) {
                 tracing::debug!(
                     "skipping tool '{}.{}': manifest name is not MCP-safe: {message}",
@@ -2495,13 +2507,13 @@ fn desired_session_from_catalog(
                 continue;
             }
 
-            let description = tool_description(config, &entry.module_id, &tool, &exposed_name);
+            let description = tool_description(config, &entry.module_id, tool, &exposed_name);
             let mut exposed_manifest = tool.clone();
             exposed_manifest.name = exposed_name;
             let upfront = config.tool_upfront(&entry.module_id, &tool.name);
             tools.push(DesiredTool {
                 mode: config.tool_mode(&entry.module_id, &tool.name),
-                bare_tool: tool,
+                bare_tool: tool.clone(),
                 exposed_tool: ExposedTool {
                     manifest: exposed_manifest,
                     description,
@@ -2517,6 +2529,7 @@ fn desired_session_from_catalog(
         providers.push(DesiredProvider {
             module_id: entry.module_id.clone(),
             conversation_binding: declares_conversation_binding(entry),
+            tools_not_offered: session_bindings::not_offered(&manifest_tools, &tools),
             tools,
         });
     }
@@ -2558,6 +2571,7 @@ fn session_inner_from_desired(
                     bare_tool_name: desired_tool.bare_tool.name,
                     module_id: provider.module_id.clone(),
                     conversation_binding: provider.conversation_binding,
+                    tools_not_offered: Arc::clone(&provider.tools_not_offered),
                 }),
                 ToolMode::AckOnly => ToolBinding::ack_only(
                     &provider.module_id,
@@ -2865,12 +2879,15 @@ async fn refresh_policy_if_changed(
         return Ok(None);
     }
 
-    let Some(next_config) = subc
+    let Some(mut next_config) = subc
         .settings
         .snapshot(snapshot.project_id.as_deref(), &state.identity.harness)
     else {
         return Ok(None);
     };
+    if !snapshot.effective.uses_outside_app_baseline() {
+        next_config.effective.keep_managed_tools();
+    }
     if snapshot.effective == next_config.effective {
         return Ok(None);
     }
@@ -3791,46 +3808,6 @@ struct SubcMcpServer {
     tasks: Tasks,
 }
 
-/// The tool-call request body the gateway sends on a route is the shared
-/// wire type; `name` is the provider's bare manifest tool name and
-/// `arguments` the exact MCP request object. `Tool.schema` in the manifest is
-/// the agent-facing schema the provider accepts; the gateway never translates
-/// arguments. The gateway mints no `tool_call_id` of its own: the host's
-/// request id is the host's, and correlating it would claim an identity the
-/// gateway cannot vouch for across reconnects.
-fn route_tool_call_request(
-    name: String,
-    arguments: JsonObject,
-    progress_token: Option<ProgressToken>,
-) -> std::result::Result<ToolCallRequest, ErrorData> {
-    let progress_token = progress_token
-        .map(serde_json::to_value)
-        .transpose()
-        .map_err(mcp_internal_error)?;
-    Ok(ToolCallRequest {
-        name,
-        arguments: serde_json::Value::Object(arguments),
-        tool_call_id: None,
-        progress_token,
-        // The gateway sends no call key: any key it minted for a host's call
-        // would be its own invention, which it cannot keep stable across
-        // reconnects (the same reason it mints no tool_call_id).
-        call_key: None,
-        // Nor a schema pin: the gateway does not know which schema version
-        // the host built the arguments against.
-        schema_pin: None,
-        // The MCP host supplies no session preset; the provider must decide
-        // explicitly what an absent preset gets.
-        preset: None,
-        // Nor an origin: the gateway is not relaying for another caller; the
-        // host it serves is the caller.
-        origin: None,
-        // Nor output refs: only an llm-runner resolves an agent's references
-        // to earlier tool output, and the gateway is not one.
-        output_refs: None,
-    })
-}
-
 /// Magic-context mutation tools whose module-side replay ledger dedups on a
 /// shim-supplied `command_id` argument. Only these tools get the injected id:
 /// other providers' tools must receive their arguments untouched because their
@@ -4682,12 +4659,7 @@ impl SubcMcpServer {
         };
         let route = route_use.handle;
         let progress_token = context.meta.get_progress_token();
-        let body = route_tool_call_request(
-            binding.bare_tool_name.clone(),
-            arguments,
-            progress_token.clone(),
-        )?;
-        let body = serde_json::to_vec(&body).map_err(mcp_internal_error)?;
+        let body = binding.call_body(arguments, progress_token.clone())?;
         let corr = self.subc.next_corr().map_err(mcp_internal_error)?;
         // A handle that is still valid here belongs to this connection.
         let connection = match self.subc.connection_for_route(route) {
@@ -7183,6 +7155,7 @@ mod tests {
             bare_tool_name: "read".to_owned(),
             module_id: "aft".to_owned(),
             conversation_binding: false,
+            tools_not_offered: Arc::default(),
         };
         let acks = Arc::new(AtomicU64::new(0));
         let mut inner = test_session_inner(
@@ -7271,6 +7244,7 @@ mod tests {
                     bare_tool_name: "read".to_owned(),
                     module_id: "aft".to_owned(),
                     conversation_binding: false,
+                    tools_not_offered: Arc::default(),
                 }),
             )]),
         )));
@@ -7332,6 +7306,7 @@ mod tests {
                     module_id: "test-provider".to_owned(),
                     conversation_binding: false,
                     tools,
+                    tools_not_offered: Arc::default(),
                 }],
             }
         }
@@ -8277,6 +8252,7 @@ mod tests {
             bare_tool_name: "ctx_reduce".to_owned(),
             module_id: "magic-context".to_owned(),
             conversation_binding,
+            tools_not_offered: Arc::default(),
         }
     }
 

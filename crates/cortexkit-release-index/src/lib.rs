@@ -143,6 +143,9 @@ fn target_for(os: &str, process_arch: &str, mac_has_arm64: bool) -> Option<&'sta
 #[derive(Clone, Debug, Deserialize)]
 pub struct IndexAsset {
     pub url: String,
+    /// Alternate location for the archive identified by `sha256`.
+    #[serde(default)]
+    pub source_url: Option<String>,
     pub sha256: String,
     #[serde(default)]
     pub bytes: u64,

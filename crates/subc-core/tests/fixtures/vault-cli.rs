@@ -65,7 +65,23 @@ pub fn main() {
                 fs::write(path, b"fixture vault key").unwrap();
             }
         }
-        Some("grant") => println!("already granted (no change)"),
+        Some("key") if args.get(1).is_some_and(|verb| verb == "status") => {
+            let Some(status) = std::env::var_os("CK_TEST_VAULT_KEY_STATUS") else {
+                std::process::exit(2);
+            };
+            if args.iter().any(|arg| arg == "--json") {
+                println!("{}", status.to_string_lossy());
+            } else {
+                println!("The system key store could not be opened.");
+            }
+        }
+        Some("grant") => {
+            if std::env::var_os("CK_TEST_VAULT_REFUSE_GRANT").is_some() {
+                eprintln!("The system key store could not be opened.");
+                std::process::exit(4);
+            }
+            println!("already granted (no change)");
+        }
         Some("list") => {
             let credentials = [SIGNER_ID, SYSACCOUNT_ID, ACCOUNT_ID, "signing:msgsig"]
                 .map(|id| json!({"id": id, "state": "active"}));

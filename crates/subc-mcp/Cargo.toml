@@ -1,6 +1,6 @@
 [package]
 name = "subc-mcp"
-version = "0.2.72"
+version = "0.2.73"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -24,12 +24,12 @@ ryu-js = "1"
 rmcp = { version = "3.8", default-features = false, features = ["server", "transport-async-rw"] }
 cortexkit-paths = "0.1.1"
 cortexkit-store-types = "0.2.3"
-subc-client-rs = { path = "../subc-client-rs", version = "0.52.46" }
-subc-control = { path = "../subc-control", version = "0.52.38" }
-subc-jsonc = { path = "../subc-jsonc", version = "0.1.8" }
+subc-client-rs = { path = "../subc-client-rs", version = "0.52.47" }
+subc-control = { path = "../subc-control", version = "0.52.39" }
+subc-jsonc = { path = "../subc-jsonc", version = "0.1.9" }
 subc-os = { path = "../subc-os", version = "0.1.103" }
-subc-protocol = { path = "../subc-protocol", version = "0.40.29" }
-subc-transport = { path = "../subc-transport", version = "0.20.6" }
+subc-protocol = { path = "../subc-protocol", version = "0.40.30" }
+subc-transport = { path = "../subc-transport", version = "0.20.7" }
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "io-util", "io-std", "sync", "time", "process"] }
 
 [build-dependencies]
@@ -40,7 +40,7 @@ cortexkit-windows-program-info = "0.1"
 cortexkit-doctor-conformance = "=0.7.8"
 cortexkit-test-support = "0.1.3"
 rmcp = { version = "3.8", default-features = false, features = ["client", "transport-async-rw"] }
-subc-config = { path = "../subc-config", version = "0.2.20" }
-subc-daemon = { path = "../subc-daemon", version = "0.83.0", features = ["dev-desktop-approval", "test-support"] }
+subc-config = { path = "../subc-config", version = "0.2.21" }
+subc-daemon = { path = "../subc-daemon", version = "0.84.0", features = ["dev-desktop-approval", "test-support"] }
 # test-util: the catalog feed's tests run on tokio's paused clock.
 tokio = { version = "1", features = ["test-util"] }

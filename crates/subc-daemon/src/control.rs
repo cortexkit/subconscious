@@ -1082,6 +1082,8 @@ impl ControlHandler {
                 // A standalone body, outside the client control enum, that
                 // stops a module and so needs approval like the enum's stops.
                 || serde_json::from_slice::<SupervisorStopForUpdateRequest>(&frame.body).is_ok()
+                || matches!(serde_json::from_slice::<subc_control::approver::ApproverRequest>(&frame.body),
+                    Ok(subc_control::approver::ApproverRequest::Decide { allow: true, .. }))
                 || serde_json::from_slice::<ControlOpProbe>(&frame.body).is_ok_and(|probe| probe.op == ops::RESTORE_BEGIN))
     }
 
@@ -1498,6 +1500,11 @@ impl ControlHandler {
                 }
                 if let Some(probe) = op.as_ref().filter(|probe| restore::is_op(&probe.op)) {
                     return Box::pin(self.handle_restore(ctx, frame, &probe.op)).await;
+                }
+                if op.as_ref().is_some_and(|probe| {
+                    advertised_ops::APPROVER_CLIENT_OPS.contains(&probe.op.as_str())
+                }) {
+                    return Box::pin(self.handle_client_approver(ctx.connection_id, frame)).await;
                 }
                 if let Some(probe) = op.as_ref().filter(|probe| machine::is_op(&probe.op)) {
                     return Box::pin(self.handle_machine(ctx, frame, &probe.op)).await;

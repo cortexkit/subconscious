@@ -135,9 +135,9 @@ fn waiting_app_is_deleted_only_with_the_update_that_kept_it() {
         &Outcome::Waiting("1.3.0".into(), StillWaiting::AppRunning),
         "ab",
     );
-    discard_since(&root, 101);
+    assert!(undo_update(&root, 101, None).is_none());
     assert!(find(&root).is_some() && last_result(&root).is_some());
-    discard_since(&root, 100);
+    assert!(undo_update(&root, 100, None).is_none());
     assert!(find(&root).is_none() && last_result(&root).is_none());
     assert!(!records::folder(&root).exists());
 }

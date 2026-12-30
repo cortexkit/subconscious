@@ -1,6 +1,9 @@
 use super::*;
 use serde_json::{json, Value};
 
+#[cfg(all(feature = "test-support", any(unix, windows)))]
+mod client;
+
 #[cfg(feature = "test-support")]
 use crate::{
     config_gate::{
@@ -30,6 +33,22 @@ async fn call(
     connection: ConnectionId,
     body: Value,
 ) -> Result<Value, String> {
+    let response = call_frame(handler, connection, 0, body).await;
+    let body: Value = serde_json::from_slice(&response.body).unwrap();
+    if response.header.ty == FrameType::Error {
+        Err(body["code"].as_str().unwrap().to_owned())
+    } else {
+        assert_eq!(response.header.ty, FrameType::Response);
+        Ok(body)
+    }
+}
+
+async fn call_frame(
+    handler: &ControlHandler,
+    connection: ConnectionId,
+    channel: u16,
+    body: Value,
+) -> Frame {
     let (tx, _rx) = tokio::sync::mpsc::channel(4);
     let ctx = RouteCtx {
         connection_id: connection,
@@ -38,8 +57,8 @@ async fn call(
     let request = Frame::build(
         FrameType::Request,
         control_flags(),
-        0,
-        0,
+        channel,
+        u32::from(channel != 0),
         7,
         serde_json::to_vec(&body).unwrap(),
     )
@@ -48,14 +67,8 @@ async fn call(
         .handle_control_frame_ingress(&ctx, request, None, false)
         .await
         .unwrap();
-    assert_eq!(frames.len(), 1);
-    let body: Value = serde_json::from_slice(&frames[0].body).unwrap();
-    if frames[0].header.ty == FrameType::Error {
-        Err(body["code"].as_str().unwrap().to_owned())
-    } else {
-        assert_eq!(frames[0].header.ty, FrameType::Response);
-        Ok(body)
-    }
+    let [response]: [Frame; 1] = frames.try_into().expect("one terminal response");
+    response
 }
 
 #[tokio::test]
@@ -406,27 +419,29 @@ async fn approver_read_matches_take_over_and_notices_follow_waiting_key_decision
 
         settle_waiting(&fixture, &no, false).await;
         let only_yes = fixture.read_after(&taken).await;
-        assert_eq!(
-            only_yes.keys,
-            [ListedKey::new(
-                yes.clone(),
-                ApproverKind::Local,
-                ListedState::Taken
-            )]
-        );
+        let mut refused = ListedKey::new(no.clone(), ApproverKind::Local, ListedState::Waits);
+        refused.removed = true;
+        let mut listed = vec![
+            ListedKey::new(yes.clone(), ApproverKind::Local, ListedState::Taken),
+            refused,
+        ];
+        listed.sort_by(|a, b| a.key.cmp(&b.key));
+        assert_eq!(only_yes.keys, listed);
         if capable {
             fixture.notice(&only_yes).await;
         } else {
             fixture.quiet();
         }
 
-        assert_eq!(
-            fixture
-                .call(json!(EndRequest::new(EndWhat::Key(yes))))
-                .await
-                .unwrap()["removed"],
-            1
-        );
+        for key in [yes, no] {
+            assert_eq!(
+                fixture
+                    .call(json!(EndRequest::new(EndWhat::Key(key))))
+                    .await
+                    .unwrap()["removed"],
+                1
+            );
+        }
         assert_eq!(fixture.read_after(&only_yes).await, empty);
         fixture.quiet();
     }

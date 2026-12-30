@@ -664,6 +664,50 @@ async fn a_restore_question_without_an_answer_ends_at_its_timeout() {
 }
 
 #[tokio::test]
+async fn approver_client_calls_channel_zero_and_does_not_repeat_a_decision() {
+    let (consumer, mut rx) = fake_consumer();
+    let caller = consumer.clone();
+    let call = tokio::spawn(async move { caller.approver_list().await });
+    let request = rx.recv().await.unwrap();
+    assert_eq!(request.frame.header.channel, 0);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&request.frame.body).unwrap(),
+        json!({"op":"approver.list"})
+    );
+    answer(&consumer, request, FrameType::Response, json!({
+        "op":"approver.list", "revision":"sample", "keys":[{"id":"entry", "device":{"id":"device"}, "state":"waiting"}]
+    })).await;
+    let list = call.await.unwrap().unwrap();
+    let caller = consumer.clone();
+    let call = tokio::spawn(async move {
+        caller
+            .approver_decide(&list.keys[0].id, true, &list.revision)
+            .await
+    });
+    let request = rx.recv().await.unwrap();
+    assert_eq!(request.frame.header.channel, 0);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&request.frame.body).unwrap(),
+        json!({"op":"approver.decide", "id":"entry", "allow":true, "revision":"sample"})
+    );
+    answer(
+        &consumer,
+        request,
+        FrameType::Error,
+        json!({"code":"approver_revision_old", "message":"Read the list again."}),
+    )
+    .await;
+    assert_eq!(
+        call.await.unwrap().unwrap_err().code(),
+        Some("approver_revision_old")
+    );
+    assert!(matches!(
+        rx.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+#[tokio::test]
 async fn an_app_reads_and_changes_a_restore_and_never_sends_a_change_twice() {
     let status = json!({"op": "restore.status", "recent": [], "from_later": 1});
     let (consumer, mut rx) = fake_consumer();

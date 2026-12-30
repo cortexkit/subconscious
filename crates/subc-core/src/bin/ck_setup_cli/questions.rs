@@ -4,6 +4,7 @@ pub(super) struct FollowUps {
     pub(super) computers: bool,
     pub(super) recovery_key: bool,
     pub(super) models: bool,
+    pub(super) speech: bool,
     pub(super) pending_search_models: bool,
 }
 
@@ -14,6 +15,7 @@ impl FollowUps {
     pub(super) fn for_request(request: &SetupRequest, installed: bool, left: &[LeftOver]) -> Self {
         let all = !installed || request.optional_components.is_empty();
         let named = |part| request.optional_components.contains(&part);
+        let models = all || named(Component::Synapse);
         Self {
             computers: all || named(Component::Callosum) || named(Component::Account),
             recovery_key: all
@@ -21,7 +23,8 @@ impl FollowUps {
                 || left
                     .iter()
                     .any(|item| matches!(item, LeftOver::NoVault | LeftOver::RecoveryKey(_))),
-            models: all || named(Component::Synapse),
+            models,
+            speech: models && !super::installation_use::small(request),
             pending_search_models: left
                 .iter()
                 .any(|item| matches!(item, LeftOver::SearchModels | LeftOver::RankingModel)),

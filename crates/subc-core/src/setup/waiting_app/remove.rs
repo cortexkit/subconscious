@@ -3,6 +3,8 @@
 
 use std::{path::Path, time::Duration};
 
+use crate::window::update::KeptApp;
+
 use super::{
     super::{
         desktop::Place,
@@ -76,6 +78,49 @@ pub(crate) fn remove_alone(root: &Path, version: &str, wait: Duration) -> Result
         ));
     }
     Ok(Removal::Removed)
+}
+
+#[derive(Debug)]
+pub(crate) enum UndoApp {
+    Removed(String),
+    Unchanged(String),
+}
+
+/// Undo already holds the install lock. Leave a download from another update alone.
+pub(crate) fn undo_update(root: &Path, began_ms: u64, kept: Option<&KeptApp>) -> Option<UndoApp> {
+    let waiting = find(root).filter(|waiting| {
+        waiting.record.verified_at_ms >= Some(began_ms)
+            && kept.is_none_or(|app| {
+                app.version == waiting.record.version
+                    && app.archive_sha256 == waiting.record.archive_sha256
+            })
+    });
+    if waiting.is_some() {
+        discard(root);
+        forget_result(root);
+    }
+    // Older records don't say which version they brought. Preserve their removal
+    // behavior, but don't infer what happened to the app from a timestamp alone.
+    let kept = kept?;
+    let installed = (|| {
+        let inventory = Inventory::load_snapshot(
+            root.join("installer-manifest.json"),
+            &PlatformObservation::current().to_string(),
+        )
+        .ok()?;
+        let app = Place::from_env().ok()?.app;
+        let archive = upgrade::inventory_string(&inventory, &app, "archive_sha256")?;
+        (archive == kept.archive_sha256)
+            .then(|| upgrade::inventory_string(&inventory, &app, "version"))
+            .flatten()
+    })();
+    if let Some(version) = installed {
+        Some(UndoApp::Unchanged(version))
+    } else if waiting.is_some() && find(root).is_none() {
+        Some(UndoApp::Removed(kept.version.clone()))
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

@@ -26,7 +26,7 @@ pub use screen::{
 };
 pub(super) use stream::OPERATOR_PROMPT;
 pub use stream::{
-    plain, write_first_download, RecoveryStop, SecretWords, SetupStream, StreamQuestion,
+    plain, write_first_download, MapChoices, RecoveryStop, SecretWords, SetupStream, StreamQuestion,
 };
 pub(in crate::setup) use stream::{sorted, technical_detail};
 pub(crate) use waiting::{waiting, Wait};

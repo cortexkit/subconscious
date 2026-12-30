@@ -45,7 +45,7 @@ pub(super) fn text(reply: &Value) -> Option<String> {
     if let Some(keys) = status.approvers.as_ref().filter(|keys| keys.waiting > 0) {
         let _ = writeln!(
             text,
-            "Approval keys waiting for permission: {}.",
+            "Approval keys waiting for permission: {}. See them with ck config approvers.",
             keys.waiting
         );
     }
@@ -409,9 +409,9 @@ mod tests {
                 status["approvers"] = json!({"taken": 1, "waiting": waiting});
             })
         };
-        assert!(text(&status(2))
-            .unwrap()
-            .contains("Approval keys waiting for permission: 2.\n"));
+        assert!(text(&status(2)).unwrap().contains(
+            "Approval keys waiting for permission: 2. See them with ck config approvers.\n"
+        ));
         assert!(!text(&status(0)).unwrap().contains("Approval keys"));
     }
 }

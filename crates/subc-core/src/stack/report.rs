@@ -293,6 +293,7 @@ fn unfinished_causes(item: &LeftOver, vault_causes: &[Value]) -> Vec<Value> {
         },
         LeftOver::SearchModels => hub::UNFINISHED_SEARCH_MODELS,
         LeftOver::RankingModel => hub::UNFINISHED_RANKING_MODEL,
+        LeftOver::MissingPart(_) => return Vec::new(),
     };
     let origin = if matches!(item, LeftOver::VaultLocked | LeftOver::VaultClosed(_)) {
         vault_causes.to_vec()

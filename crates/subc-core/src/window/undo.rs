@@ -20,7 +20,7 @@ use crate::{
         install_journal::Journal,
         path_for_people,
         runtime::RuntimePlatform,
-        waiting_app::{self, Removal},
+        waiting_app::{self, Removal, UndoApp},
     },
 };
 
@@ -72,6 +72,8 @@ pub(super) struct Confirmed {
     pub(super) question: String,
     /// Whether the person proved that it's them, or only said yes.
     pub(super) verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) own_apps: Option<setup::own_apps::BackSummary>,
 }
 
 impl Confirmed {
@@ -93,6 +95,7 @@ impl Confirmed {
 pub struct UndoRequest {
     request: Request,
     connection: Option<PathBuf>,
+    own_apps: Option<setup::own_apps::BackSummary>,
 }
 
 /// How far that process is.
@@ -114,6 +117,10 @@ pub enum UndoStep {
 }
 
 impl UndoRequest {
+    pub fn own_apps(&self) -> Option<&setup::own_apps::BackSummary> {
+        self.own_apps.as_ref()
+    }
+
     /// Whether `token` can stand in a file name.
     pub fn is_token(token: &str) -> bool {
         apart::is_token(token)
@@ -188,9 +195,12 @@ pub struct UndoReport {
     /// The version of the desktop app that waits until the app is closed.
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting_app: Option<String>,
-    /// That version, after an undo that only deleted it.
+    /// The version whose waiting download this undo deleted.
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting_app_removed: Option<String>,
+    /// The version this update brought that was already installed before undo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    app_unchanged: Option<String>,
     #[serde(skip)]
     message: Option<String>,
     #[serde(skip)]
@@ -548,6 +558,7 @@ impl UndoReport {
             error: None,
             waiting_app: None,
             waiting_app_removed: None,
+            app_unchanged: None,
             message: None,
             abandoned: false,
             exit: 0,
@@ -604,14 +615,16 @@ impl UndoReport {
                 confirmed
                     .map(|confirmed| {
                         Request::create(&setup::data_directory()?, PREFIX, &confirmed)
+                            .map(|request| (request, confirmed.own_apps))
                             .map_err(|error| format!("Nothing was undone: {error}."))
                     })
                     .transpose()
             });
         match requested {
-            Ok(Some(request)) => Ok(UndoRequest {
+            Ok(Some((request, own_apps))) => Ok(UndoRequest {
                 request,
                 connection: connection.map(Path::to_owned),
+                own_apps,
             }),
             Ok(None) => Err(UndoAnswer::from(&report)),
             Err(error) => {
@@ -718,12 +731,13 @@ impl UndoReport {
                 require_installer_idle(windows.root())?;
                 let update = &newest.snapshot.id;
                 let Part::Work(confirmed, request) = part else {
-                    let (question, verified) =
+                    let (question, verified, own_apps) =
                         windows.ask_undo(newest, in_place, &mut self.restored)?;
                     return Ok(Some(Confirmed {
                         update: update.clone(),
                         question,
                         verified,
+                        own_apps,
                     }));
                 };
                 if confirmed.update != *update {
@@ -749,6 +763,11 @@ impl UndoReport {
                     );
                 } else {
                     self.message = result.report.message;
+                    match result.app {
+                        Some(UndoApp::Removed(version)) => self.waiting_app_removed = Some(version),
+                        Some(UndoApp::Unchanged(version)) => self.app_unchanged = Some(version),
+                        None => {}
+                    }
                 }
             }
             UndoAction::Forget => self.forget(windows, newest, confirm_forget)?,
@@ -773,7 +792,7 @@ impl UndoReport {
                 self.waiting_app_removed = Some(version.to_owned());
             }
             Removal::AlreadyInstalled => {
-                self.message = Some(format!("Alfonso {version} is already installed."));
+                self.app_unchanged = Some(version.to_owned());
             }
             Removal::Changed => {
                 return Err("The newest update changed; run `ck upgrade --undo` again.".into());
@@ -923,6 +942,9 @@ impl UndoReport {
                     text.push('\n');
                     text.push_str(message);
                 }
+                if self.waiting_app_removed.is_some() {
+                    text.push_str("\nThe new Alfonso that waited was removed.");
+                }
             }
             UndoAction::Forget => {
                 text.push_str(&format!(
@@ -933,6 +955,14 @@ impl UndoReport {
                     text.push_str(" The interrupted update’s saved copies remain on disk.");
                 }
             }
+        }
+        if let Some(version) = &self.app_unchanged {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&format!(
+                "Alfonso stays at {version}. An undo doesn't change it."
+            ));
         }
         text
     }

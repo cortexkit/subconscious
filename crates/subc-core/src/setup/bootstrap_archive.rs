@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use ureq::http::{header, HeaderMap, Uri};
 
 use super::{
+    archive_source::{Addresses, FailureKind, Run},
     bootstrap_error::{BootstrapError, BootstrapErrorClass},
     bootstrap_index::{http_uri, Source},
     model::{AlphaTarget, Component, PlatformObservation},
@@ -127,14 +128,36 @@ fn fetch_for_target(
         super::desktop::listed_program(&index, target)
             .map_err(|reason| BootstrapError::new(BootstrapErrorClass::ListUnusable, reason))?;
     }
-    let mut retries = 0;
-    while let Err(error) = download(source, &selected, &mut file, on_download) {
-        if error.class() != BootstrapErrorClass::DownloadFailed || retries == source.retries {
-            return Err(error);
+    let url = selected.url.to_string();
+    let addresses = Addresses {
+        primary: &url,
+        alternate: selected.source_url.as_deref(),
+    };
+    Run::default().try_addresses(addresses, |address| {
+        let address = if address == url {
+            &selected.url
+        } else {
+            &http_uri(address).map_err(|detail| {
+                (
+                    FailureKind::Final,
+                    BootstrapError::new(BootstrapErrorClass::ListUnusable, detail),
+                )
+            })?
+        };
+        let mut retries = 0;
+        loop {
+            match download(source, address, &selected, &mut file, on_download) {
+                Err((_, error))
+                    if error.class() == BootstrapErrorClass::DownloadFailed
+                        && retries < source.retries =>
+                {
+                    retries += 1;
+                    thread::sleep(Duration::from_secs(1 << retries.min(4)) / 2);
+                }
+                result => return result,
+            }
         }
-        retries += 1;
-        thread::sleep(Duration::from_secs(1 << retries.min(4)) / 2);
-    }
+    })?;
     file.rewind()
         .map_err(|error| BootstrapError::from_io(error.to_string(), &error))?;
     Ok(VerifiedArchive {
@@ -153,25 +176,43 @@ fn fetch_for_target(
 /// Write the archive into `file`, over what an earlier try left there.
 fn download(
     source: &Source,
+    url: &Uri,
     selected: &SelectedArchive,
     file: &mut File,
     on_download: OnDownload<'_>,
-) -> Result<(), BootstrapError> {
+) -> Result<(), (FailureKind, BootstrapError)> {
     on_download(0, selected.bytes);
     file.set_len(0)
         .and_then(|()| file.rewind())
-        .map_err(|error| BootstrapError::from_io(error.to_string(), &error))?;
-    let mut response = source.get(&selected.url).map_err(|error| {
-        error.with_context(|detail| format!("could not fetch the signed ck archive: {detail}"))
+        .map_err(|error| {
+            (
+                FailureKind::Final,
+                BootstrapError::from_io(error.to_string(), &error),
+            )
+        })?;
+    let mut response = source.get(url).map_err(|(kind, error)| {
+        (
+            kind,
+            error.with_context(|detail| format!("could not fetch the signed ck archive: {detail}")),
+        )
     })?;
-    let length = content_length(response.headers())?;
+    let length =
+        content_length(response.headers()).map_err(|error| (FailureKind::RetryElsewhere, error))?;
     let body = Counted {
         body: response.body_mut().as_reader(),
         done: 0,
         reported: Instant::now(),
         report: &mut |done| on_download(done, selected.bytes),
     };
-    read_archive(body, file, length, selected)
+    read_archive(body, file, length, selected).map_err(|error| {
+        let kind = match error.class() {
+            BootstrapErrorClass::DownloadFailed | BootstrapErrorClass::DownloadDamaged => {
+                FailureKind::RetryElsewhere
+            }
+            _ => FailureKind::Final,
+        };
+        (kind, error)
+    })
 }
 
 /// Reports how much of `body` has been read, at the end in any case.
@@ -197,6 +238,7 @@ impl<R: Read> Read for Counted<'_, R> {
 #[derive(Debug)]
 struct SelectedArchive {
     url: Uri,
+    source_url: Option<String>,
     version: String,
     root_name: &'static str,
     bytes: u64,
@@ -280,6 +322,7 @@ fn select(
         })?;
     Ok(SelectedArchive {
         url,
+        source_url: ck.source_url,
         version: core.version,
         root_name,
         bytes: ck.bytes,

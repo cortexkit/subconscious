@@ -135,6 +135,7 @@ export {
 export type { CallerAttestation, CallerClaim, CallerOrigin, ObservedPeer, OperatorApp, ProviderDeclarations, RouteOpenTarget } from "./attestation.js";
 export { ACCEPTS_CLOSE_REASONS, CAPABILITY_PROBE_TIMEOUT } from "./client.js";
 export * from "./restore.js";
+export type { ApproverDevice, ApproverList, ApproverRow } from "./approver.js";
 export type { RegistrationErrorCode } from "./registration-channel.js";
 export { isRetryableClaimCode, ClaimError, readClaimMintRequest, readClaimMintReply, readClaimPresentRequest, readClaimPresentReply, readClaimRefusal } from "./claim.js";
 export type { ClaimPurpose, ClaimMintRequest, ClaimMintReply, ClaimPresentRequest, ClaimPresentReply, ClaimRateLimitedDetail, ClaimRefusalCode } from "./claim.js";

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0
+
+- **Breaking:** `IndexAsset` has the new optional field `source_url`, a second location of a release archive.
+
 ## 0.3.7
 
 - `current_target` answers `darwin-x64` on an Intel Mac, and `darwin-arm64` for an Intel program that macOS translates on Apple silicon.

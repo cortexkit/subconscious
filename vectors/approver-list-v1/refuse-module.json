@@ -1,0 +1,9 @@
+{
+  "request": {
+    "op": "approver.list"
+  },
+  "response": {
+    "code": "caller_not_authorized",
+    "message": "Only a direct connection of this computer's owner can use the approval list."
+  }
+}

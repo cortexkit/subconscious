@@ -10,7 +10,9 @@ use super::{
         self, content, durable, id, paths, Action, Floor, Locked, Owner, Record, Snapshot,
         SnapshotTransfer, State, Step, WindowLock,
     },
-    update::{Change, ChangeAction, ChangeState, NativeStores, StoreAnchor, UpdateMetadata},
+    update::{
+        Change, ChangeAction, ChangeState, KeptApp, NativeStores, StoreAnchor, UpdateMetadata,
+    },
     Windows,
 };
 
@@ -108,6 +110,7 @@ impl UpdateSet {
                     before: BTreeMap::new(),
                     binaries: BTreeSet::new(),
                     module_binaries: BTreeMap::new(),
+                    settings: None,
                 },
                 now,
             )?;
@@ -176,6 +179,7 @@ impl UpdateSet {
             before: BTreeMap::new(),
             binaries: BTreeSet::new(),
             module_binaries: BTreeMap::new(),
+            settings: None,
         };
         durable::parent(&stage.temp)?;
         warn(journal::create(
@@ -217,6 +221,7 @@ impl UpdateSet {
                     before: BTreeMap::new(),
                     binaries: BTreeSet::new(),
                     module_binaries: BTreeMap::new(),
+                    settings: None,
                 }));
             }
         }
@@ -259,6 +264,7 @@ impl UpdateSet {
                 before: BTreeMap::new(),
                 binaries: BTreeSet::new(),
                 module_binaries: BTreeMap::new(),
+                settings: None,
             },
             now,
         )?;
@@ -275,12 +281,18 @@ pub(crate) struct Staging<'a> {
     before: BTreeMap<PathBuf, SavedBefore>,
     binaries: BTreeSet<PathBuf>,
     module_binaries: BTreeMap<PathBuf, String>,
+    settings: Option<Settings>,
 }
 
 struct SavedBefore {
     copy: PathBuf,
     digest: String,
     mode: Option<u32>,
+}
+
+struct Settings {
+    path: PathBuf,
+    names: BTreeMap<String, Option<&'static str>>,
 }
 
 impl Drop for Staging<'_> {
@@ -295,6 +307,14 @@ impl Drop for Staging<'_> {
 }
 
 impl Staging<'_> {
+    pub(crate) fn track_settings(&mut self, path: &Path) -> Result<(), String> {
+        self.settings = Some(Settings {
+            path: paths::placement(&self.set.windows.root, path)?,
+            names: BTreeMap::new(),
+        });
+        Ok(())
+    }
+
     pub(crate) fn parts(&mut self, parts: Vec<String>) {
         self.metadata.parts = parts;
     }
@@ -432,6 +452,7 @@ impl Staging<'_> {
             before: std::mem::take(&mut self.before),
             binaries: std::mem::take(&mut self.binaries),
             module_binaries: std::mem::take(&mut self.module_binaries),
+            settings: self.settings.take(),
         })
     }
 }
@@ -443,9 +464,86 @@ pub(crate) struct Recording {
     before: BTreeMap<PathBuf, SavedBefore>,
     binaries: BTreeSet<PathBuf>,
     module_binaries: BTreeMap<PathBuf, String>,
+    settings: Option<Settings>,
 }
 
 impl Recording {
+    pub(crate) fn describe(&mut self, title: String, parts: Vec<String>) {
+        self.metadata.title = id::fit_note(&title);
+        self.metadata.parts = parts;
+    }
+
+    pub(crate) fn finish_settings(&mut self) -> BTreeMap<String, Option<&'static str>> {
+        let Some(settings) = self.settings.take() else {
+            return BTreeMap::new();
+        };
+        if let Some(change) = self.unchanged_settings(&settings.path) {
+            // Keep the journal index and its copy: a stop before this metadata
+            // is published still needs the ordinary interrupted-update record.
+            self.metadata.changes[change].state = ChangeState::Undone;
+            return BTreeMap::new();
+        }
+        settings.names
+    }
+
+    fn unchanged_settings(&self, path: &Path) -> Option<usize> {
+        let mut steps = self
+            .locked
+            .snapshot()
+            .steps
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| paths::overlaps(path, &entry.step.target));
+        let (index, entry) = steps.next()?;
+        if !entry.done
+            || entry.undone
+            || steps.next().is_some()
+            || !paths::same_path(path, &entry.step.target)
+        {
+            return None;
+        }
+        let Action::File {
+            before: Some(before),
+            mode,
+            ..
+        } = &entry.step.action
+        else {
+            return None;
+        };
+        if entry.step.role.is_some() || entry.step.module.is_some() {
+            return None;
+        }
+        let mut change = None;
+        for (i, item) in self.metadata.changes.iter().enumerate() {
+            if item.state != ChangeState::Done {
+                continue;
+            }
+            match &item.action {
+                ChangeAction::Journal { index: n } if *n == index + 1 => {
+                    if change.replace(i).is_some() {
+                        return None;
+                    }
+                }
+                ChangeAction::Inventory { path: other, .. }
+                | ChangeAction::AbsentFile { path: other, .. }
+                | ChangeAction::Symlink { path: other, .. }
+                    if paths::overlaps(path, other) =>
+                {
+                    return None
+                }
+                ChangeAction::AbsentStore {
+                    data_folder,
+                    relative,
+                    ..
+                } if paths::overlaps(path, &data_folder.join(relative)) => return None,
+                ChangeAction::Snapshot { index: n, .. } if *n == index + 1 => return None,
+                _ => {}
+            }
+        }
+        let (actual, actual_mode) = settings_stamp(path).ok().flatten()?;
+        change.filter(|_| before == &actual && *mode == actual_mode)
+    }
+
     pub(crate) fn id(&self) -> &str {
         &self.locked.snapshot().id
     }
@@ -470,6 +568,14 @@ impl Recording {
 
     pub(crate) fn begin_transaction(&mut self, transaction: &str) -> Result<(), String> {
         self.metadata.install_transaction = Some(transaction.into());
+        self.save()
+    }
+
+    pub(crate) fn kept_app(&mut self, version: &str, archive_sha256: &str) -> Result<(), String> {
+        self.metadata.kept_app = Some(KeptApp {
+            version: version.into(),
+            archive_sha256: archive_sha256.into(),
+        });
         self.save()
     }
 
@@ -1104,6 +1210,42 @@ pub(crate) fn record_during<T>(recording: Recording, f: impl FnOnce() -> T) -> (
 
 pub(crate) fn record(f: impl FnOnce(&mut Recording) -> Result<(), String>) -> Result<(), String> {
     RECORDING.with(|slot| slot.borrow_mut().as_mut().map_or(Ok(()), f))
+}
+
+fn settings_stamp(path: &Path) -> Result<Option<(String, Option<u32>)>, String> {
+    let Some(info) = content::file_info(path)? else {
+        return Ok(None);
+    };
+    Ok(content::file_digest(path)?.map(|digest| (digest, content::mode(&info))))
+}
+
+/// Attribute a settings edit to the operation that made it, not to another
+/// operation that happened to plan a write to the same file.
+pub(crate) fn named_settings_change<T>(
+    name: &str,
+    part: Option<&'static str>,
+    apply: impl FnOnce() -> T,
+) -> T {
+    let path = RECORDING.with(|slot| {
+        slot.borrow()
+            .as_ref()?
+            .settings
+            .as_ref()
+            .map(|settings| settings.path.clone())
+    });
+    let Some(path) = path else {
+        return apply();
+    };
+    let before = settings_stamp(&path);
+    let result = apply();
+    if !matches!((before, settings_stamp(&path)), (Ok(before), Ok(after)) if before == after) {
+        RECORDING.with(|slot| {
+            if let Some(settings) = slot.borrow_mut().as_mut().and_then(|r| r.settings.as_mut()) {
+                settings.names.insert(name.into(), part);
+            }
+        });
+    }
+    result
 }
 
 /// Run `f` without adding its changes to the update being recorded, for work

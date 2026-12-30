@@ -18,6 +18,9 @@ use super::{
     ParsedObject, Parser,
 };
 
+mod array;
+pub use array::{array_layout, ArrayChange, ArrayElement, ArrayFragment, ArrayLayout, TextEdit};
+
 /// One step of a comment-preserving document edit. Paths name object keys.
 #[derive(Debug)]
 pub enum Edit<'a> {

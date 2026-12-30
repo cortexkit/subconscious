@@ -1,0 +1,54 @@
+{
+  "op": "config.plan",
+  "view": {
+    "base_revision": 1,
+    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "plan": {
+      "active_generations": {
+        "{\"module\":\"a\",\"project\":null}": 1,
+        "{\"module\":\"b\",\"project\":null}": 1,
+        "{\"module\":\"c\",\"project\":null}": 1,
+        "{\"module\":\"d\",\"project\":null}": 1
+      },
+      "base_generation": 1,
+      "base_revision": 1,
+      "changeset": {
+        "affected_projects": [],
+        "apply_plan": {
+          "module_transitions": {},
+          "operation": "change",
+          "review": {
+            "supervisor_reconcile": true
+          },
+          "rollback_to": null
+        },
+        "fields": [],
+        "launch_manifests": {},
+        "policy_changes": [
+          {
+            "new": {
+              "kind": "value",
+              "value": {
+                "modules": {},
+                "reserved_capabilities": {
+                  "weather-forecast/v1": "my-weather"
+                },
+                "version": 1
+              }
+            },
+            "old": {
+              "kind": "value",
+              "value": {
+                "modules": {},
+                "version": 1
+              }
+            },
+            "path": "subc.jsonc"
+          }
+        ]
+      },
+      "daemon_incarnation": "example-daemon"
+    },
+    "unstamped": false
+  }
+}

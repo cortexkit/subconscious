@@ -1,0 +1,44 @@
+{
+  "request": {
+    "allow": false,
+    "id": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac",
+    "op": "approver.decide",
+    "revision": "175802c4d89eca912791e7ad45100908af27a68260ab50bbadf811ed56c4dd4c"
+  },
+  "response": {
+    "keys": [
+      {
+        "device": {
+          "id": "2578ccf8645b2d1dc10c465eff843585",
+          "kind": "phone"
+        },
+        "id": "77e8e22a3b5b0bd98c423dc4660dd188457c7003434e186ab7056ebdc0cc1b9b",
+        "since_ms": 1798440000000,
+        "state": "waiting"
+      },
+      {
+        "device": {
+          "id": "4bb06f8e4e3a7715d201d573d0aa4237",
+          "kind": "phone",
+          "name": "Juniper Phone"
+        },
+        "id": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac",
+        "since_ms": 1798621060431,
+        "state": "removed"
+      },
+      {
+        "device": {
+          "id": "72cd6e8422c407fb6d098690f1130b7d",
+          "kind": "computer",
+          "name": "Sample Studio"
+        },
+        "id": "d4d5a15e3311097ca196aac44f08fd16fc8bb621aae34e95c45d3f81647784c6",
+        "since_ms": 1798440000000,
+        "state": "taken",
+        "this_computer": true
+      }
+    ],
+    "op": "approver.decide",
+    "revision": "0a60a8b869d2ac4473610856c5b885f4462027a6c1305bb88c0a1479d69c48d0"
+  }
+}

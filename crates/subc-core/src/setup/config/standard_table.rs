@@ -73,6 +73,62 @@ fn everything_that_setup_writes_into_an_empty_file_is_standard() {
 }
 
 #[test]
+fn setup_use_small_setup_writes_only_standard_entries() {
+    use crate::setup::{
+        installation_use::{installation_parts, UseFile, UseFor},
+        inventory::Inventory,
+    };
+
+    let root = ScratchDir::new("small-setup-standard-table");
+    let path = root.join("config/subc.jsonc");
+    let installation = Installation {
+        system: System::current(),
+        data_dir: root.join("cortexkit"),
+        connections: vec![root.join("run/subc-connection.json")],
+    };
+    let inventory = Inventory::load_snapshot(root.join("installer-manifest.json"), "test").unwrap();
+    let answer = UseFile::default().with_use(UseFor::OwnApps);
+    let parts = installation_parts(Some(&answer), &inventory);
+    let programs = installation.data_dir.join("bin");
+    for component in parts.components() {
+        if let Some(change) = plan_component(&path, component, &programs).unwrap() {
+            apply(&change).unwrap();
+        }
+    }
+    let hub = message_plane::plan_hub(
+        &path,
+        &programs,
+        &installation.data_dir,
+        &installation.connections[0],
+    );
+    apply(&hub.unwrap().unwrap()).unwrap();
+    let (_, document) = read_component_config(&path).unwrap();
+    assert_eq!(standard::compare_service_settings(&document), []);
+    let written = document["modules"].as_object().unwrap();
+    for (id, entry) in written {
+        assert_eq!(
+            standard::compare(id, entry, &installation),
+            [],
+            "{id}: {entry}"
+        );
+    }
+    assert_eq!(
+        written.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+        BTreeSet::from([
+            "aft",
+            "claustrum",
+            "entorhinal",
+            "fusiform",
+            "magic-context",
+            "nats-hub",
+            "striatum",
+            "subc-mcp",
+            "thalamus-harness",
+        ])
+    );
+}
+
+#[test]
 fn the_table_names_the_programs_that_setup_installs_on_every_system() {
     for component in components().filter(|component| *component != Component::Core) {
         let module = standard::module(component.module_id().unwrap()).unwrap();

@@ -27,6 +27,9 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
+      # Settings protection approves only signed programs. For Apple silicon the
+      # linker signs each one; for Intel it has to be asked.
+      CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS: '-C link-arg=-Wl,-adhoc_codesign'
     steps:
       - uses: actions/checkout@v5
         with:

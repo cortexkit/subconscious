@@ -21,6 +21,7 @@ use super::{
 };
 
 mod app_offer;
+mod installation_use;
 pub(super) mod interaction;
 mod invocation;
 mod newer_parts;
@@ -475,7 +476,8 @@ async fn run_setup(
             )
             .await;
             if opening::asks_about_pending(&left) {
-                let lines = opening::preview(program, connection, request, &mut left).await;
+                let lines =
+                    opening::preview(program, connection, request, session, &mut left).await;
                 if ask_on_terminal(Some(session), &opening::question(&lines)) != Some(0) {
                     presentation::emit(SetupEvent::NothingChanged);
                     return Ok(SetupCompletion::Skipped);
@@ -594,6 +596,13 @@ async fn run_setup(
         ))
         .await;
     }
+    let mut resolved = request.clone();
+    if !installation_use::prepare(&mut backend, session, &mut resolved, may_ask && !json)? {
+        presentation::emit(SetupEvent::NothingChanged);
+        return Ok(SetupCompletion::Skipped);
+    }
+    let chosen_app = app_offer::App::chosen(&mut backend, &mut resolved);
+    let request = &resolved;
     let mut observed = backend.observe(request).map_err(CkError::Message)?;
     if let Some(stream) = stream {
         stream.start(observed.available_core_version.as_deref());
@@ -687,13 +696,16 @@ async fn run_setup(
         return refusal;
     }
     let mut request = request.clone();
-    let app = app_offer::App::offer(
-        session,
-        &mut backend,
-        &mut request,
-        &mut observed,
-        may_ask && !json,
-    )?;
+    let app = match chosen_app {
+        Some(app) => app,
+        None => app_offer::App::offer(
+            session,
+            &mut backend,
+            &mut request,
+            &mut observed,
+            may_ask && !json,
+        )?,
+    };
     let request = &request;
     if let Some(left) = &mut resuming {
         left.retain(|item| match item {
@@ -718,12 +730,18 @@ async fn run_setup(
         installed,
         resuming.as_deref().unwrap_or(&pending_after_update),
     );
+    // The local message bus doesn't need Connected Devices. Making or joining
+    // a hub shared with other computers does.
+    let federation = !installation_use::small(request)
+        || observed.component_state(setup::Component::Callosum) != setup::ComponentState::Missing;
+    let mut computer = request.computer.filter(|_| federation);
     let mut recovery = recovery::Offer::new(
         session,
         program,
         connection,
         backend.vault_recovery_control(),
         may_ask && !json && !request.dry_run && !request.uninstall,
+        installation_use::small(request),
     );
     // The recovery key's step treats a vault that this run made as a first one.
     let vault_installed = vault != Vault::New
@@ -899,21 +917,21 @@ async fn run_setup(
         drop(backend);
         let mut well = true;
         if !request.dry_run {
-            if let Some(answer) = request.computer {
+            if let Some(answer) = computer {
                 setup::remember_computer(answer);
             }
-            let joining = request.computer == Some(setup::SetupComputer::Additional);
+            let joining = computer == Some(setup::SetupComputer::Additional);
             let recovery_result = async {
                 let recovery_done = !has_vault
                     || !questions.recovery_key
-                    || recovery.at_vault_boundary(vault_installed, request.computer)?;
+                    || recovery.at_vault_boundary(vault_installed, computer)?;
                 if joining {
                     if may_join && stream.is_none() {
                         // Pairing needs it: a person confirms it on this computer.
                         operator_prompt::finish(session, operator_prompt.take(), true).await;
                     }
                     join_summary(session, program, may_join).await;
-                } else if request.computer.is_none() && !may_ask {
+                } else if federation && computer.is_none() && !may_ask {
                     well = !ck_hub_setup::failed(
                         ck_hub_setup::run_automatic(
                             connection,
@@ -941,7 +959,7 @@ async fn run_setup(
                 connection,
                 may_offer_model,
                 true,
-                questions.models,
+                questions.speech,
                 check,
             )
             .await?;
@@ -958,6 +976,15 @@ async fn run_setup(
         };
         app_offer::say_what_is_missing(session, connection, request, &app, told).await;
         setup::report_engine_omission(&observed, request);
+        if well && !ckni {
+            super::connect_cli::after_setup(
+                request,
+                session,
+                connection,
+                stdin_terminal && stdout_terminal && !json,
+            )
+            .await?;
+        }
         presentation::emit(SetupEvent::Summary { settings_path });
         return session
             .check()
@@ -985,7 +1012,20 @@ async fn run_setup(
         ckni_refuses_to_ask(ckni, request, stdin_terminal, stdout_terminal)?;
     }
     let asks = !confirmed && setup_would_ask(request, stdin_terminal, stdout_terminal);
-    let paused = asks
+    let back_root = (request.uninstall && super::connect_cli::OFFERED)
+        .then(setup::data_directory)
+        .transpose()
+        .map_err(CkError::Message)?;
+    let back_summary = back_root
+        .as_deref()
+        .map(setup::own_apps::back_summary)
+        .transpose()
+        .map_err(super::connect_cli::setup_error)?
+        .flatten();
+    let back_note = back_summary
+        .as_ref()
+        .map(|summary| summary.before_removal(false));
+    let mut paused = asks
         .then(|| backend.pause_confirmation(&plan, request))
         .transpose()
         .map_err(CkError::Message)?;
@@ -999,19 +1039,21 @@ async fn run_setup(
                     let mut meta =
                         presentation::StreamQuestion::new("confirm_plan", "Cancel setup");
                     meta.danger = request.uninstall.then_some(0);
-                    let question = opening_page.as_ref().map_or_else(
+                    let mut question = opening_page.as_ref().map_or_else(
                         || presentation::confirm_question(request.uninstall),
                         |page| opening::question(&page.lines),
                     );
+                    question.body.extend(back_note.iter().cloned());
                     return Ok(stream.ask(question, meta) == Some(0));
                 }
-                let question = if request.uninstall {
+                let mut question = if request.uninstall {
                     presentation::uninstall_question(vault_installed)
                 } else if resuming.is_some() || updated.is_some() {
                     opening::confirm_plan()
                 } else {
                     presentation::confirm_question(false)
                 };
+                question.body.extend(back_note.iter().cloned());
                 if let Some(screen) = session.screen() {
                     return Ok(screen.ask(question) == Some(0));
                 }
@@ -1038,10 +1080,27 @@ async fn run_setup(
     }
     // A new computer must join before the vault can see the other computer's key.
     // Ask before applying so a first computer can set up recovery at the vault step.
-    let mut computer = request.computer;
-    if has_vault && plan.configures_message_bus() && questions.computers {
+    if federation && has_vault && plan.configures_message_bus() && questions.computers {
         computer = computer.or_else(|| ask_computer(session, may_ask));
     }
+    let back_guard = if let Some(root) = back_root.as_deref() {
+        if paused.is_none() {
+            paused = Some(backend.begin_question().map_err(CkError::Message)?);
+        }
+        Some(
+            super::connect_cli::before_removal(
+                root,
+                back_summary.as_ref(),
+                Some(session),
+                connection,
+                stdin_terminal && stdout_terminal,
+                json,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     if let Some(paused) = paused {
         backend
             .resume_confirmation(paused, request, &observed, &plan)
@@ -1092,6 +1151,11 @@ async fn run_setup(
             .map(|()| SetupCompletion::Completed)
             .map_err(CkError::Message);
     }
+    if let Some(guard) = back_guard {
+        guard
+            .forget_journal()
+            .map_err(super::connect_cli::setup_error)?;
+    }
     if checks_only {
         backend.note_repairs_found();
     }
@@ -1110,7 +1174,7 @@ async fn run_setup(
     // The install has committed. Do not hold its lock while asking about the model or the hub.
     drop(backend);
     let bus_installed = plan.configures_message_bus();
-    if !request.uninstall {
+    if !request.uninstall && federation {
         if bus_installed {
             session.freeze();
             if !has_vault && questions.computers {
@@ -1160,7 +1224,7 @@ async fn run_setup(
             connection,
             may_offer_model,
             true,
-            questions.models,
+            questions.speech,
             check,
         )
         .await?;
@@ -1179,6 +1243,15 @@ async fn run_setup(
     app_offer::say_what_is_missing(session, connection, request, &app, told).await;
     setup::report_engine_omission(&observed, request);
     newer_parts::say_if_newer(release_recheck).await;
+    if well && !ckni {
+        super::connect_cli::after_setup(
+            request,
+            session,
+            connection,
+            stdin_terminal && stdout_terminal && !json,
+        )
+        .await?;
+    }
     presentation::emit(SetupEvent::Summary { settings_path });
     session
         .check()
@@ -1706,7 +1779,13 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
         .iter()
         .any(|arg| arg == "-h" || arg == "--help" || arg == "help")
     {
-        return Ok(Command::Help(SETUP_HELP.into()));
+        let mut help = SETUP_HELP.to_owned();
+        if setup::installation_use::OWN_APPS_OFFERED {
+            help.push_str(
+                "\n  --for alfonso|own-apps|both chooses where to use CortexKit in a bare setup.",
+            );
+        }
+        return Ok(Command::Help(help));
     }
     if let Some((verb, rest)) = tail.split_first() {
         if verb == "operator-prompt" {
@@ -1892,6 +1971,7 @@ fn parse_setup_options(
     let mut verbose = false;
     let mut yes = false;
     let mut computer = None;
+    let mut use_for = None;
     let mut convert = false;
     let mut conversion_confirmed = false;
     let mut claustrum_key_path = None;
@@ -1901,6 +1981,22 @@ fn parse_setup_options(
     while let Some(argument) = tail.get(index) {
         let argument = argument.to_string_lossy();
         match argument.as_ref() {
+            "--for" if setup::installation_use::OWN_APPS_OFFERED => {
+                if use_for.is_some() {
+                    return Err(CkError::Usage("ck setup accepts one --for".into()));
+                }
+                use_for = Some(
+                    tail.get(index + 1)
+                        .and_then(|value| value.to_str())
+                        .and_then(setup::installation_use::UseFor::from_flag)
+                        .ok_or_else(|| {
+                            CkError::Usage(
+                                "ck setup --for requires alfonso, own-apps or both".into(),
+                            )
+                        })?,
+                );
+                index += 2;
+            }
             "--with" => {
                 let Some(value) = tail.get(index + 1) else {
                     return Err(CkError::Usage(format!(
@@ -2008,6 +2104,11 @@ fn parse_setup_options(
         }
     }
 
+    if use_for.is_some() && (used_with || explicit_component.is_some() || uninstall) {
+        return Err(CkError::Usage(
+            "ck setup --for is only for setup without named parts or --uninstall".into(),
+        ));
+    }
     if level.is_some() && (uninstall || dry_run) {
         return Err(CkError::Usage(
             "ck setup --safety-level cannot be used with --dry-run or --uninstall".into(),
@@ -2038,6 +2139,7 @@ fn parse_setup_options(
     request.dry_run = dry_run;
     request.verbose = verbose;
     request.yes = yes;
+    request.use_for = use_for;
     request.computer = computer;
     request.convert = if convert { explicit_component } else { None };
     request.conversion_confirmed = conversion_confirmed;

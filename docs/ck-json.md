@@ -18,7 +18,7 @@ status`, `module logs`, `module stderr`, `module terminals`, `module rescan`,
 `module release`, `module restart` (including `--swap`), `module stop`, `module
 start`, `routes`, `catalog`, `provenance`, `daemon`, `daemon triage`, `daemon
 lint`, `doctor`, `machine`, `machine show`, `machine adopt`, `quota`, `setup`, `upgrade`, `hub`,
-`stack`, help and version. These are not covered by the
+`stack`, `mcp`, help and version. These are not covered by the
 three-table formatting guarantees.
 Under ckni, setup refuses where ck would ask, and
 `doctor --agent` is refused because it can ask for a login and runs Pi's
@@ -88,6 +88,42 @@ The following outputs are exceptions to the versioned JSON forms:
   `{schema:"ck.error/v1", code:string|null, message:string, exit:number}`.
   Invalid flag combinations remain usage errors with no stdout.
 
+### `ck.mcp.apps/v1`
+
+`ck mcp --json` writes one `ck.mcp.apps/v1` object. `entries` lists known
+installed apps and apps with a CortexKit MCP connection. Each row has:
+
+| Field | Type and meaning |
+| --- | --- |
+| `app` | App harness name. |
+| `installed` | Boolean. A local app or its settings were found. |
+| `connection` | `connected`, `not connected` or `can't tell`. A live session or a matching MCP entry counts as connected. |
+| `groups` | Rows with `name` (`files`, `commands`, `search`), `owner` (`app`, `cortexkit`, `both`, `neither` or `unknown`), `replaceable` (boolean) and `with` (the name of a group that must go with this one, or null). |
+
+### `ck.mcp.replace/v1`
+
+`ck mcp replace <app> <group>[,<group>...] --json` writes `ck.mcp.replace/v1`.
+
+### `ck.mcp.give-back/v1`
+
+`ck mcp give-back <app> [<group>...] --json` writes `ck.mcp.give-back/v1`.
+Both include `app`, `groups` (an array of group names), `restart_required`
+(boolean) and `message` (text for the person). They include `files_notice`
+only when the app is set to use CortexKit's file tools.
+
+An invalid app, group or group pair is a usage error (exit 2). A refusal
+or error changing settings also uses the usual `ck.error/v1` contract.
+`mcp_app_not_connected` means the app must be connected before replacement.
+`mcp_app_is_running` means the app must be closed before replacement.
+`mcp_app_activity_unknown` means the gateway could not confirm that the app is closed.
+`mcp_both_tool_sets` means one side changed and the command can be run again.
+`ck doctor` reports `mcp.replacement_disagrees` with `app`, `both`, `neither`
+and the repair `command`, or `mcp.replacement_ignored` with `app` and `groups`.
+
+Recorded samples: [list](../vectors/ck-mcp-v1/apps.json),
+[replace](../vectors/ck-mcp-v1/replace.json),
+[give back](../vectors/ck-mcp-v1/give-back.json).
+
 ### Settings for all computers
 
 `ck --json config fleet [<module>]` and `ckni --json config fleet [<module>]`
@@ -115,6 +151,17 @@ there was no corresponding record reported for that setting.
 `schema` field. `notes` and the other members are described in
 [Module settings](control-plane.md#module-settings). Without `--json` it lists
 each setting with its value, where the value comes from, and the notes.
+
+### Devices that may approve
+
+`ck config approvers --json` prints one `approver.list` reply without a `schema`
+field. `ck config approvers allow <id or name> --json` and `ck config approvers
+remove <id or name> --json` print the `approver.decide` reply, which is the list
+after the request. With no answer to an allow question, the device still waits.
+Use the entry ID if more than one device has that name. If the service refuses
+the change as `approver_revision_old`, read the list again before deciding.
+See [Approval list for the owner](control-plane.md#approval-list-for-the-owner)
+for the wire fields and other refusals.
 
 ### In-place daemon upgrades
 
@@ -324,6 +371,8 @@ Before the link has been confirmed, `hub_id` is null. The completed result
 lists changed IDs; a Fonso (your long-lived AI partner) ID appears only if the Fonso was merged into the
 fleet's Fonso.
 
+If the lists split from the selected main computer's, `--json` and the non-interactive `ckni` executable read the preview under `split` and exit 1 without choosing or applying it. See the `split` event below for the preview fields.
+
 ### `ck.hub.join.event/v1`
 
 ```text
@@ -358,9 +407,10 @@ and name no command and no module ID.
 | `start` | `version` (of `ck`) and `computer`, the name of the other computer. With `--resume`, that is the computer that this one has chosen, or null. |
 | `before` | What this computer has of its own, read on this computer alone, before anything changes: `empty` and `items`. Not with `--resume`. |
 | `phase` | `phase` and `text`, when a step begins. A phase can repeat. |
-| `question` | `kind` is `confirm_join` or `confirm_report`. The choices are "Join" and "Not now". |
+| `question` | `kind` is `confirm_join`, `confirm_report`, `confirm_split` or `remove_again`. See below. |
 | `prompt`, `prompt_end` | The step can ask "Verify it's you" on this computer. The question may not come, depending on the settings of this computer. The `text` of the phase before says who asks. |
 | `report` | What the join does, once it is known. See below. |
+| `split` | The preview when this computer and its current main computer have different shared lists. |
 | `stopping` | `changed`, as for `failed`. An `end` with exit code 130 follows. |
 
 Just before `end` stands one line that says how it ended:
@@ -378,6 +428,44 @@ Just before `end` stands one line that says how it ended:
 `changed` is false only when it is certain that this computer still uses the main
 computer it used before. When it is true, this computer uses the other one already
 or may do so, and its own projects and Fonsos wait. `--resume` goes on from there.
+
+**Split lists (samples v1.1).** A named join to the main computer that is already
+selected may go straight to `split`, without `before` or a change of main
+computer. The preview has `cause` (`lists_parted` or `hub_log_gap`), `text`,
+`blockers` (sentences), `keep`, `removals`, `not_kept`, `review`, `added`,
+`added_more`, `permissions_note` and `offline` (computer names). Each row has
+`item` (the entry ID), `kind`, `name`, `action`, `from`, `renamed_to`, `choices`
+and `default`. Missing names and unavailable defaults are null. `review` is
+for changes whose category this version doesn't recognize and has no `default` member. A `remove_again`
+question names the computer that needs removing. A successful removal prompts
+another preview; a failed removal ends with its exit code. Any other blocker
+ends the join without applying the preview.
+
+`confirm_split` follows the preview. To confirm, send `choice: 0` with an optional
+`choices` object keyed by `item`, for example:
+
+```json
+{"type":"answer","id":1,"choice":0,"choices":{"00000000000000000000000000000005":"leave"}}
+```
+
+Use only choices offered by the row: `keep`, `leave` or `apply_again`. A missing
+required choice (including a removal or `review` row), unoffered choice, unknown
+item or an index array is `bad_command`; the question remains open. `choice: 1`
+and `choice: null` leave the lists as they were. `--yes-if-empty` never answers
+`confirm_split`. If the lists change before applying, the next `split` has
+`changed: true` and shows only new and changed rows, with `withdrawn` listing
+entry IDs that are no longer in the preview; the next question's
+`retained` object names the choices kept for identical rows. A second such
+change ends with `split_report_changed`.
+
+The reconciliation phases are `comparing_lists`, `joining_lists`, and
+`waiting_permissions`; progress can include `done` and `total`. `--resume` or a
+named join follows an accepted reconciliation without asking again. Its `done`
+has `result: "joined_again"`, `backup_path`, and `permissions: "on"` or
+`"paused"`. `"paused"` includes `offline` and still exits 0. `stopping` can also
+say that the work continues. Other split failures include `split_blocked` and
+`permission_recovery_unavailable`. The failure `lists_parted` means Fonsos and
+Projects needs an update and sets `retry: true`.
 
 **`before`.** Each item has `kind` and `count`, and most have `names`, at most 20.
 `count` can be larger than the number of names. New kinds can come later.
@@ -1183,6 +1271,54 @@ needs a password sends the person to a terminal, because the stream never takes
 that password. Titles and choice
 labels are at most 80 characters. Sentences are plain text, at most 500
 characters; truncation ends in `…`.
+
+Not offered in released programs yet: on a first bare Setup, if OpenCode or Pi
+is found, Setup asks a `choice` question with `kind: "use"` before the plan.
+It names only the apps it finds. In Alfonso Setup the choices are `Yes` and
+`Not now` (preselected); otherwise they are `With Alfonso.`, `In my own OpenCode
+and Pi.` (or just the app found) and `Both`, with `With Alfonso.` preselected. A client that doesn't handle
+the new kind can use the selected index. `ck setup --for alfonso|own-apps|both`
+supplies the answer without the question. Use it without `--choose`,
+`--with`, a named part or `--uninstall`. `--for both` can add the rest later;
+`--for own-apps` does not remove anything from a full installation.
+
+A small installation can also get a `choice` question with
+`kind: "search_by_meaning"` before the plan, with the Local AI Engine download
+size. Choosing the engine adds it to the plan; `Search for exact words` is
+preselected. This does not replace the later `search_models` question.
+
+#### Connecting OpenCode and Pi (not offered in released programs)
+
+At the end of applying bare Setup, if the person chose their own apps or has a
+move to continue, the existing stream may include:
+
+| Type | Additional fields |
+|---|---|
+| `question` | `kind: "connect_move"`, `"connect_search"`, or `"connect_project_plugins"`, using a single `choice` index. `"connect_projects"` uses `select: "many"`, `continue: "Continue"`, and a `choices` array of indexes. None are initially selected. Unselected project file model choices are not carried over. |
+| `connect_waiting` | `apps`, containing the names of the apps Setup is waiting for. Setup never closes an app. |
+| `connect_progress` | `projects`, `chats`, and `messages`; each is a `[done, total]` array or null when the count isn't available. |
+| `connect_model_download` | `done_bytes` and `total_bytes`, or null if not yet known. |
+| `connect_projects_left` | `projects`, labels of projects whose choices from project settings were not used. |
+| `notice` | Also used for waiting for a Settings approval, a local file that changed, and the result of the switch. |
+
+The [connect samples](../vectors/ck-connect-v1/README.md) show these events.
+The stream does not take a search key as input. A project folder shown to a
+person is a display label, never a path that an event reader should access.
+
+### `ck.connect/v1`
+
+`ck connect --json` uses `ck.connect/v1`. `mode: "status"` has `status.apps`,
+the pending `step` number if any, and optional move and index counts.
+`mode: "report"` has `pages` of `{reason, count}` rows, without chat titles or
+folder paths. The write command returns `state`, `step`, `sentence`, `code`
+and `exit_code`; `key_left_in` names an old local file when an old copy of a
+key remains, `missing_keys` lists reserved vault IDs, not key values, and
+`projects_left` lists display labels for project-file choices not brought over.
+Exit 0 means the switch completed or was declined before changing the apps;
+2 is usage or not offered; 3 is service unavailable; 4 is a refusal, rollback
+or an unconfirmed outcome (check `state` and `code`); 5 means the apps did not
+close within `--wait`; 130 means the person stopped the run. `--yes` never
+answers a Settings protection approval or accepts project file model choices.
 
 When Setup offers both `search_models` and `speech_models`, it asks about search
 first and waits for both answers before starting either download. In
@@ -2260,7 +2396,7 @@ including when the operation is refused:
 ```text
 {schema:"ck.upgrade.undo/v1", action:"undo"|"list"|"forget",
  updates:[Update], restored:[string], error:{code:string, message:string}|null,
- waiting_app?:string, waiting_app_removed?:string}
+ waiting_app?:string, waiting_app_removed?:string, app_unchanged?:string}
 
 Update = {id:string, title:string, finished:number|null, state:string,
           modules:[string], stores:[{path:string, snapshot_time:number}]}
@@ -2276,13 +2412,14 @@ Undo discards writes made to a store since its snapshot and does not put
 back vault grants and keys, the message bus's trust files, or the hub choice.
 
 `waiting_app` appears only in `list`: the version of Alfonso that is downloaded
-and is installed when Alfonso closes. An update that brought only Alfonso has no
-entry in `updates`, because none of the installed files changed. While its
-version waits, `undo` deletes that download, names it in `waiting_app_removed`
-and leaves `updates` and `restored` empty. Nothing restarts and nobody has to
-confirm it. The next `undo` then concerns the update before it. If the version
-was installed in the meantime, `undo` succeeds with neither member and changes
-nothing.
+and is installed when Alfonso closes. When `undo` deletes the download brought
+by the selected update, `waiting_app_removed` names that version. If that
+version is already installed, undo leaves it in place and names it in
+`app_unchanged`. Older update records may not identify the version they brought.
+An update that brought only Alfonso has no entry in `updates`, because none of
+the installed files changed. While its version waits, `undo` leaves `updates`
+and `restored` empty. Nothing restarts and nobody has to confirm it. The next
+`undo` then concerns the update before it.
 
 Once the person has agreed, `undo` runs in a process of its own and goes on when
 the command that started it ends. After Ctrl-C, the command prints nothing to

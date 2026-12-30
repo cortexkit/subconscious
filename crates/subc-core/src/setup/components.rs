@@ -331,7 +331,7 @@ impl ReleaseArtifactSource {
     pub(super) fn asset_bytes(
         &mut self,
         component: Component,
-        url: &str,
+        sha256: &str,
     ) -> Result<Option<u64>, String> {
         let target = self.target;
         let index = self.loaded_index()?;
@@ -342,9 +342,29 @@ impl ReleaseArtifactSource {
             .and_then(|assets| {
                 assets
                     .values()
-                    .find(|asset| asset.url == url)
+                    .find(|asset| asset.sha256.eq_ignore_ascii_case(sha256))
                     .map(|asset| asset.bytes)
             }))
+    }
+
+    pub(super) fn auxiliary_addresses<'a>(
+        &'a self,
+        component: Component,
+        name: &str,
+        url: &'a str,
+        sha256: &str,
+    ) -> super::archive_source::Addresses<'a> {
+        let alternate = self
+            .observed_index()
+            .and_then(|index| index.components.get(component.label()))
+            .and_then(|entry| entry.assets.get(self.target.label()))
+            .and_then(|assets| assets.get(name))
+            .filter(|asset| asset.url == url && asset.sha256 == sha256)
+            .and_then(|asset| asset.source_url.as_deref());
+        super::archive_source::Addresses {
+            primary: url,
+            alternate,
+        }
     }
 
     pub(super) fn loaded_index(&mut self) -> Result<&SignedIndex, String> {
@@ -3509,6 +3529,7 @@ mod tests {
     fn asset(reports: Option<&str>) -> super::super::release_index::IndexAsset {
         super::super::release_index::IndexAsset {
             url: "http://127.0.0.1/archive.zip".to_string(),
+            source_url: None,
             sha256: "ab".repeat(32),
             bytes: 12_345,
             reports: reports.map(str::to_string),

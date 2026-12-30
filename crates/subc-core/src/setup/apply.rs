@@ -677,6 +677,34 @@ impl SetupBackend {
         self.observe_with_selection(request, selected_components(request))
     }
 
+    #[doc(hidden)]
+    pub fn read_use(&self) -> Result<Option<super::installation_use::UseFile>, String> {
+        super::installation_use::UseFile::read(&self.paths.data_dir)
+    }
+
+    #[doc(hidden)]
+    pub fn save_use(&self, file: &super::installation_use::UseFile) -> Result<(), String> {
+        file.write(&self.paths.data_dir)
+    }
+
+    #[doc(hidden)]
+    pub fn installation_parts(
+        &self,
+        file: Option<&super::installation_use::UseFile>,
+    ) -> super::installation_use::InstallationParts {
+        super::installation_use::installation_parts(file, &self.inventory)
+    }
+
+    #[doc(hidden)]
+    pub fn use_question_version(&mut self) -> Result<Option<String>, String> {
+        self.artifacts.ensure_index()?;
+        let index = self.artifacts.cloned_index()?;
+        Ok(index
+            .components
+            .get("core")
+            .and_then(|entry| entry.version.clone()))
+    }
+
     /// Gather installed state and release availability without probing optional
     /// binaries, partial installations, vault access, or module-specific setup
     /// steps. An ordinary empty request would probe for a bare setup run.
@@ -1007,10 +1035,10 @@ impl SetupBackend {
                         *downloads.entry(*component).or_default() += bytes;
                     }
                 }
-                SetupOperation::EnsureCerebellumExtension { url, .. }
-                | SetupOperation::EnsurePlexusCatalog { url, .. } => {
+                SetupOperation::EnsureCerebellumExtension { url, sha256, .. }
+                | SetupOperation::EnsurePlexusCatalog { url, sha256, .. } => {
                     let component = operation.component().unwrap_or(Component::Core);
-                    match self.artifacts.asset_bytes(component, url) {
+                    match self.artifacts.asset_bytes(component, sha256) {
                         Ok(Some(bytes)) => *downloads.entry(component).or_default() += bytes,
                         Ok(None) => super::presentation::log(format!(
                             "download size is unavailable for {url}"
@@ -3975,6 +4003,7 @@ mod tests {
                         name.to_string(),
                         IndexAsset {
                             url: "file:///unused".into(),
+                            source_url: None,
                             sha256: "0".repeat(64),
                             bytes: 42,
                             reports: None,

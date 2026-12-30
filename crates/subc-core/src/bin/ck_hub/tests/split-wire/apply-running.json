@@ -1,0 +1,3 @@
+[
+  {"op":"hub.reconcile_apply","request":{"choices":{"00000000000000000000000000000005":"leave_untouched"},"report_digest":"d0b7e84f792dfac78b02e75f4f4015ee84c942314dd86eeec6b905fe8d1e8ccf"},"principal":{"kind":"direct"},"reply":{"result":{"backup_path":"/example/registry/store.db.pre-reconcile-123456-d0b7e84f","done":0,"incident_id":"fafafafafafafafafafafafafafafafa","phase":"replay_hub","recovery_id":"62b77dbff5894099704dd034263bca66853c2664f860e268d83c362b391c174a","state":"running","total":4}}}
+]

@@ -9,8 +9,8 @@ use subc_core::causes::{self, hub};
 
 use super::super::ck_terminal_confirm::why_not_asked;
 use super::refusal::{
-    self, apply_failure, is_busy, join_refusal, lists_parted, pending_writes, refused,
-    still_connecting, unconfirmed, Refusal,
+    self, apply_failure, is_busy, join_refusal, pending_writes, refused, still_connecting,
+    unconfirmed, Refusal,
 };
 use super::status::Records;
 use super::{
@@ -152,7 +152,7 @@ pub(super) enum Stop {
 }
 
 impl Stop {
-    fn into_terminal(self) -> CkError {
+    pub(super) fn into_terminal(self) -> CkError {
         match self {
             Self::Refused { terminal, .. } => *terminal,
             Self::Output(error) => error,
@@ -202,7 +202,7 @@ pub(super) enum Step<'a> {
 
 /// Where a join shows what happens: lines in a terminal, or events for an app.
 /// What a terminal doesn't do is the default.
-pub(super) trait Front {
+pub(super) trait Front: super::split::Front {
     fn step(&mut self, step: Step<'_>) -> Result<(), Stop>;
     /// Whether a program starts this join by itself right after a pairing, as the app
     /// does, which can also start it twice.
@@ -242,8 +242,8 @@ pub(super) trait Front {
     }
 }
 
-struct Terminal<'a, O, E> {
-    output: Output<'a, O, E>,
+pub(super) struct Terminal<'a, O, E> {
+    pub(super) output: Output<'a, O, E>,
     /// See [`Front::joins_unasked`].
     unasked: bool,
 }
@@ -383,6 +383,12 @@ pub(super) async fn run(
     output: Output<'_, impl Write, impl Write>,
 ) -> Result<(), CkError> {
     let mut front = Terminal { output, unasked };
+    if super::split::try_named(calls, &roster, computer, &mut front)
+        .await
+        .map_err(Stop::into_terminal)?
+    {
+        return Ok(());
+    }
     let mut snapshot = None;
     let result = follow(calls, roster, computer, &mut front, &mut snapshot).await;
     let output = front.output;
@@ -714,13 +720,13 @@ pub(super) async fn follow_running(
     snapshot: &mut Option<ResultSnapshot>,
 ) -> Result<(), Stop> {
     let hub = current_hub(roster)?.and_then(|hub| roster.computer_by_fingerprint(hub));
+    if hub.is_some() && super::split::try_join(calls, front, false).await? {
+        return Ok(());
+    }
     // A computer that is its own hub, or has none, isn't on its way to another
     // one. It can still have a join to finish.
-    if hub.is_none_or(|hub| hub.this_computer) {
-        let status = read_join_status(calls).await.map_err(status_unread)?;
-        if !matches!(status.state, JoinState::JoinPending | JoinState::Applying) {
-            return Err(Stop::AlreadyJoined(None));
-        }
+    if hub.is_none_or(|hub| hub.this_computer) && !is_waiting(calls).await? {
+        return Err(Stop::AlreadyJoined(None));
     }
     let name = hub.map_or_else(
         || Name {
@@ -733,6 +739,15 @@ pub(super) async fn follow_running(
         status::Computer::name_for_output,
     );
     resume_and_join(calls, &name, front, snapshot).await
+}
+
+/// Whether an ordinary join waits or is being carried out.
+pub(super) async fn is_waiting(calls: &mut impl ModuleCalls) -> Result<bool, Stop> {
+    let status = read_join_status(calls).await.map_err(status_unread)?;
+    Ok(matches!(
+        status.state,
+        JoinState::JoinPending | JoinState::Applying
+    ))
 }
 
 pub(super) async fn cancel(
@@ -1106,7 +1121,7 @@ async fn await_report(
             Ok(Records::Parted) => {
                 parted += 1;
                 if parted == PARTED_LOOKS {
-                    return Err(lists_parted());
+                    return Err(super::split::parted(calls).await);
                 }
             }
             Ok(Records::Other) | Err(_) => parted = 0,

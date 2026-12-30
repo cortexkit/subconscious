@@ -28,6 +28,7 @@ The domains you'll use most:
 | `ck hub` | Show or change which computer is the hub. See [Connect computers](./connect-computers.md). |
 | `ck safety` | Show the safety level, or change it with `ck safety set <level>`. |
 | `ck config` | Show CortexKit's settings and what waits for your approval. |
+| `ck mcp` | Choose whether Claude Code or Codex uses its own tools or CortexKit's. See [MCP Gateway](https://docs.cortexkit.io/modules/subc-mcp). |
 | `ck app` | Open Alfonso, or trust a development build of it. See [Trust an app](./trust-an-app.md). |
 | `ck module` | List, restart, stop, and start modules, and read their logs. |
 | `ck stack` | Stop, start, restart, and check CortexKit with all its modules. |

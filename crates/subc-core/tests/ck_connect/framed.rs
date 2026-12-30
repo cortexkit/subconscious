@@ -1,0 +1,623 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Child, Command, Output, Stdio},
+    time::{Duration, Instant},
+};
+
+use serde_json::{json, Value};
+use subc_control::ClientControlResponse;
+use subc_protocol::{Frame, FrameType};
+use subc_transport::{connection_file as cf, read_frame, write_frame};
+use tokio::net::UnixListener;
+
+#[cfg(target_os = "linux")]
+#[path = "removal.rs"]
+mod removal;
+#[path = "rules.rs"]
+mod rules;
+
+const FIXTURE: &str = "CK_CONNECT_TEST_SERVICE";
+const BEFORE: &str = r#"{"packages":["npm:@cortexkit/pi-magic-context"],"preserved":true}"#;
+const PRIVATE: &str = "private-folder-or-chat-text";
+const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const CHECK_MESSAGE: &str =
+    "Your version of Code Tools is too old for your own Pi. Update CortexKit and try again.";
+
+struct Rig {
+    root: tempfile::TempDir,
+    service: Child,
+    ck_program: PathBuf,
+}
+
+impl Rig {
+    fn start(method: &str, mode: &str) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("pi")).unwrap();
+        fs::write(root.path().join("pi/settings.json"), BEFORE).unwrap();
+        // Search by meaning is off, so connecting asks nothing about its engine.
+        let folder = root.path().join("cortexkit");
+        fs::create_dir_all(&folder).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        fs::write(
+            root.path().join("cortexkit/aft.jsonc"),
+            r#"{"indexes":{"semantic":false}}"#,
+        )
+        .unwrap();
+        let service = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "framed::stand_in_service", "--nocapture"])
+            .env(FIXTURE, root.path())
+            .env("CK_CONNECT_TEST_FAIL", method)
+            .env("CK_CONNECT_TEST_MODE", mode)
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let rig = Self {
+            root,
+            service,
+            ck_program: PathBuf::from(env!("CARGO_BIN_EXE_ck-under-test")),
+        };
+        let started = Instant::now();
+        while !rig.connection().exists() {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "stand-in did not publish its connection"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        rig
+    }
+
+    fn connection(&self) -> PathBuf {
+        self.root.path().join("connection.json")
+    }
+
+    fn ck(&self, args: &[&str]) -> Output {
+        self.ck_with_output(args, true)
+    }
+
+    fn ck_with_output(&self, args: &[&str], json: bool) -> Output {
+        let mut command = self.command();
+        command.arg("connect");
+        if json {
+            command.arg("--json");
+        }
+        let output = command.args(args).output().unwrap();
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(PRIVATE));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(PRIVATE));
+        output
+    }
+
+    fn command(&self) -> Command {
+        let home = self.root.path();
+        let mut command = Command::new(&self.ck_program);
+        command
+            .env_clear()
+            .env("HOME", home)
+            .env("XDG_DATA_HOME", home)
+            .env("XDG_CONFIG_HOME", home)
+            .arg("--subc")
+            .arg(self.connection());
+        command
+    }
+
+    fn settings(&self) -> String {
+        fs::read_to_string(self.root.path().join("pi/settings.json")).unwrap()
+    }
+
+    fn journal(&self) -> Value {
+        let bytes = fs::read(
+            self.root
+                .path()
+                .join("cortexkit/setup/own-apps/journal.json"),
+        )
+        .unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains(PRIVATE));
+        serde_json::from_slice(&bytes).unwrap()
+    }
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _ = self.service.kill();
+        let _ = self.service.wait();
+    }
+}
+
+fn json_reply(output: &Output) -> Value {
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)))
+}
+
+#[test]
+fn frame_refusal_and_lost_write_reply_leave_recoverable_state() {
+    for method in [
+        "app_move.start",
+        "personal.ensure_profile",
+        "app_move.look_again",
+        "app_move.switched",
+    ] {
+        for mode in ["refuse", "lost"] {
+            let rig = Rig::start(method, mode);
+            let output = rig.ck(&["pi", "--yes"]);
+            assert_eq!(output.status.code(), Some(4), "{method} {mode}: {output:?}");
+            let reply = json_reply(&output);
+            if mode == "refuse" {
+                assert_eq!(reply["code"], "move_refused", "{method}");
+                assert_eq!(reply["state"], "rolled_back");
+                assert!(rig.journal()["active"].is_null());
+                assert_eq!(rig.settings(), BEFORE);
+            } else {
+                assert_eq!(reply["code"], "connect_outcome_unknown", "{method}");
+                assert_eq!(reply["state"], "pending");
+                let id = rig.journal()["active"]["id"].clone();
+                let output = rig.ck(&["pi", "--yes"]);
+                assert_eq!(output.status.code(), Some(0), "{method}: {output:?}");
+                assert_eq!(rig.journal()["completed"][0]["id"], id);
+                assert!(rig.settings().contains("thalamus-harness/personal/app/pi"));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_part_that_is_still_starting_is_waited_for() {
+    let rig = Rig::start("route.open", "starting");
+    let output = rig.ck(&["pi", "--yes"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+}
+
+#[test]
+fn frame_timeout_is_not_a_definitive_move_refusal() {
+    let rig = Rig::start("app_move.start", "timeout");
+    let output = rig.ck(&["pi", "--yes"]);
+    assert_eq!(json_reply(&output)["code"], "connect_outcome_unknown");
+    assert_eq!(rig.settings(), BEFORE);
+    assert!(rig.journal()["active"]["id"].is_string());
+    assert!(rig.ck(&["pi", "--yes"]).status.success());
+}
+
+#[test]
+fn lost_settings_apply_reply_is_recovered_from_history_over_control_frames() {
+    let rig = Rig::start("config.apply", "lost");
+    let output = rig.ck(&["pi", "--yes"]);
+    assert_eq!(json_reply(&output)["code"], "connect_outcome_unknown");
+    assert_eq!(rig.settings(), BEFORE);
+    let journal = rig.journal();
+    assert_eq!(journal["active"]["position"], json!({"before":"settings"}));
+    let output = rig.ck(&["pi", "--yes"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(rig.journal()["approved_settings"]["generation"], 3);
+}
+
+#[test]
+fn rollback_stops_on_lost_give_up_reply_then_resumes_without_touching_app() {
+    let rig = Rig::start("app_move.give_up", "lost");
+    let output = rig.ck(&["pi", "--yes"]);
+    assert_eq!(json_reply(&output)["state"], "pending");
+    assert_eq!(rig.journal()["active"]["position"], json!({"undo":"move"}));
+    assert_eq!(rig.settings(), BEFORE);
+    let output = rig.ck(&["pi", "--yes"]);
+    assert_eq!(json_reply(&output)["state"], "rolled_back");
+    assert!(rig.journal()["active"].is_null());
+    assert_eq!(rig.settings(), BEFORE);
+}
+
+#[test]
+fn an_old_plugin_without_a_data_store_still_connects() {
+    let rig = Rig::start("app_move.start", "no_old_store");
+    let output = rig.ck(&["pi", "--yes"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(rig.journal()["completed"][0]["moved_data"], false);
+    let record = fs::read(rig.root.path().join("cortexkit/setup/own-apps/pi.json")).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&record).unwrap()["data"],
+        "none"
+    );
+    assert!(rig.settings().contains("thalamus-harness/personal/app/pi"));
+}
+
+#[test]
+fn app_check_returns_the_ready_message_even_for_an_unknown_reason_then_undoes() {
+    let rig = Rig::start("personal.check_app", "new_reason");
+    let output = rig.ck(&["pi", "--yes"]);
+    let reply = json_reply(&output);
+    assert_eq!(reply["code"], "new_reason");
+    assert_eq!(reply["sentence"], CHECK_MESSAGE);
+    assert_eq!(rig.settings(), BEFORE);
+    assert!(rig.journal()["active"].is_null());
+}
+
+#[test]
+fn status_and_report_do_not_echo_remote_folder_or_chat_text() {
+    let rig = Rig::start("", "");
+    let status = rig.ck(&[]);
+    assert_eq!(
+        json_reply(&status)["status"]["apps"][0]["state"],
+        "old_plugins"
+    );
+    assert!(rig.ck(&["pi", "--yes"]).status.success());
+    let report = rig.ck(&["--report"]);
+    assert_eq!(
+        json_reply(&report)["pages"],
+        json!([[{"reason":"not in the app","count":1}]])
+    );
+}
+
+#[tokio::test]
+async fn stand_in_service() {
+    let Some(root) = std::env::var_os(FIXTURE).map(PathBuf::from) else {
+        return;
+    };
+    let socket = root.join("socket");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let info = cf::ConnectionInfo {
+        schema: cf::SCHEMA_VERSION,
+        wire_version: Some(subc_protocol::PROTOCOL_VERSION),
+        endpoints: vec![cf::Endpoint {
+            host: "127.0.0.1".into(),
+            port: 9,
+        }],
+        key: cf::generate_key().unwrap(),
+        daemon_id: cf::generate_daemon_id().unwrap(),
+        pid: std::process::id(),
+        daemon_ver: "fixture".into(),
+    };
+    cf::write_atomic_with_local_endpoint(
+        root.join("connection.json"),
+        &info,
+        Some(&cf::LocalEndpoint::Unix { path: socket }),
+    )
+    .unwrap();
+    let method = std::env::var("CK_CONNECT_TEST_FAIL").unwrap();
+    let mode = std::env::var("CK_CONNECT_TEST_MODE").unwrap();
+    #[cfg(target_os = "linux")]
+    if mode == "removal" {
+        removal::start_release_index(&root).await;
+    }
+    let state = std::rc::Rc::new(std::cell::RefCell::new(State::default()));
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                tokio::task::spawn_local(serve(
+                    socket,
+                    info.clone(),
+                    root.clone(),
+                    method.clone(),
+                    mode.clone(),
+                    state.clone(),
+                ));
+            }
+        })
+        .await;
+}
+
+#[derive(Default)]
+struct State {
+    fired: bool,
+    move_id: Option<Value>,
+    move_state: &'static str,
+    checked: bool,
+    settings_approved: bool,
+    removal_probes: usize,
+}
+
+async fn serve(
+    mut socket: tokio::net::UnixStream,
+    info: cf::ConnectionInfo,
+    root: PathBuf,
+    fail_method: String,
+    mode: String,
+    state: std::rc::Rc<std::cell::RefCell<State>>,
+) {
+    subc_transport::authenticate_server(
+        &mut socket,
+        &info.key,
+        &info.daemon_id,
+        &info.daemon_ver,
+        Duration::from_secs(3),
+    )
+    .await
+    .unwrap();
+    let mut late = None;
+    let mut target = Value::Null;
+    while let Ok(Some(frame)) = read_frame(&mut socket).await {
+        if frame.header.ty == FrameType::Goodbye {
+            continue;
+        }
+        assert_eq!(frame.header.ty, FrameType::Request);
+        if let Some(late) = late.take() {
+            // Only a new request on the original connection can cause the
+            // client to read the outstanding response before its own answer.
+            fs::write(root.join("reused-expired-socket"), b"yes").unwrap();
+            if write_frame(&mut socket, &late).await.is_err() {
+                return;
+            }
+        }
+        let request: Value = serde_json::from_slice(&frame.body).unwrap();
+        let control = frame.header.channel == 0;
+        let starting = mode == "starting"
+            && request["op"] == fail_method.as_str()
+            && !std::mem::replace(&mut state.borrow_mut().fired, true);
+        let (kind, body) = if starting {
+            (
+                FrameType::Error,
+                json!({"code":"module_warming","message":"starting"}),
+            )
+        } else if control && request["op"] == "route.open" {
+            assert!(request["scope"].is_null());
+            assert!(request["consumer_identity"].is_null());
+            target = request["target"].clone();
+            let ack = ClientControlResponse::RouteOpen {
+                route_channel: 42,
+                route_epoch: 7,
+                request_window: Some(1),
+                watch_window: None,
+            };
+            (FrameType::Response, serde_json::to_value(ack).unwrap())
+        } else {
+            let method = if control {
+                request["op"].as_str().unwrap()
+            } else {
+                assert_eq!((frame.header.channel, frame.header.epoch), (42, 7));
+                let method = request["method"].as_str().unwrap();
+                assert_eq!(
+                    target["service_id"],
+                    if method.starts_with("app_move.") {
+                        json!("mc-app-move/v1")
+                    } else {
+                        Value::Null
+                    },
+                    "{method} on {target}"
+                );
+                method
+            };
+            let first_fault =
+                method == fail_method && !std::mem::replace(&mut state.borrow_mut().fired, true);
+            if first_fault && mode == "refuse" {
+                (
+                    FrameType::Error,
+                    json!({"code":"move_refused","message":PRIVATE}),
+                )
+            } else if first_fault && mode == "no_old_store" {
+                (
+                    FrameType::Error,
+                    json!({"code":"no_old_store","message":"There is no Magic Context data to move."}),
+                )
+            } else if first_fault && mode == "new_reason" {
+                (
+                    FrameType::Response,
+                    json!({"result":{"ok":false,"reason":"new_reason","message":CHECK_MESSAGE}}),
+                )
+            } else {
+                let result = if control {
+                    make_control_reply(&root, &mut state.borrow_mut(), method, &request)
+                } else {
+                    make_reply(
+                        &root,
+                        &mut state.borrow_mut(),
+                        method,
+                        &request["params"],
+                        &fail_method,
+                    )
+                };
+                if first_fault && mode == "lost" {
+                    return;
+                }
+                if first_fault && mode == "timeout" {
+                    tokio::time::sleep(Duration::from_secs(15)).await;
+                    return;
+                }
+                if first_fault && mode == "late_reply" {
+                    fs::write(root.join("late-reply-sent"), b"yes").unwrap();
+                    late = Some(reply_frame(
+                        &frame,
+                        result.0,
+                        serde_json::to_vec(&result.1).unwrap(),
+                    ));
+                    // This error frame is in sync on the wire, but cannot be
+                    // decoded as a refusal. The actual reply is still outstanding.
+                    if write_frame(
+                        &mut socket,
+                        &reply_frame(&frame, FrameType::Error, b"null".to_vec()),
+                    )
+                    .await
+                    .is_err()
+                    {
+                        return;
+                    }
+                    continue;
+                }
+                result
+            }
+        };
+        let reply = reply_frame(&frame, kind, serde_json::to_vec(&body).unwrap());
+        if write_frame(&mut socket, &reply).await.is_err() {
+            return;
+        }
+    }
+}
+
+fn reply_frame(request: &Frame, kind: FrameType, body: Vec<u8>) -> Frame {
+    let header = &request.header;
+    Frame::build_with_version(
+        header.ver,
+        kind,
+        header.flags,
+        header.channel,
+        header.epoch,
+        header.corr,
+        body,
+    )
+    .unwrap()
+}
+
+fn make_control_reply(
+    root: &Path,
+    state: &mut State,
+    op: &str,
+    body: &Value,
+) -> (FrameType, Value) {
+    let cfg = root.join("cortexkit");
+    if let Some(modules) = rules::fixture_modules(root) {
+        let response = match op {
+            "config.status" => {
+                json!({"op":op,"status":{"approval":{"on":false},"declaration_pending":{"magic-context":{}}}})
+            }
+            "config.modules" => {
+                json!({"op":op,"stamped":true,"modules":modules.into_iter().map(|module_id| json!({
+                "module_id":module_id, "gated":false, "status":"active", "approved_generation":0,"active_generation":0,
+            })).collect::<Vec<_>>()})
+            }
+            _ => panic!("unexpected settings control request {op}"),
+        };
+        return (FrameType::Response, response);
+    }
+    let response = match op {
+        "config.status" if cfg.join("installer-manifest.json").exists() => {
+            let mut status = subc_control::config::ConfigStatus::default();
+            status.state = "unstamped".into();
+            serde_json::to_value(subc_control::config::ConfigControlResponse::Status { status })
+                .unwrap()
+        }
+        "config.status" => {
+            json!({"op":op,"status":{"approval":{"on":true},"declaration_pending":{"magic-context":{}}}})
+        }
+        "config.plan" => json!({"op":op,"view":{"digest":DIGEST,"settings_file_change":{"files":[
+            {"layer":"user","module_id":"striatum","path":cfg.join("striatum.jsonc")},
+            {"layer":"user","module_id":"magic-context","path":cfg.join("magic-context.module.jsonc")},
+        ]}}}),
+        "config.apply" => {
+            assert!(!state.settings_approved, "approval must not be sent twice");
+            assert_eq!(body["digest"], DIGEST);
+            state.settings_approved = true;
+            json!({"op":op,"generation":3,"restart_required":false})
+        }
+        "config.history" => {
+            assert!(state.settings_approved);
+            json!({"op":op,"generations":[{"id":3,"plan_digest":DIGEST}],"pruned":[]})
+        }
+        "config.modules" => json!({"op":op,"stamped":true,"modules":[
+            {"module_id":"striatum","gated":true,"status":"active","approved_generation":3,"active_generation":3},
+            {"module_id":"magic-context","gated":true,"status":"active","approved_generation":3,"active_generation":3},
+        ]}),
+        "restore.status" | "config.show" => {
+            return (
+                FrameType::Error,
+                json!({"code":"unknown_control_op","message":"not implemented"}),
+            )
+        }
+        _ => panic!("unexpected control request {op}"),
+    };
+    (FrameType::Response, response)
+}
+
+fn make_reply(
+    root: &Path,
+    state: &mut State,
+    method: &str,
+    params: &Value,
+    fail_method: &str,
+) -> (FrameType, Value) {
+    // Magic Context refuses a request with a member that it doesn't know.
+    let known: Option<&[&str]> = match method {
+        "app_move.start" => Some(&["move_id", "apps", "after_switch"]),
+        "app_move.settings" | "app_move.went_back" => Some(&["move_id", "apps"]),
+        "app_move.report" => Some(&["move_id", "after", "limit"]),
+        method if method.starts_with("app_move.") => Some(&["move_id"]),
+        _ => None,
+    };
+    if let (Some(known), Some(params)) = (known, params.as_object()) {
+        for name in params.keys() {
+            assert!(
+                known.contains(&name.as_str()),
+                "{method} doesn't take {name}"
+            );
+        }
+    }
+    let result = match method {
+        "personal.apps" => {
+            let running = if root.join("hold-app-open").exists() {
+                state.removal_probes += 1;
+                if state.removal_probes >= 4 {
+                    fs::write(root.join("open-app-wait-failed"), "").unwrap();
+                    return (
+                        FrameType::Error,
+                        json!({"code":"fixture_inventory_lost","message":"The inventory stopped answering while Pi was still open."}),
+                    );
+                }
+                json!([{"kind":"window"}])
+            } else {
+                json!([])
+            };
+            json!({"apps":[{
+            "harness":"pi", "version":"1.0", "supported":true, "config_dir":root.join("pi"),
+            "entry":{"file":root.join("pi/settings.json"),"key":"packages","value":root.join("cortexkit/thalamus-harness/personal/app/pi")},
+            "running":running,
+            }]})
+        }
+        "personal.ensure_profile" => json!({"profile_id":"pi-profile"}),
+        "personal.check_app" if fail_method == "app_move.give_up" => {
+            json!({"ok":false,"reason":"not_loaded"})
+        }
+        "personal.check_app" => json!({"ok":true}),
+        "app_move.settings" if fail_method == "config.apply" => {
+            json!({"report":{"settings":{},"choices":{"apps":[],"projects":[]},"nightly":[]}})
+        }
+        "app_move.settings" => rules::fixture_report(root, params["move_id"].is_string()),
+        // No engine for this computer, so the old search stays as it is.
+        "models.catalog" => json!({"models":[]}),
+        "app_move.report" => {
+            json!({"left":[{"kind":"chat","reason":"not_in_app","name":PRIVATE,"folder":PRIVATE,"count":1}]})
+        }
+        "app_move.went_back" => {
+            let program = fs::read(root.join("cortexkit/bin/ck-thalamus-harness")).unwrap();
+            fs::write(root.join("program-during-went-back"), program).unwrap();
+            json!({"move":{"move_id":params["move_id"],"state":"switched"}})
+        }
+        "app_move.start"
+        | "app_move.status"
+        | "app_move.look_again"
+        | "app_move.give_up"
+        | "app_move.switched" => {
+            let id = &params["move_id"];
+            match method {
+                "app_move.start" if state.move_id.is_none() => {
+                    assert_eq!(params["apps"], json!(["pi"]));
+                    state.move_id = Some(id.clone());
+                    state.move_state = "ready";
+                }
+                "app_move.give_up" if state.move_id.is_none() => {
+                    return (
+                        FrameType::Error,
+                        json!({"code":"unknown_move","message":"not found"}),
+                    )
+                }
+                _ => assert_eq!(state.move_id.as_ref(), Some(id)),
+            }
+            match method {
+                "app_move.look_again" => {
+                    state.checked = true;
+                    return (
+                        FrameType::Response,
+                        json!({"result":{"move":{"move_id":id,"state":"running"}}}),
+                    );
+                }
+                "app_move.switched" => {
+                    assert!(state.checked);
+                    state.move_state = "switched";
+                }
+                "app_move.give_up" => state.move_state = "given_up",
+                _ => (),
+            }
+            json!({"move":{"move_id":id,"state":state.move_state,"checked_at_ms":state.checked.then_some(42)}})
+        }
+        _ => panic!("unexpected method {method}"),
+    };
+    (FrameType::Response, json!({"result":result}))
+}

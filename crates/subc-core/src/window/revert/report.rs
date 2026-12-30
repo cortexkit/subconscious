@@ -45,6 +45,8 @@ pub struct RevertResult {
     pub steps_undone: Option<usize>,
     pub degraded: Vec<DegradedModule>,
     #[serde(skip)]
+    pub(in crate::window) app: Option<crate::setup::waiting_app::UndoApp>,
+    #[serde(skip)]
     stack_human: Option<String>,
     #[serde(skip)]
     undo_title: Option<String>,
@@ -60,6 +62,7 @@ impl Default for RevertResult {
             steps_total: None,
             steps_undone: None,
             degraded: Vec::new(),
+            app: None,
             stack_human: None,
             undo_title: None,
         }

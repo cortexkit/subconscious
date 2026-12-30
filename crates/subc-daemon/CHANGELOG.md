@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.84.0
+
+- On a computer whose place another one took, the sentence points to that other computer, no longer to `ck machine`: the way back is still closed.
+- "Verify it's you" for a reviewed plan says which programs it lets run or stops, for example "Let my-weather run on this computer". Until now it spoke of settings only.
+- `config.status` says why changed settings wait without a card as a code, too (`pending_settings_card_code`).
+- If a module has already exited, CortexKit puts off a restart, reload, or swap until it records that exit.
+- A device that a person took off the approval list or refused stays there as `removed` and can be allowed again.
+- Update the release index dependency to read indexes with an optional archive fallback URL.
+- Local clients can see which devices may approve here, ask to allow a waiting device, or remove a device from the approval list.
+- `config.safety_question`: one of the lines that hold at every level says "settings", no longer "settings files".
+- `config.declare` accepts `<module id>.module.jsonc` as `user_file` beside `<module id>.jsonc`.
+
 ## 0.83.0
 
 - `permission.setup_inventory` waits up to five seconds for a module that is just restarting, instead of answering that nothing needs a permission.

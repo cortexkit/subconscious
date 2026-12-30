@@ -1,0 +1,22 @@
+{
+  "name": "inspect",
+  "arguments": {"stays_open": false},
+  "progress_token": 0,
+  "tools_not_offered": [
+    "ast_replace",
+    "bash",
+    "bash_kill",
+    "bash_status",
+    "bash_write",
+    "conflicts",
+    "delete",
+    "edit",
+    "glob",
+    "grep",
+    "move",
+    "patch",
+    "read",
+    "safety",
+    "write"
+  ]
+}

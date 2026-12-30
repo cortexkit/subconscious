@@ -47,6 +47,8 @@ pub(super) fn plain_output(command: &Command) -> PlainOutput {
         | Command::Config(_)
         | Command::Safety(_)
         | Command::App(_)
+        | Command::Mcp(_)
+        | Command::Connect(_)
         | Command::Stack(_)
         | Command::UpgradeRecord(_)
         | Command::UpgradeShow(_)

@@ -1026,6 +1026,13 @@ While the approved store is in recovery or has failed its integrity check, the m
 
 **Settings schema annotations.**
 
+`user_file` in `config.declare` is the absolute path of the module's file for the person's settings, in
+`<config home>/cortexkit/`. From core 0.25.66 it has one of two names: `<module id>.jsonc`, or
+`<module id>.module.jsonc`. The second one is for a computer where a plugin of the same name, which works
+without CortexKit, reads `<module id>.jsonc` in a form of its own. A module that supports it declares
+`<module id>.module.jsonc` when that file exists at its start, and otherwise `<module id>.jsonc`. Any other path is refused with
+`path_invalid`, and an older service refuses the second name, too. Files in workspaces and projects keep one name.
+
 The [config vocabulary](../crates/subc-config/vocabulary.schema.json) defines the
 `x-ck-*` annotations admitted by `config.declare`, including `x-ck-layers`,
 `x-ck-apply`, `x-ck-kind` and the `x-ck-options` picker metadata.
@@ -1571,6 +1578,25 @@ The rows are for display. They stand in the view beside `plan`, never in
 `plan.changeset.apply_plan`, and the digest doesn't cover them. It covers the path,
 size and checksum of each program, as before.
 
+For a hand edit reviewed by `config.plan`, `plan.changeset.launch_manifests`
+names a module's changed launch entry in `entry` and each changed program file
+in a `program:<path>` member. Each has `old` and `new`; `old: null` means new,
+and `new: null` means removed. Inside a present side's `value`, a program has
+`path`, `raw` (the SHA-256 of its bytes), `length` and `file` (the file
+identity). The service captures `raw` when it makes the plan. At `config.apply`
+it checks the file again and refuses if the reviewed input has changed; one
+such refusal has the code `config_changed_since_review`.
+
+The launch manifest's `origin` is `other` for these hand-edit rows; it does
+not establish where the program came from. Other records can say `release` for
+a release declaration or `development` for a development declaration. These
+are distinct from the display rows' origins above. A reader that encounters a
+member it doesn't understand in `launch_manifests` or `policy_changes` must
+not offer Approve.
+
+Samples of hand edits are in
+[`vectors/config-plan-programs-v1/`](../vectors/config-plan-programs-v1/README.md).
+
 `programs` in the view of `config.stamp` has one row for every program file of
 every configured module. A page counts the releases and names the others. An
 absent `programs` means that there are none, or that the service is older.
@@ -2089,6 +2115,8 @@ only named by `config.status`, see [below](#a-projects-file-that-waits).
   can't approve is also left out. `pending_settings_card_reason` says then what is needed:
   `approve this change in Alfonso on this computer`, or
   `too many changes for the phone card` for one module with more than 64 changes.
+  `pending_settings_card_code` has the same as a code (from daemon 0.83.1):
+  `only_this_computer`, `too_many_changes`, or `no_approving_device` for the case below.
 - **Without a device that can take the card** (`no approving device to send the card to`),
   the service keeps the plan for this computer. `pending_plan` in the rows of
   `config.modules` and `config.watch` names it, `config.plan_get` returns it with
@@ -5225,7 +5253,7 @@ The bodies are `subc_protocol::approver`; samples are in [`vectors/approver-v1`]
 
 - The first take-over request for a settings record is accepted with the supplied keys, and the answer is `taken`. The record remembers that. Every later request is answered with `already_taken`, and the service doesn't look at its `devices`: the store of Connected Devices is a file that other programs of the same user can write.
 - An empty list counts. If Connected Devices can't read its keys, it sends nothing.
-- Both answers name the keys of the service's list with their state, and in `open_devices` the devices whose first key the service still awaits. Connected Devices sends an `approver.end` for each key or device in them that no longer exists there.
+- Both answers name the keys of the service's list with their state, `removed: true` beside `waits` for a key that a person [took off the list](#approval-list-for-the-owner) (since 0.25.66), and in `open_devices` the devices whose first key the service still awaits. Connected Devices sends an `approver.end` for each key or device in them that no longer exists there.
 - `notice {id, names}` stands in every answer until `approver.announced {id}`. Connected Devices shows it once: "Phone and Studio can approve settings on this computer."
 
 **`approver.offer {device}`** comes while a device registers its key: over its own link, over the link of the computer that vouches for it, or when the Alfonso app on this computer registers its own key. It never comes for a key that was only read from a file. The answer is `taken`, or `waits`: the key is noted, and it can't approve until a person has said yes to it. The service saves its name for that question, without control characters and up to 128 bytes. A `vault` key stays waiting, never starts a question and never counts as a verified approval. Any other key is `taken` at once in these cases:
@@ -5252,11 +5280,23 @@ Errors: `approver_key_invalid` (the bytes don't fit `alg`, or a member is missin
 
 From core 0.25.61, if Connected Devices names `approver.keys/v1`, a device's yes counts only if its proof fits, including for a `local` key. For an older Connected Devices the service keeps the old behavior and logs that it did not require a fitting proof. A no needs no proof. A refused yes is not a no. The service logs its judgement and reports a cause where the asker gets one: `approval_key_unknown`, `approval_key_waits`, or `approval_proof_invalid`. On a presence request, `any_device`, or a review, a refused yes is as if the device did not answer; this computer's question goes on. The service does not send another paired request for that question.
 
-**A waiting key.** When a proof fits in every other way for an open card or request, the service asks whether that device may approve on this computer. It asks on this computer and sends the question only to paired devices with a taken key, never to the waiting device. Only an interactive yes here or a yes with a fitting proof from one of those devices counts. There is one question per key and at most one of these questions open at a time. A yes saves the key as taken. A no removes it; the same key cannot lead to another question until its device offers it again. Either change sends `approver.changed` to Connected Devices if it opted in. Without an answer the key keeps waiting. A service restart discards open questions and held answers, not the saved list.
+**A waiting key.** When a proof fits in every other way for an open card or request, the service asks whether that device may approve on this computer. It asks on this computer and sends the question only to paired devices with a taken key, never to the waiting device. Only an interactive yes here or a yes with a fitting proof from one of those devices counts. There is one question per key and at most one of these questions open at a time. A yes saves the key as taken. A no takes it off the list; the same key cannot lead to another question until its device offers it again or the owner wants to allow it. Either change sends `approver.changed` to Connected Devices if it opted in. Without an answer the key keeps waiting. A service restart discards open questions and held answers, not the saved list.
 
 The service holds a settings card's yes while it asks about the key. Several open cards that receive a yes from the same waiting key share the question. After the person allows the key, the service checks the original yes again. It counts only if the card is still open and unexpired and the same key entry and pairing are still in the list. If the person does not allow the key, the still-current card can be filed again for the other devices. Presence and review answers from waiting keys are not held. The key question waits for its turn, and after the key is taken the device's next fitting yes counts.
 
-When a list exists, `config.status` (also `ck config status --json`) includes `"approvers": {"taken": 2, "waiting": 1}` in `status`. An empty list reports both counts as zero. `ck config status` prints a line when there are waiting keys. The service records changes to the list in its confirmation audit, with the change, kind and first eight fingerprint characters, never key bytes or device names. After undoing an update to a service that doesn't know the list, that service drops the list on its next settings-store write; updating again then takes the keys over and shows a new notice.
+When a list exists, `config.status` (also `ck config status --json`) includes `"approvers": {"taken": 2, "waiting": 1}` in `status`. An empty list reports both counts as zero. `ck config status` points to `ck config approvers` when devices are waiting. The service records changes to the list in its confirmation audit, with the change, kind and first eight fingerprint characters, never key bytes or device names. After undoing an update to a service that doesn't know the list, that service drops the list on its next settings-store write; updating again then takes the keys over and shows a new notice.
+
+#### Approval list for the owner
+
+`server.describe` advertises `approver.list` and `approver.decide` when the service has a settings store. Both use channel 0 on the owner's direct local socket or named pipe. This is how `ck` and the desktop app connect. The service does not distinguish between programs run by the same owner. Module connections, claimed connections, scoped routes and network connections cannot use these operations.
+
+**`approver.list {}`** replies with `{op, revision, keys: [{id, device: {id, name?, kind?}, state, this_computer?, since_ms?, last_used_ms?}]}`. It asks no questions. `keys` is empty if no devices are listed, including before take-over. Row IDs are opaque and go back in `approver.decide`; `device.id` identifies the device, which may have more than one entry. Neither ID contains key bytes. From Connected Devices the list gets the names and kinds recorded with offers and take-over. There is no `name` when it is unknown. `state` is an open string: `taken` means the device may approve, `waiting` that it still needs permission, and `removed` (since 0.25.66) that a person took it off or refused it. `this_computer: true` marks an entry the desktop app uses to sign approvals given here; it is absent otherwise.
+
+Times are milliseconds since the Unix epoch, omitted when unknown. `since_ms` tells when a taken entry began to count, when a waiting entry was first recorded, or when a removed one was taken off. An existing approval by question can have a recorded offer time but no recorded approval time. The service does not report `last_used_ms` because it does not keep a last-used time for every entry. Older services can read records written with the optional approval time. If they rewrite the record, only that time is lost.
+
+**`approver.decide {id, allow, revision}`** replies with the current list in the same shape, with `op: "approver.decide"`. Use the entry ID and opaque revision from one list. `allow: true` for a waiting or removed device uses the same question as a waiting proof and joins it if it is already open. The waiting device never receives the question. An interactive yes here, or a yes with a fitting proof from one of the eligible paired devices, saves the entry as taken. A no takes it off the list. No answer leaves it as it was. Allowing one already taken doesn't ask again. `allow: false` takes the entry off the list at once without asking: it only takes authority away. The entry stays as `removed`, so that a mistake can be undone with `allow: true`. It can't approve, it starts no question by itself, and a proof from it counts as one from an unknown key. It goes when Connected Devices ends the key or the person pairs the device again, and it starts anew when the device offers the key. An entry of kind `vault` goes at once. Changes use the same audit and `approver.changed` notice as other changes to the list.
+
+Refusals: `approver_revision_old` (the list changed; read the list again), `approver_id_unknown` (no such entry), `approver_local_required` (the desktop app needs this computer's entry to sign approvals given here), `approver_cannot_allow` (a vault-held key can't approve), `caller_not_authorized` (not a direct local owner connection), `invalid_control_body` (bad request), and `approver_store_unavailable` (the list can't be read or written). See [recorded samples](../vectors/approver-list-v1/README.md).
 
 ## 6. Advertised capabilities
 

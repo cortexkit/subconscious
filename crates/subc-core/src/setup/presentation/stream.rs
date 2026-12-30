@@ -107,14 +107,29 @@ struct Pending {
 enum Expected {
     Choice(usize),
     Choices(usize),
+    ConfirmMap(MapChoices),
     Secret,
 }
 
 enum Reply {
     Choice(usize),
     Choices(BTreeSet<usize>),
+    ChoiceMap(BTreeMap<String, String>),
     Secret(SecretWords),
     Leave,
+}
+
+/// Choices offered by a confirmation that refers to rows by id rather than by index.
+pub struct MapChoices {
+    pub offered: BTreeMap<String, BTreeSet<String>>,
+    pub required: BTreeSet<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ChoiceSet {
+    Indexes(Vec<usize>),
+    Map(BTreeMap<String, String>),
 }
 
 /// The answer is consumed by the import subprocess, not by the renderer.
@@ -159,7 +174,7 @@ enum Command {
         #[serde(default, deserialize_with = "present")]
         choice: Option<Nullable<usize>>,
         #[serde(default, deserialize_with = "present")]
-        choices: Option<Nullable<Vec<usize>>>,
+        choices: Option<Nullable<ChoiceSet>>,
     },
     Secret {
         id: u64,
@@ -442,6 +457,35 @@ impl SetupStream {
         self.try_ask(question, meta).ok().flatten()
     }
 
+    #[doc(hidden)]
+    pub fn ask_connect(&self, question: crate::setup::own_apps::Question) -> Option<Vec<usize>> {
+        let rows: Vec<_> = question
+            .choices
+            .iter()
+            .map(|row| {
+                json!({
+                    "label":plain(&row.label, 80), "detail":sentences(&row.detail), "tone":null,
+                })
+            })
+            .collect();
+        let mut fields = json!({
+            "kind":question.kind, "title":question.title, "body":sentences(&question.body),
+            "choices":rows, "selected":0, "leave":"Not now",
+        });
+        let expected = if question.select_many {
+            fields["select"] = json!("many");
+            fields["continue"] = json!("Continue");
+            Expected::Choices(rows.len())
+        } else {
+            Expected::Choice(rows.len())
+        };
+        match self.wait("question", expected, fields) {
+            Some(Reply::Choice(index)) => Some(vec![index]),
+            Some(Reply::Choices(indexes)) => Some(indexes.into_iter().collect()),
+            _ => None,
+        }
+    }
+
     /// Asks over the stream, reporting a closed stream separately from an explicit leave answer.
     pub fn try_ask(&self, question: Question, meta: StreamQuestion) -> io::Result<Option<usize>> {
         let choices = question
@@ -468,6 +512,18 @@ impl SetupStream {
             _ => Err(io::Error::other(
                 "the setup stream closed before receiving an answer",
             )),
+        }
+    }
+
+    /// Ask for confirmation with optional row choices. An invalid map keeps the question open.
+    pub fn confirm_map(
+        &self,
+        fields: Value,
+        choices: MapChoices,
+    ) -> Option<BTreeMap<String, String>> {
+        match self.wait("question", Expected::ConfirmMap(choices), fields) {
+            Some(Reply::ChoiceMap(map)) => Some(map),
+            _ => None,
         }
     }
 
@@ -742,7 +798,11 @@ impl State {
                 }
                 (Expected::Choice(_) | Expected::Choices(_), Some(Nullable::Null), None)
                 | (Expected::Choices(_), None, Some(Nullable::Null)) => Reply::Leave,
-                (Expected::Choices(count), None, Some(Nullable::Value(indexes))) => {
+                (
+                    Expected::Choices(count),
+                    None,
+                    Some(Nullable::Value(ChoiceSet::Indexes(indexes))),
+                ) => {
                     let mut chosen = BTreeSet::new();
                     if indexes
                         .into_iter()
@@ -751,6 +811,27 @@ impl State {
                         return false;
                     }
                     Reply::Choices(chosen)
+                }
+                (Expected::ConfirmMap(_), Some(Nullable::Null | Nullable::Value(1)), None) => {
+                    Reply::Leave
+                }
+                (Expected::ConfirmMap(rules), Some(Nullable::Value(0)), choices) => {
+                    let map = match choices {
+                        None => BTreeMap::new(),
+                        Some(Nullable::Value(ChoiceSet::Map(map))) => map,
+                        _ => return false,
+                    };
+                    if !rules.required.iter().all(|id| map.contains_key(id))
+                        || !map.iter().all(|(id, choice)| {
+                            rules
+                                .offered
+                                .get(id)
+                                .is_some_and(|offered| offered.contains(choice))
+                        })
+                    {
+                        return false;
+                    }
+                    Reply::ChoiceMap(map)
                 }
                 _ => return false,
             },

@@ -97,6 +97,8 @@ pub struct Seen {
     /// called done.
     pub planned: Option<usize>,
     pub done: BTreeSet<String>,
+    /// The backup offered in the stream's end record, if there was one.
+    pub undo_id: Option<String>,
 }
 
 /// Open a run file for reading. `None` means that there is none.
@@ -246,6 +248,7 @@ fn parse(id: &str, bytes: &[u8]) -> Seen {
         component: None,
         planned: None,
         done: BTreeSet::new(),
+        undo_id: None,
     };
     let text = |line: &Value, key: &str| line[key].as_str().map(str::to_owned);
     let mut error = None;
@@ -300,6 +303,7 @@ fn parse(id: &str, bytes: &[u8]) -> Seen {
             Some("end") => {
                 run.can_stop = false;
                 run.finished_at_ms = line["at_ms"].as_u64();
+                seen.undo_id = text(&line["upgrade"]["undo"], "update_id");
                 run.result = serde_json::from_value(line["upgrade"]["result"].clone()).ok();
                 run.state = match run.result {
                     Some(UpdateRunResult::Updated) => UpdateRunState::Succeeded,

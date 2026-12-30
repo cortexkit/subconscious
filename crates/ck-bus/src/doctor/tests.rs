@@ -189,6 +189,21 @@ fn doctor_does_not_follow_links_out_of_the_data_folder() {
     assert!(check(&fixture.root).is_err());
 }
 
+/// People move the whole data folder to another disk and leave a link behind.
+#[cfg(unix)]
+#[test]
+fn doctor_reads_a_data_folder_that_is_a_link() {
+    let fixture = Fixture::initialized();
+    let data = fixture.root.parent().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let moved = elsewhere.path().join("data");
+    fs::rename(data, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, data).unwrap();
+    assert!(fixture.checked().is_empty());
+    fs::remove_file(moved.join("nats").join(SERVER_CONF_FILE)).unwrap();
+    assert!(!fixture.checked().is_empty(), "it looked into the folder");
+}
+
 #[test]
 fn doctor_preserves_folder_contents_and_modification_timestamps() {
     fn snapshot(dir: &Path) -> Vec<(PathBuf, SystemTime, Option<Vec<u8>>)> {

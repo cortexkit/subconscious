@@ -144,4 +144,5 @@ pub(crate) const COMMANDS: &[&[CommandSpec]] = &[
     control::COMMANDS,
     doctor::COMMANDS,
     installation::COMMANDS,
+    installation::CONNECT,
 ];

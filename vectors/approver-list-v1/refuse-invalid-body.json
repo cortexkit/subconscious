@@ -1,0 +1,9 @@
+{
+  "request": {
+    "op": "approver.decide"
+  },
+  "response": {
+    "code": "invalid_control_body",
+    "message": "The approval list request is not valid."
+  }
+}

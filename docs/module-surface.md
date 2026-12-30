@@ -436,16 +436,16 @@ Devices acknowledges the decision with `machine.account_told` and the matching
 #### Tool tags
 
 Use the optional `tool_tags` object to attach capability tags to bare tool names.
-For example, `"tool_tags": {"read": ["code.read/v1", "sample:stands_in.read/v1"]}`.
+For example, `"tool_tags": {"read": ["code.read/v1", "sample:host_group.files/v1", "sample:host_group.search/v1"]}`.
 Use a defined shared tag such as `code.read/v1`, or a custom tag of the form
 `<namespace>:<name>/v<number>`. A tool can have up to 16 different tags.
 The manifest accepts well-formed `host_group.<name>/v<number>` tags with or without a namespace.
 
-Use `host_basics` or `stands_in.<name>` in your own namespace for a tool that
-duplicates a common app tool. The MCP gateway uses these tags to hide duplicates
-by default in some apps. Other consumers can use the tags for discovery. An
-invalid entry is logged and left out of the catalog; it doesn't affect registration
-or other entries. Older daemons ignore the member.
+Use `host_group.files/v1`, `host_group.commands/v1` or `host_group.search/v1`
+for tools in those app groups. A namespace prefix is optional. The MCP gateway
+hides these tools by default from outside apps. Other consumers can use the tags
+for discovery. An invalid entry is logged and left out of the catalog; it doesn't
+affect registration or other entries. Older daemons ignore the member.
 
 ### 3.2 What a module does in chats
 

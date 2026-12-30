@@ -8,6 +8,7 @@ use crate::cli_output::println;
 use super::{
     super::{
         archive_cache::ArchiveCache,
+        archive_source::{self, Addresses, FileError, Run},
         download_batch::{self, Batch, Failure, Report},
         download_watch::{self, Seen, STANDS_STILL},
         install_lock::InstallHold,
@@ -89,6 +90,8 @@ impl ReleaseArtifactSource {
             .as_deref()
             .and_then(InstallHold::current_lock);
         let cache = lock.as_ref().map(|lock| lock.archive_cache());
+        let local = Run::default();
+        let sources = cache.as_ref().map_or(&local, ArchiveCache::sources);
         let mut outcome = Ok(());
         let mut staged = BTreeMap::<_, BTreeMap<_, _>>::new();
         let mut reports = OrderedProgress::new(&plan);
@@ -111,7 +114,7 @@ impl ReleaseArtifactSource {
                             binary,
                             target,
                             asset,
-                            cache.as_ref(),
+                            (cache.as_ref(), sources),
                             stop,
                             || Ok(()),
                             seen,
@@ -273,11 +276,13 @@ impl ReleaseArtifactSource {
             .as_deref()
             .and_then(InstallHold::current_lock);
         let cache = lock.as_ref().map(|lock| lock.archive_cache());
+        let local = Run::default();
+        let sources = cache.as_ref().map_or(&local, ArchiveCache::sources);
         let (fetched, bytes) = download_checked(
             binary,
             self.target,
             &asset,
-            cache.as_ref(),
+            (cache.as_ref(), sources),
             &AtomicBool::new(false),
             || meanwhile(self),
             &mut |seen| match seen {
@@ -412,12 +417,13 @@ impl DownloadError {
 }
 
 /// Both a Setup batch and a single program check use the same permission,
-/// digest and retry rules. A digest mismatch retries this file alone.
+/// digest and retry rules. With only one address, a digest mismatch retries
+/// that address once.
 fn download_checked(
     binary: &str,
     target: AlphaTarget,
     asset: &IndexAsset,
-    cache: Option<&ArchiveCache<'_>>,
+    (cache, sources): (Option<&ArchiveCache<'_>>, &Run),
     stop: &AtomicBool,
     meanwhile: impl FnOnce() -> Result<(), String>,
     seen: &mut dyn FnMut(Seen),
@@ -438,33 +444,40 @@ fn download_checked(
     };
     let archive = &fetched.archive;
     let expected = asset.sha256.to_ascii_lowercase();
+    let addresses = Addresses::from(asset);
     let download = || {
         let mut said = Vec::new();
         if cache.is_some_and(|cache| cache.reuse(&expected, archive).is_some()) {
-            return (said, Ok(expected.clone()));
+            return (said, Ok(()));
         }
-        let digest = release_index::download_beside(&asset.url, archive, stop, &mut said)
-            .map_err(DownloadError::Network)
-            .and_then(|()| {
-                file_modes::set_new_file_mode(archive, 0o600)
-                    .and_then(|()| digest_file(archive))
-                    .map_err(DownloadError::File)
-            });
+        let downloaded = if upgrade_prefetch::take(&expected, archive) {
+            file_modes::set_new_file_mode(archive, 0o600).map_err(FileError::Local)
+        } else {
+            archive_source::download_file(
+                sources,
+                addresses,
+                &expected,
+                archive,
+                Some(&|| stop.load(Ordering::Relaxed)),
+                &mut said,
+            )
+        };
         if let Some(cache) = cache {
-            if digest.as_ref().is_ok_and(|actual| actual == &expected) {
+            if downloaded.is_ok() {
                 cache.keep(archive, &expected);
             }
         }
-        (said, digest)
+        (said, downloaded)
     };
-    let finish = |(said, digest): (Vec<release_index::Said>, Result<String, DownloadError>)| {
+    let finish = |(said, downloaded): (Vec<release_index::Said>, Result<(), FileError>)| {
         said.iter().for_each(release_index::Said::log);
-        let actual = digest?;
-        Ok::<_, DownloadError>((actual != expected).then(|| {
-            format!(
+        downloaded.map_err(|error| match error {
+            FileError::Download(error) => DownloadError::Network(error),
+            FileError::Local(error) => DownloadError::File(error),
+            FileError::Digest { expected, actual } => DownloadError::File(format!(
                 "digest mismatch for {archive_name}: expected {expected} but downloaded {actual}"
-            )
-        }))
+            )),
+        })
     };
     let first = thread::scope(|scope| {
         let first = scope.spawn(download);
@@ -473,20 +486,21 @@ fn download_checked(
             .map_err(DownloadError::File)?;
         seen(Seen::Bytes(0));
         download_watch::follow(archive, || first.is_finished(), seen);
-        Ok::<_, DownloadError>(
-            first
-                .join()
-                .unwrap_or_else(|_| (Vec::new(), Err(DownloadError::stopped()))),
-        )
+        first.join().map_err(|_| DownloadError::stopped())
     })?;
-    if let Some(damaged) = finish(first)? {
-        presentation::log(format!("{damaged}. Downloading it again."));
-        seen(Seen::Bytes(0));
-        let again = download_watch::watched(archive, download, seen)
-            .map_err(|_| DownloadError::stopped())?;
-        if let Some(damaged) = finish(again)? {
-            return Err(DownloadError::File(damaged));
+    if addresses.alternate().is_none() {
+        if let (said, Err(FileError::Digest { expected, actual })) = &first {
+            said.iter().for_each(release_index::Said::log);
+            presentation::log(format!("digest mismatch for {archive_name}: expected {expected} but downloaded {actual}. Downloading it again."));
+            seen(Seen::Bytes(0));
+            let again = download_watch::watched(archive, download, seen)
+                .map_err(|_| DownloadError::stopped())?;
+            finish(again)?;
+        } else {
+            finish(first)?;
         }
+    } else {
+        finish(first)?;
     }
     let bytes = fs::metadata(archive)
         .map_err(|error| DownloadError::File(format!("could not inspect {archive_name}: {error}")))?

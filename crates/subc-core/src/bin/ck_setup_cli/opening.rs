@@ -56,16 +56,26 @@ pub(super) async fn preview(
     program: &Path,
     connection: Option<&Path>,
     request: &SetupRequest,
+    session: &setup::presentation::SetupSession,
     left: &mut Vec<LeftOver>,
 ) -> Vec<String> {
-    let preview = SetupRequest {
+    let mut preview = SetupRequest {
         dry_run: true,
         ..request.clone()
     };
     let looked = (|| {
         let mut backend = setup::SetupBackend::current_for_request(program, &preview, connection)?;
+        super::installation_use::prepare(&mut backend, session, &mut preview, false)
+            .map_err(|error| error.to_string())?;
+        let chosen = app_offer::App::chosen(&mut backend, &mut preview);
         let observed = backend.observe(&preview)?;
-        left.extend(app_offer::missing_at_opening(&backend.app_offer(), request));
+        match chosen {
+            Some(app) => left.extend(app.missing_at_opening(&preview)),
+            None => left.extend(app_offer::missing_at_opening(
+                &backend.app_offer(),
+                &preview,
+            )),
+        }
         Ok::<_, String>((backend, observed))
     })();
     let (mut backend, observed) = match looked {
@@ -75,6 +85,7 @@ pub(super) async fn preview(
             return lines(left, &[], &BTreeSet::new(), false);
         }
     };
+    let request = &preview;
     let update = update_first::needed(&observed, request, None);
     let (observed, rows) = if let Some(update) = &update {
         match update_first::review(program, connection).await {

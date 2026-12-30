@@ -11,6 +11,7 @@ commands:
   provenance       show service-attested and module-declared build and process facts
   quota            show AI-provider quota and usage windows
   routes           show live route consumers for a module or the whole service
+  mcp              list outside apps and their tool groups
   app              open desktop apps and manage trusted development builds
   config           plan, apply, and inspect service configuration changes
   safety           show the current safety level and any differences

@@ -2,8 +2,7 @@ use super::*;
 use serde_json::{json, Value};
 use subc_protocol::manifest::ModuleManifest;
 
-const EXPECTED_TOOLS: [&str; 7] = [
-    "aft_ast_replace",
+const EXPECTED_TOOLS: [&str; 6] = [
     "aft_ast_search",
     "aft_callgraph",
     "aft_inspect",
@@ -41,7 +40,7 @@ fn exposed_names(entry: &CatalogEntry, config: &GatewayConfig) -> Vec<String> {
 }
 
 #[test]
-fn only_the_named_apps_hide_tools_that_duplicate_their_own() {
+fn outside_apps_hide_groups_even_without_a_known_app_name() {
     let mut entry = tagged_catalog_entry();
     for harness in [
         "claude-code",
@@ -50,6 +49,8 @@ fn only_the_named_apps_hide_tools_that_duplicate_their_own() {
         "mcp:codex",
         "cursor",
         "mcp:cursor",
+        DEFAULT_HARNESS,
+        "mcp:unlisted-test-app",
     ] {
         assert_eq!(
             exposed_names(&entry, &policy(harness, None, None)),
@@ -57,26 +58,68 @@ fn only_the_named_apps_hide_tools_that_duplicate_their_own() {
             "{harness}"
         );
     }
-    for harness in ["", DEFAULT_HARNESS, "mcp:opencode", "codex-preview"] {
-        assert_eq!(
-            exposed_names(&entry, &policy(harness, None, None)).len(),
-            21,
-            "{harness}"
-        );
-    }
-    entry.tool_tags.get_mut("read").unwrap()[1] = "example-2:stands_in.file.read/v12".into();
     entry
         .tool_tags
-        .insert("zoom".into(), vec!["example-2:host_basics.extra/v2".into()]);
+        .insert("zoom".into(), vec!["example-2:host_group.future/v2".into()]);
+    entry.module_id = "other-provider".into();
     assert_eq!(
-        exposed_names(&entry, &policy("claude-code", None, None)),
-        EXPECTED_TOOLS
+        exposed_names(&entry, &policy("claude-code", None, None)).len(),
+        5
     );
     entry.tool_tags.clear();
     assert_eq!(
         exposed_names(&entry, &policy("claude-code", None, None)).len(),
         21
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn managed_claude_keeps_all_tools_in_its_launcher_scope() {
+    let service = FakeService::default();
+    replace_catalog(&service, tagged_catalog_entry());
+    let (subc, _connection) = connect(&service);
+    let config = ConfigSnapshot {
+        project_id: None,
+        effective: policy("mcp:claude-code", None, None),
+    };
+    let hello = ShimHello {
+        schema: SHIM_SCHEMA_VERSION,
+        operation: ShimOperation::default(),
+        project_root: std::env::current_dir().unwrap(),
+        harness: "mcp:claude-code".into(),
+        shim_session_id: "mcp-test-connection".into(),
+        instance_token: Some("managed-mcp-test-instance".into()),
+    };
+    let session = attach_session(&subc, &hello, config).await.unwrap();
+    assert_eq!(session.state.exposed_tools().len(), 21);
+}
+
+#[test]
+fn group_replacement_uses_the_apps_read_group_and_only_user_settings() {
+    let entry = tagged_catalog_entry();
+    let groups = r#"{"harness":{
+      "claude-code":{"replace_groups":["files"]},
+      "codex":{"replace_groups":["commands","search","files"]},
+      "cursor":{"replace_groups":["files"]}
+    }}"#;
+    let available = |app, user, project| exposed_names(&entry, &policy(app, user, project));
+    let claude = available("mcp:claude-code", Some(groups), None);
+    assert!(claude.contains(&"aft_read".into()));
+    assert!(claude.contains(&"aft_patch".into()));
+    assert!(!claude.contains(&"aft_grep".into()));
+    let codex = available("mcp:codex", Some(groups), None);
+    assert!(codex.contains(&"aft_read".into()));
+    assert!(codex.contains(&"aft_grep".into()));
+    assert!(!codex.contains(&"aft_patch".into()));
+    assert_eq!(available("mcp:cursor", Some(groups), None), EXPECTED_TOOLS);
+    assert_eq!(
+        available("mcp:claude-code", None, Some(groups)),
+        EXPECTED_TOOLS
+    );
+    let project = parse_managed_config(groups, Path::new("test.jsonc")).unwrap();
+    let (_, notes) = compose_gateway_config(None, Some(project), "mcp:claude-code");
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].field, "replace_groups");
 }
 
 #[test]
@@ -87,10 +130,10 @@ fn global_choices_override_host_tags_but_project_choices_only_narrow() {
       "providers":{"aft":{"tools":{"defaultEnabled":true,"overrides":{"read":true}}}},
       "harness":{"claude-code":{"providers":{"aft":{"tools":{"overrides":{"bash":true,"zoom":false}}}}}}
     }"#;
-    assert_eq!(resolved(None, Some(project_grants)), EXPECTED_TOOLS[..6]);
+    assert_eq!(resolved(None, Some(project_grants)), EXPECTED_TOOLS[..5]);
     let global_override = r#"{"harness":{"claude-code":{"providers":{"aft":{"tools":{"overrides":{"read":true}}}}}}}"#;
     let mut expected = EXPECTED_TOOLS.to_vec();
-    expected.insert(5, "aft_read");
+    expected.insert(4, "aft_read");
     assert_eq!(resolved(Some(global_override), None), expected);
     let project_deny = r#"{"providers":{"aft":{"tools":{"overrides":{"read":false}}}}}"#;
     assert_eq!(
@@ -118,6 +161,40 @@ fn replace_catalog(service: &FakeService, entry: CatalogEntry) {
     let mut state = service.state();
     state.modules = vec![entry];
     FakeService::publish_catalog_change(&mut state);
+}
+
+#[tokio::test(start_paused = true)]
+async fn tools_not_offered_are_sorted_omitted_when_empty_and_follow_the_live_catalog() {
+    let service = FakeService::default();
+    let tagged = tagged_catalog_entry();
+    replace_catalog(&service, tagged.clone());
+    let (subc, _connection) = connect(&service);
+    let session = claude_session(&subc, None).await;
+    session.call("aft_inspect", "withheld", false).await;
+    let first = service.state().calls[0].1.clone();
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../../vectors/mcp-tools-not-offered-v1/request.json"
+    ))
+    .unwrap();
+    assert_eq!(first, fixture);
+    assert_eq!(
+        serde_json::from_value::<ToolCallRequest>(first)
+            .unwrap()
+            .name,
+        "inspect"
+    );
+
+    // This no longer hides any tools, but does not require opening a new
+    // route or changing the settings of the attached session.
+    time::sleep(HOUR).await;
+    let mut untagged = tagged;
+    untagged.tool_tags.clear();
+    replace_catalog(&service, untagged);
+    settle().await;
+    session.call("aft_inspect", "nothing-withheld", false).await;
+    let state = service.state();
+    assert_eq!(state.calls[0].0, state.calls[1].0);
+    assert!(state.calls[1].1.get("tools_not_offered").is_none());
 }
 
 async fn claude_session(subc: &SubcClient, user: Option<&str>) -> HostSession {

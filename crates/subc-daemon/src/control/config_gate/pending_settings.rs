@@ -5,10 +5,11 @@
 //! in another file leads to a new card with everything, which takes its place.
 
 use super::one_card::{
-    card_end, AutomaticSettingsAttempt, CardReply, OneCard, SurfaceWatch, NO_APPROVING_DEVICE,
-    ON_THIS_COMPUTER, STARTUP_GRACE, SURFACE_MODULE,
+    card_end, AutomaticSettingsAttempt, CardReply, OneCard, SurfaceWatch, STARTUP_GRACE,
+    SURFACE_MODULE,
 };
 use super::*;
+use crate::config_gate::no_card;
 use crate::config_gate::runtime::{
     unstamped::USER_FILE_POLL_INTERVAL, RuntimeOwner, SettingsEvent as Event, SettingsFiles,
     SettingsHistory, SettingsReviewResult as Review,
@@ -141,7 +142,7 @@ impl SettingsWorker {
     fn waiting_reason(&self) -> Option<&'static str> {
         self.card.history.desktop_reason().or_else(|| {
             (self.card.open.is_none() && self.card.history.has_device_wait())
-                .then_some(NO_APPROVING_DEVICE)
+                .then_some(no_card::NO_APPROVING_DEVICE)
         })
     }
 
@@ -274,7 +275,7 @@ impl SettingsWorker {
             for path in new {
                 let own = modules[&path] == SURFACE_MODULE;
                 let next = if own {
-                    Review::WaitForDesktop(ON_THIS_COMPUTER)
+                    Review::WaitForDesktop(no_card::ON_THIS_COMPUTER)
                 } else {
                     Review::Ready
                 };

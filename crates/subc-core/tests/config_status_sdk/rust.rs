@@ -29,6 +29,13 @@ impl ModuleHandler for Counter {
         HandlerOutcome::Response(body)
     }
     fn config_declaration(&self) -> Option<ConfigDeclareRequest> {
+        let directory = self.root.join("config/cortexkit");
+        let alternate = directory.join(format!("{}.module.jsonc", self.module));
+        let user_file = if alternate.exists() {
+            alternate
+        } else {
+            directory.join(format!("{}.jsonc", self.module))
+        };
         Some(ConfigDeclareRequest::new(
             json!({
                 "$schema":"https://json-schema.org/draft/2020-12/schema",
@@ -36,10 +43,7 @@ impl ModuleHandler for Counter {
                 "type":"object", "properties":{"count":{"type":"integer", "description":"Counter value", "default":0,
                     "x-ck-apply":"live", "x-ck-layers":["user"]}}
             }),
-            self.root
-                .join(format!("config/cortexkit/{}.jsonc", self.module))
-                .to_str()
-                .unwrap(),
+            user_file.to_str().unwrap(),
             vec![],
         ))
     }
@@ -144,9 +148,14 @@ pub async fn rust_module(root: PathBuf) {
         module: module.clone(),
         current: Mutex::new(None),
     };
-    wait_for(|| root.join("proxy-connection.json").exists()).await;
+    let connection = if std::env::var_os("CONFIG_SDK_DIRECT").is_some() {
+        root.join("runtime/subc-connection.json")
+    } else {
+        root.join("proxy-connection.json")
+    };
+    wait_for(|| connection.exists()).await;
     let (handle, serving) = serve_with_handle(
-        &root.join("proxy-connection.json"),
+        &connection,
         ModuleManifest::builder(module, "1.0.0").build(),
         counter,
     )

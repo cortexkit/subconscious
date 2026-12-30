@@ -356,6 +356,11 @@ impl RuntimeOwner {
         if store.state == StoreState::Stamped {
             status.pending_settings_card = state.pending_settings_card_at(store.base_revision);
             status.pending_settings_card_reason = state.pending_settings_card_reason.clone();
+            status.pending_settings_card_code = state
+                .pending_settings_card_reason
+                .as_deref()
+                .and_then(crate::config_gate::no_card::code)
+                .map(str::to_owned);
             status.file_errors.clone_from(&state.settings_review_errors);
         }
         status.anchor_pending = store.anchor_pending;

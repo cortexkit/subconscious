@@ -36,6 +36,7 @@ Describe 'native ck installer' {
             [System.Security.Cryptography.SHA256]::Create().ComputeHash($archiveBytes)
         ).Replace('-', '').ToLowerInvariant()
         $setupMarker = Join-Path $TestDrive 'setup-started'
+        $primaryArchiveFailure = $null
         Mock Get-Host { [pscustomobject]@{ Name = 'ServerRemoteHost' } }
         Mock Read-Host { throw 'installer must leave questions to ck setup' }
 
@@ -72,7 +73,16 @@ Describe 'native ck installer' {
                         }
                     }
                 }
+                if ($primaryArchiveFailure) {
+                    $index.components.core.assets.'windows-x64'.ck.source_url = 'https://mirror.fixture.example/ck-windows-x64.zip'
+                }
                 ($index | ConvertTo-Json -Depth 8) | Set-Content -LiteralPath $OutFile -Encoding UTF8
+            }
+            elseif ($Uri.ToString() -eq 'https://release.fixture.example/ck-windows-x64.zip' -and $primaryArchiveFailure) {
+                if ($primaryArchiveFailure -eq 'network') {
+                    throw [Net.WebException]::new('could not connect', [Net.WebExceptionStatus]::ConnectFailure)
+                }
+                [System.IO.File]::WriteAllText($OutFile, 'wrong archive bytes')
             }
             else {
                 [System.IO.File]::WriteAllBytes($OutFile, $archiveBytes)
@@ -160,6 +170,14 @@ Describe 'native ck installer' {
         Should -Invoke Read-Host -Times 0 -Exactly
         Test-Path (Join-Path $env:LOCALAPPDATA 'cortexkit\installer-manifest.bootstrap.json') | Should -BeFalse
         Should -Invoke Set-ItemProperty -Times 0
+    }
+
+    It 'uses the other address after a <problem> failure' -ForEach @(@{problem = 'network'}, @{problem = 'digest'}) {
+        $primaryArchiveFailure = $problem
+        & $installerPath | Out-Null
+        Should -Invoke Invoke-WebRequest -Times 1 -Exactly -ParameterFilter { $Uri -eq 'https://release.fixture.example/ck-windows-x64.zip' }
+        Should -Invoke Invoke-WebRequest -Times 1 -Exactly -ParameterFilter { $Uri -eq 'https://mirror.fixture.example/ck-windows-x64.zip' }
+        Should -Invoke Start-Process -Times 1 -Exactly -ParameterFilter { $ArgumentList[0] -eq '__install-bootstrap' }
     }
 
     It 'runs setup in the existing console without asking for the computer choice' {

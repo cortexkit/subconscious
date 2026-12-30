@@ -1,0 +1,124 @@
+{
+  "op": "config.plan",
+  "view": {
+    "base_revision": 1,
+    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "plan": {
+      "active_generations": {
+        "{\"module\":\"a\",\"project\":null}": 1,
+        "{\"module\":\"b\",\"project\":null}": 1,
+        "{\"module\":\"c\",\"project\":null}": 1,
+        "{\"module\":\"d\",\"project\":null}": 1,
+        "{\"module\":\"my-weather\",\"project\":null}": 1
+      },
+      "base_generation": 1,
+      "base_revision": 1,
+      "changeset": {
+        "affected_projects": [],
+        "apply_plan": {
+          "module_transitions": {
+            "my-weather": {
+              "deferred_live_fields": [],
+              "explanation": "The complete generation activates only after every required transition and readiness check finishes.",
+              "transition": "module_restart",
+              "waits_for_daemon_restart": false,
+              "waits_for_next_start": false,
+              "whole_generation": true
+            }
+          },
+          "operation": "change",
+          "review": {
+            "supervisor_reconcile": true
+          },
+          "rollback_to": null
+        },
+        "fields": [],
+        "launch_manifests": {
+          "my-weather": {
+            "entry": {
+              "new": {
+                "kind": "value",
+                "value": {
+                  "program": "/home/me/tools/weather-new",
+                  "registration_channel": true
+                }
+              },
+              "old": {
+                "kind": "value",
+                "value": {
+                  "program": "/home/me/tools/weather",
+                  "registration_channel": true
+                }
+              }
+            },
+            "origin": "other",
+            "program:/home/me/tools/weather": {
+              "new": null,
+              "old": {
+                "kind": "value",
+                "value": {
+                  "file": {
+                    "device": "1",
+                    "inode": "1",
+                    "platform": "unix"
+                  },
+                  "length": 11,
+                  "path": "/home/me/tools/weather",
+                  "raw": "sha256:7cf8f3021379b2033d448b5f544558344643e8f32a119fb345460edb474a94a0"
+                }
+              }
+            },
+            "program:/home/me/tools/weather-new": {
+              "new": {
+                "kind": "value",
+                "value": {
+                  "file": {
+                    "device": "1",
+                    "inode": "1",
+                    "platform": "unix"
+                  },
+                  "length": 11,
+                  "path": "/home/me/tools/weather-new",
+                  "raw": "sha256:21342387c43341eb1c5f8d18fbeffb5356fed67649aff2a70e4046b8f34576f6"
+                }
+              },
+              "old": null
+            },
+            "program_changed_since_active": true
+          }
+        },
+        "policy_changes": [
+          {
+            "new": {
+              "kind": "value",
+              "value": {
+                "modules": {
+                  "my-weather": {
+                    "program": "/home/me/tools/weather-new",
+                    "registration_channel": true
+                  }
+                },
+                "version": 1
+              }
+            },
+            "old": {
+              "kind": "value",
+              "value": {
+                "modules": {
+                  "my-weather": {
+                    "program": "/home/me/tools/weather",
+                    "registration_channel": true
+                  }
+                },
+                "version": 1
+              }
+            },
+            "path": "subc.jsonc"
+          }
+        ]
+      },
+      "daemon_incarnation": "example-daemon"
+    },
+    "unstamped": false
+  }
+}

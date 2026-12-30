@@ -19,7 +19,10 @@ enum Early {
 }
 
 fn specs() -> impl Iterator<Item = &'static CommandSpec> {
-    COMMANDS.iter().flat_map(|group| group.iter())
+    COMMANDS
+        .iter()
+        .flat_map(|group| group.iter())
+        .filter(|spec| super::CONNECT_OFFERED || !matches!(spec.path, "connect" | "disconnect"))
 }
 
 fn named_option(options: &'static [OptionSpec], name: &str) -> Option<&'static OptionSpec> {
@@ -293,6 +296,9 @@ fn operator_request(argv: &[OsString]) -> Early {
         return Early::Run;
     };
     let tail = &argv[index + 1..];
+    if domain == "connect" && !super::CONNECT_OFFERED {
+        return Early::Run;
+    }
     let Some(spec) = command_path(domain, tail) else {
         if index != 0 && !is_builtin_domain(domain) {
             return refuse_external_prefix(&argv[..index], &argv[index..]);

@@ -111,10 +111,46 @@ async fn check(client: &SubcConsumer, connection: &Path) {
     authenticate_client_with_role(&mut desk, &published.info, BUDGET, "desktop-app")
         .await
         .unwrap();
-    let plan = rpc(&mut desk, 1, json!({"op":"config.stamp"})).await;
+    // Edit before the first approval. This test service has no project
+    // registry to review changed user settings against existing projects.
+    let before = rpc(
+        &mut desk,
+        1,
+        json!({"op":"config.show", "module_id": GATEWAY}),
+    )
+    .await;
+    let generation = &before["base_generation"];
+    assert!(generation.is_u64(), "{before}");
+    let plan = rpc(
+        &mut desk,
+        2,
+        json!({
+            "op": "config.plan",
+            "base_generations": { (GATEWAY): generation },
+            "edits": [{
+                "module_id": GATEWAY,
+                "layer": "user",
+                "path": "/harness/claude-code/replace_groups",
+                "set": ["files"]
+            }]
+        }),
+    )
+    .await;
+    let digest = &plan["view"]["digest"];
+    assert!(digest.is_string(), "{plan}");
+    assert!(
+        plan["view"]
+            .get("refusals")
+            .is_none_or(|value| value == &json!([])),
+        "{plan}"
+    );
+    let applied = rpc(&mut desk, 3, json!({"op":"config.apply", "digest":digest})).await;
+    assert!(applied["generation"].is_u64(), "{applied}");
+
+    let plan = rpc(&mut desk, 4, json!({"op":"config.stamp"})).await;
     let digest = plan["view"]["digest"].clone();
     assert!(digest.is_string(), "{plan}");
-    let on = rpc(&mut desk, 2, json!({"op":"config.apply","digest":digest})).await;
+    let on = rpc(&mut desk, 5, json!({"op":"config.apply","digest":digest})).await;
     assert_eq!(on["generation"], 1, "{on}");
     // From here on the service starts it without a launch nonce.
     client.supervisor_restart(GATEWAY, None).await.unwrap();
@@ -122,7 +158,21 @@ async fn check(client: &SubcConsumer, connection: &Path) {
     assert_ne!(first, second);
     // Nothing else tells the service then that the gateway's routes are its own.
     let health = client.supervisor_health_probe(GATEWAY).await.unwrap();
-    assert_eq!(health.metrics.unwrap()["relay_proven"], true);
+    let metrics = health.metrics.unwrap();
+    assert_eq!(metrics["relay_proven"], true);
+    assert_eq!(metrics["outside_apps"], json!([]));
+
+    let settings = rpc(
+        &mut desk,
+        6,
+        json!({"op":"config.show", "module_id": GATEWAY}),
+    )
+    .await;
+    assert_eq!(
+        settings.pointer("/effective/harness/claude-code/replace_groups"),
+        Some(&json!(["files"])),
+        "{settings}"
+    );
 }
 
 /// Which start of the gateway runs, once it's a later one than `before` and has its

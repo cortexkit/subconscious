@@ -2,7 +2,7 @@ use std::{
     fmt, fs,
     path::{Path, PathBuf},
     process::{self, Command},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::Ordering,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -14,6 +14,7 @@ use cortexkit_release_index::{IndexComponent, RELEASE_INDEX_PUBKEY};
 use std::collections::BTreeMap;
 
 use super::{
+    archive_source::FailureKind,
     download_watch::{self, CONNECT, RETRIES, STILL},
     file_modes,
     model::Component,
@@ -469,6 +470,14 @@ fn run_download_until(
 ) -> Result<(), DownloadFailure> {
     let failed =
         |reason: &str| DownloadFailure::plain(format!("could not download {url}: {reason}"));
+    let stopped = || stop.is_some_and(|stop| stop());
+    let stopped_error = || DownloadFailure {
+        kind: FailureKind::Stopped,
+        ..failed("it was stopped")
+    };
+    if stopped() {
+        return Err(stopped_error());
+    }
     let through_proxy = if cfg!(windows) {
         tell_powershell(&mut command, url).map(|()| None)
     } else {
@@ -477,8 +486,14 @@ fn run_download_until(
     .map_err(|refused| failed(&refused.to_string()))?;
     let mut tried = 0;
     let mut output = loop {
-        let output = downloader_output(&mut command, through_proxy.as_deref(), stop)
-            .map_err(|error| failed(&format!("{DOWNLOADER_NOT_STARTED}: {error}")))?;
+        let output =
+            downloader_output(&mut command, through_proxy.as_deref(), stop).map_err(|error| {
+                if stopped() {
+                    stopped_error()
+                } else {
+                    failed(&format!("{DOWNLOADER_NOT_STARTED}: {error}"))
+                }
+            })?;
         if tried == again || !broke_off(&output) || !wait_unless(stop, 1 << tried) {
             break output;
         }
@@ -491,13 +506,14 @@ fn run_download_until(
         .map(|_| std::mem::take(&mut output.stdout))
         .and_then(|address| String::from_utf8(address).ok())
         .filter(|address| !address.is_empty());
+    let kind = archive_failure(&output);
     let connecting = failed_to_connect(&mut output);
     log(Said::new(&command, &output));
+    if stopped() {
+        return Err(stopped_error());
+    }
     if output.status.success() {
         return Ok(());
-    }
-    if stop.is_some_and(|stop| stop()) {
-        return Err(failed("it was stopped"));
     }
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -505,6 +521,7 @@ fn run_download_until(
     Err(DownloadFailure {
         raw: format!("could not download {url}: {said}"),
         connecting,
+        kind,
         diagnosis: (deadline >= SHORTEST_ATTENDED).then(|| {
             Box::new(DownloadDiagnosis {
                 effective_url: last.unwrap_or_else(|| url.to_owned()),
@@ -516,13 +533,42 @@ fn run_download_until(
     })
 }
 
+fn archive_failure(output: &process::Output) -> FailureKind {
+    use FailureKind::{Final, RetryElsewhere, Unreachable};
+    if cfg!(windows) {
+        return match output.stdout.as_slice() {
+            b"ck: failed to connect" => Unreachable,
+            b"ck: retry elsewhere" => RetryElsewhere,
+            _ => Final,
+        };
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("error: 407") || (stderr.contains("CONNECT") && stderr.contains("407")) {
+        return Final;
+    }
+    match output.status.code() {
+        Some(6 | 7) => Unreachable,
+        Some(28)
+            if stderr.contains("Connection timed out") || stderr.contains("Failed to connect") =>
+        {
+            Unreachable
+        }
+        Some(35) if stderr.contains("Connection reset") => Unreachable,
+        Some(16 | 18 | 22 | 28 | 52 | 55 | 56 | 92) => RetryElsewhere,
+        _ => Final,
+    }
+}
+
 fn failed_to_connect(output: &mut process::Output) -> bool {
     if cfg!(windows) {
-        if output.stdout == b"ck: failed to connect" {
+        let connecting = matches!(
+            output.stdout.as_slice(),
+            b"ck: failed to connect" | b"ck: proxy sign-in"
+        );
+        if connecting || output.stdout == b"ck: retry elsewhere" {
             output.stdout.clear();
-            return true;
         }
-        return false;
+        return connecting;
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
     match output.status.code() {
@@ -602,6 +648,7 @@ fn tell_powershell(command: &mut Command, url: &str) -> Result<(), proxy::ProxyF
 const ASSET_DOWNLOAD_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
 for ($try = 0; ; $try++) {
     $response = $null; $from = $null; $to = $null
+    $writing = $false
     try {
         $request = [Net.WebRequest]::Create($env:CK_URL)
         $request.UserAgent = 'ck'
@@ -609,21 +656,37 @@ for ($try = 0; ; $try++) {
         $request.ReadWriteTimeout = [int]$env:CK_STILL_MS
         $response = $request.GetResponse()
         $from = $response.GetResponseStream()
+        $writing = $true
         $to = New-Object IO.FileStream ($env:CK_OUT, [IO.FileMode]::Create)
-        $from.CopyTo($to)
+        $buffer = New-Object byte[] 32768
+        while ($true) {
+            $writing = $false
+            $count = $from.Read($buffer, 0, $buffer.Length)
+            $writing = $true
+            if ($count -eq 0) { break }
+            $to.Write($buffer, 0, $count)
+        }
         $to.Flush()
+        $writing = $false
         if ($response.ContentLength -ge 0 -and $to.Length -ne $response.ContentLength) {
             throw 'the connection ended before the file was complete'
         }
         exit 0
     } catch {
         $cause = $_.Exception.GetBaseException()
-        $answer = if ($cause -is [Net.WebException] -and $cause.Response) { [int]$cause.Response.StatusCode }
-        $final = $answer -and (408, 429, 500, 502, 503, 504) -notcontains $answer
+        $web = $_.Exception
+        while ($web -and $web -isnot [Net.WebException]) { $web = $web.InnerException }
+        $answer = if ($web -and $web.Response) { [int]$web.Response.StatusCode }
+        $certificate = $web -and ('TrustFailure', 'SecureChannelFailure') -contains $web.Status.ToString()
+        $final = $writing -or $certificate -or ($answer -and (408, 429, 500, 502, 503, 504) -notcontains $answer)
         if ($final -or $try -ge [int]$env:CK_RETRIES) {
-            if ($answer -eq 407 -or (!$response -and $cause -is [Net.WebException] -and
-                ('ConnectFailure', 'ConnectionClosed', 'ReceiveFailure', 'Timeout') -contains $cause.Status.ToString())) {
+            if ($answer -eq 407) {
+                [Console]::Out.Write('ck: proxy sign-in')
+            } elseif (!$writing -and !$certificate -and !$response -and $web -and
+                ('NameResolutionFailure', 'ConnectFailure', 'ConnectionClosed', 'ReceiveFailure', 'Timeout') -contains $web.Status.ToString()) {
                 [Console]::Out.Write('ck: failed to connect')
+            } elseif (!$writing -and !$certificate -and ($answer -or $response)) {
+                [Console]::Out.Write('ck: retry elsewhere')
             }
             [Console]::Error.WriteLine($cause.Message)
             exit 1
@@ -759,16 +822,8 @@ pub(super) fn verify_fresh_index(
 
 /// Downloads to the given path and reports any failure from the platform downloader.
 pub(crate) fn download(url: &str, destination: &Path) -> Result<(), String> {
-    if super::upgrade_prefetch::take(url, destination) {
-        return Ok(());
-    }
     let mut said = Vec::new();
-    let command = download_command(url, &destination.to_string_lossy());
-    let run = || {
-        run_download_until(command, url, PROXY_QUESTION, None, RETRIES, &mut |line| {
-            said.push(line)
-        })
-    };
+    let run = || download_to(url, destination, None, &mut said);
     let downloaded = download_watch::watched(destination, run, &mut |seen| {
         if seen == download_watch::Seen::StandsStill {
             super::messages::progress(download_watch::STANDS_STILL.into());
@@ -784,12 +839,15 @@ pub(crate) fn download(url: &str, destination: &Path) -> Result<(), String> {
         .map_err(DownloadFailure::reason)
 }
 
+#[derive(Debug)]
 pub(super) struct DownloadFailure {
     raw: String,
     pub connecting: bool,
+    pub(super) kind: FailureKind,
     diagnosis: Option<Box<DownloadDiagnosis>>,
 }
 
+#[derive(Debug)]
 struct DownloadDiagnosis {
     effective_url: String,
     url: String,
@@ -802,6 +860,7 @@ impl DownloadFailure {
         Self {
             raw,
             connecting: false,
+            kind: FailureKind::Final,
             diagnosis: None,
         }
     }
@@ -822,30 +881,26 @@ impl DownloadFailure {
     }
 }
 
-/// [`download`] on a thread beside other work. It ends early when `stop` is
+impl fmt::Display for DownloadFailure {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(&self.raw)
+    }
+}
+
+/// A single address, with the platform's ordinary retries. It ends when `stop` is
 /// set. What the program printed goes to `said`, so that the caller can log it
 /// in its order. The caller also says when the download stands still, see
 /// [`download_watch`].
-pub(super) fn download_beside(
+pub(super) fn download_to(
     url: &str,
     destination: &Path,
-    stop: &AtomicBool,
+    stop: Option<&dyn Fn() -> bool>,
     said: &mut Vec<Said>,
 ) -> Result<(), DownloadFailure> {
-    if super::upgrade_prefetch::take(url, destination) {
-        return Ok(());
-    }
     let command = download_command(url, &destination.to_string_lossy());
-    run_download_until(
-        command,
-        url,
-        PROXY_QUESTION,
-        Some(&|| stop.load(Ordering::Relaxed)),
-        RETRIES,
-        &mut |line| {
-            said.push(line);
-        },
-    )
+    run_download_until(command, url, PROXY_QUESTION, stop, RETRIES, &mut |line| {
+        said.push(line);
+    })
 }
 
 /// A download program that ran, with what it printed.

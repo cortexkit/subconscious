@@ -459,6 +459,93 @@ fn a_fresh_setup_stream_keeps_its_original_confirmation() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn setup_use_stream_saves_the_small_choice_and_uses_it_on_the_next_bare_plan() {
+    let fixture = SetupFixture::fresh("setup-use-stream");
+    let pi = fixture.home.join(".pi/agent");
+    fs::create_dir_all(&pi).unwrap();
+    let index = serve_signed_index(|base| synapse_index(base, &fixture, true));
+    for first in [true, false] {
+        let mut run = SetupRun::new(&mut stream_command(
+            &fixture,
+            &index,
+            &["setup", "--stream"],
+        ));
+        if first {
+            let question = run.question("use");
+            assert_eq!(question["title"], "Where do you want to use CortexKit?");
+            assert_eq!(question["choices"][1]["label"], "In my own Pi.");
+            assert!(!question.to_string().contains("OpenCode"));
+            run.answer(&question, Some(1));
+            let search = run.question("search_by_meaning");
+            assert_eq!(search["selected"], 1);
+            assert!(search["choices"][0]["label"]
+                .as_str()
+                .unwrap()
+                .starts_with("Install the Local AI Engine ("));
+            run.answer(&search, Some(1));
+        }
+        let plan = run.event("plan");
+        assert!(synapse_plan_row(&plan).is_none(), "{plan}");
+        let question = run.question("confirm_plan");
+        run.answer(&question, Some(1));
+        run.finish(0, None);
+        let stored = fixture.data_home.join("cortexkit/setup/use.json");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(stored).unwrap()).unwrap(),
+            json!({
+                "schema": "ck.use/v1", "alfonso": false, "own_apps": true, "search_by_meaning": false,
+            })
+        );
+    }
+}
+
+#[test]
+fn setup_use_stream_does_not_ask_an_existing_installation_even_when_it_finds_an_app() {
+    let fixture = installed("setup-use-existing");
+    let open_code = fixture.home.join(".config/opencode");
+    fs::create_dir_all(&open_code).unwrap();
+    let data = fixture.data_home.join("cortexkit");
+    let manifest = data.join("installer-manifest.json");
+    let mut inventory: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    inventory["mutations"].as_array_mut().unwrap().push(json!({
+        "kind": "managed-binary", "path": data.join("bin/ck-broca"), "component": "broca",
+    }));
+    fs::write(manifest, serde_json::to_vec(&inventory).unwrap()).unwrap();
+    let index = mc_index(&fixture);
+    let mut run = SetupRun::new(&mut stream_command(
+        &fixture,
+        &index,
+        &["setup", "--stream"],
+    ));
+    let question = run.question("confirm_plan");
+    run.answer(&question, Some(1));
+    run.finish(0, None);
+    assert!(!data.join("setup/use.json").exists());
+
+    let run = SetupRun::new(&mut stream_command(
+        &fixture,
+        &index,
+        &["setup", "--stream", "--for", "own-apps"],
+    ));
+    let refused = run.finish(1, None);
+    assert!(
+        refused
+            .iter()
+            .any(|event| event.to_string().contains("Setup doesn't remove parts.")),
+        "{refused:?}"
+    );
+    assert!(!data.join("setup/use.json").exists());
+
+    let plain = fixture
+        .command(&index, &["setup", "--for", "own-apps", "--dry-run"])
+        .output()
+        .unwrap();
+    assert_exit(&plain, 1);
+    assert!(text(&plain.stderr).contains("Setup doesn't remove parts."));
+}
+
+#[test]
 fn setup_stream_dry_run_decline_and_leave_do_not_apply() {
     let fixture = installed("setup-stream-no-apply");
     let index = mc_index(&fixture);
@@ -1564,7 +1651,8 @@ async fn recovery_word_fixture(stop_during_import: bool, pending_import: bool) {
     let index = serve_signed_index(|base| setup_index(base, None));
     let key_id = "12".repeat(16);
     let status = json!({"recovery_key_id":null,"recovery_change_pending":false,
-        "fleet_recovery_key_id":key_id,"fleet_recovery_key_conflict":false});
+        "fleet_recovery_key_id":key_id,"fleet_recovery_key_conflict":false,
+        "recovery_transfer_supported":true});
     let auth = fixture.data_home.join("cortexkit/bin/ck-auth");
     let fallback = fixture.tools.join("fixture-vault-auth");
     fs::rename(&auth, &fallback).unwrap();
@@ -1718,6 +1806,9 @@ esac
             .iter()
             .all(|value| !value.to_string().contains(phrase)));
     }
+    assert!(lines.iter().all(|value| !value
+        .to_string()
+        .contains("Get it from your other computer")));
     daemon.assert_complete().await;
     tokio::time::timeout(TIMEOUT, control)
         .await

@@ -2753,19 +2753,19 @@ async fn config_admission_swap_cutover_does_not_park_stop_behind_owner_publicati
 
 #[tokio::test]
 async fn config_admission_exit_observation_does_not_park_commands_behind_the_owner_mutex() {
-    let rig = rig();
-    let owner = Arc::new(rig.owner("exit-responsive"));
-    rig.stamp(&owner);
-    let supervisor = Supervisor::new_for_test(
-        Arc::new(crate::Registry::default()),
-        RestartPolicy::default(),
-    )
-    .with_config_runtime(owner.clone());
-    let module = supervisor.spawn_async(spec(&rig)).await.unwrap();
-    let pid = reported_pid(&module).await;
+    let fixture = gated_claim_fixture().await;
+    let module = &fixture.module;
+    let pid = reported_pid(module).await;
+    #[cfg(target_os = "linux")]
+    let (exited, finish_wait) = {
+        let nonce = fixture.handle.registration_proof_for_test("a").unwrap();
+        fixture
+            .handle
+            .pause_program_binding_exit_for_test("a", &nonce)
+    };
     let (entered, ready) = tokio::sync::oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
-    let publication = owner.clone();
+    let publication = fixture.owner.clone();
     let task = tokio::task::spawn_blocking(move || {
         let _guard = publication.lock().unwrap();
         entered.send(()).unwrap();
@@ -2777,8 +2777,27 @@ async fn config_admission_exit_observation_does_not_park_commands_behind_the_own
         .unwrap()
         .signal(subc_os::Signal::Kill)
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    #[cfg(target_os = "linux")]
+    tokio::time::timeout(Duration::from_secs(5), exited)
+        .await
+        .expect("the child must exit before restart is requested")
+        .unwrap();
+    #[cfg(not(target_os = "linux"))]
+    {
+        // The current-thread actor cannot reap while this test synchronously
+        // waits for the kernel to report the exit.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while subc_os::child_exit::observe(pid).unwrap().is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the child did not exit"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
     let deferred_restart = tokio::time::timeout(Duration::from_secs(1), module.restart(None)).await;
+    #[cfg(target_os = "linux")]
+    drop(finish_wait);
     let responsive = tokio::time::timeout(Duration::from_secs(1), module.set_enabled(true)).await;
     release.send(()).unwrap();
     task.await.unwrap();

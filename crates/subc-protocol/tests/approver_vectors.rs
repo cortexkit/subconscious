@@ -15,6 +15,13 @@ fn both_ways<T: Serialize + DeserializeOwned>(body: T) -> Value {
     value
 }
 
+/// A person took this key off the list.
+fn removed(mut key: ListedKey) -> ListedKey {
+    key.state = ListedState::Waits;
+    key.removed = true;
+    key
+}
+
 fn phone() -> ApproverKey {
     ApproverKey::paired(
         ApproverKind::Phone,
@@ -94,7 +101,19 @@ fn samples() -> BTreeMap<&'static str, Value> {
         ("read.json", both_ways(ReadRequest::new())),
         (
             "read-reply.json",
-            both_ways(ReadReply::new(revision.clone(), vec![listed, waits], open)),
+            both_ways(ReadReply::new(
+                revision.clone(),
+                vec![listed.clone(), waits.clone()],
+                open.clone(),
+            )),
+        ),
+        (
+            "read-reply-removed.json",
+            both_ways(ReadReply::new(
+                revision.clone(),
+                vec![removed(listed), waits],
+                open,
+            )),
         ),
         ("changed.json", both_ways(ChangedPush::new(revision))),
         (

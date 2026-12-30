@@ -1,7 +1,7 @@
 use super::super::{
+    archive_source::{self, Addresses, FileError},
     file_modes,
     install_journal::{self, files},
-    release_index,
 };
 use super::Inventory;
 use serde_json::{Map, Value};
@@ -309,12 +309,25 @@ pub(in crate::setup) fn recover(paths: &Paths, inventory: &mut Inventory) -> Res
 pub(super) fn ensure(
     paths: &Paths,
     inventory: &mut Inventory,
-    url: &str,
+    addresses: Addresses<'_>,
     zip: &str,
+    repair: bool,
 ) -> Result<bool, String> {
-    ensure_with(paths, inventory, zip, |to| release_index::download(url, to))
+    let manifest = inventory.manifest().to_owned();
+    ensure_with_mode(paths, inventory, zip, repair, |to| {
+        archive_source::download_auxiliary(&manifest, addresses, zip, to).map_err(|error| {
+            match error {
+                FileError::Digest { expected, actual } => refusal(
+                    &paths.live,
+                    format!("ZIP SHA-256 mismatch: expected {expected}, found {actual}"),
+                ),
+                error => error.reason(),
+            }
+        })
+    })
 }
 
+#[cfg(test)]
 fn ensure_with(
     paths: &Paths,
     inventory: &mut Inventory,
@@ -322,17 +335,6 @@ fn ensure_with(
     download: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<bool, String> {
     ensure_with_mode(paths, inventory, zip, false, download)
-}
-
-pub(super) fn repair(
-    paths: &Paths,
-    inventory: &mut Inventory,
-    url: &str,
-    zip: &str,
-) -> Result<bool, String> {
-    ensure_with_mode(paths, inventory, zip, true, |to| {
-        release_index::download(url, to)
-    })
 }
 
 fn ensure_with_mode(

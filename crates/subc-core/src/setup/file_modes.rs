@@ -594,6 +594,19 @@ pub(super) struct SyncedTemporary {
 
 impl SyncedTemporary {
     pub(super) fn write(path: &Path, bytes: &[u8], mode: u32) -> Result<Self, String> {
+        Self::write_with_privacy(path, bytes, mode, false)
+    }
+
+    pub(super) fn write_private(path: &Path, bytes: &[u8]) -> Result<Self, String> {
+        Self::write_with_privacy(path, bytes, 0o600, true)
+    }
+
+    fn write_with_privacy(
+        path: &Path,
+        bytes: &[u8],
+        mode: u32,
+        owner_only: bool,
+    ) -> Result<Self, String> {
         let parent = path
             .parent()
             .ok_or_else(|| format!("managed file {} has no parent directory", path.display()))?;
@@ -617,7 +630,17 @@ impl SyncedTemporary {
         }
         #[cfg(not(unix))]
         let _ = mode;
-        let mut file = options.open(&path).map_err(|error| {
+        #[cfg(not(windows))]
+        let _ = owner_only;
+        #[cfg(windows)]
+        let opened = if owner_only {
+            subc_os::windows_acl::create_private_file(&path)
+        } else {
+            options.open(&path)
+        };
+        #[cfg(not(windows))]
+        let opened = options.open(&path);
+        let mut file = opened.map_err(|error| {
             format!(
                 "could not create temporary file {}: {error}",
                 path.display()

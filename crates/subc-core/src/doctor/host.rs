@@ -236,6 +236,9 @@ pub(crate) trait DoctorDaemon: Send + Sync + 'static {
     fn config_modules(&self, _deadline: Instant) -> RpcResult<ConfigModulesResponse> {
         Err(RpcError::Failed("unsupported".into()))
     }
+    fn mcp_settings(&self, _deadline: Instant) -> RpcResult<serde_json::Value> {
+        Err(RpcError::Failed("unsupported".into()))
+    }
     /// `setting_notes` of `config.status`, by module.
     fn setting_notes(&self, _deadline: Instant) -> RpcResult<SettingNotes> {
         Ok(SettingNotes::new())
@@ -249,6 +252,9 @@ pub(crate) trait DoctorDaemon: Send + Sync + 'static {
         Ok(Vec::new())
     }
     fn callosum_devices(&self, deadline: Instant) -> RpcResult<serde_json::Value>;
+    fn hub_reconcile_status(&self, _deadline: Instant) -> RpcResult<serde_json::Value> {
+        Err(RpcError::Failed("unsupported".into()))
+    }
     fn terminals(&self, module: &str, deadline: Instant) -> RpcResult<TerminalHistory>;
     fn stderr_tail(
         &self,
@@ -729,6 +735,16 @@ impl SystemDaemon {
 }
 
 impl DoctorDaemon for SystemDaemon {
+    fn mcp_settings(&self, deadline: Instant) -> RpcResult<serde_json::Value> {
+        self.settings_read(deadline, |local| async move {
+            local
+                .config_show(crate::mcp_apps::SETTINGS_MODULE, None, None)
+                .await
+                .map(|view| view.effective)
+                .map_err(|error| error.to_string())
+        })
+    }
+
     fn list(&self, deadline: Instant) -> RpcResult<SupervisorListResponse> {
         self.request(deadline, |consumer| async move {
             consumer.supervisor_list().await
@@ -808,6 +824,26 @@ impl DoctorDaemon for SystemDaemon {
                         &serde_json::json!({"method": setup::callosum::DEVICES_READ, "params": {}}),
                     )
                     .expect("the Callosum request encodes"),
+                    CallOptions {
+                        timeout: deadline.saturating_duration_since(Instant::now()),
+                        ..CallOptions::default()
+                    },
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            serde_json::from_slice(&reply).map_err(|error| error.to_string())
+        })
+    }
+
+    fn hub_reconcile_status(&self, deadline: Instant) -> RpcResult<serde_json::Value> {
+        self.request(deadline, move |consumer| async move {
+            let reply = consumer
+                .call(
+                    RouteTarget::ManagementSurface {
+                        module_id: "entorhinal".into(),
+                    },
+                    BindIdentity::new("ck", "doctor"),
+                    br#"{"method":"hub.reconcile_status","params":{}}"#.to_vec(),
                     CallOptions {
                         timeout: deadline.saturating_duration_since(Instant::now()),
                         ..CallOptions::default()

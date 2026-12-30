@@ -55,6 +55,9 @@ EOF
 cat >"$stub_dir/curl" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "${1:-}" == --help ]]; then
+  exit 0
+fi
 out=""
 url=""
 while (($# > 0)); do
@@ -95,8 +98,12 @@ if [[ "$url" == *index.json ]]; then
   if [[ "${CK_TEST_DOWNLOAD_FAILURE:-}" == "sidecar" && "${CK_TEST_OMIT_CK:-}" == "1" ]]; then
     ck_json="{}"
   fi
+  source_json=
+  if [[ -n "${CK_TEST_ARCHIVE_PRIMARY:-}" ]]; then
+    source_json='"source_url":"https://mirror.fixture.example/ck-linux-x64.zip",'
+  fi
   cat >"$out" <<INDEX
-{"schema":1,"channel":"alpha","generated_at_ms":1788425000000,"components":{"core":{"repository":"cortexkit/subconscious","release":"subc-core-v0.16.0","version":"0.16.0","assets":{"linux-x64":{"ck":{"url":"https://release.fixture.example/ck-linux-x64.zip","sha256":$sha_json,"bytes":16,"reports":"0.16.0"}},"darwin-arm64":{"ck":{"url":"https://release.fixture.example/ck-darwin-arm64.zip","sha256":$sha_json,"bytes":16,"reports":"0.16.0"}},"darwin-x64":{"ck":{"url":"https://release.fixture.example/ck-darwin-x64.zip","sha256":$sha_json,"bytes":16,"reports":"0.16.0"}},"linux-arm64":{"ck":{"url":"https://release.fixture.example/ck-linux-arm64.zip","sha256":$sha_json,"bytes":16,"reports":"0.16.0"}}}}}}
+{"schema":1,"channel":"alpha","generated_at_ms":1788425000000,"components":{"core":{"repository":"cortexkit/subconscious","release":"subc-core-v0.16.0","version":"0.16.0","assets":{"linux-x64":{"ck":{$source_json"url":"https://release.fixture.example/ck-linux-x64.zip","sha256":$sha_json,"bytes":16,"reports":"0.16.0"}},"darwin-arm64":{"ck":{"url":"https://release.fixture.example/ck-darwin-arm64.zip","sha256":$sha_json,"bytes":16,"reports":"0.16.0"}},"darwin-x64":{"ck":{"url":"https://release.fixture.example/ck-darwin-x64.zip","sha256":$sha_json,"bytes":16,"reports":"0.16.0"}},"linux-arm64":{"ck":{"url":"https://release.fixture.example/ck-linux-arm64.zip","sha256":$sha_json,"bytes":16,"reports":"0.16.0"}}}}}}
 INDEX
   if [[ "${CK_TEST_MISSING_ASSET:-}" == "1" ]]; then
     cat >"$out" <<'INDEX'
@@ -107,6 +114,12 @@ INDEX
 fi
 if [[ "${CK_TEST_DOWNLOAD_FAILURE:-}" == "archive" ]]; then
   exit 22
+fi
+if [[ "$url" == https://release.fixture.example/ck-linux-x64.zip ]]; then
+  case "${CK_TEST_ARCHIVE_PRIMARY:-}" in
+    unreachable) exit 7 ;;
+    damaged) printf 'wrong archive bytes\n' >"$out"; exit 0 ;;
+  esac
 fi
 printf 'fixture archive\n' >"$out"
 EOF
@@ -331,6 +344,15 @@ grep -Fxq "setup $linux_home/.bashrc posix" "$linux_home/setup-called" || fail '
 grep -Fxq 'setup stdin: not a tty' "$linux_home/setup-called" || fail 'setup did not run without a terminal'
 [[ ! -e "$linux_home/.local/share/cortexkit/installer-manifest.bootstrap.json" ]] || fail 'script wrote a bootstrap sidecar'
 grep -Fxq 'https://release.fixture.example/ck-linux-x64.zip' "$linux_home/requests.log" || fail 'wrong Linux archive'
+
+for problem in unreachable damaged; do
+  fallback_home="$test_root/fallback-$problem"
+  mkdir -p "$fallback_home"
+  run_installer "$fallback_home" "$fallback_home/output" "CK_TEST_ARCHIVE_PRIMARY=$problem" || fail "archive fallback after $problem"
+  expected_requests=$'https://release.fixture.example/releases/v1/index.json\nhttps://release.fixture.example/ck-linux-x64.zip\nhttps://mirror.fixture.example/ck-linux-x64.zip'
+  [[ $(<"$fallback_home/requests.log") == "$expected_requests" ]] || fail "wrong archive request order after $problem"
+  grep -Fxq "handover $archive_digest 0.16.0" "$fallback_home/setup-called" || fail 'helper did not receive the verified archive from the other address'
+done
 
 tty_home="$test_root/tty-home"
 mkdir -p "$tty_home"

@@ -1,0 +1,9 @@
+{
+  "request": {
+    "op": "approver.list"
+  },
+  "response": {
+    "code": "approver_store_unavailable",
+    "message": "The approval list cannot be read or written now."
+  }
+}

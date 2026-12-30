@@ -1,0 +1,290 @@
+use std::{cell::Cell, collections::BTreeSet, future::Future, path::Path};
+
+use serde::Serialize;
+
+use super::{
+    connection::{Parts, Transport},
+    driver::{recovery_error, Driver, Search},
+    entries::App,
+    journal::{Journal, LockError, Locked, Step},
+    live_settings::Live,
+    machine::{self, Outcome},
+    offered,
+    pages::{self, Pages, Presentation},
+    protocol::{self, MoveRequest, Refusal},
+    work::app_name,
+};
+
+#[derive(Debug)]
+pub struct ConnectOptions {
+    pub apps: Vec<App>,
+    pub yes: bool,
+    pub search: Option<Search>,
+    pub wait_minutes: u32,
+    pub from_setup: bool,
+}
+
+#[derive(Serialize)]
+pub struct Connect {
+    pub state: &'static str,
+    pub exit_code: i32,
+    pub code: Option<String>,
+    pub sentence: String,
+    pub step: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_left_in: Option<String>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub missing_keys: BTreeSet<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub projects_left: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<String>,
+}
+
+pub fn needs_resume(root: &Path) -> Result<bool, Refusal> {
+    offered()?;
+    let journal = Journal::read(root).map_err(|_| recovery_error())?;
+    Ok(journal.active.is_some() || journal.back.is_some())
+}
+
+pub(super) fn lock_error(err: LockError) -> Refusal {
+    match err {
+        LockError::Busy(_) => Refusal::new(
+            "connect_running",
+            "Another command is changing this CortexKit installation.",
+        ),
+        _ => recovery_error(),
+    }
+}
+
+pub async fn connect(
+    root: &Path,
+    options: ConnectOptions,
+    wire: &mut impl Transport,
+    ui: &impl Presentation,
+    interrupt: impl Future<Output = ()>,
+) -> Result<Connect, Refusal> {
+    let config = subc_daemon::daemon_config::default_config_home().join("cortexkit");
+    connect_in(root, &config, options, wire, ui, interrupt).await
+}
+
+/// `connect` with the settings folder named, so that a unit test never reads
+/// the settings of the person who runs it.
+pub(super) async fn connect_in(
+    root: &Path,
+    config: &Path,
+    options: ConnectOptions,
+    wire: &mut impl Transport,
+    ui: &impl Presentation,
+    interrupt: impl Future<Output = ()>,
+) -> Result<Connect, Refusal> {
+    offered()?;
+    if !ui.can_ask() && !options.yes {
+        return Err(Refusal::new(
+            "connect_requires_yes",
+            "Run this command in a terminal, or add `--yes`.",
+        ));
+    }
+    let mut lock = Locked::acquire(root).map_err(lock_error)?;
+    if let Some(back) = &lock.current().back {
+        pages::notice(ui, super::back_pages::pending(&back.apps).sentence);
+        drop(lock);
+        return super::back::disconnect_in(
+            root,
+            config,
+            super::back::BackOptions {
+                apps: Vec::new(),
+                yes: options.yes,
+                wait_minutes: options.wait_minutes,
+            },
+            wire,
+            ui,
+            interrupt,
+        )
+        .await;
+    }
+    super::back::retry_notices(&mut lock, &mut Parts { wire }).await?;
+    if !lock.current().went_back.is_empty() {
+        return Err(Refusal::new(
+            "went_back_pending",
+            super::back_pages::NOTICE_PENDING,
+        ));
+    }
+    let manifest = root.join("installer-manifest.json");
+    let mut live = Live {
+        wire: Parts { wire },
+        root,
+        manifest: &manifest,
+        config,
+        ui,
+        yes: options.yes,
+        key_left_in: None,
+        missing_keys: BTreeSet::new(),
+        projects_left: Vec::new(),
+    };
+    let mut pages = Pages {
+        ui,
+        yes: options.yes,
+        last_waiting: Vec::new(),
+    };
+    let mut driver = Driver {
+        root,
+        manifest: &manifest,
+        parts: &mut live,
+        ui: &mut pages,
+        search: options.search,
+        wait_minutes: options.wait_minutes,
+        lease: None,
+        approved: None,
+    };
+    let stopping = Cell::new(false);
+    let outcome = machine::run(&mut lock, options.apps, &mut driver, interrupt, || {
+        stopping.set(true);
+        pages::notice(ui, "CortexKit finishes the switch first, then it stops.");
+    })
+    .await;
+    drop(driver);
+    let step = lock
+        .current()
+        .active
+        .as_ref()
+        .map(|active| active.position.step().number());
+    let mut result = match outcome {
+        Outcome::Completed => {
+            let done = lock.current().completed.last().ok_or_else(recovery_error)?;
+            let apps = done
+                .apps
+                .iter()
+                .copied()
+                .map(app_name)
+                .collect::<Vec<_>>()
+                .join(" and ");
+            let verb = if done.apps.len() == 1 { "uses" } else { "use" };
+            if done.moved_data {
+                if let Ok(status) =
+                    protocol::movement(&mut live.wire, &done.id, MoveRequest::Status).await
+                {
+                    let brought = |kind: &str| {
+                        status
+                            .account
+                            .as_ref()
+                            .and_then(|rows| rows.iter().find(|r| r.kind == kind))
+                            .map_or(0, |row| row.brought)
+                    };
+                    let projects = status.projects.map_or(0, |row| row.done);
+                    let chats = brought("chat");
+                    let memory = brought("memory");
+                    pages::notice(
+                        ui,
+                        format!("Moved: {projects} projects, {chats} chats, {memory} memories."),
+                    );
+                }
+            }
+            if let Some(path) = &live.key_left_in {
+                pages::notice(ui, format!("Your search key is in CortexKit's vault now. It also still stands in {path}, where the old plugin kept it. Delete it there when you don't need the old plugin any more."));
+            }
+            for id in &live.missing_keys {
+                pages::notice(ui, format!("Your search service has no key yet, so search finds exact words only. Add it with `ck auth put --id {id}`."));
+            }
+            let names = done
+                .apps
+                .iter()
+                .map(|app| match app {
+                    App::OpenCode => "opencode",
+                    App::Pi => "pi",
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            pages::notice(
+                ui,
+                format!("To go back to the old plugins: `ck disconnect {names}`"),
+            );
+            Connect::new(
+                "connected",
+                if stopping.get() { 130 } else { 0 },
+                None,
+                format!("{apps} {verb} the new CortexKit plugin now."),
+                step,
+            )
+        }
+        Outcome::RolledBack(error) => match error {
+            Some(error)
+                if error.code == "connect_declined"
+                    || options.from_setup && error.code == "no_app_to_connect" =>
+            {
+                Connect::new("unchanged", 0, None, error.sentence, step)
+            }
+            Some(error) => {
+                let exit = if error.code == "apps_open_timeout" {
+                    5
+                } else {
+                    4
+                };
+                Connect::new("rolled_back", exit, Some(error.code), error.sentence, step)
+            }
+            None => Connect::new(
+                "rolled_back",
+                4,
+                None,
+                "CortexKit couldn't complete this step.".into(),
+                step,
+            ),
+        },
+        Outcome::Interrupted(position) => {
+            if matches!(
+                position.step(),
+                Step::Move | Step::Settings | Step::LookAgain
+            ) {
+                return Ok(Connect::new(
+                    "paused",
+                    130,
+                    None,
+                    Refusal::unconfirmed().sentence,
+                    step,
+                ));
+            }
+            let command = if options.from_setup {
+                "ck setup"
+            } else {
+                "ck connect"
+            };
+            Connect::new(
+                "paused",
+                130,
+                None,
+                format!("Stopped. Your apps are unchanged. Run `{command}` again to go on."),
+                step,
+            )
+        }
+        Outcome::Pending(error) => {
+            Connect::new("pending", 4, Some(error.code), error.sentence, step)
+        }
+        Outcome::JournalWriteFailed => return Err(recovery_error()),
+    };
+    result.key_left_in = live.key_left_in;
+    result.missing_keys = live.missing_keys;
+    result.projects_left = live.projects_left;
+    Ok(result)
+}
+
+impl Connect {
+    pub(super) fn new(
+        state: &'static str,
+        exit_code: i32,
+        code: Option<String>,
+        sentence: String,
+        step: Option<u8>,
+    ) -> Self {
+        Self {
+            state,
+            exit_code,
+            code,
+            sentence,
+            step,
+            key_left_in: None,
+            missing_keys: BTreeSet::new(),
+            projects_left: Vec::new(),
+            notices: Vec::new(),
+        }
+    }
+}

@@ -35,7 +35,7 @@ mod tests;
 pub use helper::{start_helper, wait_and_place};
 pub use place::{place_after_upgrade, place_after_upgrade_for_run, place_now, tell_service_after};
 pub(super) use place::{place_first, place_first_for_upgrade};
-pub(crate) use remove::{kept_after, remove_alone, waiting_version, Removal};
+pub(crate) use remove::{kept_after, remove_alone, undo_update, waiting_version, Removal, UndoApp};
 pub use running::app_is_running;
 pub(super) use running::{in_the_way, take_app};
 
@@ -110,15 +110,6 @@ pub(super) fn kept(root: &Path) {
 /// Forget the waiting version, if there is one.
 pub(crate) fn discard(root: &Path) {
     kept_app::discard(root, &records::folder(root), "waiting-app-moved-aside");
-}
-
-/// Forget a version that was kept at `began_ms` or later, by an update that is
-/// being undone.
-pub(crate) fn discard_since(root: &Path, began_ms: u64) {
-    if find(root).is_some_and(|waiting| waiting.record.verified_at_ms >= Some(began_ms)) {
-        discard(root);
-        forget_result(root);
-    }
 }
 
 /// Forget everything about new versions, for an app that is removed.

@@ -445,6 +445,7 @@ fn linux_and_windows_set_up_chrome_when_the_release_has_its_parts_and_stay_silen
     let digest = format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(&zip));
     let asset = |url: &str, sha256: &str| IndexAsset {
         url: url.into(),
+        source_url: None,
         sha256: sha256.into(),
         bytes: 1,
         reports: None,
@@ -539,6 +540,7 @@ fn a_module_of_another_release_registers_no_native_host() {
             let assets = ["ck-cerebellum", components::NATIVE_HOST].map(|name| {
                 let asset = IndexAsset {
                     url: format!("https://example.invalid/{name}.zip"),
+                    source_url: None,
                     sha256: "1".repeat(64),
                     bytes: 1,
                     reports: None,
@@ -935,6 +937,7 @@ fn failing_cerebellum_grant_undoes_its_component_but_keeps_committed_broca() {
         let bytes = fs::read(&path).unwrap();
         IndexAsset {
             url: format!("file://{}", path.display()),
+            source_url: None,
             sha256: format!("{:x}", Sha256::digest(&bytes)),
             bytes: bytes.len() as u64,
             reports: Some("1.0.0".into()),
@@ -1219,6 +1222,7 @@ fn fresh_mac_extension_plan_precedes_enable_and_owned_old_program_gets_upgrade_h
     let request = SetupRequest::install(vec![component]);
     let asset = |digit: char| IndexAsset {
         url: "https://example.invalid/release.zip".into(),
+        source_url: None,
         sha256: digit.to_string().repeat(64),
         bytes: 1,
         reports: None,

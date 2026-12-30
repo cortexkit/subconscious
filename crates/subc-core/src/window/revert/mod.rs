@@ -2,6 +2,7 @@ mod approved_programs;
 mod files;
 mod floors;
 mod in_place;
+mod personal_apps;
 mod placement;
 mod report;
 mod store;
@@ -100,9 +101,11 @@ impl Windows {
         plan: &UndoCandidate,
         in_place: Option<Box<dyn InPlaceService>>,
         restored: &mut Vec<PathBuf>,
-    ) -> Result<(String, bool), String> {
-        self.ask_undo_with(
+    ) -> Result<(String, bool, Option<crate::setup::own_apps::BackSummary>), String> {
+        let back = personal_apps::going_back(&self.root, &plan.snapshot)?;
+        self.ask_undo_with_back(
             plan,
+            back.as_ref(),
             &System {
                 windows: self,
                 stack: Stack::current(self.connection.as_deref()),
@@ -115,16 +118,18 @@ impl Windows {
             // An earlier try may have put files back before it was cut off.
             self.read_restored(plan, &mut RevertResult::default(), restored);
         })
+        .map(|(question, verified)| (question, verified, back))
     }
 
-    fn ask_undo_with(
+    fn ask_undo_with_back(
         &self,
         update: &UndoCandidate,
+        back: Option<&crate::setup::own_apps::BackSummary>,
         env: &impl Environment,
     ) -> Result<(String, bool), String> {
         self.check_before_stop(update, env)?;
         let _stack = env.lock_for(true)?;
-        self.how_to_undo(update, env)?.confirm(update, env)
+        self.how_to_undo(update, env)?.confirm(update, env, back)
     }
 
     fn check_before_stop(
@@ -176,6 +181,45 @@ impl Windows {
                 progress: &|_| {},
             },
         )
+    }
+
+    /// A retry mustn't advertise a backup that the default undo would skip.
+    pub(crate) fn retry_undo(&self, id: &str, newer: Option<&str>) -> Option<u64> {
+        let mut candidates = self.undo_candidates().ok()?.into_iter();
+        if let Some(newer) = newer {
+            let newest = candidates.next()?;
+            if newest.snapshot.id != newer {
+                return None;
+            }
+        }
+        let earlier = candidates.next()?;
+        let finished = earlier.metadata.as_ref()?.finished_ms?;
+        if earlier.snapshot.id != id
+            || crate::setup::waiting_app::kept_after(&self.root, Some(finished)).is_some()
+        {
+            return None;
+        }
+        self.check_before_stop(
+            &earlier,
+            &System {
+                windows: self,
+                stack: Stack::current(self.connection.as_deref()),
+                in_place: RefCell::new(None),
+                confirmed: None,
+                progress: &|_| {},
+            },
+        )
+        .ok()?;
+        Some(finished)
+    }
+
+    pub(crate) fn undo_parts(&self, id: &str) -> Option<Vec<String>> {
+        self.undo_candidates()
+            .ok()?
+            .into_iter()
+            .find(|candidate| candidate.snapshot.id == id)?
+            .metadata
+            .map(|metadata| metadata.parts)
     }
 
     fn undo_refusal_with(&self, id: Option<&str>, env: &impl Environment) -> Option<String> {
@@ -252,6 +296,9 @@ impl Windows {
         let platform = env.platform();
         if let Some(update) = update {
             self.check_before_stop(update, env)?;
+            if let Some(back) = personal_apps::going_back(&self.root, plan)? {
+                return Err(back.before_removal(true));
+            }
         } else {
             env.confirm(&prompt(plan, platform))?;
         }
@@ -267,7 +314,7 @@ impl Windows {
         } = match update {
             Some(update) => {
                 let how = self.how_to_undo(update, env)?;
-                how.confirm(update, env)?;
+                how.confirm(update, env, None)?;
                 how
             }
             None => How::default(),
@@ -516,8 +563,11 @@ impl Windows {
 
         check_restored(native.as_ref(), &current, &restored)?;
         if update.is_some() {
-            // The app itself never changed while its new version waited.
-            crate::setup::waiting_app::discard_since(&self.root, current.began_ms);
+            result.app = crate::setup::waiting_app::undo_update(
+                &self.root,
+                current.began_ms,
+                metadata.and_then(|metadata| metadata.kept_app.as_ref()),
+            );
         }
         if person_stopped {
             result.report.message = Some(crate::setup::protected::NEXT_START.into());
@@ -713,17 +763,22 @@ impl How {
         &self,
         update: &UndoCandidate,
         env: &impl Environment,
+        back: Option<&crate::setup::own_apps::BackSummary>,
     ) -> Result<(String, bool), String> {
         let question = update.prompt(
             env.platform() == RuntimePlatform::Windows,
             self.person_stopped,
             self.takes_back,
         );
+        let shown = back.map_or_else(
+            || question.clone(),
+            |back| format!("{question}\n{}", back.before_removal(true)),
+        );
         let verify = env.undo_needs_confirmation();
         if verify {
-            env.confirm_undo(&question)?;
+            env.confirm_undo(&shown)?;
         } else {
-            env.ask_plainly(&question)?;
+            env.ask_plainly(&shown)?;
         }
         Ok((question, verify))
     }

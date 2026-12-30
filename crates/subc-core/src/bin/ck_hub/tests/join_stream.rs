@@ -17,6 +17,8 @@ use super::join::{
 use super::*;
 
 const VERSION: &str = "0.25.33";
+
+mod split;
 const JOIN: usize = 0;
 const NOT_NOW: usize = 1;
 
@@ -35,6 +37,7 @@ struct Out {
     answers: VecDeque<Answer>,
     input: Option<mpsc::Sender<Vec<u8>>>,
     line: Vec<u8>,
+    stop_on_phase: Option<&'static str>,
 }
 
 impl Write for Out {
@@ -48,6 +51,17 @@ impl Write for Out {
         let event: Value = serde_json::from_slice(&std::mem::take(&mut self.line)).unwrap();
         if event["type"] == "end" {
             self.input = None;
+        }
+        if event["type"] == "phase"
+            && self
+                .stop_on_phase
+                .is_some_and(|phase| event["phase"] == phase)
+        {
+            self.input
+                .as_ref()
+                .unwrap()
+                .send(b"{\"type\":\"stop\"}\n".to_vec())
+                .unwrap();
         }
         if event["type"] != "question" {
             return Ok(());
@@ -215,6 +229,7 @@ async fn play(mut calls: Calls, request: Request, answers: &[Answer]) -> Recordi
         answers: answers.iter().cloned().collect(),
         input: Some(send),
         line: Vec::new(),
+        stop_on_phase: None,
     };
     let stream = SetupStream::for_command(out, "ck.hub.join.event/v1", json!({}));
     let reader = stream.clone();
@@ -1397,8 +1412,12 @@ async fn join_stream_ends_at_once_when_the_shared_lists_were_changed_separately(
     assert_eq!(run.exit_code, 1);
     let failed = run.outcome();
     assert_eq!(failed["code"], "lists_parted");
-    // Another start comes to the same end.
-    assert_eq!(failed["retry"], false);
+    // The old service cannot do this now, but updating it lets the person try again.
+    assert_eq!(failed["retry"], true);
+    assert_eq!(
+        failed["next"],
+        "Update Fonsos and Projects, then try again."
+    );
     assert_eq!(failed["changed"], true);
 }
 
@@ -1590,6 +1609,7 @@ fn join_stream_stop_says_whether_the_hub_was_changed() {
         answers: VecDeque::new(),
         input: None,
         line: Vec::new(),
+        stop_on_phase: None,
     };
     let stream =
         SetupStream::for_command(out, "ck.hub.join.event/v1", json!({"computer":"Studio"}));

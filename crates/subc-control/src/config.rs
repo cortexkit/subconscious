@@ -728,6 +728,10 @@ pub struct ConfigStatus {
     /// Why the daemon did not file a card for the current waiting settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_settings_card_reason: Option<String>,
+    /// The same reason as a code, for an app with words of its own:
+    /// `no_approving_device`, `only_this_computer` or `too_many_changes`. More can follow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_settings_card_code: Option<String>,
     /// Newest recovery copies on disk, including routine archives and copies kept beside settings files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settings_recovery_copies: Vec<ConfigSettingsRecoveryCopy>,

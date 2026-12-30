@@ -12,6 +12,8 @@ pub mod doctor;
 #[doc(hidden)]
 pub mod machine;
 #[doc(hidden)]
+pub mod mcp_apps;
+#[doc(hidden)]
 pub mod prompt_words;
 mod refusal_text;
 pub mod restore;

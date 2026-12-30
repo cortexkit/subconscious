@@ -420,7 +420,7 @@ pub(super) fn release_with_app(app: bool) -> SignedIndex {
     })
 }
 
-fn undo_with_app(app_in_the_same_update: bool) {
+fn undo_with_app(app_in_the_same_update: bool, place_app: bool) {
     let (fixture, root, main, lock) = installation_with_app();
     let companion = root.join("bin").join(platform_binary(COMPANION));
     let waiting = root.join("setup/app-next");
@@ -430,6 +430,12 @@ fn undo_with_app(app_in_the_same_update: bool) {
     let run = |index: &SignedIndex, now: u64, args: &[&str]| {
         let output = command(&fixture, index, args)
             .env("APPDATA", fixture.home.join("roaming"))
+            // The test's app is signed without a certificate.
+            .env("CK_TEST_MACOS_APP_FLOOR", "1.0.0")
+            .env(
+                "CK_TEST_MACOS_APP_REQUIREMENT",
+                "identifier \"io.cortexkit.alfonso.desktop\"",
+            )
             .env("CK_TEST_UPGRADE_NOW_MS", now.to_string())
             .stdin(std::process::Stdio::null())
             .output()
@@ -443,6 +449,17 @@ fn undo_with_app(app_in_the_same_update: bool) {
     assert!(companion.is_file());
     assert_eq!(waiting.exists(), app_in_the_same_update);
     let undo = ["--json", "upgrade", "--undo"];
+
+    let installed = if place_app {
+        held.unlock().unwrap();
+        let placed = json(run(&first, NOW + 1000, &["--json", "app", "place-waiting"]));
+        assert_eq!(placed["state"], "placed", "{placed}");
+        let bytes = fs::read(&main).unwrap();
+        assert_ne!(bytes, b"the installed app");
+        bytes
+    } else {
+        b"the installed app".to_vec()
+    };
 
     if !app_in_the_same_update {
         // The next update brings only the app.
@@ -467,20 +484,34 @@ fn undo_with_app(app_in_the_same_update: bool) {
 
     let undone = json(run(&first, NOW + 3000, &undo));
     assert_eq!(undone["updates"].as_array().unwrap().len(), 1);
-    assert!(undone.get("waiting_app_removed").is_none());
+    if place_app {
+        assert_eq!(undone["app_unchanged"], "1.3.0");
+        assert!(undone.get("waiting_app_removed").is_none());
+    } else if app_in_the_same_update {
+        assert_eq!(undone["waiting_app_removed"], "1.3.0");
+        assert!(undone.get("app_unchanged").is_none());
+    } else {
+        assert!(undone.get("waiting_app_removed").is_none());
+        assert!(undone.get("app_unchanged").is_none());
+    }
     assert!(!companion.exists());
     assert!(!waiting.exists());
-    assert_eq!(fs::read(main).unwrap(), b"the installed app");
+    assert_eq!(fs::read(main).unwrap(), installed);
 }
 
 #[test]
 fn upgrade_undo_deletes_the_app_version_that_came_with_other_parts() {
-    undo_with_app(true);
+    undo_with_app(true, false);
+}
+
+#[test]
+fn upgrade_undo_reports_the_app_version_already_placed() {
+    undo_with_app(true, true);
 }
 
 #[test]
 fn upgrade_undo_of_an_app_only_update_leaves_the_update_before_it() {
-    undo_with_app(false);
+    undo_with_app(false, false);
 }
 
 /// Service Connections is installed and current. The release adds the programs

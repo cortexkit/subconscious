@@ -11,6 +11,7 @@ const FIXTURE_INDEX: &[u8] = br#"{
     "repository": "cortexkit/example",
     "assets": {"linux-x64": {"alfonso-desktop": {
       "url": "https://example.com/archive.zip",
+      "source_url": "https://mirror.example.com/archive.zip",
       "sha256": "archive-digest", "executable_sha256": "executable-digest"
     }}, "linux-arm64": {"alfonso-desktop": {
       "url": "https://example.com/older-archive.zip", "sha256": "older-archive-digest"
@@ -91,6 +92,13 @@ fn verification_accepts_the_exact_signed_bytes_only() {
         Some("executable-digest")
     );
     assert_eq!(asset.sha256, "archive-digest");
+    assert_eq!(
+        asset.source_url.as_deref(),
+        Some("https://mirror.example.com/archive.zip")
+    );
+    assert!(app.assets["linux-arm64"]["alfonso-desktop"]
+        .source_url
+        .is_none());
     assert!(app.assets["linux-arm64"]["alfonso-desktop"]
         .executable_sha256
         .is_none());

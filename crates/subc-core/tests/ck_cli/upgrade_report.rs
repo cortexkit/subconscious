@@ -623,6 +623,55 @@ fn only_the_report_keeps_a_list_and_only_the_first() {
     assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
 }
 
+#[test]
+fn upgrade_check_repairs_a_damaged_list_but_rejects_an_older_signed_list() {
+    use cortexkit_release_index::kept;
+
+    let fixture = install_without_list("upgrade-check-damaged-list");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let signed = |time| {
+        serve_signed_index(move |base| {
+            let (mut value, assets) = current_upgrade_index(base);
+            value["generated_at_ms"] = json!(time);
+            (value, assets)
+        })
+    };
+    let older = signed(now - 2);
+    let retained = signed(now - 1);
+    let current = signed(now);
+    assert_eq!(
+        run_report(&mut report_command(&fixture, &current))
+            .index
+            .state,
+        UpgradeCheckIndexState::Ok
+    );
+    let root = kept_lists(&fixture);
+    kept::stage_generation(&root, &retained.body, &retained.signature).unwrap();
+    let generation = kept::current_generation(&root).unwrap();
+    fs::write(root.join(&generation).join("index.json"), b"damaged").unwrap();
+    let check = |index| {
+        fixture
+            .command(index, &["upgrade", "--check"])
+            .output()
+            .unwrap()
+    };
+    let refused = check(&older);
+    assert_exit(&refused, 1);
+    assert!(text(&refused.stderr).contains("older than a verified kept list"));
+    assert_eq!(kept::current_generation(&root).unwrap(), generation);
+
+    assert_exit(&check(&retained), 0);
+    let repaired = kept::current_generation(&root).unwrap();
+    assert_ne!(repaired, generation);
+    assert_eq!(
+        fs::read(root.join(repaired).join("index.json")).unwrap(),
+        retained.body
+    );
+}
+
 /// What the report can't keep doesn't change the report.
 #[test]
 fn a_list_that_cannot_be_kept_does_not_fail_the_report() {

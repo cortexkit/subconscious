@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.52.47
+
+- `SubcConsumer` can list approving devices and ask to allow or remove one on a local owner connection.
+- `SubcConsumer::supervisor_drain_now` ends the time that a restarting module has for its accepted work.
+
 ## 0.52.46
 
 - A request on a held route that the service refuses while the module drains (`module_reloading`) ends as `NotSent` with `DaemonRefusedBeforeForward`, as in `call`, so the caller can send it again. `CallError::code` returns the code for that cause.

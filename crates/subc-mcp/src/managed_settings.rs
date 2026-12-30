@@ -30,7 +30,31 @@ pub(super) fn config_dir() -> Result<PathBuf> {
 #[derive(Default)]
 pub(super) struct GatewaySettings {
     state: StdMutex<SettingsState>,
+    outside_apps: StdMutex<BTreeMap<String, usize>>,
     changed: watch::Sender<()>,
+}
+
+pub(super) struct OutsideSession<'a> {
+    settings: &'a GatewaySettings,
+    app: String,
+}
+
+impl Drop for OutsideSession<'_> {
+    fn drop(&mut self) {
+        let mut apps = self
+            .settings
+            .outside_apps
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let std::collections::btree_map::Entry::Occupied(mut entry) =
+            apps.entry(self.app.clone())
+        {
+            *entry.get_mut() -= 1;
+            if *entry.get() == 0 {
+                entry.remove();
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -82,6 +106,9 @@ impl SettingsView {
     }
 
     fn collect_notes(&mut self) {
+        if let Some(user) = &self.user {
+            user.warn_ignored_replacements();
+        }
         let names = self
             .user
             .iter()
@@ -115,6 +142,21 @@ impl SettingsState {
 }
 
 impl GatewaySettings {
+    pub(super) fn outside_session(&self, harness: &str) -> OutsideSession<'_> {
+        let app = harness.to_ascii_lowercase();
+        let app = app.strip_prefix("mcp:").unwrap_or(&app).to_owned();
+        *self
+            .outside_apps
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .entry(app.clone())
+            .or_default() += 1;
+        OutsideSession {
+            settings: self,
+            app,
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, SettingsState> {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
@@ -279,6 +321,13 @@ impl ModuleHandler for GatewayModule {
         let mut report = self.subc.health_report().await;
         if let Some(metrics) = &mut report.metrics {
             metrics["settings"] = self.subc.settings.health();
+            let apps = self
+                .subc
+                .settings
+                .outside_apps
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            metrics["outside_apps"] = serde_json::json!(apps.keys().collect::<Vec<_>>());
         }
         if let Err(error) = self.subc.settings.startup_check() {
             report.status = HealthStatus::Degraded;

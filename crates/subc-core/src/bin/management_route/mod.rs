@@ -10,11 +10,21 @@ pub(super) async fn open_management(
     module_id: &str,
     purpose: &str,
 ) -> Result<RouteHandle, CkError> {
+    let target = RouteTarget::ManagementSurface {
+        module_id: module_id.to_string(),
+    };
+    open_target(client, target, purpose).await
+}
+
+/// Like [`open_management`], for a module that serves an operation elsewhere.
+pub(super) async fn open_target(
+    client: &mut CkClient,
+    target: RouteTarget,
+    purpose: &str,
+) -> Result<RouteHandle, CkError> {
     let request = ClientControlRequest::RouteOpen {
         busy_refusals: None,
-        target: RouteTarget::ManagementSurface {
-            module_id: module_id.to_string(),
-        },
+        target,
         identity: BindIdentity::new(CK_HARNESS, purpose),
         consumer_identity: None,
         consumer_capabilities: None,

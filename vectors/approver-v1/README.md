@@ -17,6 +17,7 @@ recorded statements with signatures that verify.
 | `offer-taken.json`, `offer-waits.json` | Its yes counts, or it has to wait until a person says yes to the key. |
 | `end-device.json`, `end-key.json`, `end-reply.json` | A device isn't paired any more, or one key ends. |
 | `read.json`, `read-reply.json` | Read the service's current list and its opaque revision without changing it. |
+| `read-reply-removed.json` | A person took the first key off the list. It can't approve, but it is listed until `approver.end`. |
 | `changed.json` | A best-effort push to a module that provides `approver.changed/v1`. |
 | `announced.json` | The notice was shown. The answer is the same body. |
 | `confirm-pairing.json`, `confirm-own-key.json` | `operator.confirm` for a pairing, and for the key of Alfonso on this computer. |

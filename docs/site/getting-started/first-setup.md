@@ -19,6 +19,8 @@ The plan lists each part and the size of the download. Add `--verbose` to see ev
 
 If your terminal goes online through a proxy, set in `HTTPS_PROXY` or a similar variable, setup uses it and saves it for the modules, too. Without one, setup saves the fixed proxy from the network settings of macOS or Windows. It doesn't save a proxy that needs a name and password, and says so.
 
+Setup gets the list and files from `cortexkit.io`. If a file download fails, GitHub is the second way to get it.
+
 ## What ck setup asks
 
 On a first install, `ck setup` asks these questions in its terminal screen. Use the arrow keys to select an answer and Enter to confirm.

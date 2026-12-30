@@ -427,10 +427,7 @@ impl RuntimeOwner {
     }
 
     fn settings_path(&self, module: &str) -> std::path::PathBuf {
-        self.capturer
-            .config_home
-            .join("cortexkit")
-            .join(format!("{module}.jsonc"))
+        self.capturer.user_file_in_use(module)
     }
 }
 

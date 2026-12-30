@@ -1,5 +1,7 @@
 # Hub join stream v1 samples
 
+Sample set v1.1 adds split-list reconciliation; the event schema stays v1.
+
 These are stdout recordings of `ck hub join <computer> --stream`. See the
 [wire contract](../../docs/ck-json.md#ckhubjoineventv1). The real code writes them
 against scripted replies of the modules. "Studio" is the other computer. The
@@ -33,11 +35,20 @@ against scripted replies of the modules. "Studio" is the other computer. The
 | `other-computer-names-its-hub.jsonl` | Right after a pairing, the other computer first has to say which main computer it uses. |
 | `other-computer-silent.jsonl` | It doesn't say it and isn't connected. |
 | `no-report-in-time.jsonl` | The hub is chosen, but no other computer lets this one in within three minutes. |
-| `lists-parted.jsonl` | This computer and the others changed their shared lists separately after a common beginning. The join ends within a few seconds. |
+| `lists-parted.jsonl` | An older service cannot compare the lists. The join ends within a few seconds and names the update. |
+| `split-paused.jsonl` | Four invalid answers are refused. The accepted join ends with permissions paused. |
+| `split-blocked.jsonl` | A hand-made unknown blocker stops the join before any question. |
+| `split-changed.jsonl` | A changed row is shown again; the answer to an unchanged removal is kept. |
+| `split-stale-twice.jsonl` | Another change after confirmation ends the join. |
+| `split-permission-recovery-unavailable.jsonl` | Connected Devices cannot help recover permissions. |
 | `pending-changes.jsonl` | This computer has changes that aren't saved yet with the main computer it used before. |
 | `contents-unread.jsonl` | It can't be read what this computer has. |
 
 Failures carry `causes` beside their original text; the report puts causes on the rows for Fonsos that stay behind.
+
+Split-list fixtures replay recorded Fonsos and Projects replies. The pending
+status, stale and unknown-blocker variants are hand-made; permission preview
+and override replies used by the terminal tests are also hand-made.
 
 The test compares every recording byte for byte:
 

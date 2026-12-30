@@ -159,7 +159,8 @@ mod tests {
                 .unwrap();
             assert_eq!(row["about"], held.line());
             assert_eq!(row["group"], held.cause().group.as_str());
-            assert!(held.line().contains(held.command()));
+            // On a replaced computer nothing is left to do, so its line names no command.
+            assert_eq!(held.line().contains(held.command()), held != Held::Replaced);
         }
     }
 

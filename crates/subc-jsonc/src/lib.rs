@@ -5,9 +5,10 @@ mod edit;
 
 pub use duplicate::{jsonc_duplicate_keys, JsoncDuplicateKey};
 pub use edit::{
-    apply_edits, insert_member, insert_member_with, insert_object_member,
+    apply_edits, array_layout, insert_member, insert_member_with, insert_object_member,
     insert_object_member_with, push_element, read_document, remove_element, remove_member,
-    set_element, set_member, to_string_pretty_sorted, Edit,
+    set_element, set_member, to_string_pretty_sorted, ArrayChange, ArrayElement, ArrayFragment,
+    ArrayLayout, Edit, TextEdit,
 };
 
 /// Some Windows editors, and PowerShell's `Out-File -Encoding utf8`, write this

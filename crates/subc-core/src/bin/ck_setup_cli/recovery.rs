@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use ck_ui::setup::Question;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -18,6 +19,8 @@ use subc_core::setup::{
 use presentation::{SetupEvent, SetupSession};
 
 use super::super::vault_lock;
+
+mod from_other_computer;
 
 const LATER: &str = "No recovery key is kept on this computer. Run \"ck auth recovery-key create\" in a terminal to make one.";
 const IMPORT_LATER: &str = "Run \"ck auth recovery-key import --expect-id <id>\" in a terminal to bring the key to this computer. Get the ID by running \"ck auth status\" on your other computer.";
@@ -50,6 +53,8 @@ struct Status {
     /// ID means that none does. An older vault leaves this out.
     #[serde(default)]
     fleet_recovery_key_known: bool,
+    #[serde(default)]
+    recovery_transfer_supported: bool,
 }
 
 // Unlike an Option field, this requires the member to be present even when null.
@@ -261,6 +266,7 @@ enum Summary {
     Pending {
         kept: bool,
     },
+    WaitingForApproval(DateTime<Utc>),
     Conflict,
 }
 
@@ -275,6 +281,7 @@ impl Summary {
             Self::NotSetUp | Self::Conflict => "Recovery key: not set up",
             Self::Pending { kept: true } => "Recovery key: kept already",
             Self::Pending { kept: false } => "Recovery key: not set up",
+            Self::WaitingForApproval(_) => "Recovery key: waiting for your yes",
         }
     }
 
@@ -283,7 +290,7 @@ impl Summary {
         match self {
             Self::Created | Self::Saved | Self::Imported | Self::Kept => true,
             Self::Pending { kept } => kept,
-            Self::NotNow | Self::NotSetUp | Self::Conflict => false,
+            Self::NotNow | Self::NotSetUp | Self::WaitingForApproval(_) | Self::Conflict => false,
         }
     }
 
@@ -292,7 +299,7 @@ impl Summary {
             Self::Created | Self::Saved | Self::Imported | Self::Kept => {
                 ("text", self.line().into())
             }
-            Self::NotNow | Self::NotSetUp => (
+            Self::NotNow | Self::NotSetUp | Self::WaitingForApproval(_) => (
                 "recovery_key",
                 format!("Recovery key: not set up yet. {MAKE_RECOVERY_KEY}"),
             ),
@@ -325,12 +332,17 @@ fn with_warning(summary: Summary) -> (SetupEvent, SetupEvent) {
     (SetupEvent::SummaryNote { line }, stream)
 }
 
-fn vault_intro() -> Question {
+fn vault_intro(own_apps_only: bool) -> Question {
+    let access = if own_apps_only {
+        "from this computer"
+    } else {
+        "from your phone or this computer"
+    };
     Question::paragraphs(
         "Your Credential Vault",
         &[
             "CortexKit keeps your AI subscriptions, API keys, website logins and other secrets in one encrypted vault on this computer. It works like a password manager, built for Fonsos.",
-            "Your Fonsos use these secrets without ever seeing them. The vault gives each Fonso only what you allowed, signs in and refreshes logins for it, and signs or unlocks with keys that never leave the vault. You approve new access from your phone or this computer, and the vault keeps a tamper-evident log of every change and approval.",
+            &format!("Your Fonsos use these secrets without ever seeing them. The vault gives each Fonso only what you allowed, signs in and refreshes logins for it, and signs or unlocks with keys that never leave the vault. You approve new access {access}, and the vault keeps a tamper-evident log of every change and approval."),
         ],
         &["Continue"],
     )
@@ -339,8 +351,12 @@ fn vault_intro() -> Question {
 /// `passkeys` is true on macOS, where the app can keep the key as a passkey file.
 /// `password` is true where a password locks the vault. Nothing but this key helps
 /// somebody who forgets it, so the page says that right above the choices.
-fn recovery_question(passkeys: bool, password: bool) -> Question {
-    let later = "Not now? Skip this step and make your recovery key later, in the Alfonso app (Sign-ins & keys) or with ck auth recovery-key create.";
+fn recovery_question(passkeys: bool, password: bool, own_apps_only: bool) -> Question {
+    let later = if own_apps_only {
+        "Not now? Skip this step and make your recovery key later with ck auth recovery-key create."
+    } else {
+        "Not now? Skip this step and make your recovery key later, in the Alfonso app (Sign-ins & keys) or with ck auth recovery-key create."
+    };
     let later = if passkeys {
         format!("{later} The app can also keep it as a passkey file that opens with Face ID or Touch ID, which you can save in iCloud Drive.")
     } else {
@@ -369,15 +385,21 @@ fn recovery_question(passkeys: bool, password: bool) -> Question {
     )
 }
 
-fn import_question() -> Question {
+fn import_question(transfer: bool) -> Question {
+    let manual = [
+        "Type the 24 words",
+        "Use the password-protected file",
+        "Not now",
+    ];
+    let mut choices = Vec::new();
+    if transfer {
+        choices.push("Get it from your other computer");
+    }
+    choices.extend(manual);
     Question::new(
         "Recovery key",
         &["Your other computer keeps a recovery key. Bring it to this computer now?"],
-        &[
-            "Type the 24 words",
-            "Use the password-protected file",
-            "Not now",
-        ],
+        &choices,
     )
 }
 
@@ -390,13 +412,18 @@ enum NewKey {
 
 fn offer_create<T, E>(
     password: bool,
+    own_apps_only: bool,
     mut ask: impl FnMut(Question) -> Result<Option<usize>, E>,
     create: impl FnOnce(NewKey) -> Result<T, E>,
 ) -> Result<Option<T>, E> {
-    if ask(vault_intro())? != Some(0) {
+    if ask(vault_intro(own_apps_only))? != Some(0) {
         return Ok(None);
     }
-    match ask(recovery_question(cfg!(target_os = "macos"), password))? {
+    match ask(recovery_question(
+        cfg!(target_os = "macos") && !own_apps_only,
+        password,
+        own_apps_only,
+    ))? {
         Some(0) => create(NewKey::Words).map(Some),
         Some(1) => create(NewKey::File).map(Some),
         _ => Ok(None),
@@ -614,6 +641,7 @@ pub(super) struct Offer<'a> {
     connection: Option<&'a Path>,
     control: Option<ModuleControl>,
     may_ask: bool,
+    own_apps_only: bool,
     pub(super) interrupted: bool,
 }
 
@@ -624,6 +652,7 @@ impl<'a> Offer<'a> {
         connection: Option<&'a Path>,
         control: Option<ModuleControl>,
         may_ask: bool,
+        own_apps_only: bool,
     ) -> Self {
         Self {
             session,
@@ -631,6 +660,7 @@ impl<'a> Offer<'a> {
             connection,
             control,
             may_ask,
+            own_apps_only,
             interrupted: false,
         }
     }
@@ -698,8 +728,14 @@ impl<'a> Offer<'a> {
         }
         let summary = match decide(status.as_ref(), self.may_ask, membership) {
             Decision::Create if self.session.stream().is_some() => Some(Summary::NotSetUp),
-            Decision::Create => self.ask_if_healthy(None, membership)?,
-            Decision::Import(id) => self.ask_if_healthy(Some(id), membership)?,
+            Decision::Create => self.ask_if_healthy(None, membership, false)?,
+            Decision::Import(id) => self.ask_if_healthy(
+                Some(id),
+                membership,
+                status
+                    .as_ref()
+                    .is_some_and(|s| s.recovery_transfer_supported),
+            )?,
             decision => Some(self.report_decision(decision, membership)),
         };
         if let Some(summary) = summary {
@@ -752,6 +788,11 @@ impl<'a> Offer<'a> {
         } else {
             let (terminal, stream) = with_warning(summary);
             presentation::emit_with_stream(terminal, stream);
+        }
+        if let Summary::WaitingForApproval(expires) = summary {
+            presentation::emit(SetupEvent::SummaryNote {
+                line: from_other_computer::approval_deadline(expires),
+            });
         }
     }
 
@@ -835,6 +876,7 @@ impl<'a> Offer<'a> {
         &mut self,
         id: Option<&str>,
         membership: Membership,
+        transfer: bool,
     ) -> Result<Option<Summary>, String> {
         let mut deadline = None;
         let ready = vault_takes_a_key(
@@ -865,10 +907,15 @@ impl<'a> Offer<'a> {
             }));
             return Ok(Some(Summary::NotSetUp));
         }
-        self.ask_and_run(id, membership).map(Some)
+        self.ask_and_run(id, membership, transfer).map(Some)
     }
 
-    fn ask_and_run(&mut self, id: Option<&str>, membership: Membership) -> Result<Summary, String> {
+    fn ask_and_run(
+        &mut self,
+        id: Option<&str>,
+        membership: Membership,
+        transfer: bool,
+    ) -> Result<Summary, String> {
         if let (Some(stream), Some(id)) = (self.session.stream(), id) {
             return self.import_from_stream(stream, id);
         }
@@ -876,6 +923,7 @@ impl<'a> Offer<'a> {
         let Some(id) = id else {
             let summary = offer_create(
                 self.vault_has_password(),
+                self.own_apps_only,
                 |question| Self::ask_on_terminal(session, question),
                 |kind| {
                     // The person has read a page meanwhile, and another computer may have
@@ -897,11 +945,7 @@ impl<'a> Offer<'a> {
                 Summary::NotNow
             }));
         };
-        match Self::ask_on_terminal(session, import_question())? {
-            Some(0) => self.run_on_terminal(Some(id), false),
-            Some(1) => self.run_on_terminal(Some(id), true),
-            _ => Ok(Summary::NotNow),
-        }
+        self.ask_import(id, transfer)
     }
 
     fn run_on_terminal(

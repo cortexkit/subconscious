@@ -589,6 +589,53 @@ async fn apply(client: &mut tokio::net::UnixStream, operation: &str) -> Value {
     result
 }
 
+pub async fn alternate_user_file() {
+    let mut rig = Rig::new();
+    rig.config("rust");
+    let config_file = rig.dir.join("config/cortexkit/subc.jsonc");
+    let mut config: Value = serde_json::from_slice(&fs::read(&config_file).unwrap()).unwrap();
+    config["modules"].as_object_mut().unwrap().remove("legacy");
+    config["modules"]["counter"]["registration_channel"] = json!(true);
+    config["modules"]["counter"]["env"]["CONFIG_SDK_DIRECT"] = json!("1");
+    fs::write(&config_file, serde_json::to_vec(&config).unwrap()).unwrap();
+    let daemon = PathBuf::from(std::env::var_os("CONFIG_SDK_DEV_DAEMON").unwrap());
+    rig.start(&daemon, true, true).await;
+    rig.event("unstamped", 7).await;
+    let mut client = rig.client().await;
+    apply(&mut client, "config.stamp").await;
+    let original = rig.event("active", 7).await;
+
+    let new_file = rig.dir.join("config/cortexkit/counter.module.jsonc");
+    fs::write(&new_file, b"{\"count\":913}").unwrap();
+    let before_restart = rig.events().len();
+    let restarted = rpc(
+        &mut client,
+        json!({"op":"supervisor.restart","module_id":"counter"}),
+    )
+    .await;
+    assert_eq!(restarted["op"], "supervisor.ack", "{restarted}");
+    assert_eq!(restarted["module_id"], "counter", "{restarted}");
+    assert_eq!(restarted["applied"], true, "{restarted}");
+    let observed = || {
+        rig.events().into_iter().skip(before_restart).find(|row| {
+            row["module"] == "counter"
+                && row.get("pid").is_some()
+                && row["pid"] != original["pid"]
+                && row["state"] == "active"
+        })
+    };
+    wait_for(|| observed().is_some()).await;
+    let view = observed().unwrap();
+    assert_eq!(view["count"], 7, "{view}");
+    assert_eq!(view["current"]["count"], 7, "{view}");
+    assert!(!rig.events().iter().any(|row| row["count"] == 913));
+    let status = rpc(&mut client, json!({"op":"config.status"})).await;
+    assert!(
+        status["status"]["declaration_pending"]["counter"].is_object(),
+        "{status}"
+    );
+}
+
 async fn acceptance(language: &str) {
     let mut rig = Rig::new();
     rig.config(language);

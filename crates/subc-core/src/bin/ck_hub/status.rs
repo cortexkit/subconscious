@@ -8,7 +8,7 @@ use subc_core::causes::hub;
 use tokio::time::{self, Instant};
 
 use super::{
-    callosum, format_json_output, join::Name, message, output_line, refusal, terminal_safe_string,
+    callosum, format_json_output, join::Name, message, output_line, terminal_safe_string,
     CallFailure, CkError, JsonOutput, ModuleCalls, HUB_LEAVE_CAPABILITY, REGISTRY,
 };
 
@@ -941,6 +941,7 @@ enum SampleView<'a> {
     Progress {
         new_hub_id: Option<&'a str>,
         context: ProgressContext,
+        hub_name: Option<&'a str>,
     },
 }
 
@@ -986,6 +987,9 @@ pub(super) async fn read_progress(
                     || registry.as_ref().is_ok_and(RegistryStatus::shows_move)
             })
     });
+    let hub_name = target
+        .and_then(|id| roster.computer_by_fingerprint(id))
+        .and_then(|computer| computer.name.as_deref());
     let view = if let Some(hub_fingerprint) = settled_hub {
         progress.hub_fingerprint = Some(hub_fingerprint.to_owned());
         if roster.computers[0]
@@ -999,9 +1003,7 @@ pub(super) async fn read_progress(
         }
         SampleView::Settled {
             hub_fingerprint,
-            hub_name: roster
-                .computer_by_fingerprint(hub_fingerprint)
-                .and_then(|hub| hub.name.as_deref()),
+            hub_name,
             hub_id: target_hub_id.as_deref(),
         }
     } else {
@@ -1009,6 +1011,7 @@ pub(super) async fn read_progress(
         SampleView::Progress {
             new_hub_id: progress.new_hub_id.as_deref(),
             context,
+            hub_name,
         }
     };
     for (row, sample) in progress.computers.iter_mut().zip(samples) {
@@ -1017,12 +1020,15 @@ pub(super) async fn read_progress(
         }
         if context == ProgressContext::Status
             && row.this_computer
-            && (row.state == State::JoinPending
-                || row
-                    .causes
-                    .iter()
-                    .flatten()
-                    .any(|cause| cause["code"] == hub::LISTS_PARTED.code))
+            && row.state == State::NeedsAttention
+            && row.causes.is_none()
+            && super::split::needs_review(calls).await
+        {
+            show_split(row, hub_name);
+        }
+        if context == ProgressContext::Status
+            && row.this_computer
+            && row.state == State::JoinPending
             && calls.provides(callosum::MODULE, HUB_LEAVE_CAPABILITY).await
         {
             let reason = row.message.as_deref().unwrap_or(row.state.text());
@@ -1033,6 +1039,19 @@ pub(super) async fn read_progress(
         }
     }
     progress
+}
+
+fn show_split(row: &mut ComputerProgress, hub_name: Option<&str>) {
+    let remedy = callosum::split_list_remedy(hub_name);
+    row.message = Some(format!(
+        "Its shared list split from the main computer's. Look at it with: {remedy}"
+    ));
+    row.causes = Some(vec![hub::computer(
+        hub::LISTS_PARTED,
+        &row.fingerprint,
+        row.given_name.as_deref(),
+    )
+    .to_json_value()]);
 }
 
 fn apply_sample(
@@ -1059,18 +1078,12 @@ fn apply_sample(
             .zip(registry.as_ref())
             .is_some_and(|(hub_id, registry)| registry.is_parted_from(hub_id))
         {
-            let who = if row.this_computer {
-                "This computer"
-            } else {
-                &row.name
+            let hub_name = match view {
+                SampleView::Settled { hub_name, .. } | SampleView::Progress { hub_name, .. } => {
+                    hub_name
+                }
             };
-            row.message = Some(format!("{who} {}", refusal::PARTED));
-            row.causes = Some(vec![hub::computer(
-                hub::LISTS_PARTED,
-                &row.fingerprint,
-                row.given_name.as_deref(),
-            )
-            .to_json_value()]);
+            show_split(row, hub_name);
         }
         return;
     }
@@ -1117,6 +1130,7 @@ fn apply_sample(
         SampleView::Progress {
             new_hub_id,
             context,
+            ..
         } => (new_hub_id, context),
     };
     if new_hub_id.is_some() && bus.as_ref().and_then(BusStatus::linked_id) == new_hub_id {

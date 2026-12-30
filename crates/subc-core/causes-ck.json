@@ -490,7 +490,7 @@
     {
       "code": "drain_restarting_now",
       "group": "wait",
-      "about": "Restarting {module} now. The answer begins again from the start.",
+      "about": "Restarting {module} now. Only what it is writing is written again.",
       "values": [
         {
           "name": "module",
@@ -1000,7 +1000,7 @@
     {
       "code": "lists_parted",
       "group": "update",
-      "about": "The shared lists changed separately after a common beginning. Nothing is lost, but this version cannot join them.",
+      "about": "The shared lists changed separately. Review the differences before joining them again.",
       "values": [
         {
           "name": "computer",
@@ -1799,6 +1799,11 @@
       ]
     },
     {
+      "code": "permission_recovery_unavailable",
+      "group": "update",
+      "about": "Connected Devices could not help recover permissions. Check that it is up to date."
+    },
+    {
       "code": "permissions_not_checked",
       "group": "other",
       "about": "This version of the check does not inspect folder permissions on Windows."
@@ -2365,6 +2370,16 @@
       "code": "space_unknown",
       "group": "disk",
       "about": "CortexKit could not measure or represent the disk space needed for a restore."
+    },
+    {
+      "code": "split_blocked",
+      "group": "settings",
+      "about": "The shared lists cannot be joined until the changes in the way are resolved."
+    },
+    {
+      "code": "split_report_changed",
+      "group": "wait",
+      "about": "The shared lists changed again while you reviewed them. Look at the new lists before joining."
     },
     {
       "code": "stack_container_unproven",

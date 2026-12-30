@@ -59,6 +59,27 @@ fn doctor_one_settings_file_is_healthy() {
     }
 }
 
+/// The gateway reads its settings through such a link, so the check has to, too.
+#[cfg(unix)]
+#[test]
+fn doctor_reads_a_settings_folder_that_is_a_link() {
+    let home = ScratchDir::new("mcp-doctor-linked-folder");
+    let real = settings(&home.join("dotfiles"), &["subc-mcp.jsonc"]).unwrap();
+    fs::create_dir_all(home.join("config")).unwrap();
+    std::os::unix::fs::symlink(&real, home.join("config/cortexkit")).unwrap();
+    assert!(check(home.path()).findings().is_empty());
+
+    settings(&home.join("dotfiles"), &["mcp.jsonc"]).unwrap();
+    let report = check(home.path());
+    assert_eq!(report.findings()[0].id().as_str(), "settings.two_files");
+
+    fs::remove_dir_all(&real).unwrap();
+    assert!(
+        check(home.path()).findings().is_empty(),
+        "a link to nothing"
+    );
+}
+
 #[test]
 fn doctor_does_not_change_settings_or_make_a_data_home() {
     let home = ScratchDir::new("mcp-doctor-read-only");

@@ -27,6 +27,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Output,
+    time::Duration,
 };
 
 use serde_json::{json, Map, Value};
@@ -704,9 +705,22 @@ async fn piped_ck_daemon_leaves_out_config_path_and_stays_on_its_pins() {
     })
     .await
     .unwrap();
-    let describe =
-        scripted_daemon::raw_control(&kit.connection(), &ClientControlRequest::ServerDescribe {})
-            .await;
+    let connection = kit.connection();
+    // The daemon can answer describe before it finishes hashing its image.
+    // The JSON pin includes the identity published by that background work.
+    let describe = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let reply =
+                scripted_daemon::raw_control(&connection, &ClientControlRequest::ServerDescribe {})
+                    .await;
+            if reply["counters"]["daemon_identity"]["executable_sha256"].is_string() {
+                break reply;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the kit daemon must finish hashing its image before checking the pins");
     let config_path = describe["config_path"]
         .as_str()
         .unwrap_or_else(|| panic!("the kit daemon's describe carries config_path: {describe}"))
@@ -716,7 +730,6 @@ async fn piped_ck_daemon_leaves_out_config_path_and_stays_on_its_pins() {
         "the kit daemon reports an absolute config path: {config_path}"
     );
 
-    let connection = kit.connection().to_path_buf();
     let texts = tokio::task::spawn_blocking(move || {
         let mut texts = Vec::new();
         for &(pin, args) in COMMANDS {

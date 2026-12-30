@@ -70,6 +70,8 @@ allow flow-engine publish $JS.API.STREAM.MSG.GET.KV_CK_BOX_GOLDENFIXTURE_ENTORHI
 allow flow-engine publish $JS.FC.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES.>
 allow flow-engine publish ck.box_goldenfixture.live.basal.>
 allow flow-engine subscribe ck.box_goldenfixture.live.>
+allow flow-engine subscribe ck.box_goldenfixture.live.cerebellum.mail_matches_changed.v1
+allow flow-engine subscribe ck.box_goldenfixture.live.plexus.mail_matches_changed.v1
 allow aft publish $JS.ACK.CK_BOX_GOLDENFIXTURE_EVENT.m_aft_revokes.>
 allow aft publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_AFT_STATUS
 allow aft publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_AFT_VIEWS
@@ -144,6 +146,8 @@ allow basal publish ck.box_goldenfixture.live.basal.>
 allow basal subscribe $KV.CK_BOX_GOLDENFIXTURE_CENSUS.>
 allow basal subscribe _INBOX.basal.>
 allow basal subscribe ck.box_goldenfixture.live.>
+allow basal subscribe ck.box_goldenfixture.live.cerebellum.mail_matches_changed.v1
+allow basal subscribe ck.box_goldenfixture.live.plexus.mail_matches_changed.v1
 allow broca publish $JS.ACK.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes.>
 allow broca publish $JS.API.CONSUMER.INFO.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes
 allow broca publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes
@@ -156,6 +160,7 @@ allow broca subscribe ck.box_goldenfixture.live.cingulate.grant_revoke.v1.broca
 allow broca subscribe ck.box_goldenfixture.live.fusiform.catalog_changed.v1
 allow broca subscribe ck.box_goldenfixture.live.magic-context.compaction.>
 allow broca subscribe ck.box_goldenfixture.live.prefrontal.late_result_ready.v1.broca
+allow broca subscribe ck.box_goldenfixture.live.striatum.preferences_changed.v1
 allow cerebellum publish $JS.ACK.CK_BOX_GOLDENFIXTURE_EVENT.m_cerebellum_revokes.>
 allow cerebellum publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_CEREBELLUM_VIEWS
 allow cerebellum publish $JS.API.CONSUMER.CREATE.KV_CK_BOX_GOLDENFIXTURE_ENTORHINAL_CHANGES

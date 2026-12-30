@@ -179,7 +179,7 @@ To remove CortexKit and Alfonso, see the end of the page for your system: [macOS
 - **Through the CortexKit relay:** the traffic between your devices when they can't reach each other directly. It's encrypted, and the relay can't read it.
 - **To CortexKit's cloud storage:** your backups, if you turn on cloud backup. They are encrypted on your computer first, and CortexKit can't read them.
 - **To your other computer:** a Fonso that you move there. It is encrypted for that computer on its way.
-- **To `cortexkit.io`:** a request for the list of new versions and for the list of CortexKit's signing keys, every ten minutes while CortexKit runs. The updates that you install are downloaded from GitHub.
+- **To `cortexkit.io`:** a request for the list of new versions and for the list of CortexKit's signing keys, every ten minutes while CortexKit runs. Updates download from `cortexkit.io`, with GitHub as a second way to get the files.
 - **To the CortexKit catalog:** a request for its public list of packages. It carries no account or key.
 - **To websites whose secrets you keep in Sign-ins & keys:** a request for the site's icon, which the list shows.
 

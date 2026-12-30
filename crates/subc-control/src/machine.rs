@@ -12,7 +12,7 @@ pub const NEEDS_SIGN_IN: &str = "needs_sign_in";
 pub const COPIED_COMPUTER_SENTENCE: &str =
     "This CortexKit was copied from another computer. Say which one counts: ck machine";
 pub const REPLACED_COMPUTER_SENTENCE: &str =
-    "Another computer took this one's place. Say what should happen here: ck machine";
+    "Another computer took this one's place. Go on with the other computer.";
 pub const COMPUTER_NEEDS_SIGN_IN_SENTENCE: &str =
     "One step is left before CortexKit runs here: sign in with ck account login --pair";
 pub const MACHINE_NOT_COPIED: &str = "machine_not_copied";

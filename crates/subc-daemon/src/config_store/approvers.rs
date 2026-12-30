@@ -4,6 +4,9 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use cortexkit_approval_statement::{ApprovalKey, KeyKind};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use subc_control::approver::{
+    self as client, ApproverDevice, ApproverList, ApproverOp, ApproverRow,
+};
 use subc_protocol::approver::{
     self, ApproverAlg, ApproverKey, ApproverKind, ApproverPairing, EndWhat, ListedKey, ListedState,
     ReadReply, TakeOverReply, TakeOverRequest, TakeOverResult, TakenOverNotice,
@@ -46,6 +49,12 @@ pub(crate) struct Key {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     enrollment: Option<String>,
     since_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    allowed_ms: Option<u64>,
+    /// When a person took the key off the list. Its state is `Waits` then: a service that
+    /// doesn't know this member must not let it approve either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) removed_ms: Option<u64>,
     origin: Origin,
     pub(crate) state: ListedState,
 }
@@ -128,6 +137,8 @@ impl Key {
                 None
             },
             since_ms,
+            allowed_ms: None,
+            removed_ms: None,
             origin,
             state: if origin == Origin::TakenOver && device.kind != ApproverKind::Vault {
                 ListedState::Taken
@@ -143,7 +154,14 @@ impl Key {
         let mut key = ListedKey::new(fingerprint, self.kind, self.listed_state());
         key.device_key.clone_from(&self.device_key);
         key.pairing_id.clone_from(&self.pairing_id);
+        key.removed = self.removed_ms.is_some();
         key
+    }
+
+    fn remove(&mut self, now_ms: u64) {
+        self.state = ListedState::Waits;
+        self.allowed_ms = None;
+        self.removed_ms.get_or_insert(now_ms);
     }
 
     fn listed_state(&self) -> ListedState {
@@ -159,8 +177,50 @@ impl Key {
         let mut expected = self.clone();
         expected.state = ListedState::Taken;
         expected.origin = Origin::Question;
+        expected.allowed_ms = taken.allowed_ms;
+        expected.removed_ms = None;
         expected == *taken
     }
+
+    fn client_row(&self, fingerprint: &str, computer: &str) -> ApproverRow {
+        let taken = self.listed_state() == ListedState::Taken;
+        let kind = match self.kind {
+            ApproverKind::Phone => "phone",
+            ApproverKind::PairedDesktop | ApproverKind::Local => "computer",
+            ApproverKind::Vault => "vault",
+            _ => "unknown",
+        };
+        let device = self.device_key.as_deref().unwrap_or(computer);
+        ApproverRow {
+            id: fingerprint.to_owned(),
+            device: ApproverDevice {
+                id: device_fingerprint(Some(device)).unwrap_or_else(|| fingerprint.to_owned()),
+                name: self.name.clone(),
+                kind: Some(kind.into()),
+            },
+            state: match (taken, self.removed_ms) {
+                (true, _) => "taken",
+                (false, None) => "waiting",
+                (false, Some(_)) => "removed",
+            }
+            .into(),
+            this_computer: self.kind == ApproverKind::Local,
+            since_ms: if taken && self.origin == Origin::Question {
+                self.allowed_ms
+            } else {
+                self.removed_ms.or(Some(self.since_ms))
+            },
+            last_used_ms: None,
+        }
+    }
+}
+
+pub(crate) fn device_fingerprint(static_key: Option<&str>) -> Option<String> {
+    let static_key = static_key.filter(|key| valid_fingerprint(key))?;
+    let bytes = hex::decode(static_key).ok()?;
+    // Paired routes use the first sixteen hash bytes of the static key, not
+    // the fingerprint of the separate key that signs an approval.
+    Some(subc_config::raw_digest(&bytes).as_str()[7..39].to_owned())
 }
 
 #[derive(Clone)]
@@ -168,6 +228,12 @@ pub(crate) struct WaitingKey {
     pub(crate) computer: String,
     pub(crate) fingerprint: String,
     pub(crate) key: Key,
+}
+
+pub(crate) struct ClientDecision {
+    pub(crate) list: ApproverList,
+    pub(crate) waiting: Option<WaitingKey>,
+    pub(crate) changed: Option<String>,
 }
 
 impl WaitingKey {
@@ -178,7 +244,12 @@ impl WaitingKey {
             self.key.enrollment.clone(),
         )
     }
+    /// The key that a proof came from. A removed key asks nobody by itself.
     pub(crate) fn new(list: &Approvers, fingerprint: &str) -> Option<Self> {
+        Self::to_allow(list, fingerprint).filter(|waiting| waiting.key.removed_ms.is_none())
+    }
+
+    fn to_allow(list: &Approvers, fingerprint: &str) -> Option<Self> {
         let key = list.keys.get(fingerprint)?;
         (key.state == ListedState::Waits && key.kind != ApproverKind::Vault).then(|| Self {
             computer: list.computer.clone(),
@@ -201,7 +272,12 @@ impl Approvers {
             .values()
             .filter(|key| key.listed_state() == ListedState::Taken)
             .count();
-        subc_control::config::ConfigApprovers::new(taken, self.keys.len() - taken)
+        let removed = self
+            .keys
+            .values()
+            .filter(|key| key.removed_ms.is_some())
+            .count();
+        subc_control::config::ConfigApprovers::new(taken, self.keys.len() - taken - removed)
     }
 
     fn new(request: TakeOverRequest, now_ms: u64) -> Result<Self, Refusal> {
@@ -254,6 +330,9 @@ impl Approvers {
 
     fn confirm_pairing(&mut self, pairing: ApproverPairing, now_ms: u64) {
         let device = pairing.device_key;
+        // The person wants this device again, so what was taken away before is over.
+        self.keys
+            .retain(|_, key| key.removed_ms.is_none() || key.device_key.as_ref() != Some(&device));
         let is_first = !self
             .keys
             .values()
@@ -276,7 +355,13 @@ impl Approvers {
         now_ms: u64,
     ) -> Result<ListedState, Refusal> {
         let (fingerprint, mut key) = Key::new(device, now_ms, Origin::Enrollment)?;
-        if let Some(known) = self.keys.get_mut(&fingerprint) {
+        if self
+            .keys
+            .get(&fingerprint)
+            .is_some_and(|known| known.removed_ms.is_some())
+        {
+            self.keys.remove(&fingerprint);
+        } else if let Some(known) = self.keys.get_mut(&fingerprint) {
             // A take-over can have named a key local that the vault holds. The
             // registration knows better, but only towards less authority.
             if known.kind == ApproverKind::Local && key.kind == ApproverKind::Vault {
@@ -286,11 +371,18 @@ impl Approvers {
             return Ok(known.listed_state());
         }
         if self.keys.len() >= approver::KEYS_MAX {
-            return Err(approver::LIST_FULL);
+            let oldest = self
+                .keys
+                .iter()
+                .filter_map(|(id, key)| Some((key.removed_ms?, id.clone())))
+                .min();
+            let (_, oldest) = oldest.ok_or(approver::LIST_FULL)?;
+            self.keys.remove(&oldest);
         }
         if key.kind == ApproverKind::Local && own_key_confirmed(&fingerprint) {
             key.state = ListedState::Taken;
             key.origin = Origin::Question;
+            key.allowed_ms = Some(now_ms);
         } else if let Some(device) = &key.device_key {
             if !self
                 .keys
@@ -309,6 +401,17 @@ impl Approvers {
         let state = key.state;
         self.keys.insert(fingerprint, key);
         Ok(state)
+    }
+
+    /// What a person takes away stays in the list, so that they can give it back. A key in
+    /// the vault can never approve, so nothing is kept of it.
+    fn take_off(&mut self, fingerprint: &str, now_ms: u64) {
+        match self.keys.get_mut(fingerprint) {
+            Some(key) if key.kind != ApproverKind::Vault => key.remove(now_ms),
+            _ => {
+                self.keys.remove(fingerprint);
+            }
+        }
     }
 
     fn end(&mut self, what: EndWhat) -> Result<u32, Refusal> {
@@ -344,6 +447,48 @@ impl Pairing {
 }
 
 impl ConfigStore {
+    pub(crate) fn list_approvers(&mut self, op: ApproverOp) -> Result<ApproverList, Refusal> {
+        self.delivery_ready()
+            .map_err(|_| approver::STORE_UNAVAILABLE)?;
+        Ok(client_list(self.envelope.body.approvers.as_ref(), op))
+    }
+
+    pub(crate) fn decide_approver(
+        &mut self,
+        id: &str,
+        allow: bool,
+        revision: &str,
+    ) -> Result<ClientDecision, Refusal> {
+        let now = wall_time_ms();
+        let (waiting, changed) = self.track_approver_change(now, |store| {
+            store.edit_approvers(|list| {
+                if client_list(list.as_ref(), ApproverOp::Decide).revision != revision {
+                    return Err(client::REVISION_OLD);
+                }
+                let list = list.as_mut().ok_or(client::ID_UNKNOWN)?;
+                let key = list.keys.get(id).ok_or(client::ID_UNKNOWN)?;
+                if allow {
+                    return match key.listed_state() {
+                        ListedState::Taken => Ok(None),
+                        _ => WaitingKey::to_allow(list, id)
+                            .map(Some)
+                            .ok_or(client::CANNOT_ALLOW),
+                    };
+                }
+                if key.kind == ApproverKind::Local {
+                    return Err(client::LOCAL_REQUIRED);
+                }
+                list.take_off(id, now);
+                Ok(None)
+            })
+        })?;
+        Ok(ClientDecision {
+            list: client_list(self.envelope.body.approvers.as_ref(), ApproverOp::Decide),
+            waiting,
+            changed,
+        })
+    }
+
     pub(crate) fn read_approver_view(&mut self, now_ms: u64) -> Result<ReadReply, Refusal> {
         self.delivery_ready()
             .map_err(|_| approver::STORE_UNAVAILABLE)?;
@@ -447,8 +592,10 @@ impl ConfigStore {
                     .expect("entry matched");
                 key.state = ListedState::Taken;
                 key.origin = Origin::Question;
+                key.allowed_ms = Some(wall_time_ms());
+                key.removed_ms = None;
             } else {
-                list.keys.remove(&waiting.fingerprint);
+                list.take_off(&waiting.fingerprint, wall_time_ms());
             }
             Ok(true)
         })
@@ -548,6 +695,26 @@ impl ConfigStore {
     }
 }
 
+fn client_list(list: Option<&Approvers>, op: ApproverOp) -> ApproverList {
+    let mut keys = Vec::new();
+    let mut enrollments = Vec::new();
+    if let Some(list) = list {
+        for (fingerprint, key) in &list.keys {
+            keys.push(key.client_row(fingerprint, &list.computer));
+            enrollments.push(&key.enrollment);
+        }
+    }
+    // A device can offer the same key again. A decision for the old offer must
+    // not apply to the new one, even if its visible details are identical.
+    let bytes = serde_json::to_vec(&(list.map(|list| &list.computer), &keys, enrollments))
+        .expect("the approval list is JSON");
+    ApproverList {
+        op,
+        revision: format!("{:x}", Sha256::digest(bytes)),
+        keys,
+    }
+}
+
 fn audit_changes(previous: Option<&Approvers>, current: Option<&Approvers>, removal: &str) {
     fn record(change: &str, fingerprint: &str, kind: Option<ApproverKind>) {
         tracing::info!(target: "subc_daemon::operator_confirm", change, ?kind,
@@ -568,6 +735,7 @@ fn audit_changes(previous: Option<&Approvers>, current: Option<&Approvers>, remo
         for (fingerprint, key) in &current.keys {
             if previous.and_then(|list| list.keys.get(fingerprint)) != Some(key) {
                 let change = match key.origin {
+                    _ if key.removed_ms.is_some() => removal,
                     Origin::TakenOver => "taken_over",
                     Origin::Pairing => "taken_with_pairing",
                     Origin::Question => "taken_with_question",

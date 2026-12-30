@@ -21,6 +21,9 @@ pub(super) const APPROVER_MODULE_OPS: &[&str] = &[
     subc_protocol::approver::ANNOUNCED_OP,
 ];
 
+pub(super) const APPROVER_CLIENT_OPS: &[&str] =
+    &[subc_control::approver::LIST, subc_control::approver::DECIDE];
+
 pub(super) const SUBC_CONTROL_OPS: &[&str] = &[
     "claim.mint",
     "claim.present",

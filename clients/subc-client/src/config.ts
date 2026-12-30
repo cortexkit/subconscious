@@ -63,6 +63,7 @@ export interface ConfigStatusFileError extends ConfigFileError {
 export interface ConfigPendingSettingsStatus {
   pending_settings_card?: string;
   pending_settings_card_reason?: string;
+  pending_settings_card_code?: string;
   settings_recovery_copies?: Array<{ path: string; recovery_path: string }>;
   settings_recovery_copy_count?: number;
 }

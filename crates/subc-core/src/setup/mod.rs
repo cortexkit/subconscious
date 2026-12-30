@@ -9,6 +9,7 @@ mod app_glibc;
 mod app_lock;
 mod apply;
 mod archive_cache;
+mod archive_source;
 #[doc(hidden)]
 pub mod bootstrap_archive;
 mod bootstrap_error;
@@ -60,6 +61,8 @@ pub mod internet;
 mod interrupted;
 #[doc(hidden)]
 pub use interrupted::{unfinished, waits_for_setup, CutOff, Unfinished};
+#[doc(hidden)]
+pub mod installation_use;
 mod intel;
 mod inventory;
 #[doc(hidden)]
@@ -77,6 +80,9 @@ mod message_plane;
 mod model;
 mod nats_migration;
 pub mod needs_approval;
+#[allow(dead_code, reason = "the own-apps switch is not wired into setup yet")]
+#[doc(hidden)]
+pub mod own_apps;
 pub(crate) mod owner_control;
 mod path_entries;
 #[doc(hidden)]
@@ -107,7 +113,7 @@ pub(crate) use store_snapshot::{canonical_store_file, open_store_reader};
 #[doc(hidden)]
 pub use synapse::SynapseBackendCheck;
 pub(crate) mod systemd_unit;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod test_downloads;
 #[cfg(all(test, unix))]
 pub(crate) mod test_exec;
@@ -124,6 +130,7 @@ mod upgrade;
 mod upgrade_check_report;
 #[doc(hidden)]
 pub mod upgrade_service;
+pub use index_publication::{refresh_damaged_release_list, repair_checked_release_list};
 pub(crate) use install_journal::{move_install_image, moves_mapped_image};
 pub(crate) use upgrade::unfinished_install;
 #[doc(hidden)]

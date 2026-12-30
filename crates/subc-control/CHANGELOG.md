@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.52.39
+
+- On a computer whose place another one took, the sentence points to that other computer, no longer to `ck machine`: the way back is still closed.
+- `ConfigStatus.pending_settings_card_code`: why changed settings wait without a card, as a code.
+- `ApproverRow.state` can be `removed`.
+- Add the client wire types for `approver.list` and `approver.decide`.
+
 ## 0.52.38
 
 - Updates report whether they can be stopped and recognize `stopped` as an update result.

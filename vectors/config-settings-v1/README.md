@@ -284,6 +284,9 @@ and immutable baseline. No module process is started.
   `"no approving device to send the card to"`. If only this computer may approve the
   change, or the card is too large for the surface, it is
   `"approve this change in Alfonso on this computer"`. The daemon never opens an OS prompt on its own.
+  `settings-card-not-sent.json` has each reason with its
+  `pending_settings_card_code`, as both members stand in `status`. Treat an unknown
+  code like a missing one and show the reason.
   The view can carry `settings_first_changed_ms` and `settings_last_changed_ms`;
   a reader must not need them.
 - `apply-waiting.json`: `config.apply` from a process of a module while settings

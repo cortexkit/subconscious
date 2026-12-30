@@ -469,6 +469,7 @@ struct FakeDaemon {
     stamped: bool,
     catalog_rows: Vec<subc_control::CatalogEntry>,
     callosum_devices: Option<serde_json::Value>,
+    hub_reconcile_status: Option<serde_json::Value>,
     safety_level: super::host::SafetyLevelState,
     terminal: Reply,
     exits: Vec<TerminalEntry>,
@@ -541,6 +542,12 @@ impl DoctorDaemon for FakeDaemon {
         use crate::setup::callosum;
         self.record(callosum::DEVICES_READ, callosum::MODULE);
         self.callosum_devices
+            .clone()
+            .ok_or_else(|| RpcError::Failed("fixture has no reply".into()))
+    }
+
+    fn hub_reconcile_status(&self, _: Instant) -> RpcResult<serde_json::Value> {
+        self.hub_reconcile_status
             .clone()
             .ok_or_else(|| RpcError::Failed("fixture has no reply".into()))
     }
@@ -972,6 +979,37 @@ fn doctor_missing_hub_suggests_the_remedy_for_the_computer_roster() {
             .summary
             .contains("Shared rooms, Fonso locations, and memory sharing"));
         assert!(finding.summary.ends_with(&format!("Run {remedy}.")));
+    }
+}
+
+#[test]
+fn doctor_names_the_main_computer_when_its_shared_list_split() {
+    for state in ["pending_review", "running", "none"] {
+        let mut host = Fixture::new("doctor-split-list");
+        host.set_daemon(FakeDaemon {
+            modules: vec![module("callosum", "running")],
+            callosum_devices: Some(json!({"result": {
+                "hub":{"source":"peer", "fingerprint":"studio"},
+                "devices":[{"device_class":"computer", "fingerprint":"studio", "name":"Main Studio"}]
+            }})),
+            hub_reconcile_status: Some(json!({"result":{"state":state}})),
+            ..FakeDaemon::default()
+        });
+        let result = run_with(
+            Arc::new(host),
+            DoctorOptions::default(),
+            Arc::new(FakeLogs::default()),
+            &fixture_limits(),
+        );
+        if state == "pending_review" {
+            let finding = finding(&result, "module.shared_list_split");
+            assert_eq!(finding.evidence["remedy"], "ck hub join \"Main Studio\"");
+            assert!(finding
+                .summary
+                .starts_with("Its shared list split from the main computer's."));
+        } else {
+            assert!(!ids(&result).contains(&"module.shared_list_split"));
+        }
     }
 }
 
@@ -3687,7 +3725,11 @@ fn doctor_has_one_finding_for_a_computer_that_waits_for_an_answer() {
             serde_json::to_value(row).unwrap()["causes"],
             json!([{"code": code, "group": "other", "module": "subc"}])
         );
-        assert!(row.summary.ends_with(": ck machine"));
+        let line = match code {
+            "copied_computer" => subc_control::machine::COPIED_COMPUTER_SENTENCE,
+            _ => subc_control::machine::REPLACED_COMPUTER_SENTENCE,
+        };
+        assert_eq!(row.summary, line);
         assert_eq!(result.exit_code, 1);
     }
 }

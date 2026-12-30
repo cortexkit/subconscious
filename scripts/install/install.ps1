@@ -41,6 +41,52 @@ function Get-Sha256 {
     }
 }
 
+function Test-ArchiveNetworkError {
+    param([Exception]$Exception)
+
+    for ($cause = $Exception; $null -ne $cause; $cause = $cause.InnerException) {
+        if ($cause -is [Management.Automation.PipelineStoppedException] -or
+            $cause -is [Security.Authentication.AuthenticationException]) { return $false }
+        if ($cause.PSObject.Properties['Response'] -and $cause.Response -and
+            $cause.Response.PSObject.Properties['StatusCode']) {
+            return ([int]$cause.Response.StatusCode -ne 407)
+        }
+        if ($cause -is [Net.WebException]) {
+            return @('NameResolutionFailure', 'ConnectFailure', 'ConnectionClosed',
+                'ReceiveFailure', 'SendFailure', 'Timeout', 'KeepAliveFailure') -contains $cause.Status.ToString()
+        }
+        if ($cause -is [Net.Sockets.SocketException] -or
+            $cause -is [TimeoutException] -or $cause.GetType().FullName -eq 'System.Net.Http.HttpIOException') {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Get-ArchiveFailure {
+    param([string]$Url, [string]$Path, [string]$Name, [string]$Expected)
+
+    try {
+        Invoke-WebRequest -Uri $Url -OutFile $Path -UseBasicParsing -ErrorAction Stop
+    }
+    catch {
+        if ($_.Exception -is [Management.Automation.PipelineStoppedException]) { throw }
+        return @{
+            Type = 'release-incomplete'
+            Reason = "ck archive unavailable: $Name from $Url ($($_.Exception.Message))"
+            TryOther = (Test-ArchiveNetworkError -Exception $_.Exception)
+        }
+    }
+    $actual = Get-Sha256 -Path $Path
+    if ($actual -ne $Expected) {
+        return @{
+            Type = 'digest-mismatch'
+            Reason = "$Name expected $Expected but downloaded $actual"
+            TryOther = $true
+        }
+    }
+}
+
 function Resolve-CkApplication {
     param([string]$SearchPath, [string]$PathExt)
     foreach ($entry in ($SearchPath -split ';')) {
@@ -249,6 +295,7 @@ try {
         $index = Get-Content -LiteralPath $indexPath -Raw -ErrorAction Stop | ConvertFrom-Json
         $asset = $index.components.core.assets."windows-$arch".ck
         $archiveUrl = [string]$asset.url
+        $sourceUrl = if ($asset.PSObject.Properties['source_url']) { [string]$asset.source_url }
         $expectedDigest = ([string]$asset.sha256).ToLowerInvariant()
         $releaseVersion = [string]$index.components.core.version
     }
@@ -260,15 +307,18 @@ try {
     }
     # On a slow connection this takes minutes, and an empty window looks stuck.
     Write-Host "Downloading CortexKit $releaseVersion..."
-    try {
-        Invoke-WebRequest -Uri $archiveUrl -OutFile $archivePath -UseBasicParsing -ErrorAction Stop
-    }
-    catch {
-        Refuse 'release-incomplete' "ck archive unavailable: $archiveName from $archiveUrl ($($_.Exception.Message))"
-    }
-    $actualDigest = Get-Sha256 -Path $archivePath
-    if ($actualDigest -ne $expectedDigest) {
-        Refuse 'digest-mismatch' "$archiveName expected $expectedDigest but downloaded $actualDigest"
+    $failed = Get-ArchiveFailure -Url $archiveUrl -Path $archivePath -Name $archiveName -Expected $expectedDigest
+    if ($failed) {
+        if (!$failed.TryOther -or [string]::IsNullOrWhiteSpace($sourceUrl) -or $sourceUrl -ceq $archiveUrl) {
+            Refuse $failed.Type $failed.Reason
+        }
+        [Console]::Error.WriteLine("$($failed.Reason). Trying the other archive address.")
+        if (Test-Path -LiteralPath $archivePath) { Remove-Item -LiteralPath $archivePath -ErrorAction Stop }
+        $second = Get-ArchiveFailure -Url $sourceUrl -Path $archivePath -Name $archiveName -Expected $expectedDigest
+        if ($second) {
+            [Console]::Error.WriteLine("Other archive address failed: $($second.Reason)")
+            Refuse $failed.Type $failed.Reason
+        }
     }
 
     try {

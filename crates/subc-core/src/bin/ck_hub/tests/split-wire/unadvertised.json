@@ -1,0 +1,3 @@
+[
+  {"op":"hub.reconcile_apply","request":{"choices":{},"report_digest":"abababababababababababababababababababababababababababababababab"},"principal":{"kind":"direct"},"reply":{"code":"permission_recovery_unavailable","detail":null,"message":"Split-history apply waits for Connected Devices permission recovery"}}
+]

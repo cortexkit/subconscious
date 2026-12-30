@@ -527,7 +527,12 @@ fn explicit_help_prints_the_one_top_help() {
         .output()
         .unwrap();
     assert_exit(&output, 0);
-    assert_eq!(text(&output.stdout), include_str!("golden/ck-help.txt"));
+    // Only builds for tests offer these two so far.
+    let shown: String = text(&output.stdout)
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("  connect ") && !line.starts_with("  disconnect "))
+        .collect();
+    assert_eq!(shown, include_str!("golden/ck-help.txt"));
 }
 
 #[test]
@@ -1874,6 +1879,7 @@ fn hidden_cli_face_reserved_names_list_every_builtin_domain() {
             "help",
             "hub",
             "machine",
+            "mcp",
             "module",
             "policy-root",
             "provenance",
@@ -1939,7 +1945,8 @@ async fn bare_ck_renders_degraded_module_and_no_updates_byte_for_byte() {
         .unwrap();
     assert_exit(&output, 0);
     assert_eq!(
-        text(&output.stdout),
+        // Only builds for tests offer these two so far.
+        text(&output.stdout).replace(" · connect · disconnect", ""),
         format!(
             "ck {} · service running (pid {}, up unknown, 2 clients)\nmodules: insula degraded (1 provider failing)\nupdates: none\n\ncommands: setup · upgrade · module · health · routes · quota · daemon · doctor\nrun `ck <command>` for its verbs, `ck --help` for everything\n",
             env!("CARGO_PKG_VERSION"),

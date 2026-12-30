@@ -117,6 +117,8 @@ pub struct UpdateRun(Arc<Shared>);
 struct Shared {
     id: String,
     path: PathBuf,
+    root: PathBuf,
+    previous_partly: Option<Seen>,
     state: Mutex<State>,
 }
 
@@ -167,10 +169,14 @@ impl UpdateRun {
             return Ok(None);
         }
         let ids = records::ids(root).map_err(|error| at(&folder, error))?;
+        let mut previous_partly = None;
         for id in ids.iter().rev() {
             if let Some(seen) = records::read(root, id)? {
                 if seen.run.state == UpdateRunState::Running {
                     return Ok(Some(Begin::Running(Box::new(seen))));
+                }
+                if Some(id) == ids.last() && seen.run.result == Some(UpdateRunResult::Partly) {
+                    previous_partly = Some(seen);
                 }
             }
             // Its process ended before it wrote anything. The run that begins now
@@ -200,6 +206,8 @@ impl UpdateRun {
         Ok(Some(Begin::Started(Self(Arc::new(Shared {
             id,
             path,
+            root: root.to_owned(),
+            previous_partly,
             state: Mutex::new(State {
                 file,
                 written: 0,
@@ -222,6 +230,68 @@ impl UpdateRun {
 
     pub fn id(&self) -> &str {
         &self.0.id
+    }
+
+    /// A retry can finish work that doesn't create another backup. In that case
+    /// advertise only the earlier run's backup, and only if undo still selects it.
+    #[doc(hidden)]
+    pub fn finished_undo(
+        &self,
+        connection: Option<&Path>,
+        current: Option<(String, u64)>,
+    ) -> Option<(String, u64)> {
+        let Some(previous) = &self.0.previous_partly else {
+            return current;
+        };
+        let Some(id) = &previous.undo_id else {
+            if current.is_some() {
+                self.notice("Undo takes back only what this run changed; it leaves the changes from the earlier run in place.");
+            }
+            return current;
+        };
+        let windows = crate::window::Windows::at(&self.0.root, connection).ok();
+        let older = || {
+            windows
+                .as_ref()?
+                .retry_undo(id, current.as_ref().map(|(id, _)| id.as_str()))
+        };
+        if let Some((newer, _)) = &current {
+            let names = |parts: &[String], otherwise: &str| {
+                let names: Vec<_> = parts
+                    .iter()
+                    .filter_map(|part| {
+                        super::Component::ALL
+                            .into_iter()
+                            .find(|item| item.label() == part)
+                    })
+                    .map(super::Component::person_name)
+                    .collect();
+                if names.is_empty() {
+                    otherwise.to_owned()
+                } else {
+                    names.join(", ")
+                }
+            };
+            let scope = windows
+                .as_ref()
+                .and_then(|windows| windows.undo_parts(newer))
+                .unwrap_or_default();
+            let scope = names(&scope, "the parts changed in this run");
+            let earlier = previous.done.iter().cloned().collect::<Vec<_>>();
+            let earlier = names(&earlier, "the parts changed in the earlier run");
+            self.notice(&format!("Undo takes back this run's changes to {scope}; it leaves the earlier changes to {earlier} in place."));
+            if older().is_some() {
+                self.notice("Run Undo again afterwards to check whether the earlier changes can also be taken back.");
+            }
+            return current;
+        }
+        if let Some(finished) = older() {
+            self.notice("Undo takes back the parts installed in the earlier run.");
+            Some((id.clone(), finished))
+        } else {
+            self.notice("No undo is offered for the changes from the earlier run.");
+            None
+        }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -453,11 +523,21 @@ impl UpdateRun {
     /// End a run that had nothing to do. `app_refused` is what the person reads
     /// when there is a version of the app that can't run on this computer.
     pub fn up_to_date(&self, app_refused: Option<&str>) {
+        self.finish_up_to_date(app_refused, None);
+    }
+
+    #[doc(hidden)]
+    pub fn up_to_date_after_retry(&self, app_refused: Option<&str>, connection: Option<&Path>) {
+        self.finish_up_to_date(app_refused, self.finished_undo(connection, None));
+    }
+
+    fn finish_up_to_date(&self, app_refused: Option<&str>, undo: Option<(String, u64)>) {
         if let Some(sentence) = app_refused {
             self.notice_app_system(sentence);
         }
         self.nothing_changed(unchanged_reason(app_refused.is_some()));
-        self.end(&Outcome::new(0, UpdateRunResult::NothingChanged));
+        let (id, when) = undo.unzip();
+        self.end(&Outcome::new(0, UpdateRunResult::NothingChanged).with_undo(id, when));
     }
 
     /// Say at the end that this run turned settings protection on.

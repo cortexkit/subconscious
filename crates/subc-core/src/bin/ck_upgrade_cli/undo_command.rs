@@ -48,7 +48,7 @@ pub(super) async fn run(subc: Option<&Path>, action: Undo, json: bool) -> Result
     let answer = match action {
         Undo::List => read(UndoAction::List).await?,
         Undo::Forget => read(UndoAction::Forget).await?,
-        Undo::Restore => undo(subc, !json && io::stdout().is_terminal()).await?,
+        Undo::Restore => undo(subc, json).await?,
         Undo::Finish(token) => return finish(subc, token).await,
     };
     if json {
@@ -75,7 +75,8 @@ async fn blocking<T: Send + 'static>(
         .map_err(|error| CkError::Message(error.to_string()))
 }
 
-async fn undo(subc: Option<&Path>, show_steps: bool) -> Result<UndoAnswer, CkError> {
+async fn undo(subc: Option<&Path>, json: bool) -> Result<UndoAnswer, CkError> {
+    let show_steps = !json && io::stdout().is_terminal();
     subc_core::restore::refuse_program_change(subc, false)
         .await
         .map_err(CkError::rejected)?;
@@ -90,6 +91,22 @@ async fn undo(subc: Option<&Path>, show_steps: bool) -> Result<UndoAnswer, CkErr
     let request = match asked {
         Ok(request) => request,
         Err(answer) => return Ok(answer),
+    };
+    let _hold = if super::super::connect_cli::OFFERED && request.own_apps().is_some() {
+        let root = subc_core::setup::data_directory().map_err(CkError::Message)?;
+        Some(
+            super::super::connect_cli::before_removal(
+                &root,
+                request.own_apps(),
+                None,
+                subc,
+                io::stdin().is_terminal() && io::stdout().is_terminal(),
+                json,
+            )
+            .await?,
+        )
+    } else {
+        None
     };
     let mut last_step = None;
     let answer = apart::answer(

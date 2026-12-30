@@ -186,6 +186,7 @@ pub(super) async fn run(
         has_nothing: false,
         asked: false,
         changed: false,
+        split_started: false,
     };
     // A join that waits or runs has changed the hub already.
     front.hub_changed(request.computer.is_none());
@@ -221,6 +222,14 @@ pub(super) async fn run(
     };
     stream.start_with(start(name.as_deref()));
 
+    if let Some(computer) = &request.computer {
+        match super::split::try_named(calls, &roster, computer, &mut front).await {
+            Ok(true) => return 0,
+            Ok(false) => (),
+            Err(error) => return front.outcome(Err(error), false, false),
+        }
+    }
+
     let mut snapshot = None;
     let result = match &request.computer {
         Some(computer) => match before::read_with_causes(calls).await {
@@ -247,14 +256,15 @@ pub(super) async fn run(
     front.outcome(result, request.computer.is_none(), snapshot.is_some())
 }
 
-struct Events<'a> {
-    stream: &'a SetupStream,
+pub(super) struct Events<'a> {
+    pub(super) stream: &'a SetupStream,
     yes_if_empty: bool,
     /// Nothing on this computer could come along.
     has_nothing: bool,
     /// The person has said that they want to join.
     asked: bool,
-    changed: bool,
+    pub(super) changed: bool,
+    pub(super) split_started: bool,
 }
 
 impl Events<'_> {
@@ -287,8 +297,10 @@ impl Events<'_> {
                 self.stream
                     .send("not_now", json!({"text": text, "changed": self.changed}));
             }
-            Err(Stop::Refused { app, .. }) => {
-                let started = if !self.changed {
+            Err(Stop::Refused { app, terminal }) => {
+                let started = if self.split_started {
+                    Started::YES
+                } else if !self.changed {
                     Started::NO
                 } else if confirmed || (!resumed && app.code != "hub_change_unconfirmed") {
                     Started::YES
@@ -296,6 +308,9 @@ impl Events<'_> {
                     Started::UNKNOWN
                 };
                 failed(self.stream, &app, self.changed, started);
+                if let CkError::RenderedExit { exit_code } = *terminal {
+                    if app.code == "split_blocked" { return exit_code; }
+                }
                 return FAILED;
             }
             // Only a terminal is written to directly.
@@ -325,7 +340,12 @@ impl Events<'_> {
         );
     }
 
-    fn question(&self, kind: &'static str, title: &str, body: &[String]) -> Result<(), Stop> {
+    pub(super) fn question(
+        &self,
+        kind: &'static str,
+        title: &str,
+        body: &[String],
+    ) -> Result<(), Stop> {
         let body: Vec<_> = body.iter().map(String::as_str).collect();
         let question = Question::new(title, &body, &["Join", "Not now"]);
         match self

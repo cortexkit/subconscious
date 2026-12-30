@@ -1276,7 +1276,8 @@ async fn tightening_map_entry_edit() -> Value {
 fn plan_vector(name: &str) -> bool {
     // Other tests record the samples of `config.plan_level`,
     // `config.plan_program`, of a plan in words and of one with its authors. The reply
-    // for a change that waits is `subc-control`'s, which has a test with its sample.
+    // for a change that waits is `subc-control`'s, which has a test with its sample; the
+    // status without a card is recorded beside its reasons, in `no_card.rs`.
     (name.starts_with("plan-")
         && !name.starts_with("plan-level-")
         && !name.starts_with("plan-program.")
@@ -1288,5 +1289,5 @@ fn plan_vector(name: &str) -> bool {
         .contains(&name))
         || (name.starts_with("apply-") && name != "apply-waiting.json")
         || name.starts_with("revert-")
-        || name.starts_with("settings-card-")
+        || name.starts_with("settings-card-") && name != "settings-card-not-sent.json"
 }

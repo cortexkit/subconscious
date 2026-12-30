@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.25.67
+
+- `ck hub join` lets you review and rejoin shared lists that split from your main computer's. It keeps a copy of the old list and leaves permissions paused while other computers report. Use `ck hub join --resume-permissions` to review the risk and resume sooner on this computer.
+- If this shell cannot open the Credential Vault on a Mac, `ck upgrade` stops before replacing anything and tells you where to run it.
+- After a partly completed update, a retry that only finishes setup still offers undo for the parts installed in the first run, while their backup is available. If the retry makes a separate backup, undo covers that run first.
+- `ck upgrade --check` and `ck app open` can fetch a fresh signed release list when the kept copy is damaged.
+- As soon as the Credential Vault offers it, Setup can bring over your recovery key without typing the 24 words or finding the file. Verify it's you here, then approve on a device you use with your other computer.
+- If CortexKit's download server cannot supply an install or update file, Setup can try GitHub instead.
+- `ck config approvers` shows which devices can approve on this computer and lets you allow or remove them.
+- **For modules:** a module can keep the person's settings in `<module id>.module.jsonc`, where a plugin of the same name reads `<module id>.jsonc` in a form of its own.
+- `ck mcp` lists outside apps and the tool groups you can replace. Use `ck mcp replace` to switch groups to CortexKit's tools and `ck mcp give-back` to switch back. `ck doctor` reports when the app's settings and the gateway's settings disagree.
+- `ck upgrade --undo` no longer puts back unchanged settings or names them as part of the update. If only Alfonso was downloaded, undo removes the waiting version without restarting CortexKit.
+- After undoing an update, `ck upgrade --undo` tells you if Alfonso's new version stayed installed or its waiting download was removed.
+- `ck doctor` no longer says "exited without a report" about the MCP Gateway or the Message Bus if the settings folder or the data folder is a link, for example into your dotfiles or to another disk (issue #281).
+- When you approve a change that lets a program run, the system's question names the program. Until now it spoke of settings only.
+
 ## 0.25.66
 
 - **Remote Builds is optional.** Add it with `ck setup motor`, or select it in `ck setup --choose`. It needs a CortexKit account with access to the build servers.

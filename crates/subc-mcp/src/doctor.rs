@@ -4,7 +4,7 @@ use cortexkit_doctor::{
     module::{self, CheckError, FixOutcome, PreflightError},
     Evidence, EvidenceValue, Finding, Fix, PathCategory, Severity,
 };
-use subc_os::{open_directory_nofollow_all, open_directory_nofollow_at, retained_regular_file_at};
+use subc_os::{open_directory_nofollow_all, retained_regular_file_at};
 
 use crate::managed_settings::{self, LEGACY_FILE, USER_FILE};
 
@@ -20,19 +20,14 @@ pub(super) fn run() -> ExitCode {
 }
 
 fn check(config_dir: &Path) -> Result<Vec<Finding>, CheckError> {
-    let home = config_dir.parent().ok_or(CheckError)?;
-    // The configured home can use an OS alias. Do not follow links below it.
-    let home = match fs::canonicalize(home) {
+    // People keep this folder in their dotfiles and link to it. The gateway reads its
+    // settings through that link, so the check does, too. Links inside it still don't count.
+    let folder = match fs::canonicalize(config_dir) {
         Ok(path) => path,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(_) => return Err(CheckError),
     };
-    let home = open_directory_nofollow_all(&home).map_err(|_| CheckError)?;
-    let Some(dir) = open_directory_nofollow_at(&home, config_dir.file_name().ok_or(CheckError)?)
-        .map_err(|_| CheckError)?
-    else {
-        return Ok(Vec::new());
-    };
+    let dir = open_directory_nofollow_all(&folder).map_err(|_| CheckError)?;
     let old = config_dir.join(LEGACY_FILE);
     let new = config_dir.join(USER_FILE);
     // A lone legacy file is migration input, not a settings conflict.

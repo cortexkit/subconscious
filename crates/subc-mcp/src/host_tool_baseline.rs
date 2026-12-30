@@ -1,22 +1,33 @@
-//! Marks tools that duplicate what an MCP app already offers.
+use super::app_tool_groups::{Group, ToolGroupApp};
+use std::collections::BTreeSet;
 
-const HOST_TOOL_POLICY: (&[&str], &str, &str) = (
-    &["claude-code", "codex", "cursor"],
-    "host_basics",
-    "stands_in.",
-);
-
-pub(super) fn applies_to(harness: &str) -> bool {
-    let harness = harness.to_ascii_lowercase();
-    let name = harness.strip_prefix("mcp:").unwrap_or(&harness);
-    HOST_TOOL_POLICY.0.contains(&name)
+fn host_groups(tags: &[String]) -> impl Iterator<Item = &str> {
+    tags.iter().filter_map(|tag| {
+        let name = tag.split_once(':').map_or(tag.as_str(), |(_, tag)| tag);
+        let name = name.strip_prefix("host_group.")?;
+        let name = name.split_once('/').map_or(name, |(group, _)| group);
+        (!name.is_empty()).then_some(name)
+    })
 }
 
-pub(super) fn is_host_tool(tags: &[String]) -> bool {
-    let (_, exact, prefix) = HOST_TOOL_POLICY;
-    tags.iter().any(|tag| {
-        tag.split_once(':')
-            .and_then(|(_, tag)| tag.rsplit_once("/v"))
-            .is_some_and(|(name, _)| name == exact || name.starts_with(prefix))
-    })
+pub(super) fn allowed(
+    tags: &[String],
+    app: Option<&ToolGroupApp>,
+    replaced: &BTreeSet<Group>,
+) -> bool {
+    let mut groups = BTreeSet::new();
+    for name in host_groups(tags) {
+        let Some(group) = Group::parse(name) else {
+            return false;
+        };
+        groups.insert(group);
+    }
+    if groups.contains(&Group::Files) && groups.contains(&Group::Search) {
+        match app.map(|app| app.read_group) {
+            Some(Group::Search) => groups.remove(&Group::Files),
+            Some(Group::Files) => groups.remove(&Group::Search),
+            _ => false,
+        };
+    }
+    groups.is_subset(replaced)
 }

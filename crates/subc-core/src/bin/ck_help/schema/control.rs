@@ -23,6 +23,9 @@ const MACHINE_STREAM: OptionSpec = flag(
 const LINES: OptionSpec = value("-n", "count", "limit the number of retained lines");
 
 pub(super) const COMMANDS: &[CommandSpec] = &[
+    command!("mcp", "[<command>]", "list outside apps and their tool groups", true, []),
+    command!("mcp replace", "<app> <group>[,<group>...]", "use CortexKit's tools for whole groups", true, []),
+    command!("mcp give-back", "<app> [<group>...]", "restore the app's own tools for whole groups", true, []),
     command!("app", "<command>", "open desktop apps and manage trusted development builds", false, []),
     command!("app open", "<app>", "ask the local CortexKit service to open an installed desktop app", true, [
         value("--after-setup", "<id>", "check and open the app that a first install just placed; <id> comes from its setup stream"),

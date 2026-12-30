@@ -5,6 +5,7 @@ use std::{
 };
 
 use ck_ui::screens::upgrade::wrap_verbatim;
+use cortexkit_causes::Group;
 use subc_core::machine::Held;
 
 use super::doctor::{
@@ -176,11 +177,26 @@ fn is_health_problem(finding: &Finding) -> bool {
 
 /// Whether a finding isn't a problem of its own for the person: a waiting
 /// module's health, and what its own check found without a way to fix it.
+/// A trouble that lasts after the vault is opened, such as a damaged database,
+/// is one.
 fn follows_from_locked_vault(finding: &Finding, waiting: &BTreeSet<&str>) -> bool {
     waiting.contains(finding.owner.as_str())
         && finding.severity != Severity::Info
+        && !lasts_after_unlock(finding)
         && (is_health_problem(finding)
             || (finding.layer == Layer::ModuleProgram && finding.stream_fix().is_none()))
+}
+
+/// Whether the finding names a trouble that a locked vault can't cause.
+fn lasts_after_unlock(finding: &Finding) -> bool {
+    // A module that gives no causes still has the shared store check, whose id
+    // is the same in every module.
+    finding.id == "store.corrupt"
+        || finding.causes.as_ref().is_some_and(|causes| {
+            causes.as_slice().iter().any(|cause| {
+                [Group::DISK, Group::SETTINGS, Group::UPDATE].contains(&cause.group_for_reader())
+            })
+        })
 }
 
 /// The name for module `id` when no catalog names were read: ck's built-in

@@ -30,13 +30,24 @@ async fn mcp_gateway_restart_keeps_the_app_and_sends_its_waiting_call() {
 
     kill(&mut harness.module).await;
     let peer = harness.client.peer().clone();
-    let call = tokio::spawn(async move {
-        let mut args = JsonObject::new();
-        args.insert("value".to_owned(), json!("hello"));
-        peer.call_tool(CallToolRequestParams::new("fake-aft_fake_read").with_arguments(args))
-            .await
-    });
+    let send = || {
+        let peer = peer.clone();
+        tokio::spawn(async move {
+            let mut args = JsonObject::new();
+            args.insert("value".to_owned(), json!("hello"));
+            peer.call_tool(CallToolRequestParams::new("fake-aft_fake_read").with_arguments(args))
+                .await
+        })
+    };
+    let mut call = send();
     sleep(Duration::from_secs(1)).await;
+    if call.is_finished() {
+        // This call still went out on the old connection. The next one can't.
+        let early = call.await.unwrap();
+        assert!(early.is_err(), "{early:?}");
+        call = send();
+        sleep(Duration::from_secs(1)).await;
+    }
     assert!(!call.is_finished(), "the call waits for the gateway");
     harness.module = start_again(&harness.server, label);
     let result = timeout(Duration::from_secs(60), call)

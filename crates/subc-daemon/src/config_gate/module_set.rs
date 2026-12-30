@@ -151,7 +151,7 @@ fn compare(
 }
 
 /// The modules in words, as many as fit into `limit` characters.
-pub(super) fn list(modules: &[String], limit: usize) -> Option<String> {
+pub(in crate::config_gate) fn list(modules: &[String], limit: usize) -> Option<String> {
     (1..=modules.len()).rev().find_map(|shown| {
         let mut names: Vec<_> = modules[..shown].iter().map(|id| name(id)).collect();
         let more = modules.len() - shown;

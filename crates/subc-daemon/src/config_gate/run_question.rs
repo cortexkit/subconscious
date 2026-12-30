@@ -5,7 +5,7 @@
 use serde_json::Value;
 use subc_config::Changeset;
 
-use super::module_set::list;
+use super::runtime::module_set::list;
 use crate::{cortexkit_modules::display_name, privileged_prompt::setting_text_fits};
 
 /// With the plan's short digest and the program that asks beside it, this always fits into

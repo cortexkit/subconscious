@@ -166,7 +166,12 @@ pub(super) async fn run(
     {
         return Err(CkError::Usage(HELP.into()));
     }
+    let changes = matches!(
+        action,
+        Action::Change(_) | Action::Back(_) | Action::Cleanup { .. }
+    );
     let mut wire = match transport::Connection::open(publication).await {
+        Ok(wire) if changes => wire.with_log(),
         Ok(wire) => wire,
         Err(_) => {
             return fail(

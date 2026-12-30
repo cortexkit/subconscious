@@ -3,6 +3,7 @@ use std::{path::PathBuf, time::Duration};
 use serde_json::{json, Value};
 use subc_control::{ClientControlRequest, ClientControlResponse};
 use subc_core::setup::own_apps::{Transport, WireFailure};
+use subc_core::setup::presentation::{self, SetupLog};
 use subc_protocol::{ErrorBody, FrameType, RouteTarget};
 use tokio::time::{self, Instant};
 
@@ -11,6 +12,30 @@ use super::super::{discover_connection_file, open_target, CkClient, CkError};
 pub(super) struct Connection {
     publication: PathBuf,
     client: Option<CkClient>,
+    log: Log,
+}
+
+/// A person reads one sentence. Which call failed, and with what code, goes
+/// into the setup log, for a command that changes something.
+enum Log {
+    Off,
+    AtFirstFailure,
+    Open(SetupLog),
+}
+
+impl Log {
+    fn note(&mut self, call: &str, failure: &str) {
+        let line = format!("ck connect: {call}: {failure}");
+        if presentation::is_listening() {
+            return presentation::log(line);
+        }
+        if matches!(self, Self::AtFirstFailure) {
+            *self = SetupLog::create().map_or(Self::Off, Self::Open);
+        }
+        if let Self::Open(log) = self {
+            let _ = log.line(&line);
+        }
+    }
 }
 
 impl Connection {
@@ -22,7 +47,13 @@ impl Connection {
         Ok(Self {
             publication: client.path.clone(),
             client: Some(client),
+            log: Log::Off,
         })
+    }
+
+    pub(super) fn with_log(mut self) -> Self {
+        self.log = Log::AtFirstFailure;
+        self
     }
 
     // Keep ownership of the socket in each request future. Cancelling a read
@@ -67,8 +98,8 @@ fn refusal(body: &[u8]) -> WireFailure {
     })
 }
 
-impl Transport for Connection {
-    async fn module(
+impl Connection {
+    async fn request(
         &mut self,
         module: &str,
         method: &str,
@@ -114,7 +145,11 @@ impl Transport for Connection {
         response
     }
 
-    async fn control(&mut self, body: Value, budget: Duration) -> Result<Value, WireFailure> {
+    async fn control_request(
+        &mut self,
+        body: Value,
+        budget: Duration,
+    ) -> Result<Value, WireFailure> {
         let deadline = Instant::now() + budget;
         let mut client = self.take_client(deadline).await?;
         if Instant::now() >= deadline {
@@ -135,6 +170,36 @@ impl Transport for Connection {
             self.client = Some(client);
         }
         response
+    }
+}
+
+impl Transport for Connection {
+    async fn module(
+        &mut self,
+        module: &str,
+        method: &str,
+        params: Value,
+        budget: Duration,
+    ) -> Result<Value, WireFailure> {
+        let reply = self.request(module, method, params, budget).await;
+        let failure = match &reply {
+            Err(failure) => Some(format!("{failure:?}")),
+            // A part can also refuse inside an ordinary reply.
+            Ok(reply) => reply["error"]["code"].as_str().map(str::to_owned),
+        };
+        if let Some(failure) = failure {
+            self.log.note(&format!("{module} {method}"), &failure);
+        }
+        reply
+    }
+
+    async fn control(&mut self, body: Value, budget: Duration) -> Result<Value, WireFailure> {
+        let operation = body["op"].as_str().unwrap_or("control").to_owned();
+        let reply = self.control_request(body, budget).await;
+        if let Err(failure) = &reply {
+            self.log.note(&operation, &format!("{failure:?}"));
+        }
+        reply
     }
 
     async fn restart(&mut self, module: &str) -> Result<(), WireFailure> {

@@ -90,7 +90,7 @@ impl SetupLog {
         &self.path
     }
 
-    pub(crate) fn line(&mut self, line: &str) -> io::Result<()> {
+    pub fn line(&mut self, line: &str) -> io::Result<()> {
         writeln!(self.file, "{line}")
     }
 

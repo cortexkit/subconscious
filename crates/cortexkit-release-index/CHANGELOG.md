@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.3.8
+## 0.4.0
 
-- Read the optional `source_url` for a second location of a release archive.
+- **Breaking:** `IndexAsset` has the new optional field `source_url`, a second location of a release archive.
 
 ## 0.3.7
 

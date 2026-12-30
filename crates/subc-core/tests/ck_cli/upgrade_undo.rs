@@ -430,6 +430,12 @@ fn undo_with_app(app_in_the_same_update: bool, place_app: bool) {
     let run = |index: &SignedIndex, now: u64, args: &[&str]| {
         let output = command(&fixture, index, args)
             .env("APPDATA", fixture.home.join("roaming"))
+            // The test's app is signed without a certificate.
+            .env("CK_TEST_MACOS_APP_FLOOR", "1.0.0")
+            .env(
+                "CK_TEST_MACOS_APP_REQUIREMENT",
+                "identifier \"io.cortexkit.alfonso.desktop\"",
+            )
             .env("CK_TEST_UPGRADE_NOW_MS", now.to_string())
             .stdin(std::process::Stdio::null())
             .output()

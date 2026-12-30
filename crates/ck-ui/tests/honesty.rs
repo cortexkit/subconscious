@@ -1587,9 +1587,10 @@ fn a_computer_that_waits_for_an_answer_says_so_instead_of_counting_problems() {
     use subc_control::machine::{
         COMPUTER_NEEDS_SIGN_IN_SENTENCE, COPIED_COMPUTER_SENTENCE, REPLACED_COMPUTER_SENTENCE,
     };
-    for (sentence, command) in [
+    for (sentence, kept) in [
         (COPIED_COMPUTER_SENTENCE, "ck machine"),
-        (REPLACED_COMPUTER_SENTENCE, "ck machine"),
+        // Nothing is left to do here, so the sentence names no command.
+        (REPLACED_COMPUTER_SENTENCE, "Another computer took"),
         (COMPUTER_NEEDS_SIGN_IN_SENTENCE, "ck account login --pair"),
     ] {
         let mut snap = Snapshot::fixture();
@@ -1602,6 +1603,6 @@ fn a_computer_that_waits_for_an_answer_says_so_instead_of_counting_problems() {
             assert!(line.contains(sentence), "{w}: {line}");
         }
         let line = row(&render(&App::new(Theme::test()), &snap, 80, 24), 3);
-        assert!(line.contains(command), "{line}");
+        assert!(line.contains(kept), "{line}");
     }
 }

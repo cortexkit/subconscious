@@ -241,13 +241,21 @@ pub(super) enum LockError {
 }
 
 pub(super) struct Locked {
-    _lock: File,
+    lock: File,
     path: PathBuf,
     journal: Journal,
     #[cfg(test)]
     pub(super) write_hook: Option<fn(Option<Position>, bool)>,
     #[cfg(test)]
     pub(super) back_write_hook: Option<fn(Option<&Back>, bool)>,
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        // Closing the file isn't enough: a program that another thread is just
+        // starting may still hold a copy of it, and the lock with it.
+        let _ = self.lock.unlock();
+    }
 }
 
 impl Locked {
@@ -272,7 +280,7 @@ impl Locked {
         }
         let journal = Journal::read(root).map_err(|()| LockError::Unreadable)?;
         Ok(Self {
-            _lock: lock,
+            lock,
             path: dir.join("journal.json"),
             journal,
             #[cfg(test)]

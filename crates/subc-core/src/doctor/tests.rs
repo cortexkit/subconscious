@@ -3725,7 +3725,11 @@ fn doctor_has_one_finding_for_a_computer_that_waits_for_an_answer() {
             serde_json::to_value(row).unwrap()["causes"],
             json!([{"code": code, "group": "other", "module": "subc"}])
         );
-        assert!(row.summary.ends_with(": ck machine"));
+        let line = match code {
+            "copied_computer" => subc_control::machine::COPIED_COMPUTER_SENTENCE,
+            _ => subc_control::machine::REPLACED_COMPUTER_SENTENCE,
+        };
+        assert_eq!(row.summary, line);
         assert_eq!(result.exit_code, 1);
     }
 }

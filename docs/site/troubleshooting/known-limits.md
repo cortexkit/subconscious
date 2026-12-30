@@ -206,6 +206,10 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Pictures on a Mac.** A Fonso can't take a picture of an app's window while a notification stands at the top right of the screen. Close the notifications first. Reading the app and working in it go on without a picture.
 
+**Typing into apps on a Mac.** A Fonso can only type and use shortcuts in an app when Browser and Computer Use may also record the screen. On macOS 27.3 and newer, the permission to control the computer isn't enough for that. Open **System Settings → Privacy & Security → Screen Recording**, switch on **Browser and Computer Use**, and run `ck module restart cerebellum`.
+
+**WhatsApp and a few other apps on a Mac.** The name of such an app contains a character that nobody can see, so Browser and Computer Use from 0.3.1 on doesn't find it by its name. Tell the Fonso to use the app's id instead, for WhatsApp `net.whatsapp.WhatsApp`.
+
 **Typing into apps on Windows while Task Manager is open.** A Fonso can then read and press in other apps, but not type into them. The same holds for any window with administrator rights at the front. Close Task Manager first.
 
 **Saving a sign-in from the Fonso's browser on Windows.** This can fail in this version: the sign-in window stays empty or behind other windows, and the Fonso says that the page didn't load. Nothing is saved then. Sign in in your own Chrome instead, and let the Fonso use the site there.

@@ -552,7 +552,7 @@
     {
       "code": "drain_wait_named",
       "group": "wait",
-      "about": "{module} finishes {work} before it restarts. It has been running for {age}; {left} are left at most. Name the oldest answer or tool call when its phase is known.",
+      "about": "{module} waits for the current step of {work} before it restarts. It has been running for {age}; {left} are left at most. Name the oldest answer or tool call when its phase is known.",
       "values": [
         {
           "name": "age",

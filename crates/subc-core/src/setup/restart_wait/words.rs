@@ -100,7 +100,7 @@ pub(super) fn waiting_line(module: &str, drain: &SupervisorDrain) -> String {
             .with_value("age", Value::name(&age))
             .with_value("left", Value::name(&left)),
         || {
-            format!("{name} finishes {labels} before it restarts. {subject} has been running for {age}; {left} {remaining} left at most.")
+            format!("{name} waits for the current step of {labels} before it restarts. {subject} has been running for {age}; {left} {remaining} left at most.")
         },
     )
 }

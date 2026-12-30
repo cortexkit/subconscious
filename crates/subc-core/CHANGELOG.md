@@ -8,6 +8,7 @@
 - Connected Devices hears about a changed list of approving devices when it names `approver.changed/v1` in its hello's `control_ops`. The documented way, in the manifest, was refused at every start, so nobody could receive the notice.
 - `ck config approvers` accepts `--json` and is in `ck config --help`. Until now it was refused as an unknown option.
 - `ck upgrade --backup` shows how much of the backup is saved and which part is being copied. It prints the size and time when the backup is ready.
+- On a Mac, a part with a very large database works at once after an update. With 0.25.68 it could stand still for up to a minute after it had started.
 - If somebody changed the CortexKit service definition, `ck upgrade` names the file and stops before asking for approval or downloading update files.
 - If a new `ck` can update an installed part that this one didn't recognize, `ck upgrade` names the part and tells you to run the update again.
 - When you run Setup again in a terminal, it asks once whether to continue. What is still open stands under its heading, above the list of parts.

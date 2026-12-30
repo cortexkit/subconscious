@@ -3,6 +3,7 @@
 ## 0.1.105
 
 - Add `tokio_spawn_passing`: a child gets chosen descriptors, and no other child of the process can receive them.
+- On macOS, `clone_or_copy_private_at` makes the first write itself, into the copy. The program that goes on with the original no longer waits for it.
 
 ## 0.1.104
 

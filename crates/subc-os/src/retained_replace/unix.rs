@@ -46,7 +46,26 @@ pub(super) fn clone_private(source: &File, parent: &File, leaf: &OsStr) -> io::R
     let file = open_target(parent, leaf)?;
     file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     remove_inherited_acl(&file)?;
+    separate_clone(parent, leaf)?;
     Ok(true)
+}
+
+/// APFS clones in no time by letting both files share one list of extents, and
+/// the first write to either file makes its own list. For a large database with
+/// years of changes that takes up to a minute, and every read of the file being
+/// written waits meanwhile. Writing here lets the copy pay for it, so that the
+/// program that goes on with the original doesn't stand still.
+#[cfg(target_os = "macos")]
+fn separate_clone(parent: &File, leaf: &OsStr) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+
+    let flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let copy = File::from(fs::openat(parent, leaf, flags, Mode::empty())?);
+    let mut first = [0; 1];
+    if copy.read_at(&mut first, 0)? == 1 {
+        copy.write_all_at(&first, 0)?;
+    }
+    Ok(())
 }
 
 pub(super) fn ensure_directory(parent: &File) -> io::Result<()> {

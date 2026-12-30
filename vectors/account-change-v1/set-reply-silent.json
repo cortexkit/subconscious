@@ -1,9 +1,0 @@
-{
-  "op": "account.change_set",
-  "silent": [
-    "plexus"
-  ],
-  "told": [
-    "aft"
-  ]
-}

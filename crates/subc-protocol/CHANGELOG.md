@@ -1,9 +1,5 @@
 # Changelog
 
-## 0.40.31
-
-- `account_change`: how a part hears that this computer moved to another account and keeps its work (`account.change_set`, `module.account_change`, `account-change/v1`).
-
 ## 0.40.30
 
 - `ListedKey.removed`: a person took this approval key off the list. Its state is `waits`, so earlier readers know that it can't approve.

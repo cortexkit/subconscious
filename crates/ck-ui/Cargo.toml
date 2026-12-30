@@ -32,7 +32,7 @@ subc-client-rs = { path = "../subc-client-rs", version = "0.52.47" }
 subc-control = { path = "../subc-control", version = "0.52.39" }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.9" }
 subc-os = { path = "../subc-os", version = "0.1.103" }
-subc-protocol = { path = "../subc-protocol", version = "0.40.31" }
+subc-protocol = { path = "../subc-protocol", version = "0.40.30" }
 subc-transport = { path = "../subc-transport", version = "0.20.7" }
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 unicode-width = "0.2"

@@ -375,6 +375,9 @@ fn prompt_as_user(
     });
     publish(pending.clone());
     let text = polkit::shown_text(&crate::own_sentence(text));
+    // Without a desktop, only the terminal of the asking command can show this.
+    let in_terminal = polkit::terminal_text(&text);
+    let has_desktop = subc_os::login_session::has_graphical_session(uid);
     let result = authority(&pending.connection)
         .and_then(|proxy| {
             ask(
@@ -387,9 +390,10 @@ fn prompt_as_user(
                     !state.withdrawn
                 },
                 &mut |asked, interactive| {
-                    let subject = match (asked, &program) {
-                        (Asked::Program, Some(program)) => program,
-                        _ => &own,
+                    let (subject, text) = match (asked, &program) {
+                        (Asked::Program, Some(program)) if !has_desktop => (program, &in_terminal),
+                        (Asked::Program, Some(program)) => (program, &text),
+                        _ => (&own, &text),
                     };
                     let id = if interactive {
                         pending.id.clone()
@@ -401,7 +405,7 @@ fn prompt_as_user(
                         &(
                             subject,
                             polkit::action_id(uid),
-                            polkit::details(&text),
+                            polkit::details(text),
                             u32::from(interactive),
                             id,
                         ),

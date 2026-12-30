@@ -195,6 +195,11 @@ pub enum SetupEvent {
     },
     /// A plain-language announcement immediately before an OS or tool prompt.
     Prompt { sentence: String },
+    /// Settings approval also covers changes that this run didn't make.
+    SettingsPrompt {
+        sentence: String,
+        other_changes: Vec<String>,
+    },
     /// The prompt announced last has been answered or has gone away.
     PromptEnded,
     /// A recovery or safety notice that must remain visible without --verbose.
@@ -468,6 +473,42 @@ pub fn prompt(sentence: impl Into<String>) {
     emit(SetupEvent::Prompt {
         sentence: sentence.into(),
     });
+}
+
+pub(in crate::setup) fn settings_prompt(
+    sentence: &str,
+    other_changes: Vec<String>,
+) -> Option<ck_ui::setup::ReleasedTerminal> {
+    if other_changes.is_empty() {
+        prompt(sentence);
+        return terminal_for_question();
+    }
+    let announcement = prompt_with_lines(sentence.into(), &other_changes);
+    emit(SetupEvent::SettingsPrompt {
+        sentence: sentence.into(),
+        other_changes,
+    });
+    let terminal = terminal_for_question();
+    if terminal.is_some() {
+        // The full-screen view goes away during the question. Keep the list
+        // visible on the terminal that the approval prompt can now use.
+        use std::io::Write;
+        crate::cli_output::println!("\n{announcement}");
+        let _ = std::io::stdout().flush();
+    }
+    terminal
+}
+
+const MIXED_APPROVAL: &str = "Changes that somebody else made to CortexKit's settings wait as well. Your approval counts for them, too; the question names them.";
+
+fn prompt_with_lines(mut sentence: String, other_changes: &[String]) -> String {
+    sentence.push(' ');
+    sentence.push_str(MIXED_APPROVAL);
+    for line in other_changes {
+        sentence.push_str("\n  ");
+        sentence.push_str(line);
+    }
+    sentence
 }
 
 /// Call once the prompt announced with [`prompt`] has returned, however it

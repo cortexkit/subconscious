@@ -24,6 +24,17 @@ struct Service {
 
 /// `standard` is the service's judgement, with the reasons against it.
 fn service(standard: Result<(), &'static str>, offer_safety: bool) -> Service {
+    scripted(move |op, seen| {
+        let protected = seen.iter().any(|op| op == "config.apply");
+        if offer_safety {
+            safety_answer(op, protected).unwrap_or_else(|| answer(op, standard))
+        } else {
+            answer(op, standard)
+        }
+    })
+}
+
+fn scripted(respond: impl Fn(&str, &[String]) -> Value + Send + Sync + 'static) -> Service {
     // A socket's path must be short, and a fixture's folder isn't.
     let folder = tempfile::Builder::new()
         .prefix("ckp")
@@ -53,6 +64,7 @@ fn service(standard: Result<(), &'static str>, offer_safety: bool) -> Service {
     .unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));
     let seen = requests.clone();
+    let respond = Arc::new(respond);
     std::thread::spawn(move || {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -61,7 +73,7 @@ fn service(standard: Result<(), &'static str>, offer_safety: bool) -> Service {
             .block_on(async move {
                 let listener = tokio::net::UnixListener::from_std(listener).unwrap();
                 while let Ok((mut stream, _)) = listener.accept().await {
-                    let (seen, info) = (seen.clone(), info.clone());
+                    let (seen, info, respond) = (seen.clone(), info.clone(), respond.clone());
                     tokio::spawn(async move {
                         let limit = Duration::from_secs(5);
                         if authenticate_server(
@@ -81,13 +93,7 @@ fn service(standard: Result<(), &'static str>, offer_safety: bool) -> Service {
                             let op = body["op"].as_str().unwrap_or_default().to_owned();
                             let reply = {
                                 let mut seen = seen.lock().unwrap();
-                                let protected = seen.iter().any(|op| op == "config.apply");
-                                let reply = if offer_safety {
-                                    safety_answer(&op, protected)
-                                        .unwrap_or_else(|| answer(&op, standard))
-                                } else {
-                                    answer(&op, standard)
-                                };
+                                let reply = respond(&op, &seen);
                                 seen.push(op);
                                 reply
                             };
@@ -304,4 +310,109 @@ fn setup_stream_says_why_settings_protection_stays_off() {
         !requests.iter().any(|op| op == "config.stamp"),
         "{requests:?}"
     );
+}
+
+const AFT_WAITING: &[u8] =
+    b"{\n  // Leave my edit here\n  \"file_access\": {\"outside_project\": \"allow\"}\n}\n";
+const FOREIGN_LINE: &str =
+    "Agent Foundational Toolkit (aft): Files outside the project: Ask → Allow";
+
+fn waiting_plan(staged_before: bool) -> Value {
+    let mut changes = json!({
+        "fields": [{"module_id": "aft", "path": "/file_access/outside_project",
+            "old": {"kind": "value", "value": "ask"}, "old_source": "user",
+            "new": {"kind": "value", "value": "allow"}, "new_source": "user",
+            "apply": "live", "reasons": []}],
+        "policy_changes": [{"module_id": "aft", "path": "reviewed_program", "old": "a", "new": "b"}],
+        "affected_projects": [], "launch_manifests": {}, "apply_plan": {"operation": "change"},
+    });
+    if staged_before {
+        changes["launch_manifests"]["occipital"] = json!({"origin": "other", "entry": {
+            "old": null, "new": {"kind": "value", "value": {"program": "ck-occipital"}},
+        }});
+    }
+    json!({"op": "config.plan", "view": {"digest": DIGEST,
+        "field_texts": [{"module_id": "aft", "module_name": "Agent Foundational Toolkit",
+            "path": "/file_access/outside_project", "title": "Files outside the project", "from": "Ask", "to": "Allow"}],
+        "plan": {"changeset": changes}}})
+}
+
+fn setup_app_with_waiting_settings(staged_before: bool) -> (Vec<Value>, Vec<String>) {
+    let fixture = installed("settings-wait-during-setup");
+    let config = fixture.config_home.join("cortexkit/subc.jsonc");
+    let foreign = config.with_file_name("aft.jsonc");
+    fs::write(&foreign, AFT_WAITING).unwrap();
+    if staged_before {
+        // An earlier Setup put the entry on disk, but never got to apply it.
+        let (_, mut document) = subc_jsonc::read_document(&config).unwrap();
+        document["modules"]["occipital"] = json!({"program": "ck-occipital"});
+        fs::write(&config, document.to_string()).unwrap();
+    }
+    let service = scripted(move |op, _| match op {
+        "config.status" => {
+            json!({"op":op, "status":{"state":"stamped", "approval":{"on":true,"since_ms":1}}})
+        }
+        "config.plan" => waiting_plan(staged_before),
+        _ => answer(op, Ok(())),
+    });
+    let index = super::super::setup_desktop_app::app_index();
+    let mut command = stream_command(&fixture, &index, &["setup", "alfonso-desktop", "--stream"]);
+    command
+        .env("SUBC_CONNECTION_FILE", &service.connection)
+        .env("CK_TEST_SETUP_CONTROL_OK", "except-settings")
+        .env_remove("CK_TEST_SERVICE_WAIT_MS");
+    let mut run = SetupRun::new(&mut command);
+    let question = run.question("confirm_plan");
+    run.answer(&question, Some(0));
+    let events = run.finish(0, None);
+    assert_eq!(fs::read(&foreign).unwrap(), AFT_WAITING);
+    assert!(manifest_rows(&fixture, "managed-binary")
+        .iter()
+        .any(|row| row["component"] == "alfonso-desktop"));
+    let requests = service.requests.lock().unwrap().clone();
+    (events, requests)
+}
+
+#[test]
+fn app_setup_leaves_a_foreign_setting_waiting_and_names_it_in_the_summary() {
+    let (events, requests) = setup_app_with_waiting_settings(false);
+    assert!(
+        requests.iter().any(|op| op == "config.plan_discard"),
+        "{requests:?}"
+    );
+    assert!(
+        !requests.iter().any(|op| op == "config.apply"),
+        "{requests:?}"
+    );
+    assert!(
+        !events.iter().any(|event| event["type"] == "prompt"),
+        "{events:?}"
+    );
+    let notes: Vec<_> = events
+        .iter()
+        .filter(|event| event["kind"] == "settings_approval_waiting")
+        .collect();
+    assert_eq!(notes.len(), 1, "{events:?}");
+    assert_eq!(notes[0]["type"], "summary_note");
+    assert_eq!(
+        notes[0]["text"],
+        "1 change to CortexKit's settings waits for your approval."
+    );
+}
+
+#[test]
+fn app_setup_asks_for_an_entry_left_by_an_interrupted_setup_and_discloses_the_foreign_change() {
+    let (events, requests) = setup_app_with_waiting_settings(true);
+    assert_eq!(
+        requests.iter().filter(|&op| op == "config.apply").count(),
+        1,
+        "{requests:?}"
+    );
+    let prompts: Vec<_> = events
+        .iter()
+        .filter(|event| event["type"] == "prompt")
+        .collect();
+    assert_eq!(prompts.len(), 1, "{events:?}");
+    assert_eq!(prompts[0]["sentence"], "Verify it's you, so that setup can repair CortexKit's settings. Changes that somebody else made to CortexKit's settings wait as well. Your approval counts for them, too; the question names them.");
+    assert_eq!(prompts[0]["other_changes"], json!([FOREIGN_LINE]));
 }

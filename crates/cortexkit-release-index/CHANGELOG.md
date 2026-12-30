@@ -1,8 +1,11 @@
 # Changelog
 
-## 0.3.7
+## 0.3.8
 
 - Read the optional `source_url` for a second location of a release archive.
+
+## 0.3.7
+
 - `current_target` answers `darwin-x64` on an Intel Mac, and `darwin-arm64` for an Intel program that macOS translates on Apple silicon.
 
 ## 0.3.6

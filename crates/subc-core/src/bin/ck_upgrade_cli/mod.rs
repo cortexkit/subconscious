@@ -282,6 +282,7 @@ struct Applying<'a> {
     run: Option<&'a UpdateRun>,
     /// The plan that the person approved in the app. The run asks nothing.
     approved: Option<&'a str>,
+    look_before_vault: bool,
 }
 
 pub(super) async fn upgrade_command(
@@ -309,6 +310,9 @@ pub(super) async fn upgrade_command(
     }
     let mut report = Report::default();
     let mut running = None;
+    let look_before_vault = !options.check
+        && !options.dry_run
+        && tokio::task::block_in_place(planning::may_refuse_edit_before_approval);
     let result = if let Some(old) = setup::macos_too_old() {
         out(options).line(old.for_update());
         if options.dry_run {
@@ -318,7 +322,7 @@ pub(super) async fn upgrade_command(
         Err(CkError::RenderedExit { exit_code: 1 })
     } else if options.check || options.dry_run {
         look(executable, subc, options, &mut report).await
-    } else if let Err(refusal) = open_vault(subc).await {
+    } else if let Err(refusal) = open_vault_unless_checking_edit(subc, look_before_vault).await {
         Err(refusal)
     } else {
         match stream::begin() {
@@ -339,6 +343,7 @@ pub(super) async fn upgrade_command(
                 let applying = Applying {
                     run: run.as_ref(),
                     approved: None,
+                    look_before_vault,
                 };
                 apply(executable, subc, options, &mut report, applying).await
             }
@@ -413,6 +418,17 @@ async fn open_vault(subc: Option<&Path>) -> Result<(), CkError> {
             Err(CkError::rejected(sentence))
         }
         Err(vault_lock::Refusal::Unanswered) => Err(CkError::rejected(vault_lock::locked())),
+    }
+}
+
+async fn open_vault_unless_checking_edit(
+    subc: Option<&Path>,
+    look_before_vault: bool,
+) -> Result<(), CkError> {
+    if look_before_vault {
+        Ok(())
+    } else {
+        open_vault(subc).await
     }
 }
 
@@ -902,7 +918,11 @@ async fn apply_command(
         json,
         ..
     } = options;
-    let Applying { run, approved } = applying;
+    let Applying {
+        run,
+        approved,
+        look_before_vault,
+    } = applying;
     let out = out(options);
     if let (Some(run), Some(approved)) = (run, approved) {
         // Nobody is there to enter the password.
@@ -937,6 +957,10 @@ async fn apply_command(
         run,
         authorization: None,
     };
+    if look_before_vault {
+        planning::refuse_edit_before_approval(&request).await?;
+        open_vault(subc).await?;
+    }
     let introduced = match run {
         Some(run) => introduce(run, approved, &request, flag).await?,
         None => true,
@@ -1019,6 +1043,7 @@ async fn apply_command(
             if let Some(run) = run.filter(|_| {
                 (!introduced && stopped.code != "discovery_failed")
                     || stopped.code == setup::upgrade_service::UNMANAGED_SERVICE
+                    || stopped.code == setup::upgrade_service::EDITED_DEFINITION
             }) {
                 run.stop_unplanned(stopped.code, &stopped.detail);
             }
@@ -1265,29 +1290,38 @@ async fn apply_command(
             if let Some(recorder) = &mut recorder {
                 recorder.downloaded_before();
             }
-            if let Some(run) = run.filter(|_| use_backup) {
-                run.phase(Phase::Backup);
-            }
+            let mut display = (!json && use_backup).then(progress::Backup::at_stdout);
             let execution = UpdateRun::with_installer_output(run, json, || {
-                backup_plan.apply_for_run(connection_path.as_deref(), use_backup, run, || {
-                    let mut record = |event| {
-                        if let Some(recorder) = &mut recorder {
-                            recorder.event(&event);
-                        }
-                    };
-                    let digest = preview.as_ref().map(|preview| preview.digest.as_str());
-                    let (result, mut backend) = setup::with_plan_digest(digest, || {
-                        setup::wizard::execute_reported(&plan, backend, &mut record)
-                    });
-                    let published = match &result {
-                        Ok(_) => backend.finish_index_publication(),
-                        Err(_) => Ok(()),
-                    };
-                    if published.is_ok() {
-                        backend.finish_menu_upgrade(&plan, &result);
+                let progress = move |event| {
+                    if let Some(display) = &mut display {
+                        display.progress(event);
                     }
-                    (published.map(|()| result), backend)
-                })
+                };
+                backup_plan.apply_with_progress(
+                    connection_path.as_deref(),
+                    use_backup,
+                    run,
+                    progress,
+                    || {
+                        let mut record = |event| {
+                            if let Some(recorder) = &mut recorder {
+                                recorder.event(&event);
+                            }
+                        };
+                        let digest = preview.as_ref().map(|preview| preview.digest.as_str());
+                        let (result, mut backend) = setup::with_plan_digest(digest, || {
+                            setup::wizard::execute_reported(&plan, backend, &mut record)
+                        });
+                        let published = match &result {
+                            Ok(_) => backend.finish_index_publication(),
+                            Err(_) => Ok(()),
+                        };
+                        if published.is_ok() {
+                            backend.finish_menu_upgrade(&plan, &result);
+                        }
+                        (published.map(|()| result), backend)
+                    },
+                )
             })
             .map_err(CkError::rejected)?;
             drop(downloads);
@@ -1398,6 +1432,12 @@ async fn apply_command(
             let undo_refused = undo_refusal().is_some();
             if report.nothing_changed() {
                 out.line(format_args!("Backup size: {} bytes.", backup_plan.bytes));
+            }
+            for sentence in setup::updates_left_for_next_ck(report, &index) {
+                out.line(&sentence);
+                if let Some(run) = run {
+                    run.notice(&sentence);
+                }
             }
             finish_run(&result, recorder, undo_refused);
             // Nothing else was there to do, so this run did nothing at all.

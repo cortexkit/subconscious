@@ -1697,6 +1697,10 @@ commands exit with the `exit_code` of the last line.
 The lines are those of setup, with these differences. Unknown types, fields,
 codes and phases can come later; ignore what you don't know.
 
+A run that replaces `ck` can end with a `notice` asking you to update an
+installed part again with the new command. The notice does not change the result
+of the run that just completed.
+
 Each line recorded by a run has a boolean `can_stop`. It's true until just
 before the first change. A recovery run or a run started from the full-screen
 `ck` starts with it false. An older run
@@ -1707,7 +1711,7 @@ doesn't have the member; treat it as false.
 | `start` | `mode` is `upgrade`. New: `run_id`, `plan_digest` and `at_ms`. `version` is null when the plan comes later. |
 | `plan` | Each row also has `finish` (`service_restart`, `module_restart` or `app_restart`). `component` is an `id` of the [check report](#ckupgradecheckv1). There is no `plan` line when nothing could be planned. It comes after `prompt` when the run first had to finish an update that was cut off, and in a run from a terminal. In the second case `plan_digest` in `start` is null if a prompt came first. |
 | `prompt`, `prompt_end` | "Verify it's you", before anything is downloaded. Optional and repeatable: none when the service doesn't ask before it stops a module (`confirm_module_control`), one normally, and a second one after the service has restarted, because the approval ends with the old service. The second `sentence` says why. |
-| `phase` | New. `phase` is `download`, `backup`, `install`, `restart`, `check` or `sharing`, with a `text` for the person. Phases can repeat. `restart` is written before the service goes down, and nothing comes between the two. After it, nothing may come for minutes. |
+| `phase` | New. `phase` is `download`, `backup`, `install`, `restart`, `check` or `sharing`, with a `text` for the person. Phases can repeat. `backup` can include `done_bytes` and `total_bytes`, `component` when known, and `elapsed_ms` on the last line of the phase. `restart` is written before the service goes down, and nothing comes between the two. After it, nothing may come for minutes. |
 | `can_stop` | The run is about to make its first change. This line has `can_stop: false`; it is written before the change itself. |
 | `waiting` | A module still accepts work and is finishing steps before restart. `part` identifies the part in the plan; `module_id` identifies the supervised module. `waiting` lists anonymous `{kind, phase?, since_ms}` steps oldest first, `more` counts entries not shown, and `ends_in_ms` is the maximum time left. An empty list means no work can be named. Emitted when the work changes and at least every ten seconds while the wait is observed. |
 | `waiting_over` | The accepting wait for `module_id` ended. Later events show what happens to the part. |
@@ -1762,6 +1766,7 @@ it adds that answered questions may be asked again.
 | `busy` | Another `ck` works on the installation. |
 | `macos_too_old` | This Mac's macOS is older than CortexKit supports. There is no run, `run_id` is null, and nothing was downloaded or changed. The `sentence` names both versions and what to do. |
 | `service_not_installed_by_setup` | The plan would replace the service, but Setup did not install it. The run refuses before downloading any archives, with `retry: false`. |
+| `service_definition_edited` | The plan would touch the CortexKit service definition, but somebody edited it. The run names the file and refuses before downloading any archives, with `retry: false`. |
 | `download_failed` | Nothing was changed. If a proxy is the cause, the `sentence` names it. |
 | `update_failed` | Every part still has its old version, or the run couldn't finish an update that was cut off. |
 | `partly_updated` | Some parts are updated, and others aren't. Starting the update again finishes it. |
@@ -2416,6 +2421,7 @@ The unavailable reason has a machine-readable `code` and a human-readable
 | `discovery_failed` | Inventory or installed targets could not be read. |
 | `check_refused` | The ownership or planning checks refused to proceed. An ownership refusal happens before fetching the index, so `signed_at_ms` is null. |
 | `service_not_installed_by_setup` | The plan would replace the service, but Setup did not install it. Its installed or running build report lacks a valid `build_git_sha` or `build_lock_digest`. The reason includes `causes` and `retry: false`. A plan that leaves the service in place is not blocked for this reason. |
+| `service_definition_edited` | The plan would touch the CortexKit service definition, but somebody edited it. The reason names the file and includes `causes` and `retry: false`. |
 | `offline` | The index could not be reached in the check's time budget. |
 | `index_stale` | The index is verified but too old. |
 | `signature_invalid` | The index signature did not verify. |

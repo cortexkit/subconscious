@@ -1144,6 +1144,20 @@ A streamed run refuses a plan that isn't the current one before it changes
 anything. It also downloads and verifies everything before the first change. The
 file never contains a secret, an environment value or the query of a URL.
 
+The backup shows its size before copying. A terminal shows the bytes saved
+and the part being copied, when known. A pipe gets only the start and a line
+with the size and time when the backup is ready. In the run file, `backup`
+phase lines carry `done_bytes` and `total_bytes`, and `component` when known.
+The final backup line also carries `elapsed_ms`. The total stays fixed even
+if a file grows, and the run writes progress at most once a second between
+the first and last lines. Readers that do not use these members can show the
+phase as before. See the [recorded run](../vectors/ck-upgrade-run-v1/updated.jsonl).
+
+If the run replaces `ck`, it names any newer release of an installed part that
+the running `ck` does not recognize. It asks you to run `ck upgrade` again.
+The new `ck` checks for the part like any other update. Nothing starts a second
+run for you.
+
 The install journal of an update records the digest of its plan. As long as a
 journal is unfinished and nobody holds `installer.lock`, commands that only look
 answer `recovery_needed` and change nothing. This includes `ck upgrade --check`,
@@ -1161,6 +1175,12 @@ no install journal that could tell whether its last step was completed. The [str
 [review](ck-json.md#ckupgradev1) describe what the app reads.
 
 ## Upgrade ordering and target restarts
+
+If the update would replace the CortexKit service definition, `ck upgrade`
+checks for edits to that definition before asking for approval or downloading
+update files. It names the edited file and stops without changing it. An update
+that only replaces a module does not check the definition. The installer checks
+again before writing the definition, in case somebody edited it since the plan.
 
 `ck upgrade` discovers installed targets, reads binary `--version` output and
 daemon catalog build information, compares them with the applicable latest

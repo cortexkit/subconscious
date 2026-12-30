@@ -282,6 +282,7 @@ async fn work(install: &Path, subc: Option<&Path>, plan: &str, backup: bool, tok
     let applying = Applying {
         run: Some(&run),
         approved: Some(plan),
+        look_before_vault: false,
     };
     let result = super::apply(&executable, subc, options, &mut Report::default(), applying).await;
     if let Err(error) = &result {

@@ -3,7 +3,7 @@
 
 use std::io::{self, IsTerminal as _, Write};
 
-use subc_core::setup::presentation::rough_size;
+use subc_core::setup::{presentation::rough_size, BackupProgress};
 
 /// One line that is written over again, or only its first form where stdout
 /// isn't a terminal.
@@ -82,19 +82,80 @@ impl<W: Write> Downloads<W> {
 
     /// What the terminal shows is never worth failing an update for.
     fn show(&mut self, text: String) {
-        if text == self.shown {
-            return;
-        }
-        let start = if self.shown.is_empty() { "" } else { "\r" };
-        // Spaces cover what a longer text left behind.
-        let _ = write!(self.out, "{start}{text:<width$}", width = self.shown.len());
-        let _ = self.out.flush();
-        self.shown = text;
+        overwrite(&mut self.out, &mut self.shown, text);
     }
 
     fn end_line(&mut self) {
         let _ = writeln!(self.out);
     }
+}
+
+pub(super) struct Backup {
+    out: io::Stdout,
+    terminal: bool,
+    shown: String,
+    started: bool,
+}
+
+impl Backup {
+    pub(super) fn at_stdout() -> Self {
+        let out = io::stdout();
+        Self {
+            terminal: out.is_terminal(),
+            out,
+            shown: String::new(),
+            started: false,
+        }
+    }
+
+    pub(super) fn progress(&mut self, progress: BackupProgress) {
+        let total = rough_size(progress.total_bytes);
+        if let Some(elapsed_ms) = progress.elapsed_ms {
+            let seconds = elapsed_ms as f64 / 1000.0;
+            let text = format!("Saved a backup of {total} in {seconds:.1} s.");
+            if self.terminal {
+                overwrite(&mut self.out, &mut self.shown, text);
+                let _ = writeln!(self.out);
+                self.shown.clear();
+            } else {
+                let _ = writeln!(self.out, "{text}");
+            }
+        } else if self.terminal {
+            let done = rough_size(progress.done_bytes);
+            let part = progress.component.map_or("", |component| {
+                component.display_name().unwrap_or(component.label())
+            });
+            let text = if part.is_empty() {
+                format!("Saving a backup: {done} of {total}.")
+            } else {
+                format!("Saving a backup: {done} of {total} ({part}).")
+            };
+            overwrite(&mut self.out, &mut self.shown, text);
+        } else if !self.started {
+            let _ = writeln!(self.out, "Saving a backup of {total}.");
+            let _ = self.out.flush();
+        }
+        self.started = true;
+    }
+}
+
+impl Drop for Backup {
+    fn drop(&mut self) {
+        if !self.shown.is_empty() {
+            let _ = writeln!(self.out);
+        }
+    }
+}
+
+fn overwrite(out: &mut impl Write, shown: &mut String, text: String) {
+    if text == *shown {
+        return;
+    }
+    let start = if shown.is_empty() { "" } else { "\r" };
+    // Spaces cover what a longer text left behind.
+    let _ = write!(out, "{start}{text:<width$}", width = shown.len());
+    let _ = out.flush();
+    *shown = text;
 }
 
 #[cfg(test)]

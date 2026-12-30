@@ -388,6 +388,7 @@ impl Staging<'_> {
         bundle: bool,
         binary: bool,
         run: Option<&crate::setup::update_run::UpdateRun>,
+        progress: Option<&crate::setup::backup_file_progress::FileProgress<'_, '_>>,
     ) -> Result<(), String> {
         if let Some(run) = run {
             run.check_stop()?;
@@ -405,11 +406,14 @@ impl Staging<'_> {
         durable::ensure_dir(&self.temp, &self.temp.join("saved"))?;
         let name = format!("saved/.before-{}", self.before.len());
         let copy = self.temp.join(&name);
-        let digest = if bundle {
-            content::bundle_copy_checked_for_run(&target, &copy, run)?
-        } else {
-            content::copy_checked_for_run(&target, &copy, run)?
-        };
+        let digest =
+            crate::setup::backup_file_progress::FileProgress::watch(progress, &copy, || {
+                if bundle {
+                    content::bundle_copy_checked_for_run(&target, &copy, run)
+                } else {
+                    content::copy_checked_for_run(&target, &copy, run)
+                }
+            })?;
         self.before.insert(
             target,
             SavedBefore {

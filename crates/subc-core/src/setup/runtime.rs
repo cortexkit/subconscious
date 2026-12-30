@@ -1155,6 +1155,23 @@ fn service_live<R: CommandRunner>(
     })
 }
 
+const UNRECOGNIZED_DEFINITION: &str = "unrecognized or user-edited contents";
+const EDITED_DEFINITION: &str = "user-edited contents differ from setup's recorded definition";
+const EDITED_TASK: &str = "(user-edited task)";
+
+pub(super) fn definition_was_edited(paths: &RuntimePaths, reason: &str) -> bool {
+    reason
+        .strip_prefix(&format!(
+            "service definition {}: ",
+            paths.definition.display()
+        ))
+        .and_then(|reason| reason.strip_suffix("; nothing will be overwritten"))
+        .is_some_and(|reason| {
+            matches!(reason, UNRECOGNIZED_DEFINITION | EDITED_DEFINITION)
+                || reason.ends_with(EDITED_TASK)
+        })
+}
+
 /// Compare only parsed values; a legacy inventory row is trusted only when its
 /// contents match a previously generated template for this path and account.
 pub fn definition_state<R: CommandRunner>(
@@ -1215,12 +1232,10 @@ pub fn definition_state<R: CommandRunner>(
     };
     let current = fs::read_to_string(&paths.definition).map_err(|e| e.to_string())?;
     let Ok(parsed) = canonical(platform, &current) else {
-        return Ok(refusal("unrecognized or user-edited contents"));
+        return Ok(refusal(UNRECOGNIZED_DEFINITION));
     };
     if !definition_trusted(platform, paths, entry, &current) {
-        return Ok(refusal(
-            "user-edited contents differ from setup's recorded definition",
-        ));
+        return Ok(refusal(EDITED_DEFINITION));
     }
     let desired = desired_definition_checked(platform, paths)?;
     #[cfg(feature = "test-support")]
@@ -1283,7 +1298,7 @@ pub fn definition_state<R: CommandRunner>(
             windows_task_difference(&current, &result.stdout, &[&current_windows_user()?])?
         {
             return Ok(refusal(&format!(
-                "installed task differs at {field} (user-edited task)"
+                "installed task differs at {field} {EDITED_TASK}"
             )));
         }
     }

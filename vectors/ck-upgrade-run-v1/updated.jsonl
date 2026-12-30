@@ -15,19 +15,22 @@
 {"can_stop":true,"component":"alfonso-desktop","done_bytes":0,"schema":"ck.setup.event/v1","seq":15,"state":"working","text":"downloading","total_bytes":62914560,"type":"part"}
 {"can_stop":true,"component":"alfonso-desktop","done_bytes":31457280,"schema":"ck.setup.event/v1","seq":16,"state":"working","text":"downloading","total_bytes":62914560,"type":"part"}
 {"can_stop":true,"component":"alfonso-desktop","done_bytes":62914560,"schema":"ck.setup.event/v1","seq":17,"state":"working","text":"downloading","total_bytes":62914560,"type":"part"}
-{"can_stop":true,"phase":"backup","schema":"ck.setup.event/v1","seq":18,"text":"Saving a backup.","type":"phase"}
-{"can_stop":false,"phase":"install","schema":"ck.setup.event/v1","seq":19,"text":"Installing.","type":"phase"}
-{"can_stop":false,"component":"core","done_bytes":null,"schema":"ck.setup.event/v1","seq":20,"state":"working","text":"installing","total_bytes":null,"type":"part"}
-{"can_stop":false,"phase":"restart","schema":"ck.setup.event/v1","seq":21,"text":"CortexKit restarts now. Your chats wait until it's back.","type":"phase"}
-{"can_stop":false,"component":"core","schema":"ck.setup.event/v1","seq":22,"state":"done","text":"updated","type":"part"}
-{"can_stop":false,"phase":"install","schema":"ck.setup.event/v1","seq":23,"text":"Installing.","type":"phase"}
-{"can_stop":false,"component":"mc","done_bytes":null,"schema":"ck.setup.event/v1","seq":24,"state":"working","text":"installing","total_bytes":null,"type":"part"}
-{"can_stop":false,"component":"mc","done_bytes":null,"schema":"ck.setup.event/v1","seq":25,"state":"working","text":"restarting","total_bytes":null,"type":"part"}
-{"can_stop":false,"component":"mc","schema":"ck.setup.event/v1","seq":26,"state":"done","text":"updated","type":"part"}
-{"can_stop":false,"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":27,"state":"working","text":"installing","total_bytes":null,"type":"part"}
-{"can_stop":false,"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":28,"state":"working","text":"restarting","total_bytes":null,"type":"part"}
-{"can_stop":false,"phase":"check","schema":"ck.setup.event/v1","seq":29,"text":"Checking that every part works.","type":"phase"}
-{"can_stop":false,"component":"claustrum","schema":"ck.setup.event/v1","seq":30,"state":"done","text":"updated","type":"part"}
-{"can_stop":false,"component":"alfonso-desktop","schema":"ck.setup.event/v1","seq":31,"state":"done","text":"ready; installed as soon as you close Alfonso","type":"part"}
-{"can_stop":false,"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":32,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
-{"at_ms":1797955200000,"can_stop":false,"exit_code":0,"schema":"ck.setup.event/v1","seq":33,"type":"end","upgrade":{"app":{"state":"waiting","version":"0.2.0"},"result":"updated","undo":{"available_until_ms":1798041600000,"update_id":"20261222-160000-1a2b"}}}
+{"can_stop":true,"component":"core","done_bytes":0,"phase":"backup","schema":"ck.setup.event/v1","seq":18,"text":"Saving a backup.","total_bytes":120000000,"type":"phase"}
+{"can_stop":true,"component":"claustrum","done_bytes":64000000,"phase":"backup","schema":"ck.setup.event/v1","seq":19,"text":"Saving a backup.","total_bytes":120000000,"type":"phase"}
+{"can_stop":false,"schema":"ck.setup.event/v1","seq":20,"type":"can_stop"}
+{"can_stop":false,"done_bytes":120000000,"elapsed_ms":4300,"phase":"backup","schema":"ck.setup.event/v1","seq":21,"text":"Saving a backup.","total_bytes":120000000,"type":"phase"}
+{"can_stop":false,"phase":"install","schema":"ck.setup.event/v1","seq":22,"text":"Installing.","type":"phase"}
+{"can_stop":false,"component":"core","done_bytes":null,"schema":"ck.setup.event/v1","seq":23,"state":"working","text":"installing","total_bytes":null,"type":"part"}
+{"can_stop":false,"phase":"restart","schema":"ck.setup.event/v1","seq":24,"text":"CortexKit restarts now. Your chats wait until it's back.","type":"phase"}
+{"can_stop":false,"component":"core","schema":"ck.setup.event/v1","seq":25,"state":"done","text":"updated","type":"part"}
+{"can_stop":false,"phase":"install","schema":"ck.setup.event/v1","seq":26,"text":"Installing.","type":"phase"}
+{"can_stop":false,"component":"mc","done_bytes":null,"schema":"ck.setup.event/v1","seq":27,"state":"working","text":"installing","total_bytes":null,"type":"part"}
+{"can_stop":false,"component":"mc","done_bytes":null,"schema":"ck.setup.event/v1","seq":28,"state":"working","text":"restarting","total_bytes":null,"type":"part"}
+{"can_stop":false,"component":"mc","schema":"ck.setup.event/v1","seq":29,"state":"done","text":"updated","type":"part"}
+{"can_stop":false,"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":30,"state":"working","text":"installing","total_bytes":null,"type":"part"}
+{"can_stop":false,"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":31,"state":"working","text":"restarting","total_bytes":null,"type":"part"}
+{"can_stop":false,"phase":"check","schema":"ck.setup.event/v1","seq":32,"text":"Checking that every part works.","type":"phase"}
+{"can_stop":false,"component":"claustrum","schema":"ck.setup.event/v1","seq":33,"state":"done","text":"updated","type":"part"}
+{"can_stop":false,"component":"alfonso-desktop","schema":"ck.setup.event/v1","seq":34,"state":"done","text":"ready; installed as soon as you close Alfonso","type":"part"}
+{"can_stop":false,"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":35,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
+{"at_ms":1797955200000,"can_stop":false,"exit_code":0,"schema":"ck.setup.event/v1","seq":36,"type":"end","upgrade":{"app":{"state":"waiting","version":"0.2.0"},"result":"updated","undo":{"available_until_ms":1798041600000,"update_id":"20261222-160000-1a2b"}}}

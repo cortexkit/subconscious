@@ -578,6 +578,73 @@ fn upgrade_run_leaves_ck_old_when_the_second_question_gets_no_yes() {
     service.assert_module(OLD_MODULE, &said);
 }
 
+#[test]
+fn edited_service_definition_refuses_before_download_or_approval() {
+    let service = Service::start("approve\n", "approve\n");
+    let index = service_release(&module(NEW_MODULE), 1);
+    let preview = service.json(&index, &["--json", "upgrade", "--dry-run"]);
+    let digest = preview["plan"]["digest"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{preview}"));
+    let path = runtime_definition(&service.install.fixture.home);
+    let edited = fs::read_to_string(&path)
+        .unwrap()
+        .replace("Restart=on-failure", "Restart=always");
+    assert!(edited.contains("Restart=always"));
+    fs::write(&path, &edited).unwrap();
+    let manifest = service.install.root.join("installer-manifest.json");
+    let before = fs::read(&manifest).unwrap();
+
+    let output = service
+        .command(&index, &["upgrade", "--backup"])
+        .output()
+        .unwrap();
+    assert_exit(&output, 1);
+    let sentence = format!("Somebody changed the CortexKit service definition: {}. Nothing was changed. No update files were downloaded.", path.display());
+    assert!(text(&output.stdout).contains(&sentence), "{output:?}");
+    let output = service
+        .command(
+            &index,
+            &["upgrade", "--stream", "--plan", digest, "--backup"],
+        )
+        .output()
+        .unwrap();
+    assert_exit(&output, 2);
+    let said = lines(&output.stdout);
+    assert_eq!(
+        error_codes(&said),
+        ["service_definition_edited"],
+        "{said:?}"
+    );
+    assert!(
+        said.iter().any(|line| line["sentence"]
+            .as_str()
+            .is_some_and(|text| text.starts_with(&sentence))),
+        "{said:?}"
+    );
+    assert!(phases(&said).is_empty(), "{said:?}");
+
+    let requests = index.requests.lock().unwrap();
+    assert!(
+        requests.iter().all(|request| request == "/index.json"),
+        "{requests:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(service.folder.join("answers")).unwrap(),
+        "approve\n"
+    );
+    assert_eq!(fs::read(&manifest).unwrap(), before);
+    assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+    let updates = fs::read_dir(service.install.root.join("updates")).unwrap();
+    for update in updates
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
+    {
+        let run = lines(&fs::read(update.path()).unwrap());
+        assert!(run.iter().all(|line| line["type"] != "prompt"), "{run:?}");
+    }
+}
+
 /// The new version of the module changes its database and then ends. The old one
 /// runs again only where it finds the data that it knows.
 #[test]

@@ -10,6 +10,10 @@ use subc_core::window::{
 #[path = "upgrade_contract/menu_lifecycle.rs"]
 mod menu_lifecycle;
 
+#[cfg(target_os = "linux")]
+#[path = "upgrade_contract/next_ck.rs"]
+mod next_ck;
+
 fn json_report(output: &Output, expected: Value) {
     // Parsing the whole stream rejects a second object or any progress text.
     let actual: Value = serde_json::from_slice(&output.stdout)

@@ -19,14 +19,14 @@ use std::{
 use ck_ui::setup::{Checklist, ChecklistRow, Mark, Question, Row, SetupScreen, SetupView, Tone};
 
 use super::{
-    listen, part_name,
+    incomplete_parts, listen, part_name,
     render::{
-        any_failed, ask_checklist, command_block, details_line, header_line, plain_part_line,
-        rough_size, settings_line, summary_done_line, unicode_supported, working_text, PlanRows,
+        ask_checklist, command_block, details_line, header_line, plain_part_line, rough_size,
+        settings_line, summary_done_line, unicode_supported, working_text, PlanRows,
         NOTHING_CHANGED,
     },
-    summary_count, EventScope, PartState, SetupEvent, SetupEventSink, SetupLog, SetupPart,
-    TerminalSession, MODEL_DOWNLOAD_CONTINUES,
+    summary_count, unsettled_part, EventScope, PartState, SetupEvent, SetupEventSink, SetupLog,
+    SetupPart, TerminalSession, MODEL_DOWNLOAD_CONTINUES,
 };
 use crate::setup::{
     model::Component,
@@ -487,6 +487,13 @@ impl ScreenRenderer {
         summary_count(&self.parts, &self.states, self.choosing, self.removing)
     }
 
+    fn summary_incomplete(&self) -> bool {
+        matches!(self.finished, Some(Finished::Summary { .. }))
+            && (self.unfinished
+                || self.health_unknown
+                || incomplete_parts(&self.parts, &self.states, self.choosing))
+    }
+
     /// The summary panel's lines: how many parts are healthy, each limited
     /// or failed part with its reason, the settings file, and the log.
     fn summary(&self) -> Option<Vec<(String, Tone)>> {
@@ -504,7 +511,7 @@ impl ScreenRenderer {
                 let mut lines = Vec::new();
                 if !self.health_unknown {
                     let (healthy, total) = self.summary_count();
-                    let failed = self.unfinished || any_failed(self.states.values());
+                    let failed = self.summary_incomplete();
                     let tone = if failed {
                         Tone::Bad
                     } else if healthy == total {
@@ -528,7 +535,11 @@ impl ScreenRenderer {
                         Some(PartState::Failed { reason }) => {
                             lines.push((format!("{}: {reason}", part.name), Tone::Bad))
                         }
-                        _ => {}
+                        state => {
+                            if let Some(line) = unsettled_part(part, state, self.choosing) {
+                                lines.push((line, Tone::Bad));
+                            }
+                        }
                     }
                 }
                 lines.extend(
@@ -568,14 +579,17 @@ impl ScreenRenderer {
                 if !self.health_unknown {
                     summary.push(summary_done_line(
                         self.summary_count(),
-                        self.unfinished || any_failed(self.states.values()),
+                        self.summary_incomplete(),
                         self.removing,
                         self.choosing,
                     ));
                 }
                 for part in &self.parts {
-                    if matches!(
-                        self.states.get(&part.component),
+                    let state = self.states.get(&part.component);
+                    if let Some(line) = unsettled_part(part, state, self.choosing) {
+                        summary.push(line);
+                    } else if matches!(
+                        state,
                         Some(
                             PartState::Skipped { .. }
                                 | PartState::Limited { .. }
@@ -864,6 +878,17 @@ pub enum SetupSession {
 }
 
 impl SetupSession {
+    /// A rendered summary names work that didn't finish, even if the apply
+    /// call itself returned successfully.
+    #[doc(hidden)]
+    pub fn summary_incomplete(&self) -> bool {
+        match self {
+            Self::Plain(plain) => plain.summary_incomplete(),
+            Self::Screen(screen) => lock(&screen.shared.renderer).summary_incomplete(),
+            Self::Stream(stream) => stream.summary_incomplete(),
+        }
+    }
+
     #[doc(hidden)]
     pub fn start_choice_terminal(verbose: bool, full_screen: bool) -> Result<Self, String> {
         Self::start_terminal(verbose, full_screen, true)

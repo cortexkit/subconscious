@@ -153,6 +153,7 @@ impl ChoiceApply<'_> {
 
 #[derive(Default)]
 struct ComponentSteps {
+    app_kept: bool,
     message_hub_change: Option<config::ConfigChange>,
     message_grants_changed: bool,
     component_grants_changed: bool,
@@ -1100,13 +1101,11 @@ impl SetupBackend {
                 .assets
                 .into_iter()
                 .filter_map(|(binary, bytes)| {
-                    let destination = self
-                        .paths
-                        .binary_home
-                        .join(components::platform_binary(binary));
-                    // An installed engine gets only its program for NVIDIA cards.
-                    let kept = (component == Component::Synapse
-                        || components::is_new_component_module(component, binary))
+                    let destination =
+                        components::desired_binary_path(&self.paths.binary_home, binary);
+                    // The app checks whether it can be opened before it decides
+                    // to keep a file. Other parts keep the files Setup owns.
+                    let kept = component != Component::AlfonsoDesktop
                         && destination.is_file()
                         && owns_binary(&self.inventory, &destination);
                     (!kept).then_some(bytes)
@@ -1163,6 +1162,7 @@ impl SetupBackend {
         if let Some(report) = &self.uninstall_report {
             super::presentation::done(component, report.part_result(component));
         } else if !self.show_limit(component) {
+            super::presentation::log(format!("{}: finished the setup steps.", component.label()));
             super::presentation::done(
                 component,
                 super::presentation::done_phrase(component, operations),
@@ -1174,6 +1174,10 @@ impl SetupBackend {
     #[doc(hidden)]
     pub fn complete_unchanged_part(&mut self, component: Component) {
         if !self.show_limit(component) {
+            super::presentation::log(format!(
+                "{}: checked and kept the existing part.",
+                component.label()
+            ));
             super::presentation::done(component, super::presentation::ALREADY_CURRENT);
         }
         self.active_part = None;
@@ -1738,7 +1742,9 @@ impl SetupBackend {
                 || steps.plexus_maintenance_changed
         });
         let changed = !maintenance_only || maintenance_changed || completed;
-        println!("{}", if changed { "Done." } else { "Nothing changed." });
+        if !self.unfinished {
+            println!("{}", if changed { "Done." } else { "Nothing changed." });
+        }
         let removal_only = plan
             .operations
             .iter()
@@ -2632,6 +2638,18 @@ impl SetupBackend {
             (true, None) => Want::ListedAndDownload,
         };
         match desktop::install(&mut self.artifacts, &mut self.inventory, want)? {
+            Installed::Kept(damaged_companion) => {
+                self.component_steps
+                    .entry(Component::AlfonsoDesktop)
+                    .or_default()
+                    .app_kept = true;
+                if let Some(companion) = damaged_companion {
+                    self.presentation_limits.insert(Component::AlfonsoDesktop, (
+                        format!("Alfonso was kept, but {companion} is missing or changed. Run ck upgrade to install a complete version."),
+                        Some("Alfonso was kept, but one of its companion programs is missing or changed. Update CortexKit in Alfonso to install a complete version."),
+                    ));
+                }
+            }
             Installed::InPlace(None) => self.installed_app = kept,
             Installed::InPlace(placed) => {
                 if want != Want::Intact || self.artifacts.expected_bootstrap_archive().is_some() {

@@ -701,8 +701,23 @@ impl SetupBackend {
         }
         self.keep_first_app();
         if component == Component::AlfonsoDesktop && self.finish_continued_app() {
-            super::super::presentation::done(component, "not changed");
+            if self.continues_first_install {
+                super::super::presentation::done(component, "not changed");
+            } else {
+                super::super::presentation::failed(
+                    component,
+                    "Close Alfonso, then run ck setup alfonso-desktop again.",
+                );
+                self.unfinished = true;
+            }
             self.active_part = None;
+            return self.continues_first_install;
+        } else if self
+            .component_steps
+            .get(&component)
+            .is_some_and(|steps| steps.app_kept)
+        {
+            self.complete_unchanged_part(component);
         } else {
             // Uninstalling is one step for all parts, and each has a row of its own.
             for operation in operations {

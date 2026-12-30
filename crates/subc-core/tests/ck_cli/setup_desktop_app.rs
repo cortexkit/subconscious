@@ -428,6 +428,73 @@ fn setup_desktop_app_is_placed_repaired_left_by_upgrade_and_removed() {
     assert!(!icon_path(&fixture).parent().unwrap().exists());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_desktop_app_repairs_bytes_named_only_by_its_receipt() {
+    let fixture = SetupFixture::installed("desktop-app-receipt-only");
+    let index = app_index();
+    assert_exit(&run(&fixture, &index, &["setup", APP]), 0);
+    let main = app_folder(&fixture).join(APP);
+    let from_release = fs::read(&main).unwrap();
+    let changed = b"A local build that no signed list or trusted-build record names";
+    fs::write(&main, changed).unwrap();
+    let receipt_path = fixture.data_home.join("cortexkit/installer-manifest.json");
+    let mut receipt: Value = serde_json::from_slice(&fs::read(&receipt_path).unwrap()).unwrap();
+    let row = receipt["mutations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["path"].as_str().map(Path::new) == Some(main.as_path()))
+        .unwrap();
+    row["sha256"] = json!(sha256_hex(changed));
+    fs::write(receipt_path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+
+    let output = run(&fixture, &index, &["setup", APP]);
+    assert_exit(&output, 0);
+    assert!(text(&output.stdout).contains("parts are installed and healthy"));
+    assert_eq!(
+        fs::read(main).unwrap(),
+        from_release,
+        "Setup kept an app that app.open would refuse"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_desktop_app_keeps_an_admitted_older_release_with_a_damaged_companion() {
+    let fixture = SetupFixture::installed("desktop-app-older-companion");
+    assert_exit(&run(&fixture, &app_index(), &["setup", APP]), 0);
+    let main = app_folder(&fixture).join(APP);
+    let from_release = fs::read(&main).unwrap();
+    fs::write(app_folder(&fixture).join("alfonso-desktop-pdf"), b"damaged").unwrap();
+    let newer = serve_signed_index(|base| {
+        let version = "1.2.4";
+        let archive = app_archive_of(version, None);
+        let (mut document, mut assets) = setup_index(base, None);
+        add_app_version(&mut document, &mut assets, base, &archive, version);
+        (document, assets)
+    });
+
+    let output = run(&fixture, &newer, &["setup", APP]);
+    assert_exit(&output, 0);
+    let stdout = text(&output.stdout);
+    assert!(
+        stdout.contains("alfonso-desktop-pdf is missing or changed"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Run ck upgrade to install a complete version"),
+        "{stdout}"
+    );
+    assert_eq!(fs::read(main).unwrap(), from_release);
+    assert!(!newer
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|path| path == "/alfonso.zip"));
+}
+
 #[test]
 fn setup_uninstall_names_the_changed_alfonso_app_in_the_summary() {
     let fixture = SetupFixture::installed("desktop-app-uninstall-kept");

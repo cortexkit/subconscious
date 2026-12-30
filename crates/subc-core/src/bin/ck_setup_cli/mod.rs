@@ -240,6 +240,12 @@ async fn setup_command_inner(
             ..Default::default()
         });
     };
+    let result = if matches!(result, Ok(SetupCompletion::Completed)) && session.summary_incomplete()
+    {
+        Err(CkError::RenderedExit { exit_code: 1 })
+    } else {
+        result
+    };
     // The screen shows an error until it closes; ck prints it afterwards.
     let error = match &result {
         Ok(_) | Err(CkError::RenderedExit { .. }) => None,
@@ -949,6 +955,7 @@ async fn run_setup(
             }
             .await;
             if let Err(error) = recovery_result {
+                presentation::emit(SetupEvent::Unfinished);
                 presentation::emit(SetupEvent::Summary { settings_path });
                 return Err(recovery_error(&recovery, error));
             }
@@ -984,6 +991,9 @@ async fn run_setup(
                 stdin_terminal && stdout_terminal && !json,
             )
             .await?;
+        }
+        if !request.dry_run {
+            newer_parts::note_service_update(&observed);
         }
         presentation::emit(SetupEvent::Summary { settings_path });
         return session
@@ -1128,6 +1138,7 @@ async fn run_setup(
             return Ok(SetupCompletion::FreshStart);
         }
         session.freeze();
+        presentation::emit(SetupEvent::Unfinished);
         presentation::emit(SetupEvent::Summary { settings_path });
         session.check().map_err(CkError::Message)?;
         return Err(CkError::RenderedExit {
@@ -1214,6 +1225,7 @@ async fn run_setup(
         && !recovered_before_join
     {
         if let Err(error) = recovery.after_join() {
+            presentation::emit(SetupEvent::Unfinished);
             presentation::emit(SetupEvent::Summary { settings_path });
             return Err(recovery_error(&recovery, error));
         }
@@ -1251,6 +1263,9 @@ async fn run_setup(
             stdin_terminal && stdout_terminal && !json,
         )
         .await?;
+    }
+    if !request.uninstall {
+        newer_parts::note_service_update(&observed);
     }
     presentation::emit(SetupEvent::Summary { settings_path });
     session

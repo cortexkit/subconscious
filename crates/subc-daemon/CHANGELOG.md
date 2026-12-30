@@ -2,6 +2,7 @@
 
 ## 0.84.1
 
+- Setup uses the same executable check as `ck app open` to decide whether to keep the installed Alfonso, without opening it.
 - `restore.active` names in `half_placed` the modules whose data a restore has begun to replace and not finished, also after a stopped restore.
 - When a supervised part is not ready and reports failing health, route opens tell callers to stop retrying and show the part's health summary if it has one that the service can relay.
 - A module that starts just after another connection registers the same name keeps its own channel. It can register once that name is free.

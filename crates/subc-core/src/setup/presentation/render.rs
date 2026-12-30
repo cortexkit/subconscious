@@ -12,8 +12,8 @@ use std::{
 };
 
 use super::{
-    is_listening, listen, log, summary_count, waiting::log_command, EventScope, PartState,
-    SetupEvent, SetupEventSink, SetupPart,
+    incomplete_parts, is_listening, listen, log, summary_count, unsettled_part,
+    waiting::log_command, EventScope, PartState, SetupEvent, SetupEventSink, SetupPart,
 };
 use crate::setup::{model::Component, runtime::MACOS_DESKTOP_SIGN_IN, start_failure};
 use ck_ui::setup::{Checklist, PasswordAnswer, PasswordForm, Question};
@@ -124,6 +124,7 @@ pub struct TerminalRenderer<W: Write> {
     summary_notes: Vec<String>,
     unfinished: bool,
     health_unknown: bool,
+    summary_incomplete: bool,
     details_shown: bool,
     last_prompt: Option<String>,
     error: Option<(io::ErrorKind, String)>,
@@ -155,6 +156,7 @@ impl<W: Write> TerminalRenderer<W> {
             summary_notes: Vec::new(),
             unfinished: false,
             health_unknown: false,
+            summary_incomplete: false,
             details_shown: false,
             last_prompt: None,
             error: None,
@@ -421,12 +423,15 @@ impl<W: Write> TerminalRenderer<W> {
             return self.nothing_changed();
         }
         self.freeze();
+        self.summary_incomplete = self.unfinished
+            || self.health_unknown
+            || incomplete_parts(&self.parts, &self.states, self.choosing);
         writeln!(self.out)?;
         self.epilogue.push(String::new());
         if !self.health_unknown {
             let line = summary_done_line(
                 summary_count(&self.parts, &self.states, self.choosing, self.removing),
-                self.unfinished || any_failed(self.states.values()),
+                self.summary_incomplete,
                 self.removing,
                 self.choosing,
             );
@@ -435,6 +440,10 @@ impl<W: Write> TerminalRenderer<W> {
         }
         for part in &self.parts {
             let state = self.states.get(&part.component);
+            if let Some(line) = unsettled_part(part, state, self.choosing) {
+                writeln!(self.out, "{line}")?;
+                self.epilogue.push(line);
+            }
             if matches!(
                 state,
                 Some(
@@ -840,12 +849,6 @@ pub(super) fn summary_done_line(
     format!("{outcome} {healthy} of {total} {what}.")
 }
 
-pub(super) fn any_failed<'a>(states: impl IntoIterator<Item = &'a PartState>) -> bool {
-    states
-        .into_iter()
-        .any(|state| matches!(state, PartState::Failed { .. }))
-}
-
 /// A sentence and the command that it announces, with a blank line around each, so
 /// that the command can be copied whole.
 #[doc(hidden)]
@@ -1125,6 +1128,13 @@ impl TerminalSession {
             .lock()
             .expect("setup renderer lock poisoned")
             .check()
+    }
+
+    pub(super) fn summary_incomplete(&self) -> bool {
+        self.renderer
+            .lock()
+            .expect("setup renderer lock poisoned")
+            .summary_incomplete
     }
 }
 
@@ -1422,12 +1432,21 @@ mod tests {
         for unfinished in [false, true] {
             let scratch = ScratchDir::new("setup-render-unfinished");
             let mut renderer = renderer(&scratch, false);
+            let parts = parts();
             renderer.handle(SetupEvent::Started {
-                parts: parts(),
+                parts: parts.clone(),
                 total_download_bytes: 0,
                 dry_run: false,
                 removing: false,
             });
+            for part in parts {
+                renderer.handle(SetupEvent::Part {
+                    component: part.component,
+                    state: PartState::Done {
+                        result: "already current".into(),
+                    },
+                });
+            }
             if unfinished {
                 renderer.handle(SetupEvent::Unfinished);
             }

@@ -101,21 +101,63 @@ fn summary_count(
     removing: bool,
 ) -> (usize, usize) {
     if !choosing {
-        let healthy = states
-            .values()
-            .filter(|state| {
-                matches!(state, PartState::Done { result } if !removing || result == REMOVED)
+        let healthy = parts
+            .iter()
+            .filter(|part| {
+                let state = states.get(&part.component);
+                matches!(state, Some(PartState::Done { result }) if !removing || result == REMOVED)
+                    // Model downloads are offered only after the engine has been checked.
+                    || !removing && matches!(state, Some(PartState::ModelDownload { .. }))
             })
             .count();
         return (healthy, parts.len());
     }
     parts
         .iter()
-        .filter(|part| matches!(part.action, "install" | "update" | "remove"))
+        .filter(|part| choice_change(part))
         .fold((0, 0), |(healthy, total), part| {
             let done = matches!(states.get(&part.component), Some(PartState::Done { .. }));
             (healthy + usize::from(done), total + 1)
         })
+}
+
+fn choice_change(part: &SetupPart) -> bool {
+    matches!(part.action, "install" | "update" | "remove")
+}
+
+fn unsettled_reason(
+    part: &SetupPart,
+    state: Option<&PartState>,
+    choosing: bool,
+) -> Option<&'static str> {
+    if choosing && !choice_change(part) {
+        return None;
+    }
+    match state {
+        None | Some(PartState::Waiting) => Some("Setup did not reach this part."),
+        Some(PartState::Working { .. }) => Some("Setup did not finish this part."),
+        _ => None,
+    }
+}
+
+fn unsettled_part(part: &SetupPart, state: Option<&PartState>, choosing: bool) -> Option<String> {
+    let problem = unsettled_reason(part, state, choosing)?;
+    Some(format!(
+        "{}: {problem} See the log, then try again.",
+        part.name
+    ))
+}
+
+fn incomplete_parts(
+    parts: &[SetupPart],
+    states: &BTreeMap<Component, PartState>,
+    choosing: bool,
+) -> bool {
+    parts.iter().any(|part| {
+        let state = states.get(&part.component);
+        matches!(state, Some(PartState::Failed { .. }))
+            || unsettled_reason(part, state, choosing).is_some()
+    })
 }
 
 pub(super) const REMOVED: &str = "removed";
@@ -865,7 +907,7 @@ pub fn working_phrase(operations: &[SetupOperation]) -> String {
         .iter()
         .any(|operation| matches!(operation, SetupOperation::InstallComponent { .. }))
     {
-        return "downloading".into();
+        return "checking program files".into();
     }
     if operations.iter().any(|operation| {
         matches!(

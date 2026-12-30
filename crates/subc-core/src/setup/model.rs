@@ -575,6 +575,18 @@ pub struct SetupObserved {
 }
 
 impl SetupObserved {
+    /// The release list Setup already read names a newer service than the one
+    /// on disk. Repairing another part doesn't update an installed service.
+    #[doc(hidden)]
+    pub fn core_update_available(&self) -> bool {
+        match (&self.available_core_version, &self.installed_core_version) {
+            (Some(available), Some(installed)) => {
+                super::planner::version_is_newer(available, installed)
+            }
+            _ => false,
+        }
+    }
+
     /// A safe host snapshot for the command surface before the installation
     /// backend supplies manifest and filesystem probes. It reads host facts
     /// but assumes no managed state rather than inferring ownership from user data.

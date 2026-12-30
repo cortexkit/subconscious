@@ -1759,16 +1759,29 @@ pub(super) fn install_component_for_target<S: ArtifactSource>(
                 display_home_path(&destination)
             ));
         }
-        if destination.is_file()
-            && OWNED_BINARY_KINDS
+        if destination.is_file() {
+            if let Some(record) = OWNED_BINARY_KINDS
                 .iter()
-                .any(|kind| inventory.owns_path(kind, &destination))
-        {
-            continue;
+                .find_map(|kind| inventory.entry_for_path(kind, &destination))
+            {
+                let digest = record["sha256"].as_str().and_then(|sha| sha.get(..12));
+                super::presentation::log(format!(
+                    "{binary}: kept the installer-owned file (receipt digest {}).",
+                    digest.unwrap_or("not recorded")
+                ));
+                continue;
+            }
         }
         if destination.exists() {
             match source.adopt_if_identical(component, binary, &destination)? {
                 Some(digests) => {
+                    super::presentation::log(format!(
+                        "{binary}: adopted the file matching the signed release ({}).",
+                        digests
+                            .binary_sha256
+                            .get(..12)
+                            .unwrap_or(&digests.binary_sha256)
+                    ));
                     record_placement(
                         component,
                         binary,
@@ -1807,6 +1820,13 @@ pub(super) fn install_component_for_target<S: ArtifactSource>(
             }
         }
         accepted?;
+        super::presentation::log(format!(
+            "{binary}: placed and checked the signed release ({}).",
+            digests
+                .binary_sha256
+                .get(..12)
+                .unwrap_or(&digests.binary_sha256)
+        ));
         record_placement(
             component,
             binary,

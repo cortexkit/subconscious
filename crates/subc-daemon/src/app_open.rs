@@ -1282,6 +1282,42 @@ fn select_verified_image<T>(
     })
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+#[doc(hidden)]
+pub struct SetupAppImage {
+    pub trusted_build: bool,
+    pub digest: String,
+}
+
+/// Verify the installed app's bytes as `app.open` would, without starting it or
+/// making a launch copy. A trusted build at another path does not vouch for the
+/// installed file.
+#[cfg(any(windows, target_os = "linux"))]
+#[doc(hidden)]
+pub fn check_setup_app_image(path: &Path) -> Result<SetupAppImage, String> {
+    check_setup_image(&OperatorAppPolicy::default(), path)
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn check_setup_image(policy: &OperatorAppPolicy, path: &Path) -> Result<SetupAppImage, String> {
+    #[cfg(windows)]
+    let open = windows_capture;
+    #[cfg(target_os = "linux")]
+    let open = linux::capture_digest;
+    let verified = select_verified_image(policy, Some(path), |candidate| {
+        let (_, digest) = open(candidate)?;
+        Ok((digest.clone(), digest))
+    })
+    .map_err(|refusal| refusal.message)?;
+    if verified.path != path {
+        return Err("the launch check chose a trusted build at a different path".into());
+    }
+    Ok(SetupAppImage {
+        trusted_build: verified.trust.is_test(),
+        digest: verified.image,
+    })
+}
+
 /// `select_verified_image` on a blocking thread: a capture reads, copies and
 /// hashes up to `MAX_APP_IMAGE_BYTES`, which must not stall the async
 /// executor.

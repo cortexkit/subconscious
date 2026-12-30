@@ -165,10 +165,10 @@ test("Windows discovery follows short names, but no link behind one", { skip: !w
   });
 });
 
+// cmd answers at once. On a busy machine, PowerShell needs longer to start than a test may take.
 function shortName(folder) {
-  const script = "(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:LONG_FOLDER).ShortPath";
-  const short = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
-    env: { ...process.env, LONG_FOLDER: folder }, encoding: "utf8",
+  const short = execFileSync("cmd.exe", ["/d", "/c", `for %I in ("${folder}") do @echo %~sI`], {
+    encoding: "utf8", windowsVerbatimArguments: true,
   }).trim();
   return short.includes("~") ? short : undefined;
 }

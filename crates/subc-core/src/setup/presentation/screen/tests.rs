@@ -612,7 +612,7 @@ fn the_summary_names_each_limited_and_failed_part_and_stays_in_the_terminal() {
                     .into(),
                 Tone::Warn
             ),
-            ("Settings were written to /settings/subc.jsonc.".into(), Tone::Quiet),
+            ("Your settings file is at /settings/subc.jsonc.".into(), Tone::Quiet),
             (details.clone(), Tone::Quiet),
         ]
     );
@@ -624,7 +624,7 @@ fn the_summary_names_each_limited_and_failed_part_and_stays_in_the_terminal() {
             "Not finished: 1 of 3 parts are installed and healthy.".into(),
             "  ✗  Model Runner (broca)                   The download failed. Check the network connection, then run ck setup again.".into(),
             "  !  Browser and Computer Use (cerebellum)  installed; run ck upgrade, then ck setup, to refresh the Chrome extension.".into(),
-            "Settings were written to /settings/subc.jsonc.".into(),
+            "Your settings file is at /settings/subc.jsonc.".into(),
             details,
         ]
     );

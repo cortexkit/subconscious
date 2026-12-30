@@ -19,4 +19,4 @@ Not finished: 1 of 4 parts are installed and healthy.
 Credential Vault (claustrum): Setup did not reach this part. See the log, then try again.
 CortexKit account: Setup did not reach this part. See the log, then try again.
   ✗  Model Runner (broca)          The download failed. Check the network connection, then run ck setup again.
-Settings were written to ~/.config/cortexkit/subc.jsonc.
+Your settings file is at ~/.config/cortexkit/subc.jsonc.

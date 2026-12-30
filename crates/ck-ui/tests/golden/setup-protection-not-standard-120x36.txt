@@ -15,7 +15,7 @@
   │  Done. 6 of 6 parts are installed and healthy.                                                                   │  
   │  Settings protection is off. Turn it on in Alfonso: Settings, Settings protection. Model Runner starts with a    │  
   │  line that somebody added by hand.                                                                               │  
-  │  Settings were written to ~/.config/cortexkit/subc.jsonc.                                                        │  
+  │  Your settings file is at ~/.config/cortexkit/subc.jsonc.                                                        │  
   │  Details: ~/.local/state/cortexkit/setup/setup-20261204T171500Z.log                                              │  
   │                                                                                                                  │  
   │  Press Enter to close                                                                                            │  

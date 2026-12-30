@@ -16,7 +16,7 @@
   │  Browser and Computer Use (cerebellum): installed; the agent browser stays off until Google Chrome is            │  
   │  installed.                                                                                                      │  
   │  Join your other computers: pair with Build box / join the hub. Run `ck setup join` to finish.                   │  
-  │  Settings were written to ~/.config/cortexkit/subc.jsonc.                                                        │  
+  │  Your settings file is at ~/.config/cortexkit/subc.jsonc.                                                        │  
   │  Details: ~/.local/state/cortexkit/setup/setup-20261204T171500Z.log                                              │  
   │                                                                                                                  │  
   │  Press Enter to close                                                                                            │  

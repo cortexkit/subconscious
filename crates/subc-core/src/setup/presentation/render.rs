@@ -883,7 +883,7 @@ pub fn command_block(line: &str, command: &str) -> String {
 
 pub(super) fn settings_line(settings_path: &Path) -> String {
     format!(
-        "Settings were written to {}.",
+        "Your settings file is at {}.",
         super::super::components::display_home_path(settings_path)
     )
 }

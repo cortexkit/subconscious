@@ -110,7 +110,7 @@ fn summary(lines: &[(&str, Tone)]) -> Option<Vec<(String, Tone)>> {
     )
 }
 
-const SETTINGS: &str = "Settings were written to ~/.config/cortexkit/subc.jsonc.";
+const SETTINGS: &str = "Your settings file is at ~/.config/cortexkit/subc.jsonc.";
 const DETAILS: &str = "Details: ~/.local/state/cortexkit/setup/setup-20261204T171500Z.log";
 const KEPT: &str = "Your chats, settings and vault stay on this computer.";
 

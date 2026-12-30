@@ -6,5 +6,5 @@ This installs CortexKit Stack (1 module, download about 20 MB).
 
 Done. 1 of 2 parts are installed and healthy.
   !  Browser and Computer Use (cerebellum)  installed; run ck upgrade, then ck setup, to refresh the Chrome extension.
-Settings were written to ~/.config/cortexkit/subc.jsonc.
+Your settings file is at ~/.config/cortexkit/subc.jsonc.
 Details: ~/.local/state/cortexkit/setup/setup-20261204T171500Z.log

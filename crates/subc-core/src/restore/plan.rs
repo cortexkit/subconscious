@@ -39,6 +39,7 @@ pub(super) trait Host {
         module: &str,
         installed: &Installed,
         how: How,
+        since_ms: Option<u64>,
     ) -> Result<HereReply, Refusal>;
     fn data_disk(&self, installed: &Installed) -> Result<Disk, Refusal>;
     fn download_disk(&self) -> Result<Disk, Refusal>;
@@ -209,6 +210,11 @@ pub(super) async fn build(
             candidates.remove(module);
         }
     }
+    // A backup of this same computer takes away what began after it. The parts' clocks and
+    // the backup's differ a little, so they also name what began in the hour before.
+    let since_ms = plan
+        .this_computer
+        .then(|| plan.backup.made_at_ms.saturating_sub(60 * 60 * 1000));
     let mut unknown = BTreeSet::new();
     let mut fonsos = BTreeSet::new();
     for module in order(&mut plan, &candidates) {
@@ -221,7 +227,7 @@ pub(super) async fn build(
         }
         candidate.row.bytes = (!bytes.unknown).then_some(bytes.known);
         candidate.row.lost_here = loss(
-            host.here(module, candidate.installed, candidate.row.how)
+            host.here(module, candidate.installed, candidate.row.how, since_ms)
                 .await?,
             module,
         )?;

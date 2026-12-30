@@ -6,7 +6,8 @@
 //! - `copier`, `keeper`, `bystander`: `ck` copies their files. They only take
 //!   the restored data over at their start.
 //! - `mover`: its own program exchanges the store while the module is stopped.
-//!   The running module answers `restore.here`, and its manifest says so.
+//!   The running module answers `restore.here` and `restore.here_since`, and its
+//!   manifest says so.
 //! - `talker`: its own program adds the data while the module runs. Only the
 //!   program can say what is here.
 //! - `engram`: stands in for Backup and Restore. It answers what `ck` asks and
@@ -373,6 +374,13 @@ impl ModuleHandler for Module {
         let reply = match self.name.as_str() {
             "engram" => self.backup(&request).await,
             "mover" if request["method"] == "restore.here" => Some(json!({"here_now": []})),
+            "mover" if request["method"] == "restore.here_since" => {
+                let since = &request["params"]["since_ms"];
+                Some(
+                    json!({"here_now": [{"what": "chats", "count": 1, "ids": ["chat-1"],
+                    "names": [format!("Begun after {since}")]}]}),
+                )
+            }
             _ => None,
         };
         match reply {
@@ -713,7 +721,9 @@ async fn serve(name: &str) {
         // As the real ones: a call on any other role wouldn't reach them.
         .provides(vec![ProviderRole::ManagementSurface {
             operations: match name {
-                "mover" => vec![operation("restore.here", ManagementOperationKind::Query)],
+                "mover" => ["restore.here", "restore.here_since"]
+                    .map(|name| operation(name, ManagementOperationKind::Query))
+                    .into(),
                 "engram" => vec![operation(
                     "engram.restore_key_try",
                     ManagementOperationKind::Mutate,

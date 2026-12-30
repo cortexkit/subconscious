@@ -227,6 +227,7 @@ struct Computer {
     free: u64,
     data_disk: u64,
     queried: RefCell<Vec<String>>,
+    since: RefCell<Vec<Option<u64>>>,
     called_settings: Cell<bool>,
 }
 
@@ -237,6 +238,7 @@ impl Computer {
             free,
             data_disk: 1,
             queried: RefCell::default(),
+            since: RefCell::default(),
             called_settings: Cell::new(false),
         }
     }
@@ -247,8 +249,15 @@ impl Host for Computer {
         self.listed
     }
 
-    async fn here(&self, module: &str, _: &Installed, _: How) -> Result<HereReply, Refusal> {
+    async fn here(
+        &self,
+        module: &str,
+        _: &Installed,
+        _: How,
+        since_ms: Option<u64>,
+    ) -> Result<HereReply, Refusal> {
         self.queried.borrow_mut().push(module.into());
+        self.since.borrow_mut().push(since_ms);
         Ok(if module == "aft" {
             HereReply::rows(vec![HereNow::named(
                 "fonsos",
@@ -333,6 +342,8 @@ async fn restore_plan_orders_checks_and_accounts_for_each_disk() {
         .unwrap();
     let plan = &preview.plan;
     assert_eq!(&*host.queried.borrow(), &["cerebellum", "aft"]);
+    // Another computer's backup takes the place of everything here, whenever it began.
+    assert_eq!(&*host.since.borrow(), &[None, None]);
     assert_eq!(plan.modules[1].entries, ["aft/store"]);
     assert_eq!(
         plan.left_out

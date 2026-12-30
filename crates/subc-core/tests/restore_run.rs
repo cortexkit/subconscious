@@ -1415,6 +1415,9 @@ async fn ck_waits_for_the_list_and_brings_back_this_computer() {
     rig.wait_for_fixture_output("ck.log", "Bring back this computer")
         .await;
     assert!(shown.0.wait().unwrap().success());
+    // An hour before the backup began.
+    let plan = fs::read_to_string(rig.root.join("ck.log")).unwrap();
+    assert!(plan.contains("Begun after 1798282800000"), "{plan}");
     let questions = rig.questions();
     assert_eq!(questions.len(), 1);
     assert!(questions[0].starts_with("Bring back this computer from its backup of "));

@@ -163,6 +163,8 @@ impl Trial {
         // Real programs start slower than the stand-ins, and this is one run.
         let mut rig = Rig::install();
         rig.patience = Some(120_000);
+        let words = from.join("claustrum/synthetic-words");
+        rig.recovery_words = words.is_file().then_some(words);
         let trial = Self { rig, from, parts };
         trial.write_real_parts();
         trial
@@ -238,7 +240,9 @@ impl Trial {
                 started.as_object_mut().unwrap().extend(own);
             }
             modules.insert(module.clone(), started);
-            if !nothing_here_yet() && part.join("here").is_dir() {
+            // The person signs in before a restore, so the vault has that much.
+            let has_data = !nothing_here_yet() || module == "claustrum";
+            if has_data && part.join("here").is_dir() {
                 copy_private(&part.join("here"), &rig.data(module));
             }
             if part.join("beside").is_dir() {
@@ -315,33 +319,6 @@ impl Trial {
             self.rig.backup_computer(id, '1');
         }
         self.all_run("after the start").await;
-    }
-
-    /// Hand the recovery key to the real vault, as `ck` does after a person typed it.
-    /// The vault asks the stand-in for Backup and Restore whether it opens the backup.
-    fn enter_recovery_key(&self) {
-        let words = self.from.join("claustrum/synthetic-words");
-        let Ok(words) = fs::File::open(words) else {
-            return;
-        };
-        let mut helper = Command::new(self.rig.program("ck-claustrum"));
-        self.rig.isolate(&mut helper);
-        let said = helper
-            .env(
-                "SUBC_CONNECTION_FILE",
-                self.rig.root.join("run/subc-connection.json"),
-            )
-            .args(["restore-key", "--stdin"])
-            .stdin(words)
-            .output()
-            .unwrap();
-        println!(
-            "$ ck-claustrum restore-key: {:?} {}{}",
-            said.status.code(),
-            String::from_utf8_lossy(&said.stdout),
-            String::from_utf8_lossy(&said.stderr)
-        );
-        assert!(said.status.success(), "the vault didn't take the key");
     }
 
     /// The state after a restore was taken back: the one from before, only the keys
@@ -520,7 +497,10 @@ async fn real_parts() {
         .rig
         .wait_for_fixture_output("fixture/log", r#""at":"one""#)
         .await;
-    trial.enter_recovery_key();
+    assert!(
+        trial.rig.give_recovery_key(),
+        "the vault didn't take the key"
+    );
     let done = trial.rig.ck(&["--backup", BACKUP]);
     trial.say_status().await;
     trial.all_run("after the restore").await;
@@ -544,7 +524,10 @@ async fn real_parts() {
         if only.as_ref().is_some_and(|only| only != module) {
             continue;
         }
-        trial.enter_recovery_key();
+        assert!(
+            trial.rig.give_recovery_key(),
+            "the vault didn't take the key"
+        );
         let begun = trial.rig.show(&["--backup", BACKUP]);
         let run = trial.rig.wait_for_step(module, Phase::Place).await;
         let Some(run) = run else {

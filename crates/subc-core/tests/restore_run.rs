@@ -93,6 +93,9 @@ struct Rig {
     case: String,
     /// How long `ck` waits for something that doesn't move, in milliseconds.
     patience: Option<u64>,
+    /// The recovery key of the backup for a real vault. It holds the key only in its
+    /// memory, so after each cut a person has to type it again.
+    recovery_words: Option<PathBuf>,
 }
 
 impl Drop for Rig {
@@ -151,6 +154,7 @@ impl Rig {
             service: None,
             case: String::new(),
             patience: None,
+            recovery_words: None,
         };
         rig.write_programs();
         rig.write_old_data();
@@ -719,6 +723,9 @@ impl Rig {
                 continue;
             }
             let id = run.map(|run| run.run.clone());
+            if !undo {
+                self.give_recovery_key();
+            }
             shown = Some(match (undo, id) {
                 (true, Some(id)) => self.show(&["--undo", &id]),
                 (true, None) => unreachable!(),
@@ -728,6 +735,32 @@ impl Rig {
             asked = true;
             idle = Instant::now();
         }
+    }
+
+    /// Hand the recovery key to a real vault, as `ck` does after a person typed it.
+    /// The vault asks the stand-in for Backup and Restore whether it opens the backup.
+    fn give_recovery_key(&self) -> bool {
+        let Some(words) = &self.recovery_words else {
+            return true;
+        };
+        let mut helper = Command::new(self.program("ck-claustrum"));
+        self.isolate(&mut helper);
+        let said = helper
+            .env(
+                "SUBC_CONNECTION_FILE",
+                self.root.join("run/subc-connection.json"),
+            )
+            .args(["restore-key", "--stdin"])
+            .stdin(fs::File::open(words).unwrap())
+            .output()
+            .unwrap();
+        println!(
+            "$ ck-claustrum restore-key: {:?} {}{}",
+            said.status.code(),
+            String::from_utf8_lossy(&said.stdout),
+            String::from_utf8_lossy(&said.stderr)
+        );
+        said.status.success()
     }
 
     /// Whether two programs that change data were ever at work together, or a

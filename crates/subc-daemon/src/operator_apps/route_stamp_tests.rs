@@ -327,11 +327,23 @@ async fn trusted_dev_desktop_confirms_declared_operation_without_bind_opt_in() {
         .cutover_candidate(module)
         .unwrap();
 
-    let bind = assert_route_admitted(
-        fixture
+    // Checking this large app can take longer than one open waits for it. A caller
+    // is then told to ask again, and so does the test.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let opened = loop {
+        let opened = fixture
             .open_route(module, &client, &target, &mut target_rx)
-            .await,
-    );
+            .await;
+        let not_yet = opened.0.first().is_some_and(|reply| {
+            serde_json::from_slice::<subc_protocol::ErrorBody>(&reply.body).is_ok_and(|error| {
+                error.code == subc_protocol::error_codes::OPERATOR_VERIFICATION_UNAVAILABLE
+            })
+        });
+        if !not_yet || std::time::Instant::now() >= deadline {
+            break opened;
+        }
+    };
+    let bind = assert_route_admitted(opened);
     assert!(bind.get("operator_app").is_none());
     let confirm = Frame::build(FrameType::Request, control_flags(), 0, 0, 3, serde_json::to_vec(&json!({
         "op": "operator.confirm", "summary": "Reset the settings", "kind": "operation", "operation": "reset",

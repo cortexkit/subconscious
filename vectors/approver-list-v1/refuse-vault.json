@@ -3,7 +3,7 @@
     "allow": true,
     "id": "16ae88b8403de2b42369857421e7ad43491657651fc1af301c8cc9a5b74a27d6",
     "op": "approver.decide",
-    "revision": "ff243fe06676289dd9d94e0bd4c4ceca5192392123b7a968be607d77682de13d"
+    "revision": "790a1254896fd63a8fa4f777f0c459ecfe2fcbd5b1405f327488e1768dd3da8d"
   },
   "response": {
     "code": "approver_cannot_allow",

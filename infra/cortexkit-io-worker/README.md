@@ -126,6 +126,11 @@ listed yet can't be installed. To publish everything at once:
 4. `npx wrangler deploy`, then `POST /releases/v1/reingest`. Every archive is
    remembered, so one run publishes the whole list.
 
+To let one release wait on the next list while the others go public, add
+`--var NEXT_ONLY:prefrontal=v0.1.14` (several with commas) to every deploy until it
+may go, too. The public list then keeps that component's version before. A value
+that names no component stops the rebuild, and the list stays as it is.
+
 ## Incremental rebuilds
 
 A verified ZIP is stored in the coordinator's Durable Object storage before the

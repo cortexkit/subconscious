@@ -95,7 +95,10 @@ pub struct UpgradeChangelog {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpgradeChangelogEntry {
     pub version: String,
-    pub changes: Vec<String>,
+    pub published_at: String,
+    pub notes: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 // Notes are optional even when a writer and a reader disagree on their shape.

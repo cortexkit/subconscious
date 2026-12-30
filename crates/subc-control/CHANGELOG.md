@@ -2,7 +2,7 @@
 
 ## 0.52.40
 
-- Update reports carry optional versioned release notes and links to a shared changelog row.
+- Update reports carry optional dated Markdown for each release and links to a shared Core notes row.
 
 ## 0.52.39
 

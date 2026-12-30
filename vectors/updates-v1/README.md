@@ -21,7 +21,7 @@ control operations.
 | `ck-app-placed.json` | The new version is installed, and `app_placement` says so. |
 | `ck-plan-digest.json`, `ck-plan-preimage.json` | A Plexus program update also refreshes the current catalog. `to` is `2.0.0`, not the index release tag `plexus-v2.0.0`. The preimage is RFC 8785 JSON without a trailing newline; its SHA-256 is the report's `plan_digest`. |
 | `ck-changelogs.json`, `daemon-changelogs.json` | Paired report and status examples checked by the daemon: two versions of notes for Core, incomplete history for another component, a shared Core reference, and a row without notes. |
-| `changelog-parse.json` | Shared Rust and TypeScript parser cases from the public Catalog changelog vectors. |
+| `notes-from-releases.json` | GitHub release bodies and their expected Markdown notes, checked by the release-list worker. |
 | `daemon-pending.json` | The `updates.status` response to `refresh: true` before the first check starts. |
 | `daemon-app-waiting.json` | The `updates.status` response after a check with `ck-app-waiting.json`. It repeats the report's `app_placement`. |
 | `daemon-watch.jsonl` | Opening snapshot, four queued changes, terminal `updates_watch_lagged`, and a fresh opening on a new correlation id. |
@@ -48,7 +48,7 @@ To regenerate from the repository root on Linux x86_64, then review the diff:
 ```sh
 UPDATE_GOLDEN=1 cargo test -p subc-core --test updates_vectors updates_ck_vectors_match_recordings
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- --exact control::updates::tests::vectors::updates_daemon_vectors_match_recordings
-(cd vectors/updates-v1 && sha256sum changelog-parse.json ck-*.json daemon-*.json daemon-*.jsonl > SHA256SUMS)
+(cd vectors/updates-v1 && sha256sum ck-*.json daemon-*.json daemon-*.jsonl notes-from-releases.json > SHA256SUMS)
 ```
 
 Set `UPDATE_CK_GOLDEN_DIR` to an existing writable directory to record the CLI

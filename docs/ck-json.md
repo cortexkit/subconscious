@@ -2258,7 +2258,8 @@ of an installation that has none.
  plan_digest:string|null,
  updates:[{id:string, name:string, from:string|null, to:string,
            finish:string, notes_url:string|null,
-           changelog?:{entries:[{version:string, changes:[string]}], earlier_missing?:true},
+           changelog?:{entries:[{version:string, published_at:string, notes:string,
+                                 truncated?:true}], earlier_missing?:true},
            changelog_in?:"core"}],
  held:[{id:string, name:string, code:string}],
  app:{installed:string|null, staged:{version:string, sha256:string,
@@ -2299,11 +2300,13 @@ and neither the repository name nor the release is `.` or `..`. Otherwise it
 is null. The check does not follow
 the link or look up whether the page exists.
 
-`changelog`, when present, lists verified plain-text notes, newest version
+`changelog`, when present, lists verified Markdown notes, newest version
 first, for `from < version <= to`. When `from` is unknown, it only lists `to`.
+Each entry has the release's RFC 3339 publication date and `truncated: true`
+when its Markdown was cut short.
 `earlier_missing: true` means the file starts after the installed version or
 the report trimmed older sections. The report retains at most ten versions per
-row and at most 384 KiB of JSON for notes across all rows. To fit, it cuts the
+row and at most 1 MiB of JSON for notes across all rows. To fit, it cuts the
 oldest sections from rows with the most notes first, then omits whole changelogs
 if necessary. It never omits an update row to make room for notes.
 `changelog_in: "core"` directs a row that shares CortexKit's release to the

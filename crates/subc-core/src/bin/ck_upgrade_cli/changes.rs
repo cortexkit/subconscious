@@ -22,31 +22,35 @@ pub(super) async fn read(
     .await
 }
 
-pub(super) fn render(notes: &UpgradeChangelog, all: bool) -> String {
-    let mut text = String::new();
-    let changes = notes
-        .entries
-        .iter()
-        .flat_map(|entry| entry.changes.iter().map(|line| (&entry.version, line)));
-    let limit = if all { usize::MAX } else { 3 };
-    let mut more = 0;
-    for (number, (version, line)) in changes.enumerate() {
-        if number < limit {
-            let _ = writeln!(
-                text,
-                "  - {}: {}",
-                terminal_safe_string(version),
-                terminal_safe_string(line)
-            );
+pub(super) fn render(
+    updates: &[CheckUpdate],
+    mut notes: BTreeMap<String, UpgradeChangelog>,
+    all: bool,
+) -> String {
+    if !all {
+        return if notes.is_empty() {
+            String::new()
         } else {
-            more += 1;
-        }
+            "What's new: ck upgrade --check --changes\n".into()
+        };
     }
-    if more > 0 {
-        let _ = writeln!(
-            text,
-            "  … and {more} more. Run `ck upgrade --check --changes`."
-        );
+    let mut text = String::new();
+    for update in updates {
+        let Some(notes) = update.notes_component.and_then(|id| notes.remove(id)) else {
+            continue;
+        };
+        let _ = writeln!(text, "{}", terminal_safe_string(update.notes_name));
+        for entry in notes.entries {
+            let version = terminal_safe_string(&entry.version);
+            if let Ok(date) = chrono::DateTime::parse_from_rfc3339(&entry.published_at) {
+                let _ = writeln!(text, "{version} ({})", date.format("%-d %B %Y"));
+            } else {
+                let _ = writeln!(text, "{version}");
+            }
+            for line in entry.notes.split('\n') {
+                let _ = writeln!(text, "  {}", terminal_safe_string(line));
+            }
+        }
     }
     text
 }
@@ -75,27 +79,31 @@ mod tests {
     }
 
     #[test]
-    fn upgrade_check_notes_are_safe_and_three_lines_unless_expanded() {
+    fn upgrade_check_notes_are_safe_markdown_and_have_one_hint_unless_expanded() {
         let notes: UpgradeChangelog = serde_json::from_value(serde_json::json!({"entries": [
-            {"version":"2.0.0", "changes":["Fix one.\u{1b}[2J", "Fix two."]},
-            {"version":"1.0.0", "changes":["Fix three.", "Fix four."]}
+            {"version":"2.0.0", "published_at":"2026-12-30T12:15:00Z", "notes":"## Fixed\n\n- **Preserve** [links](https://example.test).\u{1b}[2J"},
+            {"version":"1.0.0", "published_at":"2026-12-01T12:15:00Z", "notes":"- Keep `logs`."}
         ]}))
         .unwrap();
-        let short = render(&notes, false);
+        let updates =
+            [("core", "CortexKit"), ("insula", "Accounts")].map(|(id, name)| CheckUpdate {
+                component: id,
+                notes_component: Some(id),
+                notes_name: name,
+                target: id,
+                module_id: None,
+                from: "0.9.0".into(),
+                to: "2.0.0".into(),
+                reason: None,
+            });
+        let files = BTreeMap::from([("core".into(), notes.clone()), ("insula".into(), notes)]);
+        assert_eq!(render(&updates, BTreeMap::new(), false), "");
         assert_eq!(
-            short
-                .lines()
-                .filter(|line| line.starts_with("  - "))
-                .count(),
-            3
+            render(&updates, files.clone(), false),
+            "What's new: ck upgrade --check --changes\n"
         );
-        assert!(short.contains("  - 1.0.0: Fix three."));
-        assert!(!short.contains("Fix four."));
-        assert!(short.contains("… and 1 more. Run `ck upgrade --check --changes`."));
-        assert!(!short.contains('\u{1b}'));
-        let all = render(&notes, true);
-        assert!(all.ends_with("  - 1.0.0: Fix four.\n"));
-        assert!(!all.contains('\u{1b}'));
-        assert!(!all.contains("more"));
+        let all = render(&updates, files, true);
+        let versions = "2.0.0 (30 December 2026)\n  ## Fixed\n  \n  - **Preserve** [links](https://example.test).\\x1b[2J\n1.0.0 (1 December 2026)\n  - Keep `logs`.\n";
+        assert_eq!(all, format!("CortexKit\n{versions}Accounts\n{versions}"));
     }
 }

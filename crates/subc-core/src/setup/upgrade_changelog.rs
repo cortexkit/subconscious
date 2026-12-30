@@ -20,7 +20,7 @@ use super::{
 
 const NOTES_WINDOW: Duration = Duration::from_secs(10);
 const REPORT_SECTIONS: usize = 10;
-const REPORT_NOTES_BYTES: usize = 384 * 1024;
+const REPORT_NOTES_BYTES: usize = 1024 * 1024;
 const CORE: &str = Component::Core.label();
 
 /// Local MCP programs share the Core changelog, not the Plexus changelog.
@@ -66,17 +66,12 @@ pub async fn read<'a>(
     let declarations: BTreeMap<_, _> = index
         .components
         .iter()
-        .filter_map(|(id, entry)| {
-            Some((
-                id.as_str(),
-                (entry.version.as_deref()?, entry.changelog_asset()?),
-            ))
-        })
+        .filter_map(|(id, entry)| Some((id.as_str(), entry.changelog_asset()?)))
         .collect();
     let mut ranges: BTreeMap<_, (Option<Version>, Version)> = BTreeMap::new();
     let mut wanted = BTreeMap::new();
     for (id, from, to) in updates {
-        let Some((version, asset)) = declarations.get(id) else {
+        let Some(asset) = declarations.get(id) else {
             continue;
         };
         let Ok(to) = Version::parse(to) else { continue };
@@ -101,22 +96,20 @@ pub async fn read<'a>(
                 }
             })
             .or_insert((from, to));
-        wanted
-            .entry(asset.sha256.clone())
-            .or_insert_with(|| ((*version).to_owned(), asset.clone()));
+        wanted.entry(id.to_owned()).or_insert_with(|| asset.clone());
     }
     let cache = super::data_directory()
         .ok()
         .map(|root| root.join("update-changelogs"));
     let kept = declarations
         .values()
-        .map(|(_, asset)| asset.sha256.clone())
+        .map(|asset| asset.sha256.clone())
         .collect();
     let logs = load(wanted, cache, kept, NOTES_WINDOW, download).await;
     ranges
         .into_iter()
         .filter_map(|(id, (from, to))| {
-            let log = logs.get(&declarations.get(id)?.1.sha256)?;
+            let log = logs.get(id)?;
             let selected = log.select(from.as_ref(), &to);
             (!selected.entries.is_empty()).then(|| {
                 (
@@ -128,7 +121,9 @@ pub async fn read<'a>(
                             .into_iter()
                             .map(|section| UpgradeChangelogEntry {
                                 version: section.version.to_string(),
-                                changes: section.changes.clone(),
+                                published_at: section.published_at.clone(),
+                                notes: section.notes.clone(),
+                                truncated: section.truncated,
                             })
                             .collect(),
                     },
@@ -138,10 +133,10 @@ pub async fn read<'a>(
         .collect()
 }
 
-/// The clock is shared by all files, including fallbacks and cache reads. An
+/// The clock is shared by all files, including cache reads. An
 /// optional downloader can't keep the command open while its thread winds down.
 async fn load(
-    wanted: BTreeMap<String, (String, Asset)>,
+    wanted: BTreeMap<String, Asset>,
     cache: Option<PathBuf>,
     kept: BTreeSet<String>,
     limit: Duration,
@@ -151,14 +146,14 @@ async fn load(
     let deadline = stop.into_std();
     let (send, mut replies) = mpsc::unbounded_channel();
     let fetch = std::sync::Arc::new(fetch);
-    for (digest, (version, asset)) in wanted {
+    for (component, asset) in wanted {
         let send = send.clone();
         let cache = cache.clone();
         let fetch = fetch.clone();
         let _ = std::thread::Builder::new().spawn(move || {
-            if let Some(log) = read_one(&asset, &version, cache.as_deref(), deadline, &*fetch) {
+            if let Some(log) = read_one(&asset, &component, cache.as_deref(), deadline, &*fetch) {
                 if Instant::now() < deadline {
-                    let _ = send.send((digest, log));
+                    let _ = send.send((component, log));
                 }
             }
         });
@@ -172,15 +167,15 @@ async fn load(
         drop(send);
     }
     let mut logs = BTreeMap::new();
-    while let Ok(Some((digest, log))) = time::timeout_at(stop, replies.recv()).await {
-        logs.insert(digest, log);
+    while let Ok(Some((component, log))) = time::timeout_at(stop, replies.recv()).await {
+        logs.insert(component, log);
     }
     logs
 }
 
 fn read_one(
     asset: &Asset,
-    version: &str,
+    component: &str,
     cache: Option<&Path>,
     deadline: Instant,
     fetch: &dyn Fn(&str, Instant) -> Option<Vec<u8>>,
@@ -189,7 +184,7 @@ fn read_one(
         (bytes.len() <= MAX_BYTES
             && bytes.len() == asset.bytes
             && format!("{:x}", Sha256::digest(bytes)) == asset.sha256)
-            .then(|| changelog::parse(bytes, version).ok())
+            .then(|| changelog::parse(bytes, component).ok())
             .flatten()
     };
     let path = cache.map(|dir| dir.join(&asset.sha256));
@@ -204,26 +199,17 @@ fn read_one(
             }
         }
     }
-    for url in std::iter::once(asset.url.as_str())
-        .chain(asset.source_url.as_deref().filter(|url| *url != asset.url))
-    {
-        if Instant::now() >= deadline {
-            break;
-        }
-        let Some(bytes) = fetch(url, deadline) else {
-            continue;
-        };
-        let Some(log) = from_bytes(&bytes) else {
-            continue;
-        };
-        if let (Some(dir), Some(path)) = (cache, &path) {
-            if file_modes::ensure_owned_directory(dir, 0o700).is_ok() {
-                let _ = file_modes::write_atomic(path, &bytes, 0o600, 0o600);
-            }
-        }
-        return Some(log);
+    if Instant::now() >= deadline {
+        return None;
     }
-    None
+    let bytes = fetch(&asset.url, deadline)?;
+    let log = from_bytes(&bytes)?;
+    if let (Some(dir), Some(path)) = (cache, &path) {
+        if file_modes::ensure_owned_directory(dir, 0o700).is_ok() {
+            let _ = file_modes::write_atomic(path, &bytes, 0o600, 0o600);
+        }
+    }
+    Some(log)
 }
 
 fn download(url: &str, deadline: Instant) -> Option<Vec<u8>> {

@@ -1,4 +1,4 @@
-import { CHANGELOG_NAME } from "./changelog";
+import { sha256Hex } from "./assets";
 import type { AssetEntry, ChangelogAsset, ComponentEntry } from "./components";
 import type { Env, FetchFn } from "./env";
 import { githubDownload, type GitHubAsset } from "./github";
@@ -34,8 +34,9 @@ const COPIES = "copied-files.v1";
 /** An undo or an old list may still ask for a file that the list no longer names. */
 const KEPT_MS = 45 * 24 * 60 * 60 * 1000;
 const COPIES_AT_ONCE = 4;
-const FILE = /^([0-9a-f]{64})\/([A-Za-z0-9][A-Za-z0-9._+-]{0,199}\.zip|CHANGELOG\.md)$/;
-const NOTES_CONTENT_TYPE = "text/plain; charset=utf-8";
+const NOTES_NAME = "notes.json";
+const FILE = /^([0-9a-f]{64})\/([A-Za-z0-9][A-Za-z0-9._+-]{0,199}\.zip|notes\.json)$/;
+const NOTES_CONTENT_TYPE = "application/json";
 
 /**
  * Copies of released archives in our own storage. Downloads from there are many times
@@ -75,25 +76,28 @@ export class FileCopies {
     this.wanted.push({ entry, asset });
   }
 
-  /** Notes have already been read and checked; store those bytes, not a second download. */
-  async keepChangelog(entry: ChangelogAsset, body: Uint8Array<ArrayBuffer>): Promise<ChangelogAsset> {
-    if (!this.env.RELEASE_FILES) return entry;
-    const key = `${entry.sha256}/${CHANGELOG_NAME}`;
-    try {
-      if (!Object.hasOwn(this.listed, key)) {
-        await this.env.RELEASE_FILES.put(key, body, {
-          sha256: entry.sha256, httpMetadata: { contentType: NOTES_CONTENT_TYPE },
-        });
-        this.listed[key] = this.now;
-        await this.storage.put(COPIES, this.listed);
-      }
-    } catch (error) {
-      logFileError("copy", key, error);
-      return entry;
+  get listsNotes(): boolean {
+    return this.env.LIST_OWN_FILES === "1";
+  }
+
+  /** Ignore legacy attachments when carrying forward a previous list entry. */
+  static ownNotes(asset: ChangelogAsset | undefined): ChangelogAsset | undefined {
+    if (asset && asset.url === `${FILES_URL}${asset.sha256}/${NOTES_NAME}`) {
+      return { url: asset.url, sha256: asset.sha256, bytes: asset.bytes };
     }
-    return this.env.LIST_OWN_FILES === "1"
-      ? { ...entry, url: FILES_URL + key, source_url: entry.url }
-      : entry;
+  }
+
+  async keepNotes(body: Uint8Array<ArrayBuffer>): Promise<ChangelogAsset | undefined> {
+    const bucket = this.env.RELEASE_FILES;
+    if (!bucket || !this.listsNotes) return;
+    const sha256 = await sha256Hex(body);
+    const key = `${sha256}/${NOTES_NAME}`;
+    if (!Object.hasOwn(this.listed, key)) {
+      await bucket.put(key, body, { sha256, httpMetadata: { contentType: NOTES_CONTENT_TYPE } });
+      this.listed[key] = this.now;
+      await this.storage.put(COPIES, this.listed);
+    }
+    return { url: FILES_URL + key, sha256, bytes: body.length };
   }
 
   /**
@@ -257,12 +261,12 @@ export async function serveDownload(request: Request, env: Env, path: string): P
 
 function* listedFiles(
   components: Record<string, ComponentEntry> = {},
-): Generator<{ asset: ChangelogAsset; name: string }> {
+): Generator<{ asset: ChangelogAsset; name: string; source?: string }> {
   for (const component of Object.values(components)) {
-    if (component.changelog) yield { asset: component.changelog, name: CHANGELOG_NAME };
+    if (component.changelog) yield { asset: component.changelog, name: NOTES_NAME };
     for (const platform of Object.values(component.assets)) {
       for (const asset of Object.values(platform)) {
-        yield { asset, name: asset.url.slice(asset.url.lastIndexOf("/") + 1) };
+        yield { asset, name: asset.url.slice(asset.url.lastIndexOf("/") + 1), source: asset.source_url ?? asset.url };
       }
     }
   }
@@ -284,7 +288,7 @@ export async function serveFile(request: Request, env: Env, path: string): Promi
   } catch (error) {
     logFileError("read", key, error);
   }
-  const source = await listedSource(env, sha256, name);
+  const source = name === NOTES_NAME ? undefined : await listedSource(env, sha256, name);
   return source
     ? new Response(null, { status: 302, headers: { location: source, "cache-control": "no-store" } })
     : new Response("not found\n", { status: 404 });
@@ -294,7 +298,7 @@ function fileResponse(object: R2Object | R2ObjectBody, wantsBody: boolean, name:
   const headers = new Headers({
     "accept-ranges": "bytes",
     "cache-control": "public, max-age=31536000, immutable",
-    "content-type": name === CHANGELOG_NAME ? NOTES_CONTENT_TYPE : "application/zip",
+    "content-type": name === NOTES_NAME ? NOTES_CONTENT_TYPE : "application/zip",
     etag: object.httpEtag,
     "x-content-type-options": "nosniff",
   });
@@ -323,9 +327,8 @@ async function listedSource(env: Env, sha256: string, name: string): Promise<str
       const release = setupRelease(components);
       if (release) return `${SETUP_RELEASES}/download/${encodeURIComponent(release)}/${name}`;
     }
-    for (const { asset, name: listed } of listedFiles(components)) {
-      const source = asset.source_url ?? asset.url;
-      if (asset.sha256 === sha256 && listed === name && source.startsWith("https://github.com/")) return source;
+    for (const { asset, name: listed, source } of listedFiles(components)) {
+      if (asset.sha256 === sha256 && listed === name && source?.startsWith("https://github.com/")) return source;
     }
   }
   return undefined;

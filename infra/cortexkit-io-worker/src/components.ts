@@ -91,13 +91,13 @@ export interface TagFields {
 
 export interface ChangelogAsset {
   url: string;
-  /** GitHub's address of the same file, beside an address of our own. */
-  source_url?: string;
   sha256: string;
   bytes: number;
 }
 
 export interface AssetEntry extends ChangelogAsset {
+  /** GitHub's address of the same file, beside an address of our own. */
+  source_url?: string;
   executable_sha256?: string;
   reports: string | null;
 }

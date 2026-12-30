@@ -205,7 +205,7 @@ fn notes_alone_change_the_update_watch_and_are_passed_through_status() {
     .unwrap();
     let updates = Updates::new(None, None, || 12);
     let mut before = report.clone();
-    before["updates"][2]["changelog"]["entries"][0]["changes"][0] =
+    before["updates"][2]["changelog"]["entries"][0]["notes"] =
         json!("Previously recorded changes.");
     let publish = |wire| {
         let report = serde_json::from_value(wire).unwrap();

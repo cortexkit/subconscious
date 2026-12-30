@@ -2,7 +2,7 @@
 
 ## 0.4.1
 
-- Read optional release changelog metadata and parse and select plain-text release notes.
+- Read optional release notes declarations and select dated Markdown from versioned notes files.
 
 ## 0.4.0
 

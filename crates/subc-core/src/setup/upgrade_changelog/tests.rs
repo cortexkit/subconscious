@@ -2,30 +2,31 @@ use super::*;
 use cortexkit_test_support::ScratchDir;
 use serde_json::json;
 
-const NOTES: &[u8] = b"## 2.0.0\n- A repair.\n";
+const NOTES: &[u8] = br#"{"schema":1,"component":"z-quick","versions":[{"version":"2.0.0","published_at":"2026-12-30T12:15:00Z","notes":"- A repair."}]}"#;
 
 fn asset(bytes: &[u8]) -> Asset {
     Asset {
         url: "https://example.test/notes".into(),
-        source_url: Some("https://fallback.test/notes".into()),
         sha256: format!("{:x}", Sha256::digest(bytes)),
         bytes: bytes.len(),
     }
 }
 
 #[test]
-fn upgrade_check_notes_reject_wrong_digest_or_oversize_and_use_verified_fallback_cache() {
+fn upgrade_check_notes_reject_wrong_digest_component_or_oversize_and_use_verified_cache() {
     let cache = ScratchDir::new("upgrade-notes-cache");
     let valid = asset(NOTES);
     let deadline = Instant::now() + NOTES_WINDOW;
-    let tampered = b"## 2.0.0\n- A change.\n";
+    let tampered = std::str::from_utf8(NOTES)
+        .unwrap()
+        .replace("repair", "change");
     assert_eq!(tampered.len(), NOTES.len());
     let read = |asset: &Asset, bytes: &[u8]| {
-        read_one(asset, "2.0.0", Some(&cache), deadline, &|_, _| {
+        read_one(asset, "z-quick", Some(&cache), deadline, &|_, _| {
             Some(bytes.to_vec())
         })
     };
-    assert!(read(&valid, tampered).is_none());
+    assert!(read(&valid, tampered.as_bytes()).is_none());
     assert!(read(
         &Asset {
             bytes: valid.bytes + 1,
@@ -34,17 +35,24 @@ fn upgrade_check_notes_reject_wrong_digest_or_oversize_and_use_verified_fallback
         NOTES
     )
     .is_none());
-    let over = format!("## 2.0.0\n- {}\n", "x".repeat(33 * 1024));
-    assert!(read(&asset(over.as_bytes()), over.as_bytes()).is_none());
+    let over = [NOTES, &vec![b' '; MAX_BYTES]].concat();
+    assert!(read(&asset(&over), &over).is_none());
+    assert!(
+        read_one(&valid, "a-slow", Some(&cache), deadline, &|_, _| Some(
+            NOTES.to_vec()
+        ))
+        .is_none()
+    );
     assert!(!cache.join(&valid.sha256).exists());
 
-    let check = read_one(&valid, "2.0.0", Some(&cache), deadline, &|url, _| {
-        Some(if url == valid.url { tampered } else { NOTES }.to_vec())
+    let check = read_one(&valid, "z-quick", Some(&cache), deadline, &|url, _| {
+        assert_eq!(url, valid.url);
+        Some(NOTES.to_vec())
     });
     assert!(check.is_some());
     assert_eq!(fs::read(cache.join(&valid.sha256)).unwrap(), NOTES);
     assert!(
-        read_one(&valid, "2.0.0", Some(&cache), deadline, &|_, _| panic!(
+        read_one(&valid, "z-quick", Some(&cache), deadline, &|_, _| panic!(
             "a verified cache hit needs no download"
         ))
         .is_some()
@@ -60,19 +68,15 @@ fn upgrade_check_notes_reject_wrong_digest_or_oversize_and_use_verified_fallback
 async fn upgrade_check_notes_share_one_deadline_and_keep_the_files_that_arrived() {
     assert_eq!(NOTES_WINDOW, Duration::from_secs(10));
     let quick = asset(NOTES);
-    let mut slow = asset(b"## 2.0.0\n- Slow notes.\n");
+    let mut slow = asset(NOTES);
     slow.url = "https://slow.test/notes".into();
-    slow.source_url = None;
     let (release, parked) = std::sync::mpsc::channel::<()>();
     let parked = std::sync::Mutex::new(parked);
     let (started, both) = std::sync::mpsc::channel();
     let result = time::timeout(
         Duration::from_secs(1),
         load(
-            BTreeMap::from([
-                ("a-slow".into(), ("2.0.0".into(), slow)),
-                ("z-quick".into(), ("2.0.0".into(), quick)),
-            ]),
+            BTreeMap::from([("a-slow".into(), slow), ("z-quick".into(), quick)]),
             None,
             BTreeSet::new(),
             Duration::from_millis(150),
@@ -98,7 +102,7 @@ async fn upgrade_check_notes_share_one_deadline_and_keep_the_files_that_arrived(
 fn row(id: &str, count: usize, line: &str) -> UpgradeCheckRow {
     let entries: Vec<_> = (1..=count)
         .rev()
-        .map(|n| json!({"version":format!("1.0.{n}"), "changes":[line]}))
+        .map(|n| json!({"version":format!("1.0.{n}"), "published_at":"2026-12-30T12:15:00Z", "notes":line}))
         .collect();
     serde_json::from_value(json!({
         "id":id, "name":id, "from":"1.0.0", "to":"2.0.0", "finish":"module_restart",
@@ -123,12 +127,12 @@ fn upgrade_check_report_trims_largest_notes_first_before_dropping_a_changelog() 
     let mut rows = [row("small", 2, "A"), row("large", 2, &"\\\"".repeat(80))];
     let original_small = rows[0].changelog.clone();
     let original_newest = rows[1].changelog.as_ref().unwrap().entries[0].clone();
-    fit_report(&mut rows, 550);
+    fit_report(&mut rows, 650);
     assert_eq!(rows[0].changelog, original_small);
     let large = rows[1].changelog.as_ref().unwrap();
     assert_eq!(large.entries, [original_newest]);
     assert!(large.earlier_missing);
-    fit_report(&mut rows, 200);
+    fit_report(&mut rows, 240);
     assert_eq!(rows[0].changelog.as_ref().unwrap().entries.len(), 1);
     assert_eq!(rows[1].id, "large");
     assert!(rows[1].changelog.is_none());
@@ -136,16 +140,8 @@ fn upgrade_check_report_trims_largest_notes_first_before_dropping_a_changelog() 
 
 #[test]
 fn upgrade_check_report_notes_fit_the_aggregate_json_limit() {
-    let escaped = "\\\"".repeat(100);
-    let mut rows: Vec<_> = (0..24)
-        .map(|id| {
-            let mut row = row(&id.to_string(), 10, &escaped);
-            for entry in &mut row.changelog.as_mut().unwrap().entries {
-                entry.changes = vec![escaped.clone(); 9];
-            }
-            row
-        })
-        .collect();
+    let escaped = "\\\"".repeat(8192);
+    let mut rows: Vec<_> = (0..8).map(|id| row(&id.to_string(), 7, &escaped)).collect();
     fit_report(&mut rows, REPORT_NOTES_BYTES);
     let encoded = rows
         .iter()
@@ -157,8 +153,13 @@ fn upgrade_check_report_notes_fit_the_aggregate_json_limit() {
                 - 1
         })
         .sum::<usize>();
-    assert!(encoded <= 384 * 1024);
-    assert_eq!(rows.len(), 24);
+    let limit = 1024 * 1024;
+    assert!(encoded <= limit);
+    assert!(
+        encoded > limit - 33 * 1024,
+        "trimming must use the full budget"
+    );
+    assert_eq!(rows.len(), 8);
     assert!(rows.iter().all(|row| row
         .changelog
         .as_ref()

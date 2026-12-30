@@ -189,19 +189,26 @@ Rules:
   omits `min_version` re-admits older releases. This is a publisher mistake
   in the signed pipeline, not something a program running under the same
   user account can cause by editing the signed floor.
-- **`changelog`** is optional release notes for the component. Attach a file
-  named `CHANGELOG.md` to the release. It is at most 32 KiB of UTF-8, without a
-  BOM or carriage returns. Use `## <version>` headings in strictly descending
-  SemVer order (no build metadata), with the release's version first. Each
-  section has 1–10 `- <text>` lines, each 1–200 Unicode scalars, without leading
-  or trailing spaces. One blank line between sections and a final newline are
-  allowed. Entries must be plain text: no control or bidi formatting characters,
-  line/paragraph separators, links, images, HTML tags, or HTTP(S) addresses.
-  The signed entry contains `url`, `sha256` and `bytes`. `LIST_OWN_FILES=1`
-  makes it name our copy, with GitHub in `source_url`; otherwise it names GitHub.
-  Only `core` names this file for the release shared by CortexKit's programs.
-  A missing file adds no entry; an invalid one is logged with a refusal reason
-  such as `changelog_too_large` but never holds back the release.
+- **`changelog`** is optional. Write the notes in the GitHub release body, not
+  in an attachment. The list service drops an opening level-one title and, if
+  present, starts after the first “What's new” heading (or consecutive copies
+  of it). Headings, lists, emphasis, code and links in the notes stay as written.
+  Put download and upgrade instructions after the notes: the first heading
+  beginning with “The files”, “Files”, “Download”, “Install”, “Upgrading”,
+  “If you go back”, “Before you go back”, “Going back”, “Checksums” or
+  “Full changelog” ends the notes, ignoring case. If that would leave no notes,
+  those sections are skipped and the other Markdown is kept. A final bold
+  “Full Changelog” link line, outer blank lines, control characters other than
+  tabs and line breaks, and bidirectional formatting characters are removed.
+  The service uses the listed release and older published, non-withheld releases
+  of the same tag family, newest first, excluding drafts and prereleases. Empty
+  notes are left out. It considers at most ten versions and cuts each version
+  at a line boundary at 16 KiB, closing an open code fence if needed. It marks
+  that version as truncated. `notes.json` is at most 256 KiB; the service drops
+  the oldest versions if needed. The signed entry contains only `url`, `sha256`
+  and `bytes` and is present only when our own file storage is enabled for the
+  list (`LIST_OWN_FILES=1`). Only `core` publishes notes for its shared release.
+  Missing notes never hold back the release.
 - **`stores`** declares the module's SQLite stores and their format numbers.
   The owner publishes it in `release-manifest.json` (`{"stores":{"db/index.sqlite":2}}`)
   and the ingester copies the object into the component entry. An absent field,
@@ -1051,8 +1058,8 @@ block the bare command.
 10 seconds per target. On expiry it fails with a typed failure naming that
 target. It prints the current target plan and availability without replacing
 binaries or restarting a runtime. It changes nothing in the installation.
-The terminal shows up to three lines of notes per component; use
-`ck upgrade --check --changes` for all available lines.
+When release notes are available, the terminal shows one hint to run
+`ck upgrade --check --changes` to read the notes, grouped by part and version.
 
 ### Update checks that the service runs
 

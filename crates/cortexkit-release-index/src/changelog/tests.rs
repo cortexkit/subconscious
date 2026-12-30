@@ -1,124 +1,136 @@
 use super::*;
 use serde_json::{json, Value};
 
-const CASES: &str = include_str!("../../../../vectors/updates-v1/changelog-parse.json");
+fn entry(version: &str, notes: &str) -> Value {
+    json!({"version": version, "published_at": "2026-12-30T12:15:00Z", "notes": notes})
+}
 
-fn text(part: &Value) -> String {
-    part.as_str().map_or_else(
-        || {
-            part["repeat"]
-                .as_str()
-                .unwrap()
-                .repeat(part["count"].as_u64().unwrap() as usize)
-        },
-        str::to_owned,
-    )
+fn file(versions: Vec<Value>) -> Value {
+    json!({"schema": 1, "component": "core", "versions": versions})
+}
+
+fn parse_file(file: &Value) -> Result<Changelog, ParseError> {
+    parse(&serde_json::to_vec(file).unwrap(), "core")
 }
 
 #[test]
-fn recorded_parse_cases() {
-    let vectors: Value = serde_json::from_str(CASES).unwrap();
-    for case in vectors["parse"].as_array().unwrap() {
-        let name = case["name"].as_str().unwrap();
-        let input = &case["input"];
-        let mut bytes = Vec::new();
-        for part in input
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_else(|| std::slice::from_ref(input))
-        {
-            if let Some(hex) = part["hex"].as_str() {
-                bytes.extend(
-                    (0..hex.len())
-                        .step_by(2)
-                        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()),
-                );
-            } else {
-                bytes.extend(text(part).into_bytes());
-            }
-        }
-        if let Some(length) = case["input_bytes"].as_u64() {
-            assert_eq!(bytes.len(), length as usize, "{name}");
-        }
-        let result = parse(&bytes, "1.0.3");
-        if let Some(reason) = case["refusal"]["reason"].as_str() {
-            let error = result.expect_err(name);
-            assert_eq!(error.reason, reason, "{name}");
-            assert_eq!(
-                error.line,
-                case["refusal"]["field"].as_str().unwrap().parse().ok(),
-                "{name}"
-            );
-        } else {
-            let entries: Vec<_> = result
-                .unwrap_or_else(|error| panic!("{name}: {error:?}"))
-                .0
-                .iter()
-                .map(|section| (section.version.to_string(), section.changes.clone()))
-                .collect();
-            let expected: Vec<_> = case["sections"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|section| {
-                    let changes = &section["changes"];
-                    let changes = changes.as_array().map_or_else(
-                        || {
-                            vec![
-                                text(&changes["repeat_items"]);
-                                changes["count"].as_u64().unwrap() as usize
-                            ]
-                        },
-                        |changes| changes.iter().map(text).collect(),
-                    );
-                    (section["version"].as_str().unwrap().to_string(), changes)
-                })
-                .collect();
-            assert_eq!(entries, expected, "{name}");
-        }
+fn notes_require_matching_schema_component_and_strict_versions() {
+    let first = entry(
+        "2.0.0",
+        "# New\n\n- **Preserve** [links](https://example.test).",
+    );
+    let mut valid = file(vec![first.clone(), entry("1.0.0", "- Earlier")]);
+    valid["future"] = json!(true);
+    valid["versions"][0]["new_card_field"] = json!({});
+    let parsed = parse_file(&valid).unwrap();
+    assert_eq!(parsed.0[0].notes, first["notes"].as_str().unwrap());
+    assert_eq!(parsed.0[0].published_at, "2026-12-30T12:15:00Z");
+    for (key, value, reason) in [
+        ("schema", json!(2), "schema"),
+        ("component", json!("insula"), "component"),
+    ] {
+        let mut bad = valid.clone();
+        bad[key] = value;
+        assert_eq!(parse_file(&bad).unwrap_err().reason, reason);
     }
+    for (version, reason) in [
+        ("2.0.0", "order"),
+        ("2.0.1", "order"),
+        ("1.0.0+build", "version"),
+        ("1.0.01", "json"),
+    ] {
+        assert_eq!(
+            parse_file(&file(vec![first.clone(), entry(version, "- Earlier")]))
+                .unwrap_err()
+                .reason,
+            reason
+        );
+    }
+    assert_eq!(
+        parse(b"## 2.0.0\n- Old format\n", "core")
+            .unwrap_err()
+            .reason,
+        "json"
+    );
+    assert_eq!(
+        parse(&vec![b' '; MAX_BYTES + 1], "core")
+            .unwrap_err()
+            .reason,
+        "too_large"
+    );
 }
 
 #[test]
-fn selected_notes_include_skipped_versions_but_not_installed_version() {
-    let notes = parse(
-        b"## 2.0.3\n- Latest.\n## 2.0.2\n- Earlier.\n## 2.0.0\n- Installed.\n",
-        "2.0.3",
-    )
+fn oversized_markdown_is_allowed_only_for_the_appended_closing_fence() {
+    assert_eq!(
+        parse_file(&file(vec![entry("1.0.0", " \n")]))
+            .unwrap_err()
+            .reason,
+        "notes"
+    );
+    assert!(parse_file(&file(vec![entry("1.0.0", &"é".repeat(8192))])).is_ok());
+    assert!(parse_file(&file(vec![entry("1.0.0", &"é".repeat(8193))])).is_err());
+
+    let prefix = format!(
+        "## New\n  ````sh\n```\n{}",
+        "x".repeat(MAX_NOTES_BYTES - 20)
+    );
+    assert_eq!(prefix.len(), MAX_NOTES_BYTES);
+    let mut cut = entry("1.0.0", &format!("{prefix}\n````"));
+    assert!(parse_file(&file(vec![cut.clone()])).is_err());
+    cut["truncated"] = json!(true);
+    assert!(parse_file(&file(vec![cut.clone()])).unwrap().0[0].truncated);
+    cut["notes"] = json!(format!("{prefix}\n```"));
+    assert!(parse_file(&file(vec![cut.clone()])).is_err());
+    cut["notes"] = json!(format!("{prefix}\nx\n````"));
+    assert!(parse_file(&file(vec![cut])).is_err());
+}
+
+#[test]
+fn selected_notes_include_skipped_versions_but_not_installed_or_newer_versions() {
+    let notes = parse_file(&file(vec![
+        entry("2.0.4", "Newer than the offered release."),
+        entry("2.0.3", "Latest."),
+        entry("2.0.2", "Earlier."),
+        entry("2.0.0", "Installed."),
+    ]))
     .unwrap();
     let installed = Version::new(2, 0, 0);
     let to = Version::new(2, 0, 3);
+    let patches = |selection: Selection<'_>| {
+        selection
+            .entries
+            .iter()
+            .map(|entry| entry.version.patch)
+            .collect::<Vec<_>>()
+    };
     let selected = notes.select(Some(&installed), &to);
-    assert_eq!(
-        selected
-            .entries
-            .iter()
-            .map(|entry| entry.version.patch)
-            .collect::<Vec<_>>(),
-        [3, 2]
-    );
     assert!(!selected.earlier_missing);
-    assert_eq!(notes.select(None, &to).entries.len(), 1);
-    assert_eq!(notes.select(None, &to).entries[0].version, to);
+    assert_eq!(patches(selected), [3, 2]);
+    assert_eq!(patches(notes.select(None, &to)), [3]);
+    assert!(notes
+        .select(None, &Version::new(2, 0, 1))
+        .entries
+        .is_empty());
     let selected = notes.select(Some(&Version::new(1, 0, 0)), &Version::new(2, 0, 2));
-    assert_eq!(
-        selected
-            .entries
-            .iter()
-            .map(|entry| entry.version.patch)
-            .collect::<Vec<_>>(),
-        [2, 0]
-    );
     assert!(selected.earlier_missing);
+    assert_eq!(patches(selected), [2, 0]);
 }
 
 #[test]
 fn malformed_changelog_does_not_make_an_index_component_unreadable() {
-    for malformed in [
-        json!(false),
-        json!({"url": "https://example.test/notes", "sha256": "a".repeat(64), "bytes": 33792}),
-        json!({"url":"https://example.test/notes", "sha256":"bad", "bytes":10}),
+    let url = "https://example.test/notes.json";
+    let sha256 = "a".repeat(64);
+    for (bytes, valid) in [
+        (32 * 1024 + 1, true),
+        (MAX_BYTES, true),
+        (MAX_BYTES + 1, false),
+        (0, false),
     ] {
+        let entry: IndexComponent = serde_json::from_value(json!({"release": "v1.0.0", "changelog": {"url": url, "sha256": sha256, "bytes": bytes}})).unwrap();
+        assert_eq!(entry.changelog_asset().is_some(), valid);
+    }
+    for malformed in [json!(false), json!({"url":url, "sha256":"bad", "bytes":10})] {
         let entry: IndexComponent =
             serde_json::from_value(json!({"release": "v1.0.0", "changelog": malformed})).unwrap();
         assert_eq!(entry.release, "v1.0.0");

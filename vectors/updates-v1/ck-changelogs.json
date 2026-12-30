@@ -28,9 +28,8 @@
         "entries": [
           {
             "version": "2.0.0",
-            "changes": [
-              "Restore saved browser sessions."
-            ]
+            "published_at": "2026-12-29T14:00:00Z",
+            "notes": "### Fixed\n\n- Restore **saved browser sessions** when a profile reopens."
           }
         ],
         "earlier_missing": true
@@ -47,15 +46,14 @@
         "entries": [
           {
             "version": "2.0.0",
-            "changes": [
-              "Show release notes in the update check."
-            ]
+            "published_at": "2026-12-30T12:15:00Z",
+            "notes": "### What's new\n\n- Read **release notes** for each version before you update.\n- Run `ck upgrade --check --changes` for the terminal view. See the [update guide](https://cortexkit.io/docs/using-ck/update)."
           },
           {
             "version": "1.5.0",
-            "changes": [
-              "Keep the service available during an update."
-            ]
+            "published_at": "2026-12-14T09:10:00Z",
+            "notes": "### Changed\n\n- Keep the service available while the new process starts.\n\n### Fixed\n\n- Reopen local connections after a restart.",
+            "truncated": true
           }
         ]
       }

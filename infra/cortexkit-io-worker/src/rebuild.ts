@@ -27,7 +27,7 @@ import { validFormats, validStores, type NamedFormats, type StoreFormats } from 
 import { zipMemberDigestFromSource, type ZipMemberSource } from "./zip-member";
 import { ANSWER_MS, GitHubSilent, patientFetch } from "./patient-fetch";
 import { FileCopies, type SetupFiles } from "./files";
-import { CHANGELOG_NAME, ChangelogError, fetchChangelog } from "./changelog";
+import { makeNotes } from "./changelog";
 
 export const KV_BUNDLE = "index.bundle";
 export const KV_REFUSALS = "refusals.json";
@@ -89,7 +89,8 @@ export interface Refusal {
 
 export type RebuildResult = { ok: true; continuation?: boolean } | { ok: false; error: string };
 type IngestResult = Exclude<ComponentResult, { kind: "ok" }>
-  | { kind: "ok"; entry: ComponentEntry; release: GitHubRelease };
+  | { kind: "ok"; entry: ComponentEntry; release: GitHubRelease; releases: GitHubRelease[] };
+type NotesWork = { spec: ComponentSpec; result: Extract<IngestResult, { kind: "ok" }>; known?: ChangelogAsset };
 
 /**
  * Opening a GitHub issue on the refused component's repository (once per
@@ -111,7 +112,7 @@ export async function rebuild(
   const copies = await FileCopies.open(env, options.storage, (options.now ?? Date.now)());
   const refusals = await readRefusals(env.RELEASE_INDEX);
   const components: Record<string, ComponentEntry> = {};
-  const notes: { id: ComponentId; entry: ComponentEntry; asset: GitHubAsset; known?: ChangelogAsset }[] = [];
+  const notes: NotesWork[] = [];
   let desktopRelease: GitHubRelease | undefined;
 
   for (const spec of options.components ?? COMPONENTS) {
@@ -127,15 +128,19 @@ export async function rebuild(
     const result = await ingestComponent(env, fetchFn, spec, coreVersion, refusals, loggedTags, options, budget, copies);
     // A deferred release uses the same last-known-good entry as a refused one.
     // In particular, neither can bypass this run's core floor or withheld tag.
+    const hasOwnNotes = copies?.listsNotes && (spec.id === "core" || spec.repository !== "cortexkit/subconscious");
     const fallback = (result.kind === "refused" || result.kind === "deferred") && previous &&
       (spec.id === "core" || meetsCoreFloor(spec.id, previous, coreVersion, refusals))
-      ? previous : undefined;
+      ? { ...previous, changelog: hasOwnNotes ? FileCopies.ownNotes(previous.changelog) : undefined } : undefined;
     applyComponentResult(components, spec.id, fallback, result);
     if (result.kind === "ok") {
       if (spec.id === "alfonso-desktop") desktopRelease = result.release;
-      if (spec.id === "core" || spec.repository !== "cortexkit/subconscious") {
-        const asset = result.release.assets?.find(({ name }) => name === CHANGELOG_NAME);
-        if (asset) notes.push({ id: spec.id, entry: result.entry, asset, known: (listedNow?.components[spec.id] ?? previousEntry)?.changelog });
+      if (hasOwnNotes) {
+        const known = [listedNow?.components[spec.id], previousEntry]
+          .filter((entry) => entry?.release === result.entry.release)
+          .map((entry) => FileCopies.ownNotes(entry?.changelog))
+          .find((asset) => asset !== undefined);
+        notes.push({ spec, result, known });
       }
     }
   }
@@ -150,21 +155,7 @@ export async function rebuild(
   const completed = budget.outcome();
   if (!completed.ok) return completed;
 
-  const notesDeadline = Date.now() + (options.answerMs ?? ANSWER_MS);
-  await mapConcurrent(notes, 6, async ({ id, entry, asset, known }) => {
-    // The list names this very file already. Reading it again on every run could only lose it
-    // to a slow answer, and each computer would then report that something changed.
-    if (known && sameFile(known, asset) && (known.source_url || !copies || env.LIST_OWN_FILES !== "1")) {
-      entry.changelog = known;
-      return;
-    }
-    try {
-      entry.changelog = await fetchChangelog(env, githubFetch, asset, entry.version, copies, notesDeadline);
-    } catch (error) {
-      refuse(refusals, id, entry.release, CHANGELOG_NAME,
-        error instanceof ChangelogError ? error.message : "changelog_download_failed");
-    }
-  });
+  if (copies && notes.length) await storeNotes(copies, notes, options.answerMs ?? ANSWER_MS);
 
   const doc: ReleaseIndex = {
     schema: 1,
@@ -217,6 +208,26 @@ export async function rebuild(
   // The other components are published; the coordinator's retry looks again for this one.
   if (budget.githubSilent) return { ok: false, error: "github_silent" };
   return completed;
+}
+
+async function storeNotes(copies: FileCopies, notes: NotesWork[], limit: number): Promise<void> {
+  // Notes are optional. A slow store can't spend the archive retry budget or
+  // prevent the signed list from naming an otherwise verified release.
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const expired = new Promise<undefined>((resolve) => { timer = setTimeout(resolve, limit); });
+  try {
+    await mapConcurrent(notes, 6, async ({ spec, result: { entry, release, releases }, known }) => {
+      try {
+        const bytes = makeNotes(spec, release, releases);
+        if (bytes) entry.changelog = await Promise.race([copies.keepNotes(bytes), expired]) ?? known;
+      } catch (error) {
+        console.error(`notes store failed: ${spec.id} ${entry.release}: ${String(error)}`);
+        entry.changelog = known;
+      }
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function meetsCoreFloor(
@@ -291,7 +302,7 @@ async function ingestComponent(
     try {
       const entry = await buildEntry(env, fetchFn, spec, release, fields, refusals, options, budget, copies);
       if (entry && (spec.id === "core" || meetsCoreFloor(spec.id, entry, coreVersion, refusals))) {
-        return { kind: "ok", entry, release };
+        return { kind: "ok", entry, release, releases };
       }
     } catch (err) {
       if (err === DEFERRED) return { kind: "deferred" };
@@ -796,10 +807,4 @@ export async function readRefusals(kv: KVNamespace): Promise<Refusal[]> {
   } catch {
     return [];
   }
-}
-
-/** GitHub's own digest of the attached file is the one that was checked and listed before. */
-function sameFile(known: ChangelogAsset, asset: GitHubAsset): boolean {
-  return asset.digest === `sha256:${known.sha256}` &&
-    (known.source_url ?? known.url) === asset.browser_download_url;
 }

@@ -248,6 +248,8 @@ struct CheckUpdate {
     component: &'static str,
     #[serde(skip)]
     notes_component: Option<&'static str>,
+    #[serde(skip)]
+    notes_name: &'static str,
     target: &'static str,
     module_id: Option<&'static str>,
     from: String,
@@ -260,6 +262,10 @@ impl CheckUpdate {
         Self {
             component: target.component.label(),
             notes_component: setup::upgrade_changelog::component_for(target),
+            notes_name: target
+                .component
+                .display_name()
+                .unwrap_or(target.component.label()),
             target: target.label(),
             module_id: target.module_id(),
             from,
@@ -632,22 +638,18 @@ async fn look(
             _ => None,
         })
         .collect::<Vec<_>>();
+    let mut notes = Default::default();
     if updates.is_empty() {
         out.line(upgrade_current_summary(&discovered));
     } else {
-        let mut notes = if json {
-            Default::default()
-        } else {
-            changes::read(&index, &updates).await
-        };
+        if !json {
+            notes = changes::read(&index, &updates).await;
+        }
         for update in &updates {
             out.line(format_args!(
                 "{}. Run ck upgrade.",
                 setup::version_transition(update.target, &update.from, &update.to)
             ));
-            if let Some(notes) = update.notes_component.and_then(|id| notes.remove(id)) {
-                out.text(changes::render(&notes, changes));
-            }
         }
     }
     if json {
@@ -664,10 +666,14 @@ async fn look(
                 _ => None,
             }
         }));
-        summary.updates = updates;
     }
     out.text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
     out.line(format_args!("Backup size: {} bytes.", backup.bytes));
+    if json {
+        summary.updates = updates;
+    } else {
+        out.text(changes::render(&updates, notes, changes));
+    }
     Ok(())
 }
 

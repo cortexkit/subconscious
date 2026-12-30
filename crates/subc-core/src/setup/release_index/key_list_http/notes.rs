@@ -152,7 +152,7 @@ fn upgrade_check_notes_transport_caps_chunked_responses() {
     use std::{io::Write, net::TcpListener, thread, time::Instant};
 
     const LIMIT: usize = cortexkit_release_index::changelog::MAX_BYTES;
-    for (bytes, accepted) in [(LIMIT, true), (33 * 1024, false)] {
+    for (bytes, accepted) in [(LIMIT, true), (LIMIT + 1, false)] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
@@ -177,7 +177,7 @@ fn upgrade_check_notes_transport_caps_chunked_responses() {
             let _ = write!(socket, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{bytes:x}\r\n{}\r\n0\r\n\r\n", "a".repeat(bytes));
         });
         let response = get_notes(
-            &format!("http://{address}/CHANGELOG.md"),
+            &format!("http://{address}/notes.json"),
             budget,
             LIMIT,
             &|| Instant::now() >= stop,

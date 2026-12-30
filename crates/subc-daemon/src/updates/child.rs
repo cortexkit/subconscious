@@ -14,7 +14,8 @@ use tracing::{debug, warn};
 pub(super) const CHECK_DEADLINE: Duration = Duration::from_secs(120);
 /// The next run goes on with what one that was stopped has left.
 const CLEAN_UP_DEADLINE: Duration = Duration::from_secs(120);
-pub(super) const STDOUT_CAP: u64 = 1024 * 1024;
+// ck can emit 1 MiB of Markdown notes in addition to the upgrade report itself.
+pub(super) const STDOUT_CAP: u64 = 2 * 1024 * 1024;
 
 /// Where this install's `ck` can be, the current place first. The installer and
 /// setup put it in `cmd` beside `bin`; older installs have it in `bin`. A daemon

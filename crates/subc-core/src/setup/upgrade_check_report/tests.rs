@@ -194,7 +194,9 @@ async fn digest_includes_a_current_catalog_refreshed_for_a_plexus_program_update
     renamed[0].name = "Another display name".into();
     renamed[0].changelog = Some(
         serde_json::from_value(serde_json::json!({
-            "entries":[{"version":"2.0.0", "changes":["Fix a problem."]}], "earlier_missing":true
+            "entries":[{
+                "version":"2.0.0", "published_at":"2026-12-30T12:15:00Z", "notes":"- Fix a problem."
+            }], "earlier_missing":true
         }))
         .unwrap(),
     );

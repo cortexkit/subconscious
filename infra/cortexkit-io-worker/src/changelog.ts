@@ -1,111 +1,141 @@
-import { sha256Hex } from "./assets";
-import type { ChangelogAsset } from "./components";
-import type { Env, FetchFn } from "./env";
-import type { FileCopies } from "./files";
-import { githubDownload, type GitHubAsset } from "./github";
+import { canonicalize } from "./canonicalize";
+import { parseTag, type ComponentSpec } from "./components";
+import type { GitHubRelease } from "./github";
 import { compareSemVer, parseSemVer } from "./semver";
 
-export const CHANGELOG_NAME = "CHANGELOG.md";
-const MAX_BYTES = 32 * 1024;
+const MAX_FILE_BYTES = 256 * 1024;
+const MAX_NOTES_BYTES = 16 * 1024;
 const MAX_CORE = "18446744073709551615";
-const NON_PLAIN = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]|\]\(|!\[|<[a-zA-Z/!]|https?:\/\//i;
+const NON_PLAIN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g;
+const WHAT_IS_NEW = /^what['’]s new$/i;
+const TAIL = /^(the files|files|download|install|upgrading|if you go back|before you go back|going back|checksums|full changelog)/i;
+const encoder = new TextEncoder();
 
-export class ChangelogError extends Error {
-  constructor(reason: string, line?: number) {
-    super(`changelog_${reason}${line === undefined ? "" : `:${line}`}`);
-  }
+interface Heading { at: number; end: number; level: number; text: string }
+interface Notes { notes: string; truncated?: true }
+
+function fenceAfter(line: string, open: string | undefined): string | undefined {
+  const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!match) return open;
+  const [, marker, tail] = match;
+  if (open) return marker.startsWith(open) && /^[ \t]*$/.test(tail) ? undefined : open;
+  return marker.startsWith("`") && tail.includes("`") ? undefined : marker;
 }
 
-export function parseChangelog(bytes: Uint8Array, expected: string | null) {
-  if (bytes.length > MAX_BYTES) throw new ChangelogError("too_large");
-  let text: string;
-  try {
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    throw new ChangelogError("encoding");
-  }
-  if (!text || text.startsWith("\ufeff") || text.includes("\r")) throw new ChangelogError("encoding");
-  const lines = (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n");
-  const sections: { version: string; changes: string[] }[] = [];
-  let previous: ReturnType<typeof parseSemVer> = null;
-  let heading = 0;
-  for (const [i, line] of lines.entries()) {
-    const fail = (reason: string): never => { throw new ChangelogError(reason, i + 1); };
-    const section = sections.at(-1);
-    if (line.startsWith("## ")) {
-      if (section?.changes.length === 0) fail("entry");
-      const version = line.slice(3);
-      const parsed = parseSemVer(version) ?? fail("heading");
-      if (version.includes("+") || parsed.core.some((n) => n.length > MAX_CORE.length ||
-          (n.length === MAX_CORE.length && n > MAX_CORE))) fail("heading");
-      if (!previous && version !== expected) fail("version_mismatch");
-      if (previous && compareSemVer(parsed, previous) >= 0) fail("order");
-      sections.push({ version, changes: [] });
-      previous = parsed;
-      heading = i + 1;
+function headings(lines: string[]): Heading[] {
+  const found: Heading[] = [];
+  let open: string | undefined;
+  let paragraph: number | undefined;
+  for (const [at, line] of lines.entries()) {
+    const wasOpen = open;
+    open = fenceAfter(line, open);
+    if (wasOpen || open) {
+      paragraph = undefined;
+      continue;
+    }
+    const atx = /^ {0,3}(#{1,6})(?=[ \t]|$)(.*)$/.exec(line);
+    const setext = /^ {0,3}(=+|-+)[ \t]*$/.exec(line);
+    if (atx) {
+      found.push({ at, end: at + 1, level: atx[1].length, text: atx[2].replace(/[ \t]+#+[ \t]*$/, "").trim() });
+      paragraph = undefined;
+    } else if (setext && paragraph !== undefined) {
+      const text = lines.slice(paragraph, at).map((part) => part.trim()).join(" ");
+      found.push({ at: paragraph, end: at + 1, level: setext[1][0] === "=" ? 1 : 2, text });
+      paragraph = undefined;
+    } else if (!line.trim() || /^(?: {4}| {0,3}(?:\t|>|[*+-][ \t]|\d+[.)][ \t]|<))/.test(line)) {
+      paragraph = undefined;
     } else {
-      const { changes } = section ?? fail("preamble");
-      if (!line && changes.length > 0 && lines[i + 1]?.startsWith("## ")) continue;
-      if (!line.startsWith("- ")) fail("entry");
-      if (changes.length === 10) fail("too_many_entries");
-      const entry = line.slice(2);
-      if (!entry || entry.startsWith(" ") || entry.endsWith(" ") || [...entry].length > 200) fail("entry");
-      if (NON_PLAIN.test(entry)) fail("text_not_plain");
-      changes.push(entry);
+      paragraph ??= at;
     }
   }
-  if (sections.at(-1)?.changes.length === 0) throw new ChangelogError("entry", heading);
-  return sections;
+  return found;
 }
 
-async function readNotes(response: Response): Promise<Uint8Array<ArrayBuffer>> {
-  if (!response.ok || !response.body) {
-    void response.body?.cancel().catch(() => {});
-    throw new ChangelogError(`download_${response.status}`);
-  }
-  const reader = response.body.getReader();
-  const bytes = new Uint8Array(MAX_BYTES);
-  let size = 0;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) return bytes.subarray(0, size);
-      if (size + value.length > MAX_BYTES) throw new ChangelogError("too_large");
-      bytes.set(value, size);
-      size += value.length;
+function outsideBlankLines(lines: string[]): string[] {
+  let start = 0;
+  let end = lines.length;
+  while (start < end && !lines[start].trim()) start++;
+  while (end > start && !lines[end - 1].trim()) end--;
+  return lines.slice(start, end);
+}
+
+function clean(lines: string[]): string {
+  const trimmed = outsideBlankLines(lines);
+  if (/^\s*\*\*Full Changelog\*\*:/i.test(trimmed.at(-1) ?? "")) trimmed.pop();
+  return outsideBlankLines(trimmed.map((line) => line.replace(NON_PLAIN, ""))).join("\n");
+}
+
+/** Preserve release prose and Markdown; omit instructions and download lists. */
+export function extractNotes(body: string): Notes {
+  const lines = body.replace(/\r\n?/g, "\n").split("\n");
+  const titles = headings(lines);
+  let start = titles[0]?.at === 0 && titles[0].level === 1 ? titles[0].end : 0;
+  const first = titles.findIndex((heading) => heading.at >= start && WHAT_IS_NEW.test(heading.text));
+  if (first !== -1) {
+    start = titles[first].end;
+    for (const heading of titles.slice(first + 1)) {
+      if (!WHAT_IS_NEW.test(heading.text) || lines.slice(start, heading.at).some((line) => line.trim())) break;
+      start = heading.end;
     }
-  } finally {
-    void reader.cancel().catch(() => {});
   }
+  const remaining = titles.filter((heading) => heading.at >= start);
+  const tail = remaining.find((heading) => TAIL.test(heading.text));
+  let notes = clean(lines.slice(start, tail?.at));
+  if (!notes && tail) {
+    // Some releases start with upgrade instructions and put the changes after them.
+    const kept: string[] = [];
+    let cursor = start;
+    for (const [index, heading] of remaining.entries()) {
+      if (heading.at < cursor || !TAIL.test(heading.text)) continue;
+      kept.push(...lines.slice(cursor, heading.at));
+      cursor = remaining.slice(index + 1).find((next) => next.level <= heading.level)?.at ?? lines.length;
+    }
+    kept.push(...lines.slice(cursor));
+    notes = clean(kept);
+  }
+  const bytes = encoder.encode(notes);
+  if (bytes.length <= MAX_NOTES_BYTES) return { notes };
+  const end = bytes.lastIndexOf(10, MAX_NOTES_BYTES);
+  const prefix = end < 0 ? "" : new TextDecoder().decode(bytes.subarray(0, end));
+  const open = prefix.split("\n").reduce<string | undefined>((marker, line) => fenceAfter(line, marker), undefined);
+  return { notes: open ? `${prefix}\n${open}` : prefix, truncated: true };
 }
 
-/** Use a separate deadline: an optional file must not spend the release's retry budget. */
-export async function fetchChangelog(
-  env: Env, fetchFn: FetchFn, asset: GitHubAsset, version: string | null,
-  copies: FileCopies | null, deadline: number,
-): Promise<ChangelogAsset> {
-  if (asset.size > MAX_BYTES) throw new ChangelogError("too_large");
-  const remaining = deadline - Date.now();
-  if (remaining <= 0) throw new ChangelogError("timeout");
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  const expired = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      reject(new ChangelogError("timeout"));
-      controller.abort();
-    }, remaining);
-  });
-  const download = async () => {
-    const response = await githubDownload(env, (input, init) =>
-      fetchFn(input, { ...init, signal: controller.signal }), asset.browser_download_url);
-    const bytes = await readNotes(response);
-    parseChangelog(bytes, version);
-    const entry = { url: asset.browser_download_url, sha256: await sha256Hex(bytes), bytes: bytes.length };
-    return await copies?.keepChangelog(entry, bytes) ?? entry;
-  };
-  try {
-    return await Promise.race([download(), expired]);
-  } finally {
-    clearTimeout(timer);
+function versionOf(spec: ComponentSpec, release: GitHubRelease) {
+  const version = parseTag(spec.id, release.tag_name)?.version;
+  if (!version) return null;
+  const parsed = parseSemVer(version);
+  if (!parsed || parsed.core.some((n) => n.length > MAX_CORE.length ||
+    (n.length === MAX_CORE.length && n > MAX_CORE))) return null;
+  return { version: version.split("+", 1)[0], parsed };
+}
+
+export function makeNotes(spec: ComponentSpec, current: GitHubRelease, releases: GitHubRelease[]) {
+  const newest = versionOf(spec, current);
+  if (!newest) return;
+  const candidates = [];
+  for (const release of releases) {
+    if (release.draft || release.prerelease || !release.published_at ||
+      (spec.withheldReleases && Object.hasOwn(spec.withheldReleases, release.tag_name))) continue;
+    const tag = versionOf(spec, release);
+    if (!tag || (release !== current && compareSemVer(tag.parsed, newest.parsed) >= 0)) continue;
+    candidates.push({ ...tag, release, published_at: release.published_at });
+  }
+  candidates.sort((a, b) => compareSemVer(b.parsed, a.parsed) ||
+    (a.release.tag_name < b.release.tag_name ? -1 : a.release.tag_name === b.release.tag_name ? 0 : 1));
+  const versions = [];
+  const seen = new Set<string>();
+  for (const { version, release, published_at } of candidates) {
+    if (seen.has(version)) continue;
+    seen.add(version);
+    const extracted = extractNotes(typeof release.body === "string" ? release.body : "");
+    if (extracted.notes) versions.push({ version, published_at, ...extracted });
+    if (seen.size === 10) break;
+  }
+
+  while (versions.length) {
+    const bytes = encoder.encode(canonicalize({ schema: 1, component: spec.id, versions }));
+    if (bytes.length <= MAX_FILE_BYTES) return new Uint8Array(bytes);
+    versions.pop();
   }
 }

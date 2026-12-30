@@ -310,7 +310,8 @@ The channel-0 `RESPONSE` body is the snapshot itself (no `op` wrapper):
 
 Report fields and the reasons returned by `ck` are defined in the linked
 schema. The daemon relays valid reports with unknown fields and code strings
-intact, including the optional `changelog` and `changelog_in` on update rows.
+intact, including the optional `changelog` (dated Markdown for each version)
+and `changelog_in` on update rows. The same notes go through the status watch.
 Older `ck` reports can omit both. If the check process fails, the daemon returns an unavailable report
 with the following reasons:
 
@@ -318,7 +319,7 @@ with the following reasons:
 | --- | --- |
 | `ck_missing` | The installed `ck` executable was not found. |
 | `check_timeout` | The child did not exit and close stdout within the 120-second deadline. |
-| `check_unreadable` | The child could not be run or read, exited nonzero, exceeded 1 MiB of stdout, or did not return exactly one valid report. |
+| `check_unreadable` | The child could not be run or read, exited nonzero, exceeded 2 MiB of stdout, or did not return exactly one valid report. |
 
 For these failures, `checked_at_ms` is the attempt's end, `signed_at_ms` and
 `plan_digest` are null, and `updates` and `held` are empty. `app` and `unmanaged`

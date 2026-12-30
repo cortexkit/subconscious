@@ -13,7 +13,8 @@ pub enum UpgradeCheckSchema {
 }
 
 /// A read-only upgrade check. Nullable keys must still be present on the wire.
-/// Each `extra` map retains fields from newer writers; producers leave it empty.
+/// Each `extra` map retains fields from newer writers. Producers put only what has a
+/// method of its own there, such as [`UpgradeCheckRow::set_changelog`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpgradeCheckReport {
     pub schema: UpgradeCheckSchema,
@@ -69,20 +70,44 @@ pub struct UpgradeCheckRow {
     pub finish: String,
     #[serde(deserialize_with = "required_option")]
     pub notes_url: Option<String>,
-    #[serde(
-        default,
-        deserialize_with = "optional_notes",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub changelog: Option<UpgradeChangelog>,
-    #[serde(
-        default,
-        deserialize_with = "optional_notes",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub changelog_in: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+const CHANGELOG: &str = "changelog";
+const CHANGELOG_IN: &str = "changelog_in";
+
+/// The release notes lie in [`UpgradeCheckRow::extra`]: a public field would break
+/// every program that builds a row.
+impl UpgradeCheckRow {
+    /// What is new since the installed version. `None` also for a shape that this
+    /// reader doesn't know: notes are optional, and the row counts without them.
+    pub fn changelog(&self) -> Option<UpgradeChangelog> {
+        serde_json::from_value(self.extra.get(CHANGELOG)?.clone()).ok()
+    }
+
+    /// The id of the row that carries the notes for this one, too.
+    pub fn changelog_in(&self) -> Option<&str> {
+        self.extra.get(CHANGELOG_IN)?.as_str()
+    }
+
+    pub fn set_changelog(&mut self, notes: Option<&UpgradeChangelog>) {
+        self.set(
+            CHANGELOG,
+            notes.and_then(|it| serde_json::to_value(it).ok()),
+        );
+    }
+
+    pub fn set_changelog_in(&mut self, id: Option<&str>) {
+        self.set(CHANGELOG_IN, id.map(Value::from));
+    }
+
+    fn set(&mut self, key: &str, value: Option<Value>) {
+        match value {
+            Some(value) => self.extra.insert(key.into(), value),
+            None => self.extra.remove(key),
+        };
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,13 +124,6 @@ pub struct UpgradeChangelogEntry {
     pub notes: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
-}
-
-// Notes are optional even when a writer and a reader disagree on their shape.
-fn optional_notes<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(
-    deserializer: D,
-) -> Result<Option<T>, D::Error> {
-    Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,12 +219,17 @@ mod tests {
     fn upgrade_check_notes_are_optional_and_bad_notes_do_not_refuse_a_row() {
         let old = report();
         let parsed: UpgradeCheckReport = serde_json::from_value(old.clone()).unwrap();
-        assert!(parsed.updates[0].changelog.is_none());
-        assert!(parsed.updates[0].changelog_in.is_none());
+        assert!(parsed.updates[0].changelog().is_none());
+        assert!(parsed.updates[0].changelog_in().is_none());
         let mut bad = old.clone();
         bad["updates"][0]["changelog"] = json!({"entries":"not a list"});
         bad["updates"][0]["changelog_in"] = json!(7);
-        let parsed: UpgradeCheckReport = serde_json::from_value(bad).unwrap();
+        let mut parsed: UpgradeCheckReport = serde_json::from_value(bad.clone()).unwrap();
+        assert!(parsed.updates[0].changelog().is_none());
+        assert!(parsed.updates[0].changelog_in().is_none());
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), bad);
+        parsed.updates[0].set_changelog(None);
+        parsed.updates[0].set_changelog_in(None);
         assert_eq!(serde_json::to_value(parsed).unwrap(), old);
     }
 

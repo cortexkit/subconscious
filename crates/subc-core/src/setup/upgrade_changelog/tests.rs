@@ -115,7 +115,7 @@ fn row(id: &str, count: usize, line: &str) -> UpgradeCheckRow {
 fn upgrade_check_report_keeps_at_most_ten_sections_and_marks_the_cut() {
     let mut rows = [row("example", 13, "A repair.")];
     fit_report(&mut rows, REPORT_NOTES_BYTES);
-    let notes = rows[0].changelog.as_ref().unwrap();
+    let notes = rows[0].changelog().unwrap();
     assert_eq!(notes.entries.len(), 10);
     assert_eq!(notes.entries.first().unwrap().version, "1.0.13");
     assert_eq!(notes.entries.last().unwrap().version, "1.0.4");
@@ -125,17 +125,17 @@ fn upgrade_check_report_keeps_at_most_ten_sections_and_marks_the_cut() {
 #[test]
 fn upgrade_check_report_trims_largest_notes_first_before_dropping_a_changelog() {
     let mut rows = [row("small", 2, "A"), row("large", 2, &"\\\"".repeat(80))];
-    let original_small = rows[0].changelog.clone();
-    let original_newest = rows[1].changelog.as_ref().unwrap().entries[0].clone();
+    let original_small = rows[0].changelog();
+    let original_newest = rows[1].changelog().unwrap().entries[0].clone();
     fit_report(&mut rows, 650);
-    assert_eq!(rows[0].changelog, original_small);
-    let large = rows[1].changelog.as_ref().unwrap();
+    assert_eq!(rows[0].changelog(), original_small);
+    let large = rows[1].changelog().unwrap();
     assert_eq!(large.entries, [original_newest]);
     assert!(large.earlier_missing);
     fit_report(&mut rows, 240);
-    assert_eq!(rows[0].changelog.as_ref().unwrap().entries.len(), 1);
+    assert_eq!(rows[0].changelog().unwrap().entries.len(), 1);
     assert_eq!(rows[1].id, "large");
-    assert!(rows[1].changelog.is_none());
+    assert!(rows[1].changelog().is_none());
 }
 
 #[test]
@@ -145,7 +145,7 @@ fn upgrade_check_report_notes_fit_the_aggregate_json_limit() {
     fit_report(&mut rows, REPORT_NOTES_BYTES);
     let encoded = rows
         .iter()
-        .filter_map(|row| row.changelog.as_ref())
+        .filter_map(|row| row.changelog())
         .map(|notes| {
             serde_json::to_string(&json!({"changelog":notes}))
                 .unwrap()
@@ -160,8 +160,7 @@ fn upgrade_check_report_notes_fit_the_aggregate_json_limit() {
         "trimming must use the full budget"
     );
     assert_eq!(rows.len(), 8);
-    assert!(rows.iter().all(|row| row
-        .changelog
-        .as_ref()
-        .is_some_and(|notes| notes.earlier_missing)));
+    assert!(rows
+        .iter()
+        .all(|row| row.changelog().is_some_and(|notes| notes.earlier_missing)));
 }

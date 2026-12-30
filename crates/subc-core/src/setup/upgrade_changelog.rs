@@ -49,9 +49,9 @@ pub(super) async fn annotate_report(index: &SignedIndex, rows: &mut [UpgradeChec
     .await;
     for row in rows.iter_mut() {
         if shared(&row.id) {
-            row.changelog_in = Some(CORE.into());
+            row.set_changelog_in(Some(CORE));
         } else {
-            row.changelog = notes.remove(&row.id);
+            row.set_changelog(notes.remove(&row.id).as_ref());
         }
     }
     fit_report(rows, REPORT_NOTES_BYTES);
@@ -246,10 +246,11 @@ fn fit_report(rows: &mut [UpgradeCheckRow], budget: usize) {
                 .expect("notes are plain data")
                 .len()
     };
-    let mut sizes: Vec<_> = rows
+    let mut changelogs: Vec<_> = rows.iter().map(UpgradeCheckRow::changelog).collect();
+    let mut sizes: Vec<_> = changelogs
         .iter_mut()
-        .map(|row| {
-            row.changelog.as_mut().map_or(0, |notes| {
+        .map(|notes| {
+            notes.as_mut().map_or(0, |notes| {
                 if notes.entries.len() > REPORT_SECTIONS {
                     notes.entries.truncate(REPORT_SECTIONS);
                     notes.earlier_missing = true;
@@ -260,7 +261,7 @@ fn fit_report(rows: &mut [UpgradeCheckRow], budget: usize) {
         .collect();
     let references: usize = rows
         .iter()
-        .filter_map(|row| row.changelog_in.as_ref())
+        .filter_map(|row| row.changelog_in())
         .map(|id| b",\"changelog_in\":".len() + id.len() + 2)
         .sum();
     let mut total = sizes.iter().sum::<usize>() + references;
@@ -270,8 +271,7 @@ fn fit_report(rows: &mut [UpgradeCheckRow], budget: usize) {
             (0..rows.len())
                 .rev()
                 .filter(|&i| {
-                    rows[i]
-                        .changelog
+                    changelogs[i]
                         .as_ref()
                         .is_some_and(|notes| !can_trim || notes.entries.len() > 1)
                 })
@@ -281,8 +281,7 @@ fn fit_report(rows: &mut [UpgradeCheckRow], budget: usize) {
             break;
         };
         total -= sizes[i];
-        let notes = rows[i]
-            .changelog
+        let notes = changelogs[i]
             .as_mut()
             .expect("only rows with notes are ranked");
         if notes.entries.len() > 1 {
@@ -291,9 +290,12 @@ fn fit_report(rows: &mut [UpgradeCheckRow], budget: usize) {
             sizes[i] = size(notes);
             total += sizes[i];
         } else {
-            rows[i].changelog = None;
+            changelogs[i] = None;
             sizes[i] = 0;
         }
+    }
+    for (row, notes) in rows.iter_mut().zip(&changelogs) {
+        row.set_changelog(notes.as_ref());
     }
 }
 

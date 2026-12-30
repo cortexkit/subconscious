@@ -490,7 +490,7 @@
     {
       "code": "drain_restarting_now",
       "group": "wait",
-      "about": "Restarting {module} now. The answer begins again from the start.",
+      "about": "Restarting {module} now. Only what it is writing is written again.",
       "values": [
         {
           "name": "module",

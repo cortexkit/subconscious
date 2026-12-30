@@ -127,6 +127,6 @@ pub(in crate::setup) fn restarting_line(module: &str) -> String {
     let name = module_name(module);
     ck_phrase(
         phrase("drain_restarting_now").with_value("module", Value::thing_named(module, name)),
-        || format!("Restarting {name} now. The answer begins again from the start."),
+        || format!("Restarting {name} now. Only what it is writing is written again."),
     )
 }

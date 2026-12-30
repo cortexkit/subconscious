@@ -49,7 +49,7 @@ const DRAIN_PRESS_R: Definition =
 const DRAIN_RESTARTING_NOW: Definition = Definition::new(
     "drain_restarting_now",
     Group::WAIT,
-    "Restarting {module} now. The answer begins again from the start.",
+    "Restarting {module} now. Only what it is writing is written again.",
 )
 .with_values(&[DRAIN_MODULE]);
 

@@ -1076,6 +1076,35 @@ fn upgrade_run_that_stopped_halfway_can_still_be_undone_on_its_own() {
     upgrade_undo::assert_same_install(&start, &end);
 }
 
+#[test]
+#[cfg(target_os = "macos")]
+fn upgrade_run_with_an_unavailable_mac_key_stops_before_downloading_or_replacing_parts() {
+    let install = Install::new();
+    let index = release_with_app(false);
+    let digest = install.digest(&index);
+    let before = installed(&install);
+    let output = install
+        .stream(&index, &digest, "--backup")
+        .env(
+            "CK_TEST_VAULT_KEY_STATUS",
+            r#"{"key_source":"keychain","open":false}"#,
+        )
+        .env("CK_TEST_VAULT_REFUSE_GRANT", "1")
+        .output()
+        .unwrap();
+    assert_exit(&output, 1);
+    let said = lines(&output.stdout);
+    assert_eq!(
+        said.last().unwrap()["upgrade"]["result"],
+        "failed",
+        "{said:#?}"
+    );
+    assert!(!phases(&said).contains(&"download"), "{said:#?}");
+    assert!(text(&output.stdout)
+        .contains("Run the update in Terminal on this Mac, or start it in Alfonso."));
+    upgrade_undo::assert_same_install(&before, &installed(&install));
+}
+
 /// Something stands in the way of the recovery. The run says that it failed, and
 /// the next look says the same as before, until the person tries again.
 #[test]

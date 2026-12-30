@@ -1225,6 +1225,9 @@ async fn apply_command(
             backend,
         ),
         Ok(downloads) => {
+            backend
+                .check_vault_before_replacement(&plan, run)
+                .map_err(CkError::rejected)?;
             if let Some(recorder) = &mut recorder {
                 recorder.downloaded_before();
             }

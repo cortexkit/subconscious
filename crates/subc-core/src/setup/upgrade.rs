@@ -24,6 +24,7 @@ use super::{
         AlphaTarget, Component, ReleaseAvailability, UpgradeObserved, UpgradeState, UpgradeTarget,
     },
     release_index::{ReleaseIndex, ReleaseIndexStores, SignedIndex},
+    runtime::{CommandRunner, RuntimePlatform},
     synapse::{cuda_bundle, nvidia_driver},
     update_cache::UpdateMetadata,
     update_check::{observed_from_metadata, InstalledBinary},
@@ -329,6 +330,55 @@ fn authorize_upgrade_under_hold_with_run(
     Ok((hold, decision, control))
 }
 
+fn check_vault_shell(
+    auth: &Path,
+    runner: &mut dyn CommandRunner,
+    run: Option<&super::update_run::UpdateRun>,
+) -> Result<(), String> {
+    if !auth.is_absolute() {
+        return Ok(());
+    }
+    let program = auth.to_string_lossy();
+    let status = runner
+        .run(&program, &["key", "status", "--json"].map(str::to_owned))
+        .ok()
+        .filter(|answer| answer.success)
+        .and_then(|answer| serde_json::from_str::<Value>(&answer.stdout).ok());
+    let Some(status) = status else {
+        return Ok(());
+    };
+    // Older vaults cannot answer, and a vault with no key has nothing to grant.
+    if status["open"].as_bool() != Some(false) || status["key_source"].as_str().is_none() {
+        return Ok(());
+    }
+    let detail = runner
+        .run(&program, &["key", "status"].map(str::to_owned))
+        .ok()
+        .map(|answer| answer.explanation())
+        .filter(|text| text != "(no output)");
+    let sentence = "Run the update in Terminal on this Mac, or start it in Alfonso.";
+    if let Some(run) = run {
+        run.start(None, None);
+        let cause = crate::causes::new(crate::causes::machine::VAULT_NOT_OPENED).with_started("no");
+        run.error(
+            "vault_key_unavailable",
+            sentence,
+            true,
+            detail.as_deref(),
+            &crate::causes::one(cause),
+        );
+        run.nothing_changed("vault_key_unavailable");
+        run.end(&super::update_run::Outcome::new(
+            1,
+            subc_control::UpdateRunResult::Failed,
+        ));
+    }
+    Err(detail.map_or_else(
+        || sentence.into(),
+        |detail| format!("{} {sentence}", detail.trim()),
+    ))
+}
+
 #[doc(hidden)]
 pub fn discover_cli_upgrade(
     executable: &Path,
@@ -353,6 +403,22 @@ pub fn discover_cli_upgrade(
     if !check_only {
         let root = load_current_inventory_root()?;
         let manifest = root.join("installer-manifest.json");
+        // Recovery can replace files too, so check the installed command before
+        // recovery or the release download. A stopped service won't grant keys.
+        if RuntimePlatform::current() == RuntimePlatform::Macos
+            && !authorization
+                .as_ref()
+                .is_some_and(|(decision, _)| decision.person_stopped())
+        {
+            if let Ok(inventory) = load_current_inventory() {
+                let owned = components::owned_binary_paths(&inventory);
+                if let Some(auth) = owned_program(&owned, "ck-auth").filter(|_| {
+                    upgrade_components(&inventory, &owned).contains(&Component::Claustrum)
+                }) {
+                    check_vault_shell(auth, &mut super::runtime::SystemCommandRunner, run)?;
+                }
+            }
+        }
         if let Some(run) = run {
             run.check_stop()?;
             // Recheck under the install lock: another installer could have
@@ -1789,6 +1855,32 @@ impl SystemUpgradeBackend {
                 cache.remove();
             }
         }
+    }
+
+    /// Downloads can outlast access to the key in this shell. Check again before
+    /// placing any part of the update.
+    #[doc(hidden)]
+    pub fn check_vault_before_replacement(
+        &mut self,
+        plan: &super::UpgradePlan,
+        run: Option<&super::update_run::UpdateRun>,
+    ) -> Result<(), String> {
+        if !cfg!(target_os = "macos") || self.person_stopped() {
+            return Ok(());
+        }
+        if let Some(auth) = plan
+            .operations
+            .iter()
+            .find_map(|operation| match operation {
+                super::UpgradeOperation::GrantMessageKeys { target } => {
+                    self.targets.get(target.label())
+                }
+                _ => None,
+            })
+        {
+            check_vault_shell(&auth.destination, &mut *self.runner, run)?;
+        }
+        Ok(())
     }
 
     #[doc(hidden)]
@@ -3449,6 +3541,60 @@ pub(super) mod tests {
     use crate::setup::{components::ReleaseArtifactSource, planner::plan_upgrade};
     #[cfg(unix)]
     use cortexkit_test_support::ScratchDir;
+
+    #[test]
+    fn mac_vault_preflight_refuses_only_a_definite_closed_key() {
+        use super::super::runtime::CommandResult;
+
+        struct Vault<'a> {
+            path: &'a Path,
+            status: &'a str,
+            recognized: bool,
+            calls: usize,
+        }
+        impl CommandRunner for Vault<'_> {
+            fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
+                assert_eq!(program, self.path.to_str().unwrap());
+                self.calls += 1;
+                let stdout = if self.calls == 1 {
+                    assert_eq!(args, ["key", "status", "--json"]);
+                    self.status
+                } else {
+                    assert_eq!(args, ["key", "status"]);
+                    "The login keychain could not be opened."
+                };
+                Ok(CommandResult {
+                    success: self.recognized,
+                    exit_code: Some(if self.recognized { 0 } else { 2 }),
+                    stdout: stdout.into(),
+                    ..CommandResult::default()
+                })
+            }
+        }
+
+        let auth = std::env::current_dir().unwrap().join("ck-auth");
+        for (status, recognized, refuse) in [
+            (r#"{"key_source":"keychain","open":false}"#, true, true),
+            (r#"{"key_source":"keychain","open":true}"#, true, false),
+            (r#"{"key_source":null,"open":false}"#, true, false),
+            (r#"{"key_source":"keychain","open":false}"#, false, false),
+            ("not JSON", true, false),
+        ] {
+            let mut vault = Vault {
+                path: &auth,
+                status,
+                recognized,
+                calls: 0,
+            };
+            let result = check_vault_shell(&auth, &mut vault, None);
+            if refuse {
+                assert_eq!(result.unwrap_err(), "The login keychain could not be opened. Run the update in Terminal on this Mac, or start it in Alfonso.");
+            } else {
+                assert_eq!(result, Ok(()));
+            }
+            assert_eq!(vault.calls, if refuse { 2 } else { 1 });
+        }
+    }
 
     pub(super) fn upgrade_target(binary: &str) -> UpgradeTarget {
         upgrade_roster(Component::ALL)

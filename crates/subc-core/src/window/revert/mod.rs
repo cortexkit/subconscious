@@ -183,6 +183,45 @@ impl Windows {
         )
     }
 
+    /// A retry mustn't advertise a backup that the default undo would skip.
+    pub(crate) fn retry_undo(&self, id: &str, newer: Option<&str>) -> Option<u64> {
+        let mut candidates = self.undo_candidates().ok()?.into_iter();
+        if let Some(newer) = newer {
+            let newest = candidates.next()?;
+            if newest.snapshot.id != newer {
+                return None;
+            }
+        }
+        let earlier = candidates.next()?;
+        let finished = earlier.metadata.as_ref()?.finished_ms?;
+        if earlier.snapshot.id != id
+            || crate::setup::waiting_app::kept_after(&self.root, Some(finished)).is_some()
+        {
+            return None;
+        }
+        self.check_before_stop(
+            &earlier,
+            &System {
+                windows: self,
+                stack: Stack::current(self.connection.as_deref()),
+                in_place: RefCell::new(None),
+                confirmed: None,
+                progress: &|_| {},
+            },
+        )
+        .ok()?;
+        Some(finished)
+    }
+
+    pub(crate) fn undo_parts(&self, id: &str) -> Option<Vec<String>> {
+        self.undo_candidates()
+            .ok()?
+            .into_iter()
+            .find(|candidate| candidate.snapshot.id == id)?
+            .metadata
+            .map(|metadata| metadata.parts)
+    }
+
     fn undo_refusal_with(&self, id: Option<&str>, env: &impl Environment) -> Option<String> {
         let update = self.undo_candidates().ok()?.into_iter().next()?;
         if id.is_some_and(|id| update.snapshot.id != id) {

@@ -837,7 +837,10 @@ fn settle(
             hold.discard_first_app_for_run(run)
                 .map_err(CkError::rejected)?;
         }
-        run.up_to_date(planned.observed.app_needs_newer_system.as_deref());
+        run.up_to_date_after_retry(
+            planned.observed.app_needs_newer_system.as_deref(),
+            planned.connection.as_deref(),
+        );
         return Err(CkError::RenderedExit { exit_code: 0 });
     }
     note_app(run, planned);
@@ -1067,7 +1070,10 @@ async fn apply_command(
             protect(subc, summary, run, out);
         }
         if let Some(run) = run {
-            run.up_to_date(observed.app_needs_newer_system.as_deref());
+            run.up_to_date_after_retry(
+                observed.app_needs_newer_system.as_deref(),
+                connection_path.as_deref(),
+            );
         }
         return Ok(());
     }
@@ -1288,14 +1294,27 @@ async fn apply_command(
     // Whether an undo would be refused is asked only now, at the end: a new program
     // records which stored data the old one can't read only when it starts.
     let undo_refusal = || finished.and(setup::undo_refusal(execution.update_id.as_deref()));
-    let finish_run = |result: &_, recorder: Option<Recorder>, undo_refused: bool| {
-        if let Some(mut recorder) = recorder {
-            let undo_from = finished.filter(|_| !undo_refused);
-            let code = recorder.finish(result, &backend, execution.update_id.clone(), undo_from);
-            // Whoever started the run gets its exit code from its last line.
-            tracing::debug!(code, "the update has ended");
-        }
-    };
+    let finish_run =
+        |result: &Result<setup::UpgradeExecutionReport, setup::UpgradeExecutionFailure>,
+         recorder: Option<Recorder>,
+         undo_refused: bool| {
+            if let Some(mut recorder) = recorder {
+                let own = execution
+                    .update_id
+                    .clone()
+                    .zip(finished)
+                    .filter(|_| !undo_refused);
+                let undo = if result.is_ok() && !undo_refused {
+                    run.and_then(|run| run.finished_undo(connection_path.as_deref(), own))
+                } else {
+                    own
+                };
+                let (id, when) = undo.unzip();
+                let code = recorder.finish(result, &backend, id, when);
+                // Whoever started the run gets its exit code from its last line.
+                tracing::debug!(code, "the update has ended");
+            }
+        };
     match &result {
         Ok(report) => {
             summary

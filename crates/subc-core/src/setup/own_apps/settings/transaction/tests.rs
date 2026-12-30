@@ -57,7 +57,9 @@ impl Control for Service {
                     );
                 }
                 Ok(
-                    json!({"view": {"digest": DIGEST, "plan":{"changeset":{"fields":[{"module_id":"aft"}]}}, "settings_file_change": {"files": files}}}),
+                    json!({"view": {"digest": DIGEST, "plan":{"changeset":{"fields":[{"module_id":"aft"}],
+                        // Every plan after an update has such a row.
+                        "policy_changes":[{"module_id":"aft","path":"reviewed_program","old":"a","new":"b"}]}}, "settings_file_change": {"files": files}}}),
                 )
             }
             Request::Apply { digest } => {

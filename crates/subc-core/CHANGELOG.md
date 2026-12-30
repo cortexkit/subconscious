@@ -2,6 +2,7 @@
 
 ## 0.25.68
 
+- With Settings protection on, `ck setup` works again after an update. It took the service's note that a new version had looked at the approved settings for somebody else's waiting change and stopped, with advice that led nowhere. `ck config plan` now says that nothing waits then.
 - Setup checks whether Alfonso can be opened before it keeps the installed app. It repairs an app that no longer passes that check and names any parts it did not finish, instead of counting them as installed and healthy.
 - `ck upgrade --backup` starts a part again before checking its new database backup, so a large database keeps the part stopped for much less time. If the check fails, the update says what undo can still restore.
 - On Linux, `ck doctor` says when this computer can't ask "Verify it's you" and shows what to run. The JSON report now names a missing password `account.password_missing` instead of `service.operator_prompt`.

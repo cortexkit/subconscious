@@ -16,6 +16,19 @@ pub(super) fn text(reply: &Value) -> Option<String> {
     if view.plan.changeset.apply_plan["operation"] != "change" || view.unstamped {
         return None;
     }
+    let changes = &view.plan.changeset;
+    if changes.fields.is_empty()
+        && changes.affected_projects.is_empty()
+        && !changes.policy_changes.is_empty()
+        && only_says_who_looked(&view)
+    {
+        let mut text = String::from("Nothing waits for your approval.\n");
+        for line in left_out_text(&reply["view"]) {
+            let _ = writeln!(text, "{}", terminal_safe_string(&line));
+        }
+        text.push_str("Every detail: ck config plan --json\n");
+        return Some(text);
+    }
     let mut text = String::from("Your approval would change this:\n");
     settings_text(&mut text, &view, reply)?;
     let digest = view.digest.as_str();
@@ -26,22 +39,27 @@ pub(super) fn text(reply: &Value) -> Option<String> {
     Some(text)
 }
 
+/// Whether the plan holds nothing beside its changed settings that a person
+/// decides about. After an update, a plan also notes that the new versions
+/// looked at the settings already approved. That changes nothing.
+fn only_says_who_looked(view: &ConfigPlanView) -> bool {
+    let changes = &view.plan.changeset;
+    changes
+        .policy_changes
+        .iter()
+        .all(|row| row["path"] == "reviewed_program")
+        && changes.launch_manifests.is_empty()
+        && changes.apply_plan["review"].is_null()
+        && view.programs.is_empty()
+        && view.program_changes.is_empty()
+        && view.refusals.is_empty()
+}
+
 pub(super) fn settings_text(text: &mut String, view: &ConfigPlanView, reply: &Value) -> Option<()> {
     let changes = &view.plan.changeset;
     // A plan with programs, with `subc.jsonc` or with anything that this doesn't
-    // say in words is shown whole. After an update, a plan also notes that the new
-    // versions looked at the settings already approved. That changes nothing.
-    if changes.fields.is_empty()
-        || changes
-            .policy_changes
-            .iter()
-            .any(|row| row["path"] != "reviewed_program")
-        || !changes.launch_manifests.is_empty()
-        || !changes.apply_plan["review"].is_null()
-        || !view.programs.is_empty()
-        || !view.program_changes.is_empty()
-        || !view.refusals.is_empty()
-    {
+    // say in words is shown whole.
+    if changes.fields.is_empty() || !only_says_who_looked(view) {
         return None;
     }
     let mut groups: BTreeMap<(&str, Option<&str>), Vec<&FieldChange>> = BTreeMap::new();
@@ -247,6 +265,12 @@ mod tests {
         reply["view"]["plan"]["changeset"]["policy_changes"] = json!([{"module_id": "aft",
             "path": "reviewed_program", "old": "sha256:01", "new": "sha256:02", "reason": "again"}]);
         assert_eq!(text(&reply), Some(before));
+        // Without a changed setting, there is nothing to approve.
+        reply["view"]["plan"]["changeset"]["fields"] = json!([]);
+        reply["view"]["plan"]["changeset"]["affected_projects"] = json!([]);
+        let nothing = text(&reply).unwrap();
+        assert!(nothing.starts_with("Nothing waits for your approval.\n"));
+        assert!(!nothing.contains("ck config apply"), "{nothing}");
     }
 
     #[test]

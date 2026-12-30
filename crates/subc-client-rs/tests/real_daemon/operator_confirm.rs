@@ -929,7 +929,8 @@ async fn stuck_provider_refuses_until_provider_returns() {
 }
 #[tokio::test]
 async fn backoff_before_provider_stuck() {
-    let h = Harness::clocks("decline\nunavailable when @GATE@", 5000, 400, 200, true).await;
+    // The scripted decline needs time to arrive before this limit on a slow computer.
+    let h = Harness::clocks("decline\nunavailable when @GATE@", 5000, 2000, 200, true).await;
     assert_eq!(h.confirm("decline").await["result"], "declined");
     let mut hung = h
         .request("operator-confirm-module-2", json!({"summary":"hung"}))

@@ -111,6 +111,15 @@ fn protection(status: &Value) -> Option<Protection> {
     }
 }
 
+/// The policy rows of a plan that a person decides about. After an update, the
+/// next plan also has a row for each module whose new version looked at the
+/// settings already approved. Such rows change nothing, and the service has no
+/// question for a plan that holds nothing else.
+pub(in crate::setup) fn decided_policy(changeset: &Value) -> impl Iterator<Item = &Value> {
+    let rows = changeset["policy_changes"].as_array().into_iter().flatten();
+    rows.filter(|row| row["path"] != "reviewed_program")
+}
+
 /// Whether the plan would change anything that is in force.
 fn changes_something(view: &Value) -> bool {
     if view["nothing_to_approve"] == true {
@@ -122,14 +131,10 @@ fn changes_something(view: &Value) -> bool {
         _ => false,
     };
     let changes = &view["plan"]["changeset"];
-    [
-        "fields",
-        "affected_projects",
-        "policy_changes",
-        "launch_manifests",
-    ]
-    .iter()
-    .any(|member| holds(&changes[member]))
+    ["fields", "affected_projects", "launch_manifests"]
+        .iter()
+        .any(|member| holds(&changes[member]))
+        || decided_policy(changes).next().is_some()
 }
 
 /// A sentence for each thing that keeps an installation from being a standard one.

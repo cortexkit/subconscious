@@ -2245,10 +2245,11 @@ async fn protection_with_a_proxy_goes_on_with_one_question() {
 }
 
 /// One question for all of them. One doesn't work: it keeps its entry and its
-/// program, stays off, and the next setup needs no question for it.
+/// program, setup names it and goes on, and the next setup needs no question for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dev-desktop-approval; see the top of this file"]
 async fn setup_adding_three_components_of_which_one_fails() {
+    const DOWN: &str = "Usage Limits isn't running. Its process exited with code 1.";
     let rig = Rig::new(&Extra::default());
     let missing = ["aft", "magic-context", "insula"];
     rig.start_without(&missing).await;
@@ -2260,24 +2261,20 @@ async fn setup_adding_three_components_of_which_one_fails() {
     ]);
     let args = ["setup", "--with", "aft,mc,insula"];
     let (exit, text, prompts) = rig.asked(&args);
-    assert_eq!((exit, prompts.len()), (1, 1), "{text}");
-    assert!(
-        text.contains("Not finished:") && text.contains("switched off for now"),
-        "{text}"
-    );
+    assert_eq!((exit, prompts.len()), (0, 1), "{text}");
+    assert!(text.contains(DOWN), "{text}");
     rig.wait_serving("aft", "1.0.0").await;
     rig.wait_serving("magic-context", "1.0.0").await;
     assert!(rig.bin("ck-insula").exists());
     assert!(fs::read_to_string(rig.settings())
         .unwrap()
         .contains("\"insula\""));
-    assert_eq!(rig.row("insula")["enabled"], false);
-    assert_eq!(rig.pid("insula"), None);
+    assert_ne!(rig.row("insula")["enabled"], false);
     rig.nothing_waits().await;
     step("the next setup tries it again without a question");
     let (exit, text, prompts) = rig.asked(&args);
-    assert_eq!((exit, prompts.len()), (1, 0), "{text}");
-    assert_eq!(rig.row("insula")["enabled"], false);
+    assert_eq!((exit, prompts.len()), (0, 0), "{text}");
+    assert!(text.contains(DOWN), "{text}");
     assert_serves(&rig.facts("aft").await, "1.0.0");
 }
 

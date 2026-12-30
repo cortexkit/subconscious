@@ -70,18 +70,17 @@ pub(super) struct HealthProblem {
 impl HealthProblem {
     pub(super) fn down(status: Option<&Value>) -> Self {
         let reason = status.and_then(|status| {
-            summary(&status["health"])
-                .or_else(|| readable(&status["last_exit_reason"]))
-                .or_else(|| {
-                    let module = &status["module"];
-                    if let Some(signal) = module["last_exit_signal"].as_i64() {
-                        Some(format!("Its process ended with signal {signal}."))
-                    } else {
-                        module["last_exit_code"]
-                            .as_i64()
-                            .map(|code| format!("Its process exited with code {code}."))
-                    }
-                })
+            // `last_exit_reason` is a line for the service's log, not for a person.
+            summary(&status["health"]).or_else(|| {
+                let module = &status["module"];
+                if let Some(signal) = module["last_exit_signal"].as_i64() {
+                    Some(format!("Its process ended with signal {signal}."))
+                } else {
+                    module["last_exit_code"]
+                        .as_i64()
+                        .map(|code| format!("Its process exited with code {code}."))
+                }
+            })
         });
         Self {
             running: false,
@@ -315,8 +314,7 @@ mod tests {
         }
     }
 
-    const CRASHED: &str =
-        r#"{"module":{"state":"restarting","live":false,"restart_count":3,"last_exit_code":7}}"#;
+    const CRASHED: &str = r#"{"module":{"state":"restarting","live":false,"restart_count":3,"last_exit_code":7},"last_exit_reason":"crash budget exhausted: max_restarts=3 within window_secs=600"}"#;
 
     #[test]
     fn setup_crash_uses_the_exit_and_does_not_wait_a_minute() {

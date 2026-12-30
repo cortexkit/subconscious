@@ -2425,6 +2425,99 @@ mod removal_tests {
         );
     }
 
+    #[test]
+    fn setup_rolls_back_its_own_removal_but_not_the_foreign_file_after_no_approval() {
+        use crate::setup::{
+            owner_control::tests::{exchange, exchange_before_reply, script, ModuleControl},
+            presentation::{self, SetupEvent, SetupLog, TerminalRenderer},
+        };
+        use std::sync::{Arc, Mutex};
+        use subc_protocol::FrameType;
+
+        for timeout in [false, true] {
+            let root = ScratchDir::new("setup-approval-refused");
+            let part = Component::Occipital;
+            let mut backend = choice_fixture(&root, &[part]);
+            let config = backend.paths.config_path.clone();
+            let before = fs::read(&config).unwrap();
+            let foreign = config.with_file_name("aft.jsonc");
+            let unchanged =
+                b"{\n // Keep this too.\n \"file_access\": {\"outside_project\": \"allow\"}\n}\n";
+            fs::write(&foreign, unchanged).unwrap();
+            let connection = root.join("c.json");
+            let staged = config.clone();
+            let service =
+                script(&connection, &root.join("s"), move |mut stream| {
+                    Box::pin(async move {
+                        let digest = format!("sha256:{:064x}", 1);
+                        exchange(&mut stream, json!({"op":"config.plan"}), FrameType::Response,
+                        json!({"op":"config.plan", "view":{"digest":digest, "plan":{"changeset":{
+                            "launch_manifests":{"occipital":{"entry":{"new":null}}},
+                            "fields":[{"module_id":"aft", "path":"/file_access/outside_project",
+                                "old":{"kind":"value", "value":"ask"}, "old_source":"user",
+                                "new":{"kind":"value", "value":"allow"}, "new_source":"user",
+                                "apply":"live", "reasons":[]}]
+                        }}}})).await;
+                        let mut reply =
+                            json!({"code":"approval_declined", "message":"Nobody answered."});
+                        if timeout {
+                            reply["detail"] = json!({"reason":"timeout"});
+                        }
+                        exchange_before_reply(
+                            &mut stream,
+                            json!({"op":"config.apply", "digest":digest}),
+                            FrameType::Error,
+                            reply,
+                            || {
+                                let (_, document) = subc_jsonc::read_document(&staged).unwrap();
+                                assert!(document["modules"].get("occipital").is_none());
+                            },
+                        )
+                        .await;
+                    })
+                });
+            backend.module_control =
+                Some(ModuleControl::new(Some(&connection), "ck setup").unwrap());
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let captured = events.clone();
+            let result = presentation::with_test_listener(
+                Arc::new(move |event| captured.lock().unwrap().push(event)),
+                || {
+                    backend.execute_approved(
+                        &removal_plan(&[part]),
+                        approved::Work {
+                            removals: [part].into(),
+                            ..Default::default()
+                        },
+                        vec![],
+                        &mut vec![],
+                        &mut || Ok(()),
+                        None,
+                    )
+                },
+            );
+            assert!(result.unwrap_err().ends_with("Nothing was changed."));
+            drop(backend.module_control.take());
+            service.join().unwrap();
+            assert_eq!(fs::read(&config).unwrap(), before);
+            assert_eq!(fs::read(&foreign).unwrap(), unchanged);
+            let mut terminal = TerminalRenderer::new(
+                Vec::new(),
+                SetupLog::at(root.join("setup.log")).unwrap(),
+                false,
+                false,
+                false,
+            );
+            for event in events.lock().unwrap().iter().cloned() {
+                if matches!(event, SetupEvent::SettingsPrompt { .. }) {
+                    terminal.handle(event);
+                }
+            }
+            let output = String::from_utf8(terminal.output().clone()).unwrap();
+            assert!(output.contains("Your approval counts for them, too; the question names them.\n  Agent Foundational Toolkit (aft): /file_access/outside_project: \"ask\" becomes \"allow\"\n"), "{output}");
+        }
+    }
+
     const UNRELATED_ENTRY: &str =
         "    \"insula\": {\"program\": \"retained\", /* keep this too */ \"extra\": true}";
     fn config_fixture() -> String {

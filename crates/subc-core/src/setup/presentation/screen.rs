@@ -321,6 +321,15 @@ impl ScreenRenderer {
                 self.prompt = Some(sentence);
                 Ok(())
             }
+            SetupEvent::SettingsPrompt {
+                sentence,
+                other_changes,
+            } => {
+                let sentence = super::prompt_with_lines(sentence, &other_changes);
+                self.log.line(&sentence)?;
+                self.prompt = Some(sentence);
+                Ok(())
+            }
             SetupEvent::PromptEnded => {
                 self.prompt = None;
                 // A program waiting for the approval may have printed a

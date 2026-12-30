@@ -59,7 +59,7 @@ pub(in crate::setup) enum Approval {
 
 struct FilesPlan {
     digest: Value,
-    changeset: Value,
+    view: Value,
 }
 
 enum PlanFilesError {
@@ -153,15 +153,11 @@ fn not_standard(rows: &Value) -> Vec<String> {
 /// Why what a step wrote for `own` modules would have no effect: the service
 /// leaves the changed settings of a module that doesn't run out of its plan. An
 /// older service refuses such a plan itself.
-fn own_settings_wait(view: &Value, own: &[&str]) -> Option<String> {
+fn own_settings_wait(view: &Value, own: &impl Fn(&Value) -> bool) -> Option<String> {
     view["waiting_modules"]
         .as_array()?
         .iter()
-        .find(|row| {
-            row["module_id"]
-                .as_str()
-                .is_some_and(|module| own.contains(&module))
-        })
+        .find(|row| own(row))
         .map(|row| {
             let why = row["message"].as_str().unwrap_or(
                 "A module that this is about doesn't run, so its changed settings wait.",
@@ -358,7 +354,7 @@ impl Client {
     async fn plan_files(
         &mut self,
         modules: &[&str],
-        own: &[&str],
+        own: &(impl Fn(&Value) -> bool + Sync),
     ) -> Result<Option<FilesPlan>, PlanFilesError> {
         let started = Instant::now();
         loop {
@@ -385,7 +381,7 @@ impl Client {
                     }
                     return Ok(changes_something(view).then(|| FilesPlan {
                         digest: view["digest"].clone(),
-                        changeset: view["plan"]["changeset"].clone(),
+                        view: view.clone(),
                     }));
                 }
                 Err(error) if not_yet(code(&error)) && started.elapsed() < SETTLE => {
@@ -400,8 +396,8 @@ impl Client {
     async fn apply_files(
         &mut self,
         modules: &[&str],
-        own: &[&str],
-        asking: &mut impl FnMut(),
+        own: &(impl Fn(&Value) -> bool + Sync),
+        asking: &mut impl FnMut(&Value) -> bool,
     ) -> Approval {
         let mut reviewed = None;
         let started = Instant::now();
@@ -417,16 +413,20 @@ impl Client {
                 Err(PlanFilesError::Stale) => continue,
                 Err(PlanFilesError::Refused(error)) => return Approval::Refused(error),
             };
+            let changeset = &plan.view["plan"]["changeset"];
             if let Some(reviewed) = &reviewed {
                 // The plan can include changes that aren't shown as rows.
                 // Retry only if the complete set of changes is unchanged.
-                if reviewed != &plan.changeset {
+                if reviewed != changeset {
                     self.discard(&plan.digest).await;
                     return Approval::SettingsMoved;
                 }
             } else {
-                asking();
-                reviewed = Some(plan.changeset);
+                if !asking(&plan.view) {
+                    self.discard(&plan.digest).await;
+                    return Approval::Nothing;
+                }
+                reviewed = Some(changeset.clone());
             }
             match self.apply(&plan.digest).await {
                 Ok(reply) if waits_for_approval(None, &reply) => return Approval::Waits,
@@ -521,7 +521,7 @@ impl ModuleControl {
             let Ok(client) = session.settings_client().await else {
                 return false;
             };
-            match client.plan_files(&[], &[]).await {
+            match client.plan_files(&[], &|_| false).await {
                 Ok(Some(plan)) => {
                     client.discard(&plan.digest).await;
                     true
@@ -575,6 +575,36 @@ impl ModuleControl {
     /// The same if one of `modules` has a new entry in the files, or whatever
     /// they hold if it's empty.
     fn approve_entries(&self, question: Option<&str>, modules: &[&str], own: &[&str]) -> Approval {
+        self.review_files(
+            question,
+            modules,
+            |row| {
+                row["module_id"]
+                    .as_str()
+                    .is_some_and(|module| own.contains(&module))
+            },
+            |_| Some(Vec::new()),
+        )
+    }
+
+    /// Ask about the complete plan only if it includes Setup's work. The
+    /// review returns the other changes to show, or `None` to discard the plan.
+    pub(in crate::setup) fn approve_setup(
+        &self,
+        question: &str,
+        own_settings: impl Fn(&Value) -> bool + Sync,
+        review: impl FnMut(&Value) -> Option<Vec<String>> + Send,
+    ) -> Approval {
+        self.review_files(Some(question), &[], own_settings, review)
+    }
+
+    fn review_files(
+        &self,
+        question: Option<&str>,
+        modules: &[&str],
+        own: impl Fn(&Value) -> bool + Sync,
+        mut review: impl FnMut(&Value) -> Option<Vec<String>> + Send,
+    ) -> Approval {
         use super::super::presentation;
 
         let mut session = self.session.lock().expect("module control state");
@@ -587,12 +617,17 @@ impl ModuleControl {
                 Err(error) => return Approval::Refused(error),
             };
             client
-                .apply_files(modules, own, &mut || {
-                    if let Some(question) = question {
-                        presentation::prompt(question);
+                .apply_files(modules, &own, &mut |view| {
+                    let Some(other_changes) = review(view) else {
+                        return false;
+                    };
+                    terminal = if let Some(question) = question {
                         announced = true;
-                    }
-                    terminal = presentation::terminal_for_question();
+                        presentation::settings_prompt(question, other_changes)
+                    } else {
+                        presentation::terminal_for_question()
+                    };
+                    true
                 })
                 .await
         });

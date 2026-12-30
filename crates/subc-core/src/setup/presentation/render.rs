@@ -233,6 +233,10 @@ impl<W: Write> TerminalRenderer<W> {
             } => self.change_part(component, state),
             SetupEvent::DownloadProgress { .. } => Ok(()),
             SetupEvent::Prompt { sentence } => self.announce_prompt(sentence),
+            SetupEvent::SettingsPrompt {
+                sentence,
+                other_changes,
+            } => self.announce_prompt(super::prompt_with_lines(sentence, &other_changes)),
             // The plain screen leaves the announcement where it printed it.
             SetupEvent::PromptEnded => Ok(()),
             SetupEvent::SettingsProtection { line, .. } => {

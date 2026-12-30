@@ -238,12 +238,14 @@ fn an_old_plugin_without_a_data_store_still_connects() {
     let output = rig.ck(&["--clean-up", "--yes"]);
     assert_eq!(json_reply(&output)["code"], "clean_up_unavailable");
     let logs = rig.root.path().join(".local/state/cortexkit/setup");
-    let found = fs::read_dir(&logs).unwrap().any(|log| {
-        fs::read_to_string(log.unwrap().path())
-            .unwrap()
-            .contains("clean-up: the list of installed parts can't be read")
-    });
-    assert!(found, "no line in {}", logs.display());
+    let logs: String = fs::read_dir(&logs)
+        .unwrap()
+        .map(|log| fs::read_to_string(log.unwrap().path()).unwrap())
+        .collect();
+    assert!(
+        logs.contains("clean-up: the list of installed parts can't be read"),
+        "{output:?} {logs}"
+    );
 }
 
 #[test]

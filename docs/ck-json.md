@@ -1216,7 +1216,7 @@ older `ck` without the stream.
 | `plan` | `parts` and `total_download_bytes`. Each row has `component`, `name` (the part's plain name, such as "Credential Vault"), `module_id` (the id `subc.jsonc` and `ck module` use, such as `claustrum`; `subconscious` for the daemon; null when the part has none), `action` (`install`, `update`, `keep`, `configure` or `remove`), `version` (after setup), `from_version` (before setup), `planned` (the terminal's short phrase), `download_bytes`, and `limit` (a sentence or null). Versions are null when absent or unknown. Sent at most once, before `confirm_plan`; in a `--choose` run the `components` question comes first. |
 | `part` | `component`, `state` (`waiting`, `working`, `model_download`, `done`, `not_now`, `skipped`, `limited` or `failed`) and `text`. `not_now` means that the person left this part for later: the run is finished as far as it is concerned, and it doesn't change the exit code. Show the `text` of a state you don't know, and count the part as finished when `end` arrives. States `working` and `model_download` also have `done_bytes` and `total_bytes` (null when unknown); updates can repeat a state as bytes move. A `skipped` part can have `reason`, a code (a `limited` `operator_prompt` can have one, too, as described below): `app_needs_newer_system` means that the Alfonso app wasn't installed because this computer's Linux is too old for it (its glibc is older than the one the app needs, or it has none). Everything else is installed, and `end` has exit code 0 and no `installed_app`. The exact cause of a failure is in the log, not the stream. |
 | `question` | `id` (unique within the run), `kind`, `title`, `body` (an array of sentences), `choices` (objects with `label`, `detail` as an array of sentences, and `tone`, which is `danger` for destructive choices or null), `selected` (the preselected choice's zero-based index, or the starting cursor index for `components`), and `leave` (the label for leaving, or null if not allowed). Only `components` has `select: "many"`; without `select` the question is single choice. |
-| `prompt` | `sentence` announcing a system prompt. The person answers on the computer; no stream command can answer it. |
+| `prompt` | `sentence` announcing a system prompt. The person answers on the computer; no stream command can answer it. When one settings approval covers both Setup's changes and other waiting changes, `other_changes` is an additional array of display lines, one for each of those other changes. Show it with the announcement. |
 | `prompt_end` | The last announced prompt was answered or is gone. |
 | `secret_needed` | `id`, `kind` (`recovery_words`), `title`, `body` (an array of sentences) and `word_count` (24). |
 | `notice` | `text`, a notice to keep visible. |
@@ -1266,6 +1266,10 @@ just installed for this computer. Show its text; Setup does not install the new
 versions. An unavailable list is not an error and adds no row. This is additive
 within `ck.setup.event/v1`.
 
+A `summary_note` of kind `settings_approval_waiting` counts changes to
+CortexKit's settings that Setup left for separate approval. Setup didn't ask
+about them and they didn't hold up its work.
+
 When Setup turns Settings protection on after the safety-level question, the
 `safety_level` summary note uses the protected level's explanation, not the
 one shown before protection was on.
@@ -1274,7 +1278,8 @@ The v1 question kinds are `confirm_plan`, `computer`, `safety_level`,
 `search_models`, `speech_models`, `search_unavailable`, `operator_prompt` and `components`. Draw an unrecognized question using
 its title, body and choices. A kind helps a reader choose how to draw the
 question; only choice indexes say which answers were picked. Except for the
-opt-in `every_setting` diagnostics, the stream's texts are written for a person
+opt-in `every_setting` diagnostics and setting names that have no display title
+in `other_changes`, the stream's texts are written for a person
 in the app and name no command, flag, raw setting or terminal; the member `command` of
 the part `operator_prompt` is no text. Only a vault that
 needs a password sends the person to a terminal, because the stream never takes

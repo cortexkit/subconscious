@@ -122,7 +122,11 @@ pub(super) fn backup_refusal(code: &str) -> Refusal {
         ),
         "stale_selection" => stale(),
         "wrong_account" => Refusal::new(code, "The backup is from a different account. Choose a backup from this account."),
-        "pin_lost" | "backup_pin_lost" => Refusal::from_module(code, "Backup and Restore lost access to this backup. Continue with the same backup when it's available again.", "engram"),
+        "restore_backup_unavailable" => Refusal::from_module(code, "This backup is no longer available. Choose another one and make a new plan.", "engram"),
+        "restore_keys_missing" => Refusal::from_module(code, "Backup and Restore can't open this backup yet, because its keys aren't in Credential Vault. Check that Credential Vault runs and is unlocked, then continue.", "engram"),
+        "folder_unreadable" => Refusal::from_module(code, "Backup and Restore couldn't read the data it had fetched. Continue to fetch it again.", "engram"),
+        "run_unknown" => Refusal::from_module(code, "Backup and Restore couldn't confirm that this restore is still going on. Look at ck restore status.", "engram"),
+        "restore_pin_lost" => Refusal::from_module(code, "Backup and Restore lost access to this backup. Continue with the same backup when it's available again.", "engram"),
         _ => bad_reply(),
     }
 }

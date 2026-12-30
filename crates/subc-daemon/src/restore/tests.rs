@@ -641,7 +641,7 @@ fn a_lost_backup_stops_the_run_instead_of_leaving_out_every_module() {
     rig.does_all(&[("first", Here), ("second", Here)]);
     rig.backup_ready();
     let open = rig.step("first", Prepare);
-    rig.refuse(open.opening, "backup_pin_lost");
+    rig.refuse(open.opening, "restore_pin_lost");
     assert_eq!(rig.end(), RestoreOutcome::Stopped);
 }
 

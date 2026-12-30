@@ -891,9 +891,12 @@ While it is on, setup works in this order:
 1. Fetch and check all programs. Set up what isn't in a settings file, such as
    vault grants, if the vault runs already.
 2. In one journaled transaction, place the programs and write every entry.
-3. Plan the files and apply the plan. That is the one question of the run. If
-   the answer isn't a yes, undo the transaction. No module has been stopped or
-   started by then.
+3. Plan the files. If the plan has no changes of Setup's own, leave it for
+   separate approval and say in the summary how many changes wait. Otherwise,
+   apply the whole plan in one question. When the same approval also covers
+   somebody else's changes, list them before asking. On a refusal or timeout,
+   undo the transaction without undoing somebody else's edits. No module has
+   been stopped or started by then.
 4. Start one module after the other, each in a transaction of its own. A module
    that doesn't become healthy keeps its entry and program and is switched off.
    The others go on. The run ends with exit 1 and "Not finished", and the next
@@ -903,6 +906,8 @@ If a process of one of the daemon's modules started setup, the daemon asks
 nobody and answers that the change waits. The person gets a card in Alfonso that
 shows what differs between the files and the approved settings. So setup leaves
 the files as it wrote them; putting them back would empty that card.
+The next Setup still treats those entries and settings as its own, including
+when the earlier run was interrupted before it could ask.
 
 The proxy setting that setup writes (see `proxy` in
 [operating-the-daemon.md](operating-the-daemon.md#safety-levels-and-live-daemon-settings))

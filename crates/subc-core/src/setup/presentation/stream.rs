@@ -1018,6 +1018,18 @@ impl State {
             SetupEvent::Prompt { sentence } => {
                 self.event("prompt", json!({"sentence": plain(&sentence, 500)}))
             }
+            SetupEvent::SettingsPrompt {
+                sentence,
+                other_changes,
+            } => {
+                // Leave room for the disclosure even if Setup has a long list
+                // of its own parts to name.
+                let also = super::MIXED_APPROVAL;
+                let sentence = plain(&sentence, 499 - also.len());
+                self.event("prompt", json!({
+                    "sentence": format!("{sentence} {also}"), "other_changes": sentences(&other_changes)
+                }))
+            }
             SetupEvent::PromptEnded => self.event("prompt_end", json!({})),
             SetupEvent::Notice { line } => {
                 let mut fields = json!({"text": plain(&line, 500)});

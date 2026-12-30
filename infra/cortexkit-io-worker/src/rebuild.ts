@@ -105,6 +105,9 @@ export async function rebuild(
   const fetchFn = patientFetch(githubFetch, options.answerMs);
   const budget = new DownloadBudget(options);
   const { doc: previousDoc, setup: previousSetup } = await readPublishedIndex(env.RELEASE_INDEX);
+  // While the public list is held, releases that are already on the next list are checked against that one.
+  const nextBundle = isListHeld(env) ? parseIndexBundle(await env.RELEASE_INDEX.get(KV_NEXT_BUNDLE) ?? "") : null;
+  const listedNow = nextBundle && parseReleaseIndex(nextBundle.body);
   const copies = await FileCopies.open(env, options.storage, (options.now ?? Date.now)());
   const refusals = await readRefusals(env.RELEASE_INDEX);
   const components: Record<string, ComponentEntry> = {};
@@ -132,7 +135,7 @@ export async function rebuild(
       if (spec.id === "alfonso-desktop") desktopRelease = result.release;
       if (spec.id === "core" || spec.repository !== "cortexkit/subconscious") {
         const asset = result.release.assets?.find(({ name }) => name === CHANGELOG_NAME);
-        if (asset) notes.push({ id: spec.id, entry: result.entry, asset, known: previousEntry?.changelog });
+        if (asset) notes.push({ id: spec.id, entry: result.entry, asset, known: (listedNow?.components[spec.id] ?? previousEntry)?.changelog });
       }
     }
   }
@@ -151,7 +154,7 @@ export async function rebuild(
   await mapConcurrent(notes, 6, async ({ id, entry, asset, known }) => {
     // The list names this very file already. Reading it again on every run could only lose it
     // to a slow answer, and each computer would then report that something changed.
-    if (known && sameFile(known, asset) && (known.source_url || env.LIST_OWN_FILES !== "1")) {
+    if (known && sameFile(known, asset) && (known.source_url || !copies || env.LIST_OWN_FILES !== "1")) {
       entry.changelog = known;
       return;
     }

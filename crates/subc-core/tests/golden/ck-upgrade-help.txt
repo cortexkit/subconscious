@@ -13,6 +13,7 @@ options:
   --dry-run        show the complete plan without applying changes
   --verbose        show detailed outcomes and diagnostics
   --check          report available updates without changing anything
+  --changes        show all available changes in the terminal (requires --check)
   --report         print one update report (requires --check and --json)
   --backup         back up before the update
   --no-backup      don't back up before the update

@@ -243,7 +243,7 @@ fn an_old_plugin_without_a_data_store_still_connects() {
         .map(|log| fs::read_to_string(log.unwrap().path()).unwrap())
         .collect();
     assert!(
-        logs.contains("clean-up: the list of installed parts can't be read"),
+        logs.contains("clean-up: the installation doesn't name the program exactly once"),
         "{output:?} {logs}"
     );
 }

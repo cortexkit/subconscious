@@ -165,6 +165,13 @@ fn frame_refusal_and_lost_write_reply_leave_recoverable_state() {
 }
 
 #[test]
+fn a_part_that_is_still_starting_is_waited_for() {
+    let rig = Rig::start("route.open", "starting");
+    let output = rig.ck(&["pi", "--yes"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+}
+
+#[test]
 fn frame_timeout_is_not_a_definitive_move_refusal() {
     let rig = Rig::start("app_move.start", "timeout");
     let output = rig.ck(&["pi", "--yes"]);
@@ -334,7 +341,15 @@ async fn serve(
         }
         let request: Value = serde_json::from_slice(&frame.body).unwrap();
         let control = frame.header.channel == 0;
-        let (kind, body) = if control && request["op"] == "route.open" {
+        let starting = mode == "starting"
+            && request["op"] == fail_method.as_str()
+            && !std::mem::replace(&mut state.borrow_mut().fired, true);
+        let (kind, body) = if starting {
+            (
+                FrameType::Error,
+                json!({"code":"module_warming","message":"starting"}),
+            )
+        } else if control && request["op"] == "route.open" {
             assert!(request["scope"].is_null());
             assert!(request["consumer_identity"].is_null());
             target = request["target"].clone();

@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use subc_control::{ClientControlRequest, ClientControlResponse};
 use subc_core::setup::own_apps::{Transport, WireFailure};
 use subc_core::setup::presentation::{self, SetupLog};
-use subc_protocol::{ErrorBody, FrameType, RouteTarget};
+use subc_protocol::{error_codes, ErrorBody, FrameType, RouteTarget};
 use tokio::time::{self, Instant};
 
 use super::super::{discover_connection_file, open_target, CkClient, CkError};
@@ -70,6 +70,16 @@ impl Connection {
     }
 }
 
+/// How long to wait for a part that is starting, as after the computer's start or an update.
+const STARTING: Duration = Duration::from_secs(30);
+
+fn is_starting(code: &str) -> bool {
+    matches!(
+        code,
+        error_codes::MODULE_WARMING | error_codes::MODULE_RELOADING
+    )
+}
+
 struct RouteFailure(WireFailure);
 
 impl From<CkError> for RouteFailure {
@@ -106,20 +116,32 @@ impl Connection {
         params: Value,
         budget: Duration,
     ) -> Result<Value, WireFailure> {
-        let deadline = Instant::now() + budget;
+        let ready_by = Instant::now() + STARTING;
+        let mut deadline = Instant::now() + budget;
         let mut client = self.take_client(deadline).await?;
-        let route = time::timeout_at(
-            deadline,
-            open_target(&mut client, target(module, method), "setup-connect"),
-        )
-        .await
-        .map_err(|_| WireFailure::NotSent)?
-        .map_err(|error| match error {
-            CkError::Rejected {
-                code: Some(code), ..
-            } => WireFailure::Refused(code),
-            _ => WireFailure::NotSent,
-        })?;
+        let route = loop {
+            let opened = time::timeout_at(
+                deadline,
+                open_target(&mut client, target(module, method), "setup-connect"),
+            )
+            .await
+            .map_err(|_| WireFailure::NotSent)?;
+            match opened {
+                Ok(route) => break route,
+                // Without a route the part has heard nothing yet, so asking again
+                // is safe. The call itself then gets its whole time.
+                Err(CkError::Rejected {
+                    code: Some(code), ..
+                }) if is_starting(&code) && Instant::now() < ready_by => {
+                    time::sleep(Duration::from_millis(500)).await;
+                    deadline = Instant::now() + budget;
+                }
+                Err(CkError::Rejected {
+                    code: Some(code), ..
+                }) => return Err(WireFailure::Refused(code)),
+                Err(_) => return Err(WireFailure::NotSent),
+            }
+        };
         if Instant::now() >= deadline {
             return Err(WireFailure::NotSent);
         }

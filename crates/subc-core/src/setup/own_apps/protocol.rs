@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
+use subc_protocol::error_codes;
 
 use super::entries::App;
 
@@ -80,7 +81,13 @@ impl Refusal {
         {
             return Self::unreadable();
         }
-        Self::new(code, "CortexKit couldn't complete this step.")
+        let sentence = match code {
+            error_codes::MODULE_WARMING | error_codes::MODULE_RELOADING => {
+                "A part of CortexKit is still starting. Try again in a minute."
+            }
+            _ => "CortexKit couldn't complete this step.",
+        };
+        Self::new(code, sentence)
     }
 
     pub(super) fn unconfirmed() -> Self {
@@ -366,16 +373,14 @@ pub(super) async fn ensure_profile(
 pub(super) async fn check_app(
     parts: &mut impl OwnAppsParts,
     profile_id: &str,
+    terminal: bool,
     fallback: &str,
 ) -> Result<(), Refusal> {
+    let mut params = json!({"profile_id": profile_id});
+    include_environment(&mut params, terminal);
     let reply: Check = decode(
         parts
-            .call(
-                HARNESSES,
-                "personal.check_app",
-                json!({"profile_id": profile_id}),
-                PROOF,
-            )
+            .call(HARNESSES, "personal.check_app", params, PROOF)
             .await?,
     )?;
     if reply.ok {

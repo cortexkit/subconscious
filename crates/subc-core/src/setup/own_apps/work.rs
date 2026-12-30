@@ -195,7 +195,7 @@ pub(super) async fn prove(
     require_closed(parts, &apps, terminal, must_close).await?;
     for (app, id) in profiles {
         let app = app_name(*app);
-        protocol::check_app(parts, id, &format!("{app} didn't load the new plugin, so your old plugins are on again. Nothing was lost.")).await?;
+        protocol::check_app(parts, id, terminal, &format!("{app} didn't load the new plugin, so your old plugins are on again. Nothing was lost.")).await?;
         require_closed(parts, &apps, terminal, must_close).await?;
     }
     Ok(())

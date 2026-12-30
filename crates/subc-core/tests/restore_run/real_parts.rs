@@ -93,6 +93,7 @@ struct Trial {
     rig: Rig,
     from: PathBuf,
     parts: Vec<String>,
+    unwell: std::cell::Cell<usize>,
 }
 
 impl Drop for Trial {
@@ -165,7 +166,13 @@ impl Trial {
         rig.patience = Some(120_000);
         let words = from.join("claustrum/synthetic-words");
         rig.recovery_words = words.is_file().then_some(words);
-        let trial = Self { rig, from, parts };
+        let unwell = Default::default();
+        let trial = Self {
+            rig,
+            from,
+            parts,
+            unwell,
+        };
         trial.write_real_parts();
         trial
     }
@@ -359,6 +366,35 @@ impl Trial {
         }
     }
 
+    /// A part can run while its start waits for something, and then its files look
+    /// right although nothing has opened them. Only its health says so. The first
+    /// answer comes up to 40 s after a start.
+    async fn all_well(&self, when: &str) {
+        use subc_control::SupervisorHealthStatus::{Failing, Unknown, Unresponsive};
+        let service = self.rig.service().await;
+        let started = Instant::now();
+        loop {
+            let list = service.supervisor_list().await.unwrap().modules;
+            let unwell: Vec<_> = list
+                .iter()
+                .filter(|module| matches!(module.health, Failing | Unknown | Unresponsive))
+                .map(|module| (&module.module_id, module.health))
+                .collect();
+            if unwell.is_empty() {
+                return;
+            }
+            if started.elapsed() > Duration::from_secs(90) {
+                println!("NOT WELL {when}: {unwell:?}");
+                for (module, _) in &unwell {
+                    self.print_logs(module);
+                }
+                self.unwell.set(self.unwell.get() + unwell.len());
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
     /// What each part says about its own data. It may still be starting, so the
     /// answer counts once it is the same twice.
     async fn look(&self, when: &str) -> BTreeMap<String, String> {
@@ -416,6 +452,7 @@ impl Trial {
             self.print_logs(module);
             self.print_logs("prefrontal");
         }
+        self.all_well(when).await;
         let mut health = Command::new(self.rig.program("ck"));
         self.rig.isolate(&mut health);
         let health = health.arg("health").output().unwrap();
@@ -581,5 +618,6 @@ async fn real_parts() {
     {
         println!("{}", line.chars().take(400).collect::<String>());
     }
-    assert_eq!(wrong, 0, "see DIFFERENT above");
+    let wrong = wrong + trial.unwell.get();
+    assert_eq!(wrong, 0, "see DIFFERENT and NOT WELL above");
 }

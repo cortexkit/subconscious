@@ -224,6 +224,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A short app name can select the wrong app.** In Browser and Computer Use up to 0.3.0, a Fonso that asks for "Editor" on Windows can get the Registry Editor. Check the name on the approval card. If you already allowed that app, or the whole computer, there may be no card. You can take a permission back in Alfonso under Permissions. If you tell a Fonso which app to use, give its full name.
 
+**The recording sign on a Mac says "Subconscious".** While a Fonso looks at an app's window, macOS shows its purple sign in the menu bar. Control Center names "Subconscious" there, not "Browser and Computer Use". Both are CortexKit: Subconscious is the service that starts the parts, and macOS names the program that started another one. The permission itself still belongs to Browser and Computer Use.
+
 ## Installing and the terminal
 
 **Installing a harness from Alfonso on Linux.** If installing OpenCode, Claude Code or Pi says "operator confirmation refused", run `ck setup operator-prompt` in a terminal once, and press **Try again**.

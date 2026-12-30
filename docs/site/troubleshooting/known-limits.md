@@ -112,6 +112,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Creating your account with an emailed code.** If you'll use CortexKit on more than one computer, choose GitHub, Google, Apple or a passkey when you create your account. With an emailed code you can add your first computer, but a further one only once your account has another way to sign in. Add one on the first computer: `ck account link --primary email --secondary github`, or `google` or `apple`. If your account already has a device, it takes effect after up to 48 hours.
 
+**Two computers with different recovery keys lose their vault.** This happens only with Credential Vault 0.10.0. When two computers in one account have two different recovery keys, the vault stops on both and can't start again. Without the vault, chats have no sign-ins and no keys. Nothing in it is lost. Credential Vault 0.11.0 repairs it: run `ck upgrade` on both computers. `ck` 0.25.68 may still say afterwards that the vault isn't working properly. Wait 15 minutes, then look with `ck module list`. Until both computers have 0.11.0, don't replace your recovery key, and don't make a separate one on the second computer.
+
 **Your vault on a new computer.** CortexKit's cloud backup can't bring your vault to a new computer yet. If you lose your only computer, sign in and add your keys again on the new one. Keep your recovery key: your backups stay good for the update that brings this. Don't put a copy of the old computer's vault folder in the place of the new computer's vault, because Connected Devices doesn't start with it.
 
 **Moving your home folder on a Linux server.** The vault's key opens only while CortexKit's folder keeps its path. In another place, it doesn't open, although the password is right. Before you move your home folder, make a recovery key, or mount the new disk at the old path. If you've moved it already, put the folder back under its old path. Your vault is still there.
@@ -227,8 +229,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 ## Installing and the terminal
 
 **On a new Mac, Settings protection can stay off.** Setup should turn it on, so that no program changes CortexKit's settings without your approval. On some Macs that were set up with CortexKit 0.25.60 to 0.25.67, it stays off without a message. `ck config status` shows it in its first line. To turn it on, run `ck config protect on`. From 0.25.68 on, the next update turns it on, unless you turned it off yourself.
-
-**After an update, `ck setup` can stop with "Other changes to CortexKit's settings are waiting, too".** This happens up to 0.25.67 when Settings protection is on and no setting was approved since the last update. Nothing really waits: Setup takes a note of the update for somebody's change. Nothing is changed or lost, and CortexKit goes on working. To get past it, change any one setting in Alfonso, approve it, and run the same `ck setup` command again. You can change the setting back afterwards. `ck upgrade` isn't affected.
 
 **Installing a harness from Alfonso on Linux.** If installing OpenCode, Claude Code or Pi says "operator confirmation refused", run `ck setup operator-prompt` in a terminal once, and press **Try again**.
 

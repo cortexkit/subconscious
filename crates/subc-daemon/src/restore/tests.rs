@@ -1422,13 +1422,13 @@ fn a_backup_of_this_computer_does_not_call_everything_newer_deleted() {
     let question = super::question(&plan, &facts, None);
     assert!(
         question.contains(
-            " Newer than the backup, so it's deleted or goes back to how it was: 2 chats. "
+            " This may be newer than the backup, and goes back to how it was or is deleted: 2 chats. "
         ),
         "{question}"
     );
     assert_eq!(
         heading(&facts),
-        "Newer than the backup: deleted, or back to how it was"
+        "May be newer than the backup: back to how it was, or deleted"
     );
 }
 

@@ -462,7 +462,7 @@ async fn restore_words_use_readable_sizes_and_singular_counts() {
     assert!(!text.contains("will be deleted"), "{text}");
     assert!(
         text.contains(
-            "  This Fonso is newer than the backup. It's deleted, or goes back to how it was:\n    Juniper\n  2 chats are newer than the backup. They're deleted, or go back to how they were.\n"
+            "  This Fonso may be newer than the backup. It goes back to how it was, or is deleted if the backup doesn't have it:\n    Juniper\n  2 chats may be newer than the backup. They go back to how they were, or are deleted if the backup doesn't have them.\n"
         ),
         "{text}"
     );

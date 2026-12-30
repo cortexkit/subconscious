@@ -301,7 +301,7 @@ pub(crate) fn question(plan: &Plan, facts: &Facts, prior_undo: Option<u64>) -> S
         // This computer's own backup has older data of some of it, and a module
         // can't always tell which.
         let what = if facts.source.this_computer {
-            "Newer than the backup, so it's deleted or goes back to how it was"
+            "This may be newer than the backup, and goes back to how it was or is deleted"
         } else {
             "This is deleted here"
         };
@@ -395,7 +395,7 @@ pub(crate) fn review_sections(plan: &Plan, facts: &Facts) -> Vec<OperatorReviewS
     }));
     sections.extend(deleted.chunks(1000).map(|entries| OperatorReviewSection {
         heading: if facts.source.this_computer {
-            "Newer than the backup: deleted, or back to how it was".into()
+            "May be newer than the backup: back to how it was, or deleted".into()
         } else {
             "Deleted on this computer".into()
         },

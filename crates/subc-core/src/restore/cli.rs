@@ -411,8 +411,8 @@ fn part(module: &str) -> &str {
 fn fate(count: u64, this_computer: bool) -> &'static str {
     match (this_computer, count) {
         (false, _) => "will be deleted",
-        (true, 1) => "is newer than the backup. It's deleted, or goes back to how it was",
-        (true, _) => "are newer than the backup. They're deleted, or go back to how they were",
+        (true, 1) => "may be newer than the backup. It goes back to how it was, or is deleted if the backup doesn't have it",
+        (true, _) => "may be newer than the backup. They go back to how they were, or are deleted if the backup doesn't have them",
     }
 }
 

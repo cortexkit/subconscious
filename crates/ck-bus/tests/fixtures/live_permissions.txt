@@ -146,6 +146,8 @@ allow basal publish ck.box_goldenfixture.live.basal.>
 allow basal subscribe $KV.CK_BOX_GOLDENFIXTURE_CENSUS.>
 allow basal subscribe _INBOX.basal.>
 allow basal subscribe ck.box_goldenfixture.live.>
+allow basal subscribe ck.box_goldenfixture.live.cerebellum.mail_matches_changed.v1
+allow basal subscribe ck.box_goldenfixture.live.plexus.mail_matches_changed.v1
 allow broca publish $JS.ACK.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes.>
 allow broca publish $JS.API.CONSUMER.INFO.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes
 allow broca publish $JS.API.CONSUMER.MSG.NEXT.CK_BOX_GOLDENFIXTURE_EVENT.m_broca_revokes

@@ -30,7 +30,7 @@ use super::{
     host::Local,
     journal::{DataBinding, Journal},
     plan::{Host as _, Installed},
-    program, recovery_key,
+    program,
     wait::{limit, Quiet},
     Refusal,
 };
@@ -789,14 +789,7 @@ async fn command(
         _ => return Err(bad_answer()),
     }
     args.extend(["--run".into(), run.into(), "--json".into()]);
-    // The program of a running module hands the call to that module, which answers
-    // only on this service. The others work on files and need no service but for
-    // reading the step.
-    let settings = if row.how == How::Running {
-        recovery_key::for_service(Vec::new(), &host.connection).ok_or_else(bad_answer)?
-    } else {
-        Vec::new()
-    };
+    let settings = program::settings_for(row.how, &host.connection).ok_or_else(bad_answer)?;
     let stop = async {
         loop {
             if matches!(

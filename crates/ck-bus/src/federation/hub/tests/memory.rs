@@ -408,6 +408,14 @@ async fn hub_memory_wire_samples() {
     if std::env::var_os("CK_RECORD_HUB_MEMORY_BOX").is_some() {
         std::fs::write(path, lines).unwrap();
     } else {
-        assert_eq!(lines, std::fs::read_to_string(path).unwrap());
+        // As values: the order of the members depends on what else is built along.
+        let values = |lines: &str| -> Vec<Value> {
+            lines
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        };
+        let recorded = std::fs::read_to_string(path).unwrap();
+        assert_eq!(values(&lines), values(&recorded));
     }
 }

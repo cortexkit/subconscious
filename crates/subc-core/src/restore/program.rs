@@ -12,10 +12,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::recovery_key;
 use crate::secret::Secret;
 use cortexkit_restore::{
     answer::{self, Answer, MAX_LINE_BYTES},
     call::Call,
+    manifest::How,
 };
 
 /// How much of a program's error output is kept.
@@ -36,8 +38,23 @@ pub(super) struct BadAnswer {
 
 /// Call a module's program. It inherits what is open and not closed at an exec,
 /// so a lock that the caller holds lasts until the last of its processes ends.
-pub(super) async fn invoke(program: PathBuf, args: Vec<OsString>) -> Result<Answer, BadAnswer> {
-    invoke_until(program, args, Vec::new(), std::future::pending()).await
+pub(super) async fn invoke(
+    program: PathBuf,
+    args: Vec<OsString>,
+    settings: Vec<(String, String)>,
+) -> Result<Answer, BadAnswer> {
+    invoke_until(program, args, settings, std::future::pending()).await
+}
+
+/// What a part's program is told beyond [`PASSED_ON`]. The program of a running module
+/// hands each call to that module, which answers only on the service with this
+/// connection file. The others work on files. `None` if the path is no text.
+pub(super) fn settings_for(how: How, connection: &Path) -> Option<Vec<(String, String)>> {
+    if how == How::Running {
+        recovery_key::for_service(Vec::new(), connection)
+    } else {
+        Some(Vec::new())
+    }
 }
 
 /// [`invoke`] with `settings` in the program's environment, until `stop`.

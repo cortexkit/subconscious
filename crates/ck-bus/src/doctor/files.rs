@@ -16,16 +16,17 @@ pub(super) struct Directory(File);
 impl Directory {
     pub(super) fn data_for_store(store: &Path) -> Result<Option<Self>, CheckError> {
         let data = store.parent().ok_or(CheckError)?;
-        let home = data.parent().ok_or(CheckError)?;
-        // The configured home can use an OS alias (for example macOS's /var).
-        // Below that home, every lookup is relative to an open directory and rejects links.
-        let canonical_home = match fs::canonicalize(home) {
+        // The data folder may be a link, for example to another disk, and its home can use an
+        // OS alias (macOS's /var). Below it, every lookup is relative to an open directory and
+        // rejects links.
+        let data = match fs::canonicalize(data) {
             Ok(path) => path,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(CheckError),
         };
-        let home = Self(open_directory_nofollow_all(&canonical_home).map_err(|_| CheckError)?);
-        home.directory(data.file_name().ok_or(CheckError)?)
+        open_directory_nofollow_all(&data)
+            .map(|dir| Some(Self(dir)))
+            .map_err(|_| CheckError)
     }
 
     pub(super) fn directory(&self, leaf: impl AsRef<OsStr>) -> Result<Option<Self>, CheckError> {

@@ -2,7 +2,7 @@
 
 ## 0.13.119
 
-- No change in behaviour: its dependencies are newer.
+- `ck-bus doctor check` reads the data folder if `cortexkit` is a link to another folder. Until now it ended without a report.
 
 ## 0.13.118
 

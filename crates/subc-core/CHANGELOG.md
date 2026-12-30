@@ -8,7 +8,7 @@
 - `ck mcp` lists outside apps and the tool groups you can replace. Use `ck mcp replace` to switch groups to CortexKit's tools and `ck mcp give-back` to switch back. `ck doctor` reports when the app's settings and the gateway's settings disagree.
 - `ck upgrade --undo` no longer puts back unchanged settings or names them as part of the update. If only Alfonso was downloaded, undo removes the waiting version without restarting CortexKit.
 - After undoing an update, `ck upgrade --undo` tells you if Alfonso's new version stayed installed or its waiting download was removed.
-- `ck doctor` no longer says "exited without a report" about the MCP Gateway if the settings folder is a link, for example into your dotfiles (issue #281).
+- `ck doctor` no longer says "exited without a report" about the MCP Gateway or the Message Bus if the settings folder or the data folder is a link, for example into your dotfiles or to another disk (issue #281).
 - When you approve a change that lets a program run, the system's question names the program. Until now it spoke of settings only.
 
 ## 0.25.66

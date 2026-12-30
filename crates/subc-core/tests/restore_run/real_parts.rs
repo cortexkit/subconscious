@@ -388,16 +388,34 @@ impl Trial {
             }
             states
         };
+        // A part takes the restore's note away when its data is in place. One that then
+        // has to ask another part keeps a note of its own until it has the answer.
+        let open = || {
+            let has_note = |module: &&String| {
+                let files = fs::read_dir(self.rig.data(module));
+                files.into_iter().flatten().flatten().any(|file| {
+                    let name = file.file_name();
+                    let name = name.to_string_lossy();
+                    name.starts_with("pending-") || name == "restored.json"
+                })
+            };
+            self.parts.iter().filter(has_note).collect::<Vec<_>>()
+        };
         let mut last = once();
-        for _ in 0..20 {
+        for _ in 0..90 {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let next = once();
-            if next == last {
+            if next == last && open().is_empty() {
                 break;
             }
             last = next;
         }
         println!("\n######## {when}");
+        for module in open() {
+            println!("STILL OPEN after 90 s: {module}");
+            self.print_logs(module);
+            self.print_logs("prefrontal");
+        }
         let mut health = Command::new(self.rig.program("ck"));
         self.rig.isolate(&mut health);
         let health = health.arg("health").output().unwrap();

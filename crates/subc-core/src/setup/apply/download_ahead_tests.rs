@@ -123,8 +123,10 @@ fn fresh_setup_with_little_room_downloads_each_part_at_its_install_step() {
     assert_eq!(
         install(1, false),
         [
+            (FIRST, "checking program files"),
             (FIRST, "downloading"),
             (FIRST, "installed"),
+            (SECOND, "checking program files"),
             (SECOND, "downloading"),
             (SECOND, "installed"),
         ]

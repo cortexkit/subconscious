@@ -31,13 +31,21 @@ pub(super) fn cli_name(app: App) -> &'static str {
     }
 }
 
+/// Without a terminal the module looks only at the usual places, not at the person's `PATH`.
+pub(super) fn not_found(app: App) -> Refusal {
+    Refusal::new(
+        "app_unavailable",
+        &format!(
+            "CortexKit doesn't find {0} on this computer. If {0} is installed, run this command in the terminal in which you start it.",
+            app_name(app)
+        ),
+    )
+}
+
 pub(super) fn app_rows(inventory: &Inventory, app: App) -> Result<&protocol::PersonalApp, Refusal> {
     let mut matching = inventory.apps.iter().filter(|row| row.app() == Some(app));
     let Some(row) = matching.next().filter(|row| row.supported) else {
-        return Err(Refusal::new(
-            "app_unavailable",
-            "CortexKit couldn't prepare that app.",
-        ));
+        return Err(not_found(app));
     };
     if matching.next().is_some() {
         return Err(Refusal::new("duplicate_app", protocol::UNREADABLE));

@@ -1191,7 +1191,7 @@ fn an_update_of_every_part_is_recorded_under_a_short_title() {
         let names = names.iter().map(|name| (*name).to_owned()).collect();
         title(&names, "10:24")
     };
-    assert_eq!(titled(&[]), "Updated settings at 10:24");
+    assert_eq!(titled(&[]), "Updated CortexKit at 10:24");
     assert_eq!(titled(&["A"]), "Updated A at 10:24");
     assert_eq!(
         titled(&["A", "B", "C", "D", "E"]),

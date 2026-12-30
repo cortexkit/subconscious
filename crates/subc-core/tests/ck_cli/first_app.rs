@@ -187,7 +187,14 @@ impl FirstInstall {
         }
         // Setup's own logs share this folder on Windows only.
         if !cfg!(windows) {
-            assert!(!root.join("setup").exists());
+            // Setup's answer about what CortexKit is used for stays.
+            let left: Vec<_> = std::fs::read_dir(root.join("setup"))
+                .into_iter()
+                .flatten()
+                .map(|entry| entry.unwrap().file_name())
+                .filter(|name| name != "use.json")
+                .collect();
+            assert!(left.is_empty(), "{left:?}");
         }
     }
 

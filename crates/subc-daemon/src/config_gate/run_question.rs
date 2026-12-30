@@ -10,7 +10,7 @@ use crate::{cortexkit_modules::display_name, privileged_prompt::setting_text_fit
 
 /// With the plan's short digest and the program that asks beside it, this always fits into
 /// the system's question.
-const LIMIT: usize = 110;
+const LIMIT: usize = 120;
 const LIST_LIMIT: usize = 60;
 
 #[derive(Default)]

@@ -39,10 +39,7 @@ pub(super) fn select(candidates: &[Candidate], requested: &[App]) -> Result<Sele
                 .iter()
                 .any(|row| row.app == app && row.already_connected)
         {
-            return Err(Refusal::new(
-                "app_unavailable",
-                "CortexKit couldn't prepare that app.",
-            ));
+            return Err(super::work::not_found(app));
         }
     }
     let selected = active.clone().filter(|row| apps.contains(&row.app));

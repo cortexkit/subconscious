@@ -154,7 +154,7 @@ async fn look_again_cannot_claim_ready_directly() {
 fn remote_names_are_kept_to_one_terminal_line() {
     assert_eq!(
         terminal_name("test\n\x1b]title\x07\u{202e}!"),
-        "test��]title��!"
+        "test??]title??!"
     );
 }
 

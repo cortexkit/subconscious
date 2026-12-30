@@ -216,6 +216,9 @@ pub(super) async fn run(
             .await
             .map(|status| {
                 if !json_output.enabled {
+                    if status.apps.is_empty() {
+                        println!("CortexKit finds neither OpenCode nor Pi here. If one is installed, run this command in the terminal in which you start it.");
+                    }
                     for row in &status.apps {
                         println!("{}: {}", row.app, row.text);
                     }

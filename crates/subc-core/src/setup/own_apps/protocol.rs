@@ -111,8 +111,8 @@ pub(super) fn terminal_name(text: &str) -> String {
             | '\u{200e}'
             | '\u{200f}'
             | '\u{2028}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}' => '�',
-            ch if ch.is_control() => '�',
+            | '\u{2066}'..='\u{2069}' => '?',
+            ch if ch.is_control() => '?',
             ch => ch,
         })
         .collect()

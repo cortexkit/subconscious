@@ -858,6 +858,41 @@ async fn lane() {
     module.close().await;
 }
 
+async fn inventory_waits() {
+    // Nothing is registered or supervised: the answer comes at once.
+    let mut daemon = Daemon::new(true);
+    let mut desktop = daemon.connect(true, true).await;
+    let empty = json!({"op":"permission.setup_inventory","modules":[]});
+    let asked = tokio::time::Instant::now();
+    desktop.request(1, inventory()).await;
+    assert_eq!(desktop.expect(FrameType::Response, 1).await, empty);
+    assert!(
+        asked.elapsed() < Duration::from_millis(900),
+        "nothing to wait for"
+    );
+
+    // The restarted module is back but not recognised yet: the answer waits.
+    let (module, _, record) = daemon.module(true).await;
+    desktop.request(2, inventory()).await;
+    desktop.ping(3).await;
+    assert!(ControlMarkPublisher((*daemon.handler).clone()).activate(&record));
+    let reply = desktop.expect(FrameType::Response, 2).await;
+    assert_eq!(reply["modules"][0]["module_id"], "cerebellum");
+    module.close().await;
+
+    // A module that is never recognised doesn't hold the answer for good.
+    let (module, _, _) = daemon.module_providing(true, 8, &["mail"]).await;
+    desktop.request(4, inventory()).await;
+    assert_eq!(desktop.expect(FrameType::Response, 4).await, empty);
+
+    // The person can leave the page meanwhile.
+    desktop.request(5, inventory()).await;
+    desktop.send(FrameType::Cancel, 5, false, Value::Null).await;
+    desktop.ping(6).await;
+    desktop.close().await;
+    module.close().await;
+}
+
 async fn resolution() {
     let mut daemon = Daemon::new(true);
     let (module, _, record) = daemon
@@ -951,6 +986,7 @@ async fn isolated_child() {
         "forced_close" => forced_close().await,
         "lane" => lane().await,
         "resolution" => resolution().await,
+        "inventory_waits" => inventory_waits().await,
         #[cfg(target_os = "macos")]
         "macos" => macos::watch_inventory_and_resolve().await,
         _ => panic!("unknown permission setup fixture"),
@@ -1038,4 +1074,9 @@ fn verification_slots_follow_blocking_work_after_cancel() {
 #[test]
 fn resolution_refuses_unverified_replaced_and_retired_installations() {
     isolated("resolution");
+}
+
+#[test]
+fn inventory_waits_for_a_module_that_just_restarted() {
+    isolated("inventory_waits");
 }

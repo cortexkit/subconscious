@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.82.8
+## 0.83.1
 
 - A device that a person took off the approval list or refused stays there as `removed` and can be allowed again.
 - Update the release index dependency to read indexes with an optional archive fallback URL.
@@ -8,8 +8,10 @@
 - `config.safety_question`: one of the lines that hold at every level says "settings", no longer "settings files".
 - `config.declare` accepts `<module id>.module.jsonc` as `user_file` beside `<module id>.jsonc`.
 
-## 0.82.7
+## 0.83.0
 
+- `permission.setup_inventory` waits up to five seconds for a module that is just restarting, instead of answering that nothing needs a permission.
+- A module's question is found in the word list as one whole sentence, and straight and curly quotes count as the same. Until now no module's question could be shown in another language.
 - `scope.sync` and `scope.apply` check `agent_id` like `on_behalf_of_agent`: 1 to 256 visible ASCII bytes.
 - The catalog serves module tool tags. Registration logs each invalid entry without dropping the other entries or rejecting the module.
 

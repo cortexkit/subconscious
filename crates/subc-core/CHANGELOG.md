@@ -24,6 +24,7 @@
 - `ck mcp` lists outside apps and the tool groups you can replace. Use `ck mcp replace` to switch groups to CortexKit's tools and `ck mcp give-back` to switch back. `ck doctor` reports when the app's settings and the gateway's settings disagree.
 - `ck upgrade` ends as soon as the update is done. With a large Agent Foundational Toolkit, it went on looking through the command output of all chats for minutes after "Done".
 - Module authors: the TypeScript client finds the service's connection file by itself.
+- On a Mac, Alfonso's page "Computer permissions" keeps its content after you grant a permission. It could say that nothing needs one, until Alfonso was started again.
 - Alfonso's Updates page shows every part's name. Context and Memory Manager stood there as "mc".
 
 ## 0.25.65

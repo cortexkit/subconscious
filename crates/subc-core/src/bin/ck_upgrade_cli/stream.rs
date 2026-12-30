@@ -162,8 +162,21 @@ fn stop_id<'a>(prefix: &[OsString], tail: &'a [OsString]) -> Option<(&'a str, bo
 
 async fn stop(prefix: &[OsString], tail: &[OsString]) -> i32 {
     let Some((id, json)) = stop_id(prefix, tail) else {
-        let sentence =
-            "Use ck upgrade --stop <run id> to stop one running update. See ck upgrade --stop --help.";
+        let given = prefix
+            .iter()
+            .chain(tail)
+            .filter(|arg| *arg != STOP && *arg != "--json")
+            .map(|arg| arg.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let sentence = format!(
+            "Use ck upgrade --stop <run id> to stop one running update{}. See ck upgrade --stop --help.",
+            if given.is_empty() {
+                String::new()
+            } else {
+                format!(", not `{given}`")
+            }
+        );
         if prefix.iter().chain(tail).any(|arg| arg == "--json") {
             println!(
                 "{}",

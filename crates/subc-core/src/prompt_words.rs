@@ -49,7 +49,11 @@ impl PromptWords for Catalog {
         let sentence = match form {
             PromptForm::Reason => cause_words::system_reason(phrase, owner, &reader),
             PromptForm::Question => cause_words::system_question(phrase, owner, &reader),
-        }?;
+        };
+        // A module's question is one whole sentence in the list, with the same words on every system.
+        let sentence = sentence.or_else(|| {
+            cause_words::phrase(phrase, owner, Some(&cause_words::Where::Here), &reader).ok()
+        })?;
         Some(sentences::text(&sentence))
     }
 }
@@ -82,6 +86,34 @@ fn approver_question(phrase: &Phrase, form: PromptForm) -> Option<String> {
 mod tests {
     use super::*;
     use cortexkit_causes::{CauseList, Value};
+
+    /// A module's question is one whole sentence, and the window shows it as it stands.
+    #[test]
+    fn prompt_words_know_a_modules_whole_question() {
+        let phrase = Phrase::new("allow_alfonso_to_answer_approvals")
+            .with_value("target", Value::name("Example desk"));
+        let show = |language, form| Catalog.render(&phrase, "callosum", language, form);
+        let english = show("en", PromptForm::Reason).unwrap();
+        assert!(
+            english.contains("Example desk") && english.contains('?'),
+            "{english}"
+        );
+        assert_eq!(show("en", PromptForm::Question), Some(english.clone()));
+        let german = show("de", PromptForm::Question).unwrap();
+        assert!(
+            german.contains("Example desk") && german != english,
+            "{german}"
+        );
+        assert_eq!(
+            Catalog.render(
+                &Phrase::new("not_in_the_list"),
+                "callosum",
+                "en",
+                PromptForm::Reason
+            ),
+            None
+        );
+    }
 
     #[test]
     fn prompt_words_english_catalog_has_both_exact_forms_for_each_service_question() {

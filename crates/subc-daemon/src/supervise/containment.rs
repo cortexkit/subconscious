@@ -2756,16 +2756,17 @@ mod anchor_tests {
         tokio::time::timeout(
             Duration::from_secs(60),
             crate::child_roster::end_children_for_daemon_shutdown(&roster, None, false, async {
-                // Escalate only when release_roster has reached its retain
-                // branch. The old code still holds the cleanup mutex here;
-                // the fixed code has taken the reason and released it.
+                // Escalate only when release_roster has taken the roster's guard
+                // and goes on to its retain branch. If that branch held the
+                // cleanup mutex, the hard kill would block on it here.
                 while container
-                    .cleanup_block
+                    .roster
                     .try_lock()
-                    .is_ok_and(|state| state.is_some())
+                    .map_or(true, |guard| guard.is_some())
                 {
                     sleep(Duration::from_millis(1)).await;
                 }
+                sleep(Duration::from_millis(50)).await;
             }),
         )
         .await

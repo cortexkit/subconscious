@@ -13,14 +13,6 @@ use std::{
 #[test]
 #[ignore = "started by the confinement tests"]
 fn confinement_child() {
-    #[cfg(target_os = "linux")]
-    if std::env::var_os("SUBC_CONFINEMENT_NNP").is_some() {
-        // SAFETY: PR_SET_NO_NEW_PRIVS acts only on this fixture process.
-        assert_eq!(
-            unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) },
-            0
-        );
-    }
     let mut socket =
         UnixStream::connect(std::env::var_os("SUBC_CONFINEMENT_SOCKET").unwrap()).unwrap();
     assert_eq!(socket.read(&mut [0]).unwrap(), 0);
@@ -65,12 +57,27 @@ impl Fixture {
                 "--ignored",
             ])
             .env("SUBC_CONFINEMENT_SOCKET", &self.path)
-            .env_remove("SUBC_CONFINEMENT_NNP")
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
+        #[cfg(target_os = "linux")]
         if nnp {
-            command.env("SUBC_CONFINEMENT_NNP", "1");
+            use std::os::unix::process::CommandExt;
+            // The flag belongs to a thread. A sandbox sets it before it starts the
+            // program, so every thread has it; the test harness runs a test beside
+            // its main thread, where setting it would stay unseen.
+            // SAFETY: prctl is async-signal-safe and acts only on the forked child.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 {
+                        Ok(())
+                    } else {
+                        Err(io::Error::last_os_error())
+                    }
+                });
+            }
         }
+        #[cfg(not(target_os = "linux"))]
+        assert!(!nnp, "only Linux has the flag");
         self.child = Some(command.spawn()?);
         Ok(())
     }

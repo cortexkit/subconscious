@@ -1,6 +1,6 @@
 [package]
 name = "subc-daemon"
-version = "0.82.8"
+version = "0.83.1"
 edition = "2021"
 publish = true
 description = "Embeddable subc daemon: bootstrap, module supervision, and opaque-byte splice routing."

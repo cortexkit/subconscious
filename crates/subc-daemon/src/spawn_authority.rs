@@ -1200,7 +1200,7 @@ impl SpawnAuthorityRecord {
         self.attestation_changes.receiver_count() != 0
     }
 
-    #[cfg(all(test, feature = "test-support"))]
+    #[cfg(all(test, unix, feature = "test-support"))]
     pub(crate) fn attestation_waiter_count(&self) -> usize {
         self.attestation_changes.receiver_count()
     }

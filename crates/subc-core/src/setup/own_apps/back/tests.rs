@@ -1,4 +1,4 @@
-use std::{cell::Cell, future::pending, time::Duration};
+use std::{cell::Cell, collections::VecDeque, future::pending, time::Duration};
 
 use serde_json::{json, Value};
 
@@ -7,6 +7,7 @@ use crate::setup::own_apps::{connect, ConnectOptions, Event, Question, WireFailu
 
 const BEFORE: &str =
     "{\r\n // Keep this.\r\n \"packages\":[\"npm:@cortexkit/pi-magic-context@0.12.3\"]\r\n}\r\n";
+const OPEN_CODE_BEFORE: &str = r#"{"plugins":["@cortexkit/opencode-magic-context@0.12.3"]}"#;
 
 struct Ui;
 
@@ -32,7 +33,8 @@ struct Wire {
     went_back: usize,
     refusal: Option<WireFailure>,
     settings_asks: Option<usize>,
-    has_open_code_one: bool,
+    include_open_code: bool,
+    running_replies: VecDeque<Value>,
 }
 
 impl Transport for Wire {
@@ -45,13 +47,17 @@ impl Transport for Wire {
     ) -> Result<Value, WireFailure> {
         let value = match method {
             "personal.apps" => {
+                let running = self
+                    .running_replies
+                    .pop_front()
+                    .unwrap_or_else(|| self.running.clone());
                 let mut apps = vec![json!({
                 "harness":"pi", "version":"1.0", "supported":true, "config_dir":self.app,
                 "entry":{"file":self.app.join("settings.json"),"key":"packages","value":self.root.join("thalamus-harness/personal/app/pi")},
-                "running":self.running,
+                "running":running,
                 })];
-                if self.has_open_code_one {
-                    apps.push(json!({
+                if self.include_open_code {
+                    apps.insert(0, json!({
                         "harness":"opencode2", "version":"2.0", "supported":true, "config_dir":self.app,
                         "entry":{"file":self.app.join("opencode.jsonc"),"key":"plugins","value":self.root.join("thalamus-harness/personal/app/opencode2")},
                         "running":[],
@@ -59,7 +65,9 @@ impl Transport for Wire {
                 }
                 json!({"apps":apps})
             }
-            "personal.ensure_profile" => json!({"profile_id":"pi-profile"}),
+            "personal.ensure_profile" => {
+                json!({"profile_id": if params["harness"] == "opencode2" { "opencode-profile" } else { "pi-profile" }})
+            }
             "personal.check_app" => json!({"ok":true}),
             "app_move.settings" => json!({"report":null}),
             "embedding_today" => json!({"backend":"off"}),
@@ -79,7 +87,9 @@ impl Transport for Wire {
             }
             "app_move.went_back" => {
                 self.went_back += 1;
-                assert_eq!(params["apps"], json!(["pi"]));
+                if !self.include_open_code {
+                    assert_eq!(params["apps"], json!(["pi"]));
+                }
                 assert!(params["move_id"].is_string());
                 if let Some(error) = self.refusal.take() {
                     return Err(error);
@@ -147,7 +157,8 @@ fn rig() -> (tempfile::TempDir, Wire) {
             went_back: 0,
             refusal: None,
             settings_asks: None,
-            has_open_code_one: false,
+            include_open_code: false,
+            running_replies: VecDeque::new(),
         },
     )
 }
@@ -161,11 +172,21 @@ fn options() -> BackOptions {
 }
 
 async fn connect_pi(wire: &mut Wire) -> String {
+    connect_apps(wire, vec![App::Pi]).await
+}
+
+async fn connect_both(wire: &mut Wire) -> String {
+    wire.include_open_code = true;
+    std::fs::write(wire.app.join("opencode.jsonc"), OPEN_CODE_BEFORE).unwrap();
+    connect_apps(wire, vec![App::OpenCode, App::Pi]).await
+}
+
+async fn connect_apps(wire: &mut Wire, apps: Vec<App>) -> String {
     let root = wire.root.clone();
     let out = connect(
         &root,
         ConnectOptions {
-            apps: vec![App::Pi],
+            apps,
             yes: true,
             search: None,
             wait_minutes: 10,
@@ -185,6 +206,121 @@ async fn disconnect_pi(wire: &mut Wire) -> Connect {
     disconnect(&wire.root.clone(), options(), wire, &Ui, pending())
         .await
         .unwrap()
+}
+
+fn marker_path(root: &Path, app: App) -> PathBuf {
+    journal::directory(root).join(format!("{}.json", app.wire()))
+}
+
+#[tokio::test]
+async fn last_look_refuses_reopened_or_unobservable_app_before_either_write() {
+    for late_running in [json!([{"kind":"window"}]), Value::Null] {
+        let (_temp, mut wire) = rig();
+        connect_pi(&mut wire).await;
+        let root = wire.root.clone();
+        let settings = wire.app.join("settings.json");
+        let marker = marker_path(&root, App::Pi);
+        let switched = std::fs::read(&settings).unwrap();
+        let switched_marker = std::fs::read(&marker).unwrap();
+        // Discovery, the pre-wait probe and the successful wait all see a
+        // closed app. Only the probe at the write boundary sees a change.
+        wire.running_replies = [json!([]), json!([]), json!([]), late_running].into();
+        let result = disconnect(&root, options(), &mut wire, &Ui, pending()).await;
+        assert!(wire.running_replies.is_empty(), "last probe must run");
+        assert_eq!(
+            std::fs::read(&settings).unwrap(),
+            switched,
+            "last probe must protect app entries"
+        );
+        assert_eq!(
+            std::fs::read(&marker).unwrap(),
+            switched_marker,
+            "last probe must protect the marker"
+        );
+        assert_eq!(
+            result.err().map(|error| error.code).as_deref(),
+            Some("app_reopened")
+        );
+        assert_eq!(wire.went_back, 0);
+
+        assert_eq!(disconnect_pi(&mut wire).await.state, "disconnected");
+        assert_eq!(std::fs::read_to_string(settings).unwrap(), BEFORE);
+        assert!(!marker.exists());
+    }
+}
+
+#[tokio::test]
+async fn a_stale_second_file_refuses_before_changing_first_app_or_marker() {
+    let (_temp, mut wire) = rig();
+    connect_both(&mut wire).await;
+    let root = wire.root.clone();
+    let journal = Journal::read(&root).unwrap();
+    let mut work = look(&root, &journal, &[], &mut Parts { wire: &mut wire }, &Ui)
+        .await
+        .unwrap();
+    prepare(&root, &mut work).unwrap();
+    assert_eq!(work.targets.len(), 2);
+    let first = &work.targets[0];
+    let second = &work.targets[1];
+    let first_marker = marker_path(&root, first.app);
+    let second_marker = marker_path(&root, second.app);
+    let first_bytes = std::fs::read(&first.path).unwrap();
+    let first_record = std::fs::read(&first_marker).unwrap();
+    let second_record = std::fs::read(&second_marker).unwrap();
+    let mut edited = std::fs::read(&second.path).unwrap();
+    edited.extend_from_slice(b"\n ");
+    std::fs::write(&second.path, &edited).unwrap();
+
+    let id = journal::new_id().unwrap();
+    let error = entries_back(&root, &id, &work, &mut Parts { wire: &mut wire }, &Ui)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "app_file_changed");
+    assert_eq!(
+        std::fs::read(&first.path).unwrap(),
+        first_bytes,
+        "a stale second file must not switch the first app"
+    );
+    assert_eq!(std::fs::read(&first_marker).unwrap(), first_record);
+    assert_eq!(std::fs::read(&second.path).unwrap(), edited);
+    assert_eq!(std::fs::read(&second_marker).unwrap(), second_record);
+}
+
+#[tokio::test]
+async fn a_data_move_for_both_apps_refuses_to_disconnect_only_open_code() {
+    let (_temp, mut wire) = rig();
+    let id = connect_both(&mut wire).await;
+    let root = wire.root.clone();
+    let journal = Journal::read(&root).unwrap();
+    assert_eq!(journal.completed[0].id, id);
+    assert!(journal.completed[0].moved_data);
+    assert_eq!(journal.completed[0].apps, [App::OpenCode, App::Pi]);
+    let paths = [
+        wire.app.join("opencode.jsonc"),
+        wire.app.join("settings.json"),
+        marker_path(&root, App::OpenCode),
+        marker_path(&root, App::Pi),
+        journal::directory(&root).join("journal.json"),
+    ];
+    let before = paths.each_ref().map(|path| std::fs::read(path).unwrap());
+
+    let only_open_code = BackOptions {
+        apps: vec![App::OpenCode],
+        ..options()
+    };
+    let outcome = disconnect(&root, only_open_code, &mut wire, &Ui, pending()).await;
+    assert_eq!(
+        outcome.err().map(|error| (error.code, error.sentence)),
+        Some((
+            "disconnect_together".into(),
+            "Go back together: `ck disconnect opencode pi`.".into()
+        ))
+    );
+    assert_eq!(
+        paths.each_ref().map(|path| std::fs::read(path).unwrap()),
+        before
+    );
+    assert_eq!(wire.went_back, 0);
 }
 
 #[tokio::test]
@@ -267,7 +403,8 @@ async fn every_disconnect_journal_write_can_be_cut_before_and_after() {
             went_back: 0,
             refusal: None,
             settings_asks: None,
-            has_open_code_one: false,
+            include_open_code: false,
+            running_replies: VecDeque::new(),
         };
         assert_eq!(disconnect_pi(&mut wire).await.exit_code, 0);
         assert_eq!(
@@ -383,7 +520,7 @@ async fn clean_up_keeps_all_assets_when_open_code_one_needs_them() {
         r#"{"plugin":["@cortexkit/aft-opencode"]}"#,
     )
     .unwrap();
-    wire.has_open_code_one = true;
+    wire.include_open_code = true;
     // Without an installed owner program the command would refuse if it got
     // as far as deletion; the old OpenCode entry has to stop it earlier.
     let result = super::super::clean_up(&root, true, &mut wire, &Ui)

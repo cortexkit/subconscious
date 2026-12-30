@@ -3,11 +3,8 @@
 ## 0.83.1
 
 - "Verify it's you" for a reviewed plan says which programs it lets run or stops, for example "Let my-weather run on this computer". Until now it spoke of settings only.
-<<<<<<< HEAD
 - `config.status` says why changed settings wait without a card as a code, too (`pending_settings_card_code`).
-=======
 - If a module has already exited, CortexKit puts off a restart, reload, or swap until it records that exit.
->>>>>>> alfonso/task/bg_842bef2cb7c6305d-writing-down-a-default-asks-nothing-two-timing-f
 - A device that a person took off the approval list or refused stays there as `removed` and can be allowed again.
 - Update the release index dependency to read indexes with an optional archive fallback URL.
 - Local clients can see which devices may approve here, ask to allow a waiting device, or remove a device from the approval list.

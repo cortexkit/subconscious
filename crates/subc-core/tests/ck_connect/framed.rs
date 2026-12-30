@@ -13,6 +13,9 @@ use tokio::net::UnixListener;
 
 #[path = "rules.rs"]
 mod rules;
+#[cfg(target_os = "linux")]
+#[path = "removal.rs"]
+mod removal;
 
 const FIXTURE: &str = "CK_CONNECT_TEST_SERVICE";
 const BEFORE: &str = r#"{"packages":["npm:@cortexkit/pi-magic-context"],"preserved":true}"#;
@@ -65,16 +68,8 @@ impl Rig {
     }
 
     fn ck_with_output(&self, args: &[&str], json: bool) -> Output {
-        let home = self.root.path();
-        let mut command = Command::new(&self.ck_program);
-        command
-            .env_clear()
-            .env("HOME", home)
-            .env("XDG_DATA_HOME", home)
-            .env("XDG_CONFIG_HOME", home)
-            .arg("--subc")
-            .arg(self.connection())
-            .arg("connect");
+        let mut command = self.command();
+        command.arg("connect");
         if json {
             command.arg("--json");
         }
@@ -82,6 +77,19 @@ impl Rig {
         assert!(!String::from_utf8_lossy(&output.stdout).contains(PRIVATE));
         assert!(!String::from_utf8_lossy(&output.stderr).contains(PRIVATE));
         output
+    }
+
+    fn command(&self) -> Command {
+        let home = self.root.path();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ck-under-test"));
+        command
+            .env_clear()
+            .env("HOME", home)
+            .env("XDG_DATA_HOME", home)
+            .env("XDG_CONFIG_HOME", home)
+            .arg("--subc")
+            .arg(self.connection());
+        command
     }
 
     fn settings(&self) -> String {
@@ -247,6 +255,10 @@ async fn stand_in_service() {
     .unwrap();
     let method = std::env::var("CK_CONNECT_TEST_FAIL").unwrap();
     let mode = std::env::var("CK_CONNECT_TEST_MODE").unwrap();
+    #[cfg(target_os = "linux")]
+    if mode == "removal" {
+        removal::start_release_index(&root).await;
+    }
     let state = std::rc::Rc::new(std::cell::RefCell::new(State::default()));
     tokio::task::LocalSet::new()
         .run_until(async {
@@ -272,6 +284,7 @@ struct State {
     move_state: &'static str,
     checked: bool,
     settings_approved: bool,
+    removal_probes: usize,
 }
 
 async fn serve(
@@ -426,6 +439,12 @@ fn make_control_reply(
         return (FrameType::Response, response);
     }
     let response = match op {
+        "config.status" if cfg.join("installer-manifest.json").exists() => {
+            let mut status = subc_control::config::ConfigStatus::default();
+            status.state = "unstamped".into();
+            serde_json::to_value(subc_control::config::ConfigControlResponse::Status { status })
+                .unwrap()
+        }
         "config.status" => {
             json!({"op":op,"status":{"approval":{"on":true},"declaration_pending":{"magic-context":{}}}})
         }
@@ -447,6 +466,12 @@ fn make_control_reply(
             {"module_id":"striatum","gated":true,"status":"active","approved_generation":3,"active_generation":3},
             {"module_id":"magic-context","gated":true,"status":"active","approved_generation":3,"active_generation":3},
         ]}),
+        "restore.status" | "config.show" => {
+            return (
+                FrameType::Error,
+                json!({"code":"unknown_control_op","message":"not implemented"}),
+            )
+        }
         _ => panic!("unexpected control request {op}"),
     };
     (FrameType::Response, response)
@@ -461,11 +486,26 @@ fn make_reply(
     mode: &str,
 ) -> (FrameType, Value) {
     let result = match method {
-        "personal.apps" => json!({"apps":[{
+        "personal.apps" => {
+            let running = if root.join("hold-app-open").exists() {
+                state.removal_probes += 1;
+                if state.removal_probes >= 4 {
+                    fs::write(root.join("open-app-wait-failed"), "").unwrap();
+                    return (
+                        FrameType::Error,
+                        json!({"code":"fixture_inventory_lost","message":"The inventory stopped answering while Pi was still open."}),
+                    );
+                }
+                json!([{"kind":"window"}])
+            } else {
+                json!([])
+            };
+            json!({"apps":[{
             "harness":"pi", "version":"1.0", "supported":true, "config_dir":root.join("pi"),
             "entry":{"file":root.join("pi/settings.json"),"key":"packages","value":root.join("cortexkit/thalamus-harness/personal/app/pi")},
-            "running":[],
-        }]}),
+            "running":running,
+            }]})
+        }
         "personal.ensure_profile" => json!({"profile_id":"pi-profile"}),
         "personal.check_app" if fail_method == "app_move.give_up" => {
             json!({"ok":false,"reason":"not_loaded"})
@@ -484,6 +524,11 @@ fn make_reply(
         }
         "app_move.report" => {
             json!({"left":[{"kind":"chat","reason":"not_in_app","name":PRIVATE,"folder":PRIVATE,"count":1}]})
+        }
+        "app_move.went_back" => {
+            let program = fs::read(root.join("cortexkit/bin/ck-thalamus-harness")).unwrap();
+            fs::write(root.join("program-during-went-back"), program).unwrap();
+            json!({"move":{"move_id":params["move_id"],"state":"switched"}})
         }
         "app_move.start"
         | "app_move.status"

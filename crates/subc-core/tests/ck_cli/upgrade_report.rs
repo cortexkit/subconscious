@@ -623,7 +623,6 @@ fn only_the_report_keeps_a_list_and_only_the_first() {
     assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
 }
 
-/// What the report can't keep doesn't change the report.
 #[test]
 fn upgrade_check_repairs_a_damaged_list_but_rejects_an_older_signed_list() {
     use cortexkit_release_index::kept;
@@ -673,6 +672,7 @@ fn upgrade_check_repairs_a_damaged_list_but_rejects_an_older_signed_list() {
     );
 }
 
+/// What the report can't keep doesn't change the report.
 #[test]
 fn a_list_that_cannot_be_kept_does_not_fail_the_report() {
     let fixture = install_without_list("upgrade-report-list-fails");

@@ -1,0 +1,63 @@
+{
+  "request": {
+    "allow": true,
+    "id": "d8c6b0c7044fabbbfe6c30529fdea262f35a66bb454cd3235353f1dd3b5a4931",
+    "op": "approver.decide",
+    "revision": "c7f776c2c44adbb79ee9f48334cfc6ea643b6226989f7041cc943f76e238f6a3"
+  },
+  "response": {
+    "keys": [
+      {
+        "device": {
+          "id": "72cd6e8422c407fb6d098690f1130b7d",
+          "kind": "vault"
+        },
+        "id": "16ae88b8403de2b42369857421e7ad43491657651fc1af301c8cc9a5b74a27d6",
+        "since_ms": 1798440000000,
+        "state": "waiting"
+      },
+      {
+        "device": {
+          "id": "2578ccf8645b2d1dc10c465eff843585",
+          "kind": "phone"
+        },
+        "id": "77e8e22a3b5b0bd98c423dc4660dd188457c7003434e186ab7056ebdc0cc1b9b",
+        "since_ms": 1798440000000,
+        "state": "waiting"
+      },
+      {
+        "device": {
+          "id": "4bb06f8e4e3a7715d201d573d0aa4237",
+          "kind": "phone",
+          "name": "Juniper Phone"
+        },
+        "id": "c8f193e678e762f9c4b28fc9e11a6e43d5cd792d2e1e376e56b80a76f22744ac",
+        "since_ms": 1798649792965,
+        "state": "removed"
+      },
+      {
+        "device": {
+          "id": "72cd6e8422c407fb6d098690f1130b7d",
+          "kind": "computer",
+          "name": "Sample Studio"
+        },
+        "id": "d4d5a15e3311097ca196aac44f08fd16fc8bb621aae34e95c45d3f81647784c6",
+        "since_ms": 1798440000000,
+        "state": "taken",
+        "this_computer": true
+      },
+      {
+        "device": {
+          "id": "72cd6e8422c407fb6d098690f1130b7d",
+          "kind": "computer"
+        },
+        "id": "d8c6b0c7044fabbbfe6c30529fdea262f35a66bb454cd3235353f1dd3b5a4931",
+        "since_ms": 1798649793002,
+        "state": "taken",
+        "this_computer": true
+      }
+    ],
+    "op": "approver.decide",
+    "revision": "c51ffb3ba4526d2cb2488de849102253f4a0a8e79a30972fb00049b04999d0c6"
+  }
+}

@@ -570,16 +570,13 @@ fn without_run_values(mut sample: Value) -> Value {
             *revision = json!("opaque revision");
         }
     }
-    // The decision happens at wall-clock time, unlike the seeded offers.
+    // Decisions happen at wall-clock time, unlike the seeded offers. The list
+    // after a decision also shows the ones that were made before it.
     if sample["response"]["op"] == client::DECIDE {
-        let decided = match &sample["request"]["allow"] {
-            Value::Bool(true) => "taken",
-            _ => "removed",
-        };
-        let id = sample["request"]["id"].clone();
         for row in sample["response"]["keys"].as_array_mut().unwrap() {
-            if row["id"] == id && row["state"] == decided {
-                assert!(row["since_ms"].as_u64().unwrap() > 0);
+            let since = row["since_ms"].as_u64().unwrap();
+            if since != OFFERED && row["state"] != "waiting" {
+                assert!(since > 0);
                 row["since_ms"] = json!("decision time");
             }
         }

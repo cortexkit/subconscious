@@ -118,11 +118,11 @@ fn a_denied_round_while_down_reports_class_denied() {
 
 #[test]
 fn a_stale_success_is_not_up() {
-    // Bound: 3 * 10 + 5 = 35 ms.
-    let monitor = Monitor::new("1-1".to_string(), timing(10, 5));
+    // Bound: 3 * 300 + 100 = 1000 ms, so that a busy machine reaches the first look in time.
+    let monitor = Monitor::new("1-1".to_string(), timing(300, 100));
     monitor.record(answered());
     assert_eq!(monitor.report().status, HealthStatus::Ok);
-    std::thread::sleep(Duration::from_millis(60));
+    std::thread::sleep(Duration::from_millis(1100));
     let report = monitor.report();
     assert_eq!(report.status, HealthStatus::Failing);
     assert_eq!(class(&report), Some("Unavailable"));

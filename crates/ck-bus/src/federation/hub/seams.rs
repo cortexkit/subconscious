@@ -38,6 +38,8 @@ pub enum HubStream {
     Cuts,
     Rooms,
     Memory,
+    MemoryFile,
+    MemoryBox,
     VaultSharedLogins,
     VaultManifestActive,
     VaultRecoveryKey,
@@ -70,6 +72,12 @@ pub trait HubServer: Send + Sync {
         record: &HubRecord,
         streams: &[HubStream],
     ) -> Result<BTreeMap<String, Vec<HubName>>, KeyFailure>;
+    /// The mailbox creation time, or `None` only if JetStream confirms it is absent.
+    async fn memory_box_created(&self, record: &HubRecord) -> Result<Option<u64>, KeyFailure>;
+    /// Confirms that the old stream is sealed or absent. Returns whether it was present.
+    async fn seal_old_memory(&self, record: &HubRecord) -> Result<bool, KeyFailure>;
+    /// Deletes the sealed stream, treating an already absent stream as success.
+    async fn delete_old_memory(&self, record: &HubRecord) -> Result<(), KeyFailure>;
     /// Answers requests to delete files (see [`super::file_release`]) until the returned
     /// service is dropped or no longer usable.
     async fn serve_releases(

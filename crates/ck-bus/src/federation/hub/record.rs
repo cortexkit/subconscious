@@ -42,6 +42,42 @@ pub struct Removed {
     pub removed_at: i64,
 }
 
+/// Durable progress for the JetStream store belonging to this record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryChange {
+    Changing,
+    Changed { changed_at_ms: u64 },
+    Deleting { changed_at_ms: u64 },
+    OldDeleted { changed_at_ms: u64 },
+}
+
+impl MemoryChange {
+    fn to_json(self) -> Value {
+        let (state, changed_at_ms) = match self {
+            Self::Changing => return json!({"state": "changing"}),
+            Self::Changed { changed_at_ms } => ("changed", changed_at_ms),
+            Self::Deleting { changed_at_ms } => ("deleting", changed_at_ms),
+            Self::OldDeleted { changed_at_ms } => ("old_deleted", changed_at_ms),
+        };
+        json!({"state": state, "changed_at_ms": changed_at_ms})
+    }
+
+    fn parse(value: &Value) -> Result<Self, String> {
+        if value["state"] == "changing" {
+            return Ok(Self::Changing);
+        }
+        let changed_at_ms = value["changed_at_ms"]
+            .as_u64()
+            .ok_or("memory_change.changed_at_ms is missing or not a timestamp")?;
+        match value["state"].as_str() {
+            Some("changed") => Ok(Self::Changed { changed_at_ms }),
+            Some("deleting") => Ok(Self::Deleting { changed_at_ms }),
+            Some("old_deleted") => Ok(Self::OldDeleted { changed_at_ms }),
+            _ => Err("unrecognized memory_change.state".into()),
+        }
+    }
+}
+
 /// What hub setup produced, and the issue and revocation state since.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HubRecord {
@@ -74,6 +110,7 @@ pub struct HubRecord {
     /// here, which keeps a restart before the first link from making it new once more. A
     /// record from an earlier ck-bus has none.
     pub role_generation: Option<String>,
+    pub memory_change: Option<MemoryChange>,
 }
 
 impl HubRecord {
@@ -175,6 +212,9 @@ pub fn to_json(record: &HubRecord) -> Value {
     if let Some(generation) = &record.role_generation {
         value["role_generation"] = json!(generation);
     }
+    if let Some(change) = record.memory_change {
+        value["memory_change"] = change.to_json();
+    }
     value
 }
 
@@ -273,6 +313,11 @@ pub fn parse(value: &Value) -> Result<HubRecord, String> {
         leaf_port: port("leaf_port")?,
         admin_port: port("admin_port")?,
         role_generation: value["role_generation"].as_str().map(str::to_string),
+        // A word of a newer version, or damage here, must not cost the whole record: the
+        // mailbox itself says that the change was asked for.
+        memory_change: value
+            .get("memory_change")
+            .and_then(|change| MemoryChange::parse(change).ok()),
     })
 }
 
@@ -299,6 +344,7 @@ mod tests {
             leaf_port: Some(7432),
             admin_port: Some(17432),
             role_generation: Some("5".into()),
+            memory_change: Some(MemoryChange::Changed { changed_at_ms: 42 }),
         };
         record.issued.insert(
             "f".repeat(32),

@@ -388,6 +388,14 @@ async fn retire_inbox(context: &jetstream::Context, name: &str) -> Result<bool, 
     Ok(messages != 0)
 }
 
+fn stream_missing(error: &jetstream::context::GetStreamError) -> bool {
+    matches!(
+        error.kind(),
+        jetstream::context::GetStreamErrorKind::JetStream(ref api)
+            if api.error_code() == jetstream::ErrorCode::STREAM_NOT_FOUND
+    )
+}
+
 #[async_trait]
 impl HubServer for NatsHubServer {
     async fn apply_account(
@@ -423,6 +431,9 @@ impl HubServer for NatsHubServer {
             Vec::new()
         };
         for hub_stream in streams {
+            if matches!(hub_stream, HubStream::Memory) && record.memory_change.is_some() {
+                continue;
+            }
             let mut config = config_for(hub_stream)?;
             if let HubStream::Inbox { box_id, hub } = hub_stream {
                 let legacy = format!("HUB_INBOX_{box_id}");
@@ -499,12 +510,7 @@ impl HubServer for NatsHubServer {
                     .map_err(|error| error.message)?;
                     continue;
                 }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        jetstream::context::GetStreamErrorKind::JetStream(ref api)
-                            if api.error_code() == jetstream::ErrorCode::STREAM_NOT_FOUND
-                    ) => {}
+                Err(error) if stream_missing(&error) => {}
                 Err(error) => return Err(format!("stream info {name}: {error}").into()),
             }
             context
@@ -513,6 +519,60 @@ impl HubServer for NatsHubServer {
                 .map_err(|error| format!("create {name}: {error}"))?;
         }
         Ok(draining)
+    }
+
+    async fn memory_box_created(&self, record: &HubRecord) -> Result<Option<u64>, KeyFailure> {
+        let context = jetstream::new(self.admin(record).await?);
+        let name = config_for(&HubStream::MemoryBox)?.name;
+        match context.get_stream(&name).await {
+            Ok(stream) => {
+                u64::try_from(stream.cached_info().created.unix_timestamp_nanos() / 1_000_000)
+                    .map(Some)
+                    .map_err(|error| format!("stream creation time {name}: {error}").into())
+            }
+            Err(error) if stream_missing(&error) => Ok(None),
+            Err(error) => Err(format!("stream info {name}: {error}").into()),
+        }
+    }
+
+    async fn seal_old_memory(&self, record: &HubRecord) -> Result<bool, KeyFailure> {
+        let context = jetstream::new(self.admin(record).await?);
+        let name = config_for(&HubStream::Memory)?.name;
+        let mut config = match context.get_stream(&name).await {
+            Ok(stream) => stream.cached_info().config.clone(),
+            Err(error) if stream_missing(&error) => return Ok(false),
+            Err(error) => return Err(format!("stream info {name}: {error}").into()),
+        };
+        if !config.sealed {
+            config.sealed = true;
+            let info = context
+                .update_stream(config)
+                .await
+                .map_err(|error| format!("seal {name}: {error}"))?;
+            if !info.config.sealed {
+                return Err(format!("seal {name}: JetStream did not confirm the seal").into());
+            }
+        }
+        Ok(true)
+    }
+
+    async fn delete_old_memory(&self, record: &HubRecord) -> Result<(), KeyFailure> {
+        let context = jetstream::new(self.admin(record).await?);
+        let name = config_for(&HubStream::Memory)?.name;
+        match context.get_stream(&name).await {
+            Ok(stream) if stream.cached_info().config.sealed => {}
+            Ok(_) => return Err(format!("delete {name}: the stream is not sealed").into()),
+            Err(error) if stream_missing(&error) => return Ok(()),
+            Err(error) => return Err(format!("stream info {name}: {error}").into()),
+        }
+        let reply = context
+            .delete_stream(&name)
+            .await
+            .map_err(|error| format!("delete {name}: {error}"))?;
+        if !reply.success {
+            return Err(format!("delete {name} refused").into());
+        }
+        Ok(())
     }
 
     async fn serve_releases(
@@ -700,6 +760,7 @@ mod tests {
                 leaf_port: Some(1),
                 admin_port: Some(self.port),
                 role_generation: None,
+                memory_change: None,
             }
         }
     }

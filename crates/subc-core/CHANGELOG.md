@@ -3,6 +3,7 @@
 ## 0.25.69
 
 - On Linux, restarting the computer gives CortexKit time to finish. On Ubuntu it used to be cut off after 5 seconds.
+- `ck config approvers allow` can ask you in the terminal on a server without a screen. It reports an error if you say no or nobody can be asked.
 - `ck config approvers start-anew` empties the list of devices that may approve here after Connected Devices gave this computer a new identity. It asks whether it's you in the terminal, so it also works on a server without a screen.
 - Connected Devices hears about a changed list of approving devices when it names `approver.changed/v1` in its hello's `control_ops`. The documented way, in the manifest, was refused at every start, so nobody could receive the notice.
 - `ck config approvers` accepts `--json` and is in `ck config --help`. Until now it was refused as an unknown option.

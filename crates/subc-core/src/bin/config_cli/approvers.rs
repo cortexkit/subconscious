@@ -17,16 +17,21 @@ pub(super) async fn run(
         .await?;
     let list = decode(&reply, ApproverOp::List)?;
     let (reply, list) = if let Some((allow, selector)) = decision {
-        let id = select(&list, &selector)?.id.clone();
+        let selected = select(&list, &selector)?;
+        let id = selected.id.clone();
+        let was_removed = selected.state == "removed";
         let timeout = if allow {
-            CONTROL_RESPONSE_TIMEOUT.saturating_add(OPERATOR_RESPONSE_BUDGET)
+            // On Linux an unanswered question from the service can be followed by
+            // one in this terminal. Leave time for both.
+            let questions = if cfg!(target_os = "linux") { 2 } else { 1 };
+            CONTROL_RESPONSE_TIMEOUT.saturating_add(OPERATOR_RESPONSE_BUDGET * questions)
         } else {
             CONTROL_RESPONSE_TIMEOUT
         };
         let reply = match client
             .rpc_value_with_timeout(
                 ApproverRequest::Decide {
-                    id,
+                    id: id.clone(),
                     allow,
                     revision: list.revision,
                 },
@@ -44,6 +49,14 @@ pub(super) async fn run(
             result => result?,
         };
         let list = decode(&reply, ApproverOp::Decide)?;
+        if allow {
+            if let Err(error) = check_allowed(&list, &id, was_removed) {
+                if json_output.enabled {
+                    print_json(&reply)?;
+                }
+                return Err(error);
+            }
+        }
         (reply, list)
     } else {
         (reply, list)
@@ -54,6 +67,21 @@ pub(super) async fn run(
         print!("{}", text(&list));
         Ok(())
     }
+}
+
+fn check_allowed(list: &ApproverList, id: &str, was_removed: bool) -> Result<(), CkError> {
+    let message = match list.keys.iter().find(|row| row.id == id) {
+        Some(row) if row.state == "taken" => return Ok(()),
+        Some(row) if row.state == "waiting" => {
+            "Nobody could be asked or nobody answered. The device still waits for your permission."
+        }
+        Some(row) if row.state == "removed" && was_removed => {
+            "No approval was recorded. The device stays off the list."
+        }
+        Some(row) if row.state == "removed" => "Approval was declined. The device may not approve.",
+        _ => "The device wasn't allowed. See the approval list with ck config approvers.",
+    };
+    Err(CkError::Message(message.into()))
 }
 
 const START_ANEW: &str = "If Connected Devices gave this computer a new identity, this empties the list of devices that may approve here. CortexKit asks whether it's you first.";

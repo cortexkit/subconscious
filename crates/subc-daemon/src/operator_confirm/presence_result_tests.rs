@@ -234,7 +234,7 @@ fn paired_key(signer: &SigningKey, device_key: String, pairing: &str) -> Approve
 }
 
 #[tokio::test]
-async fn presence_result_reports_each_answered_waiting_key_leg_once() {
+async fn approver_question_excludes_the_waiting_device_and_reports_each_answered_leg_once() {
     let mut f = Fixture::new(
         Arc::new(Immediate(ProviderResult::NoPresence)),
         OperatorLimits::default(),
@@ -245,7 +245,7 @@ async fn presence_result_reports_each_answered_waiting_key_leg_once() {
     let device_key = "02".repeat(32);
     let device = proof::device_fingerprint(Some(&device_key)).unwrap();
     let pairing = "waiting-pairing";
-    let taken = (3..=5)
+    let mut taken: Vec<_> = (3..=5)
         .map(|id| {
             let signer = SigningKey::from_slice(&[id; 32]).unwrap();
             paired_key(
@@ -255,6 +255,10 @@ async fn presence_result_reports_each_answered_waiting_key_leg_once() {
             )
         })
         .collect();
+    // Even another key that is already allowed on the same device cannot answer
+    // the question of whether to let the waiting key approve.
+    let other_key = SigningKey::from_slice(&[12; 32]).unwrap();
+    taken.push(paired_key(&other_key, device_key.clone(), pairing));
     let take_over = TakeOverRequest::new(computer.clone(), taken);
     owner
         .update_approvers(|store| {
@@ -307,6 +311,11 @@ async fn presence_result_reports_each_answered_waiting_key_leg_once() {
         relay.request().await,
         relay.request().await,
     ];
+    for offer in &offers {
+        let request: PresenceRequest = serde_json::from_slice(&offer.body).unwrap();
+        assert_ne!(request.device, device, "the waiting device was asked");
+    }
+    expect_quiet(&mut relay.rx).await;
     // Both replies reach the forwarding table before either can settle the race.
     for offer in &offers[..2] {
         assert!(matches!(

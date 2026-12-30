@@ -6,6 +6,7 @@
 - After a start of the computer, the Credential Vault, the Message Bus and the parts that a chat needs start first. They started in the order of their names, so a Fonso on a computer with a slow disk could only answer after all the others.
 - A new identity of this computer in Connected Devices needs one yes, not two. `operator.confirm` accepts `approver_list: "start_anew"` from Connected Devices, adds the sentence "Your devices can't approve here until you allow them again.", and asks only at this computer. The next take-over with the new identity then starts the list of approval keys anew. Advertised as `approver-list-start-anew/v1`.
 - `approver.start_anew` starts that list anew from a terminal, for a server without a screen. Without a new identity it asks nobody and changes nothing.
+- You can allow a device to approve on a server without a screen by answering the service's question in your terminal.
 
 ## 0.84.1
 

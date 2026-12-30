@@ -138,9 +138,9 @@ async fn approver_list_question_is_asked_about_the_program_that_asked_for_it() {
     confirms.record_program(ctx.connection_id, program.evidence());
     let request = frame(FrameType::Request, 1, serde_json::json!({}));
     let caller = Caller {
-        ctx: &ctx,
-        frame: &request,
-        identity: &CallerIdentity::default(),
+        ctx,
+        frame: request,
+        identity: CallerIdentity::default(),
     };
     confirms.ask_to_reset_approvers(Some(caller)).await;
     confirms.ask_to_reset_approvers(None).await;

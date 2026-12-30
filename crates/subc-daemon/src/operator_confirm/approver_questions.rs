@@ -11,20 +11,32 @@ use subc_protocol::approver::{
 use tokio::sync::watch;
 
 type Enrollment = (String, String, Option<String>);
-type Decision = Result<bool, &'static str>;
-type Answer = watch::Sender<Option<Decision>>;
+type Decision = Result<WaitingDecision, &'static str>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WaitingDecision {
+    Allowed,
+    NotAllowed,
+    Unanswered,
+}
+
+struct PendingQuestion {
+    answer: watch::Sender<Option<Decision>>,
+    has_caller: bool,
+}
 
 #[derive(Default)]
 pub(super) struct Questions {
     serial: Arc<tokio::sync::Mutex<()>>,
-    waiting: Mutex<HashMap<Enrollment, Weak<Answer>>>,
+    waiting: Mutex<HashMap<Enrollment, Weak<PendingQuestion>>>,
 }
 
 /// The request that a question about approval keys answers, and who sent it.
-pub(crate) struct Caller<'a> {
-    pub(crate) ctx: &'a RouteCtx,
-    pub(crate) frame: &'a Frame,
-    pub(crate) identity: &'a CallerIdentity,
+#[derive(Clone)]
+pub(crate) struct Caller {
+    pub(crate) ctx: RouteCtx,
+    pub(crate) frame: Frame,
+    pub(crate) identity: CallerIdentity,
 }
 
 impl OperatorConfirms {
@@ -34,6 +46,38 @@ impl OperatorConfirms {
         forwarding: &Arc<ForwardingTable>,
         registry: &Arc<Registry>,
     ) -> watch::Receiver<Option<Decision>> {
+        self.enqueue_waiting_key(waiting, forwarding, registry, None)
+            .0
+    }
+
+    pub(crate) async fn ask_about_waiting_key_for_caller(
+        self: &Arc<Self>,
+        waiting: WaitingKey,
+        forwarding: &Arc<ForwardingTable>,
+        registry: &Arc<Registry>,
+        caller: Caller,
+    ) -> Result<(), &'static str> {
+        let (answer, joined_service) =
+            self.enqueue_waiting_key(waiting.clone(), forwarding, registry, Some(caller.clone()));
+        if settled(answer).await? == WaitingDecision::Unanswered
+            && joined_service
+            && cfg!(target_os = "linux")
+        {
+            // The service's question cannot use the caller's terminal. Try once with
+            // the caller, but only if the exact entry still matches under the question slot.
+            let (answer, _) = self.enqueue_waiting_key(waiting, forwarding, registry, Some(caller));
+            settled(answer).await?;
+        }
+        Ok(())
+    }
+
+    fn enqueue_waiting_key(
+        self: &Arc<Self>,
+        waiting: WaitingKey,
+        forwarding: &Arc<ForwardingTable>,
+        registry: &Arc<Registry>,
+        caller: Option<Caller>,
+    ) -> (watch::Receiver<Option<Decision>>, bool) {
         let id = waiting.identity();
         let mut pending = self
             .approver_questions
@@ -41,26 +85,31 @@ impl OperatorConfirms {
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         if let Some(question) = pending.get(&id).and_then(Weak::upgrade) {
-            return question.subscribe();
+            return (question.answer.subscribe(), !question.has_caller);
         }
         let (answer, receiver) = watch::channel(None);
-        let answer = Arc::new(answer);
-        pending.insert(id.clone(), Arc::downgrade(&answer));
+        let question = Arc::new(PendingQuestion {
+            answer,
+            has_caller: caller.is_some(),
+        });
+        pending.insert(id.clone(), Arc::downgrade(&question));
         let confirms = Arc::clone(self);
         let forwarding = Arc::downgrade(forwarding);
         let registry = Arc::clone(registry);
         tokio::spawn(async move {
             let _slot = confirms.approver_questions.serial.lock().await;
-            let decision = confirms.ask_and_record(waiting, forwarding, registry).await;
+            let decision = confirms
+                .ask_and_record(waiting, forwarding, registry, caller)
+                .await;
             let mut pending = confirms
                 .approver_questions
                 .waiting
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            answer.send_replace(Some(decision));
             pending.remove(&id);
+            question.answer.send_replace(Some(decision));
         });
-        receiver
+        (receiver, false)
     }
 
     #[cfg(all(test, feature = "test-support", any(unix, windows)))]
@@ -71,7 +120,7 @@ impl OperatorConfirms {
             .unwrap()
             .get(&waiting.identity())
             .and_then(Weak::upgrade)
-            .map_or(0, |answer| answer.receiver_count())
+            .map_or(0, |question| question.answer.receiver_count())
     }
 
     async fn ask_and_record(
@@ -79,6 +128,7 @@ impl OperatorConfirms {
         waiting: WaitingKey,
         forwarding: std::sync::Weak<ForwardingTable>,
         registry: Arc<Registry>,
+        caller: Option<Caller>,
     ) -> Decision {
         if self
             .approver_list()
@@ -86,10 +136,10 @@ impl OperatorConfirms {
             .and_then(|list| waiting.current(list))
             != Some(&waiting.key)
         {
-            return Ok(false);
+            return Ok(WaitingDecision::NotAllowed);
         }
         let Some(forwarding) = forwarding.upgrade() else {
-            return Ok(false);
+            return Ok(WaitingDecision::NotAllowed);
         };
         let outcome = self
             .approve_approver_question(
@@ -100,13 +150,13 @@ impl OperatorConfirms {
                     &forwarding,
                     Arc::clone(&registry),
                 )),
-                None,
+                caller,
             )
             .await;
         let allow = match outcome.presence_answer() {
             Some(subc_protocol::session::PresenceOutcome::Verified) => true,
             Some(subc_protocol::session::PresenceOutcome::Declined) => false,
-            _ => return Ok(false),
+            _ => return Ok(WaitingDecision::Unanswered),
         };
         let Some(store) = self
             .approver_store
@@ -125,7 +175,11 @@ impl OperatorConfirms {
             if let Some(revision) = revision {
                 forwarding.send_approver_changed(&registry, revision);
             }
-            Ok(recorded && allow)
+            Ok(if recorded && allow {
+                WaitingDecision::Allowed
+            } else {
+                WaitingDecision::NotAllowed
+            })
         })
         .await
         .unwrap_or(Err(STORE_UNAVAILABLE))
@@ -144,7 +198,7 @@ impl OperatorConfirms {
     /// it, whose terminal can show the question; without one, the service asks by itself.
     pub(crate) async fn ask_to_reset_approvers(
         self: &Arc<Self>,
-        caller: Option<Caller<'_>>,
+        caller: Option<Caller>,
     ) -> Outcome {
         let question = Question::new(false, |_| {
             "This computer has a new identity in your account. Start its list of approving devices anew?".into()
@@ -181,7 +235,7 @@ impl OperatorConfirms {
         operation: &'static str,
         mut question: Question,
         remote: Option<AnyDeviceContext>,
-        caller: Option<Caller<'_>>,
+        caller: Option<Caller>,
     ) -> Outcome {
         // This question belongs to the service, not to the device or a caller's route.
         question.record = "Approval key list".into();
@@ -193,12 +247,12 @@ impl OperatorConfirms {
         {
             return self
                 .approve_client(
-                    ctx,
-                    frame,
+                    &ctx,
+                    &frame,
                     operation,
                     question,
                     identity.description(),
-                    DeclineKey::for_caller(identity, ctx.connection_id),
+                    DeclineKey::for_caller(&identity, ctx.connection_id),
                     None,
                     ClientPrompt::Approver,
                     None,
@@ -277,10 +331,10 @@ impl ForwardingTable {
 }
 
 pub(crate) async fn allowed(answer: watch::Receiver<Option<Decision>>) -> bool {
-    settled(answer).await == Ok(true)
+    settled(answer).await == Ok(WaitingDecision::Allowed)
 }
 
-pub(crate) async fn settled(mut answer: watch::Receiver<Option<Decision>>) -> Decision {
+async fn settled(mut answer: watch::Receiver<Option<Decision>>) -> Decision {
     let result = answer
         .wait_for(Option::is_some)
         .await

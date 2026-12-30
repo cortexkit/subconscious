@@ -302,12 +302,17 @@ impl ControlHandler {
         let Some(waiting) = decision.waiting else {
             return reply(&frame, Ok(decision.list));
         };
-        let answer = self.forwarding.operator_confirms().ask_about_waiting_key(
-            waiting,
-            &self.forwarding,
-            &self.registry,
-        );
-        if let Err(code) = crate::operator_confirm::approver_questions::settled(answer).await {
+        let caller = crate::operator_confirm::approver_questions::Caller {
+            ctx: ctx.clone(),
+            frame: frame.clone(),
+            identity: self.resolve_caller(ctx.connection_id).await,
+        };
+        if let Err(code) = self
+            .forwarding
+            .operator_confirms()
+            .ask_about_waiting_key_for_caller(waiting, &self.forwarding, &self.registry, caller)
+            .await
+        {
             return refuse(&frame, code);
         }
         reply(
@@ -569,12 +574,11 @@ impl ControlHandler {
             Ok(None) => return answer(client::StartAnewResult::NothingToDo),
             Err(code) => return refuse(&frame, code),
         };
-        let caller = self.resolve_caller(ctx.connection_id).await;
         let outcome = confirms
             .ask_to_reset_approvers(Some(crate::operator_confirm::approver_questions::Caller {
-                ctx,
-                frame: &frame,
-                identity: &caller,
+                ctx: ctx.clone(),
+                frame: frame.clone(),
+                identity: self.resolve_caller(ctx.connection_id).await,
             }))
             .await;
         if outcome.code != "confirmed" {

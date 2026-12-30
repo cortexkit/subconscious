@@ -1198,7 +1198,7 @@ fn the_update_screen_offers_r_only_while_an_accepting_drain_can_end_early() {
     let action = DrainAction {
         module_id: "example-runner".into(),
         hint: "Press R to restart it now.".into(),
-        restarting: "Restarting Model Runner now. The answer begins again from the start.".into(),
+        restarting: "Restarting Model Runner now. Only what it is writing is written again.".into(),
     };
     run.record(stage(
         &stage_ref.target,

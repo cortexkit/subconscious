@@ -2210,7 +2210,7 @@ async fn ck_drain_key_restarts_and_ctrl_c_restores_the_terminal_without_ending_t
         assert!(exit.is_ok_and(|status| status.success()), "{output}");
         if ends_drain {
             assert!(
-                output.contains("The answer begins again from the start."),
+                output.contains("Only what it is writing is written again."),
                 "{output}"
             );
         } else {

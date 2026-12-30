@@ -914,7 +914,7 @@ fn upgrade_in_the_plain_set() {
         action: Some(DrainAction {
             module_id: "example-runner".into(),
             hint: "Press R to restart it now.".into(),
-            restarting: "Restarting Model Runner now. The answer begins again from the start.".into(),
+            restarting: "Restarting Model Runner now. Only what it is writing is written again.".into(),
         }),
     };
     snap.upgrade.run = Some(accepting);

@@ -36,11 +36,14 @@ pub(super) fn types(lines: &[Value]) -> Vec<&str> {
         .collect()
 }
 
+/// The phases in their order. A phase that reports progress has several lines.
 pub(super) fn phases(lines: &[Value]) -> Vec<&str> {
-    lines
+    let mut phases: Vec<_> = lines
         .iter()
         .filter_map(|line| line["phase"].as_str())
-        .collect()
+        .collect();
+    phases.dedup();
+    phases
 }
 
 pub(super) fn error_codes(lines: &[Value]) -> Vec<&str> {

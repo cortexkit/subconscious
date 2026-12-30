@@ -17,7 +17,9 @@ use tokio::time::Instant;
 use crate::forwarding::{ChannelFlow, ForwardingTable, ModuleEndpointId};
 use crate::registry::{Registry, RouteRegistration};
 
-use super::{lock_snapshot, unix_ms_now, SupervisorHandle, SupervisorRuntimeConfig};
+use super::{
+    lock_snapshot, unix_ms_now, SharedSnapshot, SupervisorHandle, SupervisorRuntimeConfig,
+};
 
 pub(crate) const PERIOD: Duration = Duration::from_secs(10);
 const RECOVERY: Duration = Duration::from_secs(120);
@@ -361,6 +363,7 @@ impl Observations {
         started: Instant,
         now: Instant,
         now_ms: u64,
+        replaced_program: bool,
     ) -> Vec<Transition> {
         let mut modules = self.modules();
         let state = modules.entry(id.into()).or_default();
@@ -373,7 +376,11 @@ impl Observations {
         state
             .replies
             .retain(|bucket| now.saturating_duration_since(bucket.end) >= REPLY_WINDOW);
-        let clears = state.clear_failures(|reason| *reason != Reason::RestartLoop);
+        if replaced_program {
+            state.clear_restart_history();
+        }
+        let clears =
+            state.clear_failures(|reason| replaced_program || *reason != Reason::RestartLoop);
         let counts = state.reply_counts::<ENFORCE_CALL_FAILURES>(now, TrafficSample::default());
         state.publish(now_ms, was_unhealthy, counts);
         clears
@@ -385,8 +392,7 @@ impl Observations {
             return Vec::new();
         };
         let was_unhealthy = state.unhealthy();
-        state.restarts.clear();
-        state.unreported_restart_loop = None;
+        state.clear_restart_history();
         let clears = state.clear_failures(|reason| *reason == Reason::RestartLoop);
         if let Some(report) = &state.report {
             state.publish(now_ms, was_unhealthy, report.counts);
@@ -520,9 +526,16 @@ impl SupervisorHandle {
         id: &str,
         generation: u64,
         started: Instant,
+        replaced_program: bool,
     ) -> Vec<Transition> {
-        self.observed_health
-            .start_process(id, generation, started, Instant::now(), unix_ms_now())
+        self.observed_health.start_process(
+            id,
+            generation,
+            started,
+            Instant::now(),
+            unix_ms_now(),
+            replaced_program,
+        )
     }
 
     pub(super) fn publish_observed_transitions(&self, id: &str, transitions: Vec<Transition>) {
@@ -545,9 +558,19 @@ impl SupervisorHandle {
 }
 
 impl SupervisorRuntimeConfig {
-    pub(super) fn observe_restart(&self, id: &str, cause: Option<RestartCause>) {
-        if let Some(handle) = &self.supervisor_handle {
-            handle.observed_health.restart(id, cause, Instant::now());
+    pub(super) fn observe_restart(
+        &self,
+        id: &str,
+        snapshot: &SharedSnapshot,
+        cause: Option<RestartCause>,
+    ) {
+        let (Some(handle), Some(cause)) = (&self.supervisor_handle, cause) else {
+            return;
+        };
+        if lock_snapshot(snapshot).is_ok_and(|state| !state.replaced_program_on_spawn) {
+            handle
+                .observed_health
+                .restart(id, Some(cause), Instant::now());
         }
     }
 
@@ -583,6 +606,11 @@ fn declared_readiness(registration: Option<&RouteRegistration>) -> Readiness {
 }
 
 impl ModuleHealth {
+    fn clear_restart_history(&mut self) {
+        self.restarts.clear();
+        self.unreported_restart_loop = None;
+    }
+
     fn evaluate<const ENFORCE: bool>(
         &mut self,
         now: Instant,

@@ -2,6 +2,7 @@
 
 ## 0.25.69
 
+- When an update repairs a part that kept crashing, `ck` says so. It used to call the part failing for up to fifteen minutes more, and asked you to run Setup again for the Message Bus after a repaired Credential Vault.
 - On Linux, restarting the computer gives CortexKit time to finish. On Ubuntu it used to be cut off after 5 seconds.
 - `ck config approvers allow` can ask you in the terminal on a server without a screen. It reports an error if you say no or nobody can be asked.
 - `ck config approvers start-anew` empties the list of devices that may approve here after Connected Devices gave this computer a new identity. It asks whether it's you in the terminal, so it also works on a server without a screen.

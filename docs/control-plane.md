@@ -273,7 +273,9 @@ The daemon evaluates these conditions every ten seconds:
   and non-terminal watch updates don't count as replies.
 - `restart_loop`: at least two automatic restarts for the same cause within
   fifteen minutes. An operator or placement restart, reload or swap clears the
-  history instead of adding to it. The observation changes no restart rule.
+  history instead of adding to it. Starting a different program file also clears
+  the observation and gives the module a fresh crash budget. Automatic restarts
+  of the same program keep counting. The observation changes no restart rule.
 
 `observed.counts` reports `window_replies`, `window_errors`, `distinct_callers`,
 `usual_error_share` (a fraction from 0 to 1), `exceeds_threshold`, and `enforced`

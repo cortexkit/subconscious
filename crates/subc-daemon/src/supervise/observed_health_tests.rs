@@ -503,6 +503,174 @@ fn operator_remediation_clears_active_loop_and_its_restart_history() {
     );
 }
 
+#[cfg(target_os = "linux")]
+mod program_replacement {
+    use super::*;
+    use crate::supervise::{
+        ModuleSpec, ModuleState, ModuleStatus, RestartPolicy, SupervisedModule, Supervisor,
+    };
+    use cortexkit_test_support::ScratchDir;
+    use std::fs;
+
+    struct CrashingProgram {
+        dir: ScratchDir,
+        registry: Arc<Registry>,
+        handle: SupervisorHandle,
+        module: SupervisedModule,
+    }
+
+    impl CrashingProgram {
+        fn start(policy: RestartPolicy) -> Self {
+            let dir = ScratchDir::new("replace-crashing-program");
+            let program = dir.join("program");
+            fs::copy("/bin/false", &program).unwrap();
+            fs::copy("/bin/sleep", dir.join("replacement")).unwrap();
+
+            let registry = Arc::new(Registry::default());
+            let handle = SupervisorHandle::new();
+            let supervisor =
+                Supervisor::new_for_test(registry.clone(), policy).with_handle(handle.clone());
+            let module = supervisor
+                .spawn(ModuleSpec {
+                    script: None,
+                    carry_containment: false,
+                    module_id: MODULE.into(),
+                    program,
+                    args: vec!["60".into()],
+                    env: vec![],
+                    reserved: false,
+                    reserved_prefixes: vec![],
+                    protocol: subc_control::ModuleProtocol::None,
+                    overlap: Default::default(),
+                })
+                .unwrap();
+            Self {
+                dir,
+                registry,
+                handle,
+                module,
+            }
+        }
+
+        fn exchange(&self) {
+            fs::rename(self.dir.join("replacement"), self.dir.join("program")).unwrap();
+        }
+
+        // Keep the test task runnable so a paused clock cannot advance the
+        // restart deadline while the operating system is still reaping a child.
+        async fn wait_for(&self, ready: impl Fn(&ModuleStatus) -> bool) -> ModuleStatus {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let status = self.module.status().unwrap();
+                if ready(&status) {
+                    return status;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "last status: {status:?}"
+                );
+                tokio::task::yield_now().await;
+            }
+        }
+
+        fn tick(&self) {
+            self.handle.check_observed_health(
+                &Traffic::default(),
+                &ForwardingTable::default(),
+                &self.registry,
+            );
+        }
+
+        fn reason(&self, status: &ModuleStatus) -> Option<Reason> {
+            self.handle
+                .observed_health
+                .report(MODULE, status.spawn_generation)
+                .unwrap()
+                .reason
+        }
+
+        fn restarts(&self) -> usize {
+            self.handle.observed_health.modules()[MODULE].restarts.len()
+        }
+    }
+
+    #[tokio::test]
+    async fn update_does_not_inherit_the_replaced_programs_crash_loop() {
+        let fixture = CrashingProgram::start(RestartPolicy::new(2, Duration::ZERO));
+        let failed = fixture
+            .wait_for(|status| status.state == ModuleState::Failed)
+            .await;
+        assert_eq!(failed.restart_count, 2);
+        fixture.tick();
+        assert_eq!(
+            fixture.reason(&failed),
+            Some(Reason::RestartLoop),
+            "automatic restarts of the same program must count toward a crash loop"
+        );
+
+        let module = &fixture.module;
+        assert!(
+            module
+                .stop_for_update(Duration::from_secs(60), None)
+                .await
+                .unwrap()
+                .0
+        );
+        fixture.exchange();
+        assert!(module.set_enabled(true).await.unwrap());
+        let running = module.status().unwrap();
+        assert_eq!(running.state, ModuleState::Running);
+        assert_eq!(running.restart_count, 0);
+        assert!(running.spawn_generation > failed.spawn_generation);
+        let immediate = fixture.reason(&running);
+        fixture.tick();
+        let after_tick = fixture.reason(&running);
+        module.stop().await.unwrap();
+
+        assert_eq!(immediate, None, "old restart loop at replacement start");
+        assert_eq!(after_tick, None, "old restart loop after the next check");
+        assert_eq!(
+            fixture.restarts(),
+            0,
+            "old restarts must not count against the replacement"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn automatic_restart_into_a_new_program_does_not_spend_its_budget() {
+        let backoff = Duration::from_secs(1);
+        let fixture =
+            CrashingProgram::start(RestartPolicy::new(2, backoff).with_max_backoff(backoff));
+        let pending = |status: &ModuleStatus| {
+            status.state == ModuleState::Restarting
+                && lock_snapshot(&fixture.module.inner.snapshot)
+                    .unwrap()
+                    .respawn_pending
+        };
+        fixture.wait_for(pending).await;
+        tokio::time::advance(backoff).await;
+        fixture
+            .wait_for(|status| pending(status) && status.restart_count == 1)
+            .await;
+        assert_eq!(fixture.restarts(), 1);
+
+        fixture.exchange();
+        tokio::time::advance(backoff).await;
+        let running = fixture
+            .wait_for(|status| status.state == ModuleState::Running)
+            .await;
+        fixture.module.stop().await.unwrap();
+
+        assert_eq!(running.restart_count, 0);
+        assert_eq!(running.lifetime_restarts, 2);
+        assert_eq!(
+            fixture.restarts(),
+            0,
+            "the cause belongs to the old program"
+        );
+    }
+}
+
 #[test]
 fn a_restart_pair_at_the_edge_of_the_window_is_not_lost_between_ticks() {
     let start = Instant::now();
@@ -522,7 +690,7 @@ fn a_restart_pair_at_the_edge_of_the_window_is_not_lost_between_ticks() {
 async fn replacement_clears_process_failures_and_recent_counts_but_keeps_baseline() {
     let start = Instant::now();
     let tracker = Observations::default();
-    tracker.start_process(MODULE, 1, start, start, 10_000);
+    tracker.start_process(MODULE, 1, start, start, 10_000, false);
     let traffic = Traffic::default();
     let flow = route(&traffic, "old process");
     for _ in 0..4 {
@@ -571,7 +739,7 @@ async fn replacement_clears_process_failures_and_recent_counts_but_keeps_baselin
     assert_eq!(before.counts.window_replies, 1);
     assert_eq!(before.counts.usual_error_share, 0.2);
     let now = Instant::now();
-    let changes = tracker.start_process(MODULE, 2, now, now, 200_000);
+    let changes = tracker.start_process(MODULE, 2, now, now, 200_000, false);
     assert!(changes.iter().all(|change| !change.entering));
     assert_eq!(
         changes

@@ -399,6 +399,125 @@ fn the_message_bus_waits_for_a_vault_that_did_not_run_before() {
     assert_eq!(down[0].name, "Credential Vault");
 }
 
+const VAULT_FAILING: State = ("running", true, "failing");
+
+fn vault_update() -> Update {
+    let root = tests::fixture_dir("upgrade-vault-health");
+    let target = tests::upgrade_target("ck-claustrum");
+    let mut backend = tests::managed_backend(root.path(), target, &root.join(target.label()));
+    let auth = tests::upgrade_target("ck-auth");
+    backend.targets.insert(
+        auth.label().into(),
+        ManagedUpgradeTarget {
+            target: auth,
+            destination: root.join(auth.label()),
+            ..backend.targets[target.label()].clone()
+        },
+    );
+    backend.health_before.settle = SETTLE;
+    let service = Service::default();
+    service.says(&[(0, Some(VAULT_FAILING))]);
+    backend.runner = Box::new(service.clone());
+    backend.note_health_before();
+    Update {
+        _root: root,
+        backend,
+        target,
+        service,
+    }
+}
+
+struct VaultCommands {
+    service: Service,
+    auth: PathBuf,
+    grants: Arc<Mutex<Vec<Vec<String>>>>,
+}
+
+impl CommandRunner for VaultCommands {
+    fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
+        if Path::new(program) != self.auth {
+            return self.service.run(program, args);
+        }
+        let names = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let stdout = match names.as_slice() {
+            ["list", "--json"] => r#"{"v":1,"credentials":[]}"#,
+            ["mint-signing-key", "--id", "signing:msgsig"] => "",
+            ["grant", ..] => {
+                self.grants.lock().unwrap().push(args.to_vec());
+                "granted"
+            }
+            _ => panic!("unexpected vault command: {args:?}"),
+        };
+        Ok(CommandResult {
+            success: true,
+            exit_code: Some(0),
+            stdout: stdout.into(),
+            ..Default::default()
+        })
+    }
+}
+
+#[test]
+fn a_repaired_vault_gives_the_message_bus_its_keys_after_update() {
+    let mut update = vault_update();
+    let auth = tests::upgrade_target("ck-auth");
+    let grants = Arc::new(Mutex::new(Vec::new()));
+    update.backend.runner = Box::new(VaultCommands {
+        service: update.service.clone(),
+        auth: update.backend.targets[auth.label()].destination.clone(),
+        grants: grants.clone(),
+    });
+    let waited = update.restarted(&[(0, Some(HEALTHY))]).0.unwrap();
+    assert!(waited.contains("live and healthy"), "{waited}");
+    assert_eq!(
+        update.backend.grant_message_keys(auth),
+        Ok((true, "The message bus may use its keys now".into()))
+    );
+    assert!(grants.lock().unwrap().iter().any(|args| args
+        == &[
+            "grant",
+            "--principal",
+            "reserved:ckbus",
+            "--selector-kind",
+            "exact",
+            "--selector",
+            "kem:bus-seal:1",
+            "--operation",
+            "open",
+        ]));
+    assert!(update.backend.still_down().is_empty());
+    assert!(!update
+        .backend
+        .lines
+        .printed
+        .iter()
+        .any(|line| line.contains("isn't")));
+}
+
+#[test]
+fn a_vault_that_still_fails_after_update_is_not_called_healthy() {
+    let mut update = vault_update();
+    let waited = update.restarted(&[(0, Some(VAULT_FAILING))]).0.unwrap();
+    assert!(
+        waited.contains("isn't working properly, as before the update"),
+        "{waited}"
+    );
+    assert_eq!(
+        update.backend.grant_message_keys(tests::upgrade_target("ck-auth")),
+        Ok((false, "The Credential Vault isn't running, so the message bus could not be given its keys. Run ck setup when it runs again".into()))
+    );
+    let down = update.backend.still_down();
+    assert_eq!(down.len(), 1);
+    assert_eq!(
+        down[0].result_line(),
+        "Credential Vault is updated. It isn't working properly, as before the update."
+    );
+    assert_eq!(
+        down[0].advice(),
+        "Credential Vault still isn't working properly. Run ck doctor to see why and what you can do."
+    );
+}
+
 /// The service of a computer that is held: it lists its modules and starts none that is.
 struct HeldComputer(Value);
 

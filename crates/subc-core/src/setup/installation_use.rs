@@ -183,7 +183,11 @@ pub(super) fn installation_parts(
             .any(has);
     let own_apps_only = !has_alfonso && file.is_some_and(UseFile::own_apps_only);
     let chose_alfonso = file.is_some_and(|file| file.0.get("alfonso") == Some(&Value::Bool(true)));
-    let components = if own_apps_only {
+    // An optional part stays with a computer that has it, and never comes unasked.
+    let chosen = Component::ALL
+        .into_iter()
+        .filter(|part| part.is_optional() && module_program(*part).is_some_and(has));
+    let mut components: BTreeSet<_> = if own_apps_only {
         let engine = (has("ck-synapse") || file.and_then(UseFile::search_by_meaning) == Some(true))
             .then_some(Synapse);
         needs_closure(
@@ -193,8 +197,9 @@ pub(super) fn installation_parts(
                 .chain(engine),
         )
     } else {
-        Component::ALL.into_iter().collect()
+        Component::default_components().collect()
     };
+    components.extend(chosen);
     InstallationParts {
         components,
         own_apps_only,
@@ -310,7 +315,15 @@ mod tests {
             inventory.record("binary-placement", &root.join(binary), Map::new());
             let parts = installation_parts(Some(&choice), &inventory);
             assert!(parts.has_alfonso());
-            assert_eq!(parts.components().collect::<Vec<_>>(), Component::ALL);
+            assert!(parts.components().eq(Component::default_components()));
+
+            inventory.record(
+                "managed-binary",
+                &root.join(platform_binary("ck-motor")),
+                Map::new(),
+            );
+            let parts = installation_parts(Some(&choice), &inventory);
+            assert!(parts.components().eq(Component::ALL));
         }
         let mut inventory = inventory(root.path());
         let no = choice.clone().with_search(false);

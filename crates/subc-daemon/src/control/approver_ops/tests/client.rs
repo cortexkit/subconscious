@@ -542,13 +542,17 @@ fn without_run_values(mut sample: Value) -> Value {
             *revision = json!("opaque revision");
         }
     }
-    // The approval happens at wall-clock time, unlike the seeded offers.
-    if sample["response"]["op"] == client::DECIDE && sample["request"]["allow"] == true {
+    // The decision happens at wall-clock time, unlike the seeded offers.
+    if sample["response"]["op"] == client::DECIDE {
+        let decided = match &sample["request"]["allow"] {
+            Value::Bool(true) => "taken",
+            _ => "removed",
+        };
         let id = sample["request"]["id"].clone();
         for row in sample["response"]["keys"].as_array_mut().unwrap() {
-            if row["id"] == id && row["state"] == "taken" {
+            if row["id"] == id && row["state"] == decided {
                 assert!(row["since_ms"].as_u64().unwrap() > 0);
-                row["since_ms"] = json!("approval time");
+                row["since_ms"] = json!("decision time");
             }
         }
     }

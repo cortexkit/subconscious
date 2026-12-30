@@ -1,0 +1,775 @@
+[
+  {
+    "answer": {
+      "document_sha256": "cbeae867b9a619ec52696b54c827ea1d63e4b39ec0f1e0823114d7d3bdec85b3",
+      "phase": "prepared",
+      "prepared_bytes": 96000
+    },
+    "call": {
+      "op": "engram.restore_prepare",
+      "params": {
+        "check_only": true,
+        "module": "first",
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "check_only_all_first_module"
+  },
+  {
+    "answer": {
+      "document_sha256": "f820f598a4df84edf32e41e4f08e1976fc1cafe71ef6bed6806dfd3e39559e46",
+      "phase": "prepared",
+      "prepared_bytes": 4929280
+    },
+    "call": {
+      "op": "engram.restore_prepare",
+      "params": {
+        "check_only": true,
+        "module": "second",
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "check_only_all_second_module"
+  },
+  {
+    "answer": {
+      "phase": "preparing",
+      "prepared_bytes": 0
+    },
+    "call": {
+      "op": "engram.restore_prepare",
+      "params": {
+        "check_only": true,
+        "module": "second",
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "check_only_incomplete_folder"
+  },
+  {
+    "answer": {
+      "phase": "preparing",
+      "prepared_bytes": 0
+    },
+    "call": {
+      "op": "engram.restore_prepare",
+      "params": {
+        "check_only": true,
+        "module": "first",
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "check_only_nothing"
+  },
+  {
+    "answer": {
+      "phase": "preparing",
+      "prepared_bytes": 0
+    },
+    "call": {
+      "op": "engram.restore_prepare",
+      "params": {
+        "check_only": true,
+        "module": "second",
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "check_only_partial_plan_missing_module"
+  },
+  {
+    "answer": {
+      "document_sha256": "cbeae867b9a619ec52696b54c827ea1d63e4b39ec0f1e0823114d7d3bdec85b3",
+      "phase": "prepared",
+      "prepared_bytes": 96000
+    },
+    "call": {
+      "op": "engram.restore_prepare",
+      "params": {
+        "check_only": true,
+        "module": "first",
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "check_only_partial_plan_prepared_module"
+  },
+  {
+    "answer": {
+      "released": true
+    },
+    "call": {
+      "op": "engram.restore_finish",
+      "params": {
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "finish_finished"
+  },
+  {
+    "call": {
+      "op": "engram.restore_finish",
+      "params": {
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "finish_refused_resumable_stop",
+    "refusal": {
+      "code": "restore_not_terminal",
+      "detail": null
+    }
+  },
+  {
+    "answer": {
+      "released": true
+    },
+    "call": {
+      "op": "engram.restore_finish",
+      "params": {
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "finish_repeated"
+  },
+  {
+    "call": {
+      "op": "engram.restore_finish",
+      "params": {
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "finish_vault_unavailable",
+    "refusal": {
+      "code": "restore_keys_missing",
+      "detail": null
+    }
+  },
+  {
+    "call": {
+      "op": "engram.restore_prepare",
+      "params": {
+        "check_only": false,
+        "module": "first",
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "prepare_failed_once",
+    "refusal": {
+      "code": "folder_unreadable",
+      "detail": {
+        "reason": "changed"
+      }
+    }
+  },
+  {
+    "call": {
+      "op": "engram.restore_prepare",
+      "params": {
+        "check_only": false,
+        "module": "first",
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "prepare_folder_io",
+    "refusal": {
+      "code": "folder_unreadable",
+      "detail": {
+        "reason": "io"
+      }
+    }
+  },
+  {
+    "call": {
+      "op": "engram.restore_prepare",
+      "params": {
+        "check_only": false,
+        "module": "second",
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "prepare_foreign_folder",
+    "refusal": {
+      "code": "folder_unreadable",
+      "detail": {
+        "reason": "not_ours"
+      }
+    }
+  },
+  {
+    "call": {
+      "op": "engram.restore_prepare",
+      "params": {
+        "check_only": false,
+        "module": "second",
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "prepare_pin_lost",
+    "refusal": {
+      "code": "restore_pin_lost",
+      "detail": null
+    }
+  },
+  {
+    "answer": {
+      "bytes_done": 96000,
+      "bytes_total": 96000,
+      "document_sha256": "cbeae867b9a619ec52696b54c827ea1d63e4b39ec0f1e0823114d7d3bdec85b3",
+      "phase": "prepared"
+    },
+    "call": {
+      "op": "engram.restore_prepare",
+      "params": {
+        "check_only": false,
+        "module": "first",
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "prepare_prepared"
+  },
+  {
+    "answer": {
+      "bytes_done": 96000,
+      "bytes_total": 96000,
+      "document_sha256": "cbeae867b9a619ec52696b54c827ea1d63e4b39ec0f1e0823114d7d3bdec85b3",
+      "phase": "prepared"
+    },
+    "call": {
+      "op": "engram.restore_prepare",
+      "params": {
+        "check_only": false,
+        "module": "first",
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "prepare_repeated_after_prepared"
+  },
+  {
+    "call": {
+      "op": "engram.restore_prepare",
+      "params": {
+        "check_only": false,
+        "module": "first",
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "prepare_run_not_running",
+    "refusal": {
+      "code": "run_unknown",
+      "detail": {
+        "reason": "not_running",
+        "state": "stopped"
+      }
+    }
+  },
+  {
+    "answer": {
+      "bytes_done": 96000,
+      "bytes_total": 96000,
+      "phase": "preparing"
+    },
+    "call": {
+      "op": "engram.restore_prepare",
+      "params": {
+        "check_only": false,
+        "module": "first",
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "prepare_running_bytes"
+  },
+  {
+    "answer": {
+      "bytes_done": 4929280,
+      "bytes_total": 4929280,
+      "phase": "preparing",
+      "progress": {
+        "done": 16,
+        "what": "sqlite_check"
+      }
+    },
+    "call": {
+      "op": "engram.restore_prepare",
+      "params": {
+        "check_only": false,
+        "module": "second",
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "prepare_running_sqlite_check"
+  },
+  {
+    "answer": {
+      "bytes_done": 0,
+      "bytes_total": 0,
+      "phase": "preparing"
+    },
+    "call": {
+      "op": "engram.restore_prepare",
+      "params": {
+        "module": "first",
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "prepare_started"
+  },
+  {
+    "answer": {
+      "bytes_done": 0,
+      "bytes_total": 0,
+      "phase": "preparing"
+    },
+    "call": {
+      "op": "engram.restore_prepare",
+      "params": {
+        "check_only": false,
+        "module": "first",
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "prepare_started_again"
+  },
+  {
+    "call": {
+      "op": "engram.restore_ready",
+      "params": {
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "ready_backup_gone",
+    "refusal": {
+      "code": "restore_backup_unavailable",
+      "detail": null
+    }
+  },
+  {
+    "answer": {
+      "ready": true
+    },
+    "call": {
+      "op": "engram.restore_ready",
+      "params": {
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "ready_first"
+  },
+  {
+    "call": {
+      "op": "engram.restore_ready",
+      "params": {
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "ready_keys_missing",
+    "refusal": {
+      "code": "restore_keys_missing",
+      "detail": null
+    }
+  },
+  {
+    "answer": {
+      "ready": true
+    },
+    "call": {
+      "op": "engram.restore_ready",
+      "params": {
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "ready_reacquired_pin"
+  },
+  {
+    "answer": {
+      "ready": true
+    },
+    "call": {
+      "op": "engram.restore_ready",
+      "params": {
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "ready_repeated"
+  },
+  {
+    "call": {
+      "op": "engram.restore_ready",
+      "params": {
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "ready_run_stopped_while_pinning",
+    "refusal": {
+      "code": "run_unknown",
+      "detail": {
+        "reason": "not_running",
+        "state": "stopped"
+      }
+    }
+  },
+  {
+    "call": {
+      "op": "engram.restore_ready",
+      "params": {
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "ready_service_unsupported",
+    "refusal": {
+      "code": "run_unknown",
+      "detail": null
+    }
+  },
+  {
+    "call": {
+      "op": "engram.restore_ready",
+      "params": {
+        "restore_run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "ready_wrong_commit",
+    "refusal": {
+      "code": "restore_backup_unavailable",
+      "detail": null
+    }
+  },
+  {
+    "call": {
+      "op": "engram.restore_ready",
+      "params": {
+        "restore_run": "rr_confirmed_absent"
+      }
+    },
+    "name": "ready_wrong_run",
+    "refusal": {
+      "code": "run_unknown",
+      "detail": {
+        "reason": "no_such_run"
+      }
+    }
+  },
+  {
+    "answer": {
+      "op": "restore.active",
+      "run": "rr_confirmed_fixture"
+    },
+    "call": {
+      "op": "restore.active",
+      "params": {}
+    },
+    "name": "service_active"
+  },
+  {
+    "answer": {
+      "op": "restore.active"
+    },
+    "call": {
+      "op": "restore.active",
+      "params": {}
+    },
+    "name": "service_active_none"
+  },
+  {
+    "answer": {
+      "op": "restore.backup_ready"
+    },
+    "call": {
+      "op": "restore.backup_ready",
+      "params": {
+        "commit_hash": "3434343434343434343434343434343434343434343434343434343434343434",
+        "manifest_id": "12121212121212121212121212121212",
+        "run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "service_backup_ready"
+  },
+  {
+    "answer": {
+      "op": "restore.prepared"
+    },
+    "call": {
+      "op": "restore.prepared",
+      "params": {
+        "document_sha256": "cbeae867b9a619ec52696b54c827ea1d63e4b39ec0f1e0823114d7d3bdec85b3",
+        "folder": "/example/engram-restore/prepared/first",
+        "module": "first",
+        "run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "service_prepared"
+  },
+  {
+    "answer": {
+      "confirmed_at_ms": 1,
+      "op": "restore.run",
+      "plan": {
+        "backup": {
+          "account_id": "01JTESTACCT00000000000000Q",
+          "commit_hash": "3434343434343434343434343434343434343434343434343434343434343434",
+          "device": "abababababababababababababababab",
+          "made_at_ms": 1,
+          "manifest_id": "12121212121212121212121212121212"
+        },
+        "here": {
+          "machine_id": "01JTESTACCT00000000000000N"
+        },
+        "modules": [
+          {
+            "entries": [
+              "first/store"
+            ],
+            "how": "copy",
+            "module": "first",
+            "version": "1.0.0"
+          },
+          {
+            "entries": [
+              "second/store",
+              "second/db/main",
+              "second/legacy"
+            ],
+            "how": "copy",
+            "module": "second",
+            "version": "1.0.0"
+          }
+        ],
+        "schema": "cortexkit.restore-plan/v1",
+        "this_computer": false
+      },
+      "plan_sha256": "bed68eb0185aaaabc00a52273eb63df2a9bc8e059505d7fbaffd8f1050e4664e",
+      "run": "rr_confirmed_fixture",
+      "state": "finished"
+    },
+    "call": {
+      "op": "restore.run",
+      "params": {
+        "run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "service_run_finished"
+  },
+  {
+    "answer": {
+      "confirmed_at_ms": 1,
+      "op": "restore.run",
+      "plan": {
+        "backup": {
+          "account_id": "01JTESTACCT00000000000000Q",
+          "commit_hash": "3434343434343434343434343434343434343434343434343434343434343434",
+          "device": "abababababababababababababababab",
+          "made_at_ms": 1,
+          "manifest_id": "12121212121212121212121212121212"
+        },
+        "here": {
+          "machine_id": "01JTESTACCT00000000000000N"
+        },
+        "modules": [
+          {
+            "entries": [
+              "first/store"
+            ],
+            "how": "copy",
+            "module": "first",
+            "version": "1.0.0"
+          },
+          {
+            "entries": [
+              "second/store",
+              "second/db/main",
+              "second/legacy"
+            ],
+            "how": "copy",
+            "module": "second",
+            "version": "1.0.0"
+          }
+        ],
+        "schema": "cortexkit.restore-plan/v1",
+        "this_computer": false
+      },
+      "plan_sha256": "bed68eb0185aaaabc00a52273eb63df2a9bc8e059505d7fbaffd8f1050e4664e",
+      "run": "rr_confirmed_fixture",
+      "state": "running",
+      "step": {
+        "folder": "/example/engram-restore/prepared/first",
+        "module": "first",
+        "phase": "prepare",
+        "undo": "/example/engram-restore/undo/first"
+      }
+    },
+    "call": {
+      "op": "restore.run",
+      "params": {
+        "run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "service_run_prepare"
+  },
+  {
+    "answer": {
+      "confirmed_at_ms": 1,
+      "op": "restore.run",
+      "plan": {
+        "backup": {
+          "account_id": "01JTESTACCT00000000000000Q",
+          "commit_hash": "3434343434343434343434343434343434343434343434343434343434343434",
+          "device": "abababababababababababababababab",
+          "made_at_ms": 1,
+          "manifest_id": "12121212121212121212121212121212"
+        },
+        "here": {
+          "machine_id": "01JTESTACCT00000000000000N"
+        },
+        "modules": [
+          {
+            "entries": [
+              "first/store"
+            ],
+            "how": "copy",
+            "module": "first",
+            "version": "1.0.0"
+          },
+          {
+            "entries": [
+              "second/store",
+              "second/db/main",
+              "second/legacy"
+            ],
+            "how": "copy",
+            "module": "second",
+            "version": "1.0.0"
+          }
+        ],
+        "schema": "cortexkit.restore-plan/v1",
+        "this_computer": false
+      },
+      "plan_sha256": "bed68eb0185aaaabc00a52273eb63df2a9bc8e059505d7fbaffd8f1050e4664e",
+      "run": "rr_confirmed_fixture",
+      "state": "running",
+      "step": {
+        "document_sha256": "cbeae867b9a619ec52696b54c827ea1d63e4b39ec0f1e0823114d7d3bdec85b3",
+        "folder": "/example/engram-restore/prepared/first",
+        "module": "first",
+        "phase": "prepare",
+        "undo": "/example/engram-restore/undo/first"
+      }
+    },
+    "call": {
+      "op": "restore.run",
+      "params": {
+        "run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "service_run_prepared"
+  },
+  {
+    "answer": {
+      "confirmed_at_ms": 1,
+      "op": "restore.run",
+      "plan": {
+        "backup": {
+          "account_id": "01JTESTACCT00000000000000Q",
+          "commit_hash": "3434343434343434343434343434343434343434343434343434343434343434",
+          "device": "abababababababababababababababab",
+          "made_at_ms": 1,
+          "manifest_id": "12121212121212121212121212121212"
+        },
+        "here": {
+          "machine_id": "01JTESTACCT00000000000000N"
+        },
+        "modules": [
+          {
+            "entries": [
+              "first/store"
+            ],
+            "how": "copy",
+            "module": "first",
+            "version": "1.0.0"
+          },
+          {
+            "entries": [
+              "second/store",
+              "second/db/main",
+              "second/legacy"
+            ],
+            "how": "copy",
+            "module": "second",
+            "version": "1.0.0"
+          }
+        ],
+        "schema": "cortexkit.restore-plan/v1",
+        "this_computer": false
+      },
+      "plan_sha256": "bed68eb0185aaaabc00a52273eb63df2a9bc8e059505d7fbaffd8f1050e4664e",
+      "run": "rr_confirmed_fixture",
+      "state": "running"
+    },
+    "call": {
+      "op": "restore.run",
+      "params": {
+        "run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "service_run_running"
+  },
+  {
+    "answer": {
+      "confirmed_at_ms": 1,
+      "op": "restore.run",
+      "plan": {
+        "backup": {
+          "account_id": "01JTESTACCT00000000000000Q",
+          "commit_hash": "3434343434343434343434343434343434343434343434343434343434343434",
+          "device": "abababababababababababababababab",
+          "made_at_ms": 1,
+          "manifest_id": "12121212121212121212121212121212"
+        },
+        "here": {
+          "machine_id": "01JTESTACCT00000000000000N"
+        },
+        "modules": [
+          {
+            "entries": [
+              "first/store"
+            ],
+            "how": "copy",
+            "module": "first",
+            "version": "1.0.0"
+          },
+          {
+            "entries": [
+              "second/store",
+              "second/db/main",
+              "second/legacy"
+            ],
+            "how": "copy",
+            "module": "second",
+            "version": "1.0.0"
+          }
+        ],
+        "schema": "cortexkit.restore-plan/v1",
+        "this_computer": false
+      },
+      "plan_sha256": "bed68eb0185aaaabc00a52273eb63df2a9bc8e059505d7fbaffd8f1050e4664e",
+      "run": "rr_confirmed_fixture",
+      "state": "stopped"
+    },
+    "call": {
+      "op": "restore.run",
+      "params": {
+        "run": "rr_confirmed_fixture"
+      }
+    },
+    "name": "service_run_stopped"
+  },
+  {
+    "call": {
+      "op": "restore.run",
+      "params": {
+        "run": "rr_confirmed_absent"
+      }
+    },
+    "name": "service_run_unknown",
+    "refusal": {
+      "code": "run_unknown",
+      "detail": null
+    }
+  }
+]

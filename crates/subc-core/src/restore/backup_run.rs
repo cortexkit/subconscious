@@ -1,3 +1,4 @@
+use cortexkit_restore::plan::PlanModule;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -34,8 +35,23 @@ pub(super) enum Preparation {
     Prepared {},
 }
 
-pub(super) fn missing_bytes(planned: u64, prepared: u64) -> u64 {
+fn missing_bytes(planned: u64, prepared: u64) -> u64 {
     planned.saturating_sub(prepared)
+}
+
+/// What is still missing of the whole backup. Backup and Restore counts one module per
+/// call. A module without entries doesn't come from the backup.
+pub(super) async fn missing(
+    route: &impl Route,
+    run: &str,
+    modules: &[PlanModule],
+) -> Result<u64, Refusal> {
+    let mut missing = 0_u64;
+    for row in modules.iter().filter(|row| !row.entries.is_empty()) {
+        let prepared = prepared_bytes(route, run, &row.module).await?;
+        missing = missing.saturating_add(missing_bytes(row.bytes.unwrap_or(0), prepared));
+    }
+    Ok(missing)
 }
 
 #[cfg(test)]
@@ -59,18 +75,14 @@ pub(super) async fn prepare(
     .await
 }
 
+/// The phase says `prepared` if the folder from an earlier attempt can be used again.
 #[derive(Deserialize)]
-#[serde(tag = "phase", rename_all = "snake_case")]
-enum PrepareCheck {
-    Preparing { prepared_bytes: u64 },
+struct PrepareCheck {
+    prepared_bytes: u64,
 }
 
-pub(super) async fn prepared_bytes(
-    route: &impl Route,
-    run: &str,
-    module: &str,
-) -> Result<u64, Refusal> {
-    let PrepareCheck::Preparing { prepared_bytes } = request(
+async fn prepared_bytes(route: &impl Route, run: &str, module: &str) -> Result<u64, Refusal> {
+    let PrepareCheck { prepared_bytes } = request(
         route,
         "engram.restore_prepare",
         json!({
@@ -94,3 +106,6 @@ pub(super) async fn finish(route: &impl Route, run: &str) -> Result<(), Refusal>
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

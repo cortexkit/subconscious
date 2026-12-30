@@ -27,8 +27,8 @@ const INVALID_RESULT: Refusal = Refusal::new(
     "The restore step result isn't valid.",
 );
 const MAX_PLACEMENTS: u8 = 2;
-/// The backup itself is gone, so no other module can be prepared either.
-const PIN_LOST: &[&str] = &["pin_lost", "backup_pin_lost"];
+/// Backup and Restore no longer has the backup, so no other module can be prepared either.
+const BACKUP_GONE: &[&str] = &["restore_pin_lost", "restore_backup_unavailable"];
 /// What a driver says when it ended its work because the person wants to stop.
 const STOPPED: &str = "stopped";
 
@@ -604,7 +604,7 @@ impl Run {
         // Nothing has been brought back by a refused `here`, and an undo that is
         // refused leaves its module's data where it is.
         self.broken |= matches!(step.phase, Phase::Here | Phase::Undo)
-            || (step.phase == Phase::Prepare && PIN_LOST.contains(&code));
+            || (step.phase == Phase::Prepare && BACKUP_GONE.contains(&code));
         self.failed.insert(module.clone(), causes);
     }
 

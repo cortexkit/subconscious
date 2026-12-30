@@ -44,6 +44,9 @@ struct Worker<'a> {
     plan: Plan,
     installed_check: bool,
     record_lost: bool,
+    /// Whether there was room for everything that is still missing. From then on, each
+    /// download checks its own room.
+    room_checked: bool,
     installed: BTreeMap<String, Installed>,
 }
 
@@ -93,6 +96,7 @@ pub(super) async fn work(host: &Local, run: &str) -> Result<(), Refusal> {
         host,
         service,
         record_lost,
+        room_checked: false,
         journal,
         run,
         folder,
@@ -403,18 +407,13 @@ impl Worker<'_> {
         _step: &Step,
         wait: &mut Wait,
     ) -> Result<(), Refusal> {
-        let prepared = backup_run::prepared_bytes(self.host, self.run, &row.module).await?;
-        let planned = self
-            .plan
-            .modules
-            .iter()
-            .filter_map(|row| row.bytes)
-            .try_fold(0_u64, u64::checked_add)
-            .unwrap_or(u64::MAX);
-        let free = self.host.download_disk()?.free_bytes;
-        let remaining = backup_run::missing_bytes(planned, prepared);
-        if remaining > free {
-            return Err(no_room(&row.module, remaining, free));
+        if !self.room_checked {
+            let missing = backup_run::missing(self.host, self.run, &self.plan.modules).await?;
+            let free = self.host.download_disk()?.free_bytes;
+            if missing > free {
+                return Err(no_room(&row.module, missing, free));
+            }
+            self.room_checked = true;
         }
         loop {
             let (done, total) = match backup_run::prepare(self.host, self.run, &row.module).await? {

@@ -205,6 +205,76 @@ pub(super) fn keep_first(manifest: &Path, index: &SignedIndex) -> Result<bool, S
     Ok(true)
 }
 
+/// A check may replace a damaged list, but must never advance a healthy one.
+fn damaged_current(root: &Path) -> Result<bool, String> {
+    let Some(_) = current(root)? else {
+        return Ok(false);
+    };
+    match kept::read_current_with_next(root) {
+        Ok((_, pair)) => {
+            Ok(release_trust::verify_kept(&pair, &release_trust::keys_for_kept(root)).is_err())
+        }
+        Err(ReadError::Settled(_)) => Ok(true),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+pub(super) fn repair_if_damaged(manifest: &Path, index: &SignedIndex) -> Result<bool, String> {
+    let root = root(manifest);
+    if !damaged_current(&root)? {
+        return Ok(false);
+    }
+    let _hold = InstallHold::take_now(manifest, "repair the release list").map_err(String::from)?;
+    if !damaged_current(&root)? {
+        return Ok(false);
+    }
+    if let Some(reason) = super::upgrade::unresumed_activation_refusal(manifest)? {
+        return Err(reason);
+    }
+    let keys = release_trust::keys_for_kept(&root);
+    for generation in kept::generation_names(&root).map_err(|error| error.to_string())? {
+        match kept::read_generation_with_next(&root, &generation) {
+            Ok(pair) => {
+                if release_trust::verify_kept(&pair, &keys)
+                    .is_ok_and(|retained| retained.generated_at_ms > index.generated_at_ms)
+                {
+                    return Err(
+                        "The downloaded release list is older than a verified kept list.".into(),
+                    );
+                }
+            }
+            Err(error @ ReadError::Transient(_)) => return Err(error.to_string()),
+            Err(ReadError::Settled(_)) => {}
+        }
+    }
+    let platform = PlatformObservation::current().to_string();
+    let mut inventory = Inventory::read(manifest.to_owned(), &platform)?;
+    if !inventory.has_rows() {
+        return Err("There is no managed installation to repair.".into());
+    }
+    publish(&mut inventory, index)?;
+    Ok(true)
+}
+
+#[doc(hidden)]
+pub fn repair_checked_release_list(index: &SignedIndex) -> Result<bool, String> {
+    repair_if_damaged(&super::upgrade::current_manifest()?, index)
+}
+
+#[doc(hidden)]
+pub fn refresh_damaged_release_list() -> Result<(), String> {
+    let manifest = super::upgrade::current_manifest()?;
+    if damaged_current(&root(&manifest))? {
+        let index = super::release_index::fetch_index(
+            &super::release_index::index_url(),
+            super::TARGET_CHECK_BUDGET,
+        )
+        .map_err(|error| error.to_string())?;
+        repair_if_damaged(&manifest, &index)?;
+    }
+    Ok(())
+}
+
 fn require_lock(manifest: &Path) -> Result<(), String> {
     if !InstallHold::is_held(manifest) {
         return Err("internal: release index publication requires the install lock".into());

@@ -130,6 +130,7 @@ mod upgrade;
 mod upgrade_check_report;
 #[doc(hidden)]
 pub mod upgrade_service;
+pub use index_publication::{refresh_damaged_release_list, repair_checked_release_list};
 pub(crate) use install_journal::{move_install_image, moves_mapped_image};
 pub(crate) use upgrade::unfinished_install;
 #[doc(hidden)]

@@ -269,12 +269,6 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
             });
         }
     };
-    if check || out == Out::Nobody || request.run.is_some() {
-        // The review answers with the list that was read last. After a check it
-        // must not show an older one than the check did. And a run that refuses
-        // an old plan sends the person back to the review.
-        source.checked_at_ms(&cache);
-    }
     // Availability is a signed-index observation, not an activation attempt.
     // A stopped daemon must not prevent a read-only update check.
     let roster = if check || person_stopped {
@@ -287,6 +281,15 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
     let index = source
         .cloned_index()
         .map_err(|error| Stopped::new("index_invalid", CkError::Message(error.to_string())))?;
+    if check {
+        setup::repair_checked_release_list(&index)
+            .map_err(|error| Stopped::new("index_invalid", CkError::Message(error)))?;
+    }
+    if check || out == Out::Nobody || request.run.is_some() {
+        // The review answers with the last list this command accepted, not a
+        // download refused because it is older than a verified kept list.
+        source.checked_at_ms(&cache);
+    }
     let supervised = roster
         .as_ref()
         .map(|roster| roster.modules.clone())

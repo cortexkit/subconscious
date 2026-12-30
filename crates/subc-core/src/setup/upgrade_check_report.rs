@@ -35,8 +35,7 @@ use super::{
 
 /// Observe the managed install and run the apply planner without executing its
 /// operations. The service asks for this report every ten minutes. It changes
-/// one thing: an install without any kept release list gets the list that this
-/// check verified.
+/// only the kept release list, if it is absent or damaged.
 pub async fn check_upgrade_report(
     executable: Result<PathBuf, String>,
     catalog: &[CatalogEntry],
@@ -122,9 +121,16 @@ pub async fn check_upgrade_report(
     };
     report.index.signed_at_ms = index.as_ref().map(|index| index.generated_at_ms);
     if let Some(index) = &index {
-        // The report doesn't depend on it, and the next check tries again.
-        if let Err(error) = index_publication::keep_first(inventory.manifest(), index) {
-            tracing::debug!(%error, "could not keep the first release list");
+        match index_publication::keep_first(inventory.manifest(), index) {
+            Ok(false) => {
+                if let Err(error) =
+                    index_publication::repair_if_damaged(inventory.manifest(), index)
+                {
+                    return unavailable(report, "index_invalid", error);
+                }
+            }
+            Ok(true) => {}
+            Err(error) => tracing::debug!(%error, "could not keep the first release list"),
         }
     }
     // The review of an update that follows answers from this list.

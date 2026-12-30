@@ -145,7 +145,8 @@ pub(super) async fn run(
         }
         let reply = async {
             let mut client = connected.await?;
-            request_open(&mut client, &app, OPEN_TIMEOUT).await
+            request_open_with_release_repair(&mut client, &app, setup::refresh_damaged_release_list)
+                .await
         }
         .await
         .map_err(|error| ck_startup::or_not_set_up(error, output.enabled, connection))
@@ -259,6 +260,41 @@ async fn request_open(client: &mut CkClient, app: &str, limit: Duration) -> Resu
         ))),
         result => result,
     }
+}
+
+async fn request_open_with_release_repair(
+    client: &mut CkClient,
+    app: &str,
+    repair: impl FnOnce() -> Result<(), String> + Send + 'static,
+) -> Result<Frame, CkError> {
+    let mut reply = request_open(client, app, OPEN_TIMEOUT).await?;
+    let release_list_refusal = |reply: &Frame| {
+        (reply.header.ty == FrameType::Error)
+            .then(|| serde_json::from_slice::<subc_protocol::ErrorBody>(&reply.body).ok())
+            .flatten()
+            .filter(|error| {
+                error.code == subc_control::APP_VERIFICATION_FAILED
+                    && error.message.starts_with("index_signature_invalid:")
+            })
+    };
+    let Some(mut error) = release_list_refusal(&reply) else {
+        return Ok(reply);
+    };
+    match tokio::task::spawn_blocking(repair).await {
+        Ok(Ok(())) => {
+            reply = request_open(client, app, OPEN_TIMEOUT).await?;
+            let Some(repeated) = release_list_refusal(&reply) else {
+                return Ok(reply);
+            };
+            error = repeated;
+        }
+        Ok(Err(detail)) => tracing::debug!(%detail, "could not repair the release list"),
+        Err(detail) => tracing::debug!(%detail, "release list repair did not finish"),
+    }
+    error.message =
+        "CortexKit can't check its list of releases. Run `ck upgrade`, then try again.".into();
+    reply.body = serde_json::to_vec(&error)?;
+    Ok(reply)
 }
 
 fn write_open_reply(reply: Frame, json: bool, out: &mut impl io::Write) -> Result<(), CkError> {
@@ -418,10 +454,8 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn app_cli_open_sends_only_the_app_id_and_times_out_after_ninety_seconds() {
-        let (stream, mut server) = tokio::io::duplex(4096);
-        let mut client = CkClient {
+    fn app_client(stream: tokio::io::DuplexStream) -> CkClient {
+        CkClient {
             path: PathBuf::new(),
             info: ConnectionInfo {
                 schema: connection_file::SCHEMA_VERSION,
@@ -434,7 +468,76 @@ mod tests {
             },
             stream: Box::new(stream),
             next_corr: 1,
-        };
+        }
+    }
+
+    #[tokio::test]
+    async fn app_cli_open_retries_only_once_after_repairing_the_release_list() {
+        for repair_ok in [false, true] {
+            for opens in [false, true]
+                .into_iter()
+                .filter(|opens| repair_ok || !opens)
+            {
+                let (stream, mut server) = tokio::io::duplex(4096);
+                let mut client = app_client(stream);
+                tokio::join!(
+                    async {
+                        let reply =
+                            request_open_with_release_repair(&mut client, ALFONSO, move || {
+                                if repair_ok {
+                                    Ok(())
+                                } else {
+                                    Err("download failed".into())
+                                }
+                            })
+                            .await
+                            .unwrap();
+                        drop(client);
+                        if opens {
+                            assert_eq!(reply.header.ty, FrameType::Response);
+                        } else {
+                            let refusal: subc_protocol::ErrorBody =
+                                serde_json::from_slice(&reply.body).unwrap();
+                            assert_eq!(refusal.message, "CortexKit can't check its list of releases. Run `ck upgrade`, then try again.");
+                        }
+                    },
+                    async {
+                        for attempt in 0..=usize::from(repair_ok) {
+                            let request = read_frame(&mut server).await.unwrap().unwrap();
+                            let (kind, body) = if attempt == 1 && opens {
+                                (
+                                    FrameType::Response,
+                                    json!({"op":"app.open", "status":"launched", "pid":7}),
+                                )
+                            } else {
+                                (
+                                    FrameType::Error,
+                                    json!({"code":subc_control::APP_VERIFICATION_FAILED,
+                                    "message":"index_signature_invalid: kept release index did not verify; not_trusted: no test build is trusted"}),
+                                )
+                            };
+                            let reply = Frame::build(
+                                kind,
+                                request.header.flags,
+                                0,
+                                0,
+                                request.header.corr,
+                                serde_json::to_vec(&body).unwrap(),
+                            )
+                            .unwrap();
+                            write_frame(&mut server, &reply).await.unwrap();
+                        }
+                        assert!(read_frame(&mut server).await.unwrap().is_none());
+                    },
+                );
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn app_cli_open_sends_only_the_app_id_and_times_out_after_ninety_seconds() {
+        let (stream, mut server) = tokio::io::duplex(4096);
+        let mut client = app_client(stream);
         let ((), ()) = tokio::join!(
             async {
                 let start = time::Instant::now();

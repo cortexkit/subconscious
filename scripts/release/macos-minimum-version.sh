@@ -12,7 +12,14 @@ import re
 import sys
 
 OLDEST_SUPPORTED = "15.0"
-needed = re.findall(r"^\s*minos (\d+(?:\.\d+){1,2})\s*$", sys.argv[1], re.M)
+VERSION = r"(\d+(?:\.\d+){1,2})"
+needed = re.findall(rf"^\s*minos {VERSION}\s*$", sys.argv[1], re.M)
+# Programs for Intel Macs that are built for an older macOS than 10.14 carry the older command.
+needed += re.findall(
+    rf"^\s*cmd LC_VERSION_MIN_MACOSX\s*\n\s*cmdsize \d+\s*\n\s*version {VERSION}\s*$",
+    sys.argv[1],
+    re.M,
+)
 if not needed:
     sys.exit(f"vtool found no LC_BUILD_VERSION minos for {sys.argv[2]}")
 print(max([OLDEST_SUPPORTED, *needed], key=lambda value: tuple(map(int, value.split(".")))))

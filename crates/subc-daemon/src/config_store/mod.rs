@@ -471,9 +471,9 @@ impl ConfigStore {
             && (body.approval_switch.is_some()
                 || body.last_generation > 0
                 || !body.pruned.is_empty()
-                // The system's key store remembers a sealed store whose file
-                // is gone.
-                || self.envelope.integrity == IntegrityMode::Sealed)
+                // Being sealed is no trace: the approval keys and the fleet's
+                // settings are kept here before protection was ever on.
+                || body.history_lost)
     }
 
     pub(crate) fn key_status_revision(&self) -> u64 {
@@ -674,6 +674,7 @@ impl ConfigStore {
                 self.warnings.push(
                     "Lost or replayed store: generation-id continuity is not guaranteed".into(),
                 );
+                self.envelope.body.history_lost = true;
             }
             self.envelope.integrity = IntegrityMode::Sealed;
             self.envelope.revision = key.as_ref().unwrap().anchor.high_water;

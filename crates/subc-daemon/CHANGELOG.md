@@ -2,6 +2,7 @@
 
 ## 0.84.1
 
+- Settings protection goes on by itself again on a new Mac. The service took the list of approval keys, which Connected Devices saves right after its first start, for a sign that somebody had turned protection off.
 - Setup uses the same executable check as `ck app open` to decide whether to keep the installed Alfonso, without opening it.
 - `restore.active` names in `half_placed` the modules whose data a restore has begun to replace and not finished, also after a stopped restore.
 - When a supervised part is not ready and reports failing health, route opens tell callers to stop retrying and show the part's health summary if it has one that the service can relay.

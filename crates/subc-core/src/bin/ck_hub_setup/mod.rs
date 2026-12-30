@@ -383,7 +383,7 @@ async fn enable_registry_unasked(
 ) -> Result<Result<(), NotDone>, HubStep> {
     let params = json!({"only_if_empty": true});
     match retry(calls, REGISTRY_MODULE, REGISTRY_ENABLE, params).await {
-        Ok(reply) => Ok(registry_enabled(&reply)),
+        Ok(reply) => Ok(registry_enabled(calls, reply).await),
         Err(CallFailure::Refused(refusal)) if retry_delay(REGISTRY_ENABLE, &refusal).is_none() => {
             // `enable_needs_confirmation`, or a version of Agents and Projects from before
             // `only_if_empty`. Calling that one without it could raise the question.
@@ -393,10 +393,26 @@ async fn enable_registry_unasked(
     }
 }
 
-fn registry_enabled(reply: &Value) -> Result<(), NotDone> {
-    if reply.get("result").unwrap_or(reply)["state"] == "enabled" {
+/// Whether the shared list is on. Fonsos and Projects can answer that it is still
+/// turning it on, and then goes on by itself.
+async fn registry_enabled(calls: &mut impl ModuleCalls, reply: Value) -> Result<(), NotDone> {
+    let state = |reply: &Value| reply.get("result").unwrap_or(reply)["state"].clone();
+    let mut last = state(&reply);
+    let deadline = Instant::now() + REGISTRY_WINDOW;
+    while last == "enabling" && Instant::now() < deadline {
+        time::sleep(HEALTH_INTERVAL).await;
+        // One question that gets no answer says nothing about the list.
+        if let Ok(reply) = calls
+            .call(REGISTRY_MODULE, REGISTRY_STATUS, json!({}))
+            .await
+        {
+            last = state(&reply);
+        }
+    }
+    if last == "enabled" {
         return Ok(());
     }
+    presentation::log(format!("the shared registry's last state was {last}"));
     Err(NotDone {
         step: Step::Registry,
         reason: "Fonsos and Projects did not report the shared registry as enabled".into(),
@@ -454,7 +470,7 @@ async fn make_first_hub(calls: &mut impl ModuleCalls, hub: Hub) -> Result<(), No
     let reply = retry(calls, REGISTRY_MODULE, REGISTRY_ENABLE, json!({}))
         .await
         .map_err(registry_failure)?;
-    registry_enabled(&reply)
+    registry_enabled(calls, reply).await
 }
 
 async fn first_computer(calls: &mut impl ModuleCalls) -> Result<(), NotDone> {
@@ -748,6 +764,8 @@ mod tests {
         registry_failures: VecDeque<&'static str>,
         registry_delay: Duration,
         registry_state: Option<&'static str>,
+        /// What the call that turns the list on answers, then each question about it.
+        enabling: VecDeque<Option<&'static str>>,
     }
 
     impl Default for FakeModules {
@@ -762,6 +780,7 @@ mod tests {
                 registry_failures: VecDeque::new(),
                 registry_delay: Duration::ZERO,
                 registry_state: None,
+                enabling: VecDeque::new(),
             }
         }
     }
@@ -825,9 +844,14 @@ mod tests {
                             "fixture refusal",
                         )));
                     }
-                    json!({"state":"enabled"})
+                    let state = self.enabling.pop_front().flatten();
+                    json!({"state":state.unwrap_or("enabled")})
                 }
                 "identity_log.status" => {
+                    if let Some(state) = self.enabling.pop_front() {
+                        let state = state.ok_or(CallFailure::Unavailable)?;
+                        return Ok(json!({"state":state}));
+                    }
                     let Some(state) = self.registry_state else {
                         return Err(CallFailure::Unavailable);
                     };
@@ -872,6 +896,34 @@ mod tests {
                 "entorhinal/identity_log.enable"
             ]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn setup_waits_while_the_shared_list_is_still_coming_on() {
+        let first = |states: &[Option<&'static str>]| FakeModules {
+            hub: json!({"source": "self"}),
+            enabling: states.iter().copied().collect(),
+            ..FakeModules::default()
+        };
+        let mut calls = first(&[Some("enabling"), None, Some("enabling"), Some("enabled")]);
+        first_computer(&mut calls).await.unwrap();
+        assert_eq!(
+            calls.requests[2..],
+            [
+                "entorhinal/identity_log.enable",
+                "entorhinal/identity_log.status",
+                "entorhinal/identity_log.status",
+                "entorhinal/identity_log.status"
+            ]
+        );
+        // It doesn't come on after all, or never says so.
+        for states in [
+            vec![Some("enabling"), Some("disabled")],
+            vec![Some("enabling"); 200],
+        ] {
+            let error = first_computer(&mut first(&states)).await.unwrap_err();
+            assert!(matches!(error.step, Step::Registry), "{error:?}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

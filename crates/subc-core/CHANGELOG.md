@@ -2,6 +2,8 @@
 
 ## 0.25.68
 
+- Setup turns Settings protection on again on a new Mac. On some new Macs it stayed off without a word since 0.25.60. The next update turns it on where it's missing, except where somebody turned it off.
+- On a computer that starts slowly, Setup waits until the shared list of Fonsos and projects is on. It used to say that the list wasn't on yet and left Settings protection off until the next update.
 - With Settings protection on, `ck setup` works again after an update. It took the service's note that a new version had looked at the approved settings for somebody else's waiting change and stopped, with advice that led nowhere. `ck config plan` now says that nothing waits then.
 - Setup checks whether Alfonso can be opened before it keeps the installed app. It repairs an app that no longer passes that check and names any parts it did not finish, instead of counting them as installed and healthy.
 - `ck upgrade --backup` starts a part again before checking its new database backup, so a large database keeps the part stopped for much less time. If the check fails, the update says what undo can still restore.

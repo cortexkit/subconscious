@@ -112,7 +112,15 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Creating your account with an emailed code.** If you'll use CortexKit on more than one computer, choose GitHub, Google, Apple or a passkey when you create your account. With an emailed code you can add your first computer, but a further one only once your account has another way to sign in. Add one on the first computer: `ck account link --primary email --secondary github`, or `google` or `apple`. If your account already has a device, it takes effect after up to 48 hours.
 
-**Two computers with different recovery keys lose their vault.** This is about Credential Vault 0.10.0. When two computers in one account have two different recovery keys, the vault stops on both and can't start again. It happens when you replace the key on one of them (`ck auth recovery-key create --replace`, or the same in Alfonso), or make a separate key on the second one. Without the vault, chats have no sign-ins and no keys. Nothing in it is lost. Until Credential Vault 0.11.0 is out, don't replace your recovery key, and on a second computer make none of its own. If it has happened already, run `ck upgrade` on both computers as soon as 0.11.0 is out.
+**Two computers with different recovery keys lose their vault.** This is about Credential Vault 0.10.0. When two computers in one account have two different recovery keys, the vault stops on both and can't start again. It happens when you replace the key on one of them (`ck auth recovery-key create --replace`, or the same in Alfonso), or make a separate key on the second one. Without the vault, chats have no sign-ins and no keys. Nothing in it is lost. Until Credential Vault 0.11.0 is out, don't replace your recovery key, and on a second computer make none of its own. If it has happened already and you have the 24 words of the key that you want to keep, run this on the computer that has the other key. `ck auth status` shows the ID on each computer:
+
+```sh
+ck module stop claustrum
+ck auth recovery-key import --replace --expect-id <ID of the key you keep>
+ck module start claustrum
+```
+
+If the vault on the computer that keeps its key hasn't come back after some minutes, run `ck module restart claustrum` there. Without the words, wait for 0.11.0 and run `ck upgrade` on both computers.
 
 **Your vault on a new computer.** CortexKit's cloud backup can't bring your vault to a new computer yet. If you lose your only computer, sign in and add your keys again on the new one. Keep your recovery key: your backups stay good for the update that brings this. Don't put a copy of the old computer's vault folder in the place of the new computer's vault, because Connected Devices doesn't start with it.
 

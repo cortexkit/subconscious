@@ -219,6 +219,33 @@ fn an_old_plugin_without_a_data_store_still_connects() {
         "none"
     );
     assert!(rig.settings().contains("thalamus-harness/personal/app/pi"));
+
+    // Asked again, by name or not, it says so and changes nothing.
+    let (settings, journal) = (rig.settings(), rig.journal());
+    for args in [&["pi", "--yes"][..], &["--yes"]] {
+        let output = rig.ck(args);
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {output:?}");
+        let reply = json_reply(&output);
+        assert_eq!(reply["state"], "unchanged");
+        assert_eq!(
+            reply["sentence"],
+            "Pi already uses the new CortexKit plugin."
+        );
+        assert_eq!(rig.settings(), settings);
+        assert_eq!(rig.journal()["completed"], journal["completed"]);
+    }
+
+    // The service of this test has no installed programs, so nothing can be cleaned
+    // up. The person reads one sentence, and the log says what was in the way.
+    let output = rig.ck(&["--clean-up", "--yes"]);
+    assert_eq!(json_reply(&output)["code"], "clean_up_unavailable");
+    let logs = rig.root.path().join(".local/state/cortexkit/setup");
+    let found = fs::read_dir(&logs).unwrap().any(|log| {
+        fs::read_to_string(log.unwrap().path())
+            .unwrap()
+            .contains("clean-up: the list of installed parts can't be read")
+    });
+    assert!(found, "no line in {}", logs.display());
 }
 
 #[test]

@@ -58,6 +58,8 @@ const ENVIRONMENT: &[&str] = &[
 pub struct Refusal {
     pub code: String,
     pub sentence: String,
+    /// What was found, for the setup log. The person reads only the sentence.
+    pub(super) found: Option<&'static str>,
 }
 
 impl Refusal {
@@ -65,7 +67,13 @@ impl Refusal {
         Self {
             code: code.into(),
             sentence: sentence.into(),
+            found: None,
         }
+    }
+
+    pub(super) fn found(mut self, found: &'static str) -> Self {
+        self.found = Some(found);
+        self
     }
 
     fn unreadable() -> Self {

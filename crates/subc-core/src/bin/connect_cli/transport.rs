@@ -196,6 +196,10 @@ impl Connection {
 }
 
 impl Transport for Connection {
+    fn note(&mut self, step: &str, found: &str) {
+        self.log.note(step, found);
+    }
+
     async fn module(
         &mut self,
         module: &str,

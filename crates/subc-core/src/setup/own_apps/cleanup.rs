@@ -66,6 +66,8 @@ struct Kept {
 
 #[derive(Deserialize)]
 struct Preview {
+    /// `ck-aft` calls the list `would_remove` as long as nothing is deleted.
+    #[serde(alias = "would_remove")]
     removed: Vec<Item>,
     kept: Vec<Kept>,
     freed_bytes: u64,
@@ -77,8 +79,8 @@ struct OldDatabase {
     bytes: u64,
 }
 
-fn unknown() -> Refusal {
-    Refusal::new("clean_up_unavailable", copy::CLEAN_UNKNOWN)
+fn unknown(found: &'static str) -> Refusal {
+    Refusal::new("clean_up_unavailable", copy::CLEAN_UNKNOWN).found(found)
 }
 
 trait Owner {
@@ -101,11 +103,7 @@ impl Owner for Installed {
             .into_iter()
             .collect::<Vec<_>>()
             .try_into()
-            .map_err(|_| unknown())?;
-        let metadata = std::fs::symlink_metadata(&program).map_err(|_| unknown())?;
-        if !metadata.file_type().is_file() {
-            return Err(unknown());
-        }
+            .map_err(|_| unknown("the installation doesn't name the program exactly once"))?;
         let pinned = crate::setup::components::OWNED_BINARY_KINDS
             .iter()
             .find_map(|kind| {
@@ -114,13 +112,23 @@ impl Owner for Installed {
                     .get("sha256")?
                     .as_str()
             })
-            .ok_or_else(unknown)?;
+            .ok_or_else(|| unknown("the installation has no digest of the program"))?;
+        // On a Mac, `bin/` has a link into the part's app. What it leads to is what
+        // runs, and its digest is compared below.
+        #[cfg(unix)]
+        let program = std::fs::canonicalize(&program)
+            .map_err(|_| unknown("the program's file can't be read"))?;
+        let metadata = std::fs::symlink_metadata(&program)
+            .map_err(|_| unknown("the program's file can't be read"))?;
+        if !metadata.file_type().is_file() {
+            return Err(unknown("the program isn't a file"));
+        }
         if crate::setup::install_journal::files::digest(&program)
-            .map_err(|_| unknown())?
+            .map_err(|_| unknown("the program's digest can't be read"))?
             .as_deref()
             != Some(pinned)
         {
-            return Err(unknown());
+            return Err(unknown("the program isn't the installed one"));
         }
         let mut command = tokio::process::Command::new(program);
         command
@@ -133,22 +141,23 @@ impl Owner for Installed {
         }
         let result = tokio::time::timeout(Duration::from_secs(60), command.output())
             .await
-            .map_err(|_| unknown())?
-            .map_err(|_| unknown())?;
+            .map_err(|_| unknown("the program gave no answer in time"))?
+            .map_err(|_| unknown("the program didn't start"))?;
         if result.status.code() == Some(2) {
             return Ok(None);
         }
         if !result.status.success() || result.stdout.len() > 64 * 1024 {
-            return Err(unknown());
+            return Err(unknown("the program refused"));
         }
-        let report: Preview = serde_json::from_slice(&result.stdout).map_err(|_| unknown())?;
+        let report: Preview = serde_json::from_slice(&result.stdout)
+            .map_err(|_| unknown("the program's answer can't be read"))?;
         if report
             .removed
             .iter()
             .any(|row| !asset.recognizes(&row.what))
             || report.kept.iter().any(|row| !asset.recognizes(&row.what))
         {
-            return Err(unknown());
+            return Err(unknown("the program names something that isn't its own"));
         }
         Ok(Some(report))
     }
@@ -159,6 +168,19 @@ fn unchanged(text: impl Into<String>) -> Connect {
 }
 
 pub async fn clean_up(
+    root: &Path,
+    yes: bool,
+    wire: &mut impl Transport,
+    ui: &impl Presentation,
+) -> Result<Connect, Refusal> {
+    let result = look_and_clean(root, yes, wire, ui).await;
+    if let Some(found) = result.as_ref().err().and_then(|refusal| refusal.found) {
+        wire.note("clean-up", found);
+    }
+    result
+}
+
+async fn look_and_clean(
     root: &Path,
     yes: bool,
     wire: &mut impl Transport,
@@ -176,17 +198,19 @@ pub async fn clean_up(
         return Err(copy::pending(&back.apps));
     }
     if lock.current().active.is_some() {
-        return Err(unknown());
+        return Err(unknown("a connection is under way"));
     }
     back::retry_notices(&mut lock, &mut Parts { wire }).await?;
     if !lock.current().went_back.is_empty() || lock.current().completed.is_empty() {
-        return Err(unknown());
+        return Err(unknown(
+            "no app is connected, or one that went back isn't settled",
+        ));
     }
     let inventory = protocol::personal_apps(&mut Parts { wire }, ui.terminal()).await?;
-    let home = crate::mcp_apps::user_home().ok_or_else(unknown)?;
+    let home = crate::mcp_apps::user_home().ok_or_else(|| unknown("no home folder"))?;
     let files = "the old search model, runtime and indexes, and the old database.";
     let oc_settings = entries::settings_file(App::OpenCode, &home, |name| std::env::var_os(name))
-        .map_err(|_| unknown())?;
+        .map_err(|_| unknown("the app's settings file can't be found"))?;
     if oc_settings.parent().is_none_or(discovery::open_code_one)
         || inventory
             .apps
@@ -216,9 +240,11 @@ pub async fn clean_up(
                 .targets
                 .iter()
                 .find(|row| row.app == *app)
-                .ok_or_else(unknown)?;
+                .ok_or_else(|| unknown("the record of the connection lacks the app"))?;
             if row.entry.file != target.settings || row.entry.value != target.source {
-                return Err(unknown());
+                return Err(unknown(
+                    "the app's plugin entry isn't the one that was made",
+                ));
             }
             have_aft |= target.parts.aft;
             have_context |= target.parts.magic_context;
@@ -227,9 +253,10 @@ pub async fn clean_up(
     for row in &inventory.apps {
         let Some(app) = row.app() else { continue };
         driver::validate_entry(root, app, row)?;
-        let bytes = entries::read(&row.entry.file).map_err(|_| unknown())?;
-        let (old, loader) =
-            entries::inspect(bytes.as_deref(), app, &row.entry.value).map_err(|_| unknown())?;
+        let bytes = entries::read(&row.entry.file)
+            .map_err(|_| unknown("the app's settings can't be read"))?;
+        let (old, loader) = entries::inspect(bytes.as_deref(), app, &row.entry.value)
+            .map_err(|_| unknown("the app's settings aren't understood"))?;
         if old.aft
             || old.magic_context
             || !loader
@@ -245,7 +272,7 @@ pub async fn clean_up(
     let manifest = root.join("installer-manifest.json");
     let owner = Installed(
         Inventory::load_snapshot(&manifest, RuntimePlatform::current().identifier())
-            .map_err(|_| unknown())?,
+            .map_err(|_| unknown("the list of installed parts can't be read"))?,
     );
     let models = [
         have_aft.then_some(Asset::Aft),
@@ -322,14 +349,15 @@ pub async fn clean_up(
             .filter(|row| row.app() == Some(App::OpenCode))
             .any(|row| discovery::open_code_one(&row.config_dir))
     {
-        return Err(unknown());
+        return Err(unknown("an older app has appeared"));
     }
     for row in &latest.apps {
         let Some(app) = row.app() else { continue };
         driver::validate_entry(root, app, row)?;
-        let bytes = entries::read(&row.entry.file).map_err(|_| unknown())?;
-        let (old, loader) =
-            entries::inspect(bytes.as_deref(), app, &row.entry.value).map_err(|_| unknown())?;
+        let bytes = entries::read(&row.entry.file)
+            .map_err(|_| unknown("the app's settings can't be read"))?;
+        let (old, loader) = entries::inspect(bytes.as_deref(), app, &row.entry.value)
+            .map_err(|_| unknown("the app's settings aren't understood"))?;
         if old.aft
             || old.magic_context
             || !loader
@@ -361,4 +389,33 @@ pub async fn clean_up(
         copy::clean_done(freed),
         None,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What `ck-aft` and `ck-mc` print, before and after they delete something.
+    #[test]
+    fn both_owners_answers_are_read() {
+        for (answer, freed) in [
+            (
+                r#"{"would_remove":[{"what":"model","bytes":750}],"kept":[{"what":"runtime","reason":"in use"}],"freed_bytes":750}"#,
+                750,
+            ),
+            (
+                r#"{"removed":[{"what":"model","bytes":750}],"kept":[],"freed_bytes":750}"#,
+                750,
+            ),
+            (
+                r#"{"dry_run":true,"removed":[{"what":"model","bytes":750}],"kept":[],"freed_bytes":0,"old_database":{"path":"/a/context.db","bytes":9}}"#,
+                0,
+            ),
+        ] {
+            let read: Preview = serde_json::from_str(answer).unwrap();
+            assert_eq!(read.removed[0].what, "model", "{answer}");
+            assert_eq!(read.removed[0].bytes, 750, "{answer}");
+            assert_eq!(read.freed_bytes, freed, "{answer}");
+        }
+    }
 }

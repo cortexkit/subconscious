@@ -4,7 +4,7 @@ use serde::Serialize;
 
 use super::{
     connection::{Parts, Transport},
-    driver::{recovery_error, Driver, Search},
+    driver::{recovery_error, Driver, Search, ALREADY_CONNECTED},
     entries::App,
     journal::{Journal, LockError, Locked, Step},
     live_settings::Live,
@@ -210,6 +210,7 @@ pub(super) async fn connect_in(
         Outcome::RolledBack(error) => match error {
             Some(error)
                 if error.code == "connect_declined"
+                    || error.code == ALREADY_CONNECTED
                     || options.from_setup && error.code == "no_app_to_connect" =>
             {
                 Connect::new("unchanged", 0, None, error.sentence, step)

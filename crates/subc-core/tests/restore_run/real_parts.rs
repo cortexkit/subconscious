@@ -38,6 +38,12 @@ fn nothing_here_yet() -> bool {
     std::env::var_os("CK_RESTORE_TRIAL_EMPTY").is_some()
 }
 
+/// With this, the backup is one of this computer itself. Only parts whose samples say
+/// so may be in the folder.
+fn backup_of_this_computer() -> bool {
+    std::env::var_os("CK_RESTORE_TRIAL_SAME").is_some()
+}
+
 /// Parts whose main program isn't called after their id.
 fn main_program(module: &str) -> String {
     match module {
@@ -246,7 +252,10 @@ impl Trial {
                 copy_private(&part.join("prepared"), &ready);
                 let mut document = read_json(&ready.join("restore.json"));
                 // The parts' samples were made one by one. Here they are one backup.
-                document["computer"] = json!({"name": "Study", "machine_id": LOST});
+                let same = backup_of_this_computer();
+                document["computer"] = json!({"name": "Study",
+                    "machine_id": if same { "HERE_MACHINE_ID" } else { LOST }});
+                assert_eq!(document["this_computer"] == true, same, "{module}");
                 fs::write(ready.join("restore.json"), document.to_string()).unwrap();
                 for entry in document["entries"].as_array().unwrap() {
                     let bytes = size(&ready.join(entry["path"].as_str().unwrap()));
@@ -278,7 +287,9 @@ impl Trial {
         }
         fs::write(backup_path, backup.to_string()).unwrap();
         rig.backup_computer(LOST, '2');
-        rig.flag("lost-in-account", "");
+        if !backup_of_this_computer() {
+            rig.flag("lost-in-account", "");
+        }
     }
 
     async fn start(&mut self) {
@@ -293,6 +304,9 @@ impl Trial {
             .find(|word| word.len() == 32)
             .unwrap_or_else(|| panic!("no machine id in {shown:?}"));
         fs::write(self.rig.root.join("fixture/machine-id"), id).unwrap();
+        if backup_of_this_computer() {
+            self.rig.backup_computer(id, '1');
+        }
         self.all_run("after the start").await;
     }
 
@@ -451,7 +465,9 @@ async fn real_parts() {
         .rig
         .ck(&["--plan", "--json", "--stream", "--backup", BACKUP]);
     // `ck` can't take the lost computer out of the account yet. The person does it first.
-    trial.rig.unflag("lost-in-account");
+    if !backup_of_this_computer() {
+        trial.rig.unflag("lost-in-account");
+    }
     trial
         .rig
         .wait_for_fixture_output("fixture/log", r#""at":"one""#)

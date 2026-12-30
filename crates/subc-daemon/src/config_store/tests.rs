@@ -1345,7 +1345,7 @@ fn only_a_trace_of_protection_says_that_somebody_turned_it_off() {
         let rig = Rig::new();
         let mut store = rig.open(sealed);
         store.take_over_approvers(&keys, 1).unwrap();
-        for store in [store, rig.open(sealed)] {
+        for mut store in [store, rig.open(sealed)] {
             assert_eq!(store.status().state, StoreState::Unstamped);
             assert!(!store.was_turned_off(), "sealed: {sealed}");
         }

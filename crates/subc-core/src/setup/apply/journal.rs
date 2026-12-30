@@ -1,7 +1,7 @@
 use super::*;
 use crate::setup::app_bundle;
 use crate::setup::install_journal::{
-    activation, bootstrap::FileRecovery, files, system::SystemRecovery, Build, JournalKind,
+    activation, bootstrap::FileRecovery, files, system::SystemRecovery, Build, JournalKind, Step,
 };
 use crate::setup::planner::{execute_setup_with_prepare, ExecutionMode, SetupChecklist};
 
@@ -643,7 +643,7 @@ impl SetupBackend {
             super::super::install_journal::crash_hook("before-bus-monitoring");
             self.monitor_nats_after_commit(target, &mut bus_monitoring::CkBusCommand)?;
         }
-        self.check_unchanged(unchanged)?;
+        self.finish_unchanged_parts(unchanged)?;
         if local_mcp {
             check_stop(stopping)?;
             self.install_local_mcp();
@@ -732,33 +732,45 @@ impl SetupBackend {
         true
     }
 
-    pub(super) fn check_unchanged(&mut self, unchanged: Vec<Component>) -> Result<(), String> {
+    fn check_unchanged(&mut self, unchanged: &[Component]) -> Result<(), String> {
         if !unchanged.is_empty() {
-            for &component in &unchanged {
-                super::super::presentation::working(component, "checking");
-            }
             self.active_part = Some(Component::Core);
             let mut validator = CkValidator {
                 executable: &self.executable,
                 connection: None,
             };
-            if let Err(error) = validation::validate_selected(&mut validator, &unchanged, false) {
-                self.active_part = Some(
-                    unchanged
-                        .iter()
-                        .copied()
-                        .find(|component| {
-                            component
-                                .module_id()
-                                .is_some_and(|id| error.contains(&format!("health {id}")))
-                        })
-                        .unwrap_or(Component::Core),
-                );
-                return Err(error);
+            validation::check_service(&mut validator)?;
+            for &component in unchanged {
+                self.active_part = Some(component);
+                let problem = validation::part_health(&mut validator, component, false, None)?;
+                self.component_steps
+                    .entry(component)
+                    .or_default()
+                    .health_problem = problem;
             }
-            for component in unchanged {
-                self.complete_unchanged_part(component);
+        }
+        Ok(())
+    }
+
+    #[doc(hidden)]
+    pub fn check_existing_parts(&mut self, plan: &SetupPlan) -> Result<(), String> {
+        self.check_unchanged(&plan.validation).inspect_err(|error| {
+            if let Some(component) = self.active_part.take() {
+                super::super::presentation::failed(component, error);
             }
+        })
+    }
+
+    pub(super) fn finish_unchanged_parts(
+        &mut self,
+        unchanged: Vec<Component>,
+    ) -> Result<(), String> {
+        for &component in &unchanged {
+            super::super::presentation::working(component, "checking");
+        }
+        self.check_unchanged(&unchanged)?;
+        for component in unchanged {
+            self.complete_unchanged_part(component);
         }
         Ok(())
     }
@@ -1347,7 +1359,16 @@ impl SetupBackend {
             connection: None,
         };
         if validate_health {
-            validation::validate_selected(&mut validator, &[component], fusiform_is_starting)?;
+            validation::check_service(&mut validator)?;
+            let steps = self.component_steps.entry(component).or_default();
+            if steps.health_problem.is_none() {
+                steps.health_problem = validation::part_health(
+                    &mut validator,
+                    component,
+                    fusiform_is_starting,
+                    steps.start_observed_at,
+                )?;
+            }
         }
         #[cfg(target_os = "macos")]
         if component == Component::Core && self.paths.runtime_paths.daemon.is_file() {
@@ -1552,10 +1573,8 @@ impl SetupBackend {
             .transaction()
             .ok_or("module start has no install transaction")?;
         let journal = transaction.journal();
-        let rescan_activation = self
-            .component_steps
-            .get(&component)
-            .and_then(|steps| steps.rescan_activation);
+        let steps = self.component_steps.entry(component).or_default();
+        let rescan_activation = steps.rescan_activation;
         let index = if let Some(index) = rescan_activation {
             index
         } else {
@@ -1567,11 +1586,23 @@ impl SetupBackend {
             activation::prepare_with_before(journal, &target, Some(module), prior, Some(build))?
         };
         let step = journal.step(index);
-        if rescan_activation.is_none() || !activation::verify(step, &mut control)? {
-            activation::replay(step, &mut control)?;
-        }
-        activation::wait_verified(step, &mut control)?;
-        let reported_build = control.reported_module_build(module);
+        let needs_request = rescan_activation.is_none() || !activation::verify(step, &mut control)?;
+        check_module_start(
+            component,
+            step,
+            steps,
+            needs_request,
+            &mut control,
+            &mut CkValidator {
+                executable: &self.executable,
+                connection: None,
+            },
+        )?;
+        let reported_build = if steps.health_problem.is_none() {
+            control.reported_module_build(module)
+        } else {
+            None
+        };
         journal.done_with_build(index, reported_build)
     }
 
@@ -1584,6 +1615,76 @@ impl SetupBackend {
             .into_iter()
             .next()
             .ok_or_else(|| format!("no installed program for {module}"))
+    }
+}
+
+/// A start request can succeed even when the new program ends before it can
+/// identify itself. Only a signed installation from this run can stay without
+/// the usual live proof, and a conflicting process can never supply that proof.
+pub(super) fn check_module_start(
+    component: Component,
+    step: &Step,
+    steps: &mut ComponentSteps,
+    needs_request: bool,
+    control: &mut activation::system::SystemControl<'_, impl CommandRunner>,
+    validator: &mut impl Validator,
+) -> Result<(), String> {
+    use super::super::{comeback::Verdict, conversion::REQUIRED_COMPONENTS};
+
+    let Some(programs) = steps
+        .installed_programs
+        .as_ref()
+        .filter(|_| !REQUIRED_COMPONENTS.contains(&component))
+    else {
+        if needs_request {
+            activation::replay(step, control)?;
+        }
+        return activation::wait_verified(step, control);
+    };
+    let module = component.module_id().expect("only modules are started");
+    let started = validator.now();
+    steps.start_observed_at = Some(started);
+    if needs_request && !activation::request_activation(step, control)? {
+        return Ok(());
+    }
+    let deadline = started + validation::MODULE_SETTLE_DEADLINE;
+    let mut comeback = validation::comeback();
+    let mut conflict = None;
+    loop {
+        let status = validation::module_status(validator, module);
+        let observation = match control.observe_setup_start(step) {
+            Ok(activation::SetupStart::Verified) => return Ok(()),
+            Ok(activation::SetupStart::Conflict(error)) => {
+                conflict = Some(error);
+                Ok(false)
+            }
+            Ok(activation::SetupStart::Absent) => Ok(true),
+            Err(error) => Err(error),
+        };
+        let now = validator.now();
+        let verdict = comeback.look(status.as_ref(), now);
+        let down = Some(Verdict::Down {
+            process_runs: false,
+        });
+        if conflict.is_none()
+            && matches!(observation, Ok(true))
+            && (verdict == down || now >= deadline && comeback.at_deadline() == down)
+        {
+            programs.check_on_disk()?;
+            steps.health_problem = Some(validation::HealthProblem::down(status.as_ref()));
+            return Ok(());
+        }
+        if now >= deadline {
+            return Err(conflict.or_else(|| observation.err()).unwrap_or_else(|| {
+                format!(
+                    "{} did not start with the expected program and process identity.",
+                    super::super::presentation::part_plain_name(component)
+                )
+            }));
+        }
+        validator.settle_pause(
+            std::time::Duration::from_millis(500).min(deadline.saturating_duration_since(now)),
+        );
     }
 }
 

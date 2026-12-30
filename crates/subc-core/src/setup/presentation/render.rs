@@ -343,6 +343,7 @@ impl<W: Write> TerminalRenderer<W> {
                 self.current_part = Some(component);
             }
             PartState::Done { .. }
+            | PartState::InstalledWithProblem { .. }
             | PartState::Skipped { .. }
             | PartState::Limited { .. }
             | PartState::Failed { .. } => self.current_part = None,
@@ -351,6 +352,7 @@ impl<W: Write> TerminalRenderer<W> {
         let terminal_state = matches!(
             state,
             PartState::Done { .. }
+                | PartState::InstalledWithProblem { .. }
                 | PartState::Skipped { .. }
                 | PartState::Limited { .. }
                 | PartState::Failed { .. }
@@ -443,6 +445,10 @@ impl<W: Write> TerminalRenderer<W> {
             if let Some(line) = unsettled_part(part, state, self.choosing) {
                 writeln!(self.out, "{line}")?;
                 self.epilogue.push(line);
+            }
+            if let Some(PartState::InstalledWithProblem { sentence, .. }) = state {
+                writeln!(self.out, "{sentence}")?;
+                self.epilogue.push(sentence.clone());
             }
             if matches!(
                 state,
@@ -929,6 +935,7 @@ pub(super) fn plain_part_line(
             (spinner.to_string(), working_text(part, phrase))
         }
         PartState::Done { result } => (mark("ok"), result.clone()),
+        PartState::InstalledWithProblem { .. } => (mark("!"), "installed".into()),
         PartState::Skipped { reason, .. } => (mark("-"), reason.clone()),
         PartState::Limited { reason } => (mark("!"), reason.clone()),
         PartState::Failed { reason } => (mark("x"), reason.clone()),

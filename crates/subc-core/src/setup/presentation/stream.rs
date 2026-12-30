@@ -936,6 +936,21 @@ impl State {
         if let Some(app) = self.installed_app.take().filter(|_| exit_code == 0) {
             end["installed_app"] = json!(app);
         }
+        let problems: Vec<_> = self
+            .states
+            .iter()
+            .filter_map(|(component, state)| match state {
+                PartState::InstalledWithProblem { running, sentence } => Some(json!({
+                    "component": component.label(),
+                    "running": running,
+                    "sentence": plain(sentence, 500),
+                })),
+                _ => None,
+            })
+            .collect();
+        if !problems.is_empty() {
+            end["installed_with_problems"] = json!(problems);
+        }
         self.write("end", end);
         self.ended = true;
     }
@@ -1045,7 +1060,13 @@ impl State {
                         .parts
                         .iter()
                         .filter_map(|part| {
-                            unsettled_part(part, self.states.get(&part.component), self.choosing)
+                            let state = self.states.get(&part.component);
+                            match state {
+                                Some(PartState::InstalledWithProblem { sentence, .. }) => {
+                                    Some(sentence.clone())
+                                }
+                                _ => unsettled_part(part, state, self.choosing),
+                            }
                         })
                         .collect();
                     for note in notes {
@@ -1097,11 +1118,20 @@ impl State {
             PartState::Waiting
             | PartState::Working { .. }
             | PartState::ModelDownload { .. }
+            | PartState::InstalledWithProblem { .. }
             | PartState::Done { .. } => (None, None),
+        };
+        let problem = match &state {
+            PartState::InstalledWithProblem { running, sentence } => Some((*running, sentence)),
+            _ => None,
         };
         let (state, text) = part_text(&state);
         let mut fields =
             json!({"component": component.label(), "state": state, "text": plain(text, 500)});
+        if let Some((running, sentence)) = problem {
+            fields["running"] = json!(running);
+            fields["sentence"] = json!(plain(sentence, 500));
+        }
         if let Some(code) = code {
             fields["reason"] = json!(code);
         }
@@ -1149,6 +1179,7 @@ fn part_text(state: &PartState) -> (&'static str, &str) {
         PartState::Working { phrase } => ("working", phrase),
         PartState::ModelDownload { phrase } => ("model_download", phrase),
         PartState::Done { result } => ("done", result),
+        PartState::InstalledWithProblem { .. } => ("done", "installed"),
         PartState::Skipped { reason, .. } => ("skipped", reason),
         PartState::Limited { reason } => ("limited", reason),
         PartState::Failed { reason } => ("failed", reason),

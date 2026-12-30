@@ -38,7 +38,10 @@ fn backend_with_probe(root: &ScratchDir, exit: i32, stdout: &str) -> SetupBacken
     let mut backend = tests::backend_without_user_manager(root);
     backend.inventory = module_steps_tests::inventory(root.path());
     fs::create_dir_all(&backend.paths.binary_home).unwrap();
-    write_executable(&backend.executable, b"#!/bin/sh\nexit 0\n");
+    write_executable(
+        &backend.executable,
+        b"#!/bin/sh\nif [ \"$1 $2\" = '--json health' ]; then echo '{\"status\":\"ok\"}'; fi\nexit 0\n",
+    );
     let target = host_alpha_target();
     let synapse = format!(
         "#!/bin/sh\ncase \"$1\" in\n--version) echo 1.0.0 ;;\n--manifest) echo '{{\"cli_faces\":[{{\"name\":\"local-ai-test\",\"binary\":\"ck-synapse\"}}]}}' ;;\n--check-backend) [ \"$2\" = --json ] || exit 7; printf '%s\\n' '{stdout}'; exit {exit} ;;\n*) exit 7 ;;\nesac\n"

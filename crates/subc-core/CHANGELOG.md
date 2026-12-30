@@ -2,6 +2,7 @@
 
 ## 0.25.68
 
+- Setup keeps an optional part installed if it won't start or reports a problem. It goes on with the other parts and names the problem at the end, including when you run Setup again. The service, Credential Vault, and Message Bus still have to work.
 - `ck upgrade` keeps an update when a part reports database damage that was already there. It repeats the part's advice. When a backup is requested, undo can put a damaged database and its logs back exactly as they were.
 - Setup turns Settings protection on again on a new Mac. On some new Macs it stayed off without a word since 0.25.60. The next update turns it on where it's missing, except where somebody turned it off.
 - On a computer that starts slowly, Setup waits until the shared list of Fonsos and projects is on. It used to say that the list wasn't on yet and left Settings protection off until the next update.

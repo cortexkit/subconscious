@@ -81,6 +81,10 @@ pub enum PartState {
     Done {
         result: String,
     },
+    InstalledWithProblem {
+        running: bool,
+        sentence: String,
+    },
     Skipped {
         reason: String,
         /// The stream's code for a reason that a reader can act on.
@@ -116,7 +120,10 @@ fn summary_count(
         .iter()
         .filter(|part| choice_change(part))
         .fold((0, 0), |(healthy, total), part| {
-            let done = matches!(states.get(&part.component), Some(PartState::Done { .. }));
+            let done = matches!(
+                states.get(&part.component),
+                Some(PartState::Done { .. } | PartState::InstalledWithProblem { .. })
+            );
             (healthy + usize::from(done), total + 1)
         })
 }

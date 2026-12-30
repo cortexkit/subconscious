@@ -165,6 +165,9 @@ struct ComponentSteps {
     synapse_backend: Option<super::SynapseBackendCheck>,
     added_module: bool,
     rescan_activation: Option<usize>,
+    installed_programs: Option<components::InstalledPrograms>,
+    start_observed_at: Option<std::time::Instant>,
+    health_problem: Option<validation::HealthProblem>,
 }
 
 struct BootstrapDirectory {
@@ -1161,7 +1164,7 @@ impl SetupBackend {
     fn complete_part(&mut self, component: Component, operations: &[SetupOperation]) {
         if let Some(report) = &self.uninstall_report {
             super::presentation::done(component, report.part_result(component));
-        } else if !self.show_limit(component) {
+        } else if !self.show_health_problem(component) && !self.show_limit(component) {
             super::presentation::log(format!("{}: finished the setup steps.", component.label()));
             super::presentation::done(
                 component,
@@ -1173,7 +1176,7 @@ impl SetupBackend {
 
     #[doc(hidden)]
     pub fn complete_unchanged_part(&mut self, component: Component) {
-        if !self.show_limit(component) {
+        if !self.show_health_problem(component) && !self.show_limit(component) {
             super::presentation::log(format!(
                 "{}: checked and kept the existing part.",
                 component.label()
@@ -1181,6 +1184,36 @@ impl SetupBackend {
             super::presentation::done(component, super::presentation::ALREADY_CURRENT);
         }
         self.active_part = None;
+    }
+
+    fn show_health_problem(&self, component: Component) -> bool {
+        let Some(problem) = self
+            .component_steps
+            .get(&component)
+            .and_then(|steps| steps.health_problem.as_ref())
+        else {
+            return false;
+        };
+        super::presentation::emit(super::presentation::SetupEvent::Part {
+            component,
+            state: problem.state(component),
+        });
+        true
+    }
+
+    #[doc(hidden)]
+    pub fn complete_checked_programs(&mut self, component: Component) {
+        if !self.show_health_problem(component) {
+            super::presentation::done(component, "matches the installed release");
+        }
+        self.active_part = None;
+    }
+
+    #[doc(hidden)]
+    pub fn part_has_health_problem(&self, component: Component) -> bool {
+        self.component_steps
+            .get(&component)
+            .is_some_and(|steps| steps.health_problem.is_some())
     }
 
     pub fn unmanaged_uninstall_notes(&self) -> Vec<String> {
@@ -2722,13 +2755,18 @@ impl SetupExecutor for SetupBackend {
                     release.release,
                     release.target
                 );
-                components::install_component_for_target(
+                let programs = components::install_component_for_target(
                     *component,
                     self.artifacts.target(),
                     &self.paths.binary_home,
                     &mut self.inventory,
                     &mut self.artifacts,
-                )
+                )?;
+                self.component_steps
+                    .entry(*component)
+                    .or_default()
+                    .installed_programs = programs;
+                Ok(())
             }
             SetupOperation::ConfigureComponent { component } => {
                 let mut nats = if *component == Component::Core {
@@ -3094,7 +3132,25 @@ impl Validator for CkValidator<'_> {
     ) -> Result<validation::ValidationResult, String> {
         #[cfg(feature = "test-support")]
         if env::var_os("CK_TEST_SETUP_CONTROL_OK").is_some() {
-            return Ok(validation::ValidationResult::success());
+            if let Some(down) = env::var_os("CK_TEST_SETUP_DOWN_PART") {
+                if matches!(args, [json, health, module] if json == "--json" && health == "health" && module == &down.to_string_lossy())
+                {
+                    return Ok(validation::ValidationResult::failed(
+                        "module did not answer",
+                    ));
+                }
+                if matches!(args, [json, module, status, id] if json == "--json" && module == "module" && status == "status" && id == &down.to_string_lossy())
+                {
+                    return Ok(validation::ValidationResult {
+                        success: true,
+                        output: r#"{"module":{"state":"restarting","live":false,"restart_count":3,"last_exit_code":7}}"#.into(),
+                    });
+                }
+            }
+            return Ok(validation::ValidationResult {
+                success: true,
+                output: r#"{"status":"healthy"}"#.into(),
+            });
         }
         let mut command = Command::new(self.executable);
         if let Some(connection) = self.connection {
@@ -3107,15 +3163,17 @@ impl Validator for CkValidator<'_> {
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         super::presentation::command_output(label, args, &output);
-        let captured = match (stdout.is_empty(), stderr.is_empty()) {
-            (true, true) => String::new(),
-            (false, true) => stdout,
-            (true, false) => stderr,
-            (false, false) => format!("{stdout}\n{stderr}"),
-        };
         Ok(if output.status.success() {
-            validation::ValidationResult::success()
+            validation::ValidationResult {
+                success: true,
+                output: stdout,
+            }
         } else {
+            let captured = match (stdout.is_empty(), stderr.is_empty()) {
+                (true, _) => stderr,
+                (false, true) => stdout,
+                (false, false) => format!("{stdout}\n{stderr}"),
+            };
             validation::ValidationResult::failed(captured)
         })
     }

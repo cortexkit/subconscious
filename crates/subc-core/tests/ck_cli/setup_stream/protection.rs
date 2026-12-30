@@ -155,7 +155,7 @@ pub(super) fn answer(op: &str, standard: Result<(), &'static str>) -> Value {
 /// A full setup of an installation that has everything already. Returns its
 /// summary and what it asked the service.
 fn run(name: &str, prompt: &str, standard: Result<(), &'static str>) -> (Value, Vec<String>) {
-    let (lines, requests) = run_with_safety(name, prompt, standard, false);
+    let (lines, requests) = run_with_safety(name, prompt, standard, false, None);
     let summary = lines
         .into_iter()
         .find(|line| line["type"] == "summary")
@@ -168,6 +168,7 @@ fn run_with_safety(
     prompt: &str,
     standard: Result<(), &'static str>,
     offer_safety: bool,
+    down: Option<&str>,
 ) -> (Vec<Value>, Vec<String>) {
     let fixture = installed(&format!("setup-stream-{name}"));
     let service = service(standard, offer_safety);
@@ -177,6 +178,9 @@ fn run_with_safety(
         .env("SUBC_CONNECTION_FILE", &service.connection)
         .env_remove("CK_TEST_SERVICE_WAIT_MS")
         .env("CK_TEST_OPERATOR_PROMPT", prompt);
+    if let Some(module) = down {
+        command.env("CK_TEST_SETUP_DOWN_PART", module);
+    }
     let mut run = SetupRun::new(&mut command);
     loop {
         let event = run.next();
@@ -210,7 +214,7 @@ fn setup_stream_safety_summary_describes_protection_at_the_end() {
         ),
         ("safety-turns-on", Ok(()), "on", AFTER, 2),
     ] {
-        let (lines, requests) = run_with_safety(name, "ready", standard, true);
+        let (lines, requests) = run_with_safety(name, "ready", standard, true, None);
         let safety = lines
             .iter()
             .find(|row| row["kind"] == "safety_level" && row["type"] == "summary_note")
@@ -226,6 +230,28 @@ fn setup_stream_safety_summary_describes_protection_at_the_end() {
             reads
         );
     }
+}
+
+#[test]
+fn setup_stream_enables_protection_with_a_standard_part_that_is_down() {
+    let (events, requests) =
+        run_with_safety("protection-part-down", "ready", Ok(()), false, Some("aft"));
+    let summary = events
+        .iter()
+        .find(|line| line["type"] == "summary")
+        .unwrap();
+    assert_eq!(summary["settings_protection"], json!({"state": "on"}));
+    assert!(requests.iter().any(|op| op == "config.apply"));
+    let sentence = "Agent Foundational Toolkit isn't running. Its process exited with code 7.";
+    assert!(events
+        .iter()
+        .any(|line| line["type"] == "summary_note" && line["text"] == sentence));
+    assert_eq!(
+        events.last().unwrap()["installed_with_problems"],
+        json!([
+            {"component": "aft", "running": false, "sentence": sentence}
+        ])
+    );
 }
 
 #[test]

@@ -344,7 +344,7 @@ impl SetupBackend {
             check_monitor_ownership(&self.inventory, target)?;
             self.monitor_nats_after_commit(target, &mut bus_monitoring::CkBusCommand)?;
         }
-        self.check_unchanged(unchanged)?;
+        self.finish_unchanged_parts(unchanged)?;
         if unfinished.is_empty() {
             return Ok(());
         }
@@ -739,11 +739,24 @@ impl SetupBackend {
         let index =
             activation::prepare_with_before(journal, &target, Some(module), prior, Some(build))?;
         let step = journal.step(index);
-        if !activation::verify(step, &mut control).unwrap_or(false) {
-            activation::replay(step, &mut control)?;
-        }
-        activation::wait_verified(step, &mut control)?;
-        let reported = control.reported_module_build(module);
+        let needs_request = !activation::verify(step, &mut control).unwrap_or(false);
+        let steps = self.component_steps.entry(component).or_default();
+        super::journal::check_module_start(
+            component,
+            step,
+            steps,
+            needs_request,
+            &mut control,
+            &mut CkValidator {
+                executable: &self.executable,
+                connection: None,
+            },
+        )?;
+        let reported = if steps.health_problem.is_none() {
+            control.reported_module_build(module)
+        } else {
+            None
+        };
         journal.done_with_build(index, reported)
     }
 

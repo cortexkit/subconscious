@@ -319,6 +319,9 @@ fn main() {
 async fn run() {
     let root = PathBuf::from(std::env::var_os("CHANNEL_MODULE_ROOT").unwrap());
     let id = std::env::var("SUBC_MODULE_ID").unwrap();
+    if root.join(format!("{id}.exit-before-hello")).is_file() {
+        std::process::exit(7);
+    }
     let machine_record = std::env::var_os("CHANNEL_MODULE_MACHINE_RECORD").map(PathBuf::from);
     if let Some(record) = &machine_record {
         machine_copy::startup(&root, &id, record);

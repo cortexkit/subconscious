@@ -1237,6 +1237,15 @@ its password ends the run with `vault_locked` before a plan is shown. A kept
 `account` part has an ordinary `keep` row and a `done` result; it counts even
 though it is a command, not a running module.
 
+A part that is installed but doesn't answer its health check or reports a
+failure still ends with `state: "done"` and `text: "installed"`. That event also
+has `running` (`false` when it didn't answer, `true` when it reported a problem)
+and `sentence` (the problem in plain words). Setup repeats the sentence in a
+`summary_note` so clients that don't know the new fields can still display it. When
+there are any such parts, `end` also has `installed_with_problems`, an array
+of objects with `component`, `running`, and `sentence`. These parts don't
+change the exit code.
+
 A `summary` can include `unlock_after_restart: true` when the kept Credential
 Vault says it needs its password after the computer restarts. An absent member
 doesn't establish whether the vault will ask. See `resume-open-points` in the

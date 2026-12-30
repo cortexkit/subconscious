@@ -472,6 +472,7 @@ impl ScreenRenderer {
                 (Mark::Working, working_text(part, phrase))
             }
             PartState::Done { result } => (Mark::Done, result.clone()),
+            PartState::InstalledWithProblem { .. } => (Mark::Limited, "installed".into()),
             PartState::Skipped { reason, .. } => (Mark::Skipped, reason.clone()),
             PartState::Limited { reason } => (Mark::Limited, reason.clone()),
             PartState::Failed { reason } => (Mark::Failed, reason.clone()),
@@ -532,6 +533,9 @@ impl ScreenRenderer {
                         Some(PartState::Limited { reason }) => {
                             lines.push((format!("{}: {reason}", part.name), Tone::Warn))
                         }
+                        Some(PartState::InstalledWithProblem { sentence, .. }) => {
+                            lines.push((sentence.clone(), Tone::Warn));
+                        }
                         Some(PartState::Failed { reason }) => {
                             lines.push((format!("{}: {reason}", part.name), Tone::Bad))
                         }
@@ -586,7 +590,9 @@ impl ScreenRenderer {
                 }
                 for part in &self.parts {
                     let state = self.states.get(&part.component);
-                    if let Some(line) = unsettled_part(part, state, self.choosing) {
+                    if let Some(PartState::InstalledWithProblem { sentence, .. }) = state {
+                        summary.push(sentence.clone());
+                    } else if let Some(line) = unsettled_part(part, state, self.choosing) {
                         summary.push(line);
                     } else if matches!(
                         state,

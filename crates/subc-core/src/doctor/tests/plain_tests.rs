@@ -53,7 +53,10 @@ pub(super) fn render(
         &mut out,
         report,
         plain::Options {
-            running_modules,
+            running_modules: running_modules.map(|count| super::RunningModules {
+                count,
+                unreported: 0,
+            }),
             verbose,
             columns: Some(60),
         },
@@ -683,4 +686,41 @@ fn doctor_plain_names_a_command_once_when_it_is_also_the_next_step() {
     let text = shown(&finding, false);
     assert_eq!(text.matches(STOP_VAULT).count(), 1, "{text}");
     assert!(!text.contains("suggests:"), "{text}");
+}
+
+#[test]
+fn doctor_plain_says_how_many_modules_have_not_reported_their_health() {
+    let line =
+        |count, unreported| plain::running_summary(super::RunningModules { count, unreported });
+    assert_eq!(line(24, 0), "24 modules running");
+    assert_eq!(
+        line(24, 1),
+        "24 modules running, 1 without a health report yet"
+    );
+    assert_eq!(
+        line(24, 9),
+        "24 modules running, 9 without a health report yet"
+    );
+}
+
+#[test]
+fn doctor_plain_never_sends_the_person_to_ck_doctor_itself() {
+    let failing = |summary: &str| {
+        let finding = Finding::new(
+            "module.unhealthy",
+            Layer::Module,
+            Severity::Error,
+            "Module plexus is unhealthy",
+            json!({"health": "failing", "summary": summary}),
+        )
+        .for_module("plexus");
+        String::from_utf8(render(&report(true, vec![finding], &[]), Some(1), false)).unwrap()
+    };
+    let text = failing("Its database is damaged. Run `ck doctor`.");
+    assert!(
+        text.contains("  ! Service Connections: Its database is damaged.\n\nFine"),
+        "{text}"
+    );
+    let text = failing("Its database is damaged. Run `ck setup plexus`.");
+    assert!(text.contains("      Run: ck setup plexus\n"), "{text}");
 }

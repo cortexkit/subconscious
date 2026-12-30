@@ -9,7 +9,8 @@ use std::{
 use serde::Serialize;
 use serde_json::json;
 use subc_core::doctor::{
-    self, CheckProgress, DoctorReport, Finding, Layer, ModuleCheck, ModuleOutcome, Severity,
+    self, CheckProgress, DoctorReport, Finding, Layer, ModuleCheck, ModuleOutcome, RunningModules,
+    Severity,
 };
 
 use super::{from::FromFailure, invocation::Mode, plain, LocalLogs};
@@ -441,7 +442,7 @@ impl<'a, W: Write> Check<'a, W> {
         self.grouped("group_end", fields)
     }
 
-    fn stack(&mut self, report: &DoctorReport, running: Option<usize>) -> io::Result<()> {
+    fn stack(&mut self, report: &DoctorReport, running: Option<RunningModules>) -> io::Result<()> {
         let mut stack = BTreeMap::<_, Vec<_>>::new();
         for finding in &report.findings {
             let group = finding_group(finding, &self.modules);
@@ -465,8 +466,8 @@ impl<'a, W: Write> Check<'a, W> {
                     }
                 }
                 "modules" => {
-                    if let Some(count) = running {
-                        self.summary(group, &plain::running_summary(count))?;
+                    if let Some(running) = running {
+                        self.summary(group, &plain::running_summary(running))?;
                     }
                     // Unattributed info notes may still arrive from the helpers.
                     self.fleet_outcome = outcome;

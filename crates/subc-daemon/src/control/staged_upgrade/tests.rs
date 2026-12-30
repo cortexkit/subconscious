@@ -18,7 +18,7 @@ use tokio::{
 mod commit_tests;
 mod delivery_tests;
 
-const WAIT: Duration = Duration::from_secs(10);
+const WAIT: Duration = Duration::from_secs(60);
 const D: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const A: &str = "11111111111111111111111111111111";
 

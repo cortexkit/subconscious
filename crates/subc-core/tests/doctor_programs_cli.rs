@@ -2072,7 +2072,10 @@ fn doctor_plain_distinguishes_declared_failure_from_usage_and_shows_verbose_note
         stdout.contains("  ! declared's check exited without a report.\n"),
         "{stdout}"
     );
-    assert!(stdout.contains("\n  1 module running\n"), "{stdout}");
+    assert!(
+        stdout.contains("\n  1 module running, 1 without a health report yet\n"),
+        "{stdout}"
+    );
     assert!(
         stdout.contains("\nNo checks yet: usage-one, usage-sixty-four\n"),
         "{stdout}"

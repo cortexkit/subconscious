@@ -7,6 +7,8 @@
 - `ck config approvers` accepts `--json` and is in `ck config --help`. Until now it was refused as an unknown option.
 - When you run Setup again in a terminal, it asks once whether to continue. What is still open stands under its heading, above the list of parts.
 - Setup no longer says that settings were written when nobody answered its question. It only names your settings file.
+- `ck doctor` says how many parts have no health report yet. For half a minute after a start it counted a part with a damaged database as fine.
+- `ck doctor` no longer sends you to `ck doctor` when a part's own message does.
 - `ck config protect off` says when it couldn't ask you, instead of sending you to Alfonso for "more than one change".
 
 ## 0.25.68

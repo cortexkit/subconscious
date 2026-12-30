@@ -362,6 +362,16 @@ fn waiting_parts_at(
         })
         .collect();
     let refused = refused_by_list(body, lists, index, |path| listed.get(path).cloned());
+    review_refusals(plan, observed, refused)
+}
+
+fn review_refusals(
+    plan: &UpgradePlan,
+    observed: &UpgradeObserved,
+    mut refused: Vec<(String, StoppedReason)>,
+) -> Vec<NeedsApproval> {
+    // Not seeing a current list here doesn't mean the service can't read one.
+    refused.retain(|(_, reason)| reason.code != codes::RELEASE_LIST_MISSING);
     groups(plan, observed)
         .iter()
         .filter_map(|group| {

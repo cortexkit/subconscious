@@ -83,6 +83,34 @@ fn a_refused_module_keeps_running_and_the_others_are_updated() {
     );
 }
 
+#[test]
+fn upgrade_run_still_skips_a_part_when_the_service_has_no_current_list() {
+    let mut fixture = Fixture::new("running");
+    fixture.backend.approval.ask = Box::new(|_, modules| {
+        let verdicts = modules.into_iter().map(|check| {
+            let reason = (check.module_id == "magic-context").then(|| {
+                StoppedReason::new(
+                    stopped_codes::RELEASE_LIST_MISSING,
+                    "The service has no list.",
+                )
+            });
+            ConfigProgramVerdict::new(check.module_id, reason)
+        });
+        Ok((true, verdicts.collect()))
+    });
+    check(&mut fixture);
+
+    let report = update(&mut fixture);
+    let [part] = report.needs_approval() else {
+        panic!("{report:?}")
+    };
+    assert_eq!(part.module_id, "magic-context");
+    assert_eq!(part.code, "release_list_missing");
+    assert_eq!(part.sentence, "Context and Memory Manager wasn't updated. Settings protection is on, and this computer has no current list of CortexKit releases to check the new version with. Update again later.");
+    assert!(!fixture.root.join("restart-magic-context").exists());
+    assert!(fixture.root.join("restart-aft").exists());
+}
+
 /// A service from before this question, and one without settings protection.
 #[test]
 fn an_older_service_or_approval_that_is_off_changes_nothing() {

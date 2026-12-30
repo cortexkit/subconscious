@@ -5,6 +5,7 @@ import {
   COMPONENTS,
   derivedReports,
   parseTag,
+  type ChangelogAsset,
   type ComponentEntry,
   type ComponentId,
   type ComponentResult,
@@ -24,8 +25,9 @@ import { signIndex, verifyIndex } from "./sign";
 import { validRestore, type RestoreDeclaration } from "./restore";
 import { validFormats, validStores, type NamedFormats, type StoreFormats } from "./stores";
 import { zipMemberDigestFromSource, type ZipMemberSource } from "./zip-member";
-import { GitHubSilent, patientFetch } from "./patient-fetch";
+import { ANSWER_MS, GitHubSilent, patientFetch } from "./patient-fetch";
 import { FileCopies, type SetupFiles } from "./files";
+import { CHANGELOG_NAME, ChangelogError, fetchChangelog } from "./changelog";
 
 export const KV_BUNDLE = "index.bundle";
 export const KV_REFUSALS = "refusals.json";
@@ -106,6 +108,7 @@ export async function rebuild(
   const copies = await FileCopies.open(env, options.storage, (options.now ?? Date.now)());
   const refusals = await readRefusals(env.RELEASE_INDEX);
   const components: Record<string, ComponentEntry> = {};
+  const notes: { id: ComponentId; entry: ComponentEntry; asset: GitHubAsset; known?: ChangelogAsset }[] = [];
   let desktopRelease: GitHubRelease | undefined;
 
   for (const spec of options.components ?? COMPONENTS) {
@@ -125,7 +128,13 @@ export async function rebuild(
       (spec.id === "core" || meetsCoreFloor(spec.id, previous, coreVersion, refusals))
       ? previous : undefined;
     applyComponentResult(components, spec.id, fallback, result);
-    if (spec.id === "alfonso-desktop" && result.kind === "ok") desktopRelease = result.release;
+    if (result.kind === "ok") {
+      if (spec.id === "alfonso-desktop") desktopRelease = result.release;
+      if (spec.id === "core" || spec.repository !== "cortexkit/subconscious") {
+        const asset = result.release.assets?.find(({ name }) => name === CHANGELOG_NAME);
+        if (asset) notes.push({ id: spec.id, entry: result.entry, asset, known: previousEntry?.changelog });
+      }
+    }
   }
 
   await copies?.fill(fetchFn, components, budget);
@@ -137,6 +146,22 @@ export async function rebuild(
   // coordinator apply its ordinary bounded failure retries instead.
   const completed = budget.outcome();
   if (!completed.ok) return completed;
+
+  const notesDeadline = Date.now() + (options.answerMs ?? ANSWER_MS);
+  await mapConcurrent(notes, 6, async ({ id, entry, asset, known }) => {
+    // The list names this very file already. Reading it again on every run could only lose it
+    // to a slow answer, and each computer would then report that something changed.
+    if (known && sameFile(known, asset) && (known.source_url || env.LIST_OWN_FILES !== "1")) {
+      entry.changelog = known;
+      return;
+    }
+    try {
+      entry.changelog = await fetchChangelog(env, githubFetch, asset, entry.version, copies, notesDeadline);
+    } catch (error) {
+      refuse(refusals, id, entry.release, CHANGELOG_NAME,
+        error instanceof ChangelogError ? error.message : "changelog_download_failed");
+    }
+  });
 
   const doc: ReleaseIndex = {
     schema: 1,
@@ -768,4 +793,10 @@ export async function readRefusals(kv: KVNamespace): Promise<Refusal[]> {
   } catch {
     return [];
   }
+}
+
+/** GitHub's own digest of the attached file is the one that was checked and listed before. */
+function sameFile(known: ChangelogAsset, asset: GitHubAsset): boolean {
+  return asset.digest === `sha256:${known.sha256}` &&
+    (known.source_url ?? known.url) === asset.browser_download_url;
 }

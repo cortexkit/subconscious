@@ -115,6 +115,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     command!("upgrade", "", "upgrade managed components", true, [
         DRY_RUN, VERBOSE,
         flag("--check", "report available updates without changing anything"),
+        flag("--changes", "show all available changes in the terminal (requires --check)"),
         flag("--report", "print one update report (requires --check and --json)"),
         flag("--backup", "back up before the update"),
         flag("--no-backup", "don't back up before the update"),

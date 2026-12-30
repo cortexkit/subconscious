@@ -116,7 +116,7 @@ cortexkit-cli-output = "0.1.0"
 cortexkit-doctor = { version = "0.7.8", default-features = false }
 cortexkit-log = { version = "0.3.3" }
 cortexkit-paths = "0.1.1"
-cortexkit-release-index = { path = "../cortexkit-release-index", version = "0.4.0" }
+cortexkit-release-index = { path = "../cortexkit-release-index", version = "0.4.1" }
 cortexkit-restore = "0.1.17"
 cortexkit-tls = "0.1.1"
 cortexkit-trust = { version = "0.1.6", features = ["file-store"] }
@@ -138,7 +138,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-subc-control = { path = "../subc-control", version = "0.52.39" }
+subc-control = { path = "../subc-control", version = "0.52.40" }
 subc-config = { path = "../subc-config", version = "0.2.21" }
 subc-client-rs = { path = "../subc-client-rs", version = "0.52.47" }
 subc-jsonc = { path = "../subc-jsonc", version = "0.1.9" }

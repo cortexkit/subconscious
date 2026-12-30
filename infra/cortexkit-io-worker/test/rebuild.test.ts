@@ -64,6 +64,7 @@ interface ReleaseFixture {
   createdAt?: string;
   assetIds?: Record<string, number>;
   assetSizes?: Record<string, number>;
+  changelog?: string;
 }
 
 async function rebuildFixtures(
@@ -99,6 +100,11 @@ async function rebuildFixtures(
       assets.push(zipAsset(fixture.repository, fixture.tag, "release-manifest.json", 80));
       blobs[downloadUrl(fixture.repository, fixture.tag, "release-manifest.json")] =
         fixture.manifestJson ?? JSON.stringify(fixture.manifest);
+    }
+    if (fixture.changelog !== undefined) {
+      const digest = `sha256:${await sha256Hex(new TextEncoder().encode(fixture.changelog))}`;
+      assets.push(zipAsset(fixture.repository, fixture.tag, "CHANGELOG.md", 10, { digest }));
+      blobs[downloadUrl(fixture.repository, fixture.tag, "CHANGELOG.md")] = fixture.changelog;
     }
     (repos[fixture.repository] ??= []).push(
       {
@@ -151,6 +157,64 @@ describe("rebuild", () => {
     await kv.delete(KV_REFUSALS);
     await kv.delete("index.json");
     await kv.delete("index.json.sig");
+  });
+
+  it("publishes optional notes without excluding releases when the asset is absent or faulty", async () => {
+    const repository = "cortexkit/aft";
+    const tag = "v1.0.0";
+    const component = { id: "aft", repository, resolve: "latest-non-draft" } as const;
+    const changelog = "## 1.0.0\n- Fix a bug.\n";
+    for (const [body, problem] of [
+      [undefined, undefined],
+      ["## 0.9.9\n- Older.", "changelog_version_mismatch:1"],
+      ["x".repeat(33 * 1024), "changelog_too_large"],
+      [changelog, undefined],
+    ] as const) {
+      const { doc, refusals } = await rebuildFixtures([{ repository, tag, zips: [], changelog: body }], {
+        components: [component],
+      });
+      expect(doc.components.aft.release).toBe(tag);
+      if (body === changelog) {
+        expect(doc.components.aft.changelog).toEqual({
+          url: downloadUrl(repository, tag, "CHANGELOG.md"),
+          sha256: await sha256Hex(new TextEncoder().encode(body)), bytes: body.length,
+        });
+      } else {
+        expect(doc.components.aft.changelog).toBeUndefined();
+        if (problem) expect(refusals).toContainEqual(expect.objectContaining({ reason: problem }));
+      }
+    }
+  });
+
+  it("keeps listed notes without reading them again, until the attached file changes", async () => {
+    const repository = "cortexkit/aft";
+    const run = async (body: string, answers: boolean) => (await rebuildFixtures([
+      { repository, tag: "v1.0.0", zips: [], changelog: body },
+    ], {
+      components: [{ id: "aft", repository, resolve: "latest-non-draft" }],
+      answerMs: 100,
+      wrapFetch: (github) => (input, init) => !answers && String(input).endsWith("/CHANGELOG.md")
+        ? new Promise<Response>(() => {}) : github(input, init),
+    })).doc.components.aft.changelog;
+    const first = await run("## 1.0.0\n- Fix a bug.\n", true);
+    expect(first).toBeDefined();
+    expect(await run("## 1.0.0\n- Fix a bug.\n", false)).toEqual(first);
+    expect(await run("## 1.0.0\n- Fix two bugs.\n", false)).toBeUndefined();
+    expect((await run("## 1.0.0\n- Fix two bugs.\n", true))?.sha256).not.toBe(first?.sha256);
+  });
+
+  it("publishes a release when its notes never answer", async () => {
+    const repository = "cortexkit/aft";
+    const tag = "v1.0.0";
+    const { doc, refusals } = await rebuildFixtures([{ repository, tag, zips: [], changelog: "ignored" }], {
+      components: [{ id: "aft", repository, resolve: "latest-non-draft" }],
+      answerMs: 100,
+      wrapFetch: (github) => (input, init) => String(input).endsWith("/CHANGELOG.md")
+        ? new Promise<Response>(() => {}) : github(input, init),
+    });
+    expect(doc.components.aft.release).toBe(tag);
+    expect(doc.components.aft.changelog).toBeUndefined();
+    expect(refusals).toContainEqual(expect.objectContaining({ reason: "changelog_timeout" }));
   });
 
   it("indexes Account's six release archives and requires_core without stores", async () => {

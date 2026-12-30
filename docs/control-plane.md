@@ -310,7 +310,8 @@ The channel-0 `RESPONSE` body is the snapshot itself (no `op` wrapper):
 
 Report fields and the reasons returned by `ck` are defined in the linked
 schema. The daemon relays valid reports with unknown fields and code strings
-intact. If the check process fails, the daemon returns an unavailable report
+intact, including the optional `changelog` and `changelog_in` on update rows.
+Older `ck` reports can omit both. If the check process fails, the daemon returns an unavailable report
 with the following reasons:
 
 | `index.reason.code` | Meaning |
@@ -330,8 +331,9 @@ the first channel-0 `STREAM_DATA` frame on the request correlation id contains
 `{"kind":"status","status":{...}}` with the complete captured snapshot. Every
 later status change uses the same body, with no `refresh` field. Capture and
 registration are atomic: the opening includes all earlier changes, and later
-changes arrive in order without coalescing. A client does not need a preceding
-status read.
+changes arrive in order without coalescing. Changed release notes count as a
+status change, even when the update plan digest is unchanged. A client does not
+need a preceding status read.
 
 The per-subscriber queue holds four changes, separate from the opening.
 Publishing never waits for a subscriber's I/O. If a fifth change arrives while

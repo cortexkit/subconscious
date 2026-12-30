@@ -9,6 +9,8 @@ use semver::Version;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
+pub mod changelog;
+
 #[cfg(any(unix, windows))]
 pub mod kept;
 
@@ -96,6 +98,9 @@ pub struct IndexComponent {
     /// declaration that this program can't read only leaves the module out.
     #[serde(default)]
     pub restore: Option<Box<RawValue>>,
+    /// Optional release notes; bad metadata does not make the component unreadable.
+    #[serde(default)]
+    pub changelog: Option<Box<RawValue>>,
     /// The source repository in `owner/project` form, when declared.
     #[serde(default)]
     pub repository: Option<String>,

@@ -69,8 +69,40 @@ pub struct UpgradeCheckRow {
     pub finish: String,
     #[serde(deserialize_with = "required_option")]
     pub notes_url: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "optional_notes",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub changelog: Option<UpgradeChangelog>,
+    #[serde(
+        default,
+        deserialize_with = "optional_notes",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub changelog_in: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpgradeChangelog {
+    pub entries: Vec<UpgradeChangelogEntry>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub earlier_missing: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpgradeChangelogEntry {
+    pub version: String,
+    pub changes: Vec<String>,
+}
+
+// Notes are optional even when a writer and a reader disagree on their shape.
+fn optional_notes<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +192,19 @@ mod tests {
         let mut missing = report;
         missing.as_object_mut().unwrap().remove("schema");
         assert!(serde_json::from_value::<UpgradeCheckReport>(missing).is_err());
+    }
+
+    #[test]
+    fn upgrade_check_notes_are_optional_and_bad_notes_do_not_refuse_a_row() {
+        let old = report();
+        let parsed: UpgradeCheckReport = serde_json::from_value(old.clone()).unwrap();
+        assert!(parsed.updates[0].changelog.is_none());
+        assert!(parsed.updates[0].changelog_in.is_none());
+        let mut bad = old.clone();
+        bad["updates"][0]["changelog"] = json!({"entries":"not a list"});
+        bad["updates"][0]["changelog_in"] = json!(7);
+        let parsed: UpgradeCheckReport = serde_json::from_value(bad).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), old);
     }
 
     #[test]

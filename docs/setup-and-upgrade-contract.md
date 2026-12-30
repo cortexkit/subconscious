@@ -189,6 +189,19 @@ Rules:
   omits `min_version` re-admits older releases. This is a publisher mistake
   in the signed pipeline, not something a program running under the same
   user account can cause by editing the signed floor.
+- **`changelog`** is optional release notes for the component. Attach a file
+  named `CHANGELOG.md` to the release. It is at most 32 KiB of UTF-8, without a
+  BOM or carriage returns. Use `## <version>` headings in strictly descending
+  SemVer order (no build metadata), with the release's version first. Each
+  section has 1–10 `- <text>` lines, each 1–200 Unicode scalars, without leading
+  or trailing spaces. One blank line between sections and a final newline are
+  allowed. Entries must be plain text: no control or bidi formatting characters,
+  line/paragraph separators, links, images, HTML tags, or HTTP(S) addresses.
+  The signed entry contains `url`, `sha256` and `bytes`. `LIST_OWN_FILES=1`
+  makes it name our copy, with GitHub in `source_url`; otherwise it names GitHub.
+  Only `core` names this file for the release shared by CortexKit's programs.
+  A missing file adds no entry; an invalid one is logged with a refusal reason
+  such as `changelog_too_large` but never holds back the release.
 - **`stores`** declares the module's SQLite stores and their format numbers.
   The owner publishes it in `release-manifest.json` (`{"stores":{"db/index.sqlite":2}}`)
   and the ingester copies the object into the component entry. An absent field,
@@ -1036,11 +1049,15 @@ block the bare command.
 10 seconds per target. On expiry it fails with a typed failure naming that
 target. It prints the current target plan and availability without replacing
 binaries or restarting a runtime. It changes nothing in the installation.
+The terminal shows up to three lines of notes per component; use
+`ck upgrade --check --changes` for all available lines.
 
 ### Update checks that the service runs
 
-Every ten minutes the service runs `ck --json upgrade --check --report`. This
-check reads as well, with one exception: it keeps the signed list that it has
+Every ten minutes the service runs `ck --json upgrade --check --report`. The
+check keeps validated notes by digest in `update-changelogs` under the CortexKit
+data folder and removes files that the current signed list no longer names.
+It also keeps the signed list that it has
 just verified if all of these hold:
 
 - The installer's manifest exists and has rows. The check never creates an

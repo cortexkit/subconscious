@@ -35,7 +35,7 @@ use super::{
 
 /// Observe the managed install and run the apply planner without executing its
 /// operations. The service asks for this report every ten minutes. It changes
-/// only the kept release list, if it is absent or damaged.
+/// only the kept release list, if it is absent or damaged, and the notes cache.
 pub async fn check_upgrade_report(
     executable: Result<PathBuf, String>,
     catalog: &[CatalogEntry],
@@ -165,6 +165,9 @@ pub async fn check_upgrade_report(
             report.updates = planned.updates;
             report.plan_digest = Some(planned.digest);
             report.held = planned.held;
+            if let Some(index) = &index {
+                super::upgrade_changelog::annotate_report(index, &mut report.updates).await;
+            }
             report
         }
         Err((code, message)) => unavailable(report, code, message),
@@ -446,6 +449,8 @@ fn planned_updates(
                 .components
                 .get(Component::Core.label())
                 .and_then(|entry| release_notes_url(entry.repository.as_deref()?, &entry.release)),
+            changelog: None,
+            changelog_in: None,
             extra: BTreeMap::new(),
         });
         digest_targets.push(row_targets(
@@ -495,6 +500,8 @@ fn planned_updates(
             to,
             finish: finish.into(),
             notes_url,
+            changelog: None,
+            changelog_in: None,
             extra: BTreeMap::new(),
         });
         digest_targets.push(row_targets(targets)?);

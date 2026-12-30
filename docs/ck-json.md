@@ -2247,7 +2247,7 @@ whether the check succeeded or was unavailable. `--report` requires both
 `--json` and `--check`; using it without either is a usage error. Without
 `--report`, the JSON check still prints `ck.upgrade/v1`. The report check
 reads the index at most once and does not download archives or apply updates.
-The one thing it may change is the
+It may fetch and cache release notes and keep the
 [first kept release list](setup-and-upgrade-contract.md#update-checks-that-the-service-runs)
 of an installation that has none.
 
@@ -2257,7 +2257,9 @@ of an installation that has none.
         reason:{code:string, message:string}|null},
  plan_digest:string|null,
  updates:[{id:string, name:string, from:string|null, to:string,
-           finish:string, notes_url:string|null}],
+           finish:string, notes_url:string|null,
+           changelog?:{entries:[{version:string, changes:[string]}], earlier_missing?:true},
+           changelog_in?:"core"}],
  held:[{id:string, name:string, code:string}],
  app:{installed:string|null, staged:{version:string, sha256:string,
                                      verified_at_ms:number}|null,
@@ -2273,7 +2275,7 @@ of an installation that has none.
          error:{code:string, sentence:string}|null, sentence?:string}}
 ```
 
-All keys except `app_placement` and `apply` are present, including nullable keys. `checked_at_ms` is the check's
+Keys without `?` are present, including nullable keys. `checked_at_ms` is the check's
 time in Unix milliseconds. `index.signed_at_ms` is the verified index's signed
 generation time, including when it is stale, or null when no verified time is
 available. An unavailable check has a `reason`, empty `updates` and `held`,
@@ -2296,6 +2298,19 @@ the component's signed index entry has a `repository` matching
 and neither the repository name nor the release is `.` or `..`. Otherwise it
 is null. The check does not follow
 the link or look up whether the page exists.
+
+`changelog`, when present, lists verified plain-text notes, newest version
+first, for `from < version <= to`. When `from` is unknown, it only lists `to`.
+`earlier_missing: true` means the file starts after the installed version or
+the report trimmed older sections. The report retains at most ten versions per
+row and at most 384 KiB of JSON for notes across all rows. To fit, it cuts the
+oldest sections from rows with the most notes first, then omits whole changelogs
+if necessary. It never omits an update row to make room for notes.
+`changelog_in: "core"` directs a row that shares CortexKit's release to the
+`core` row instead of repeating notes. Neither an absent changelog nor a missing
+referenced row means nothing changed. Checks allow all notes fetches together
+at most ten seconds; missing or invalid notes do not change the result or the
+plan digest.
 
 Apps should open the link only if the entire value matches
 `^https://github\.com/cortexkit/[A-Za-z0-9._-]+/releases/tag/[A-Za-z0-9._+-]+$`

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.40
+
+- Update reports carry optional versioned release notes and links to a shared changelog row.
+
 ## 0.52.39
 
 - On a computer whose place another one took, the sentence points to that other computer, no longer to `ck machine`: the way back is still closed.

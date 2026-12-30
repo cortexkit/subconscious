@@ -1,4 +1,5 @@
-import type { AssetEntry, ComponentEntry } from "./components";
+import { CHANGELOG_NAME } from "./changelog";
+import type { AssetEntry, ChangelogAsset, ComponentEntry } from "./components";
 import type { Env, FetchFn } from "./env";
 import { githubDownload, type GitHubAsset } from "./github";
 import {
@@ -33,7 +34,8 @@ const COPIES = "copied-files.v1";
 /** An undo or an old list may still ask for a file that the list no longer names. */
 const KEPT_MS = 45 * 24 * 60 * 60 * 1000;
 const COPIES_AT_ONCE = 4;
-const FILE = /^([0-9a-f]{64})\/([A-Za-z0-9][A-Za-z0-9._+-]{0,199}\.zip)$/;
+const FILE = /^([0-9a-f]{64})\/([A-Za-z0-9][A-Za-z0-9._+-]{0,199}\.zip|CHANGELOG\.md)$/;
+const NOTES_CONTENT_TYPE = "text/plain; charset=utf-8";
 
 /**
  * Copies of released archives in our own storage. Downloads from there are many times
@@ -71,6 +73,27 @@ export class FileCopies {
   /** Remembers a file of this rebuild for `fill`. */
   want(entry: AssetEntry, asset: GitHubAsset): void {
     this.wanted.push({ entry, asset });
+  }
+
+  /** Notes have already been read and checked; store those bytes, not a second download. */
+  async keepChangelog(entry: ChangelogAsset, body: Uint8Array<ArrayBuffer>): Promise<ChangelogAsset> {
+    if (!this.env.RELEASE_FILES) return entry;
+    const key = `${entry.sha256}/${CHANGELOG_NAME}`;
+    try {
+      if (!Object.hasOwn(this.listed, key)) {
+        await this.env.RELEASE_FILES.put(key, body, {
+          sha256: entry.sha256, httpMetadata: { contentType: NOTES_CONTENT_TYPE },
+        });
+        this.listed[key] = this.now;
+        await this.storage.put(COPIES, this.listed);
+      }
+    } catch (error) {
+      logFileError("copy", key, error);
+      return entry;
+    }
+    return this.env.LIST_OWN_FILES === "1"
+      ? { ...entry, url: FILES_URL + key, source_url: entry.url }
+      : entry;
   }
 
   /**
@@ -234,8 +257,9 @@ export async function serveDownload(request: Request, env: Env, path: string): P
 
 function* listedFiles(
   components: Record<string, ComponentEntry> = {},
-): Generator<{ asset: AssetEntry; name: string }> {
+): Generator<{ asset: ChangelogAsset; name: string }> {
   for (const component of Object.values(components)) {
+    if (component.changelog) yield { asset: component.changelog, name: CHANGELOG_NAME };
     for (const platform of Object.values(component.assets)) {
       for (const asset of Object.values(platform)) {
         yield { asset, name: asset.url.slice(asset.url.lastIndexOf("/") + 1) };
@@ -244,7 +268,7 @@ function* listedFiles(
   }
 }
 
-/** One released archive. Its address holds its checksum, so its bytes never change. */
+/** One released file. Its address holds its checksum, so its bytes never change. */
 export async function serveFile(request: Request, env: Env, path: string): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return new Response("method not allowed\n", { status: 405, headers: { allow: "GET, HEAD" } });
@@ -256,7 +280,7 @@ export async function serveFile(request: Request, env: Env, path: string): Promi
     const object = request.method === "HEAD"
       ? await env.RELEASE_FILES?.head(key)
       : await env.RELEASE_FILES?.get(key, { range: request.headers, onlyIf: request.headers });
-    if (object) return fileResponse(object, request.method === "GET");
+    if (object) return fileResponse(object, request.method === "GET", name);
   } catch (error) {
     logFileError("read", key, error);
   }
@@ -266,11 +290,11 @@ export async function serveFile(request: Request, env: Env, path: string): Promi
     : new Response("not found\n", { status: 404 });
 }
 
-function fileResponse(object: R2Object | R2ObjectBody, wantsBody: boolean): Response {
+function fileResponse(object: R2Object | R2ObjectBody, wantsBody: boolean, name: string): Response {
   const headers = new Headers({
     "accept-ranges": "bytes",
     "cache-control": "public, max-age=31536000, immutable",
-    "content-type": "application/zip",
+    "content-type": name === CHANGELOG_NAME ? NOTES_CONTENT_TYPE : "application/zip",
     etag: object.httpEtag,
     "x-content-type-options": "nosniff",
   });

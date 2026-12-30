@@ -187,7 +187,7 @@ const PROVENANCE_HELP: &str = "ck provenance — inspect source-tagged module pr
 
 const HEALTH_HELP: &str = "ck health — module health\n\nusage: ck [--json] [--verbose] health [<module-id>]\n\n  ck health            one-line health for every supervised module (cached)\n  ck health <id>       fresh health.check probe with headline metrics\n  ck health <id> --verbose  fresh probe with the complete metrics tree";
 
-const UPGRADE_HELP: &str = "ck upgrade — upgrade managed components\n\nusage:\n  ck upgrade [--check | --dry-run] [--verbose] [--backup | --no-backup]\n  ck upgrade --last\n  ck upgrade --follow <run>\n  ck upgrade --stop <run id> [--json]\n  ck upgrade --stream --plan <digest> (--backup | --no-backup)\n             [--parent-window <handle>]\n\n  --check reports available updates without changing anything. --dry-run prints\n  the complete plan without changing anything. --verbose includes plan outcomes\n  and execution evidence. --backup and --no-backup answer the backup question.\n  --check exits 0 for current binaries or available updates, and 1 when\n  ownership is missing or an unowned destination is found.\n\n  --last says how the newest update went, whoever started it. --stream and\n  --follow are for programs: they print one JSON line per event. An update\n  started with --stream goes on when the program that started it ends.\n  --stop can stop a running update before it changes anything.\n\n  Applying an upgrade also sets up the message-bus hub and shared registry\n  on a lone computer, leaving paired computers alone.";
+const UPGRADE_HELP: &str = "ck upgrade — upgrade managed components\n\nusage:\n  ck upgrade [--check | --dry-run] [--verbose] [--backup | --no-backup]\n  ck upgrade --check --changes\n  ck upgrade --last\n  ck upgrade --follow <run>\n  ck upgrade --stop <run id> [--json]\n  ck upgrade --stream --plan <digest> (--backup | --no-backup)\n             [--parent-window <handle>]\n\n  --check reports available updates without changing anything. --dry-run prints\n  the complete plan without changing anything. --verbose includes plan outcomes\n  and execution evidence. --backup and --no-backup answer the backup question.\n  --check exits 0 for current binaries or available updates, and 1 when\n  ownership is missing or an unowned destination is found.\n  --changes shows all available changes in the terminal (requires --check).\n\n  --last says how the newest update went, whoever started it. --stream and\n  --follow are for programs: they print one JSON line per event. An update\n  started with --stream goes on when the program that started it ends.\n  --stop can stop a running update before it changes anything.\n\n  Applying an upgrade also sets up the message-bus hub and shared registry\n  on a lone computer, leaving paired computers alone.";
 
 pub(crate) fn main() {
     ck_startup::before_runtime();
@@ -322,17 +322,24 @@ async fn run_command(args: CkArgs, ckni: bool) -> Result<(), CkError> {
     }
     if let Command::Upgrade {
         check,
+        changes,
         verbose,
         dry_run,
         backup,
         undo,
     } = &args.command
     {
+        if *changes && args.json {
+            return Err(CkError::Usage(
+                "--changes is for the terminal; use --check --report with --json".into(),
+            ));
+        }
         return upgrade_command(
             &running_executable()?,
             args.subc.as_deref(),
             ck_upgrade_cli::Options {
                 check: *check,
+                changes: *changes,
                 verbose: *verbose,
                 dry_run: *dry_run,
                 backup: *backup,
@@ -1079,6 +1086,7 @@ enum Command {
     Hub(ck_hub::Action),
     Upgrade {
         check: bool,
+        changes: bool,
         verbose: bool,
         dry_run: bool,
         backup: Option<bool>,

@@ -105,6 +105,34 @@ describe("our own copies of the archives", () => {
     expect(second.listed[files[name].sha256].url).toBe(files[name].own);
   });
 
+  it("keeps the validated changelog bytes and uses the archive address switch and fallback", async () => {
+    const name = "CHANGELOG.md";
+    const body = "## 1.0.0\n- A repair.\n";
+    const bytes = new TextEncoder().encode(body);
+    const sha256 = await sha256Hex(bytes);
+    const source = downloadUrl(REPOSITORY, TAG, name);
+    const own = `https://cortexkit.io/releases/v1/files/${sha256}/${name}`;
+    const github = fakeGitHub({ capture: { apiAuth: [] }, blobs: { [source]: body }, repos: {
+      [REPOSITORY]: [{ tag_name: TAG, draft: false, prerelease: false,
+        created_at: "2026-04-01T00:00:00Z", published_at: "2026-04-02T00:00:00Z",
+        assets: [zipAsset(REPOSITORY, TAG, name, bytes.length)] }],
+    } });
+    const storage = memory();
+    const notes = async () => JSON.parse(parseIndexBundle((await base.RELEASE_INDEX.get(KV_BUNDLE))!)!.body)
+      .components.core.changelog;
+    await run(github, { storage }, { ...base, LIST_OWN_FILES: "0" });
+    expect(await notes()).toEqual({ url: source, sha256, bytes: bytes.length });
+    expect(await stored()).toEqual([`${sha256}/${name}`]);
+    await run(github, { storage });
+    expect(await notes()).toEqual({ url: own, source_url: source, sha256, bytes: bytes.length });
+    const response = await get(own);
+    expect(response.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(await response.text()).toBe(body);
+    await base.RELEASE_FILES!.delete(`${sha256}/${name}`);
+    const redirect = await get(own);
+    expect([redirect.status, redirect.headers.get("location")]).toEqual([302, source]);
+  });
+
   it("publishes at once with GitHub's address when a copy has to wait, and copies in the next run", async () => {
     const names = ["ck-darwin-arm64.zip", "ck-linux-arm64.zip", "ck-linux-x64.zip"];
     const { files, github } = await release(names);

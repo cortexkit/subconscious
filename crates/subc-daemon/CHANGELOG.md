@@ -4,6 +4,7 @@
 
 - When a supervised part is not ready and reports failing health, route opens tell callers to stop retrying and show the part's health summary if it has one that the service can relay.
 - A module that starts just after another connection registers the same name keeps its own channel. It can register once that name is free.
+- Pass optional release notes through update status and watch snapshots without requiring a newer `ck`.
 
 ## 0.84.0
 

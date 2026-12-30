@@ -192,6 +192,13 @@ async fn digest_includes_a_current_catalog_refreshed_for_a_plexus_program_update
     assert_eq!(digest(&renewed), format!("{:x}", Sha256::digest(&preimage)));
     let mut renamed = rows.clone();
     renamed[0].name = "Another display name".into();
+    renamed[0].changelog = Some(
+        serde_json::from_value(serde_json::json!({
+            "entries":[{"version":"2.0.0", "changes":["Fix a problem."]}], "earlier_missing":true
+        }))
+        .unwrap(),
+    );
+    renamed[0].changelog_in = Some("core".into());
     assert_eq!(digest_preimage(&renamed, targets.clone()), preimage);
     renamed[0].to = "2.0.1".into();
     assert_ne!(digest_preimage(&renamed, targets.clone()), preimage);

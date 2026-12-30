@@ -1096,7 +1096,7 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-release-index"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -4275,7 +4275,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.52.39"
+version = "0.52.40"
 dependencies = [
  "serde",
  "serde_json",

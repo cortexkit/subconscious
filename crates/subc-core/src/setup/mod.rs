@@ -127,6 +127,7 @@ mod update_first;
 #[doc(hidden)]
 pub use update_first::{row_component as update_row_component, UpdateFirst};
 mod upgrade;
+pub mod upgrade_changelog;
 mod upgrade_check_report;
 #[doc(hidden)]
 pub mod upgrade_service;

@@ -273,6 +273,7 @@ async fn work(install: &Path, subc: Option<&Path>, plan: &str, backup: bool, tok
     }));
     let options = Options {
         check: false,
+        changes: false,
         verbose: false,
         dry_run: false,
         backup: Some(backup),

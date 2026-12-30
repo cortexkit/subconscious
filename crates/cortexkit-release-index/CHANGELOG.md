@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- Read optional release changelog metadata and parse and select plain-text release notes.
+
 ## 0.4.0
 
 - **Breaking:** `IndexAsset` has the new optional field `source_url`, a second location of a release archive.

@@ -3,6 +3,7 @@
 ## 0.52.47
 
 - `SubcConsumer` can list approving devices and ask to allow or remove one on a local owner connection.
+- `SubcConsumer::supervisor_drain_now` ends the time that a restarting module has for its accepted work.
 
 ## 0.52.46
 

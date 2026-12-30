@@ -20,9 +20,10 @@ use subc_control::{
     operator_prompt::ServerDescribeReply, ops, CapabilityRequirementStatus, ChildMemoryKind,
     ClientControlRequest, ClientControlResponse, RescanExpect,
     SupervisorAuthorizeModuleControlReply, SupervisorAuthorizeModuleControlRequest,
-    SupervisorDaemonProvenance, SupervisorHealthEntry, SupervisorHealthReports, SupervisorLogEvent,
-    SupervisorLogOptions, SupervisorLogPage, SupervisorLogPush, SupervisorModuleProvenance,
-    SupervisorProcess, SupervisorRescanResult, SupervisorRouteModule,
+    SupervisorDaemonProvenance, SupervisorDrainNowReply, SupervisorDrainNowRequest,
+    SupervisorHealthEntry, SupervisorHealthReports, SupervisorLogEvent, SupervisorLogOptions,
+    SupervisorLogPage, SupervisorLogPush, SupervisorModuleProvenance, SupervisorProcess,
+    SupervisorRescanResult, SupervisorRouteModule,
 };
 use tokio::{sync::Semaphore, time::Instant};
 
@@ -221,7 +222,7 @@ impl SubcConsumer {
     /// pass it.
     async fn control_request<T: serde::de::DeserializeOwned>(
         &self,
-        request: &ClientControlRequest,
+        request: &impl serde::Serialize,
         op: &str,
         retry: bool,
     ) -> Result<T, CallError> {
@@ -598,6 +599,21 @@ impl SubcConsumer {
         self.lifecycle(&request, "supervisor.restart").await
     }
 
+    /// End the time that a restarting module has to finish its accepted work
+    /// (`supervisor.drain_now`), so that it restarts at once. The reply says
+    /// whether there was such a time left to end; no other restart is started.
+    ///
+    /// Offer it only when `server.describe` lists the op: an older daemon
+    /// refuses it with `unknown_control_op`. Sent once, never retried.
+    pub async fn supervisor_drain_now(
+        &self,
+        module_id: impl Into<String>,
+    ) -> Result<SupervisorDrainNowReply, CallError> {
+        let request = SupervisorDrainNowRequest::new(module_id);
+        self.control_request(&request, SupervisorDrainNowRequest::OP, false)
+            .await
+    }
+
     /// Sends `supervisor.set_enabled` for one module: `enabled: true` starts
     /// it and `false` stops it, the same request `ck module start` and
     /// `ck module stop` send. This method sends the request once and never
@@ -943,6 +959,44 @@ mod tests {
             call.await.unwrap().unwrap_err().code(),
             Some("module_reserved")
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn drain_now_returns_whether_it_ended_anything_and_a_refusal_keeps_its_code() {
+        let (consumer, shared, mut rx) = consumer();
+        let consumer = Arc::new(consumer);
+        for ended in [true, false] {
+            let c = Arc::clone(&consumer);
+            let call = tokio::spawn(async move { c.supervisor_drain_now("broca").await });
+            let command = rx.recv().await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&command.frame.body).unwrap();
+            assert_eq!(
+                body,
+                serde_json::json!({"op": "supervisor.drain_now", "module_id": "broca"})
+            );
+            let expected = SupervisorDrainNowReply::new("broca", ended);
+            let reply = serde_json::to_vec(&expected).unwrap();
+            let corr = command.frame.header.corr;
+            assert!(dispatch_frame(&shared, 1, frame(FrameType::Response, corr, reply)).await);
+            assert_eq!(call.await.unwrap().unwrap(), expected);
+        }
+
+        let c = Arc::clone(&consumer);
+        let call = tokio::spawn(async move { c.supervisor_drain_now("broca").await });
+        let command = rx.recv().await.unwrap();
+        let refusal = serde_json::to_vec(&ErrorBody {
+            code: "unknown_control_op".into(),
+            message: "refused by the test".into(),
+            detail: None,
+        })
+        .unwrap();
+        let corr = command.frame.header.corr;
+        assert!(dispatch_frame(&shared, 1, frame(FrameType::Error, corr, refusal)).await);
+        assert_eq!(
+            call.await.unwrap().unwrap_err().code(),
+            Some("unknown_control_op")
+        );
+        assert!(rx.try_recv().is_err(), "it's sent once");
     }
 
     #[tokio::test(start_paused = true)]

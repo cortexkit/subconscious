@@ -282,6 +282,8 @@ Rules:
   Floors are read without following symbolic links or reparse points; keep
   the file next to the data it covers. From core 0.25.66, `ck` looks for them in the data folder
   and three levels of folders below it, and beside each declared store. A file that lies deeper isn't seen.
+  From core 0.25.68, neither is one inside of the subfolders of a folder below the data folder that has more than 256 of
+  them (one for each chat or job, for example); beside those subfolders it is.
 - **Digests are verified at ingest.** The ingester downloads every listed
   archive once, computes sha256, and compares it to the sidecar; a mismatch
   refuses the whole release. `ck` still verifies the sidecar-equal digest

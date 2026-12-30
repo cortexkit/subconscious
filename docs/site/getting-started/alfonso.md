@@ -91,7 +91,7 @@ The phone app shows the same Fonsos. To pair a phone, see [CortexKit on your pho
 
 ## Work across your computers
 
-Sign in to the same account on each computer and add each one as above. Then pair them in **Computers**. [Connect a second computer](./second-computer.md) explains each step. Both screens show a six-digit code. Press **They match** only if the codes are the same.
+Sign in to the same account on each computer and add each one as above. A new computer waits until you approve it on one that is in your account already: type the 12-digit code it shows under **Computers → Device approvals**. Then pair them in **Computers**. [Connect a second computer](./second-computer.md) explains each step. Both screens show a six-digit code. Press **They match** only if the codes are the same.
 
 - **See its Fonsos here.** Press **Pair this app** in the other computer's row. Its Fonsos then show in this Alfonso, beside the ones on this computer.
 - **Choose what is shared.** Each paired computer's row lists what the two may do on each other. Turn it on or off there.

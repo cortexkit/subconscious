@@ -17,6 +17,10 @@ Your computers share one hub: the computer that holds the shared records for all
 
 2. **Sign in.** Setup asks **Sign in to your CortexKit account now to join your other computers?** Choose **Sign in now**. Use the same account as on your other computers.
 
+   **Approve it on a computer or phone that is in your account already.** The new computer shows a 12-digit code and waits. On the other one, open **Computers** in Alfonso, look for the request under **Device approvals**, and type the code. In a terminal, `ck account devices list` shows the request with its id, and `ck account devices approve` takes the id and the code. After your approval the new computer goes on by itself.
+
+   If nobody answers, the computer joins after 48 hours. That way you get in again if you've lost your other devices. If a request isn't yours, cancel it on the same page or with `ck account devices cancel`. Accounts created before 30 December 2026 can let a new computer in without this step.
+
 3. **Pair.** Setup lists the computers of your account that you can pair with. Choose the hub computer, then **Pair now**. On that computer, open **Computers** in Alfonso, or run the `ck callosum pair --computer` command that the question shows. Confirm on both computers that they show the same 6-digit code.
 
    On Linux, a person has to confirm the pairing with a password. If that isn't set up yet, setup offers it first. See [Approval prompts on Linux](./install-linux.md#approval-prompts-on-linux).

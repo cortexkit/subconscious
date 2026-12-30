@@ -132,19 +132,13 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Unpairing a phone.** The phone then says that it can't reach your computer. It doesn't say yet that you unpaired it. It has no access any more; to use it again, pair it anew.
 
-**Your second computer doesn't show in Alfonso.** On its Computers page, Alfonso, up to 0.2.2, tells you to run `ck account login` on it. That signs the computer in to your account, but your other computers don't see it yet. Run `ck account login --pair` there instead, or after it. The computer then shows within a minute, and you can [pair the two](../getting-started/second-computer.md).
-
 **Bringing back a computer that you removed.** If you took a computer out under Connected Devices and want it back, run `ck account login --pair` on that computer and follow what it says. Then pair the computer with your other computers again. Your other computers may show the Fonsos that live there as "Another computer", and can't open their chats: run `ck agents take <Fonso>` for each of them on the computer that came back.
 
 **Opening Alfonso from the Start menu on Windows while it's open.** Its window doesn't come to the front. Instead, a small window says that Alfonso is already open. Click Alfonso in the taskbar. This holds up to Alfonso 0.3.0.
 
-**Answering another computer's questions with Alfonso on Windows.** In Alfonso 0.2.1 the setup for it ends at once with "Couldn't set up approvals … Nothing changed". Windows refuses the name under which Alfonso wants to keep its key. Answer on your phone, in Alfonso on a Mac, or on the computer that asks. Alfonso 0.2.2 repairs it.
-
 **A permission for a saved key that you gave from another computer.** It can be missing from the list on the computer where you look, also when both are up to date. To take it away, open *Permissions* in Alfonso on the computer whose Fonso uses it.
 
 **Permissions on a computer that comes back.** A permission for a key or a sign-in that you took away on another computer meanwhile can count again on it for a while, until your computers have caught up with each other. So turn your other computers on first. Then open *Permissions* in Alfonso on the computer that came back, and take away what you had taken away before. Let its Fonsos and automations work only after that.
-
-**A question for a folder from a Fonso on another computer.** Alfonso, up to 0.2.2, doesn't show which computer the folder is on; the sentence names only the computer that the Fonso works on. If you aren't sure, choose "Don't allow". Both phone apps name the computer.
 
 **Correcting a memory of a Fonso that moved before 27 December 2026.** Each computer numbers its memories itself, and the chat of a Fonso that moved with an older version remembers the numbers of the computer that it came from. If you ask it to correct or remove a memory, it may take the wrong one. Do it on Alfonso's Memories page instead, or ask the Fonso to search for the memory first. Moves between two updated computers don't have this problem.
 
@@ -212,6 +206,10 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Pictures on a Mac.** A Fonso can't take a picture of an app's window while a notification stands at the top right of the screen. Close the notifications first. Reading the app and working in it go on without a picture.
 
+**Typing into apps on a Mac.** A Fonso can only type and use shortcuts in an app when Browser and Computer Use may also record the screen. On macOS 27.3 and newer, the permission to control the computer isn't enough for that. Open **System Settings → Privacy & Security → Screen Recording**, switch on **Browser and Computer Use**, and run `ck module restart cerebellum`.
+
+**WhatsApp and a few other apps on a Mac.** The name of such an app contains a character that nobody can see, so Browser and Computer Use from 0.3.1 on doesn't find it by its name. Tell the Fonso to use the app's id instead, for WhatsApp `net.whatsapp.WhatsApp`.
+
 **Typing into apps on Windows while Task Manager is open.** A Fonso can then read and press in other apps, but not type into them. The same holds for any window with administrator rights at the front. Close Task Manager first.
 
 **Saving a sign-in from the Fonso's browser on Windows.** This can fail in this version: the sign-in window stays empty or behind other windows, and the Fonso says that the page didn't load. Nothing is saved then. Sign in in your own Chrome instead, and let the Fonso use the site there.
@@ -227,6 +225,10 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **The recording sign on a Mac says "Subconscious".** While a Fonso looks at an app's window, macOS shows its purple sign in the menu bar. Control Center names "Subconscious" there, not "Browser and Computer Use". Both are CortexKit: Subconscious is the service that starts the parts, and macOS names the program that started another one. The permission itself still belongs to Browser and Computer Use.
 
 ## Installing and the terminal
+
+**On a new Mac, Settings protection can stay off.** Setup should turn it on, so that no program changes CortexKit's settings without your approval. On some Macs that were set up with CortexKit 0.25.60 to 0.25.67, it stays off without a message. `ck config status` shows it in its first line. To turn it on, run `ck config protect on`. From 0.25.68 on, the next update turns it on, unless you turned it off yourself.
+
+**After an update, `ck setup` can stop with "Other changes to CortexKit's settings are waiting, too".** This happens up to 0.25.67 when Settings protection is on and no setting was approved since the last update. Nothing really waits: Setup takes a note of the update for somebody's change. Nothing is changed or lost, and CortexKit goes on working. To get past it, change any one setting in Alfonso, approve it, and run the same `ck setup` command again. You can change the setting back afterwards. `ck upgrade` isn't affected.
 
 **Installing a harness from Alfonso on Linux.** If installing OpenCode, Claude Code or Pi says "operator confirmation refused", run `ck setup operator-prompt` in a terminal once, and press **Try again**.
 

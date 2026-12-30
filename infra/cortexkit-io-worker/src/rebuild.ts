@@ -103,6 +103,12 @@ export async function rebuild(
   onPublished?: (generatedAtMs: number) => void,
   options: RebuildOptions = {},
 ): Promise<RebuildResult> {
+  const specs = withoutNextOnly(options.components ?? COMPONENTS, env);
+  if (!specs) {
+    // Going on would put the release that was meant to wait into the public list.
+    console.error(`NEXT_ONLY isn't a list of <component>=<tag>: ${env.NEXT_ONLY}`);
+    return { ok: false, error: "next_only_invalid" };
+  }
   const fetchFn = patientFetch(githubFetch, options.answerMs);
   const budget = new DownloadBudget(options);
   const { doc: previousDoc, setup: previousSetup } = await readPublishedIndex(env.RELEASE_INDEX);
@@ -115,7 +121,7 @@ export async function rebuild(
   const notes: NotesWork[] = [];
   let desktopRelease: GitHubRelease | undefined;
 
-  for (const spec of options.components ?? COMPONENTS) {
+  for (const spec of specs) {
     const loggedTags = new Set<string>();
     const previousEntry = previousDoc?.components[spec.id];
     // An explicitly withheld release cannot serve as last-known-good fallback.
@@ -255,6 +261,18 @@ function meetsCoreFloor(
   }
   refuse(refusals, component, entry.release, "release-manifest.json", reason);
   return false;
+}
+
+/** The components with the releases of `NEXT_ONLY` withheld, unless this rebuild makes the next list. */
+function withoutNextOnly(specs: readonly ComponentSpec[], env: Env): readonly ComponentSpec[] | null {
+  const waiting = new Map<string, Record<string, string>>();
+  for (const item of (env.NEXT_ONLY ?? "").split(",").filter(Boolean)) {
+    const [id, tag, ...rest] = item.split("=");
+    if (!tag || rest.length || !specs.some((spec) => spec.id === id)) return null;
+    waiting.set(id!, { ...waiting.get(id!), [tag]: "only the next list names it" });
+  }
+  if (isListHeld(env)) return specs;
+  return specs.map((spec) => ({ ...spec, withheldReleases: { ...spec.withheldReleases, ...waiting.get(spec.id) } }));
 }
 
 function isWithheldRelease(spec: ComponentSpec, tag: string, loggedTags: Set<string>): boolean {

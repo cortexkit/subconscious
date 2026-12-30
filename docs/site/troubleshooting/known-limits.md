@@ -226,6 +226,10 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 ## Installing and the terminal
 
+**On a new Mac, Settings protection can stay off.** Setup should turn it on, so that no program changes CortexKit's settings without your approval. On some Macs that were set up with CortexKit 0.25.60 to 0.25.67, it stays off without a message. `ck config status` shows it in its first line. To turn it on, run `ck config protect on`. From 0.25.68 on, the next update turns it on, unless you turned it off yourself.
+
+**After an update, `ck setup` can stop with "Other changes to CortexKit's settings are waiting, too".** This happens up to 0.25.67 when Settings protection is on and no setting was approved since the last update. Nothing really waits: Setup takes a note of the update for somebody's change. Nothing is changed or lost, and CortexKit goes on working. To get past it, change any one setting in Alfonso, approve it, and run the same `ck setup` command again. You can change the setting back afterwards. `ck upgrade` isn't affected.
+
 **Installing a harness from Alfonso on Linux.** If installing OpenCode, Claude Code or Pi says "operator confirmation refused", run `ck setup operator-prompt` in a terminal once, and press **Try again**.
 
 **A recovery file made on Windows before Credential Vault 0.7.0.** If you typed its password in a terminal, some characters may be missing from it, and then the file doesn't open. An update doesn't repair the file. Make a new one while your vault still opens: `ck auth recovery-key create --to <file>`.

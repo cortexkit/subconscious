@@ -103,7 +103,7 @@ enum Code {
     RecoveryNotSetUp,
     RecoveryOtherKey,
     #[serde(rename = "recovery_uses_old_code")]
-    KeyOfOldCode,
+    NowOutdated,
     RecoveryIncomplete,
     RecoveryUnreachable,
     RecoveryUnavailable,
@@ -145,7 +145,7 @@ fn submit(program: &Path, env: &[(String, String)], words: Secret, limit: Durati
         (1, ResultWord::Refused, Some(Code::RecoveryOtherKey)) => {
             Reply::Refused("recovery_other_key")
         }
-        (1, ResultWord::Refused, Some(Code::KeyOfOldCode)) => {
+        (1, ResultWord::Refused, Some(Code::NowOutdated)) => {
             Reply::Refused("recovery_uses_old_code")
         }
         (1, ResultWord::Refused, Some(Code::RecoveryIncomplete)) => {

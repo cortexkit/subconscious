@@ -2165,7 +2165,7 @@ async fn ck_drain_key_restarts_and_ctrl_c_restores_the_terminal_without_ending_t
             let mut lines = Vec::new();
             while let Ok(n @ 1..) = reader.read(&mut raw) {
                 lines.extend_from_slice(&raw[..n]);
-                if String::from_utf8_lossy(&lines).contains("finishes 1 consultation")
+                if String::from_utf8_lossy(&lines).contains("the current step of 1 consultation")
                     && String::from_utf8_lossy(&lines).contains("Press R to restart it now.")
                 {
                     if let Some(shown) = shown.take() {

@@ -12,7 +12,7 @@ const WORDS: &str = "one two three four five six seven eight nine ten eleven twe
 const COPIED: &str =
     "This CortexKit was copied from another computer. Say which one counts: ck machine";
 const REPLACED: &str =
-    "Another computer took this one's place. Say what should happen here: ck machine";
+    "Another computer took this one's place. Go on with the other computer.";
 const SIGN_IN: &str =
     "One step is left before CortexKit runs here: sign in with ck account login --pair";
 

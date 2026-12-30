@@ -64,6 +64,20 @@ pub async fn connect(
     ui: &impl Presentation,
     interrupt: impl Future<Output = ()>,
 ) -> Result<Connect, Refusal> {
+    let config = subc_daemon::daemon_config::default_config_home().join("cortexkit");
+    connect_in(root, &config, options, wire, ui, interrupt).await
+}
+
+/// `connect` with the settings folder named, so that a unit test never reads
+/// the settings of the person who runs it.
+pub(super) async fn connect_in(
+    root: &Path,
+    config: &Path,
+    options: ConnectOptions,
+    wire: &mut impl Transport,
+    ui: &impl Presentation,
+    interrupt: impl Future<Output = ()>,
+) -> Result<Connect, Refusal> {
     offered()?;
     if !ui.can_ask() && !options.yes {
         return Err(Refusal::new(
@@ -75,8 +89,9 @@ pub async fn connect(
     if let Some(back) = &lock.current().back {
         pages::notice(ui, super::back_pages::pending(&back.apps).sentence);
         drop(lock);
-        return super::back::disconnect(
+        return super::back::disconnect_in(
             root,
+            config,
             super::back::BackOptions {
                 apps: Vec::new(),
                 yes: options.yes,
@@ -96,12 +111,11 @@ pub async fn connect(
         ));
     }
     let manifest = root.join("installer-manifest.json");
-    let config = subc_daemon::daemon_config::default_config_home().join("cortexkit");
     let mut live = Live {
         wire: Parts { wire },
         root,
         manifest: &manifest,
-        config: &config,
+        config,
         ui,
         yes: options.yes,
         key_left_in: None,

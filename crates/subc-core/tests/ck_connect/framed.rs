@@ -35,6 +35,19 @@ impl Rig {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir(root.path().join("pi")).unwrap();
         fs::write(root.path().join("pi/settings.json"), BEFORE).unwrap();
+        // Search by meaning is off, so connecting asks nothing about its engine.
+        let folder = root.path().join("cortexkit");
+        fs::create_dir_all(&folder).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        fs::write(
+            root.path().join("cortexkit/aft.jsonc"),
+            r#"{"indexes":{"semantic":false}}"#,
+        )
+        .unwrap();
         let service = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "framed::stand_in_service", "--nocapture"])
             .env(FIXTURE, root.path())
@@ -376,7 +389,6 @@ async fn serve(
                         method,
                         &request["params"],
                         &fail_method,
-                        &mode,
                     )
                 };
                 if first_fault && mode == "lost" {
@@ -387,6 +399,7 @@ async fn serve(
                     return;
                 }
                 if first_fault && mode == "late_reply" {
+                    fs::write(root.join("late-reply-sent"), b"yes").unwrap();
                     late = Some(reply_frame(
                         &frame,
                         result.0,
@@ -495,8 +508,23 @@ fn make_reply(
     method: &str,
     params: &Value,
     fail_method: &str,
-    mode: &str,
 ) -> (FrameType, Value) {
+    // Magic Context refuses a request with a member that it doesn't know.
+    let known: Option<&[&str]> = match method {
+        "app_move.start" => Some(&["move_id", "apps", "after_switch"]),
+        "app_move.settings" | "app_move.went_back" => Some(&["move_id", "apps"]),
+        "app_move.report" => Some(&["move_id", "after", "limit"]),
+        method if method.starts_with("app_move.") => Some(&["move_id"]),
+        _ => None,
+    };
+    if let (Some(known), Some(params)) = (known, params.as_object()) {
+        for name in params.keys() {
+            assert!(
+                known.contains(&name.as_str()),
+                "{method} doesn't take {name}"
+            );
+        }
+    }
     let result = match method {
         "personal.apps" => {
             let running = if root.join("hold-app-open").exists() {
@@ -527,13 +555,8 @@ fn make_reply(
             json!({"report":{"settings":{},"choices":{"apps":[],"projects":[]},"nightly":[]}})
         }
         "app_move.settings" => rules::fixture_report(root, params["move_id"].is_string()),
-        "embedding_today" if mode == "late_reply" => {
-            json!({"backend":"off", "indexed":{"done":3,"total":7}})
-        }
-        "embedding_today" => json!({"backend":"off"}),
-        "semantic_today" if mode == "late_reply" => {
-            json!({"backend":"off", "indexed":{"done":9,"total":9}})
-        }
+        // No engine for this computer, so the old search stays as it is.
+        "models.catalog" => json!({"models":[]}),
         "app_move.report" => {
             json!({"left":[{"kind":"chat","reason":"not_in_app","name":PRIVATE,"folder":PRIVATE,"count":1}]})
         }

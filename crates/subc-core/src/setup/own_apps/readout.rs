@@ -16,7 +16,6 @@ pub struct Status {
     pub step: Option<u8>,
     pub apps: Vec<AppStatus>,
     pub movement: Option<MoveProgress>,
-    pub index: Option<IndexProgress>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disconnect: Option<String>,
 }
@@ -27,12 +26,6 @@ pub struct MoveProgress {
     projects: Option<Progress>,
     chats: Option<Progress>,
     messages: Option<Progress>,
-}
-
-#[derive(Serialize)]
-pub struct IndexProgress {
-    aft: Option<Progress>,
-    context: Option<Progress>,
 }
 
 #[derive(Serialize)]
@@ -108,24 +101,10 @@ pub async fn status(
         }
         _ => None,
     };
-    let index = if apps.iter().any(|app| app.state == "connected") {
-        let aft = protocol::search_today(&mut parts, false)
-            .await
-            .ok()
-            .and_then(|row| row.indexed);
-        let context = protocol::search_today(&mut parts, true)
-            .await
-            .ok()
-            .and_then(|row| row.indexed);
-        (aft.is_some() || context.is_some()).then_some(IndexProgress { aft, context })
-    } else {
-        None
-    };
     Ok(Status {
         apps,
         step,
         movement,
-        index,
         disconnect: journal
             .back
             .as_ref()

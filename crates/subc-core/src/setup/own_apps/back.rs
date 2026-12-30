@@ -410,6 +410,19 @@ pub async fn disconnect(
     ui: &impl Presentation,
     interrupt: impl Future<Output = ()>,
 ) -> Result<Connect, Refusal> {
+    let config = subc_daemon::daemon_config::default_config_home().join("cortexkit");
+    disconnect_in(root, &config, options, wire, ui, interrupt).await
+}
+
+/// `disconnect` with the settings folder named, as for `connect_in`.
+pub(super) async fn disconnect_in(
+    root: &Path,
+    config: &Path,
+    options: BackOptions,
+    wire: &mut impl Transport,
+    ui: &impl Presentation,
+    interrupt: impl Future<Output = ()>,
+) -> Result<Connect, Refusal> {
     super::offered()?;
     if !ui.can_ask() && !options.yes {
         return Err(Refusal::new(
@@ -422,11 +435,10 @@ pub async fn disconnect(
         return Err(connect_pending());
     }
     let interrupt = std::pin::pin!(interrupt);
-    let config = subc_daemon::daemon_config::default_config_home().join("cortexkit");
     tokio::select! {
         biased;
         () = interrupt => Ok(Connect::new("paused", 130, None, "Stopped.".into(), None)),
-        result = disconnect_locked(root, &config, &mut lock, options, wire, ui) => result,
+        result = disconnect_locked(root, config, &mut lock, options, wire, ui) => result,
     }
 }
 

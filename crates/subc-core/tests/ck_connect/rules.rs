@@ -48,10 +48,6 @@ fn read_jsonc(path: &Path) -> Value {
 fn rig_with_settings(before: Value, ready: Value, modules: &[&str]) -> Rig {
     let rig = Rig::start("", "");
     let root = rig.root.path();
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(root.join("cortexkit"))
-        .unwrap();
     write_json(&root.join("settings-before.json"), &before);
     write_json(&root.join("settings-ready.json"), &ready);
     write_json(&root.join("settings-modules.json"), &json!(modules));
@@ -152,20 +148,17 @@ fn a_profile_keeps_its_own_guidance_when_other_settings_are_migrated() {
 
 #[test]
 fn a_late_reply_stays_on_the_retired_socket() {
-    let rig = Rig::start("semantic_today", "late_reply");
+    let rig = Rig::start("app_move.look_again", "late_reply");
     let out = rig.ck(&["pi", "--yes"]);
-    assert!(out.status.success(), "{out:?}");
-    let out = rig.ck(&[]);
-    assert!(out.status.success(), "{out:?}");
-    let reply = json_reply(&out);
-    assert_eq!(
-        reply["status"]["index"]["context"],
-        json!({"done":3,"total":7})
+    // Whether the look was taken is unknown, so the way back has to ask anew.
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        rig.root.path().join("late-reply-sent").exists(),
+        "the late reply never came into play"
     );
-    assert_eq!(reply["status"]["index"]["aft"], Value::Null);
     assert!(
         !rig.root.path().join("reused-expired-socket").exists(),
-        "the next index request reused a socket with an outstanding reply"
+        "the next request reused a socket with an outstanding reply"
     );
 }
 

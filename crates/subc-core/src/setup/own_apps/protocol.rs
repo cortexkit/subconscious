@@ -276,10 +276,7 @@ impl Movement {
 
 #[derive(Clone, Copy)]
 pub(super) enum MoveRequest<'a> {
-    Start {
-        apps: &'a [App],
-        old_plugin_stays: bool,
-    },
+    Start { apps: &'a [App] },
     Status,
     LookAgain,
     GiveUp,
@@ -290,12 +287,8 @@ impl MoveRequest<'_> {
     fn wire(self, id: &str) -> (&'static str, Value) {
         let mut params = json!({"move_id": id});
         let method = match self {
-            Self::Start {
-                apps,
-                old_plugin_stays,
-            } => {
+            Self::Start { apps } => {
                 params["apps"] = json!(apps);
-                params["old_plugin_stays"] = json!(old_plugin_stays);
                 "app_move.start"
             }
             Self::Status => "app_move.status",
@@ -532,35 +525,6 @@ pub(super) async fn old_settings(
     } else {
         Err(Refusal::unreadable())
     }
-}
-
-/// Proposed read shape for both search calls. Only an index's state and
-/// counters are needed here; settings that contain keys are read separately.
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum SearchBackend {
-    SmallModel,
-    OwnService,
-    Off,
-    LocalEngine,
-}
-
-#[derive(Deserialize)]
-pub(super) struct SearchToday {
-    pub(super) backend: SearchBackend,
-    pub(super) indexed: Option<Progress>,
-}
-
-pub(super) async fn search_today(
-    parts: &mut impl OwnAppsParts,
-    context: bool,
-) -> Result<SearchToday, Refusal> {
-    let (module, method) = if context {
-        (CONTEXT, "embedding_today")
-    } else {
-        (AFT, "semantic_today")
-    };
-    decode(parts.call(module, method, json!({}), REPLY).await?)
 }
 
 pub(super) async fn checked_move(

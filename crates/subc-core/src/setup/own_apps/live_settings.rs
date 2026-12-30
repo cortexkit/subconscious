@@ -16,7 +16,7 @@ use super::{
     journal,
     machine::Failure,
     pages::{self, Choice, Presentation, Question, Survey},
-    protocol::{self, OldSettings, OwnAppsParts, Refusal, SearchBackend},
+    protocol::{self, OldSettings, OwnAppsParts, Refusal},
     record::Claim,
     settings::{
         self,
@@ -84,19 +84,14 @@ impl<T: Transport, P: Presentation> SettingsParts for Live<'_, T, P> {
             if let Some(lost) = report.report["lost"].as_array() {
                 survey.conditional_notes = lost.iter().any(|row| row == "conditional_notes");
                 survey.pi_todos = lost.iter().any(|row| row == "pi_todo");
+                survey.small_model = lost.iter().any(|row| row == "local_embedding");
             }
+            // Without settings of its own, the old plugin searches with its
+            // built-in model.
+            survey.small_model |= report.report.is_null();
         }
         if claims.iter().any(|claim| claim.parts.aft) {
-            survey.small_model |= matches!(
-                protocol::search_today(&mut self.wire, false).await?.backend,
-                SearchBackend::SmallModel
-            );
-        }
-        if moves_data {
-            survey.small_model |= matches!(
-                protocol::search_today(&mut self.wire, true).await?.backend,
-                SearchBackend::SmallModel
-            );
+            survey.small_model |= aft_has_small_model(&read_doc(&self.current_file(AFT)?)?);
         }
         if survey.small_model {
             survey.engine_size = engine::pair(&mut self.wire)
@@ -638,9 +633,7 @@ impl<T: Transport, P: Presentation> Live<'_, T, P> {
             for (slot, _) in vault::aft_keys(&doc)? {
                 aft_keys.insert(slot.into(), vault::reserve(slot)?);
             }
-            let backend = protocol::search_today(&mut self.wire, false).await?.backend;
-            let migrate_search =
-                matches!(backend, SearchBackend::SmallModel) && !matches!(search, Search::Keep);
+            let migrate_search = aft_has_small_model(&doc) && !matches!(search, Search::Keep);
             if !aft_keys.is_empty()
                 || (migrate_search && plan.old_plugin_stays && original == current)
             {
@@ -767,6 +760,20 @@ fn read_doc(path: &Path) -> Result<Value, Refusal> {
     } else {
         Err(settings::io())
     }
+}
+
+/// Whether AFT's old plugin searches with its small built-in model, which it
+/// does unless its settings say otherwise. Older files name the switch
+/// `semantic_search`.
+fn aft_has_small_model(doc: &Value) -> bool {
+    let on = [&doc["indexes"]["semantic"], &doc["semantic_search"]]
+        .into_iter()
+        .find_map(Value::as_bool)
+        .unwrap_or(true);
+    on && matches!(
+        doc["semantic"]["backend"].as_str(),
+        None | Some("fastembed")
+    )
 }
 
 fn search_setting(previous: Option<&Value>, search: Search) -> Result<Value, Refusal> {
@@ -960,5 +967,32 @@ fn clean_path(path: &Path) -> String {
         protocol::terminal_name(&Path::new("~").join(short).to_string_lossy())
     } else {
         protocol::terminal_name(&path.to_string_lossy())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aft_searches_with_its_small_model_unless_the_settings_say_otherwise() {
+        for (doc, small) in [
+            (json!({}), true),
+            (json!({"semantic":{"backend":"fastembed"}}), true),
+            (json!({"semantic":{"model":"tiny"}}), true),
+            (json!({"semantic_search":true}), true),
+            (json!({"indexes":{"trigram":false}}), true),
+            (json!({"semantic":{"backend":"ollama"}}), false),
+            (json!({"semantic":{"backend":"openai_compatible"}}), false),
+            (json!({"semantic":{"backend":"synapse"}}), false),
+            (json!({"indexes":{"semantic":false}}), false),
+            (json!({"semantic_search":false}), false),
+            (
+                json!({"semantic_search":true, "indexes":{"semantic":false}}),
+                false,
+            ),
+        ] {
+            assert_eq!(aft_has_small_model(&doc), small, "{doc}");
+        }
     }
 }

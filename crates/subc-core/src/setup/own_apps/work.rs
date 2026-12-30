@@ -151,18 +151,9 @@ pub(super) async fn start_move(
     parts: &mut impl OwnAppsParts,
     id: &str,
     apps: &[App],
-    old_plugin_stays: bool,
     progress: impl FnMut(&Movement),
 ) -> Result<Movement, Refusal> {
-    let start = protocol::movement(
-        parts,
-        id,
-        MoveRequest::Start {
-            apps,
-            old_plugin_stays,
-        },
-    )
-    .await?;
+    let start = protocol::movement(parts, id, MoveRequest::Start { apps }).await?;
     start.check_account()?;
     time::timeout(MOVE_LIMIT, protocol::poll_ready(parts, id, POLL, progress))
         .await

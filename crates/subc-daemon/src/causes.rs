@@ -13,7 +13,7 @@ const UNTIL: &[StaticValueSpec] = &[StaticValueSpec::new("until", ValueType::Tim
 pub(crate) const COPIED_COMPUTER_MESSAGE: &str =
     "This CortexKit was copied from another computer. Say which one counts: ck machine";
 pub(crate) const REPLACED_COMPUTER_MESSAGE: &str =
-    "Another computer took this one's place. Say what should happen here: ck machine";
+    "Another computer took this one's place. Go on with the other computer.";
 pub(crate) const COPIED_COMPUTER: Definition = Definition::new(
     subc_control::machine::COPIED_COMPUTER,
     Group::OTHER,

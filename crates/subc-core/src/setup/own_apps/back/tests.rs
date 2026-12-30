@@ -3,8 +3,9 @@ use std::{cell::Cell, collections::VecDeque, future::pending, time::Duration};
 use serde_json::{json, Value};
 
 use super::*;
-use crate::setup::own_apps::{connect, ConnectOptions, Event, Question, WireFailure};
+use crate::setup::own_apps::{run::connect_in, ConnectOptions, Event, Question, WireFailure};
 
+const SEARCH_OFF: &str = r#"{"indexes":{"semantic":false}}"#;
 const BEFORE: &str =
     "{\r\n // Keep this.\r\n \"packages\":[\"npm:@cortexkit/pi-magic-context@0.12.3\"]\r\n}\r\n";
 const OPEN_CODE_BEFORE: &str = r#"{"plugins":["@cortexkit/opencode-magic-context@0.12.3"]}"#;
@@ -70,7 +71,8 @@ impl Transport for Wire {
             }
             "personal.check_app" => json!({"ok":true}),
             "app_move.settings" => json!({"report":null}),
-            "embedding_today" => json!({"backend":"off"}),
+            // No engine for this computer, so the old search stays as it is.
+            "models.catalog" => json!({"models":[]}),
             "app_move.start" => {
                 self.state = "ready";
                 self.checked = false;
@@ -145,6 +147,8 @@ fn rig() -> (tempfile::TempDir, Wire) {
     std::fs::create_dir(&root).unwrap();
     crate::setup::file_modes::make_owned_directory_private(&root).unwrap();
     std::fs::create_dir(&app).unwrap();
+    std::fs::create_dir(settings_folder(&root)).unwrap();
+    std::fs::write(settings_folder(&root).join("aft.jsonc"), SEARCH_OFF).unwrap();
     std::fs::write(app.join("settings.json"), BEFORE).unwrap();
     (
         temp,
@@ -161,6 +165,11 @@ fn rig() -> (tempfile::TempDir, Wire) {
             running_replies: VecDeque::new(),
         },
     )
+}
+
+/// The settings folder of the test's rig, with AFT's search by meaning off.
+fn settings_folder(root: &Path) -> PathBuf {
+    root.with_file_name("config")
 }
 
 fn options() -> BackOptions {
@@ -183,8 +192,9 @@ async fn connect_both(wire: &mut Wire) -> String {
 
 async fn connect_apps(wire: &mut Wire, apps: Vec<App>) -> String {
     let root = wire.root.clone();
-    let out = connect(
+    let out = connect_in(
         &root,
+        &settings_folder(&root),
         ConnectOptions {
             apps,
             yes: true,
@@ -203,9 +213,16 @@ async fn connect_apps(wire: &mut Wire, apps: Vec<App>) -> String {
 }
 
 async fn disconnect_pi(wire: &mut Wire) -> Connect {
-    disconnect(&wire.root.clone(), options(), wire, &Ui, pending())
-        .await
-        .unwrap()
+    disconnect_in(
+        &wire.root.clone(),
+        &settings_folder(&wire.root),
+        options(),
+        wire,
+        &Ui,
+        pending(),
+    )
+    .await
+    .unwrap()
 }
 
 fn marker_path(root: &Path, app: App) -> PathBuf {
@@ -225,7 +242,15 @@ async fn last_look_refuses_reopened_or_unobservable_app_before_either_write() {
         // Discovery, the pre-wait probe and the successful wait all see a
         // closed app. Only the probe at the write boundary sees a change.
         wire.running_replies = [json!([]), json!([]), json!([]), late_running].into();
-        let result = disconnect(&root, options(), &mut wire, &Ui, pending()).await;
+        let result = disconnect_in(
+            &root,
+            &settings_folder(&root),
+            options(),
+            &mut wire,
+            &Ui,
+            pending(),
+        )
+        .await;
         assert!(wire.running_replies.is_empty(), "last probe must run");
         assert_eq!(
             std::fs::read(&settings).unwrap(),
@@ -308,7 +333,15 @@ async fn a_data_move_for_both_apps_refuses_to_disconnect_only_open_code() {
         apps: vec![App::OpenCode],
         ..options()
     };
-    let outcome = disconnect(&root, only_open_code, &mut wire, &Ui, pending()).await;
+    let outcome = disconnect_in(
+        &root,
+        &settings_folder(&root),
+        only_open_code,
+        &mut wire,
+        &Ui,
+        pending(),
+    )
+    .await;
     assert_eq!(
         outcome.err().map(|error| (error.code, error.sentence)),
         Some((

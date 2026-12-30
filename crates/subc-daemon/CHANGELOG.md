@@ -2,6 +2,7 @@
 
 ## 0.83.1
 
+- On a computer whose place another one took, the sentence points to that other computer, no longer to `ck machine`: the way back is still closed.
 - "Verify it's you" for a reviewed plan says which programs it lets run or stops, for example "Let my-weather run on this computer". Until now it spoke of settings only.
 - `config.status` says why changed settings wait without a card as a code, too (`pending_settings_card_code`).
 - If a module has already exited, CortexKit puts off a restart, reload, or swap until it records that exit.

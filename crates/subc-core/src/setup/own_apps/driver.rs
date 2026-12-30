@@ -379,13 +379,9 @@ impl<P: SettingsParts, I: Interaction> Actions for Driver<'_, P, I> {
                 .await?;
             }
             Step::Move if work.moves_data => {
-                let result = work::start_move(
-                    self.parts,
-                    &active.id,
-                    &work.apps(),
-                    work.old_plugin_stays,
-                    |step| self.ui.progress(step),
-                )
+                let result = work::start_move(self.parts, &active.id, &work.apps(), |step| {
+                    self.ui.progress(step)
+                })
                 .await;
                 match result {
                     Err(error) if error.code == "no_old_store" => {

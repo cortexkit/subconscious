@@ -174,9 +174,13 @@ async fn vault_for(host: &Local) -> Option<(PathBuf, Vec<(String, String)>)> {
     ))
 }
 
-/// The vault's helper looks for no service by itself, so that the 24 words can
-/// never go to the vault of another one.
-fn for_service(mut env: Vec<(String, String)>, connection: &Path) -> Option<Vec<(String, String)>> {
+/// `env` with the connection file of the service that this command talks to. The
+/// vault's helper looks for no service by itself, so that the 24 words can never go
+/// to the vault of another one.
+pub(super) fn for_service(
+    mut env: Vec<(String, String)>,
+    connection: &Path,
+) -> Option<Vec<(String, String)>> {
     env.retain(|(name, _)| !name.eq_ignore_ascii_case(CONNECTION_FILE));
     env.push((CONNECTION_FILE.into(), connection.to_str()?.into()));
     Some(env)

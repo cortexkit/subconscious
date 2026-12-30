@@ -174,6 +174,11 @@ async fn answer(
         log(module, "restore.run", why);
         Answer::refused("run_unknown", "The service doesn't know this restore.")
     };
+    // "talker" is the running module of these tests. Only its program is told which
+    // service the module belongs to.
+    if std::env::var_os("SUBC_CONNECTION_FILE").is_some() != (module == "talker") {
+        return Answer::refused("run_unknown", "The wrong program knows the service.");
+    }
     if let Some(run) = run {
         // As a real one does: the service says which step it is and which
         // folders count, not the caller.

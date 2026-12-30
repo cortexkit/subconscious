@@ -37,18 +37,21 @@ pub(super) struct BadAnswer {
 /// Call a module's program. It inherits what is open and not closed at an exec,
 /// so a lock that the caller holds lasts until the last of its processes ends.
 pub(super) async fn invoke(program: PathBuf, args: Vec<OsString>) -> Result<Answer, BadAnswer> {
-    invoke_until(program, args, std::future::pending()).await
+    invoke_until(program, args, Vec::new(), std::future::pending()).await
 }
 
+/// [`invoke`] with `settings` in the program's environment, until `stop`.
 pub(super) async fn invoke_until(
     program: PathBuf,
     args: Vec<OsString>,
+    settings: Vec<(String, String)>,
     stop: impl std::future::Future<Output = ()>,
 ) -> Result<Answer, BadAnswer> {
     let cancelled = Arc::new(AtomicBool::new(false));
     let worker_stop = cancelled.clone();
     let mut work = tokio::task::spawn_blocking(move || {
-        run_until(&program, &args, super::wait::command_limit(), &worker_stop)
+        let limit = super::wait::command_limit();
+        run_until(&program, &args, &settings, limit, &worker_stop)
     });
     let result = tokio::select! {
         result = &mut work => result,
@@ -68,12 +71,13 @@ pub(super) async fn invoke_until(
 fn run_until(
     program: &Path,
     args: &[OsString],
+    settings: &[(String, String)],
     quiet: Duration,
     stop: &AtomicBool,
 ) -> Result<Answer, BadAnswer> {
     let mut bad = BadAnswer::default();
     let mut errors = None;
-    match answer(program, args, quiet, stop, &mut bad, &mut errors) {
+    match answer(program, args, settings, quiet, stop, &mut bad, &mut errors) {
         Ok(answer) => Ok(answer),
         Err(why) => {
             bad.why = why;
@@ -170,8 +174,12 @@ fn spawn(
     Contained::spawn(&mut command, restore).map_err(|error| text(&error))
 }
 
-fn start(program: &Path, args: &[OsString]) -> Result<Started, String> {
-    let mut child = spawn(program, args, &[], Stdio::null(), Stdio::piped(), true)?;
+fn start(
+    program: &Path,
+    args: &[OsString],
+    settings: &[(String, String)],
+) -> Result<Started, String> {
+    let mut child = spawn(program, args, settings, Stdio::null(), Stdio::piped(), true)?;
     let stdout = child.child.stdout.take().ok_or("no standard output")?;
     let errors = child.child.stderr.take().map(keep_errors);
     let (writer, lines) = mpsc::sync_channel(1);
@@ -293,6 +301,7 @@ fn ended(
 fn answer(
     program: &Path,
     args: &[OsString],
+    settings: &[(String, String)],
     quiet: Duration,
     stop: &AtomicBool,
     said: &mut BadAnswer,
@@ -308,7 +317,7 @@ fn answer(
         lines: reader,
         errors: said_errors,
         output,
-    } = start(program, &args)?;
+    } = start(program, &args, settings)?;
     *errors = said_errors;
     let mut work = CommandProgress::new(quiet);
     let mut answer = None;
@@ -527,7 +536,7 @@ mod tests {
     use std::{fs, os::unix::fs::PermissionsExt};
 
     fn run(program: &Path, args: &[OsString], quiet: Duration) -> Result<Answer, BadAnswer> {
-        run_until(program, args, quiet, &AtomicBool::new(false))
+        run_until(program, args, &[], quiet, &AtomicBool::new(false))
     }
 
     fn module(root: &Path, script: &str) -> PathBuf {
@@ -581,7 +590,9 @@ mod tests {
             .unwrap();
         };
         let args = vec!["--here".into(), "--json".into()];
-        let answer = invoke_until(fixture, args, stop).await.unwrap_err();
+        let answer = invoke_until(fixture, args, Vec::new(), stop)
+            .await
+            .unwrap_err();
         assert!(answer.stopped);
         assert_eq!(fs::read(root.path().join("stopped")).unwrap(), b"closed");
     }

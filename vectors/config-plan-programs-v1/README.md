@@ -15,6 +15,7 @@ code. Each JSON file contains the reply, not the request.
 | `release-replaced-by-hand.json` | A CortexKit release file is replaced by hand. |
 | `reserved-capabilities-changed.json` | Reserved capabilities change, without a module change. |
 | `two-at-once.json` | A person's module is added and a CortexKit program changes. |
+| `questions.json` | For each case, what the system asks when the person approves it in Alfonso, without the program that asks. |
 | `apply-after-file-changed.json` | `config.apply` refuses with `config_changed_since_review` after the program changes again. |
 
 The recorder replaces the temporary home directory with `/home/me`, and uses

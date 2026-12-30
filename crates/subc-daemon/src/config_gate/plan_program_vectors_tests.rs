@@ -36,7 +36,7 @@ fn entry(path: &Path) -> Value {
     json!({"program":path,"registration_channel":true})
 }
 
-async fn record(case: &str) -> (Value, Option<Value>) {
+async fn record(case: &str) -> (Value, Option<Value>, String) {
     let has_own = matches!(
         case,
         "path-changed" | "file-changed" | "options-changed" | "removed" | "switched-off"
@@ -183,6 +183,12 @@ async fn record(case: &str) -> (Value, Option<Value>) {
     } else {
         None
     };
+    // What the system asks when the person approves this plan in Alfonso.
+    let fresh = rig.response(json!({"op":"config.plan"})).await;
+    rig.apply(&fresh, false, Some("approval_declined")).await;
+    let asked = rig.presence.1.lock().unwrap().clone();
+    let (question, _) = asked.split_once(" — ").unwrap();
+    let question = question.to_owned();
     let root = rig.root().to_str().unwrap();
     let mut reply = normalized(reply, root);
     let plan = reply["view"]["plan"].as_object_mut().unwrap();
@@ -191,7 +197,7 @@ async fn record(case: &str) -> (Value, Option<Value>) {
     for key in ["previous", "snapshot", "reviewed_programs"] {
         apply.remove(key);
     }
-    (reply, stale.map(|v| normalized(v, root)))
+    (reply, stale.map(|v| normalized(v, root)), question)
 }
 
 #[tokio::test]
@@ -199,6 +205,7 @@ async fn config_plan_program_samples_match_real_handler_bytes() {
     sandbox!(config_plan_program_samples_match_real_handler_bytes);
     keep_list(&[("ck-basal", "0.1.12", "ck-basal 0.1.12")]);
     let mut samples = BTreeMap::new();
+    let mut questions = serde_json::Map::new();
     for case in [
         "added",
         "path-changed",
@@ -210,17 +217,19 @@ async fn config_plan_program_samples_match_real_handler_bytes() {
         "reserved-capabilities-changed",
         "two-at-once",
     ] {
-        let (reply, stale) = record(case).await;
+        let (reply, stale, question) = record(case).await;
         let again = record(case).await;
         assert_eq!(
-            (reply.clone(), stale.clone()),
+            (reply.clone(), stale.clone(), question.clone()),
             again,
             "{case} differs across homes"
         );
         samples.insert(format!("{case}.json"), reply);
+        questions.insert(case.into(), json!(question));
         if let Some(stale) = stale {
             samples.insert("apply-after-file-changed.json".into(), stale);
         }
     }
+    samples.insert("questions.json".into(), Value::Object(questions));
     write_samples_in("config-plan-programs-v1", samples);
 }

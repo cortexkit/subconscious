@@ -30,6 +30,7 @@ mod restore;
 pub(crate) mod review;
 mod reviewed_build;
 pub(crate) mod root_io;
+mod run_question;
 pub mod runtime;
 mod safety_asked;
 mod safety_texts;

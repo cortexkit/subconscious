@@ -1066,6 +1066,16 @@ impl ConfigGate {
                         "Approve the settings change",
                     )
                 };
+                let programs = (plan.kind == PlanKind::Change && !plan.recovery)
+                    .then(|| super::run_question::text(&plan.view.plan.changeset))
+                    .flatten();
+                let (description, plain) = match &programs {
+                    Some(programs) => {
+                        let short = &digest.as_str()["sha256:".len()..][..12];
+                        (format!("{programs}. Plan {short}"), programs.as_str())
+                    }
+                    None => (description, plain),
+                };
                 let caller = match channel {
                     subc_config::ApprovalChannel::AttestedDesktop => {
                         facts.caller.clone().recognised_alfonso()

@@ -2,6 +2,7 @@
 
 ## 0.83.1
 
+- "Verify it's you" for a reviewed plan says which programs it lets run or stops, for example "Let my-weather run on this computer". Until now it spoke of settings only.
 <<<<<<< HEAD
 - `config.status` says why changed settings wait without a card as a code, too (`pending_settings_card_code`).
 =======

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.19
+
+- Linux without a desktop: the question in the terminal says how to say no, with Ctrl-C.
+
 ## 0.2.18
 
 - Windows and Linux: a question that a caller wrote to go on behind the words of macOS begins with a capital letter.

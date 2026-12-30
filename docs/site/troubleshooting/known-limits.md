@@ -132,19 +132,13 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Unpairing a phone.** The phone then says that it can't reach your computer. It doesn't say yet that you unpaired it. It has no access any more; to use it again, pair it anew.
 
-**Your second computer doesn't show in Alfonso.** On its Computers page, Alfonso, up to 0.2.2, tells you to run `ck account login` on it. That signs the computer in to your account, but your other computers don't see it yet. Run `ck account login --pair` there instead, or after it. The computer then shows within a minute, and you can [pair the two](../getting-started/second-computer.md).
-
 **Bringing back a computer that you removed.** If you took a computer out under Connected Devices and want it back, run `ck account login --pair` on that computer and follow what it says. Then pair the computer with your other computers again. Your other computers may show the Fonsos that live there as "Another computer", and can't open their chats: run `ck agents take <Fonso>` for each of them on the computer that came back.
 
 **Opening Alfonso from the Start menu on Windows while it's open.** Its window doesn't come to the front. Instead, a small window says that Alfonso is already open. Click Alfonso in the taskbar. This holds up to Alfonso 0.3.0.
 
-**Answering another computer's questions with Alfonso on Windows.** In Alfonso 0.2.1 the setup for it ends at once with "Couldn't set up approvals … Nothing changed". Windows refuses the name under which Alfonso wants to keep its key. Answer on your phone, in Alfonso on a Mac, or on the computer that asks. Alfonso 0.2.2 repairs it.
-
 **A permission for a saved key that you gave from another computer.** It can be missing from the list on the computer where you look, also when both are up to date. To take it away, open *Permissions* in Alfonso on the computer whose Fonso uses it.
 
 **Permissions on a computer that comes back.** A permission for a key or a sign-in that you took away on another computer meanwhile can count again on it for a while, until your computers have caught up with each other. So turn your other computers on first. Then open *Permissions* in Alfonso on the computer that came back, and take away what you had taken away before. Let its Fonsos and automations work only after that.
-
-**A question for a folder from a Fonso on another computer.** Alfonso, up to 0.2.2, doesn't show which computer the folder is on; the sentence names only the computer that the Fonso works on. If you aren't sure, choose "Don't allow". Both phone apps name the computer.
 
 **Correcting a memory of a Fonso that moved before 27 December 2026.** Each computer numbers its memories itself, and the chat of a Fonso that moved with an older version remembers the numbers of the computer that it came from. If you ask it to correct or remove a memory, it may take the wrong one. Do it on Alfonso's Memories page instead, or ask the Fonso to search for the memory first. Moves between two updated computers don't have this problem.
 

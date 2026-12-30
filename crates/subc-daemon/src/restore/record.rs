@@ -257,6 +257,14 @@ impl Records {
             .map(|run| run.id.as_str())
     }
 
+    pub(super) fn half_modules(&self) -> BTreeSet<String> {
+        self.runs
+            .values()
+            .flat_map(Run::half_modules)
+            .cloned()
+            .collect()
+    }
+
     pub(crate) fn holds(&self, module: &str) -> bool {
         self.runs.values().any(|run| run.holds.contains(module))
     }
@@ -453,8 +461,12 @@ impl Run {
     }
 
     pub(super) fn has_half_module(&self) -> bool {
-        self.placed.iter().any(|module| {
-            self.holds.contains(module) && self.parts.get(module).is_some_and(|part| !part.back)
+        self.half_modules().next().is_some()
+    }
+
+    fn half_modules(&self) -> impl Iterator<Item = &String> {
+        self.placed.iter().filter(|module| {
+            self.holds.contains(*module) && self.parts.get(*module).is_some_and(|part| !part.back)
         })
     }
 

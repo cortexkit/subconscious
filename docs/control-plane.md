@@ -592,7 +592,14 @@ writes a line to the log.
 
 Direct clients and modules (on their own channel, and on a further connection
 that they opened with a claim) can send `restore.active`, `restore.run {run}` and `restore.formats` on channel 0.
-`restore.active` returns `{op, run?}`. `restore.run` returns
+`restore.active` returns `{op, run?, half_placed}`. `half_placed` lists the modules whose
+data a restore or its undo has begun to replace and not finished, in byte order. It has
+them without a `run` too, for example after a stopped restore, until the module is back or
+as before; a module that is only held, with its data untouched, isn't in it. A module is
+also listed if the service has lost the record of its restore and only the mark of the
+placement is left. If that mark can't be read, the answer is the refusal
+`restore_unavailable`. Backup and Restore leaves the folder of a listed module unread. A
+service before 0.25.68 sends no `half_placed`. `restore.run` returns
 `{op, run, state, confirmed_at_ms?, plan_sha256?, plan?, step?, finished}`, with `step`
 in the form `{module, phase, folder?, undo?, document_sha256?, storage?}`.
 When present, `storage` is the module's `HELLO_ACK` descriptor:

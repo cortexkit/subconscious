@@ -661,9 +661,24 @@ impl ControlHandler {
         match op {
             RESTORE_ACTIVE => {
                 read::<RestoreActiveRequest>(frame)?;
-                let id = blocking_read(owner, |records| Ok(records.active_id().map(str::to_owned)))
-                    .await?;
-                value(RestoreActiveReply::new(id))
+                let runtime = owner.clone();
+                let blocks = owner.restore.fence_blocks_update();
+                let (id, half_placed) = blocking_read(owner, move |records| {
+                    let id = records.active_id().map(str::to_owned);
+                    Ok((id, runtime.restore.half_placed(records)))
+                })
+                .await
+                // As for the status: without the settings record, the marks still say
+                // whether a module's data may be half replaced.
+                .map_err(|refusal| {
+                    refusal.with_detail(serde_json::json!({ "blocks_update": blocks }))
+                })?;
+                let half_placed = half_placed?;
+                let mut reply = RestoreActiveReply::new(id);
+                reply
+                    .extra
+                    .insert("half_placed".into(), half_placed.into_iter().collect());
+                value(reply)
             }
             RESTORE_FORMATS => {
                 read::<RestoreFormatsRequest>(frame)?;

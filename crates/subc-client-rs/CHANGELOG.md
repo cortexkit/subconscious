@@ -2,6 +2,7 @@
 
 ## 0.52.48
 
+- `restore_active_reply` returns the whole answer to `restore.active`, for Backup and Restore.
 - Built with `subc-control` 0.52.40.
 
 ## 0.52.47

@@ -2,7 +2,7 @@
 //! unfinished data changes stopped if the approved settings record is lost.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fs::File,
     io::{ErrorKind, Read as _, Write as _},
@@ -62,6 +62,16 @@ impl Unfinished {
                 .iter()
                 .any(|(module, marker)| !records.knows(module, marker))
         })
+    }
+
+    /// The modules with a mark whose restore the service has no record of.
+    pub(super) fn orphans(&self, records: &Records) -> Result<BTreeSet<String>> {
+        let entries = self.entries.as_ref().map_err(|_| UNREADABLE)?;
+        Ok(entries
+            .iter()
+            .filter(|(module, marker)| !records.knows(module, marker))
+            .map(|(module, _)| module.clone())
+            .collect())
     }
 
     /// For a service that has no record to compare with. Here an unreadable file counts,

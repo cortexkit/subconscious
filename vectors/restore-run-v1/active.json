@@ -1,12 +1,20 @@
 {
   "idle_response": {
+    "half_placed": [],
     "op": "restore.active"
   },
   "request": {
     "op": "restore.active"
   },
   "response": {
+    "half_placed": [],
     "op": "restore.active",
     "run": "rr_9da95001c17845e88500869270afb3aa"
+  },
+  "stopped_response": {
+    "half_placed": [
+      "example"
+    ],
+    "op": "restore.active"
   }
 }

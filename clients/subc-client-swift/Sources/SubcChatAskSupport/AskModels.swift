@@ -208,6 +208,31 @@ public struct AskKeptForLater: Codable, Equatable {
     }
 }
 
+/// How an ask had ended before it was opened again. The ask is open; this is what the person or the asker went back on.
+public struct AskPreviousOutcome: Codable, Equatable, Sendable {
+    /// `answered`, `dismissed`, or `default` when the ask settled by itself after silence. Kept as the
+    /// producer's string, so a value added later still decodes.
+    public var outcome: String
+    /// The earlier answer to a one-question ask, or the default that took effect.
+    public var answer: String?
+    /// The earlier answers to a form, by question.
+    public var answers: [String: AskFormAnswer]?
+    /// When the ask ended that way, in Unix milliseconds.
+    public var atMs: Int64?
+    /// The line that whoever opened the ask again added.
+    public var note: String?
+    public var reopenedAtMs: Int64?
+    /// `person` or `asker`.
+    public var reopenedBy: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case outcome, answer, answers, note
+        case atMs = "at_ms"
+        case reopenedAtMs = "reopened_at_ms"
+        case reopenedBy = "reopened_by"
+    }
+}
+
 /// A pending user ask from prefrontal-core. Only the identity, question, and timestamp
 /// are required by the wire contract; all other fields may be absent for older or
 /// purpose-specific asks.
@@ -313,6 +338,13 @@ public struct AskRequest: Codable, Equatable, Identifiable {
     /// form revision, the entire history is set to nil while the ask remains readable.
     public var revisions: [AskFormRevision]?
 
+    /// Present on an open ask that had ended before and was opened again.
+    public var previous: AskPreviousOutcome?
+    /// True on a closed ask that can be opened again. Absent on open asks and from producers that can't do it.
+    public var reopenable: Bool?
+    /// Why a closed ask can't be opened again, such as `hire` or `asker_gone`.
+    public var reopenBlocked: String?
+
     /// The person's reviews of the attached documents, so that a list of asks can say that a Fonso answered their notes. Absent when there is none.
     public var reviews: [AskDocumentReview]?
 
@@ -360,6 +392,9 @@ public struct AskRequest: Codable, Equatable, Identifiable {
         case round
         case rounds
         case revisions
+        case previous
+        case reopenable
+        case reopenBlocked = "reopen_blocked"
         case reviews
     }
 
@@ -451,6 +486,10 @@ extension AskRequest {
         round = try container.decodeIfPresent(Int.self, forKey: .round)
         rounds = try container.decodeIfPresent([AskFormRound].self, forKey: .rounds)
         revisions = try? container.decode([AskFormRevision].self, forKey: .revisions)
+        // What the ask was before never costs the ask as it is now.
+        previous = try? container.decode(AskPreviousOutcome.self, forKey: .previous)
+        reopenable = try? container.decode(Bool.self, forKey: .reopenable)
+        reopenBlocked = try? container.decode(String.self, forKey: .reopenBlocked)
         // A review that can't be read only costs its own mark, never the ask.
         reviews = (try? container.decode([ReadableReview].self, forKey: .reviews))?.compactMap(\.review)
     }

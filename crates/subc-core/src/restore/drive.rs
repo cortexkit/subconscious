@@ -11,7 +11,7 @@ use std::{
 
 use cortexkit_restore::{
     answer::{Answer, AnswerResult},
-    folder::{FolderError, RestoredStatus, PROGRESS_NAME, REFUSED_NAME, RESTORED_NAME},
+    folder::{FolderError, Restored, RestoredStatus, PROGRESS_NAME, REFUSED_NAME, RESTORED_NAME},
     manifest::How,
     plan::{Plan, PlanModule},
     run::{Phase, Step},
@@ -578,11 +578,19 @@ impl Worker<'_> {
             let sign = match status {
                 None | Some(RestoredStatus::TakenOver) if live => break,
                 Some(RestoredStatus::Refused { code }) => {
+                    // The code decides; without the rest the restore ends the same way.
+                    let more = data
+                        .as_deref()
+                        .and_then(|data| Restored::refusal(data).ok().flatten());
                     return Err(Refusal::from_module(
                         &code,
                         "This part could not start with the backup's data.",
                         &row.module,
-                    ))
+                    )
+                    .with_the_parts_facts(
+                        more.as_ref().map(|refusal| json!(refusal.values)),
+                        more.as_ref().and_then(|refusal| refusal.causes.as_ref()),
+                    ));
                 }
                 Some(RestoredStatus::Pending { progress }) => format!("{live} {progress:?}"),
                 _ => String::new(),
@@ -805,20 +813,14 @@ async fn command(
             "A part of CortexKit refused to bring data back.",
             &row.module,
         )
-        .with_causes_from(Some(&json!({"causes":answer.extra.get("causes")})));
-        for cause in &mut error.causes {
-            cause.module.get_or_insert_with(|| row.module.clone());
-        }
+        .with_the_parts_facts(
+            answer.extra.get("values").cloned(),
+            answer.extra.get("causes"),
+        );
         if !answer.sentence.trim().is_empty() {
             error.message = answer.sentence.into();
             error.in_its_words = true;
         }
-        error.values = answer
-            .extra
-            .get("values")
-            .cloned()
-            .and_then(|value| serde_json::from_value(value).ok())
-            .unwrap_or_default();
         return Err(error);
     }
     let expected = match phase {
@@ -936,7 +938,6 @@ fn no_room(module: &str, needed: u64, free: u64) -> Refusal {
 mod start_status_tests {
     use std::{fs, os::windows::fs::OpenOptionsExt as _};
 
-    use cortexkit_restore::folder::Restored;
     use tokio::time::{timeout, Duration};
 
     use super::*;

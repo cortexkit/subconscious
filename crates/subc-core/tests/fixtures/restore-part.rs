@@ -34,7 +34,7 @@ use std::{
 use cortexkit_restore::{
     answer::{Answer, AnswerResult, HereNow},
     call::Call,
-    folder::{restore_json_sha256, Computer, FolderEntry, Handoff, Restored, Undone},
+    folder::{restore_json_sha256, Computer, FolderEntry, Handoff, Refusal, Restored, Undone},
 };
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
@@ -702,7 +702,14 @@ async fn take_over(module: &str) {
         return;
     }
     if flag("refuse", "start", module).is_some() {
-        restored.refuse("fixture_refused").unwrap();
+        let more = json!([
+            {"code": "fixture_refused", "group": "other", "values": {"needs_bytes": 4096}},
+            {"module": "claustrum", "code": "vault_locked", "group": "sign_in"},
+        ]);
+        let refusal = Refusal::new("fixture_refused")
+            .with_value("needs_bytes", 4096)
+            .with_causes(&serde_json::from_value(more).unwrap());
+        restored.refuse_with(&refusal).unwrap();
         return;
     }
     if let Some(ms) = flag("slow", "start", module) {

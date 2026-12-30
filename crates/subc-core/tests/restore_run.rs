@@ -1066,6 +1066,14 @@ fn a_refusal_in_any_phase_leaves_that_module_as_it_was() {
                 "fixture_refused"
             };
             assert_eq!(cause.code, code);
+            if phase == "start" {
+                // What the start wrote beside its code arrives, and a cause without
+                // an owner is the part's own.
+                assert_eq!(cause.module.as_deref(), Some(module));
+                assert_eq!(json!(cause.values), json!({"needs_bytes": 4096}));
+                let other = &row.causes.as_ref().unwrap().as_slice()[1];
+                assert_eq!(other.module.as_deref(), Some("claustrum"));
+            }
             rig.modules_run(|part| part == "talker" || !left_out(part))
                 .await;
         }

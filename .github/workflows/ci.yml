@@ -1051,6 +1051,8 @@ jobs:
   smoke-macos-intel:
     name: Start (darwin-x64)
     needs: build-macos-intel
+    # The default condition would skip this job wherever find-tested-run is skipped.
+    if: ${{ !cancelled() && needs.build-macos-intel.result == 'success' }}
     runs-on: macos-15-intel
     timeout-minutes: 10
     steps:

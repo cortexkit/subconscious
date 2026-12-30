@@ -1471,9 +1471,10 @@ struct RollbackRule {
     data_changes: BTreeMap<String, super::upgrade_backup::DataChange>,
     /// Databases to copy again once their module has stopped.
     final_copies: BTreeMap<String, super::store_snapshot::StorePlan>,
+    store_probes: BTreeMap<String, super::upgrade_backup::StoreProbes>,
     stopped_copies: BTreeMap<&'static str, super::upgrade_backup::StoppedRefresh>,
     helpers_before_stores: BTreeSet<String>,
-    helper_refusals: BTreeSet<Component>,
+    store_refusals: BTreeSet<Component>,
     /// New versions that were started in the open transaction, or may have been.
     started: BTreeSet<&'static str>,
     /// Modules for which the open transaction says already that recovery finishes
@@ -1750,6 +1751,7 @@ impl SystemUpgradeBackend {
     pub fn set_data_changes(&mut self, backup: &super::UpgradeBackupPlan, backed_up: bool) {
         self.rollback.data_changes = backup.data_changes(backed_up);
         self.rollback.final_copies = backup.final_copies(backed_up);
+        self.rollback.store_probes = backup.store_probes(backed_up);
         self.rollback.helpers_before_stores = backup.helpers_before_stores();
     }
 
@@ -2387,7 +2389,7 @@ impl SystemUpgradeBackend {
 
 impl UpgradeExecutionBackend for SystemUpgradeBackend {
     fn defer_unchanged_part(&self, target: UpgradeTarget) -> bool {
-        self.rollback.helper_refusals.contains(&target.component)
+        self.rollback.store_refusals.contains(&target.component)
     }
 
     fn module_left_stopped(&self, target: UpgradeTarget) -> bool {
@@ -3119,11 +3121,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         }
         display.end();
         stream.end();
-        if let Some(report) = &settling.report {
-            let line = format!(
-                "{} is updated and runs. {report}",
-                super::Component::module_name(None, module)
-            );
+        if let Some(line) = settling.report_line(module) {
             self.lines.completed(line.clone());
             say(StageStatus::Waiting(line));
         }

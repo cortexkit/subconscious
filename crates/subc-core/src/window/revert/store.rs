@@ -11,7 +11,7 @@ use super::{
     journal::{
         self, content, durable,
         paths::{self, error_at},
-        Floor,
+        Floor, RawSidecars,
     },
     placement,
 };
@@ -21,6 +21,14 @@ const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 pub(super) fn owner_lease(
     target: &Path,
     snapshot: Option<&Path>,
+) -> Result<Option<std::fs::File>, String> {
+    lease_for_store(target, snapshot, false)
+}
+
+fn lease_for_store(
+    target: &Path,
+    snapshot: Option<&Path>,
+    tolerate_damage: bool,
 ) -> Result<Option<std::fs::File>, String> {
     let (module, lock) = if target
         .file_name()
@@ -44,7 +52,7 @@ pub(super) fn owner_lease(
         let Some(source) = source else {
             return Ok(None);
         };
-        let Some((module, namespace)) = store_owner(source)? else {
+        let Some((module, namespace)) = store_owner(source, tolerate_damage)? else {
             return Ok(None);
         };
         let lock = target.with_file_name(lease_filename(&module, &namespace));
@@ -75,8 +83,8 @@ fn lease_filename(module: &str, namespace: &str) -> String {
     format!("{hash:016x}.lease")
 }
 
-fn store_owner(path: &Path) -> Result<Option<(String, String)>, String> {
-    use rusqlite::OptionalExtension;
+fn store_owner(path: &Path, tolerate_damage: bool) -> Result<Option<(String, String)>, String> {
+    use rusqlite::{ErrorCode, OptionalExtension};
     let canonical = crate::setup::canonical_store_file(path)?;
     let mut file =
         subc_os::open_regular_nofollow_all(&canonical).map_err(|error| error_at(path, error))?;
@@ -88,19 +96,35 @@ fn store_owner(path: &Path) -> Result<Option<(String, String)>, String> {
         Err(error) => return Err(error_at(path, error)),
     }
     drop(file);
-    let db = crate::setup::open_store_reader(&canonical)?;
-    let owner_exists = db.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'cortexkit_owner')", [], |row| row.get::<_, bool>(0))
-        .map_err(|error| error_at(path, error))?;
-    if !owner_exists {
-        return Ok(None);
+    let db = match crate::setup::open_store_reader(&canonical, !tolerate_damage) {
+        Ok(db) => db,
+        Err(error) if tolerate_damage && error.is_damaged() => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let owner = (|| {
+        let owner_exists = db.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'cortexkit_owner')", [], |row| row.get::<_, bool>(0))?;
+        if !owner_exists {
+            return Ok(None);
+        }
+        db.query_row(
+            "SELECT module_id, storage_namespace FROM cortexkit_owner WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+    })();
+    match owner {
+        Err(error)
+            if tolerate_damage
+                && matches!(
+                    error.sqlite_error_code(),
+                    Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+                ) =>
+        {
+            Ok(None)
+        }
+        other => other.map_err(|error| error_at(path, error)),
     }
-    db.query_row(
-        "SELECT module_id, storage_namespace FROM cortexkit_owner WHERE id = 1",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )
-    .optional()
-    .map_err(|error| error_at(path, error))
 }
 
 #[cfg(test)]
@@ -144,6 +168,7 @@ pub(super) struct Store<'a> {
     pub index: usize,
     pub sha: &'a str,
     pub floors: &'a [Floor],
+    pub damaged: Option<&'a RawSidecars>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -189,6 +214,9 @@ impl Store<'_> {
         let snapshot = self.saved().join("snapshot");
         files::check_parent(&snapshot)?;
         Kind::File.verify(&snapshot, self.sha)?;
+        for (suffix, sha) in self.raw_sidecars() {
+            Kind::File.verify(&files::suffix(&snapshot, suffix), sha)?;
+        }
         for floor in self.floors {
             let copy = self.saved().join("floors").join(&floor.path);
             files::check_parent(&copy)?;
@@ -231,12 +259,23 @@ impl Store<'_> {
 
     fn placed(&self) -> BTreeMap<PathBuf, &str> {
         std::iter::once((self.relative(self.target).to_owned(), self.sha))
+            .chain(self.raw_sidecars().map(|(suffix, sha)| {
+                (
+                    self.relative(&files::suffix(self.target, suffix))
+                        .to_owned(),
+                    sha,
+                )
+            }))
             .chain(
                 self.floors
                     .iter()
                     .map(|floor| (floor.path.clone(), floor.sha256.as_str())),
             )
             .collect()
+    }
+
+    fn raw_sidecars(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        self.damaged.into_iter().flat_map(RawSidecars::members)
     }
 
     fn most_recent_attempt(&self) -> Result<(u64, Option<Attempt>), String> {
@@ -326,7 +365,11 @@ impl Store<'_> {
         files::check_parent(self.target)?;
         let snapshot = self.saved().join("snapshot");
         files::check_parent(&snapshot)?;
-        let _lease = owner_lease(self.target, Some(&snapshot))?;
+        let _lease = if self.damaged.is_some() {
+            lease_for_store(self.target, None, true)?
+        } else {
+            owner_lease(self.target, Some(&snapshot))?
+        };
         let live = self.live()?;
         let placed = self.placed();
         let (last, previous) = self.most_recent_attempt()?;
@@ -367,12 +410,14 @@ impl Store<'_> {
                     "store or floors changed before integrity_check",
                 ));
             }
-            integrity(self.target)?;
-            if !exact(&self.live()?) {
-                return Err(error_at(
-                    self.target,
-                    "store or floors changed during integrity_check",
-                ));
+            if self.damaged.is_none() {
+                integrity(self.target)?;
+                if !exact(&self.live()?) {
+                    return Err(error_at(
+                        self.target,
+                        "store or floors changed during integrity_check",
+                    ));
+                }
             }
             durable::parent(self.target)
         })();
@@ -390,10 +435,12 @@ impl Store<'_> {
     pub(super) fn ready(&self, aside: PathBuf) -> Result<Exchange, String> {
         self.preflight()?;
         let snapshot = self.saved().join("snapshot");
-        let lease = if self.target.ends_with("fed-state.sqlite") {
+        let lease = if self.damaged.is_some() {
+            lease_for_store(self.target, None, true)?
+        } else if self.target.ends_with("fed-state.sqlite") {
             owner_lease(self.target, Some(&snapshot))?
         } else {
-            match store_owner(&snapshot)? {
+            match store_owner(&snapshot, false)? {
                 Some((module, namespace)) => {
                     let lock = lease_filename(&module, &namespace);
                     take_lease(&module, &self.target.with_file_name(lock))?
@@ -408,7 +455,20 @@ impl Store<'_> {
         durable::parent(&staged)?;
         let mode = cfg!(unix).then_some(0o600);
         Kind::File.copy(&snapshot, &staged, self.sha, mode)?;
-        integrity_check(&staged)?;
+        if self.damaged.is_some() {
+            let sidecars = exchange.raw_sidecars.insert(Vec::new());
+            for (suffix, sha) in self.raw_sidecars() {
+                Kind::File.copy(
+                    &files::suffix(&snapshot, suffix),
+                    &files::suffix(&staged, suffix),
+                    sha,
+                    mode,
+                )?;
+                sidecars.push(suffix);
+            }
+        } else {
+            integrity_check(&staged)?;
+        }
         exchange.floors = Some(
             self.floors
                 .iter()
@@ -474,8 +534,18 @@ impl Store<'_> {
         let store = self.relative(self.target);
         for (name, sha) in placed {
             let target = self.tree().join(name);
-            let (source, mode) = if name == store {
-                (saved.join("snapshot"), cfg!(unix).then_some(0o600))
+            let database_member = if name == store {
+                Some("")
+            } else {
+                self.raw_sidecars().find_map(|(suffix, _)| {
+                    (target == files::suffix(self.target, suffix)).then_some(suffix)
+                })
+            };
+            let (source, mode) = if let Some(suffix) = database_member {
+                (
+                    files::suffix(&saved.join("snapshot"), suffix),
+                    cfg!(unix).then_some(0o600),
+                )
             } else {
                 (saved.join("floors").join(name), None)
             };
@@ -489,7 +559,7 @@ impl Store<'_> {
                 files::restore_copy(Kind::File, &source, &target, sha, mode, &current)?;
             }
             durable::parent(&target)?;
-            if name != store {
+            if database_member.is_none() {
                 checkpoint("after-store-floor")?;
             }
         }
@@ -557,6 +627,7 @@ pub(crate) struct Exchange {
     /// A folder beside `target` with the checked copy. Missing if the old version
     /// had no such database.
     staged: Option<PathBuf>,
+    raw_sidecars: Option<Vec<&'static str>>,
     /// The format marks of the old version beside `target`, with their copies.
     floors: Option<BTreeMap<PathBuf, (PathBuf, String)>>,
     /// Takes the present files as they are.
@@ -578,6 +649,7 @@ impl Exchange {
         Self {
             target,
             staged: None,
+            raw_sidecars: None,
             floors: None,
             aside,
             lease: None,
@@ -601,7 +673,7 @@ impl Exchange {
                 logs.push(kept);
             }
         }
-        if !logs.is_empty() && settle(&self.target) {
+        if self.raw_sidecars.is_none() && !logs.is_empty() && settle(&self.target) {
             for kept in logs {
                 durable::remove_artifact(&kept)?;
             }
@@ -639,6 +711,11 @@ impl Exchange {
             let copy = scratch.join("restore.partial");
             subc_os::durable_replace(&copy, &self.target)
                 .map_err(|error| error_at(&self.target, error))?;
+            for suffix in self.raw_sidecars.iter().flatten() {
+                let target = files::suffix(&self.target, suffix);
+                subc_os::durable_replace(&files::suffix(&copy, suffix), &target)
+                    .map_err(|error| error_at(&target, error))?;
+            }
             durable::parent(&self.target)?;
         } else {
             durable::remove(&self.target)?;

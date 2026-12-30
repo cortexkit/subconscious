@@ -7,8 +7,8 @@ use std::{
 
 use super::{
     journal::{
-        self, content, durable, id, paths, Action, Floor, Locked, Owner, Record, Snapshot,
-        SnapshotTransfer, State, Step, WindowLock,
+        self, content, durable, id, paths, Action, Floor, Locked, Owner, RawSidecars, Record,
+        Snapshot, SnapshotTransfer, State, Step, WindowLock,
     },
     update::{
         Change, ChangeAction, ChangeState, KeptApp, NativeStores, StoreAnchor, UpdateMetadata,
@@ -360,6 +360,12 @@ impl Staging<'_> {
 
     pub(crate) fn native_stores(&mut self, stores: BTreeMap<String, NativeStores>) {
         self.metadata.native_stores = stores;
+    }
+
+    pub(crate) fn damaged_stores(&mut self, module: &str, paths: BTreeSet<String>) {
+        if !paths.is_empty() {
+            self.metadata.damaged_stores.insert(module.into(), paths);
+        }
     }
 
     pub(crate) fn module_binary(&mut self, target: &Path, module: &str) -> Result<(), String> {
@@ -888,10 +894,61 @@ impl Recording {
 
     /// Make space for a stopped copy on a filesystem that could not clone it.
     pub(crate) fn drop_copies(&mut self, module: &str) -> Result<(), String> {
-        let dropped = retire_store_changes(&mut self.metadata.changes, module);
+        let dropped = retire_store_changes(&mut self.metadata.changes, module, |_| true);
         self.save()?;
         for index in dropped {
             self.remove_store_copy(index)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn damaged_stores(&self, module: &str) -> Option<&BTreeSet<String>> {
+        self.metadata.damaged_stores.get(module)
+    }
+
+    pub(crate) fn found_damage_after_start(&self, module: &str) -> bool {
+        self.metadata
+            .damaged_stores_after_start
+            .contains_key(module)
+    }
+
+    pub(crate) fn note_damage_after_start(
+        &mut self,
+        module: &str,
+        path: String,
+    ) -> Result<(), String> {
+        self.metadata
+            .damaged_stores_after_start
+            .entry(module.into())
+            .or_default()
+            .insert(path);
+        self.save()
+    }
+
+    /// The module restarted before placement. Do not select any of the raw
+    /// copies from that stop if it changes its databases and must stop again.
+    pub(crate) fn discard_planned_damage(&mut self, module: &str) -> Result<(), String> {
+        let snapshot = self.locked.snapshot();
+        let mut discarded = Vec::new();
+        for change in &mut self.metadata.changes {
+            if let ChangeAction::Snapshot {
+                index, module: id, ..
+            } = &change.action
+            {
+                if id == module
+                    && change.state == ChangeState::Planned
+                    && is_damaged_copy(snapshot, *index)
+                {
+                    change.state = ChangeState::Undone;
+                    discarded.push(*index);
+                }
+            }
+        }
+        if !discarded.is_empty() {
+            self.save()?;
+            for index in discarded {
+                self.remove_store_copy(index)?;
+            }
         }
         Ok(())
     }
@@ -966,7 +1023,9 @@ impl Recording {
         }
         let staged = self.metadata.clone();
         let (old, new) = self.metadata.changes.split_at_mut(first);
-        let dropped = retire_store_changes(old, module);
+        let dropped = retire_store_changes(old, module, |index| {
+            !is_damaged_copy(self.locked.snapshot(), index)
+        });
         for change in new {
             change.state = ChangeState::Done;
             change.transaction = self.metadata.install_transaction.clone();
@@ -986,14 +1045,16 @@ impl Recording {
         Ok(())
     }
 
-    /// Stage a checked copy without selecting it for undo yet.
-    pub(crate) fn stage_checked_store(
+    /// Stage a checked copy or the raw files of a damaged store, without
+    /// selecting it for undo yet.
+    pub(crate) fn stage_store(
         &mut self,
         module: &str,
         target: &Path,
         copy: &Path,
         captured_ms: u64,
         floors: Vec<Floor>,
+        damaged: bool,
     ) -> Result<(), String> {
         let owner = self.metadata.owner.clone().expect("recording owner");
         let directory = self.locked.directory().to_owned();
@@ -1005,7 +1066,7 @@ impl Recording {
             if !floors.is_empty() {
                 durable::rename_new(&copy.with_extension("floors"), &saved.join("floors"))?;
             }
-            store_step(target, &saved, owner, module, copy, floors)
+            store_step(target, &saved, owner, module, copy, floors, damaged)
         })();
         let step = step.inspect_err(|_| {
             let _ = self.remove_store_copy(index);
@@ -1301,19 +1362,39 @@ fn refresh_directory_name(path: &Path) -> Option<(usize, &str)> {
     Some((first.parse().ok()?, module))
 }
 
-fn retire_store_changes(changes: &mut [Change], module: &str) -> Vec<usize> {
+fn retire_store_changes(
+    changes: &mut [Change],
+    module: &str,
+    retire_snapshot: impl Fn(usize) -> bool,
+) -> Vec<usize> {
     let mut dropped = Vec::new();
     for item in changes
         .iter_mut()
         .filter(|item| is_store_of(&item.action, module) && item.state != ChangeState::Undone)
     {
         if let ChangeAction::Snapshot { index, .. } = item.action {
+            if !retire_snapshot(index) {
+                continue;
+            }
             dropped.push(index);
         }
         item.state = ChangeState::Undone;
         item.transaction = None;
     }
     dropped
+}
+
+fn is_damaged_copy(snapshot: &Snapshot, index: usize) -> bool {
+    matches!(
+        index
+            .checked_sub(1)
+            .and_then(|at| snapshot.steps.get(at))
+            .map(|entry| &entry.step.action),
+        Some(Action::Store {
+            damaged: Some(_),
+            ..
+        })
+    )
 }
 
 fn is_store_of(action: &ChangeAction, module: &str) -> bool {
@@ -1337,7 +1418,7 @@ fn keep_copy(
     let saved = directory.join("saved").join(index.to_string());
     durable::ensure_dir(directory, &saved)?;
     let floors = capture_store_floors(&target, directory, &saved.join("floors"))?;
-    store_step(target, &saved, owner, module, copy, floors)
+    store_step(target, &saved, owner, module, copy, floors, false)
 }
 
 pub(crate) fn capture_store_floors(
@@ -1363,16 +1444,40 @@ fn store_step(
     module: &str,
     copy: &Path,
     floors: Vec<Floor>,
+    damaged: bool,
 ) -> Result<Step, String> {
     let digest = content::move_snapshot(copy, &saved.join("snapshot"))
         .map_err(|error| error.message)?
         .ok_or("snapshot and update journal are on different filesystems")?;
+    let damaged = if damaged {
+        let keep_sidecar = |suffix: &str| {
+            let mut source = copy.as_os_str().to_owned();
+            source.push(suffix);
+            let source = PathBuf::from(source);
+            if content::file_info(&source)?.is_none() {
+                return Ok(None);
+            }
+            content::move_snapshot(&source, &saved.join(format!("snapshot{suffix}")))
+                .map_err(|error| error.message)?
+                .map(Some)
+                .ok_or_else(|| {
+                    "snapshot sidecar and update journal are on different filesystems".to_owned()
+                })
+        };
+        Some(RawSidecars {
+            wal: keep_sidecar("-wal")?,
+            journal: keep_sidecar("-journal")?,
+        })
+    } else {
+        None
+    };
     Ok(Step {
         target,
         action: Action::Store {
             snapshot_sha256: digest,
             snapshot_transfer: SnapshotTransfer::Moved,
             floors,
+            damaged,
         },
         module: Some(module.into()),
         role: None,

@@ -522,7 +522,12 @@ impl SystemUpgradeBackend {
                 // A service that is off or does not supervise this part cannot
                 // prove that there are no writers. SQLite can safely copy it.
                 if !helpers && (!self.is_module_supervised(main) || self.person_stopped()) {
-                    upgrade_backup::refresh_stores_with_sqlite(module, &plan)?;
+                    if !upgrade_backup::refresh_stores_with_sqlite(module, &plan)? {
+                        let name = Component::module_name(None, module);
+                        return self.refuse_store_placement(main, format!(
+                            "{name} wasn't updated. CortexKit couldn't confirm that the damaged database was no longer in use. Start CortexKit, then update again."
+                        ));
+                    }
                     break;
                 }
                 if !self.runs(main)? {
@@ -535,6 +540,9 @@ impl SystemUpgradeBackend {
                         }
                         break;
                     }
+                    crate::window::upgrade_recording::record(|recording| {
+                        recording.discard_planned_damage(module)
+                    })?;
                 }
                 if std::mem::replace(&mut again, true) {
                     return Err(format!(
@@ -565,6 +573,11 @@ impl SystemUpgradeBackend {
                     module.into(),
                     super::super::upgrade_backup::DataChange::Unknown,
                 );
+                if self.rollback.helpers_before_stores.contains(module) {
+                    if let Some(probe) = self.rollback.store_probes.get_mut(module) {
+                        probe.include_all();
+                    }
+                }
             }
         }
     }
@@ -856,11 +869,19 @@ impl SystemUpgradeBackend {
         let Some(reason) = self.stop_carried_writers(target, running)? else {
             return Ok(());
         };
+        self.refuse_store_placement(target, reason)
+    }
+
+    fn refuse_store_placement(
+        &mut self,
+        target: UpgradeTarget,
+        reason: String,
+    ) -> Result<(), String> {
         // Nothing went into its destination. Close the prepared journal so
         // that subsequent components cannot inherit this one's staging steps.
         self.close_upgrade_journal(true)
             .map_err(|error| format!("{reason} {error}"))?;
-        self.rollback.helper_refusals.insert(target.component);
+        self.rollback.store_refusals.insert(target.component);
         for item in self
             .targets
             .values()

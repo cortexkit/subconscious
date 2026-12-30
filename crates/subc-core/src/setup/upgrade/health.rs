@@ -5,6 +5,8 @@
 //! computer whose graphics card it can't use. If it was so before the update and
 //! is so again, the new version made nothing worse, and the parts behind it get
 //! their turn. A module that was healthy has to become healthy again.
+//! A damaged database is an exception: the new program may be the first to
+//! report damage that the update itself can verify.
 //!
 //! Healthy alone isn't enough: a module answers its health check with `ok` while
 //! it still opens its store. So the service's catalog must also list it as ready.
@@ -74,6 +76,8 @@ pub(super) struct HealthBefore {
     /// The modules that were well before and whose new program runs and reports
     /// something, see [`new_report`].
     reports: BTreeSet<String>,
+    probed_damage: BTreeMap<String, bool>,
+    damage_reported: BTreeSet<String>,
     pub(super) settle: Duration,
     pub(super) report_stays: Duration,
 }
@@ -88,6 +92,8 @@ impl Default for HealthBefore {
             alone: BTreeSet::new(),
             still_down: BTreeMap::new(),
             reports: BTreeSet::new(),
+            probed_damage: BTreeMap::new(),
+            damage_reported: BTreeSet::new(),
             settle: SETTLED,
             report_stays: NEW_REPORT_STAYS,
         }
@@ -132,6 +138,7 @@ impl HealthBefore {
 pub(super) struct Settling {
     /// Since when the new program has been degraded.
     degraded: Option<Instant>,
+    damaged: Option<Instant>,
     /// Why the new program isn't ready although it says `ok`, and since when.
     not_ready: Option<(NotReady, Instant)>,
     comeback: Option<Comeback>,
@@ -159,6 +166,14 @@ impl Settling {
         } else {
             "did not become healthy"
         }
+    }
+
+    pub(super) fn report_line(&self, module: &str) -> Option<String> {
+        Some(module_report_line(
+            module,
+            self.report.as_deref()?,
+            self.damaged.is_some(),
+        ))
     }
 
     /// Since when the module isn't ready for this reason.
@@ -342,6 +357,20 @@ impl SystemUpgradeBackend {
 
     fn fitness(&mut self, target: UpgradeTarget) -> Result<Fitness, String> {
         let status = self.module_status(target)?;
+        if self.failing_with_old_damage(target, status.as_ref())? {
+            if let Some((module, report)) = target
+                .module_id()
+                .zip(self.damage_report(target, status.as_ref()))
+            {
+                let line = module_report_line(module, &report, true);
+                if self.lines.output == super::UpgradeOutput::Kept {
+                    self.lines.kept.push(line);
+                } else {
+                    self.lines.completed(line);
+                }
+            }
+            return Ok(Fitness::Fit);
+        }
         let why = not_ready(status.as_ref());
         let reported = target
             .module_id()
@@ -441,6 +470,90 @@ impl SystemUpgradeBackend {
             .is_ok_and(|(_, matches_destination)| matches_destination)
     }
 
+    fn failing_with_old_damage(
+        &mut self,
+        target: UpgradeTarget,
+        status: Option<&Value>,
+    ) -> Result<bool, String> {
+        use crate::window::upgrade_recording::record;
+
+        let Some((module, status)) = target.module_id().zip(status).filter(|(_, status)| {
+            status["module"]["live"] == true && status["health"]["status"] == "failing"
+        }) else {
+            return Ok(false);
+        };
+        if !self.new_program_runs(target) {
+            return Ok(false);
+        }
+        let mut damaged_before = false;
+        let mut damaged_after = false;
+        record(|recording| {
+            damaged_before = recording.damaged_stores(module).is_some();
+            damaged_after = recording.found_damage_after_start(module);
+            Ok(())
+        })?;
+        if damaged_before {
+            return Ok(true);
+        }
+        let says_damaged = status["health"]["causes"].as_array().is_some_and(|causes| {
+            causes
+                .iter()
+                .any(|cause| cause["code"] == "database_damaged")
+        });
+        if damaged_after {
+            return Ok(says_damaged);
+        }
+        if let Some(damaged) = self.health_before.probed_damage.get(module) {
+            return Ok(says_damaged && *damaged);
+        }
+        // The new program could already have written to a store without a
+        // copy. Probe only on its first failure and require its diagnosis too.
+        let found = says_damaged
+            .then(|| {
+                let probe = self
+                    .rollback
+                    .store_probes
+                    .get(module)
+                    .filter(|probe| !probe.uncopied.is_empty())?;
+                let folder = super::super::upgrade_backup::final_data_folder(
+                    &self.config_path,
+                    module,
+                    &mut self.runner,
+                )
+                .ok()
+                .flatten()?;
+                probe
+                    .uncopied
+                    .iter()
+                    .find(|path| super::super::store_snapshot::damaged_live(&folder, path))
+                    .cloned()
+            })
+            .flatten();
+        self.health_before
+            .probed_damage
+            .insert(module.into(), found.is_some());
+        if let Some(path) = found {
+            if let Err(error) = record(|recording| recording.note_damage_after_start(module, path))
+            {
+                crate::setup::presentation::log(format!(
+                    "could not record damage to a database of {module}: {error}"
+                ));
+            }
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    fn damage_report(&mut self, target: UpgradeTarget, status: Option<&Value>) -> Option<String> {
+        let module = target.module_id()?;
+        let report = new_report(status)?;
+        self.health_before
+            .damage_reported
+            .insert(module.into())
+            .then(|| format!("It says: {report}"))
+    }
+
     /// `module_ready` for a module that was just restarted: the new program
     /// gets time to become healthy before its old trouble is accepted.
     pub(super) fn module_restarted(
@@ -452,6 +565,15 @@ impl SystemUpgradeBackend {
         let status = self.module_status(target)?;
         let settle = self.health_before.settle.min(budget / 2);
         let why = not_ready(status.as_ref());
+        if self.failing_with_old_damage(target, status.as_ref())? {
+            if settling.damaged.get_or_insert_with(Instant::now).elapsed() < settle {
+                return Ok(false);
+            }
+            settling.words = Some("is live and reports database damage");
+            settling.report = self.damage_report(target, status.as_ref());
+            return Ok(true);
+        }
+        settling.damaged = None;
         if self.down_before(target) {
             let comeback = settling
                 .comeback
@@ -651,6 +773,16 @@ impl SystemUpgradeBackend {
             std::thread::sleep(LOOK_AGAIN);
         }
     }
+}
+
+fn module_report_line(module: &str, report: &str, damaged: bool) -> String {
+    let name = Component::module_name(None, module);
+    let outcome = if damaged {
+        "is updated"
+    } else {
+        "is updated and runs"
+    };
+    format!("{name} {outcome}. {report}")
 }
 
 /// The message bus during an update: a part of it that didn't run before doesn't

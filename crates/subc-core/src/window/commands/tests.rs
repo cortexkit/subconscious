@@ -805,6 +805,7 @@ fn cross_filesystem_store_copy_checks_space_and_readback_and_keeps_original() {
         rig.windows.snapshot(&id).unwrap().steps[0].step.action,
         Action::Store {
             snapshot_transfer: SnapshotTransfer::Copied,
+            damaged: None,
             ..
         }
     ));

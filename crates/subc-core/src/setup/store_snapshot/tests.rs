@@ -37,6 +37,7 @@ fn capture_respects_a_rollback_mode_writers_lock_without_sidecars() {
     .unwrap();
     let error = plan.capture(&root.join("saved")).unwrap_err();
     assert!(error.contains("locked"), "{error}");
+    assert!(!damaged_live(root.path(), "store.db"));
 }
 
 #[cfg(unix)]
@@ -73,7 +74,7 @@ fn captures_a_stopped_wal_store_through_a_symlinked_ancestor() {
     assert_eq!(store.target, stopped.canonicalize().unwrap());
     let saved = store.snapshot.as_ref().unwrap();
     assert_eq!(saved, &actual.canonicalize().unwrap().join("saved/0.db"));
-    let snapshot = open_store_reader(saved).unwrap();
+    let snapshot = open_store_reader(saved, true).unwrap();
     let count = snapshot
         .query_row(
             "SELECT count(*) FROM messages WHERE body = 'checkpointed WAL'",
@@ -86,7 +87,7 @@ fn captures_a_stopped_wal_store_through_a_symlinked_ancestor() {
     // Only the ancestor may be resolved. The database leaf is not followed.
     let link = module.join("redirected.db");
     std::os::unix::fs::symlink(&stopped, &link).unwrap();
-    assert!(open_store_reader(&alias.join("module/redirected.db")).is_err());
+    assert!(open_store_reader(&alias.join("module/redirected.db"), true).is_err());
 }
 
 fn formats<const N: usize>(entries: [(&str, u32); N]) -> StoreFormats {
@@ -189,7 +190,7 @@ fn captures_committed_wal_rows_with_owner_only_permissions() {
     // Prove the fixture really needs the WAL: ignoring it loses the commit.
     let no_wal = root.join("no-wal.db");
     fs::copy(&source, &no_wal).unwrap();
-    let main_only = open_store_reader(&no_wal).unwrap();
+    let main_only = open_store_reader(&no_wal, true).unwrap();
     assert_eq!(
         main_only
             .query_row("SELECT count(*) FROM messages", [], |row| row
@@ -206,7 +207,7 @@ fn captures_committed_wal_rows_with_owner_only_permissions() {
     );
     let captured = plan.capture(&dir.join("saved space's %")).unwrap();
     let snapshot = captured.stores[0].snapshot.as_ref().unwrap();
-    let saved = open_store_reader(snapshot).unwrap();
+    let saved = open_store_reader(snapshot, true).unwrap();
     let mut query = saved
         .prepare("SELECT body FROM messages ORDER BY rowid")
         .unwrap();
@@ -246,7 +247,7 @@ fn stopped_store_refresh_checkpoints_wal_and_keeps_its_last_commit() {
     let main_only = root.join("main-only.db");
     fs::copy(&stopped, &main_only).unwrap();
     let read = |path: &Path| {
-        open_store_reader(path)
+        open_store_reader(path, true)
             .unwrap()
             .query_row("SELECT count(*) FROM messages", [], |row| {
                 row.get::<_, u32>(0)
@@ -261,7 +262,7 @@ fn stopped_store_refresh_checkpoints_wal_and_keeps_its_last_commit() {
     )
     .unwrap();
     let capture = plan
-        .capture_stopped(&root.join("priv"), |_| true)
+        .capture_stopped(&root.join("priv"), &BTreeSet::new(), |_| true)
         .unwrap()
         .unwrap();
     let copy = capture.capture.stores[0].snapshot.as_ref().unwrap();
@@ -309,13 +310,13 @@ fn stopped_store_refresh_uses_a_hot_journal_to_roll_back_uncommitted_pages() {
     )
     .unwrap();
     let capture = plan
-        .capture_stopped(&root.join("priv"), |_| true)
+        .capture_stopped(&root.join("priv"), &BTreeSet::new(), |_| true)
         .unwrap()
         .unwrap();
     let copy = capture.capture.stores[0].snapshot.as_ref().unwrap();
     capture.check().unwrap();
     assert!(!sidecar(copy, "-journal").exists());
-    let kept: u32 = open_store_reader(copy)
+    let kept: u32 = open_store_reader(copy, true)
         .unwrap()
         .query_row(
             "SELECT count(*) FROM messages WHERE body LIKE 'before%'",
@@ -335,12 +336,12 @@ fn vacuum_writes_to_a_precreated_owner_only_windows_file() {
     let source = dir.join("source.db");
     let output = dir.join("snapshot.db");
     drop(create_db(&source));
-    let mut reader = open_store_reader(&source).unwrap();
+    let mut reader = open_store_reader(&source, true).unwrap();
 
     vacuum_into(&source, &mut reader, &output, None).unwrap();
 
     subc_os::windows_acl::verify_owner_only(&File::open(&output).unwrap()).unwrap();
-    let snapshot = open_store_reader(&output).unwrap();
+    let snapshot = open_store_reader(&output, true).unwrap();
     assert_eq!(
         snapshot
             .query_row("SELECT body FROM messages", [], |row| row
@@ -366,24 +367,27 @@ fn recovery_journal_uses_read_only_and_does_not_fall_back() {
 }
 
 #[test]
-fn non_sqlite_store_refuses_capture_even_when_its_format_is_unchanged() {
+fn unchanged_format_is_not_opened_to_make_a_backup() {
     let root = ScratchDir::new("non-sqlite-store");
     create_db(&root.join("first.db"));
     let staged = root.join("staging");
-    let declared = formats([("first.db", 2), ("invalid.db", 2)]);
-    let installed = formats([("invalid.db", 2)]);
-    for bytes in [&b"this isn't SQLite"[..], &b""[..]] {
-        fs::write(root.join("invalid.db"), bytes).unwrap();
-        let plan = plan(root.path(), &installed, &declared).unwrap();
-        let refusal = plan.capture(&staged).unwrap_err();
-        assert!(refusal.contains("invalid.db"), "{refusal}");
-        assert!(!staged.exists());
-        assert_eq!(fs::read(root.join("invalid.db")).unwrap(), bytes);
-    }
+    let unchanged = root.join("unchanged.db");
+    let writer = create_db(&unchanged);
+    writer
+        .execute_batch("PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE;")
+        .unwrap();
+
+    let declared = formats([("first.db", 2), ("unchanged.db", 2)]);
+    let installed = formats([("unchanged.db", 2)]);
+    let plan = plan(root.path(), &installed, &declared).unwrap();
+    let capture = plan.capture(&staged).unwrap();
+    assert_eq!(capture.stores.len(), 1);
+    assert_eq!(capture.stores[0].relative, "first.db");
+    assert!(capture.damaged.is_empty());
 }
 
 #[test]
-fn failed_vacuum_removes_the_entire_staged_batch() {
+fn a_malformed_store_does_not_discard_the_other_checked_copies() {
     let root = ScratchDir::new("failed-vacuum-cleanup");
     let dir = snapshot_root(&root);
     create_db(&dir.join("first.db"));
@@ -406,6 +410,7 @@ fn failed_vacuum_removes_the_entire_staged_batch() {
         .unwrap();
     file.write_all(&[0]).unwrap();
     drop(file);
+    assert!(damaged_live(&dir, "last.db"));
     let stages = dir.join("staging");
     let plan = plan(
         &dir,
@@ -413,9 +418,39 @@ fn failed_vacuum_removes_the_entire_staged_batch() {
         &formats([("first.db", 1), ("last.db", 1)]),
     )
     .unwrap();
-    let refusal = plan.capture(&stages).unwrap_err();
-    assert!(refusal.contains("last.db: could not snapshot"), "{refusal}");
+    let captured = plan.capture(&stages).unwrap();
+    assert_eq!(captured.damaged, BTreeSet::from(["last.db".into()]));
+    assert_eq!(captured.stores.len(), 1);
+    assert_eq!(captured.stores[0].relative, "first.db");
+    assert!(captured.stores[0].snapshot.as_ref().unwrap().is_file());
+    drop(captured);
     assert!(!stages.exists());
+}
+
+#[test]
+fn live_probe_requires_database_damage_not_a_missing_or_unreadable_file() {
+    let root = ScratchDir::new("live-store-evidence");
+    fs::create_dir(root.join("not-a-file.db")).unwrap();
+    fs::write(root.join("empty.db"), []).unwrap();
+    fs::write(root.join("damaged.db"), b"not SQLite").unwrap();
+    for path in ["missing.db", "not-a-file.db", "empty.db"] {
+        assert!(!damaged_live(root.path(), path), "{path}");
+    }
+    assert!(damaged_live(root.path(), "damaged.db"));
+}
+
+#[test]
+fn the_live_probe_checks_the_wal_without_changing_database_bytes() {
+    let root = ScratchDir::new("damage-in-live-wal");
+    let main = root.join("store.db");
+    let db = Connection::open(&main).unwrap();
+    db.execute_batch("CREATE TABLE notes (n INTEGER); PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql = 'not a CREATE statement' WHERE name = 'notes';").unwrap();
+    let wal = sidecar(&main, "-wal");
+    let bytes = [&main, &wal].map(|path| fs::read(path).unwrap());
+    fs::write(root.join("main-only.db"), &bytes[0]).unwrap();
+    assert!(!damaged_live(root.path(), "main-only.db"));
+    assert!(damaged_live(root.path(), "store.db"));
+    assert_eq!([&main, &wal].map(|path| fs::read(path).unwrap()), bytes);
 }
 
 #[cfg(unix)]

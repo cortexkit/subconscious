@@ -1195,7 +1195,7 @@ command can't know what the new version has done with the data. These rules foll
   from before everything was placed has no archive digest for the part, so the next
   update does the part once more.
 - An update that goes back stops the module, gets all its databases ready beside
-  their places and checks them, and exchanges each with one rename. Then it puts the
+  their places and checks them, and exchanges the database files. Then it puts the
   main program back, then the helper programs, and starts the module. While the new
   main program is at its place, a cut-off is still recovered forward, and the new
   version reads the older data as in any update. Once the old one is back, recovery
@@ -1226,6 +1226,14 @@ otherwise. The SQLite write-ahead log (`-wal`) and any rollback journal
 If the module doesn't end or its files can't be copied, its old program stays.
 If the service cannot observe the module, `ck` instead uses SQLite to make a
 second checked copy before placement, without assuming the writers have stopped.
+
+When SQLite reports damage during the first checked backup, `ck` notes the
+store in the update record and takes the raw copy when the writers have ended.
+It selects that copy before starting the new program. Undo verifies the saved
+bytes, not SQLite integrity, and puts back the main file and exactly the logs
+that were saved. An older `ck` refuses to restore this kind of copy. If `ck`
+cannot confirm that the writers have ended, that part keeps its old version
+and the other parts go on.
 
 After the new program is started, `ck` opens the private copy, brings the log into
 the database, checks it, and flushes it to disk. Only then does the undo record use
@@ -1369,7 +1377,14 @@ Restart semantics are target-specific:
   | `ok` | `declared_not_ready`, or none | The update of this module fails when the time is over. |
   | `ok` | Any other, such as `required_capability_unprovided` | The module itself is ready, so it counts as updated after 60 seconds. The update names the module that is missing, and does so again at its end if it's still missing then. |
   | `degraded` with a `summary` | Any | Counts as updated after 60 seconds, and the update repeats the summary. |
+  | `failing` with verified database damage | Any | Counts as updated after 20 seconds, and the update repeats the module's advice. |
   | As before the update | As before the update | Counts as updated after 20 seconds. |
+
+ A checked backup can prove that a declared database was already damaged.
+ Without a copy, `ck` checks a database declared by either release only when
+ the new program first says `failing` and reports the `database_damaged`
+ cause. This check is read-only and includes the WAL. Busy, missing, or
+ unreadable files do not prove damage. A healthy module gets no extra check.
 
   A module that didn't run before the update never fails it. If it says `ok` and
   isn't ready when the time is over, it is reported as not working properly, as

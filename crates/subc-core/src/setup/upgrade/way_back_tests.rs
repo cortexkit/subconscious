@@ -49,9 +49,10 @@ impl CommandRunner for Watching {
         let called = switched_off_tests::without_connection(args);
         let data = self.root.join("data/cortexkit/aft");
         let old = fs::read(self.root.join("bin/ck-aft")).unwrap() == switched_off_tests::OLD;
+        let reported = self.root.join("new-health-aft");
         let restarts = called == ["module", "restart", "aft"];
         let starts = called == ["module", "start", "aft"];
-        if restarts || starts {
+        if (restarts || starts) && !reported.exists() {
             let found = format(&data.join("state.db"));
             self.starts.lock().unwrap().push(Start { old, data: found });
             if !old && found == 1 {
@@ -107,7 +108,7 @@ impl CommandRunner for Watching {
                     ..Default::default()
                 });
             }
-            if data.join("state.db").exists() {
+            if !reported.exists() && data.join("state.db").exists() {
                 note(&data.join("state.db"), "when it was stopped");
             }
         }
@@ -118,7 +119,17 @@ impl CommandRunner for Watching {
                 ..Default::default()
             });
         }
-        self.service.run(program, args)
+        let mut reply = self.service.run(program, args)?;
+        if !old
+            && reported.exists()
+            && reply.success
+            && called == ["--json", "module", "status", "aft"]
+        {
+            let mut status: Value = serde_json::from_str(&reply.stdout).unwrap();
+            status["health"] = serde_json::from_slice(&fs::read(reported).unwrap()).unwrap();
+            reply.stdout = status.to_string();
+        }
+        Ok(reply)
     }
 }
 
@@ -213,9 +224,10 @@ impl World {
             &backend.executable,
             format!(
                 r#"#!/bin/sh
-[ "$*" = "--json module restart aft" ] || exit 2
 cd '{}' || exit 1
-if [ -e works ]; then echo new > aft; echo '{{"applied":true}}'; exit 0; fi
+if [ "$*" = "--json module restart magic-context" ]; then echo new > magic-context; echo '{{"applied":true}}'; exit 0; fi
+[ "$*" = "--json module restart aft" ] || exit 2
+if [ -e works ] || [ -e new-health-aft ]; then echo new > aft; echo '{{"applied":true}}'; exit 0; fi
 cp updated.db data/cortexkit/aft/state.db
 cp updated.db data/cortexkit/aft/fresh.db
 echo broken > aft
@@ -270,9 +282,32 @@ exit 1
         });
     }
 
+    fn new_health(&mut self, health: Value) {
+        fs::write(self.fixture.root.join("new-health-aft"), health.to_string()).unwrap();
+        self.fixture.backend.health_before.settle = Duration::ZERO;
+    }
+
+    fn store(&self, suffix: &str) -> PathBuf {
+        self.fixture
+            .root
+            .join(format!("data/cortexkit/aft/state.db{suffix}"))
+    }
+
+    fn declared_stores(&mut self, stores: Value) {
+        self.fixture.backend.assets = ReleaseUpgradeAssetFetcher::from_index(
+            serde_json::from_value(json!({
+                "schema": 1, "channel": "alpha", "generated_at_ms": 0,
+                "components":{"aft":{"release":"v0.2.0","version":"0.2.0","stores":stores}}
+            }))
+            .unwrap(),
+        );
+    }
+
     fn plan(&self) -> UpgradePlan {
         let mut observed = self.fixture.observed();
-        observed.roster = vec![self.fixture.aft];
+        if !self.fixture.root.join("update-magic-context").exists() {
+            observed.roster = vec![self.fixture.aft];
+        }
         let mut plan = plan_upgrade(&observed);
         plan.operations
             .retain(|op| !matches!(op, UpgradeOperation::DownloadAndVerify { .. }));
@@ -531,6 +566,316 @@ fn selected_copies(record: &Path) -> Vec<(PathBuf, u64)> {
 
 fn successful_refresh(plan: &UpgradePlan, mut backend: SystemUpgradeBackend) {
     execute_upgrade(plan, &mut backend).unwrap();
+}
+
+const DAMAGED_SENTENCE: &str = "The database with its notes is damaged. Run ck doctor.";
+
+fn says_damaged(with_cause: bool) -> Value {
+    let causes = if with_cause {
+        json!([{"code":"database_damaged", "group":"database", "module":"cortexkit-store"}])
+    } else {
+        json!([])
+    };
+    json!({"status":"failing", "summary":DAMAGED_SENTENCE, "causes":causes})
+}
+
+fn without_restart_wait(plan: &UpgradePlan) -> UpgradePlan {
+    let mut plan = plan.clone();
+    plan.operations.retain(|operation| {
+        !matches!(
+            operation,
+            UpgradeOperation::PollModuleRestartCompletion { .. }
+        )
+    });
+    plan
+}
+
+fn damaged_before_update() -> World {
+    let mut world = World::new();
+    fs::write(world.store(""), b"not a SQLite database").unwrap();
+    world.new_health(says_damaged(false));
+    world
+}
+
+#[test]
+fn a_failing_part_with_proven_old_damage_stays_updated_and_repeats_its_advice() {
+    let world = damaged_before_update();
+    fs::write(world.fixture.root.join("update-magic-context"), []).unwrap();
+    let after = world.update(Keeps::Backup, |plan, mut backend| {
+        let report = execute_upgrade(plan, &mut backend).unwrap();
+        assert!(report
+            .evidence
+            .iter()
+            .any(|entry| entry.target.label() == "ck-mc" && entry.stage == "post-verification"));
+        assert!(backend.lines.printed.contains(&format!(
+            "Agent Foundational Toolkit is updated. It says: {DAMAGED_SENTENCE}"
+        )));
+    });
+    assert!(!after.has_old_program());
+    assert!(after.root.join("stop-aft").exists());
+    assert_eq!(
+        fs::read(after.data("state.db")).unwrap(),
+        b"not a SQLite database"
+    );
+    let update = crate::window::update::UpdateMetadata::read(&after.record().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        update.damaged_stores["aft"],
+        BTreeSet::from(["state.db".into()])
+    );
+}
+
+#[test]
+fn reporting_database_damage_over_a_whole_store_does_not_save_the_update() {
+    let mut world = World::new();
+    world.new_health(says_damaged(true));
+    let after = world.update(Keeps::Backup, |plan, mut backend| {
+        let target = tests::upgrade_target("ck-aft");
+        let failure = execute_upgrade(&without_restart_wait(plan), &mut backend).unwrap_err();
+        assert_eq!(failure.stage, "post-verification");
+        assert_eq!(failure.target, target);
+    });
+    assert!(after.has_old_program());
+    assert_eq!(after.state(), "running");
+}
+
+#[test]
+fn a_healthy_part_needs_no_database_reads_beyond_the_existing_backup_checks() {
+    use super::super::store_snapshot::SQLITE_READS;
+
+    for (keeps, format, counts) in [
+        (Keeps::Backup, 2, (2, 2)),
+        (Keeps::Backup, 1, (0, 0)),
+        (Keeps::NoBackup, 2, (0, 0)),
+    ] {
+        let mut world = World::new();
+        world.declared_stores(json!({"state.db": format}));
+        world.new_health(json!({"status": "ok"}));
+        SQLITE_READS.set((0, 0));
+        let after = world.update(keeps, successful_refresh);
+        assert!(!after.has_old_program());
+        assert_eq!(SQLITE_READS.get(), counts, "{keeps:?}, format {format}");
+    }
+}
+
+#[test]
+fn an_uncopied_store_needs_both_damage_and_the_modules_diagnosis() {
+    for (keeps, declared, damaged, cause) in [
+        (Keeps::Backup, json!({"state.db": 1}), true, true),
+        (Keeps::Backup, json!({"state.db": 1}), false, true),
+        (Keeps::Backup, json!({"state.db": 1}), true, false),
+        (Keeps::Backup, json!({"fresh.db": 1}), true, true),
+        (Keeps::NoBackup, json!({"state.db": 2}), true, true),
+        (Keeps::NoBackup, json!({"state.db": 2}), false, true),
+    ] {
+        let mut world = World::new();
+        world.declared_stores(declared);
+        world.new_health(says_damaged(cause));
+        if damaged {
+            fs::write(world.store(""), b"already damaged").unwrap();
+        }
+        let accepted = damaged && cause;
+        let after = world.update(keeps, |plan, mut backend| {
+            let no_wait = without_restart_wait(plan);
+            let result = execute_upgrade(if accepted { plan } else { &no_wait }, &mut backend);
+            assert_eq!(
+                result.is_ok(),
+                accepted,
+                "{keeps:?} {damaged} {cause}: {result:?}"
+            );
+        });
+        if accepted {
+            assert!(!after.has_old_program());
+            let update = crate::window::update::UpdateMetadata::read(&after.record().unwrap())
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                update.damaged_stores_after_start["aft"],
+                BTreeSet::from(["state.db".into()])
+            );
+            assert!(update.damaged_stores.is_empty());
+        }
+    }
+}
+
+#[test]
+fn without_proof_that_writers_stopped_only_the_damaged_part_is_skipped() {
+    let mut world = damaged_before_update();
+    world
+        .fixture
+        .backend
+        .set_supervised_modules(BTreeSet::from(["magic-context".into()]));
+    fs::write(world.fixture.root.join("update-magic-context"), []).unwrap();
+    let after = world.update(Keeps::Backup, |plan, mut backend| {
+        let report = execute_upgrade(plan, &mut backend).unwrap_err().report;
+        assert!(
+            report.evidence.iter().any(|entry| {
+                entry.target.label() == "ck-aft"
+                    && entry.detail.contains("Start CortexKit, then update again.")
+            }),
+            "{report:?}"
+        );
+        assert!(report
+            .evidence
+            .iter()
+            .any(|entry| entry.target.label() == "ck-mc" && entry.stage == "post-verification"));
+    });
+    assert!(after.has_old_program());
+    assert_eq!(
+        fs::read(after.data("state.db")).unwrap(),
+        b"not a SQLite database"
+    );
+}
+
+#[test]
+fn a_damaged_store_is_copied_raw_and_undo_restores_its_exact_files() {
+    use crate::window::journal::{Action, Floor, SnapshotTransfer};
+
+    // Released ck doesn't know the raw marker and denies unknown store fields.
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+    enum ReleasedAction {
+        Store {
+            #[serde(rename = "snapshot_sha256")]
+            _sha: String,
+            #[serde(rename = "snapshot_transfer")]
+            _transfer: SnapshotTransfer,
+            #[serde(rename = "floors")]
+            _floors: Vec<Floor>,
+        },
+    }
+
+    for (wal, journal) in [
+        (Some(&b"old WAL"[..]), None),
+        (None, Some(&b"\0old journal"[..])),
+    ] {
+        let world = damaged_before_update();
+        let members = [
+            ("", Some(&b"not a SQLite database"[..])),
+            ("-wal", wal),
+            ("-journal", journal),
+            ("-shm", None),
+        ];
+        for (suffix, bytes) in members {
+            if let Some(bytes) = bytes {
+                fs::write(world.store(suffix), bytes).unwrap();
+            }
+        }
+        let after = world.update(Keeps::Backup, |plan, mut backend| {
+            if journal.is_some() {
+                // Leave the install transaction open just after the program was
+                // placed, before the refresh or health poll ran.
+                let target = tests::upgrade_target("ck-aft");
+                backend.create_rollback_copy(target).unwrap();
+                backend.replace_destination(target).unwrap();
+            } else {
+                successful_refresh(plan, backend);
+            }
+        });
+        if journal.is_some() {
+            assert!(after.is_unfinished());
+            after.recover();
+        }
+        let record = after.record().unwrap();
+        let [(copy, _)]: [(PathBuf, u64); 1] = selected_copies(&record).try_into().unwrap();
+        let windows = Windows::at(after.root.path(), None).unwrap();
+        let snapshot = windows
+            .snapshot(record.file_name().unwrap().to_str().unwrap())
+            .unwrap();
+        let action = snapshot
+            .steps
+            .iter()
+            .find_map(|step| match &step.step.action {
+                action @ Action::Store {
+                    damaged: Some(_), ..
+                } => Some(action),
+                _ => None,
+            })
+            .expect("damaged snapshot is marked");
+        let mut raw = serde_json::to_value(action).unwrap();
+        let refused = serde_json::from_value::<ReleasedAction>(raw.clone())
+            .err()
+            .unwrap();
+        assert!(
+            refused.to_string().contains("unknown field `damaged`"),
+            "{refused}"
+        );
+        raw.as_object_mut().unwrap().remove("damaged");
+        serde_json::from_value::<ReleasedAction>(raw).unwrap();
+
+        for (suffix, bytes) in members {
+            assert_eq!(
+                fs::read(copy.with_file_name(format!("snapshot{suffix}")))
+                    .ok()
+                    .as_deref(),
+                bytes
+            );
+            fs::write(
+                after.data(&format!("state.db{suffix}")),
+                b"different bytes since the update",
+            )
+            .unwrap();
+        }
+        if let Some(wal) = wal {
+            let saved = copy.with_file_name("snapshot-wal");
+            fs::write(&saved, b"changed copy of the WAL").unwrap();
+            let refused = windows.undo_with_test_stack();
+            assert_ne!(refused.outcome, crate::window::RevertOutcome::Reverted);
+            assert!(
+                refused.human().contains("expected sha256"),
+                "{}",
+                refused.human()
+            );
+            assert!(!after.has_old_program());
+            fs::write(saved, wal).unwrap();
+        }
+        let undone = windows.undo_with_test_stack();
+        assert_eq!(
+            undone.outcome,
+            crate::window::RevertOutcome::Reverted,
+            "{}",
+            undone.human()
+        );
+        assert!(after.has_old_program());
+        for (suffix, bytes) in members {
+            assert_eq!(
+                fs::read(after.data(&format!("state.db{suffix}")))
+                    .ok()
+                    .as_deref(),
+                bytes,
+                "{suffix}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_uncopied_store_is_probed_only_at_the_first_failing_report() {
+    let mut world = World::new();
+    world.declared_stores(json!({"state.db": 1}));
+    world.new_health(says_damaged(true));
+    world.update(Keeps::Backup, |_, mut backend| {
+        let target = tests::upgrade_target("ck-aft");
+        backend.create_rollback_copy(target).unwrap();
+        backend.replace_destination(target).unwrap();
+        backend.initiate_module_restart(target).unwrap();
+        let mut settling = health::Settling::default();
+        assert!(!backend
+            .module_restarted(target, Duration::ZERO, &mut settling)
+            .unwrap());
+        let store = backend
+            .inventory
+            .manifest()
+            .parent()
+            .unwrap()
+            .join("data/cortexkit/aft/state.db");
+        fs::write(store, b"damaged since the first report").unwrap();
+        assert!(!backend
+            .module_restarted(target, Duration::ZERO, &mut settling)
+            .unwrap());
+        backend.close_upgrade_journal(true).unwrap();
+    });
 }
 
 #[test]

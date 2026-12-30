@@ -256,6 +256,7 @@ pub(super) fn materialize(
                     snapshot_sha256,
                     snapshot_transfer,
                     floors,
+                    damaged: None,
                 },
                 Some(module),
                 None,

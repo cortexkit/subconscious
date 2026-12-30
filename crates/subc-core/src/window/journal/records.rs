@@ -92,10 +92,35 @@ pub enum Action {
         snapshot_sha256: String,
         snapshot_transfer: SnapshotTransfer,
         floors: Vec<Floor>,
+        // An older reader rejects this field rather than restoring just the main file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        damaged: Option<RawSidecars>,
     },
     Activation {
         before: Activation,
     },
+}
+
+/// Digests of the files saved alongside a damaged database. Unlike shared
+/// memory, these files hold data that belongs with the main file.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawSidecars {
+    #[serde(deserialize_with = "required_option")]
+    pub wal: Option<String>,
+    #[serde(deserialize_with = "required_option")]
+    pub journal: Option<String>,
+}
+
+impl RawSidecars {
+    pub(crate) fn members(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        [
+            ("-wal", self.wal.as_deref()),
+            ("-journal", self.journal.as_deref()),
+        ]
+        .into_iter()
+        .filter_map(|(suffix, digest)| Some((suffix, digest?)))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -245,10 +270,14 @@ impl Step {
             Action::Store {
                 snapshot_sha256,
                 floors,
+                damaged,
                 ..
             } => {
                 self.module.is_some()
                     && digest(snapshot_sha256)
+                    && damaged
+                        .as_ref()
+                        .is_none_or(|raw| raw.members().all(|(_, sha)| digest(sha)))
                     && floors.iter().all(valid_floor)
                     && floors
                         .iter()

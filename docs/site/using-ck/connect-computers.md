@@ -91,6 +91,24 @@ You can name this computer or a paired computer. Your computer asks you to appro
 
 When the move is done, `ck` lists any computers that were offline. Those finish when they reconnect.
 
+## Which devices may approve here
+
+A paired phone or computer can answer CortexKit's questions for this computer once you allow it. To see the list, run:
+
+```sh
+ck config approvers
+```
+
+| The list says | What it means |
+| --- | --- |
+| may approve | Its answers count on this computer. |
+| waits for your permission | It asked, and its answers don't count yet. |
+| may not approve | You removed it. Its answers don't count. |
+
+To allow a device, run `ck config approvers allow <name>`. You verify that it's you on this computer. To take one off, run `ck config approvers remove <name>`; that asks nothing. You can allow a removed device again later. If two devices have the same name, use the ID from the list.
+
+If you lose a device, remove it here first. Then remove it from your account.
+
 ## Windows: message hub still in the Roaming folder
 
 Older Windows releases kept the message bus store in Roaming. If it is still

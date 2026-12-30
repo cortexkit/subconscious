@@ -1651,7 +1651,8 @@ async fn recovery_word_fixture(stop_during_import: bool, pending_import: bool) {
     let index = serve_signed_index(|base| setup_index(base, None));
     let key_id = "12".repeat(16);
     let status = json!({"recovery_key_id":null,"recovery_change_pending":false,
-        "fleet_recovery_key_id":key_id,"fleet_recovery_key_conflict":false});
+        "fleet_recovery_key_id":key_id,"fleet_recovery_key_conflict":false,
+        "recovery_transfer_supported":true});
     let auth = fixture.data_home.join("cortexkit/bin/ck-auth");
     let fallback = fixture.tools.join("fixture-vault-auth");
     fs::rename(&auth, &fallback).unwrap();
@@ -1805,6 +1806,9 @@ esac
             .iter()
             .all(|value| !value.to_string().contains(phrase)));
     }
+    assert!(lines.iter().all(|value| !value
+        .to_string()
+        .contains("Get it from your other computer")));
     daemon.assert_complete().await;
     tokio::time::timeout(TIMEOUT, control)
         .await

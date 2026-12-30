@@ -11,11 +11,11 @@ use subc_protocol::{Frame, FrameType};
 use subc_transport::{connection_file as cf, read_frame, write_frame};
 use tokio::net::UnixListener;
 
-#[path = "rules.rs"]
-mod rules;
 #[cfg(target_os = "linux")]
 #[path = "removal.rs"]
 mod removal;
+#[path = "rules.rs"]
+mod rules;
 
 const FIXTURE: &str = "CK_CONNECT_TEST_SERVICE";
 const BEFORE: &str = r#"{"packages":["npm:@cortexkit/pi-magic-context"],"preserved":true}"#;
@@ -81,7 +81,7 @@ impl Rig {
 
     fn command(&self) -> Command {
         let home = self.root.path();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_ck-under-test"));
+        let mut command = Command::new(&self.ck_program);
         command
             .env_clear()
             .env("HOME", home)

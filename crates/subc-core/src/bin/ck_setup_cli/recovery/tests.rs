@@ -942,9 +942,9 @@ fn stream_summary_is_one_actionable_recovery_note() {
 fn import_question_screen_golden() {
     use ratatui::{buffer::Buffer, layout::Rect};
 
-    let panel = || {
+    let panel = |status: &Status| {
         let view = ck_ui::setup::SetupView {
-            question: Some(import_question()),
+            question: Some(import_question(status.recovery_transfer_supported)),
             ..Default::default()
         };
         let mut frame = Buffer::empty(Rect::new(0, 0, 136, 24));
@@ -964,11 +964,23 @@ fn import_question_screen_golden() {
             .collect::<Vec<_>>()
             .join("\n")
     };
+    let unchanged = concat!(
+        "Your other computer keeps a recovery key. Bring it to this computer now?\n",
+        "❯ Type the 24 words\nUse the password-protected file\nNot now",
+    );
+    assert_eq!(panel(&serde_json::from_str(SAMPLE).unwrap()), unchanged);
+    let mut sample: Value = serde_json::from_str(SAMPLE).unwrap();
+    sample["recovery_transfer_supported"] = json!(false);
     assert_eq!(
-        panel(),
+        panel(&serde_json::from_value(sample.clone()).unwrap()),
+        unchanged
+    );
+    sample["recovery_transfer_supported"] = json!(true);
+    assert_eq!(
+        panel(&serde_json::from_value(sample).unwrap()),
         concat!(
             "Your other computer keeps a recovery key. Bring it to this computer now?\n",
-            "❯ Type the 24 words\nUse the password-protected file\nNot now",
-        )
+            "❯ Get it from your other computer\nType the 24 words\nUse the password-protected file\nNot now",
+        ),
     );
 }

@@ -2,6 +2,7 @@
 
 ## 0.52.39
 
+- `ConfigStatus.pending_settings_card_code`: why changed settings wait without a card, as a code.
 - `ApproverRow.state` can be `removed`.
 - Add the client wire types for `approver.list` and `approver.decide`.
 

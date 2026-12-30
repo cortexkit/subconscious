@@ -2115,6 +2115,8 @@ only named by `config.status`, see [below](#a-projects-file-that-waits).
   can't approve is also left out. `pending_settings_card_reason` says then what is needed:
   `approve this change in Alfonso on this computer`, or
   `too many changes for the phone card` for one module with more than 64 changes.
+  `pending_settings_card_code` has the same as a code (from daemon 0.83.1):
+  `only_this_computer`, `too_many_changes`, or `no_approving_device` for the case below.
 - **Without a device that can take the card** (`no approving device to send the card to`),
   the service keeps the plan for this computer. `pending_plan` in the rows of
   `config.modules` and `config.watch` names it, `config.plan_get` returns it with

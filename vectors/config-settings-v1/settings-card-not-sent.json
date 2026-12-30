@@ -1,0 +1,14 @@
+[
+  {
+    "pending_settings_card_code": "no_approving_device",
+    "pending_settings_card_reason": "no approving device to send the card to"
+  },
+  {
+    "pending_settings_card_code": "only_this_computer",
+    "pending_settings_card_reason": "approve this change in Alfonso on this computer"
+  },
+  {
+    "pending_settings_card_code": "too_many_changes",
+    "pending_settings_card_reason": "too many changes for the phone card"
+  }
+]

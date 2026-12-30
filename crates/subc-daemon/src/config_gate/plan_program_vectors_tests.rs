@@ -164,6 +164,16 @@ async fn record(case: &str) -> (Value, Option<Value>) {
             .iter()
             .any(|v| v["path"] == "subc.jsonc"));
     }
+    if matches!(case, "options-changed" | "switched-off") {
+        // No program row: the file is the approved one. The plan covers it all the same.
+        assert!(own.get(&own_key).is_none());
+        let program = rig.root().join("tools/weather");
+        let approved = std::fs::read(&program).unwrap();
+        write_program(&program, "replaced after plan");
+        rig.apply(&reply, true, Some("config_changed_since_review"))
+            .await;
+        std::fs::write(&program, approved).unwrap();
+    }
     let stale = if case == "added" {
         write_program(&rig.root().join("tools/weather"), "replaced after plan");
         Some(

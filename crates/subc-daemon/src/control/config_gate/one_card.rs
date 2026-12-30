@@ -6,6 +6,7 @@
 //! answer ends it. What a "no" does to the files is up to the plan.
 
 use super::*;
+use crate::config_gate::no_card;
 use crate::config_gate::runtime::{
     RuntimeOwner, SettingsCardResult as Decision, SettingsEvent as Event, SettingsFiles,
     SettingsHistory, SettingsReviewResult as Review,
@@ -38,9 +39,6 @@ const ASKED_HERE_RETRY: Duration = Duration::from_secs(30);
 pub(super) const STARTUP_GRACE: Duration = Duration::from_secs(90);
 // The phone's ConfigPlanCard decoder refuses plans with more than 64 changes.
 const PHONE_CARD_MAX_CHANGES: usize = 64;
-const PHONE_CARD_TOO_LARGE: &str = "too many changes for the phone card";
-pub(super) const NO_APPROVING_DEVICE: &str = "no approving device to send the card to";
-pub(super) const ON_THIS_COMPUTER: &str = "approve this change in Alfonso on this computer";
 /// Its own settings decide who may approve, so no paired device approves them.
 pub(super) const SURFACE_MODULE: &str = "callosum";
 /// How long the surface may take to end a withdrawn request, so that another one
@@ -538,7 +536,7 @@ impl OneCard {
             }
         };
         if card.covered.iter().all(|path| first.contains(path)) {
-            self.end_covered(card, Decision::WaitForDesktop(ON_THIS_COMPUTER));
+            self.end_covered(card, Decision::WaitForDesktop(no_card::ON_THIS_COMPUTER));
             return;
         }
         self.end_covered(card, Decision::Held);
@@ -580,7 +578,7 @@ impl OneCard {
         let (next, never, wait) = share_out(shares.into_values().collect(), taken);
         for (paths, review) in [
             (next, Review::Ready),
-            (never, Review::WaitForDesktop(PHONE_CARD_TOO_LARGE)),
+            (never, Review::WaitForDesktop(no_card::TOO_LARGE)),
             (wait, Review::Held),
         ] {
             self.history.each(

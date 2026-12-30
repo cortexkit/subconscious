@@ -1897,6 +1897,10 @@ async fn config_pending_settings_phone_only_waits_for_a_device_without_prompting
         waiting.pending_settings_card_reason.as_deref(),
         Some("no approving device to send the card to")
     );
+    assert_eq!(
+        waiting.pending_settings_card_code.as_deref(),
+        Some("no_approving_device")
+    );
     assert!(waiting.pending_settings_card.is_none());
     assert!(fixture.frames.try_recv().is_err());
     assert_eq!(presence.0.load(Ordering::Relaxed), 0);

@@ -11,6 +11,9 @@ use subc_protocol::{Frame, FrameType};
 use subc_transport::{connection_file as cf, read_frame, write_frame};
 use tokio::net::UnixListener;
 
+#[path = "rules.rs"]
+mod rules;
+
 const FIXTURE: &str = "CK_CONNECT_TEST_SERVICE";
 const BEFORE: &str = r#"{"packages":["npm:@cortexkit/pi-magic-context"],"preserved":true}"#;
 const PRIVATE: &str = "private-folder-or-chat-text";
@@ -21,6 +24,7 @@ const CHECK_MESSAGE: &str =
 struct Rig {
     root: tempfile::TempDir,
     service: Child,
+    ck_program: PathBuf,
 }
 
 impl Rig {
@@ -36,7 +40,11 @@ impl Rig {
             .stdin(Stdio::null())
             .spawn()
             .unwrap();
-        let rig = Self { root, service };
+        let rig = Self {
+            root,
+            service,
+            ck_program: PathBuf::from(env!("CARGO_BIN_EXE_ck-under-test")),
+        };
         let started = Instant::now();
         while !rig.connection().exists() {
             assert!(
@@ -53,19 +61,24 @@ impl Rig {
     }
 
     fn ck(&self, args: &[&str]) -> Output {
+        self.ck_with_output(args, true)
+    }
+
+    fn ck_with_output(&self, args: &[&str], json: bool) -> Output {
         let home = self.root.path();
-        let output = Command::new(env!("CARGO_BIN_EXE_ck-under-test"))
+        let mut command = Command::new(&self.ck_program);
+        command
             .env_clear()
             .env("HOME", home)
             .env("XDG_DATA_HOME", home)
             .env("XDG_CONFIG_HOME", home)
             .arg("--subc")
             .arg(self.connection())
-            .arg("connect")
-            .arg("--json")
-            .args(args)
-            .output()
-            .unwrap();
+            .arg("connect");
+        if json {
+            command.arg("--json");
+        }
+        let output = command.args(args).output().unwrap();
         assert!(!String::from_utf8_lossy(&output.stdout).contains(PRIVATE));
         assert!(!String::from_utf8_lossy(&output.stderr).contains(PRIVATE));
         output
@@ -278,11 +291,20 @@ async fn serve(
     )
     .await
     .unwrap();
+    let mut late = None;
     while let Ok(Some(frame)) = read_frame(&mut socket).await {
         if frame.header.ty == FrameType::Goodbye {
             continue;
         }
         assert_eq!(frame.header.ty, FrameType::Request);
+        if let Some(late) = late.take() {
+            // Only a new request on the original connection can cause the
+            // client to read the outstanding response before its own answer.
+            fs::write(root.join("reused-expired-socket"), b"yes").unwrap();
+            if write_frame(&mut socket, &late).await.is_err() {
+                return;
+            }
+        }
         let request: Value = serde_json::from_slice(&frame.body).unwrap();
         let control = frame.header.channel == 0;
         let (kind, body) = if control && request["op"] == "route.open" {
@@ -329,6 +351,7 @@ async fn serve(
                         method,
                         &request["params"],
                         &fail_method,
+                        &mode,
                     )
                 };
                 if first_fault && mode == "lost" {
@@ -338,23 +361,47 @@ async fn serve(
                     tokio::time::sleep(Duration::from_secs(15)).await;
                     return;
                 }
+                if first_fault && mode == "late_reply" {
+                    late = Some(reply_frame(
+                        &frame,
+                        result.0,
+                        serde_json::to_vec(&result.1).unwrap(),
+                    ));
+                    // This error frame is in sync on the wire, but cannot be
+                    // decoded as a refusal. The actual reply is still outstanding.
+                    if write_frame(
+                        &mut socket,
+                        &reply_frame(&frame, FrameType::Error, b"null".to_vec()),
+                    )
+                    .await
+                    .is_err()
+                    {
+                        return;
+                    }
+                    continue;
+                }
                 result
             }
         };
-        let reply = Frame::build_with_version(
-            frame.header.ver,
-            kind,
-            frame.header.flags,
-            frame.header.channel,
-            frame.header.epoch,
-            frame.header.corr,
-            serde_json::to_vec(&body).unwrap(),
-        )
-        .unwrap();
+        let reply = reply_frame(&frame, kind, serde_json::to_vec(&body).unwrap());
         if write_frame(&mut socket, &reply).await.is_err() {
             return;
         }
     }
+}
+
+fn reply_frame(request: &Frame, kind: FrameType, body: Vec<u8>) -> Frame {
+    let header = &request.header;
+    Frame::build_with_version(
+        header.ver,
+        kind,
+        header.flags,
+        header.channel,
+        header.epoch,
+        header.corr,
+        body,
+    )
+    .unwrap()
 }
 
 fn make_control_reply(
@@ -364,6 +411,20 @@ fn make_control_reply(
     body: &Value,
 ) -> (FrameType, Value) {
     let cfg = root.join("cortexkit");
+    if let Some(modules) = rules::fixture_modules(root) {
+        let response = match op {
+            "config.status" => {
+                json!({"op":op,"status":{"approval":{"on":false},"declaration_pending":{"magic-context":{}}}})
+            }
+            "config.modules" => {
+                json!({"op":op,"stamped":true,"modules":modules.into_iter().map(|module_id| json!({
+                "module_id":module_id, "gated":false, "status":"active", "approved_generation":0,"active_generation":0,
+            })).collect::<Vec<_>>()})
+            }
+            _ => panic!("unexpected settings control request {op}"),
+        };
+        return (FrameType::Response, response);
+    }
     let response = match op {
         "config.status" => {
             json!({"op":op,"status":{"approval":{"on":true},"declaration_pending":{"magic-context":{}}}})
@@ -397,6 +458,7 @@ fn make_reply(
     method: &str,
     params: &Value,
     fail_method: &str,
+    mode: &str,
 ) -> (FrameType, Value) {
     let result = match method {
         "personal.apps" => json!({"apps":[{
@@ -412,8 +474,14 @@ fn make_reply(
         "app_move.settings" if fail_method == "config.apply" => {
             json!({"report":{"settings":{},"choices":{"apps":[],"projects":[]},"nightly":[]}})
         }
-        "app_move.settings" => json!({"report":null}),
+        "app_move.settings" => rules::fixture_report(root, params["move_id"].is_string()),
+        "embedding_today" if mode == "late_reply" => {
+            json!({"backend":"off", "indexed":{"done":3,"total":7}})
+        }
         "embedding_today" => json!({"backend":"off"}),
+        "semantic_today" if mode == "late_reply" => {
+            json!({"backend":"off", "indexed":{"done":9,"total":9}})
+        }
         "app_move.report" => {
             json!({"left":[{"kind":"chat","reason":"not_in_app","name":PRIVATE,"folder":PRIVATE,"count":1}]})
         }

@@ -141,6 +141,8 @@ pub enum KeyListReadError {
 pub struct BootstrapConfig {
     pub(crate) prompt_words: Option<Arc<dyn crate::prompt_words::PromptWords>>,
     key_list_source: Option<Arc<dyn KeyListSource>>,
+    #[cfg(target_os = "linux")]
+    logind_bus: crate::session_end::Bus,
     #[cfg(feature = "test-support")]
     shutdown_intent_window: Duration,
     pub operator_queue_wait: Duration,
@@ -324,6 +326,8 @@ impl BootstrapConfig {
         Self {
             key_list_source: None,
             prompt_words: None,
+            #[cfg(target_os = "linux")]
+            logind_bus: Default::default(),
             #[cfg(feature = "test-support")]
             shutdown_intent_window: Duration::from_secs(120),
             connection_file_path: connection_file_path.into(),
@@ -1097,6 +1101,8 @@ async fn run_with_config_inner(
     let reserved_capabilities = config.reserved_capabilities.clone();
     let watchdog_config = config.watchdog_config.clone();
     let cgroup_placement_config = config.cgroup_placement.clone();
+    #[cfg(target_os = "linux")]
+    let logind_bus = config.logind_bus.clone();
     let capture_logs_dir = config.capture_logs_dir.clone();
     let terminal_journal_path = config.terminal_journal_path.clone();
     let privacy_trampoline = config.privacy_trampoline.clone();
@@ -1221,6 +1227,8 @@ async fn run_with_config_inner(
                 test_operator_app_harness,
                 #[cfg(target_os = "linux")]
                 cgroup_placement,
+                #[cfg(target_os = "linux")]
+                logind_bus,
             )
             .await
         }
@@ -1456,11 +1464,14 @@ async fn serve_bound_daemon(
     #[cfg(feature = "test-support")] shutdown_intent_window: Duration,
     #[cfg(feature = "test-support")] test_operator_app_harness: Option<Arc<str>>,
     #[cfg(target_os = "linux")] cgroup_placement: Option<subc_cgroup::Placement>,
+    #[cfg(target_os = "linux")] logind_bus: crate::session_end::Bus,
 ) -> Result<(), BootstrapError> {
     let _stall_witness = crate::stall_witness::Witness::start_if_daemon_logging();
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(BootstrapError::Signal)?;
+    #[cfg(target_os = "linux")]
+    let mut logind = AbortOnDrop::new(tokio::spawn(logind_bus.wait()));
     // Windows has no SIGTERM. Ctrl-C is a different event, not an equivalent
     // service-stop contract, so this shutdown handler is intentionally Unix-only.
     #[cfg(windows)]
@@ -2195,7 +2206,11 @@ async fn serve_bound_daemon(
 
     #[cfg(unix)]
     {
-        tokio::select! {
+        #[cfg(target_os = "linux")]
+        let session_end = async { logind.join().await.ok() };
+        #[cfg(not(target_os = "linux"))]
+        let session_end = std::future::pending::<Option<std::os::fd::OwnedFd>>();
+        let inhibitor = tokio::select! {
             result = serve_task.join() => {
                 if let Some(checks) = running_checks {
                     checks.shutdown().await;
@@ -2204,8 +2219,12 @@ async fn serve_bound_daemon(
                 let _ = timeout(Duration::from_secs(1), registry.catalog_flush()).await;
                 return result.map_err(BootstrapError::ServeJoin)?.map_err(BootstrapError::Serve);
             }
-            _ = terminate.recv() => {}
-        }
+            _ = terminate.recv() => None,
+            Some(fd) = session_end => {
+                info!("daemon shutting down: logind announced computer shutdown");
+                Some(fd)
+            }
+        };
         if let Some(checks) = running_checks {
             checks.shutdown().await;
         }
@@ -2281,6 +2300,10 @@ async fn serve_bound_daemon(
             );
         }
         let _ = timeout(Duration::from_secs(1), registry.catalog_flush()).await;
+        if inhibitor.is_some() {
+            info!("daemon exiting: shutdown complete");
+            return Ok(());
+        }
         info!("daemon exiting: SIGTERM shutdown complete");
         Ok(())
     }
@@ -3439,6 +3462,10 @@ impl Error for BootstrapError {
 #[cfg(all(test, feature = "test-support", unix))]
 #[path = "bootstrap_recovery_tests.rs"]
 mod recovery_tests;
+
+#[cfg(all(test, feature = "test-support", target_os = "linux"))]
+#[path = "session_end/tests.rs"]
+mod session_end_tests;
 
 #[cfg(all(
     test,

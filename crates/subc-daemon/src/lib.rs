@@ -103,6 +103,8 @@ pub mod router;
 mod run_dir_lock;
 mod scopes;
 pub mod server;
+#[cfg(target_os = "linux")]
+mod session_end;
 pub(crate) mod spawn_authority;
 mod stall_witness;
 pub mod stderr_tail;

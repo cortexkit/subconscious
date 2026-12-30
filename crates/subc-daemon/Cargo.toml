@@ -92,7 +92,11 @@ tokio = { version = "1", features = ["fs", "net", "rt-multi-thread", "macros", "
 tracing = "0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+async-io = "2"
+async-trait = "0.1"
+futures-lite = "2"
 subc-cgroup = { path = "../subc-cgroup", version = "0.1.12" }
+zbus = { version = "5", default-features = false, features = ["async-io"] }
 
 [target.'cfg(windows)'.dependencies]
 rlimit = "0.11"
@@ -118,6 +122,9 @@ sha2 = { version = "0.10", features = ["asm"] }
 # already in the tree via subc-transport. The net feature checks inherited
 # TCP listeners before resuming an in-place upgrade.
 rustix = { version = "1", default-features = false, features = ["event", "process", "fs", "net", "system"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1", default-features = false, features = ["pipe"] }
 
 [dev-dependencies]
 subc-os = { path = "../subc-os", version = "0.1.105", features = ["test-support"] }

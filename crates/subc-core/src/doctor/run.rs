@@ -1080,7 +1080,7 @@ fn online(
         .then(|| {
             let daemon = daemon.clone();
             launch_rpc(limits.rpc, move |deadline| {
-                module_checks::missing_hub(daemon.as_ref(), deadline)
+                module_checks::hub_finding(daemon.as_ref(), deadline)
             })
         });
     let log_files = LogFileReads::start(

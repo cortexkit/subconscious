@@ -252,6 +252,9 @@ pub(crate) trait DoctorDaemon: Send + Sync + 'static {
         Ok(Vec::new())
     }
     fn callosum_devices(&self, deadline: Instant) -> RpcResult<serde_json::Value>;
+    fn hub_reconcile_status(&self, _deadline: Instant) -> RpcResult<serde_json::Value> {
+        Err(RpcError::Failed("unsupported".into()))
+    }
     fn terminals(&self, module: &str, deadline: Instant) -> RpcResult<TerminalHistory>;
     fn stderr_tail(
         &self,
@@ -821,6 +824,26 @@ impl DoctorDaemon for SystemDaemon {
                         &serde_json::json!({"method": setup::callosum::DEVICES_READ, "params": {}}),
                     )
                     .expect("the Callosum request encodes"),
+                    CallOptions {
+                        timeout: deadline.saturating_duration_since(Instant::now()),
+                        ..CallOptions::default()
+                    },
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            serde_json::from_slice(&reply).map_err(|error| error.to_string())
+        })
+    }
+
+    fn hub_reconcile_status(&self, deadline: Instant) -> RpcResult<serde_json::Value> {
+        self.request(deadline, move |consumer| async move {
+            let reply = consumer
+                .call(
+                    RouteTarget::ManagementSurface {
+                        module_id: "entorhinal".into(),
+                    },
+                    BindIdentity::new("ck", "doctor"),
+                    br#"{"method":"hub.reconcile_status","params":{}}"#.to_vec(),
                     CallOptions {
                         timeout: deadline.saturating_duration_since(Instant::now()),
                         ..CallOptions::default()

@@ -6,5 +6,5 @@
 {"schema":"ck.hub.join.event/v1","seq":6,"type":"prompt_end"}
 {"phase":"connecting","schema":"ck.hub.join.event/v1","seq":7,"text":"Connecting to Studio.","type":"phase"}
 {"phase":"reading_report","schema":"ck.hub.join.event/v1","seq":8,"text":"Finding out what comes along.","type":"phase"}
-{"causes":[{"code":"lists_parted","group":"update","module":"ck","started":"yes"}],"changed":true,"code":"lists_parted","next":"Nothing is lost, but this version of CortexKit can't join them again.","retry":false,"schema":"ck.hub.join.event/v1","sentence":"This computer and your other computers changed their shared lists of Fonsos and projects separately.","seq":9,"type":"failed"}
+{"causes":[{"code":"lists_parted","group":"update","module":"ck","started":"yes"}],"changed":true,"code":"lists_parted","next":"Update Fonsos and Projects, then try again.","retry":true,"schema":"ck.hub.join.event/v1","sentence":"This computer and your other computers changed their shared lists of Fonsos and projects separately.","seq":9,"type":"failed"}
 {"exit_code":1,"schema":"ck.hub.join.event/v1","seq":10,"type":"end"}

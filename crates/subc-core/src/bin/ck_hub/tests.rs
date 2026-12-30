@@ -4,6 +4,7 @@ use super::*;
 
 mod join;
 mod join_stream;
+mod split;
 
 const LOCAL: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const PEER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -27,6 +28,15 @@ impl ModuleCalls for Calls {
         method: &str,
         params: Value,
     ) -> Result<Value, CallFailure> {
+        // The recordings for ordinary joins predate split-list reconciliation.
+        if method == super::split::STATUS && self.0.front().is_none_or(|call| call.method != method)
+        {
+            return Err(CallFailure::Refused(super::ErrorBody {
+                code: "unknown_method".into(),
+                message: "Operation is not supported".into(),
+                detail: None,
+            }));
+        }
         let call = self
             .0
             .pop_front()
@@ -47,6 +57,18 @@ impl ModuleCalls for Calls {
     async fn provides(&mut self, module: &str, capability: &str) -> bool {
         let params = json!({"capability": capability});
         self.call(module, "provides", params).await.unwrap() == true
+    }
+
+    async fn remove_computer(&mut self, fingerprint: &str, stream: bool) -> Result<i32, CkError> {
+        let reply = self
+            .call(
+                "callosum",
+                "devices remove",
+                json!({"fingerprint": fingerprint, "stream": stream}),
+            )
+            .await
+            .unwrap();
+        Ok(i32::try_from(reply["exit_code"].as_i64().unwrap()).unwrap())
     }
 
     async fn read_within(
@@ -694,13 +716,15 @@ async fn a_move_that_waits_for_a_join_says_how_to_go_back() {
     );
 }
 
-const PARTED_STUDIO: &str = "Studio and your other computers changed their shared lists separately. Nothing is lost, but this version of CortexKit can't join them again.";
+const PARTED_STUDIO: &str =
+    "Its shared list split from the main computer's. Look at it with: ck hub join Desk";
 
 /// Agents and Projects stops for several causes and names none. Only while it still has the
 /// records of another hub than the one it is connected to did both sides go on separately.
 #[tokio::test]
 async fn status_says_in_words_that_the_shared_lists_were_changed_separately() {
-    let parted = "This computer and your other computers changed their shared lists separately. Nothing is lost, but this version of CortexKit can't join them again.";
+    let parted =
+        "Its shared list split from the main computer's. Look at it with: ck hub join Studio";
     let stopped = "needs attention: fenced";
     let not_held = {
         let mut registry = registry(Some(OLD), "fenced");
@@ -719,9 +743,6 @@ async fn status_says_in_words_that_the_shared_lists_were_changed_separately() {
             let mut calls = Calls::default();
             calls.roster(peer_hub(), "away");
             calls.sample(false, bus(Some(NEW), link), registry.clone());
-            if state == parted {
-                calls.can_leave_hub(false);
-            }
             let (result, out, _) = calls.run(Action::Status, json).await;
             result.unwrap();
             if json {
@@ -743,7 +764,25 @@ async fn status_says_in_words_that_the_shared_lists_were_changed_separately() {
 }
 
 #[tokio::test]
-async fn status_suggests_cancelling_a_local_waiting_or_refused_join_when_supported() {
+async fn status_reports_split_even_when_the_main_computer_did_not_change() {
+    let mut calls = Calls::default();
+    calls.roster(peer_hub(), "away");
+    calls.sample(false, bus(Some(NEW), "ok"), registry(Some(NEW), "fenced"));
+    calls.expect(
+        REGISTRY,
+        super::split::STATUS,
+        json!({}),
+        Ok(json!({"result":{"state":"pending_review"}})),
+    );
+    let (result, out, _) = calls.run(Action::Status, false).await;
+    result.unwrap();
+    assert!(out.contains(
+        "Its shared list split from the main computer's. Look at it with: ck hub join Studio"
+    ));
+}
+
+#[tokio::test]
+async fn status_suggests_cancelling_a_waiting_join_but_reviewing_split_lists() {
     for (state, expected_state) in [
         ("join_pending", "join_pending"),
         ("fenced", "needs_attention"),
@@ -752,7 +791,9 @@ async fn status_suggests_cancelling_a_local_waiting_or_refused_join_when_support
             let mut calls = Calls::default();
             calls.roster(peer_hub(), "established");
             calls.both_sample(bus(Some(NEW), "ok"), registry(Some(OLD), state));
-            calls.can_leave_hub(supported);
+            if state == "join_pending" {
+                calls.can_leave_hub(supported);
+            }
             let (result, out, err) = calls.run(Action::Status, true).await;
             result.unwrap();
             let document: Value = serde_json::from_str(&out).unwrap();
@@ -763,7 +804,17 @@ async fn status_suggests_cancelling_a_local_waiting_or_refused_join_when_support
                     .as_str()
                     .is_some_and(|text| text.contains("`ck hub join --cancel`"))
             };
-            assert_eq!(has_hint(&rows[0]), supported, "{state}");
+            assert_eq!(
+                has_hint(&rows[0]),
+                supported && state == "join_pending",
+                "{state}"
+            );
+            if state == "fenced" {
+                assert!(rows[0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("ck hub join Studio"));
+            }
             assert!(!has_hint(&rows[1]), "{state}");
             assert!(err.is_empty());
         }

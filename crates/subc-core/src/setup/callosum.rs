@@ -52,3 +52,21 @@ pub fn has_other_computer(body: &Value) -> Result<bool, &'static str> {
     }
     Ok(false)
 }
+
+#[doc(hidden)]
+pub fn split_list_remedy(name: Option<&str>) -> String {
+    // The suggestion can be pasted into a shell. Only insert a name verbatim
+    // when it is safe in both Unix shells and Windows consoles.
+    let safe = name.filter(|name| {
+        !name.starts_with('-')
+            && !name.trim().is_empty()
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b" -_.".contains(&byte))
+    });
+    match safe {
+        Some(name) if name.contains(' ') => format!("ck hub join \"{name}\""),
+        Some(name) => format!("ck hub join {name}"),
+        None => "ck hub join <main computer>".into(),
+    }
+}

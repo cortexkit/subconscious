@@ -2,6 +2,7 @@
 
 ## 0.25.67
 
+- `ck hub join` lets you review and rejoin shared lists that split from your main computer's. It keeps a copy of the old list and leaves permissions paused while other computers report. Use `ck hub join --resume-permissions` to review the risk and resume sooner on this computer.
 - If this shell cannot open the Credential Vault on a Mac, `ck upgrade` stops before replacing anything and tells you where to run it.
 - After a partly completed update, a retry that only finishes setup still offers undo for the parts installed in the first run, while their backup is available. If the retry makes a separate backup, undo covers that run first.
 - `ck upgrade --check` and `ck app open` can fetch a fresh signed release list when the kept copy is damaged.

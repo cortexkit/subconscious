@@ -74,7 +74,10 @@ definitions! {
     JOIN_RECORD_REFUSED, "join_record_refused", OTHER, "The other fleet would not accept a record from this computer. Send a problem report.";
     JOIN_RESIDENCE_UNKNOWN, "join_residence_unknown", WAIT, "This computer has not confirmed where its Fonsos run. Wait a moment and try again.";
     JOIN_UNCONFIRMED, "join_unconfirmed", CONNECTION, "The join could not be confirmed. Check hub status before trying again.";
-    LISTS_PARTED, "lists_parted", UPDATE, "The shared lists changed separately after a common beginning. Nothing is lost, but this version cannot join them.", [COMPUTER];
+    LISTS_PARTED, "lists_parted", UPDATE, "The shared lists changed separately. Review the differences before joining them again.", [COMPUTER];
+    SPLIT_REPORT_CHANGED, "split_report_changed", WAIT, "The shared lists changed again while you reviewed them. Look at the new lists before joining.";
+    SPLIT_BLOCKED, "split_blocked", SETTINGS, "The shared lists cannot be joined until the changes in the way are resolved.";
+    PERMISSION_RECOVERY_UNAVAILABLE, "permission_recovery_unavailable", UPDATE, "Connected Devices could not help recover permissions. Check that it is up to date.";
     MOVE_WAITS_FOR_JOIN, "move_waits_for_join", SETTINGS, "The move cannot finish because the new main computer does not know the computers belong together. You can move back.", [COMPUTER];
     MOVE_WAIT_EXPIRED, "move_wait_expired", WAIT, "The hub move is still going on after the wait ended. Check hub status for progress.";
     NEEDS_PAIRING_AGAIN, "needs_pairing_again", CONNECTION, "This computer was removed from the account and came back. Pair it again to reconnect.", [COMPUTER];

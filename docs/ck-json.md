@@ -371,6 +371,8 @@ Before the link has been confirmed, `hub_id` is null. The completed result
 lists changed IDs; a Fonso (your long-lived AI partner) ID appears only if the Fonso was merged into the
 fleet's Fonso.
 
+If the lists split from the selected main computer's, `--json` and the non-interactive `ckni` executable read the preview under `split` and exit 1 without choosing or applying it. See the `split` event below for the preview fields.
+
 ### `ck.hub.join.event/v1`
 
 ```text
@@ -405,9 +407,10 @@ and name no command and no module ID.
 | `start` | `version` (of `ck`) and `computer`, the name of the other computer. With `--resume`, that is the computer that this one has chosen, or null. |
 | `before` | What this computer has of its own, read on this computer alone, before anything changes: `empty` and `items`. Not with `--resume`. |
 | `phase` | `phase` and `text`, when a step begins. A phase can repeat. |
-| `question` | `kind` is `confirm_join` or `confirm_report`. The choices are "Join" and "Not now". |
+| `question` | `kind` is `confirm_join`, `confirm_report`, `confirm_split` or `remove_again`. See below. |
 | `prompt`, `prompt_end` | The step can ask "Verify it's you" on this computer. The question may not come, depending on the settings of this computer. The `text` of the phase before says who asks. |
 | `report` | What the join does, once it is known. See below. |
+| `split` | The preview when this computer and its current main computer have different shared lists. |
 | `stopping` | `changed`, as for `failed`. An `end` with exit code 130 follows. |
 
 Just before `end` stands one line that says how it ended:
@@ -425,6 +428,44 @@ Just before `end` stands one line that says how it ended:
 `changed` is false only when it is certain that this computer still uses the main
 computer it used before. When it is true, this computer uses the other one already
 or may do so, and its own projects and Fonsos wait. `--resume` goes on from there.
+
+**Split lists (samples v1.1).** A named join to the main computer that is already
+selected may go straight to `split`, without `before` or a change of main
+computer. The preview has `cause` (`lists_parted` or `hub_log_gap`), `text`,
+`blockers` (sentences), `keep`, `removals`, `not_kept`, `review`, `added`,
+`added_more`, `permissions_note` and `offline` (computer names). Each row has
+`item` (the entry ID), `kind`, `name`, `action`, `from`, `renamed_to`, `choices`
+and `default`. Missing names and unavailable defaults are null. `review` is
+for changes whose category this version doesn't recognize and has no `default` member. A `remove_again`
+question names the computer that needs removing. A successful removal prompts
+another preview; a failed removal ends with its exit code. Any other blocker
+ends the join without applying the preview.
+
+`confirm_split` follows the preview. To confirm, send `choice: 0` with an optional
+`choices` object keyed by `item`, for example:
+
+```json
+{"type":"answer","id":1,"choice":0,"choices":{"00000000000000000000000000000005":"leave"}}
+```
+
+Use only choices offered by the row: `keep`, `leave` or `apply_again`. A missing
+required choice (including a removal or `review` row), unoffered choice, unknown
+item or an index array is `bad_command`; the question remains open. `choice: 1`
+and `choice: null` leave the lists as they were. `--yes-if-empty` never answers
+`confirm_split`. If the lists change before applying, the next `split` has
+`changed: true` and shows only new and changed rows, with `withdrawn` listing
+entry IDs that are no longer in the preview; the next question's
+`retained` object names the choices kept for identical rows. A second such
+change ends with `split_report_changed`.
+
+The reconciliation phases are `comparing_lists`, `joining_lists`, and
+`waiting_permissions`; progress can include `done` and `total`. `--resume` or a
+named join follows an accepted reconciliation without asking again. Its `done`
+has `result: "joined_again"`, `backup_path`, and `permissions: "on"` or
+`"paused"`. `"paused"` includes `offline` and still exits 0. `stopping` can also
+say that the work continues. Other split failures include `split_blocked` and
+`permission_recovery_unavailable`. The failure `lists_parted` means Fonsos and
+Projects needs an update and sets `retry: true`.
 
 **`before`.** Each item has `kind` and `count`, and most have `names`, at most 20.
 `count` can be larger than the number of names. New kinds can come later.

@@ -56,9 +56,6 @@ const TRY_AGAIN: &str = "Wait a moment, then try again.";
 const UP_TO_DATE: &str =
     "Check that CortexKit is up to date on all your computers, then try again.";
 const REPORT_IT: &str = "Send a problem report, so that we can help.";
-/// What `ck hub status` and a join say after the name of a computer whose shared lists went
-/// apart from those of the others. No command or setting helps here, so it names none.
-pub(super) const PARTED: &str = "and your other computers changed their shared lists separately. Nothing is lost, but this version of CortexKit can't join them again.";
 /// The join itself says where it stands, so a second start is always safe.
 const GOES_ON: &str = "Wait a moment, then try again. It goes on where it stopped.";
 
@@ -383,11 +380,118 @@ pub(super) fn report_timeout(name: &str) -> Refusal {
 /// both wrote to it while they were apart. A new start comes to the same end.
 pub(super) fn lists_parted() -> Stop {
     refused(
-        message(format!("Not joined: this computer {PARTED}")),
-        never(
+        message("Not joined: this computer and your other computers changed their shared lists separately. Update Fonsos and Projects, then try again."),
+        later(
             "lists_parted",
             "This computer and your other computers changed their shared lists of Fonsos and projects separately.",
-            "Nothing is lost, but this version of CortexKit can't join them again.",
+            "Update Fonsos and Projects, then try again.",
+        ),
+    )
+}
+
+pub(super) fn split_unread() -> Stop {
+    refused(
+        message("Could not check the shared lists. Wait a moment, then try again."),
+        report_unreadable(),
+    )
+}
+
+pub(super) fn split_needs_terminal() -> Stop {
+    refused(
+        message("Joining split lists needs a terminal. Nothing was changed."),
+        report_unreadable(),
+    )
+}
+
+pub(super) fn split_retry() -> Stop {
+    refused(
+        message("The shared lists need to be reviewed. Run `ck hub join` with the name of your main computer."),
+        later("split_blocked", "The shared lists need to be reviewed.", "Try again with your main computer."),
+    )
+}
+
+pub(super) fn split_report_changed() -> Stop {
+    let sentence = "The lists changed again. Look at the new lists before joining.";
+    refused(
+        message(sentence),
+        later(
+            "split_report_changed",
+            sentence,
+            "Try again and review the new lists.",
+        ),
+    )
+}
+
+pub(super) fn split_blocked(sentence: &str, kind: &str) -> Stop {
+    let sentence = super::super::terminal_safe_string(sentence);
+    let terminal = if kind == "open_moves_or_archives" {
+        sentence.clone()
+    } else {
+        format!("{sentence} Nothing was changed. Ask for help with: ck doctor --issue")
+    };
+    let next = if kind == "open_moves_or_archives" {
+        TRY_AGAIN
+    } else {
+        REPORT_IT
+    };
+    refused(message(terminal), later("split_blocked", sentence, next))
+}
+
+pub(super) fn split_remove_unavailable(name: &str) -> Stop {
+    let name = super::super::terminal_safe_string(name);
+    refused(
+        message(format!(
+            "Could not select \"{name}\" safely. Check `ck callosum devices`, then try again."
+        )),
+        later(
+            "split_blocked",
+            format!("Could not select \"{name}\" safely."),
+            "Check your list of computers, then try again.",
+        ),
+    )
+}
+
+pub(super) fn split_remove_exit(exit_code: i32) -> Stop {
+    split_remove_failed(CkError::RenderedExit { exit_code })
+}
+
+pub(super) fn split_remove_failed(error: CkError) -> Stop {
+    refused(
+        error,
+        later(
+            "split_blocked",
+            "The computer wasn't removed again.",
+            "Check your list of computers, then try again.",
+        ),
+    )
+}
+
+pub(super) fn split_failed() -> Stop {
+    refused(
+        message("The lists could not be joined. Ask for help with: ck doctor --issue"),
+        never("split_blocked", "The lists could not be joined.", REPORT_IT),
+    )
+}
+
+pub(super) fn split_status_lost() -> Stop {
+    refused(
+        message("Could not check the join. Run `ck hub join` again to see where it stands."),
+        status_unread(),
+    )
+}
+
+pub(super) fn split_interrupted() -> Stop {
+    refused(CkError::RenderedExit { exit_code: 130 }, status_unread())
+}
+
+pub(super) fn permission_recovery_unavailable() -> Stop {
+    let sentence = "Permission recovery needs a newer version of Connected Devices.";
+    refused(
+        message(format!("{sentence} Update it, then try again.")),
+        later(
+            "permission_recovery_unavailable",
+            sentence,
+            "Update Connected Devices, then try again.",
         ),
     )
 }

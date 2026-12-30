@@ -84,7 +84,9 @@ pub(crate) fn json_form(command: &Command) -> JsonForm {
         Command::Hub(action) => match action {
             ck_hub::Action::Status => JsonForm::Schema("ck.hub.status/v1"),
             ck_hub::Action::Move { .. } => JsonForm::Schema("ck.hub.move/v1"),
-            ck_hub::Action::Join { .. } => JsonForm::Schema("ck.hub.join/v1"),
+            ck_hub::Action::Join { .. } | ck_hub::Action::ResumePermissions => {
+                JsonForm::Schema("ck.hub.join/v1")
+            }
             ck_hub::Action::CancelJoin => JsonForm::Schema("ck.hub.join.cancel/v1"),
         },
         Command::Quota { .. } => JsonForm::Schema("ck.quota/v1"),

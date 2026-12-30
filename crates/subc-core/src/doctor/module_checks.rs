@@ -286,13 +286,21 @@ pub(super) fn is_held_computer(finding: &Finding) -> bool {
     [COMPUTER_COPIED, COMPUTER_REPLACED, COMPUTER_NEEDS_SIGN_IN].contains(&finding.id.as_str())
 }
 
-pub(super) fn missing_hub(
+pub(super) fn hub_finding(
     daemon: &dyn DoctorDaemon,
     deadline: Instant,
 ) -> RpcResult<Option<Finding>> {
     let body = daemon.callosum_devices(deadline)?;
-    if callosum::hub(&body) != Ok(Hub::Missing) {
-        return Ok(None);
+    match callosum::hub(&body) {
+        Ok(Hub::Missing) => (),
+        Ok(Hub::Other) => {
+            return Ok(daemon
+                .hub_reconcile_status(deadline)
+                .ok()
+                .filter(|reply| reply["result"]["state"] == "pending_review")
+                .map(|_| split_list(&body)));
+        }
+        _ => return Ok(None),
     }
     let paired = callosum::has_other_computer(&body).ok();
     let remedy = match paired {
@@ -309,6 +317,28 @@ pub(super) fn missing_hub(
         format!("No hub on this computer yet. Shared rooms, Fonso locations, and memory sharing are waiting for a hub. Run {remedy}."),
         json!({"other_computer_paired": paired, "remedy": remedy}),
     ).for_module(callosum::MODULE)))
+}
+
+fn split_list(roster: &Value) -> Finding {
+    let roster = roster.get("result").unwrap_or(roster);
+    let fingerprint = roster["hub"]["fingerprint"].as_str();
+    let name = roster["devices"]
+        .as_array()
+        .and_then(|devices| {
+            devices
+                .iter()
+                .find(|row| fingerprint.is_some() && row["fingerprint"].as_str() == fingerprint)
+        })
+        .and_then(|row| row["name"].as_str());
+    let remedy = callosum::split_list_remedy(name);
+    Finding::new(
+        "module.shared_list_split",
+        Layer::Module,
+        Severity::Warning,
+        format!("Its shared list split from the main computer's. Look at it with: {remedy}"),
+        json!({"remedy": remedy}),
+    )
+    .for_module("entorhinal")
 }
 
 pub(super) fn collect_modules(

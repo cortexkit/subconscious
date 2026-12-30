@@ -28,12 +28,13 @@ mod before;
 mod join;
 mod refusal;
 mod roaming_help;
+mod split;
 mod status;
 pub(super) mod stream;
 #[cfg(test)]
 mod tests;
 
-pub(super) const HELP: &str = "ck hub — move, join or inspect the message-bus hub\n\nUsage:\n  ck hub move <computer> [--wait <minutes>] [--json]\n  ck hub join <computer> [--json]\n  ck hub join --cancel [--json]\n  ck hub join <computer> --stream [--yes-if-empty]\n  ck hub join --stream --resume\n  ck hub status [--json]\n  ck hub help windows-roaming\n\nUse a computer name or fingerprint. Connected Devices asks you to approve the hub change.\nRun join on the computer giving up its hub, then review the report before confirming.\n--cancel stops a pending join and brings back this computer's own message hub on supported versions.\nWith --stream, join prints one JSON object a line for a program and reads the answers from stdin.\n--yes-if-empty doesn't ask if this computer has nothing of its own; --resume goes on with a join.\nThe CLI waits for move progress for 15 minutes by default; the move continues after it exits.";
+pub(super) const HELP: &str = "ck hub — move, join or inspect the message-bus hub\n\nUsage:\n  ck hub move <computer> [--wait <minutes>] [--json]\n  ck hub join <computer> [--json]\n  ck hub join --cancel [--json]\n  ck hub join --resume-permissions [--json]\n  ck hub join <computer> --stream [--yes-if-empty]\n  ck hub join --stream --resume\n  ck hub status [--json]\n  ck hub help windows-roaming\n\nUse a computer name or fingerprint. Connected Devices asks you to approve the hub change.\nRun join on the computer giving up its hub, then review the report before confirming.\n--cancel stops a pending join and brings back this computer's own message hub on supported versions.\n--resume-permissions reviews computers that have not reported and asks before resuming here.\nWith --stream, join prints one JSON object a line for a program and reads the answers from stdin.\n--yes-if-empty doesn't ask if this computer has nothing of its own; --resume goes on with a join.\nThe CLI waits for move progress for 15 minutes by default; the move continues after it exits.";
 
 /// How `ck setup join` starts the join after a pairing that it has just made. It is in
 /// no help text, because Connected Devices leaves its question out only right then.
@@ -66,6 +67,7 @@ pub(super) enum Action {
         after_pairing: bool,
     },
     CancelJoin,
+    ResumePermissions,
     Status,
 }
 
@@ -91,6 +93,9 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
     };
     let action = match tail {
         [verb] if verb == "status" => Action::Status,
+        [verb, flag] if verb == "join" && flag == "--resume-permissions" => {
+            Action::ResumePermissions
+        }
         [verb, flag] if verb == "join" && flag == "--cancel" => Action::CancelJoin,
         [verb, flag, option] if verb == "join" && flag == "--cancel" && option == "--verbose" => {
             Action::CancelJoin
@@ -166,6 +171,10 @@ trait ModuleCalls {
     /// Whether `module` declares `capability` in `capabilities.provides`.
     async fn provides(&mut self, module: &str, capability: &str) -> bool;
 
+    async fn remove_computer(&mut self, _fingerprint: &str, _stream: bool) -> Result<i32, CkError> {
+        Err(message("Run `ck callosum devices` to remove the computer."))
+    }
+
     /// Reads something that can be left out. It takes at most `limit`, and an
     /// answer that comes later disturbs no other request.
     async fn read_within(
@@ -187,7 +196,13 @@ impl ModuleCalls for CkClient {
         let route = open_hub_route(self, module).await?;
         let timeout = if matches!(
             method,
-            HUB_SET | HUB_MOVE | HUB_LEAVE | join::APPLY | join::CANCEL
+            HUB_SET
+                | HUB_MOVE
+                | HUB_LEAVE
+                | join::APPLY
+                | join::CANCEL
+                | split::APPLY
+                | split::OVERRIDE
         ) {
             CONTROL_RESPONSE_TIMEOUT + response_budget::operator()
         } else {
@@ -215,6 +230,10 @@ impl ModuleCalls for CkClient {
                 .filter_map(|entry| entry.capabilities)
                 .any(|declared| declared.provides.iter().any(|name| name == capability))
         })
+    }
+
+    async fn remove_computer(&mut self, fingerprint: &str, stream: bool) -> Result<i32, CkError> {
+        split::remove_computer(&self.path, fingerprint, stream).await
     }
 
     async fn read_within(
@@ -395,6 +414,17 @@ async fn run_with(
     out: &mut impl Write,
     err: &mut impl Write,
 ) -> Result<(), CkError> {
+    if matches!(action, Action::ResumePermissions) {
+        return split::resume_permissions(
+            calls,
+            Output {
+                json_output,
+                out,
+                err,
+            },
+        )
+        .await;
+    }
     if matches!(action, Action::CancelJoin) {
         let can_leave = calls.provides(callosum::MODULE, HUB_LEAVE_CAPABILITY).await;
         let output = Output {

@@ -344,6 +344,26 @@ fn files_that_hold_nothing_new_need_no_question() {
 }
 
 #[test]
+fn new_versions_that_looked_at_the_approved_settings_need_no_question() {
+    let looked = json!({"module_id": "aft", "path": "reviewed_program", "old": "a", "new": "b"});
+    let with = |rows: Value| {
+        let mut exchange = plan(json!({}));
+        exchange.2["view"]["plan"]["changeset"]["policy_changes"] = rows;
+        exchange
+    };
+    // The script ends here: Setup doesn't ask the service to apply this plan.
+    assert_eq!(approve(vec![with(json!([looked]))]), Approval::Nothing);
+    // Beside them, a change that a person decides about still counts.
+    let file = json!({"path": "subc.jsonc", "old": "a", "new": "b"});
+    assert_eq!(
+        approve(vec![with(json!([looked, file])), applied()]),
+        Approval::Approved {
+            restart_required: false
+        }
+    );
+}
+
+#[test]
 fn a_module_that_is_off_and_has_nothing_to_do_with_the_step_holds_nothing_up() {
     let entries = json!({"aft": {}});
     assert_eq!(

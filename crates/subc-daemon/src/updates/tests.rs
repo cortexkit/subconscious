@@ -193,6 +193,43 @@ fn a_lagging_subscriber_drains_four_ordered_changes_then_reopens_at_the_current_
     );
 }
 
+#[test]
+fn notes_alone_change_the_update_watch_and_are_passed_through_status() {
+    let report: Value = serde_json::from_str(include_str!(
+        "../../../../vectors/updates-v1/ck-changelogs.json"
+    ))
+    .unwrap();
+    let status: Value = serde_json::from_str(include_str!(
+        "../../../../vectors/updates-v1/daemon-changelogs.json"
+    ))
+    .unwrap();
+    let updates = Updates::new(None, None, || 12);
+    let mut before = report.clone();
+    before["updates"][2]["changelog"]["entries"][0]["notes"] =
+        json!("Previously recorded changes.");
+    let publish = |wire| {
+        let report = serde_json::from_value(wire).unwrap();
+        updates
+            .state
+            .lock()
+            .unwrap()
+            .publish(UpdatesStatus::new(Some(report), false));
+    };
+    publish(before);
+    let (opening, mut watch) = updates.subscribe();
+    publish(report);
+    let change = watch
+        .try_recv()
+        .expect("a changelog-only change must be published");
+    assert_eq!(
+        opening.report.as_ref().unwrap().plan_digest,
+        change.report.as_ref().unwrap().plan_digest
+    );
+    assert_ne!(opening, change);
+    assert_eq!(serde_json::to_value(&*change).unwrap(), status);
+    assert_eq!(serde_json::to_value(updates.snapshot()).unwrap(), status);
+}
+
 fn future_report(unavailable: bool) -> Value {
     let mut report = json!({
         "schema": "ck.upgrade.check/v1",

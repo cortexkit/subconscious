@@ -1,6 +1,6 @@
 [package]
 name = "ck-nats-server"
-version = "0.1.37"
+version = "0.1.38"
 edition = "2021"
 license = "MIT"
 description = "Supervised owner of the ck-nats-engine local server."
@@ -12,7 +12,7 @@ cortexkit-doctor = { version = "0.7.8", default-features = false }
 cortexkit-store-types = "0.2.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-subc-client-rs = { path = "../subc-client-rs", version = "0.52.47" }
+subc-client-rs = { path = "../subc-client-rs", version = "0.52.48" }
 subc-os = { path = "../subc-os", version = "0.1.103" }
 subc-protocol = { path = "../subc-protocol", version = "0.40.30" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "io-util", "time", "sync"] }

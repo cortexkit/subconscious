@@ -136,6 +136,22 @@ fn doctor_stream_vectors_check() {
                 "CortexKit binaries are installed",
                 json!({"binaries":{"ck":"1.0.0"}}),
             ),
+            Finding::sample_observation(
+                "account.password_missing",
+                Layer::Service,
+                S::Info,
+                "ck",
+                "This computer can't ask \"Verify it's you\" yet, so it can't approve changes.",
+                json!({"state":"password_missing", "reason":null, "command":"sudo passwd ada"}),
+            ),
+            Finding::sample_observation(
+                "service.operator_prompt",
+                Layer::Service,
+                S::Info,
+                "ck",
+                "This computer can't ask \"Verify it's you\" yet, so it can't approve changes.",
+                json!({"state":"setup_required", "reason":"rule_missing", "command":"ck setup operator-prompt"}),
+            ),
         ],
         vec![
             Module("crashed", M::Crashed, vec![]),
@@ -236,6 +252,27 @@ fn doctor_stream_vectors_check() {
                 ),
             ],
         )],
+    );
+
+    let mut damaged = observation("store.damaged", S::Error, "The store is damaged");
+    damaged.detail = Some(
+        "The store can't be read, so nothing in it can be used.\nIf you have no backup, move it aside. The vault then starts with an empty one."
+            .into(),
+    );
+    damaged.commands = [
+        "ck module stop vault",
+        "mv ~/.local/share/cortexkit/vault/store.db ~/.local/share/cortexkit/vault/store.db.damaged",
+        "ck module start vault",
+    ]
+    .map(String::from)
+    .to_vec();
+    sample(
+        &mut suite,
+        "module-advice",
+        None,
+        1,
+        vec![],
+        vec![Module("vault", M::Findings, vec![damaged])],
     );
 
     std::fs::write(&from_file, b"{}").unwrap();

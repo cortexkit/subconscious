@@ -20,7 +20,11 @@ use subc_daemon::daemon_config;
 use super::{host::Local, program, Refusal};
 use crate::{machine::vault, secret::Secret};
 
+const CONNECTION_FILE: &str = "SUBC_CONNECTION_FILE";
 const MAX_BYTES: usize = 4096;
+/// The vault answers within 60 seconds. Ending its helper in the same moment would
+/// lose an answer that is on its way.
+const HELPER_LIMIT: Duration = Duration::from_secs(65);
 const WORDS: usize = 24;
 const QUESTION: &str = "Type the 24 words of your recovery key. They aren't shown while you type.";
 const WRONG: &str = "That isn't your account's recovery key. Check the 24 words and try again.";
@@ -59,6 +63,15 @@ fn refusal(code: &str) -> Refusal {
         "recovery_not_set_up" => {
             "This account has no recovery key, so its backup can't be opened from here."
         }
+        "recovery_other_key" => {
+            "This is a valid recovery key, but not the one for this account's backups. Keep it, and look for the other one."
+        }
+        "recovery_uses_old_code" => {
+            "This account's backups still open with your old recovery code, not with the 24 words. They can't be brought back this way."
+        }
+        "recovery_incomplete" => {
+            "The recovery copy of this account lacks a key, so its backup can't be opened from here. Other words don't help."
+        }
         "recovery_unreachable" => {
             "CortexKit's account service can't be reached now. Try again later."
         }
@@ -91,6 +104,10 @@ enum Code {
     NeedsSignIn,
     VaultLocked,
     RecoveryNotSetUp,
+    RecoveryOtherKey,
+    #[serde(rename = "recovery_uses_old_code")]
+    NowOutdated,
+    RecoveryIncomplete,
     RecoveryUnreachable,
     RecoveryUnavailable,
 }
@@ -126,6 +143,17 @@ fn submit(program: &Path, env: &[(String, String)], words: Secret, limit: Durati
         (1, ResultWord::Refused, Some(Code::RecoveryNotSetUp)) => {
             Reply::Refused("recovery_not_set_up")
         }
+        // Right words for something else. Asking again as after wrong ones would
+        // make the person doubt a key that they must keep.
+        (1, ResultWord::Refused, Some(Code::RecoveryOtherKey)) => {
+            Reply::Refused("recovery_other_key")
+        }
+        (1, ResultWord::Refused, Some(Code::NowOutdated)) => {
+            Reply::Refused("recovery_uses_old_code")
+        }
+        (1, ResultWord::Refused, Some(Code::RecoveryIncomplete)) => {
+            Reply::Refused("recovery_incomplete")
+        }
         (1, ResultWord::Refused, Some(Code::RecoveryUnreachable)) => {
             Reply::Refused("recovery_unreachable")
         }
@@ -140,7 +168,22 @@ async fn vault_for(host: &Local) -> Option<(PathBuf, Vec<(String, String)>)> {
         .modules
         .into_iter()
         .find(|module| module.module_id == "claustrum")?;
-    Some((vault::program_path(&host.root), entry.env))
+    Some((
+        vault::program_path(&host.root),
+        for_service(entry.env, &host.connection)?,
+    ))
+}
+
+/// `env` with the connection file of the service that this command talks to. The
+/// vault's helper looks for no service by itself, so that the 24 words can never go
+/// to the vault of another one.
+pub(super) fn for_service(
+    mut env: Vec<(String, String)>,
+    connection: &Path,
+) -> Option<Vec<(String, String)>> {
+    env.retain(|(name, _)| !name.eq_ignore_ascii_case(CONNECTION_FILE));
+    env.push((CONNECTION_FILE.into(), connection.to_str()?.into()));
+    Some(env)
 }
 
 pub(super) struct Prompt {
@@ -189,11 +232,10 @@ impl Prompt {
                 return Err(self.interrupted().expect("active recovery question"));
             };
             let call = (program.clone(), env.clone());
-            let reply = tokio::task::spawn_blocking(move || {
-                submit(&call.0, &call.1, words, Duration::from_secs(60))
-            })
-            .await
-            .unwrap_or(UNAVAILABLE);
+            let reply =
+                tokio::task::spawn_blocking(move || submit(&call.0, &call.1, words, HELPER_LIMIT))
+                    .await
+                    .unwrap_or(UNAVAILABLE);
             match reply {
                 Reply::Accepted => return Ok(()),
                 Reply::Wrong => eprintln!("{WRONG}"),
@@ -406,7 +448,7 @@ mod tests {
             stdout: String,
         }
         let cases: Vec<Case> = serde_json::from_str(include_str!(
-            "../../tests/fixtures/restore-key-stdin-v1.json"
+            "../../tests/fixtures/restore-key-stdin-v1.1.json"
         ))
         .unwrap();
         let root = tempfile::tempdir().unwrap();
@@ -422,6 +464,10 @@ mod tests {
             ("not_set_up", Reply::Refused("recovery_not_set_up")),
             ("unreachable", Reply::Refused("recovery_unreachable")),
             ("unavailable", UNAVAILABLE),
+            ("other_key", Reply::Refused("recovery_other_key")),
+            ("other_key_with_id", Reply::Refused("recovery_other_key")),
+            ("uses_old_code", Reply::Refused("recovery_uses_old_code")),
+            ("incomplete", Reply::Refused("recovery_incomplete")),
             ("wrong_call", UNAVAILABLE),
         ];
         assert_eq!(cases.len(), expectations.len());
@@ -429,6 +475,44 @@ mod tests {
             assert_eq!(case.case, name);
             assert_eq!(says(&program, &case.stdout, case.exit), expected, "{name}");
         }
+    }
+
+    #[test]
+    fn right_words_for_something_else_are_refused_without_another_try() {
+        let root = tempfile::tempdir().unwrap();
+        let program = helper(
+            root.path(),
+            "/bin/cat >/dev/null; printf '%s' \"$REPLY\"; exit \"$EXIT\"",
+        );
+        let unknown = refusal("anything_else").message;
+        for code in [
+            "recovery_other_key",
+            "recovery_uses_old_code",
+            "recovery_incomplete",
+        ] {
+            let line = format!(r#"{{"result":"refused","code":"{code}","needs_key_id":"k"}}"#);
+            assert_eq!(says(&program, &line, 1), Reply::Refused(code));
+            assert_ne!(
+                refusal(code).message,
+                unknown,
+                "{code} has its own sentence"
+            );
+        }
+    }
+
+    #[test]
+    fn the_helper_gets_the_connection_of_this_service_and_no_other() {
+        let env = vec![
+            ("CK_VAULT".into(), "a".into()),
+            (CONNECTION_FILE.into(), "/other".into()),
+        ];
+        assert_eq!(
+            for_service(env, Path::new("/run/this.json")).unwrap(),
+            [
+                ("CK_VAULT".to_owned(), "a".to_owned()),
+                (CONNECTION_FILE.into(), "/run/this.json".into())
+            ]
+        );
     }
 
     #[test]

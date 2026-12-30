@@ -53,7 +53,7 @@ pub(crate) mod install_lock;
 pub(crate) mod listed_formats;
 mod local_mcp;
 pub(crate) mod macos_version;
-mod messages;
+pub(crate) mod messages;
 pub use install_lock::{InstallHold, BUSY as INSTALLER_BUSY};
 pub(crate) mod inspected_network;
 #[doc(hidden)]
@@ -127,6 +127,7 @@ mod update_first;
 #[doc(hidden)]
 pub use update_first::{row_component as update_row_component, UpdateFirst};
 mod upgrade;
+pub mod upgrade_changelog;
 mod upgrade_check_report;
 #[doc(hidden)]
 pub mod upgrade_service;

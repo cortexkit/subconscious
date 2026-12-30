@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- Read optional release notes declarations and select dated Markdown from versioned notes files.
+
 ## 0.4.0
 
 - **Breaking:** `IndexAsset` has the new optional field `source_url`, a second location of a release archive.

@@ -200,6 +200,12 @@ pub(in crate::setup) fn verify(step: &Step, control: &mut impl Control) -> Resul
     control.matches_process(module, before, after)
 }
 
+pub(in crate::setup) enum SetupStart {
+    Verified,
+    Absent,
+    Conflict(String),
+}
+
 pub(in crate::setup) fn can_replay(
     step: &Step,
     control: &mut impl Control,
@@ -209,6 +215,18 @@ pub(in crate::setup) fn can_replay(
 }
 
 pub(in crate::setup) fn replay(step: &Step, control: &mut impl Control) -> Result<(), String> {
+    if request_activation(step, control)? {
+        wait_verified(step, control)?;
+    }
+    Ok(())
+}
+
+/// Send the start, stop or restart request without waiting for its result.
+/// False means the requested process was already observed.
+pub(in crate::setup) fn request_activation(
+    step: &Step,
+    control: &mut impl Control,
+) -> Result<bool, String> {
     let (module, before, after) = facts(step);
     if !can_replay(step, control)? {
         // The process can move on its own between the write-ahead and this
@@ -217,7 +235,7 @@ pub(in crate::setup) fn replay(step: &Step, control: &mut impl Control) -> Resul
         // the build this step was going to start, the step's goal is met and
         // nothing is left to do; any other change is still refused.
         if verify(step, control)? {
-            return Ok(());
+            return Ok(false);
         }
         return Err(refusal(
             step,
@@ -229,7 +247,7 @@ pub(in crate::setup) fn replay(step: &Step, control: &mut impl Control) -> Resul
         (None, Some(_)) => control.start(module),
         (Some(_), Some(_)) => control.restart(module),
     }?;
-    wait_verified(step, control)
+    Ok(true)
 }
 
 /// Stop `module` for its update and wait until its process has ended, as long as

@@ -59,6 +59,9 @@ definitions! {
     PROGRAMS_CHANGED, "programs_changed", UPDATE, "An installed program no longer matches the one verified when this restore began.";
     RECOVERY_KEY_WRONG, "recovery_key_wrong", PERMISSION, "The recovery key did not open the account's backup.";
     RECOVERY_NOT_SET_UP, "recovery_not_set_up", SETTINGS, "The account has no recovery key, so its backup cannot be opened here.";
+    RECOVERY_INCOMPLETE, "recovery_incomplete", DEFECT, "The recovery copy of the account lacks a key. Another recovery key does not help.";
+    RECOVERY_OTHER_KEY, "recovery_other_key", PERMISSION, "The recovery key is valid, but belongs to something else than this account's backups. The person must keep it.";
+    RECOVERY_USES_OLD_CODE, "recovery_uses_old_code", SETTINGS, "The account's backups still open with the old recovery code, not with the 24 words.";
     RECOVERY_UNAVAILABLE, "recovery_unavailable", OTHER, "The vault could not check the recovery key.";
     RECOVERY_UNREACHABLE, "recovery_unreachable", CONNECTION, "The account service could not be reached to check the recovery key.";
     REMOVE_LOST_COMPUTER, "remove_lost_computer", SIGN_IN, "The backup does not say which computer it came from, so the person may have to remove the old computer from the account.";

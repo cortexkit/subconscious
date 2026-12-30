@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.40
+
+- Update reports carry optional dated Markdown for each release and links to a shared Core notes row: `UpgradeCheckRow::changelog()` and `changelog_in()`.
+
 ## 0.52.39
 
 - On a computer whose place another one took, the sentence points to that other computer, no longer to `ck machine`: the way back is still closed.

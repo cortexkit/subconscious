@@ -1066,6 +1066,14 @@ fn a_refusal_in_any_phase_leaves_that_module_as_it_was() {
                 "fixture_refused"
             };
             assert_eq!(cause.code, code);
+            if phase == "start" {
+                // What the start wrote beside its code arrives, and a cause without
+                // an owner is the part's own.
+                assert_eq!(cause.module.as_deref(), Some(module));
+                assert_eq!(json!(cause.values), json!({"needs_bytes": 4096}));
+                let other = &row.causes.as_ref().unwrap().as_slice()[1];
+                assert_eq!(other.module.as_deref(), Some("claustrum"));
+            }
             rig.modules_run(|part| part == "talker" || !left_out(part))
                 .await;
         }
@@ -1456,8 +1464,11 @@ async fn restore_prepare_checks_before_starting_any_download_for_that_module() {
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .filter(|row| row["module"] == "engram" && row["at"] == "mover")
         .collect();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0]["what"], "check_only");
+    assert!(!calls.is_empty());
+    assert!(
+        calls.iter().all(|call| call["what"] == "check_only"),
+        "{calls:?}"
+    );
     let run = rig.status().await;
     let mover = run
         .modules

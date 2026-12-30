@@ -181,6 +181,57 @@ async fn assert_wire_report(handler: &ControlHandler, report: &Value) {
     handler.cleanup_connection(ctx.connection_id).unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn full_upgrade_notes_report_reaches_status_and_watch() {
+    let _time = ManualTime::new();
+    let fixture = Fixture::new();
+    let handler = ControlHandler::default().with_updates(Arc::clone(&fixture.updates));
+    let mut report = future_report(false);
+    let limit = 1024 * 1024;
+    let initial = "# New\n\n- ".to_owned() + &"a".repeat(16_128);
+    let mut rows: Vec<_> = (0..8)
+        .map(|part| {
+            let entries: Vec<_> = (1..=8).rev().map(|n| json!({
+                "version": format!("1.0.{n}"), "published_at": "2026-12-30T12:15:00Z", "notes": initial,
+            })).collect();
+            json!({
+                "id": format!("part-{part}"), "name": format!("Part {part}"), "from": "1.0.0", "to": "1.0.8",
+                "finish": "module_restart", "notes_url": null, "changelog": {"entries": entries},
+            })
+        })
+        .collect();
+    let notes_bytes = rows
+        .iter()
+        .map(|row| b",\"changelog\":".len() + serde_json::to_vec(&row["changelog"]).unwrap().len())
+        .sum::<usize>();
+    let mut remaining = limit - notes_bytes;
+    for row in &mut rows {
+        for entry in row["changelog"]["entries"].as_array_mut().unwrap() {
+            let count = remaining.min(16 * 1024 - initial.len());
+            entry["notes"] = json!(initial.clone() + &"a".repeat(count));
+            remaining -= count;
+        }
+    }
+    assert_eq!(remaining, 0, "the fixture spends the entire notes budget");
+    report["updates"] = json!(rows);
+    let bytes = serde_json::to_vec(&report).unwrap().len();
+    assert!(bytes > limit && bytes < subc_protocol::MAX_DELIVERED_FRAME_LEN);
+
+    fixture.source(&report);
+    fixture.ck(r#"/bin/cat "$home/source""#);
+    let (_, mut watch) = fixture.updates.subscribe();
+    let checks = fixture.publish();
+    let status = next(&mut watch).await;
+    let received = status.report.as_ref().unwrap();
+    assert_eq!(
+        received.index.reason, None,
+        "the service rejected ck's full report"
+    );
+    assert_eq!(serde_json::to_value(received).unwrap(), report);
+    assert_wire_report(&handler, &report).await;
+    checks.shutdown().await;
+}
+
 fn assert_failure(status: &UpdatesStatus, code: &str, observations: Option<&Value>) {
     assert!(!status.refreshing);
     let report = serde_json::to_value(status.report.as_ref().unwrap()).unwrap();

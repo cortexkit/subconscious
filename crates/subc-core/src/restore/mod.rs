@@ -25,7 +25,7 @@ pub use cli::dispatch;
 use std::{borrow::Cow, collections::BTreeMap, fmt, sync::LazyLock};
 
 use cortexkit_causes::CauseList;
-use serde_json::Value;
+use serde_json::{json, Value};
 use subc_protocol::session::Causes;
 
 use crate::terminal_text::one_line;
@@ -79,6 +79,20 @@ impl Refusal {
         if let Some(causes) = object.and_then(Causes::from_object) {
             self.causes = causes.into_vec();
         }
+        self
+    }
+
+    /// The values and causes that a part gave with its code, in the answer of its
+    /// command or in the file that its start leaves. Causes without an owner are
+    /// the part's own.
+    fn with_the_parts_facts(mut self, values: Option<Value>, causes: Option<&Value>) -> Self {
+        self = self.with_causes_from(Some(&json!({ "causes": causes })));
+        for cause in &mut self.causes {
+            cause.module = cause.module.take().or_else(|| self.module.clone());
+        }
+        self.values = values
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default();
         self
     }
 

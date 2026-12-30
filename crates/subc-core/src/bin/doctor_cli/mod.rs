@@ -419,6 +419,7 @@ pub(super) async fn run(
             plain: plain::Options {
                 running_modules,
                 verbose: options.verbose,
+                columns: terminal_size::terminal_size().map(|(width, _)| width.0.into()),
             },
         },
         report,

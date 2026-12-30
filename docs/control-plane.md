@@ -123,6 +123,7 @@ its id and a title when the service knows it from the release catalog.
 | `part_coming_back` | `wait` | A backup is being brought back, and the part starts again when its data is back. |
 | `part_needs_update` | `update` | The target or a required capability is not provided. While an installed, enabled module that provides the capability isn't registered yet, it's `part_starting`. |
 | `part_not_installed` | `not_found` | The part is unknown here or was removed. |
+| `part_not_working` | `other` | The part is not ready and its current process last reported failing health. |
 | `part_settings_unreadable` | `settings` | The service can't read its record of approved settings, so it starts no part. |
 | `part_starting` | `wait` | The part is starting or is not ready yet. |
 | `part_stopped` | `other` | The part stopped, failed or disappeared while opening the route. |
@@ -309,14 +310,16 @@ The channel-0 `RESPONSE` body is the snapshot itself (no `op` wrapper):
 
 Report fields and the reasons returned by `ck` are defined in the linked
 schema. The daemon relays valid reports with unknown fields and code strings
-intact. If the check process fails, the daemon returns an unavailable report
+intact, including the optional `changelog` (dated Markdown for each version)
+and `changelog_in` on update rows. The same notes go through the status watch.
+Older `ck` reports can omit both. If the check process fails, the daemon returns an unavailable report
 with the following reasons:
 
 | `index.reason.code` | Meaning |
 | --- | --- |
 | `ck_missing` | The installed `ck` executable was not found. |
 | `check_timeout` | The child did not exit and close stdout within the 120-second deadline. |
-| `check_unreadable` | The child could not be run or read, exited nonzero, exceeded 1 MiB of stdout, or did not return exactly one valid report. |
+| `check_unreadable` | The child could not be run or read, exited nonzero, exceeded 2 MiB of stdout, or did not return exactly one valid report. |
 
 For these failures, `checked_at_ms` is the attempt's end, `signed_at_ms` and
 `plan_digest` are null, and `updates` and `held` are empty. `app` and `unmanaged`
@@ -329,8 +332,9 @@ the first channel-0 `STREAM_DATA` frame on the request correlation id contains
 `{"kind":"status","status":{...}}` with the complete captured snapshot. Every
 later status change uses the same body, with no `refresh` field. Capture and
 registration are atomic: the opening includes all earlier changes, and later
-changes arrive in order without coalescing. A client does not need a preceding
-status read.
+changes arrive in order without coalescing. Changed release notes count as a
+status change, even when the update plan digest is unchanged. A client does not
+need a preceding status read.
 
 The per-subscriber queue holds four changes, separate from the opening.
 Publishing never waits for a subscriber's I/O. If a fifth change arrives while
@@ -588,7 +592,14 @@ writes a line to the log.
 
 Direct clients and modules (on their own channel, and on a further connection
 that they opened with a claim) can send `restore.active`, `restore.run {run}` and `restore.formats` on channel 0.
-`restore.active` returns `{op, run?}`. `restore.run` returns
+`restore.active` returns `{op, run?, half_placed}`. `half_placed` lists the modules whose
+data a restore or its undo has begun to replace and not finished, in byte order. It has
+them without a `run` too, for example after a stopped restore, until the module is back or
+as before; a module that is only held, with its data untouched, isn't in it. A module is
+also listed if the service has lost the record of its restore and only the mark of the
+placement is left. If that mark can't be read, the answer is the refusal
+`restore_unavailable`. Backup and Restore leaves the folder of a listed module unread. A
+service before 0.25.68 sends no `half_placed`. `restore.run` returns
 `{op, run, state, confirmed_at_ms?, plan_sha256?, plan?, step?, finished}`, with `step`
 in the form `{module, phase, folder?, undo?, document_sha256?, storage?}`.
 When present, `storage` is the module's `HELLO_ACK` descriptor:
@@ -3695,6 +3706,15 @@ even for an otherwise retryable code. An absent verdict means unknown, including
 when the supervisor's recovery state cannot be read.
 `ck module stop` disables the module until `ck module start`, so callers get the
 refusal at once rather than waiting through the stop.
+
+A registered, supervised module that declares itself not ready keeps the
+`module_warming` code. If the current process last answered `failing`, the
+daemon sends `expected_back: false`. It uses the health `summary` as the
+message if the summary passes the same plain-text and length checks as in
+`supervisor.list`. Otherwise it uses the usual message. No health answer, an
+`ok` answer or a `degraded` answer leaves `expected_back: true`, however long
+the module takes to start. A ready module can still serve routes when it reports
+`failing`.
 
 A module stopped with `supervisor.stop_for_update` (`ck module stop <id>
 --for-update`) is expected back while its update window is open: its refusals

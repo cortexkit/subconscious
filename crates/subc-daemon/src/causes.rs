@@ -70,6 +70,12 @@ pub(crate) const PART_NOT_INSTALLED: Definition = Definition::new(
     "The part is not installed on this computer or was removed. Install it to use it here.",
 )
 .with_values(MODULE);
+pub(crate) const PART_NOT_WORKING: Definition = Definition::new(
+    "part_not_working",
+    Group::OTHER,
+    "{name} can't work right now.",
+)
+.with_values(MODULE);
 pub(crate) const PART_SETTINGS_UNREADABLE: Definition = Definition::new(
     "part_settings_unreadable", Group::SETTINGS,
     "The service cannot read its record of approved settings, so it starts no part. The person can approve the settings again or let CortexKit check itself.",
@@ -262,6 +268,7 @@ pub(crate) mod tests {
                 PART_COMING_BACK,
                 PART_NEEDS_UPDATE,
                 PART_NOT_INSTALLED,
+                PART_NOT_WORKING,
                 PART_SETTINGS_UNREADABLE,
                 PART_STARTING,
                 PART_STOPPED,

@@ -367,3 +367,66 @@ fn setup_stops_waiting_for_a_service_that_systemd_gave_up_on_and_says_why() {
         ]
     );
 }
+
+struct EndedPart(std::time::Instant);
+
+impl Validator for EndedPart {
+    fn run(&mut self, _: &str, _: &[String]) -> Result<validation::ValidationResult, String> {
+        Ok(validation::ValidationResult {
+            success: true,
+            output: r#"{"module":{"state":"restarting","live":false,"restart_count":3,"last_exit_code":7}}"#
+                .into(),
+        })
+    }
+
+    fn settle_pause(&mut self, pause: std::time::Duration) {
+        self.0 += pause;
+    }
+
+    fn now(&self) -> std::time::Instant {
+        self.0
+    }
+}
+
+#[test]
+fn another_process_that_answered_for_a_part_never_counts_as_a_part_that_is_down() {
+    let started = std::time::Instant::now();
+    for (conflicts, kept) in [(0, true), (1, false)] {
+        let mut steps = ComponentSteps {
+            installed_programs: Some(components::InstalledPrograms::none()),
+            ..Default::default()
+        };
+        let mut seen = 0;
+        let result = wait_for_optional_start(
+            Component::Cingulate,
+            &mut steps,
+            started,
+            &mut EndedPart(started),
+            || {
+                seen += 1;
+                Ok(if seen <= conflicts {
+                    activation::SetupStart::Conflict("a different build".into())
+                } else {
+                    activation::SetupStart::Absent
+                })
+            },
+        );
+        assert_eq!(result.is_ok(), kept, "{result:?}");
+        assert_eq!(steps.health_problem.is_some(), kept);
+    }
+}
+
+#[test]
+fn only_parts_that_cortexkit_can_do_without_may_stay_down() {
+    let steps = ComponentSteps {
+        installed_programs: Some(components::InstalledPrograms::none()),
+        ..Default::default()
+    };
+    for part in [Component::Core, Component::Claustrum, Component::Account] {
+        assert!(
+            programs_that_may_stay_down(part, &steps).is_none(),
+            "{part}"
+        );
+    }
+    assert!(programs_that_may_stay_down(Component::Cingulate, &steps).is_some());
+}

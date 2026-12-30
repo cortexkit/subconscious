@@ -425,7 +425,13 @@ pub(crate) const FLOOR_NAME: &str = "format-floor.json";
 /// keeps a finished update waiting for minutes.
 pub(crate) const FLOOR_DEPTH: usize = 4;
 
+/// A folder with more subfolders than this holds one for each chat, job or upload.
+/// Opening them all takes minutes where there's a lot of data, and no floor file
+/// lies in them: a floor speaks for a store, not for one item.
+const FLOOR_MANY: usize = 256;
+
 /// The floor files below `tree`, whose own redirection is the caller's to refuse.
+/// Below `tree` itself, the subfolders of a folder with very many aren't opened.
 /// Symlinks and reparse points aren't followed.
 pub(crate) fn floor_files(tree: &Path) -> Result<Vec<PathBuf>, String> {
     let mut floors = Vec::new();
@@ -437,6 +443,7 @@ pub(crate) fn floor_files(tree: &Path) -> Result<Vec<PathBuf>, String> {
             Err(error) if error.kind() == io::ErrorKind::NotFound && depth > 1 => continue,
             Err(error) => return Err(error_at(&directory, error)),
         };
+        let mut below = Vec::new();
         for entry in entries {
             let entry = entry.map_err(|error| error_at(&directory, error))?;
             // The folder's own listing says what an entry is. Only the few that count are
@@ -444,22 +451,26 @@ pub(crate) fn floor_files(tree: &Path) -> Result<Vec<PathBuf>, String> {
             let path = entry.path();
             let kind = entry.file_type().map_err(|error| error_at(&path, error))?;
             let is_floor = !kind.is_dir() && entry.file_name() == FLOOR_NAME;
-            if !is_floor && !(kind.is_dir() && depth < FLOOR_DEPTH) {
+            if !is_floor {
+                if kind.is_dir() && depth < FLOOR_DEPTH {
+                    below.push(path);
+                }
                 continue;
             }
             let Some(found) = info(&path)? else {
-                if is_floor {
-                    return Err(error_at(&path, "floor file disappeared"));
-                }
-                continue;
+                return Err(error_at(&path, "floor file disappeared"));
             };
-            if is_reparse_point(&found) {
-                continue;
-            }
-            if found.is_dir() {
-                directories.push((path, depth + 1));
-            } else if found.is_file() {
+            if found.is_file() && !is_reparse_point(&found) {
                 floors.push(path);
+            }
+        }
+        if depth > 1 && below.len() > FLOOR_MANY {
+            continue;
+        }
+        for path in below {
+            // Windows' junctions show as folders in a listing.
+            if info(&path)?.is_some_and(|found| found.is_dir() && !is_reparse_point(&found)) {
+                directories.push((path, depth + 1));
             }
         }
     }
@@ -481,6 +492,32 @@ pub(crate) fn floor_paths(tree: &Path) -> Result<Vec<PathBuf>, String> {
 mod floor_tests {
     use super::*;
     use cortexkit_test_support::ScratchDir;
+
+    #[test]
+    fn the_folders_of_very_many_items_are_not_opened() {
+        let root = ScratchDir::new("floor-files-many");
+        let (store, items) = (root.join("store"), root.join("chats"));
+        for i in 0..=FLOOR_MANY {
+            fs::create_dir_all(items.join(format!("item-{i}"))).unwrap();
+        }
+        fs::create_dir_all(&store).unwrap();
+        for folder in [&store, &items, &items.join("item-7")] {
+            fs::write(folder.join(FLOOR_NAME), "{}").unwrap();
+        }
+        let found = floor_paths(&root).unwrap();
+        assert_eq!(
+            found,
+            [items.join(FLOOR_NAME), store.join(FLOOR_NAME)]
+                .map(|path| { path.strip_prefix(&root).unwrap().to_owned() })
+        );
+        // One folder fewer, and all of them are looked through.
+        fs::remove_dir(items.join("item-0")).unwrap();
+        assert_eq!(floor_paths(&root).unwrap().len(), 3);
+        // The data folder itself may hold as many as it likes.
+        assert_eq!(floor_paths(&items).unwrap().len(), 2);
+        fs::create_dir(items.join("item-0")).unwrap();
+        assert_eq!(floor_paths(&items).unwrap().len(), 2);
+    }
 
     #[test]
     fn floors_are_found_four_folders_deep_and_nothing_below_is_opened() {

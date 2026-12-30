@@ -88,6 +88,7 @@ export interface GitHubRelease {
   prerelease: boolean;
   created_at: string;
   published_at: string | null;
+  body?: string | null;
   assets: GitHubAsset[];
 }
 

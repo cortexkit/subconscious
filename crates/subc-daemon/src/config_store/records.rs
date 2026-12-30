@@ -332,6 +332,11 @@ pub struct StoreBody {
     /// they made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_switch: Option<ApprovalSwitch>,
+    /// The system's key store remembered a store whose file was gone, so
+    /// protection may have been on or off here before. Kept, because the next
+    /// write makes the file look like one that never held anything else.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history_lost: bool,
     pub base_revision: u64,
     pub last_generation: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

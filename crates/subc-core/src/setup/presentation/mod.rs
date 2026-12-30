@@ -81,6 +81,10 @@ pub enum PartState {
     Done {
         result: String,
     },
+    InstalledWithProblem {
+        running: bool,
+        sentence: String,
+    },
     Skipped {
         reason: String,
         /// The stream's code for a reason that a reader can act on.
@@ -101,21 +105,66 @@ fn summary_count(
     removing: bool,
 ) -> (usize, usize) {
     if !choosing {
-        let healthy = states
-            .values()
-            .filter(|state| {
-                matches!(state, PartState::Done { result } if !removing || result == REMOVED)
+        let healthy = parts
+            .iter()
+            .filter(|part| {
+                let state = states.get(&part.component);
+                matches!(state, Some(PartState::Done { result }) if !removing || result == REMOVED)
+                    // Model downloads are offered only after the engine has been checked.
+                    || !removing && matches!(state, Some(PartState::ModelDownload { .. }))
             })
             .count();
         return (healthy, parts.len());
     }
     parts
         .iter()
-        .filter(|part| matches!(part.action, "install" | "update" | "remove"))
+        .filter(|part| choice_change(part))
         .fold((0, 0), |(healthy, total), part| {
-            let done = matches!(states.get(&part.component), Some(PartState::Done { .. }));
+            let done = matches!(
+                states.get(&part.component),
+                Some(PartState::Done { .. } | PartState::InstalledWithProblem { .. })
+            );
             (healthy + usize::from(done), total + 1)
         })
+}
+
+fn choice_change(part: &SetupPart) -> bool {
+    matches!(part.action, "install" | "update" | "remove")
+}
+
+fn unsettled_reason(
+    part: &SetupPart,
+    state: Option<&PartState>,
+    choosing: bool,
+) -> Option<&'static str> {
+    if choosing && !choice_change(part) {
+        return None;
+    }
+    match state {
+        None | Some(PartState::Waiting) => Some("Setup did not reach this part."),
+        Some(PartState::Working { .. }) => Some("Setup did not finish this part."),
+        _ => None,
+    }
+}
+
+fn unsettled_part(part: &SetupPart, state: Option<&PartState>, choosing: bool) -> Option<String> {
+    let problem = unsettled_reason(part, state, choosing)?;
+    Some(format!(
+        "{}: {problem} See the log, then try again.",
+        part.name
+    ))
+}
+
+fn incomplete_parts(
+    parts: &[SetupPart],
+    states: &BTreeMap<Component, PartState>,
+    choosing: bool,
+) -> bool {
+    parts.iter().any(|part| {
+        let state = states.get(&part.component);
+        matches!(state, Some(PartState::Failed { .. }))
+            || unsettled_reason(part, state, choosing).is_some()
+    })
 }
 
 pub(super) const REMOVED: &str = "removed";
@@ -146,6 +195,11 @@ pub enum SetupEvent {
     },
     /// A plain-language announcement immediately before an OS or tool prompt.
     Prompt { sentence: String },
+    /// Settings approval also covers changes that this run didn't make.
+    SettingsPrompt {
+        sentence: String,
+        other_changes: Vec<String>,
+    },
     /// The prompt announced last has been answered or has gone away.
     PromptEnded,
     /// A recovery or safety notice that must remain visible without --verbose.
@@ -419,6 +473,42 @@ pub fn prompt(sentence: impl Into<String>) {
     emit(SetupEvent::Prompt {
         sentence: sentence.into(),
     });
+}
+
+pub(in crate::setup) fn settings_prompt(
+    sentence: &str,
+    other_changes: Vec<String>,
+) -> Option<ck_ui::setup::ReleasedTerminal> {
+    if other_changes.is_empty() {
+        prompt(sentence);
+        return terminal_for_question();
+    }
+    let announcement = prompt_with_lines(sentence.into(), &other_changes);
+    emit(SetupEvent::SettingsPrompt {
+        sentence: sentence.into(),
+        other_changes,
+    });
+    let terminal = terminal_for_question();
+    if terminal.is_some() {
+        // The full-screen view goes away during the question. Keep the list
+        // visible on the terminal that the approval prompt can now use.
+        use std::io::Write;
+        crate::cli_output::println!("\n{announcement}");
+        let _ = std::io::stdout().flush();
+    }
+    terminal
+}
+
+const MIXED_APPROVAL: &str = "Changes that somebody else made to CortexKit's settings wait as well. Your approval counts for them, too; the question names them.";
+
+fn prompt_with_lines(mut sentence: String, other_changes: &[String]) -> String {
+    sentence.push(' ');
+    sentence.push_str(MIXED_APPROVAL);
+    for line in other_changes {
+        sentence.push_str("\n  ");
+        sentence.push_str(line);
+    }
+    sentence
 }
 
 /// Call once the prompt announced with [`prompt`] has returned, however it
@@ -865,7 +955,7 @@ pub fn working_phrase(operations: &[SetupOperation]) -> String {
         .iter()
         .any(|operation| matches!(operation, SetupOperation::InstallComponent { .. }))
     {
-        return "downloading".into();
+        return "checking program files".into();
     }
     if operations.iter().any(|operation| {
         matches!(

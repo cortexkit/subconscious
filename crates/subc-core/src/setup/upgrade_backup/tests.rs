@@ -21,6 +21,7 @@ fn record_fixture(root: &Path) -> UpgradeBackupPlan {
         root: root.into(),
         files: BTreeMap::new(),
         stores: Vec::new(),
+        store_probes: BTreeMap::new(),
         helpers_before_stores: BTreeSet::new(),
         native_stores: BTreeMap::new(),
         data_changes: BTreeMap::new(),
@@ -863,6 +864,7 @@ fn check_mc_release_rename_undo(write_floor: bool) {
         root: root.path().to_owned(),
         files: BTreeMap::new(),
         stores: Vec::new(),
+        store_probes: BTreeMap::new(),
         helpers_before_stores: BTreeSet::new(),
         native_stores: BTreeMap::new(),
         data_changes: BTreeMap::new(),
@@ -1083,7 +1085,7 @@ fn upgrade_backup_declined_transaction_finishes_at_recovery_but_unrelated_recove
 }
 
 #[test]
-fn upgrade_backup_not_sqlite_drops_all_staged_copies_before_apply() {
+fn upgrade_backup_records_damage_before_applying_without_selecting_a_copy() {
     let root = ScratchDir::new("upgrade-record-bad-store");
     fs::write(root.join("module"), "old executable").unwrap();
     fs::write(root.join("bad.db"), "not SQLite").unwrap();
@@ -1097,10 +1099,17 @@ fn upgrade_backup_not_sqlite_drops_all_staged_copies_before_apply() {
         )
         .unwrap(),
     ));
-    let error = plan
-        .apply(None, true, || panic!("capture failed before apply"))
-        .unwrap_err();
-    assert!(error.contains("bad.db"));
+    let result = plan
+        .apply(None, true, || {
+            let (_, update) = read_update(root.path());
+            assert_eq!(
+                update.damaged_stores["module"],
+                BTreeSet::from(["bad.db".into()])
+            );
+            assert!(update.changes.is_empty());
+        })
+        .unwrap();
+    assert!(!result.recorded);
     assert!(fs::read_dir(root.join("windows"))
         .unwrap()
         .all(|entry| !entry.unwrap().path().is_dir()));

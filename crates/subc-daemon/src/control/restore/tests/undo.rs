@@ -380,6 +380,11 @@ async fn an_unreadable_record_says_whether_programs_may_change() {
     assert_eq!(body.code, "restore_unavailable");
     // No part is half restored, so an update may repair this service.
     assert_eq!(body.detail, Some(json!({"blocks_update": false})));
+    let refused = f.restore(&direct, json!({"op":RESTORE_ACTIVE})).await;
+    assert_eq!(
+        serde_json::from_slice::<ErrorBody>(&refused[0].body).unwrap(),
+        body
+    );
 }
 
 #[cfg(unix)]
@@ -488,6 +493,13 @@ async fn an_unfinished_placement_stays_held_when_the_settings_record_is_replaced
     let path = place.expect("a place was opened");
     std::fs::write(path.join("the-old-data"), b"kept").unwrap();
     assert!(f.owner.restore.orphan(MODULE).is_none());
+    let active = json!({"op":RESTORE_ACTIVE});
+    let (direct, _frames) = f.connection(1, None, false);
+    let answer = f.restore(&direct, active.clone()).await;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&answer[0].body).unwrap(),
+        json!({"op":RESTORE_ACTIVE, "run":RUN, "half_placed":[MODULE]})
+    );
     let replaced = || {
         ConfigStore::open_digest_only_for_tests(
             StoreRoot::from_service_definition(f.root.join("recovered-settings")).unwrap(),
@@ -506,8 +518,16 @@ async fn an_unfinished_placement_stays_held_when_the_settings_record_is_replaced
     let (marker, message) = owner.restore.orphan(MODULE).unwrap();
     assert_eq!(message, format!("A restore of {MODULE} was cut off, and CortexKit has lost its record. Its data here may be half from the backup. The data from before lies in {}.", path.display()));
     assert!(!owner.restore.held(MODULE));
+    let half = || {
+        owner
+            .read_restore(|records| owner.restore.half_placed(records))
+            .unwrap()
+    };
+    // The record is lost, and the mark alone still says that the data may be half.
+    assert_eq!(half(), BTreeSet::from([MODULE.to_owned()]));
     owner.restore.release_orphan(MODULE, &marker).unwrap();
     assert_eq!(handler.supervisor.module_hold(MODULE), None);
+    assert_eq!(half(), BTreeSet::new());
     assert_eq!(std::fs::read(path.join("the-old-data")).unwrap(), b"kept");
 }
 

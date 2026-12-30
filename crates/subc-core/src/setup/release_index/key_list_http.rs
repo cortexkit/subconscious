@@ -5,6 +5,9 @@ use super::{
     windows_index_download_command, IndexWorkspace,
 };
 
+mod notes;
+pub(in super::super) use notes::get_notes;
+
 // Windows PowerShell throws for 304. Use the exception's response headers
 // in that case, and dump separate header values rather than joining them.
 pub(super) const SCRIPT: &str = r#"

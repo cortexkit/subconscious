@@ -18,17 +18,17 @@ use subc_client_rs::{
 };
 use subc_protocol::{
     manifest::{
-        ManagementOperation, ManagementOperationKind, ModuleManifest, OperationDelivery,
-        ProviderRole,
+        CapabilityDeclarations, ManagementOperation, ManagementOperationKind, ModuleManifest,
+        OperationDelivery, ProviderRole,
     },
     session::{HealthReport, HealthStatus},
     ModuleHelloAckBody, Principal,
 };
 
 use super::{
-    area::{HubArea, Refusal},
+    area::{HubArea, MemoryStep, Refusal, MEMORY_NOT_READY},
     hub_share, issue_code, tls_code, CALLOSUM_MODULE, FED_COMPUTER_HARNESS_PREFIX,
-    HUB_IDENTITY_READ_OP, HUB_LEAF_ISSUE_OP, HUB_PORT_TAKEN_OP, HUB_SERVER_MODULE,
+    HUB_IDENTITY_READ_OP, HUB_LEAF_ISSUE_OP, HUB_MEMORY_OP, HUB_PORT_TAKEN_OP, HUB_SERVER_MODULE,
     HUB_SERVER_WATCH_OP, HUB_STATUS_OP, HUB_TLS_SIGN_OP, OWN_HUB_READ_OP, PEER_SHARING_ROLE,
 };
 use crate::federation::leaf::{
@@ -82,6 +82,10 @@ pub fn advertise(mut manifest: ModuleManifest) -> ModuleManifest {
                     "a paired computer's hub leaf credential, through callosum's re-export",
                 ),
                 (HUB_STATUS_OP, "the selected hub and its leaf link state"),
+                (
+                    HUB_MEMORY_OP,
+                    "manage the shared-memory streams, for reserved:magic-context",
+                ),
             ] {
                 operations.push(ManagementOperation {
                     name: name.to_string(),
@@ -91,6 +95,15 @@ pub fn advertise(mut manifest: ModuleManifest) -> ModuleManifest {
             }
         }
     }
+    manifest
+        .capabilities
+        .get_or_insert_with(|| CapabilityDeclarations {
+            provides: Vec::new(),
+            requires: Vec::new(),
+            must_never_reach: Vec::new(),
+        })
+        .provides
+        .push("hub-memory-box/v1".into());
     manifest
         .operation_delivery
         .insert(HUB_SERVER_WATCH_OP.to_string(), OperationDelivery::WATCH);
@@ -212,6 +225,47 @@ fn not_ready() -> HandlerOutcome {
     }
 }
 
+async fn hub_memory(
+    area: &HubArea,
+    caller: Option<&Caller>,
+    params: &Value,
+) -> Option<HandlerOutcome> {
+    if !reserved(
+        caller.and_then(|caller| caller.principal.as_ref()),
+        "magic-context",
+    ) {
+        return refuse(caller, HUB_MEMORY_OP, "reserved:magic-context");
+    }
+    let step = match params.as_object() {
+        Some(object) if object.is_empty() => MemoryStep::Read,
+        Some(object) if object.len() == 1 => match object.get("step").and_then(Value::as_str) {
+            Some("change_over") => MemoryStep::ChangeOver,
+            Some("delete_old") => MemoryStep::DeleteOld,
+            _ => {
+                return Some(error(
+                    issue_code::BAD_REQUEST,
+                    "unknown ckbus.hub_memory step",
+                ))
+            }
+        },
+        _ => {
+            return Some(error(
+                issue_code::BAD_REQUEST,
+                "ckbus.hub_memory expects only an optional step",
+            ))
+        }
+    };
+    Some(match area.hub_memory(step).await {
+        Ok(reply) => answer_json(reply),
+        Err(refusal) if refusal.code == MEMORY_NOT_READY => HandlerOutcome::ErrorWithDetail {
+            code: refusal.code.to_owned(),
+            message: refusal.message,
+            detail: json!({"retry_after_ms": HUB_IDENTITY_RETRY_AFTER_MS}),
+        },
+        Err(refusal) => refused(refusal),
+    })
+}
+
 /// Answers the hub ops that reply once, or `None` for any other request.
 pub async fn query(
     area: &HubArea,
@@ -225,6 +279,7 @@ pub async fn query(
     let params = &request["params"];
     match method {
         HUB_STATUS_OP => status(area, leaf, caller),
+        HUB_MEMORY_OP => hub_memory(area, caller, params).await,
         HUB_TLS_SIGN_OP => {
             if !reserved(principal, HUB_SERVER_MODULE) {
                 return not_admitted("reserved:nats-hub");

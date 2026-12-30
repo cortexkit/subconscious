@@ -1204,6 +1204,56 @@ async fn spawn_authority_refused_hello_leaves_the_spawns_declarations_unfrozen()
     drop(holder);
 }
 
+async fn pause_legacy_hello(rig: &Rig, module_id: &str) -> (Net, std::sync::mpsc::Sender<()>) {
+    let (reached, wait_reached) = std::sync::mpsc::channel();
+    let (resume, wait_resume) = std::sync::mpsc::channel();
+    *rig.handler.hello_after_ack_pause.lock().unwrap() = Some((reached, wait_resume));
+    let holder = unsupervised_target(rig, module_id, &[]).await;
+    wait_reached
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the legacy HELLO must pause after its ACK");
+    (holder, resume)
+}
+
+async fn finish_legacy_hello(rig: &Rig, mut holder: Net, resume: std::sync::mpsc::Sender<()>) {
+    resume.send(()).unwrap();
+    // The reader doesn't handle the next frame until the HELLO has finished.
+    let ping = Frame::build(FrameType::Ping, control_flags(), 0, 0, 4, Vec::new()).unwrap();
+    assert_eq!(holder.call(ping).await.header.ty, FrameType::Pong);
+    close_and_settle(rig, holder).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claims_legacy_hello_does_not_retire_a_launch_created_after_its_ack() {
+    let rig = rig().await;
+    let id = "claims-launch-after-ack";
+    let (holder, resume) = pause_legacy_hello(&rig, id).await;
+    let (mut child, spawn, _module, _) = network_primary_with_hello(&rig, id, false).await;
+    assert!(spawn.launch_ready());
+
+    finish_legacy_hello(&rig, holder, resume).await;
+
+    assert!(spawn.launch_ready(), "the later launch keeps its channel");
+    hello(&mut child, tool_manifest(id, &[], &[])).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claims_legacy_hello_retires_the_channel_it_replaced() {
+    let rig = rig().await;
+    let id = "claims-launch-before-ack";
+    let (_child, spawn, _module, _) = network_primary_with_hello(&rig, id, false).await;
+    let (holder, resume) = pause_legacy_hello(&rig, id).await;
+    assert!(spawn.launch_ready());
+
+    finish_legacy_hello(&rig, holder, resume).await;
+
+    assert_eq!(
+        spawn.admit_hello(Some(id)),
+        Err("registration_channel_closed"),
+        "the replaced channel can't register again"
+    );
+}
+
 #[tokio::test]
 async fn caller_attestation_deny_edges_read_the_opening_spawns_own_registration() {
     let rig = rig().await;

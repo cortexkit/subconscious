@@ -111,6 +111,13 @@ pub fn shown_text(text: &str) -> String {
     shown
 }
 
+/// A window has a button for a no. polkit's agent in a terminal shows only a field for
+/// the password, so the question itself has to say what to do.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn terminal_text(shown: &str) -> String {
+    format!("{}\nTo say no, press Ctrl-C.", shown.trim_end())
+}
+
 fn hidden(c: char) -> bool {
     c.is_control()
         || matches!(c,
@@ -219,6 +226,14 @@ mod tests {
         assert_eq!(values.len(), 2);
         assert_eq!(values["polkit.message"], "$(cortexkit.request)");
         assert_eq!(values["cortexkit.request"], sentence);
+    }
+
+    #[test]
+    fn a_question_in_a_terminal_says_how_to_say_no() {
+        assert_eq!(
+            terminal_text("Pair this phone?\nAsked by Alfonso.\n"),
+            "Pair this phone?\nAsked by Alfonso.\nTo say no, press Ctrl-C."
+        );
     }
 
     #[test]

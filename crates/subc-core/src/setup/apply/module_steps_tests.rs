@@ -918,6 +918,10 @@ fn a_run_that_may_replace_the_vault_plans_everything_that_was_in_it() {
 }
 
 #[cfg(unix)]
+const HEALTHY_CK: &[u8] =
+    b"#!/bin/sh\nif [ \"$1 $2\" = '--json health' ]; then echo '{\"status\":\"ok\"}'; fi\nexit 0\n";
+
+#[cfg(unix)]
 #[test]
 fn failing_cerebellum_grant_undoes_its_component_but_keeps_committed_broca() {
     use crate::setup::{
@@ -957,7 +961,7 @@ fn failing_cerebellum_grant_undoes_its_component_but_keeps_committed_broca() {
         )
         .unwrap();
     fs::create_dir_all(&backend.paths.binary_home).unwrap();
-    write_executable(&backend.executable, b"#!/bin/sh\nexit 0\n");
+    write_executable(&backend.executable, HEALTHY_CK);
     let mut index = ReleaseIndex {
         schema: 1,
         channel: "alpha".into(),
@@ -1098,7 +1102,7 @@ fn second_bare_setup_plans_ensures_but_leaves_files_and_inventory_unchanged() {
     backend.platform = RuntimePlatform::Macos;
     backend.runner = Box::new(UnchangedVault);
     fs::create_dir_all(&backend.paths.binary_home).unwrap();
-    write_executable(&backend.executable, b"#!/bin/sh\nexit 0\n");
+    write_executable(&backend.executable, HEALTHY_CK);
     fs::write(
         &backend.paths.config_path,
         "{\"version\":1,\"modules\":{\"ckbus\":{}}}\n",

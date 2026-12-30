@@ -22,6 +22,8 @@ use crate::setup::{
     presentation,
 };
 
+mod changes;
+
 /// The mutating operations of a plan, sorted by when they can run.
 #[derive(Default)]
 pub(super) struct Work {
@@ -117,7 +119,9 @@ impl SetupBackend {
     /// isn't running is asked through its store on disk.
     pub(super) fn protection_is_on(&self) -> bool {
         #[cfg(feature = "test-support")]
-        if env::var_os("CK_TEST_SETUP_CONTROL_OK").is_some() {
+        // The approval fixture speaks settings control but still uses the
+        // existing stubs for the runtime, vault, and message bus.
+        if env::var_os("CK_TEST_SETUP_CONTROL_OK").is_some_and(|mode| mode != "except-settings") {
             return false;
         }
         let Some(control) = &self.module_control else {
@@ -206,6 +210,7 @@ impl SetupBackend {
         if !self.inventory.transaction_is_open() {
             self.inventory.start_transaction()?;
         }
+        let before = changes::Files::read(&self.paths.config_path);
         let staged = self
             .stage(
                 &core_waits,
@@ -241,17 +246,35 @@ impl SetupBackend {
             .module_control
             .clone()
             .ok_or("setup has no module-control session")?;
-        let own = starts
-            .iter()
-            .filter_map(|start| start.component?.module_id())
-            .collect::<Vec<_>>();
-        let approval = control.approve_files(
-            Some(&question(
+        let own = changes::Own::new(
+            before,
+            changes::Files::read(&self.paths.config_path),
+            starts
+                .iter()
+                .filter_map(|start| start.component)
+                .chain(work.removals.iter().copied())
+                .chain((!core.is_empty()).then_some(Component::Core)),
+            !work.message_plane.is_empty(),
+            mcp.is_some(),
+        );
+        let mut waiting = 0;
+        let config_path = &self.paths.config_path;
+        let approval = control.approve_setup(
+            &question(
                 &added,
                 &removed,
                 work.proxy.as_ref().map(|proxy| proxy.address.as_str()),
-            )),
-            &own,
+            ),
+            |row| own.owns_waiting_file(row, config_path),
+            |view| {
+                let review = own.review(view);
+                if review.own {
+                    Some(review.other)
+                } else {
+                    waiting = review.other.len();
+                    None
+                }
+            },
         );
         let approved = match approval {
             Approval::Refused(reason) => {
@@ -273,11 +296,16 @@ impl SetupBackend {
             }
         };
         self.inventory.commit_transaction(&mut recovery!(self))?;
-        crate::setup::presentation::log(if approved {
+        presentation::log(if approved {
             "The settings files were approved."
+        } else if waiting > 0 {
+            "The settings files hold other changes, which Setup left alone."
         } else {
             "The settings files hold nothing new."
         });
+        if waiting > 0 {
+            waiting_note(waiting);
+        }
 
         if let Some(proxy) = &work.proxy {
             proxy.announce(!(core_waits.restart || restart_planned));
@@ -344,7 +372,7 @@ impl SetupBackend {
             check_monitor_ownership(&self.inventory, target)?;
             self.monitor_nats_after_commit(target, &mut bus_monitoring::CkBusCommand)?;
         }
-        self.check_unchanged(unchanged)?;
+        self.finish_unchanged_parts(unchanged)?;
         if unfinished.is_empty() {
             return Ok(());
         }
@@ -739,11 +767,24 @@ impl SetupBackend {
         let index =
             activation::prepare_with_before(journal, &target, Some(module), prior, Some(build))?;
         let step = journal.step(index);
-        if !activation::verify(step, &mut control).unwrap_or(false) {
-            activation::replay(step, &mut control)?;
-        }
-        activation::wait_verified(step, &mut control)?;
-        let reported = control.reported_module_build(module);
+        let needs_request = !activation::verify(step, &mut control).unwrap_or(false);
+        let steps = self.component_steps.entry(component).or_default();
+        super::journal::check_module_start(
+            component,
+            step,
+            steps,
+            needs_request,
+            &mut control,
+            &mut CkValidator {
+                executable: &self.executable,
+                connection: None,
+            },
+        )?;
+        let reported = if steps.health_problem.is_none() {
+            control.reported_module_build(module)
+        } else {
+            None
+        };
         journal.done_with_build(index, reported)
     }
 
@@ -898,6 +939,27 @@ impl SetupBackend {
             Err(reason) => self.local_mcp_failed(&reason),
         }
     }
+}
+
+fn waiting_note(count: usize) {
+    let line = if count == 1 {
+        "1 change to CortexKit's settings waits for your approval.".into()
+    } else {
+        format!("{count} changes to CortexKit's settings wait for your approval.")
+    };
+    presentation::emit_with_stream(
+        presentation::SetupEvent::SummaryNote {
+            line: format!(
+                "{line} Look at {} with ck config plan.",
+                if count == 1 { "it" } else { "them" }
+            ),
+        },
+        presentation::SetupEvent::StreamNote {
+            kind: "settings_approval_waiting",
+            line,
+            lines: vec![],
+        },
+    );
 }
 
 /// What of CortexKit's own part has to wait for the approval.

@@ -1,6 +1,13 @@
 use std::time::{Duration, Instant};
 
-use super::model::Component;
+use serde_json::Value;
+
+use super::{
+    comeback::{Comeback, Verdict},
+    conversion::REQUIRED_COMPONENTS,
+    model::Component,
+    presentation::{self, PartState},
+};
 
 pub struct ValidationResult {
     pub success: bool,
@@ -8,6 +15,7 @@ pub struct ValidationResult {
 }
 
 impl ValidationResult {
+    #[cfg(test)]
     pub fn success() -> Self {
         Self {
             success: true,
@@ -31,6 +39,10 @@ pub trait Validator {
     fn settle_pause(&mut self, pause: Duration) {
         std::thread::sleep(pause);
     }
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
 }
 
 /// How long the first probe may wait for a daemon the service manager was
@@ -48,6 +60,149 @@ pub const DAEMON_SETTLE_DEADLINE: Duration = Duration::from_secs(15);
 /// HELLO trails its spawn by more than a daemon's bind trails its exec.
 pub const MODULE_SETTLE_DEADLINE: Duration = Duration::from_secs(60);
 const SETTLE_PAUSE: Duration = Duration::from_millis(500);
+const COMEBACK_SETTLE: Duration = Duration::from_secs(2);
+
+pub(super) struct HealthProblem {
+    running: bool,
+    reason: Option<String>,
+}
+
+impl HealthProblem {
+    pub(super) fn down(status: Option<&Value>) -> Self {
+        let reason = status.and_then(|status| {
+            // `last_exit_reason` is a line for the service's log, not for a person.
+            summary(&status["health"]).or_else(|| {
+                let module = &status["module"];
+                if let Some(signal) = module["last_exit_signal"].as_i64() {
+                    Some(format!("Its process ended with signal {signal}."))
+                } else {
+                    module["last_exit_code"]
+                        .as_i64()
+                        .map(|code| format!("Its process exited with code {code}."))
+                }
+            })
+        });
+        Self {
+            running: false,
+            reason,
+        }
+    }
+
+    fn sentence(&self, component: Component) -> String {
+        let name = presentation::part_plain_name(component);
+        let advice = "Run `ck doctor` to see why.";
+        match (self.running, self.reason.as_deref()) {
+            (true, Some(reason)) => format!("{name} has a problem: {reason}"),
+            (true, None) => format!("{name} has a problem. {advice}"),
+            (false, reason) => format!("{name} isn't running. {}", reason.unwrap_or(advice)),
+        }
+    }
+
+    pub(super) fn state(&self, component: Component) -> PartState {
+        PartState::InstalledWithProblem {
+            running: self.running,
+            sentence: self.sentence(component),
+        }
+    }
+}
+
+fn readable(value: &Value) -> Option<String> {
+    let text = presentation::plain(value.as_str()?, 300);
+    (!text.is_empty()).then_some(text)
+}
+
+fn summary(health: &Value) -> Option<String> {
+    readable(&health["summary"])
+}
+
+pub(super) fn check_service(validator: &mut impl Validator) -> Result<(), String> {
+    require_settled(
+        validator,
+        "ck",
+        &["daemon".into(), "triage".into()],
+        DAEMON_SETTLE_DEADLINE,
+    )
+}
+
+pub(super) fn module_status(validator: &mut impl Validator, module: &str) -> Option<Value> {
+    let result = validator
+        .run(
+            "ck",
+            &["--json", "module", "status", module].map(str::to_owned),
+        )
+        .ok()?;
+    if !result.success {
+        return None;
+    }
+    serde_json::from_str(&result.output).ok()
+}
+
+pub(super) fn comeback() -> Comeback {
+    Comeback::new(COMEBACK_SETTLE)
+}
+
+pub(super) fn part_health(
+    validator: &mut impl Validator,
+    component: Component,
+    fusiform_is_starting: bool,
+    started: Option<Instant>,
+) -> Result<Option<HealthProblem>, String> {
+    let budget = health_deadline(component, fusiform_is_starting);
+    let Some(module) = component.module_id() else {
+        require_settled(validator, "ck", &["health".into()], budget)?;
+        return Ok(None);
+    };
+    let args = ["--json", "health", module].map(str::to_owned);
+    let deadline = started.unwrap_or_else(|| validator.now()) + budget;
+    let mut comeback = comeback();
+    let problem = loop {
+        let result = validator.run("ck", &args)?;
+        if result.success {
+            let health: Value = serde_json::from_str(&result.output).map_err(|error| {
+                format!(
+                    "Invalid health answer for {}: {error}",
+                    presentation::part_plain_name(component)
+                )
+            })?;
+            match health["status"].as_str() {
+                Some("ok" | "healthy" | "degraded") => return Ok(None),
+                Some("failing") => {
+                    break HealthProblem {
+                        running: true,
+                        reason: summary(&health),
+                    }
+                }
+                _ => {}
+            }
+        }
+        let status = module_status(validator, module);
+        let now = validator.now();
+        if now >= deadline
+            || matches!(
+                comeback.look(status.as_ref(), now),
+                Some(Verdict::Down {
+                    process_runs: false
+                })
+            )
+        {
+            if status.is_none() {
+                // A failed command alone doesn't tell us that a part is down.
+                require_settled(
+                    validator,
+                    "ck",
+                    &["daemon".into(), "triage".into()],
+                    Duration::ZERO,
+                )?;
+            }
+            break HealthProblem::down(status.as_ref());
+        }
+        validator.settle_pause(SETTLE_PAUSE.min(deadline.saturating_duration_since(now)));
+    };
+    if REQUIRED_COMPONENTS.contains(&component) {
+        return Err(problem.sentence(component));
+    }
+    Ok(Some(problem))
+}
 
 /// Existing ck interfaces are the post-setup evidence. Runtime registration and
 /// current liveness are intentionally validated separately by the runtime layer.
@@ -83,7 +238,7 @@ pub fn validate_selected<V: Validator>(
     Ok(())
 }
 
-fn health_deadline(component: Component, fusiform_is_starting: bool) -> Duration {
+pub(super) fn health_deadline(component: Component, fusiform_is_starting: bool) -> Duration {
     match component {
         // Core's probe reads the daemon, which `ck daemon triage` already waited for.
         Component::Core => Duration::ZERO,
@@ -127,6 +282,111 @@ fn require_settled<V: Validator>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct ModuleHealth {
+        now: Instant,
+        health: Option<&'static str>,
+        status: Option<&'static str>,
+    }
+
+    impl Validator for ModuleHealth {
+        fn run(&mut self, _label: &str, args: &[String]) -> Result<ValidationResult, String> {
+            let reply = match args[1].as_str() {
+                "health" => self.health,
+                "module" => self.status,
+                _ => panic!("unexpected probe: {args:?}"),
+            };
+            Ok(reply.map_or_else(
+                || ValidationResult::failed("module did not answer"),
+                |output| ValidationResult {
+                    success: true,
+                    output: output.into(),
+                },
+            ))
+        }
+
+        fn settle_pause(&mut self, pause: Duration) {
+            self.now += pause;
+        }
+
+        fn now(&self) -> Instant {
+            self.now
+        }
+    }
+
+    const CRASHED: &str = r#"{"module":{"state":"restarting","live":false,"restart_count":3,"last_exit_code":7},"last_exit_reason":"crash budget exhausted: max_restarts=3 within window_secs=600"}"#;
+
+    #[test]
+    fn setup_crash_uses_the_exit_and_does_not_wait_a_minute() {
+        let started = Instant::now();
+        let mut validator = ModuleHealth {
+            now: started,
+            health: None,
+            status: Some(CRASHED),
+        };
+        let problem = part_health(&mut validator, Component::Mc, false, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            problem.sentence(Component::Mc),
+            "Context and Memory Manager isn't running. Its process exited with code 7."
+        );
+        assert!(validator.now - started < MODULE_SETTLE_DEADLINE);
+    }
+
+    #[test]
+    fn setup_health_wait_spends_only_the_time_left_after_activation() {
+        let started = Instant::now();
+        let mut validator = ModuleHealth {
+            now: started + Duration::from_secs(59),
+            health: None,
+            status: Some(r#"{"module":{"state":"starting","live":false,"restart_count":0}}"#),
+        };
+        let problem = part_health(&mut validator, Component::Mc, false, Some(started))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            problem.sentence(Component::Mc),
+            "Context and Memory Manager isn't running. Run `ck doctor` to see why."
+        );
+        assert_eq!(validator.now - started, MODULE_SETTLE_DEADLINE);
+    }
+
+    #[test]
+    fn setup_cannot_keep_a_vault_that_did_not_answer() {
+        let mut validator = ModuleHealth {
+            now: Instant::now(),
+            health: None,
+            status: Some(CRASHED),
+        };
+        assert_eq!(
+            part_health(&mut validator, Component::Claustrum, false, None)
+                .err()
+                .unwrap(),
+            "Credential Vault isn't running. Its process exited with code 7."
+        );
+    }
+
+    #[test]
+    fn setup_keeps_a_failing_optional_part_and_shows_its_health_summary() {
+        let mut validator = ModuleHealth {
+            now: Instant::now(),
+            health: Some(r#"{"status":"failing","summary":"The store could not be opened."}"#),
+            status: None,
+        };
+        let problem = part_health(&mut validator, Component::Mc, false, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            problem.state(Component::Mc),
+            PartState::InstalledWithProblem {
+                running: true,
+                sentence:
+                    "Context and Memory Manager has a problem: The store could not be opened."
+                        .into(),
+            }
+        );
+    }
 
     #[derive(Default)]
     struct RecordingValidator {

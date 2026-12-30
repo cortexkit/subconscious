@@ -12,7 +12,7 @@ mod tests;
 pub use owner::{Liveness, Owner};
 pub(crate) use records::REMOVED_BUNDLE;
 pub use records::{
-    Action, Activation, Floor, Record, RestoredTarget, Role, SnapshotTransfer, Step,
+    Action, Activation, Floor, RawSidecars, Record, RestoredTarget, Role, SnapshotTransfer, Step,
 };
 
 use std::{

@@ -553,7 +553,8 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
     separate credential on the same local server. The answer also includes `domain: "hub"`
     and `box_id` (the local machine's 32-character lowercase hex id), with `acct: "fed_{box_id}"`
     and `inbox_prefix: "ckdel.{box_id}.{module}"`. This user can access only its assigned
-    hub streams: `magic-context` uses HUB_MEMORY, `prefrontal` uses HUB_ROOMS,
+    hub streams: `magic-context` uses `HUB_MEMORY`, `HUB_MEMORY_BOX` and `HUB_MEMORY_FILE`,
+    `prefrontal` uses HUB_ROOMS,
     `entorhinal` uses HUB_IDLOG and KV_residence, and `engram` uses OBJ_cuts. The vault,
     `claustrum`, reads the `vault-shared-logins`, `vault-manifest-active`, and
     `vault-recovery-key` KV buckets. It writes only keys under its own box id in
@@ -644,6 +645,41 @@ Credentials (design D; foundation amendment `48c83a68e`, `0eb12229f`, `b9e827c69
     earlier ck-bus). It answers the retryable `not_ready` while the hub is being made new,
     and `hub_record_unreadable` if the record is damaged. A ck-bus before 0.13.116 doesn't
     have it.
+  - <a id="shared-memory-change-over"></a>**Shared-memory change-over.** ck-bus advertises
+    `hub-memory-box/v1` and serves `ckbus.hub_memory` only to `reserved:magic-context`.
+    `{}` reads the state of this computer's hub. `{"step":"change_over"}` starts or
+    resumes the change. The reply is `{"state":"old"|"changing"|"changed"|"old_deleted"|"not_hub"}`,
+    with `changed_at_ms` (the mailbox's creation time in Unix milliseconds) once the
+    change finishes and `error` if a stream step failed. The hub retries failed steps in the background;
+    its reason also appears in health as `fed.hub_setup_error`, without taking the rest
+    of the hub offline. `{"step":"delete_old"}` returns `old_deleted` once the closed
+    stream is gone. It is refused with `not_changed` before the change finishes. Both
+    steps are safe to repeat and do nothing on a non-hub. An undecided hub view or a hub
+    whose server is not ready gets the retryable `not_ready`. Unknown steps and members
+    are `bad request`; any other principal is `not admitted`.
+
+    Even a brand-new hub makes only `HUB_MEMORY` until asked. ck-bus first writes
+    `memory_change` to `hub.json`, then confirms that `HUB_MEMORY` is sealed or absent.
+    Sealed messages can still be read, but cannot be added, purged, or individually
+    deleted. It then makes `HUB_MEMORY_FILE` (128 MiB) and finally `HUB_MEMORY_BOX`
+    (8 MiB). A computer that sees the mailbox stops writing to the old stream.
+    Both reservations fit beside the old stream and the rest of the hub: the engine's
+    default file ceiling is 1 TiB and the hub JWT caps neither file storage nor stream
+    count. If JetStream refuses a reservation, the mailbox is not made ahead of the
+    file store. After a restart a saved marker still prevents creation of `HUB_MEMORY`.
+
+    The marker follows the store through key rotations. When this computer becomes a
+    new hub and sets the old store aside, the new store starts without the marker and
+    uses `HUB_MEMORY` until asked again. The ck-bus shipped in `subc-core-v0.25.66`
+    ignores the marker and skips a sealed `HUB_MEMORY` during reconciliation: NATS sets
+    `deny_delete` when sealing, and the older bus doesn't try to clear it. The older bus
+    still starts, though it does not serve the operation or issue the new grants.
+    If it rewrites `hub.json`, it drops the marker. When a newer ck-bus sees the mailbox
+    again, it writes the marker back using the mailbox's creation time, seals the old
+    stream if needed, and repairs a missing file store. If an older bus recreated
+    `HUB_MEMORY` after `delete_old`, the newer bus seals it again and reports `changed`;
+    the module can request `delete_old` again. If stream info cannot be read, ck-bus
+    keeps the marker and does not assume any stream is absent.
   - **Going back after a join that came to nothing.** Callosum's row then names this
     computer (`source: "self"`) and has `resume_hub_id: "<hub_id>"`. The hub keeps its id and
     its stored messages, whatever the row's generation is and although this computer was

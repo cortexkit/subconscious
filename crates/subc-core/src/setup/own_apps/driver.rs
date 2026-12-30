@@ -34,6 +34,8 @@ pub enum Search {
     Keep,
 }
 
+pub(super) const ALREADY_CONNECTED: &str = "already_connected";
+
 pub(super) trait Interaction {
     fn terminal(&self) -> bool;
     async fn project_notes(&mut self, _notes: BTreeSet<String>) -> Result<(), Refusal> {
@@ -232,6 +234,22 @@ impl<P: SettingsParts, I: Interaction> Driver<'_, P, I> {
         }
         let selected = selection::select(&candidates, &active.requested)?;
         if selected.apps.is_empty() {
+            let connected: Vec<_> = candidates
+                .iter()
+                .filter(|row| row.already_connected)
+                .filter(|row| active.requested.is_empty() || active.requested.contains(&row.app))
+                .map(|row| work::app_name(row.app))
+                .collect();
+            if !connected.is_empty() {
+                let verb = if connected.len() == 1 { "uses" } else { "use" };
+                return Err(Refusal::new(
+                    ALREADY_CONNECTED,
+                    &format!(
+                        "{} already {verb} the new CortexKit plugin.",
+                        connected.join(" and ")
+                    ),
+                ));
+            }
             return Err(Refusal::new(
                 "no_app_to_connect",
                 "There is no app to connect.",

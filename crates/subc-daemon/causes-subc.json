@@ -96,6 +96,18 @@
       ]
     },
     {
+      "code": "part_not_working",
+      "group": "other",
+      "about": "{name} can't work right now.",
+      "values": [
+        {
+          "name": "module",
+          "type": "thing",
+          "of": "module"
+        }
+      ]
+    },
+    {
       "code": "part_settings_unreadable",
       "group": "settings",
       "about": "The service cannot read its record of approved settings, so it starts no part. The person can approve the settings again or let CortexKit check itself.",

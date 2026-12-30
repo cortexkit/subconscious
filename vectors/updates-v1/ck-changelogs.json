@@ -1,0 +1,77 @@
+{
+  "schema": "ck.upgrade.check/v1",
+  "checked_at_ms": 1000000000,
+  "index": {
+    "state": "ok",
+    "signed_at_ms": 999999000,
+    "reason": null
+  },
+  "plan_digest": "6f7a94a78a6ceccf9d9a4f34269090e2d85238c539e7c05b4ae4473c11dced7a",
+  "updates": [
+    {
+      "name": "Local MCP Servers",
+      "from": null,
+      "to": "2.0.0",
+      "finish": "module_restart",
+      "notes_url": null,
+      "id": "mcp-stdio-adapter",
+      "changelog_in": "core"
+    },
+    {
+      "name": "Browser and Computer Use",
+      "from": "1.0.0",
+      "to": "2.0.0",
+      "finish": "module_restart",
+      "notes_url": null,
+      "id": "claustrum",
+      "changelog": {
+        "entries": [
+          {
+            "version": "2.0.0",
+            "published_at": "2026-12-29T14:00:00Z",
+            "notes": "### Fixed\n\n- Restore **saved browser sessions** when a profile reopens."
+          }
+        ],
+        "earlier_missing": true
+      }
+    },
+    {
+      "name": "CortexKit",
+      "from": "1.0.0",
+      "to": "2.0.0",
+      "finish": "service_restart",
+      "notes_url": null,
+      "id": "core",
+      "changelog": {
+        "entries": [
+          {
+            "version": "2.0.0",
+            "published_at": "2026-12-30T12:15:00Z",
+            "notes": "### What's new\n\n- Read **release notes** for each version before you update.\n- Run `ck upgrade --check --changes` for the terminal view. See the [update guide](https://cortexkit.io/docs/using-ck/update)."
+          },
+          {
+            "version": "1.5.0",
+            "published_at": "2026-12-14T09:10:00Z",
+            "notes": "### Changed\n\n- Keep the service available while the new process starts.\n\n### Fixed\n\n- Reopen local connections after a restart.",
+            "truncated": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "Service Connections",
+      "from": "1.0.0",
+      "to": "2.0.0",
+      "finish": "module_restart",
+      "notes_url": null,
+      "id": "plexus"
+    }
+  ],
+  "held": [],
+  "app": {
+    "installed": null,
+    "staged": null,
+    "restart_needed": false
+  },
+  "unmanaged": []
+}

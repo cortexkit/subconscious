@@ -29,7 +29,7 @@ pub(super) fn for_finding(id: &str, severity: Severity, evidence: &Json) -> Opti
         "service.not_loaded" => SERVICE_NOT_LOADED,
         "service.not_running" | "daemon.not_running" => SERVICE_NOT_RUNNING,
         "service.operator_prompt" if text("state") == Some("setup_required") => VERIFY_SETUP_NEEDED,
-        "service.operator_prompt" => VERIFY_UNAVAILABLE,
+        "service.operator_prompt" | "account.password_missing" => VERIFY_UNAVAILABLE,
         "service.program_protection" => SERVICE_PROGRAMS_UNPROTECTED,
         "service.no_safety_level" if text("reason") == Some("refused") => SAFETY_LEVEL_REFUSED,
         "service.no_safety_level" => SAFETY_LEVEL_NOT_SET,

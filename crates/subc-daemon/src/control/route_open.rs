@@ -1,7 +1,7 @@
 use super::*;
 use crate::causes::{
-    self, PART_BUSY, PART_NEEDS_UPDATE, PART_NOT_INSTALLED, PART_STARTING, PART_STOPPED,
-    PART_SWITCHED_OFF, PART_WAITS_FOR_SETTINGS,
+    self, PART_BUSY, PART_NEEDS_UPDATE, PART_NOT_INSTALLED, PART_NOT_WORKING, PART_STARTING,
+    PART_STOPPED, PART_SWITCHED_OFF, PART_WAITS_FOR_SETTINGS,
 };
 use crate::forwarding::RouteBindReservationError;
 use cortexkit_causes::{Group, StaticCauseDefinition};
@@ -1596,25 +1596,40 @@ impl ControlHandler {
             // an outage from the caller's side even though its process is up.
             self.route_outages
                 .record_not_serving(&target_module_id, "declared_not_ready");
-            self.supervisor.observe_warming_refusal(&target_module_id);
-            // The registered process can declare itself ready without a
-            // restart, so an exhausted crash budget does not prevent serving.
+            let failing = if self.supervisor.get(&target_module_id).is_some() {
+                self.forwarding
+                    .last_failing_health_answer(&target_module_id, registration.connection_id)
+                    .map_err(RouterError::Forwarding)?
+            } else {
+                None
+            };
+            let expected_back = failing.is_none();
+            if expected_back {
+                self.supervisor.observe_warming_refusal(&target_module_id);
+            }
+            let cause = if expected_back {
+                PART_STARTING
+            } else {
+                PART_NOT_WORKING
+            };
             return Ok(vec![part_refusal_frame(
                 &frame,
                 &target_module_id,
                 ErrorBody {
                     code: error_codes::MODULE_WARMING.to_string(),
-                    message: format!(
-                        "module_id '{target_module_id}' is registered and has declared itself not ready; retry"
-                    ),
+                    message: failing.and_then(|answer| answer.summary).unwrap_or_else(|| {
+                        format!(
+                            "module_id '{target_module_id}' is registered and has declared itself not ready; retry"
+                        )
+                    }),
                     detail: self.route_open_recovery_detail(
                         &target_module_id,
                         frame.header.corr,
                         Some(serde_json::json!({ "reason": "declared_not_ready" })),
-                        Some(true),
+                        Some(expected_back),
                     )?,
                 },
-                Some(PART_STARTING),
+                Some(cause),
             )?]);
         }
 

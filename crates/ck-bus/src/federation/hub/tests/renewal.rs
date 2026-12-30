@@ -265,6 +265,29 @@ async fn a_computer_that_is_the_hub_again_after_another_one_starts_a_new_hub() {
     earlier.assert_new_hub(area, Some("3")).await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn hub_memory_starts_old_when_a_new_identity_gets_an_empty_store() {
+    let earlier = Earlier::new().await;
+    let area = &earlier.fixture.area;
+    let reply = memory::memory_request(area, json!({"step": "change_over"})).await;
+    assert_eq!(reply["result"]["state"], "changed");
+    let server = &earlier.fixture.server;
+    let _wrapper = Wrapper::start(area, server).await;
+    earlier.away().await;
+
+    // The restarted engine sees an empty store once the old store is set aside.
+    server.streams.lock().unwrap().clear();
+    server.memory_actions();
+    area.apply_hub(own_row(Some("3")));
+    earlier.finishes(area).await;
+    assert!(earlier.fixture.record().memory_change.is_none());
+    assert_eq!(server.memory_actions(), ["old"]);
+    assert_eq!(
+        memory::memory_request(area, json!({})).await["result"]["state"],
+        "old"
+    );
+}
+
 /// The row has no generation with an older Callosum. Then where the leaf was linked decides.
 #[tokio::test(start_paused = true)]
 async fn a_row_without_a_generation_is_no_reason_to_keep_the_old_hub() {

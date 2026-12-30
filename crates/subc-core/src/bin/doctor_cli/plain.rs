@@ -4,6 +4,7 @@ use std::{
     io::{self, Write},
 };
 
+use ck_ui::screens::upgrade::wrap_verbatim;
 use subc_core::machine::Held;
 
 use super::doctor::{DoctorReport, Finding, Layer, ModuleCheckMode, ModuleOutcome, Severity};
@@ -12,7 +13,13 @@ use super::doctor::{DoctorReport, Finding, Layer, ModuleCheckMode, ModuleOutcome
 pub(super) struct Options {
     pub running_modules: Option<usize>,
     pub verbose: bool,
+    /// The terminal's width, or `None` when the output has none.
+    pub columns: Option<usize>,
 }
+
+/// Stands before every line of a module's own text. It is deeper than the indent
+/// of `ck`'s next steps, so a module that writes "Run: …" can't imitate one.
+const MODULE_TEXT_INDENT: &str = "        ";
 
 pub(super) fn write_summary(
     out: &mut impl Write,
@@ -45,7 +52,7 @@ pub(super) fn write_summary(
         count => writeln!(out, "{count} things need attention")?,
     }
     for finding in &attention {
-        write_finding(out, report, finding, "  ! ", options.verbose)?;
+        write_finding(out, report, finding, "  ! ", options)?;
     }
     if !attention.is_empty() {
         writeln!(out)?;
@@ -87,6 +94,8 @@ pub(super) fn write_summary(
             || matches!(
                 note.id.as_str(),
                 "network.inspected"
+                    | "account.password_missing"
+                    | "service.operator_prompt"
                     | "install.timed_out"
                     | "disk.timed_out"
                     | "window.closed_low_space"
@@ -96,7 +105,7 @@ pub(super) fn write_summary(
                     | "module.project_settings_unused_partial"
             )
         {
-            write_finding(out, report, note, "  ", options.verbose)?;
+            write_finding(out, report, note, "  ", options)?;
         }
     }
 
@@ -254,7 +263,7 @@ fn write_finding(
     report: &DoctorReport,
     finding: &Finding,
     prefix: &str,
-    verbose: bool,
+    options: Options,
 ) -> io::Result<()> {
     let Presentation {
         message,
@@ -265,12 +274,35 @@ fn write_finding(
     if let Some(hint) = hint {
         writeln!(out, "      {}", sentence(&hint))?;
     }
-    for (label, command) in commands {
+    // A module's text for a milder finding can wait until somebody asks for it.
+    let module_text = options.verbose || finding.severity == Severity::Error;
+    if let Some(detail) = finding.detail.as_deref().filter(|_| module_text) {
+        let room = options.columns.unwrap_or(80);
+        for line in wrap_verbatim(detail, room.saturating_sub(MODULE_TEXT_INDENT.len())) {
+            writeln!(out, "{MODULE_TEXT_INDENT}{}", line.trim_end())?;
+        }
+    }
+    for (label, command) in &commands {
         writeln!(out, "      {label}: {command}")?;
+    }
+    if module_text {
+        let mut suggested = finding
+            .commands
+            .iter()
+            .filter(|suggested| !commands.iter().any(|(_, own)| own == *suggested))
+            .peekable();
+        if suggested.peek().is_some() {
+            let name = report_module_name(report, &finding.owner);
+            writeln!(out, "      {name} suggests:")?;
+        }
+        // Not wrapped: a line break inside a command would break copying it.
+        for command in suggested {
+            writeln!(out, "{MODULE_TEXT_INDENT}{command}")?;
+        }
     }
     // The module's operator text stays out of the readable line and is shown
     // only on request.
-    if verbose {
+    if options.verbose {
         if let Some(detail) = operator_detail(finding) {
             writeln!(
                 out,
@@ -506,7 +538,7 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
         (Layer::Service, "service.unknown") if text("hint").is_some() => P::say("Couldn't tell whether the stack's background service is running").hint(text("hint")),
         (Layer::Service, "service.unknown") => P::say("Couldn't tell whether the stack's background service is running").run("ck stack status"),
         (Layer::Service, "service.stale_marker") => P::say("The stack is running, but the last stop is still recorded"),
-        (Layer::Service, "service.operator_prompt" | "service.program_protection") => {
+        (Layer::Service, "account.password_missing" | "service.operator_prompt" | "service.program_protection") => {
             let row = P::say(finding.summary.trim_end_matches('.').replace('`', ""));
             match text("command") {
                 Some(command) => row.run(command),

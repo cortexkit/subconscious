@@ -184,6 +184,169 @@ async fn route_open_declared_not_ready_preserves_reason_and_is_expected_back() {
 }
 
 #[tokio::test]
+async fn route_open_failing_health_is_terminal_only_while_not_ready() {
+    const ID: &str = "failing-recovery";
+    const SUMMARY: &str = "The database could not be read.";
+    const DEFAULT_MESSAGE: &str =
+        "module_id 'failing-recovery' is registered and has declared itself not ready; retry";
+
+    fn not_ready_hello() -> Frame {
+        let mut hello = hello_frame_with_control_ops(
+            ID,
+            PROTOCOL_VERSION,
+            1,
+            Some(vec![MODULE_CONTROL_OP_HEALTH_CHECK.into()]),
+        );
+        let mut body: Value = serde_json::from_slice(&hello.body).unwrap();
+        body["manifest"]["ready"] = json!(false);
+        hello.body = serde_json::to_vec(&body).unwrap();
+        hello
+    }
+
+    async fn probe(
+        handler: &ControlHandler,
+        module_rx: &mut mpsc::Receiver<crate::router::OutboundFrame>,
+        client_id: u64,
+    ) -> (u64, tokio::task::JoinHandle<Vec<Frame>>) {
+        let handler = handler.clone();
+        let (ctx, _rx) = route_ctx(ConnectionId::new(client_id));
+        let task = tokio::spawn(async move {
+            handler
+                .handle_control_frame(&ctx, supervisor_health_probe_frame(1, ID))
+                .await
+                .unwrap()
+        });
+        let request = tokio::time::timeout(Duration::from_secs(5), module_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["op"], "health.check");
+        (request.header.corr, task)
+    }
+
+    async fn answer(
+        handler: &ControlHandler,
+        module_ctx: &RouteCtx,
+        (corr, request): (u64, tokio::task::JoinHandle<Vec<Frame>>),
+        status: HealthStatus,
+        summary: Option<&str>,
+    ) {
+        let body = serde_json::to_vec(&ModuleControlResponse::HealthCheck {
+            status,
+            detail: Some("For the operator only.".into()),
+            metrics: None,
+            summary: summary.map(str::to_owned),
+        })
+        .unwrap();
+        let frame = Frame::build(FrameType::Response, control_flags(), 0, 0, corr, body).unwrap();
+        handler.handle_control_frame(module_ctx, frame).await.unwrap();
+        assert_eq!(request.await.unwrap()[0].header.ty, FrameType::Response);
+    }
+
+    async fn warming(
+        handler: &ControlHandler,
+        ctx: &RouteCtx,
+        expected_back: bool,
+        message: &str,
+    ) -> Value {
+        let reply = handler
+            .handle_control_frame(ctx, route_open_frame(1, ID, unique_project_root(ID)))
+            .await
+            .unwrap();
+        let error = parse_error(&reply[0]);
+        assert_eq!(error["code"], "module_warming");
+        assert_eq!(error["detail"]["reason"], "declared_not_ready");
+        assert_eq!(error["detail"]["expected_back"], expected_back, "{error}");
+        assert_eq!(error["message"], message);
+        error
+    }
+
+    let registry = Arc::new(Registry::default());
+    let (supervisor, module) = recovery_module(
+        &registry,
+        ID,
+        vec![("FAKE_AFT_NEVER_CONNECT".into(), "1".into())],
+        0,
+    );
+    let handler = ControlHandler::new(registry.clone()).with_supervisor(supervisor);
+    let (module_ctx, mut module_rx) = route_ctx(ConnectionId::new(2010));
+    let (client_ctx, mut client_rx) = route_ctx(ConnectionId::new(2011));
+    hello_via_sink(&handler, &module_ctx, &mut module_rx, not_ready_hello()).await;
+    warming(&handler, &client_ctx, true, DEFAULT_MESSAGE).await;
+
+    let check = probe(&handler, &mut module_rx, 2012).await;
+    answer(&handler, &module_ctx, check, HealthStatus::Failing, Some(SUMMARY)).await;
+    let error = warming(&handler, &client_ctx, false, SUMMARY).await;
+    crate::causes::tests::pin_route("part_not_working", &error);
+
+    let check = probe(&handler, &mut module_rx, 2012).await;
+    answer(&handler, &module_ctx, check, HealthStatus::Degraded, Some(SUMMARY)).await;
+    warming(&handler, &client_ctx, true, DEFAULT_MESSAGE).await;
+
+    let oversized = "é".repeat(subc_protocol::session::HEALTH_SUMMARY_MAX_CHARS + 1);
+    for rejected in [Some(oversized.as_str()), Some("Two\nlines."), None] {
+        let check = probe(&handler, &mut module_rx, 2012).await;
+        answer(&handler, &module_ctx, check, HealthStatus::Failing, rejected).await;
+        warming(&handler, &client_ctx, false, DEFAULT_MESSAGE).await;
+    }
+
+    let older = probe(&handler, &mut module_rx, 2012).await;
+    let newer = probe(&handler, &mut module_rx, 2013).await;
+    answer(&handler, &module_ctx, newer, HealthStatus::Ok, None).await;
+    warming(&handler, &client_ctx, true, DEFAULT_MESSAGE).await;
+    answer(&handler, &module_ctx, older, HealthStatus::Failing, Some(SUMMARY)).await;
+    warming(&handler, &client_ctx, true, DEFAULT_MESSAGE).await;
+
+    let check = probe(&handler, &mut module_rx, 2012).await;
+    answer(&handler, &module_ctx, check, HealthStatus::Failing, Some(SUMMARY)).await;
+    let connection_id = module_ctx.connection_id;
+    let provides = registry.get_module(ID).unwrap().unwrap().manifest.provides;
+    registry
+        .replace_catalog_for_connection(connection_id, provides, None, Some(true))
+        .unwrap()
+        .unwrap();
+    let open = handler.handle_control_frame(
+        &client_ctx,
+        route_open_frame(2, ID, unique_project_root(ID)),
+    );
+    let bind = async {
+        let request = tokio::time::timeout(Duration::from_secs(5), module_rx.recv())
+            .await
+            .expect("a ready module should receive route.bind even when failing")
+            .unwrap();
+        handler
+            .handle_control_frame(&module_ctx, route_bind_ack(request.header.corr))
+            .await
+            .unwrap();
+    };
+    let (reply, ()) = tokio::join!(open, bind);
+    assert!(reply.unwrap().is_empty());
+    let published = client_rx.recv().await.unwrap();
+    assert!(matches!(
+        serde_json::from_slice::<ClientControlResponse>(&published.body).unwrap(),
+        ClientControlResponse::RouteOpen { .. }
+    ));
+
+    handler.cleanup_connection(connection_id).unwrap();
+    let previous_generation = module.status().unwrap().spawn_generation;
+    module.restart(Some(0)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        // Restart acknowledges the command before the replacement is spawned.
+        while module.status().unwrap().spawn_generation <= previous_generation {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the supervisor should spawn a replacement");
+    let (replacement_ctx, mut replacement_rx) = route_ctx(ConnectionId::new(2014));
+    hello_via_sink(&handler, &replacement_ctx, &mut replacement_rx, not_ready_hello()).await;
+    warming(&handler, &client_ctx, true, DEFAULT_MESSAGE).await;
+    handler.cleanup_connection(replacement_ctx.connection_id).unwrap();
+    module.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn route_open_registered_availability_refusals_report_supervised_recovery_only() {
     struct ReplacingLiveness(bool);
     impl crate::supervise::ModuleProcessLiveness for ReplacingLiveness {

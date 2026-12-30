@@ -9,7 +9,7 @@ golden_sha256: 2da643e5792ba74842f29a21fc213c40cb52aa0d0abb3ab1706d1e4ce754ea2b
 recorded_at: 2026-12-08
 golden_crate_version: cortexkit-bus-naming 0.5.14
 hub_golden_path: crates/cortexkit-bus-naming/test-vectors/federation/hub.json
-hub_golden_commit: f34a239d40f39c0318ed710af620d57e841a3a04
-hub_golden_crate_version: cortexkit-bus-naming 0.5.37
-hub_golden_sha256: 820f3b35d7153682ca393062a756ac1cfc23bdcf0fa9d93af7be4a4790228d78
+hub_golden_commit: faa7da5083c37604b785f8407e5531d5f1662495
+hub_golden_crate_version: cortexkit-bus-naming 0.5.40
+hub_golden_sha256: b706115df8f2b22612ac1d202595d29dfc3993bae59fa19c5333b8386efa2772
 source_note: ids in this copy are invented; the source has others

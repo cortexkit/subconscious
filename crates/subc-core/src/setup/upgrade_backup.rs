@@ -19,7 +19,7 @@ use super::{
     PlanOutcome, UpgradeOperation, UpgradePlan,
 };
 use crate::window::{
-    journal::id,
+    journal::{durable, id, Floor},
     update::{ChangeAction, NativeStores, StoreAnchor},
     upgrade_recording::{self, backup_file_bytes, UpdateSet},
     Windows,
@@ -52,6 +52,7 @@ pub struct UpgradeBackupPlan {
     root: PathBuf,
     files: BTreeMap<PathBuf, File>,
     stores: Vec<(String, store_snapshot::StorePlan)>,
+    store_probes: BTreeMap<String, StoreProbes>,
     helpers_before_stores: BTreeSet<String>,
     native_stores: BTreeMap<String, NativeStores>,
     data_changes: BTreeMap<String, DataChange>,
@@ -88,16 +89,12 @@ impl UpgradeBackupPlan {
     }
 
     pub fn fits(&self) -> bool {
-        fits(self.free_bytes(), self.needed_bytes())
+        fits(self.free_bytes(), self.minimum_needed_bytes())
     }
 
     /// The free space on the disk that takes the backup, if the system says it.
     pub fn free_bytes(&self) -> Option<u64> {
-        #[cfg(feature = "test-support")]
-        if let Some(value) = std::env::var_os("CK_TEST_UPGRADE_FREE_BYTES") {
-            return value.to_str().and_then(|text| text.parse().ok());
-        }
-        subc_os::host::disk_space(&self.root).map(|space| space.free_bytes)
+        free_bytes(&self.root)
     }
 
     /// What the update does to the databases of each module that it replaces.
@@ -126,6 +123,16 @@ impl UpgradeBackupPlan {
         self.helpers_before_stores.clone()
     }
 
+    pub(super) fn store_probes(&self, backup: bool) -> BTreeMap<String, StoreProbes> {
+        let mut probes = self.store_probes.clone();
+        if !backup {
+            for probe in probes.values_mut() {
+                probe.include_all();
+            }
+        }
+        probes
+    }
+
     /// Why the files or databases to back up couldn't be read.
     pub(super) fn capture_error(&self) -> Option<&str> {
         self.capture_error.as_deref()
@@ -133,6 +140,26 @@ impl UpgradeBackupPlan {
 
     /// The space that the upgrade needs besides what has to stay free.
     pub fn needed_bytes(&self) -> u64 {
+        let overlap = self
+            .stores
+            .iter()
+            .filter(|(module, _)| !self.helpers_before_stores.contains(module))
+            .map(|(_, plan)| plan.backup_bytes)
+            .max()
+            .unwrap_or(0);
+        let minimum = self.minimum_needed_bytes();
+        let peak = minimum.saturating_add(overlap);
+        // A non-cloning filesystem may need both copies of a part at once.
+        // If both copies wouldn't fit, the update can make room by deleting
+        // the earlier copy before copying again.
+        if fits(self.free_bytes(), peak) {
+            peak
+        } else {
+            minimum
+        }
+    }
+
+    fn minimum_needed_bytes(&self) -> u64 {
         self.bytes
             .saturating_add(self.kept_app_bytes)
             .saturating_add(self.nvidia_part_bytes)
@@ -252,6 +279,7 @@ impl UpgradeBackupPlan {
                     );
                 }
             }
+            stage.damaged_stores(module, capture.damaged.clone());
         }
         if let Some(run) = run {
             // Until this point the backup lives in a private staging directory.
@@ -313,31 +341,206 @@ impl UpgradeBackupPlan {
     }
 }
 
-/// Copy the databases of `module` again, in place of the copies from the
-/// beginning of the update. The module must have ended.
-pub(super) fn copy_stores_again(
-    module: &str,
-    plan: &store_snapshot::StorePlan,
-) -> Result<(), String> {
-    upgrade_recording::record(|recording| {
-        let capture = plan.capture(&recording.drop_copies(module)?)?;
-        recording.set_data_folder(module, plan.data_folder());
-        for store in &capture.stores {
-            match &store.snapshot {
-                Some(copy) => {
-                    recording.copy_of_store(module, &store.target, copy, store.captured_ms)?;
-                }
-                None => recording.planned_store(ChangeAction::AbsentStore {
-                    module: module.into(),
-                    data_folder: plan.data_folder().to_owned(),
-                    relative: store.relative.clone(),
-                    captured_ms: store.captured_ms,
-                    anchor: Some(StoreAnchor::capture(&store.target)?),
-                })?,
+#[derive(Clone, Debug)]
+pub(super) struct StoreProbes {
+    all: BTreeSet<String>,
+    pub(super) uncopied: BTreeSet<String>,
+}
+
+impl StoreProbes {
+    pub(super) fn include_all(&mut self) {
+        self.uncopied.clone_from(&self.all);
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct StoppedRefresh {
+    staging: PathBuf,
+    stores: Option<store_snapshot::RefreshCopies>,
+    floors: Vec<Vec<Floor>>,
+}
+
+impl StoppedRefresh {
+    fn new(recording: &upgrade_recording::Recording, module: &str) -> Result<Self, String> {
+        let staging =
+            store_snapshot::canonical_store_file(&recording.stopped_store_directory(module)?)?;
+        subc_os::create_private_directory_exclusive(&staging)
+            .map_err(|error| format!("{}: {error}", staging.display()))?;
+        let refresh = Self {
+            staging,
+            stores: None,
+            floors: Vec::new(),
+        };
+        // Recovery needs to see this directory even if the command is cut off
+        // right after it makes room by retiring the earlier backup.
+        durable::parent(&refresh.staging)?;
+        Ok(refresh)
+    }
+
+    fn prepare(&mut self, capture: store_snapshot::RefreshCopies) -> Result<(), String> {
+        for store in &capture.capture.stores {
+            self.floors.push(match &store.snapshot {
+                Some(copy) => upgrade_recording::capture_store_floors(
+                    &store.target,
+                    &self.staging,
+                    &copy.with_extension("floors"),
+                )?,
+                None => Vec::new(),
+            });
+        }
+        self.stores = Some(capture);
+        Ok(())
+    }
+
+    fn stage_damage(
+        &mut self,
+        recording: &mut upgrade_recording::Recording,
+        module: &str,
+    ) -> Result<(), String> {
+        let stores = self.stores.as_ref().expect("capture completed");
+        for (store, floors) in stores.capture.stores.iter().zip(&mut self.floors) {
+            if let Some(copy) = store.snapshot.as_ref().filter(|_| store.damaged) {
+                recording.stage_store(
+                    module,
+                    &store.target,
+                    copy,
+                    store.captured_ms,
+                    std::mem::take(floors),
+                    true,
+                )?;
             }
         }
         Ok(())
-    })
+    }
+
+    fn publish(
+        &mut self,
+        recording: &mut upgrade_recording::Recording,
+        module: &str,
+    ) -> Result<(), String> {
+        let stores = self
+            .stores
+            .as_ref()
+            .expect("capture completed before promotion");
+        let floors = std::mem::take(&mut self.floors);
+        recording.replace_stores(module, &stores.folder, |recording| {
+            for ((store, anchor), floors) in
+                stores.capture.stores.iter().zip(&stores.absent).zip(floors)
+            {
+                match &store.snapshot {
+                    Some(_) if store.damaged => (),
+                    Some(copy) => recording.stage_store(
+                        module,
+                        &store.target,
+                        copy,
+                        store.captured_ms,
+                        floors,
+                        false,
+                    )?,
+                    None => recording.planned_store(ChangeAction::AbsentStore {
+                        module: module.into(),
+                        data_folder: stores.folder.clone(),
+                        relative: store.relative.clone(),
+                        captured_ms: store.captured_ms,
+                        anchor: anchor.clone(),
+                    })?,
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+impl Drop for StoppedRefresh {
+    fn drop(&mut self) {
+        // Release the inner staging directory before removing its parent.
+        drop(self.stores.take());
+        let _ = durable::remove_artifact(&self.staging);
+    }
+}
+
+/// Copy the files, not the contents through SQLite. The caller has proved that
+/// the old program and any writers it launched have stopped.
+pub(super) fn capture_stopped_stores(
+    module: &str,
+    plan: &store_snapshot::StorePlan,
+    helpers: bool,
+) -> Result<Option<StoppedRefresh>, String> {
+    let mut pending = None;
+    upgrade_recording::record(|recording| {
+        let mut refresh = StoppedRefresh::new(recording, module)?;
+        let files = refresh.staging.join("files");
+        let damaged = recording
+            .damaged_stores(module)
+            .cloned()
+            .unwrap_or_default();
+        let capture = plan.capture_stopped(&files, &damaged, |bytes| {
+            helpers || fits(free_bytes(&refresh.staging), bytes)
+        })?;
+        let capture = match capture {
+            Some(capture) => capture,
+            None => {
+                recording.drop_copies(module)?;
+                plan.capture_stopped(&files, &damaged, |_| true)?
+                    .expect("ordinary copy allowed")
+            }
+        };
+        refresh.prepare(capture)?;
+        // A cut-off after placing the new program must leave the raw copy for
+        // undo. Unlike the other stopped copies, it needs no SQLite check.
+        refresh.stage_damage(recording, module)?;
+        pending = Some(refresh);
+        Ok(())
+    })?;
+    Ok(pending)
+}
+
+/// If the supervisor cannot observe this module, a SQLite snapshot is the
+/// only safe way to refresh its backup. Nobody was stopped for this copy.
+pub(super) fn refresh_stores_with_sqlite(
+    module: &str,
+    plan: &store_snapshot::StorePlan,
+) -> Result<bool, String> {
+    let mut copied = true;
+    upgrade_recording::record(|recording| {
+        if recording.damaged_stores(module).is_some() {
+            copied = false;
+            return Ok(());
+        }
+        let mut refresh = StoppedRefresh::new(recording, module)?;
+        if !fits(free_bytes(&refresh.staging), plan.backup_bytes) {
+            recording.drop_copies(module)?;
+        }
+        let capture = plan.capture_checked(&refresh.staging.join("files"))?;
+        if !capture.capture.damaged.is_empty() {
+            copied = false;
+            return Ok(());
+        }
+        refresh.prepare(capture)?;
+        refresh.publish(recording, module)
+    })?;
+    Ok(copied)
+}
+
+/// Finish a copy in its private directory, after asking the new program to
+/// start. An error here cannot undo a running update.
+pub(super) fn finish_stopped_stores(module: &str, mut refresh: StoppedRefresh) -> bool {
+    let mut has_backup = false;
+    let checked = refresh
+        .stores
+        .as_ref()
+        .expect("raw capture completed")
+        .check();
+    let recorded = upgrade_recording::record(|recording| {
+        if let Err(error) = checked.and_then(|()| refresh.publish(recording, module)) {
+            super::messages::log_only(error);
+            recording.store_refresh_notice(module, "the newer copy couldn't be checked and kept");
+        }
+        has_backup = recording.has_active_store_backup(module);
+        Ok(())
+    });
+    debug_assert!(recorded.is_ok());
+    has_backup
 }
 
 pub fn with_upgrade_output<T>(json: bool, apply: impl FnOnce() -> T) -> T {
@@ -354,6 +557,14 @@ pub fn with_upgrade_output<T>(json: bool, apply: impl FnOnce() -> T) -> T {
 fn fits(free: Option<u64>, bytes: u64) -> bool {
     free.and_then(|free| free.checked_sub(bytes))
         .is_some_and(|left| left >= RESERVE)
+}
+
+fn free_bytes(path: &Path) -> Option<u64> {
+    #[cfg(feature = "test-support")]
+    if let Some(value) = std::env::var_os("CK_TEST_UPGRADE_FREE_BYTES") {
+        return value.to_str().and_then(|text| text.parse().ok());
+    }
+    subc_os::host::disk_space(path).map(|space| space.free_bytes)
 }
 
 pub(super) fn recover(
@@ -446,6 +657,7 @@ pub(super) fn plan_backup_at(
         root,
         files: BTreeMap::new(),
         stores: Vec::new(),
+        store_probes: BTreeMap::new(),
         helpers_before_stores: BTreeSet::new(),
         native_stores: BTreeMap::new(),
         data_changes: BTreeMap::new(),
@@ -739,6 +951,28 @@ impl UpgradeBackupPlan {
             })
             .unwrap_or_default();
         let declared_formats = index.data_formats_for(found.target.component).transpose()?;
+        let declared_stores = declared_formats
+            .as_ref()
+            .and_then(|formats| formats.stores.as_ref());
+        self.store_probes.insert(
+            module.into(),
+            StoreProbes {
+                all: installed
+                    .keys()
+                    .chain(declared_stores.into_iter().flatten().map(|(path, _)| path))
+                    .cloned()
+                    .collect(),
+                uncopied: installed
+                    .iter()
+                    .filter(|(path, number)| {
+                        declared_stores
+                            .and_then(|stores| stores.get(*path))
+                            .is_none_or(|new| new == *number)
+                    })
+                    .map(|(path, _)| path.clone())
+                    .collect(),
+            },
+        );
         if declared_formats
             .as_ref()
             .and_then(|formats| formats.stores.as_ref())

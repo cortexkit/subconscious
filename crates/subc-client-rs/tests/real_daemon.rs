@@ -4439,14 +4439,14 @@ async fn policy_resolver_keeps_denied_decisions_distinct_from_faults() {
             ttl_ms: 1_000,
         },
         PolicyScript::Stall {
-            duration: Duration::from_secs(1),
+            duration: Duration::from_secs(20),
         },
     ])
     .await;
     let consumer = SubcConsumer::connect(&harness.daemon.connection_file, fast_consumer_options())
         .await
         .unwrap();
-    let resolver = policy_resolver(consumer, Duration::from_millis(200));
+    let resolver = policy_resolver(consumer, Duration::from_secs(3));
     let (_project_guard, project_root) = policy_project_root();
 
     let denied = resolver

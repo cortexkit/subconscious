@@ -65,7 +65,8 @@ struct Fixture {
     cpu_gate: Option<Arc<Gate>>,
     install_gate: Option<Arc<Gate>>,
     disk_gate: Option<Arc<Gate>>,
-    operator_prompt: Option<subc_control::operator_prompt::OperatorPrompt>,
+    platform: crate::setup::runtime::RuntimePlatform,
+    operator_prompt: Option<crate::setup::operator_prompt::Missing>,
     programs_unprotected: Option<bool>,
     macos_too_old: Option<crate::setup::MacosTooOld>,
     programs_emulated: bool,
@@ -123,6 +124,7 @@ impl Fixture {
             cpu_gate: None,
             install_gate: None,
             disk_gate: None,
+            platform: crate::setup::runtime::RuntimePlatform::Linux,
             operator_prompt: None,
             programs_unprotected: None,
             macos_too_old: None,
@@ -340,7 +342,11 @@ impl DoctorHost for Fixture {
         })
     }
 
-    fn operator_prompt(&self) -> Option<subc_control::operator_prompt::OperatorPrompt> {
+    fn platform(&self) -> crate::setup::runtime::RuntimePlatform {
+        self.platform
+    }
+
+    fn operator_prompt(&self) -> Option<crate::setup::operator_prompt::Missing> {
         self.operator_prompt.clone()
     }
 
@@ -1464,33 +1470,127 @@ fn disk_uses_existing_ancestor_and_strict_space_limits() {
 }
 
 #[test]
-fn a_computer_that_cannot_ask_whether_it_is_you_is_a_warning_with_its_command() {
+fn doctor_operator_prompt_names_both_fixes_in_the_default_report() {
     use subc_control::operator_prompt::OperatorPrompt;
-    for (prompt, command) in [
-        (
-            OperatorPrompt::rule_missing(),
-            json!("ck setup operator-prompt"),
-        ),
-        (
-            OperatorPrompt::password_missing("ada"),
-            json!("sudo passwd ada"),
-        ),
-        (OperatorPrompt::no_polkit(), json!(null)),
-    ] {
-        let mut host = Fixture::new("doctor-operator-prompt");
-        host.operator_prompt = Some(prompt.clone());
-        let run = execute(host);
-        let finding = finding(&run, "service.operator_prompt");
-        assert_eq!(finding.severity, Severity::Warning);
-        assert_eq!(finding.summary, prompt.message);
-        assert_eq!(finding.evidence["command"], command);
-    }
-    let run = execute(Fixture::new("doctor-operator-prompt-ready"));
-    assert!(run
+    let mut host = Fixture::new("doctor-operator-prompt");
+    host.operator_prompt = Some(crate::setup::operator_prompt::Missing {
+        rule: true,
+        outdated: false,
+        password_unknown: false,
+        prompt: OperatorPrompt::password_missing("ada"),
+    });
+    let run = execute(host);
+    let ids = ["account.password_missing", "service.operator_prompt"];
+    let rows: Vec<_> = run
         .document
         .findings
         .iter()
-        .all(|finding| finding.id != "service.operator_prompt"));
+        .filter(|finding| ids.contains(&finding.id.as_str()))
+        .collect();
+    assert_eq!(
+        rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+        ids
+    );
+    let summary = "This computer can't ask \"Verify it's you\" yet, so it can't approve changes.";
+    for (row, command) in rows
+        .into_iter()
+        .zip(["sudo passwd ada", "ck setup operator-prompt"])
+    {
+        assert_eq!(row.severity, Severity::Info);
+        assert_eq!(row.summary, summary);
+        assert_eq!(row.evidence["command"], command);
+    }
+    let plain = plain_tests::render(&run.document, None, false);
+    let plain = String::from_utf8_lossy(&plain);
+    let password = plain
+        .find("Run: sudo passwd ada")
+        .expect("password command");
+    let setup = plain
+        .find("Run: ck setup operator-prompt")
+        .expect("rule command");
+    assert!(password < setup, "{plain}");
+    assert_eq!(plain.matches(summary).count(), 2, "{plain}");
+}
+
+#[test]
+fn doctor_operator_prompt_leaves_an_unreadable_password_state_alone() {
+    use subc_control::operator_prompt::OperatorPrompt;
+    let mut host = Fixture::new("doctor-operator-prompt-password-unknown");
+    host.operator_prompt = Some(crate::setup::operator_prompt::Missing {
+        rule: true,
+        outdated: false,
+        password_unknown: true,
+        prompt: OperatorPrompt::rule_missing(),
+    });
+    let run = execute(host);
+    assert_eq!(
+        finding(&run, "service.operator_prompt").evidence["command"],
+        "ck setup operator-prompt"
+    );
+    assert!(!ids(&run).contains(&"account.password_missing"));
+
+    let run = execute(Fixture::new("doctor-operator-prompt-ready"));
+    assert!(!ids(&run).contains(&"service.operator_prompt"));
+    assert!(!ids(&run).contains(&"account.password_missing"));
+}
+
+#[test]
+fn doctor_operator_prompt_is_quiet_if_it_cannot_finish_the_check() {
+    let run = execute_with_limits(
+        Fixture::new("doctor-operator-prompt-deadline"),
+        &Limits {
+            local: Duration::ZERO,
+            ..fixture_limits()
+        },
+    );
+    assert!(run.document.findings.iter().all(|finding| {
+        !matches!(
+            finding.id.as_str(),
+            "service.operator_prompt" | "account.password_missing"
+        ) && finding.evidence["check"] != "operator_prompt"
+    }));
+}
+
+#[test]
+fn doctor_operator_prompt_is_only_checked_on_linux() {
+    use crate::setup::runtime::RuntimePlatform;
+    use subc_control::operator_prompt::OperatorPrompt;
+    for platform in [RuntimePlatform::Macos, RuntimePlatform::Windows] {
+        let mut host = Fixture::new("doctor-operator-prompt-native");
+        host.platform = platform;
+        host.operator_prompt = Some(crate::setup::operator_prompt::Missing {
+            rule: true,
+            outdated: false,
+            password_unknown: false,
+            prompt: OperatorPrompt::password_missing("ada"),
+        });
+        let run = execute(host);
+        assert!(
+            !ids(&run).contains(&"service.operator_prompt"),
+            "{platform:?}"
+        );
+        assert!(
+            !ids(&run).contains(&"account.password_missing"),
+            "{platform:?}"
+        );
+    }
+}
+
+#[test]
+fn doctor_operator_prompt_still_warns_when_polkit_is_not_running() {
+    let prompt = subc_control::operator_prompt::OperatorPrompt::no_polkit();
+    let mut host = Fixture::new("doctor-operator-prompt-no-polkit");
+    host.operator_prompt = Some(crate::setup::operator_prompt::Missing {
+        rule: false,
+        outdated: false,
+        password_unknown: false,
+        prompt: prompt.clone(),
+    });
+    let run = execute(host);
+    let row = finding(&run, "service.operator_prompt");
+    assert_eq!(row.severity, Severity::Warning);
+    assert_eq!(row.summary, prompt.message);
+    assert!(row.evidence["command"].is_null());
 }
 
 #[test]

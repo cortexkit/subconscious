@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use ck_ui::{live, model::ServiceStatus, time::Timestamp, RunExit};
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 
-use super::{confirm_question, ScratchDir, SetupSession};
+use super::{confirm_question, part, Component, PartState, ScratchDir, SetupEvent, SetupSession};
 
 #[test]
 fn the_terminal_handoff_runs_setup_full_screen_and_reopens_the_app() {
@@ -51,12 +51,14 @@ fn the_terminal_handoff_runs_setup_full_screen_and_reopens_the_app() {
     });
 
     let mut terminal = vt100::Parser::new(30, 100, 0);
-    let mut responses = [
-        ("Set up now", b'\r'),
-        ("Install CortexKit?", b'\r'),
-        ("Foreground command input:", b'Z'),
-        ("Continue setup?", b'\r'),
-        ("Set up now", b'q'),
+    let mut responses: std::iter::Peekable<_> = [
+        ("Set up now", b"\r".as_slice()),
+        ("Install CortexKit?", b"\r"),
+        ("Foreground command input:", b"Z\r"),
+        ("Continue setup?", b"\r"),
+        ("Skip for now", b"jj\r"),
+        ("Done. 1 of 1 parts are installed and healthy.", b"\r"),
+        ("Set up now", b"q"),
     ]
     .into_iter()
     .peekable();
@@ -81,12 +83,13 @@ fn the_terminal_handoff_runs_setup_full_screen_and_reopens_the_app() {
             }
         }
         terminal.process(&bytes);
-        if let Some(&(prompt, key)) = responses.peek() {
-            if terminal.screen().contents().contains(prompt) {
-                input.write_all(&[key]).unwrap();
-                if key == b'Z' {
-                    input.write_all(b"\r").unwrap();
+        if let Some(&(prompt, keys)) = responses.peek() {
+            let contents = terminal.screen().contents();
+            if contents.contains(prompt) {
+                if prompt == "Skip for now" {
+                    assert!(contents.contains("downloading 112 MB"), "{contents}");
                 }
+                input.write_all(keys).unwrap();
                 input.flush().unwrap();
                 responses.next();
             }
@@ -146,10 +149,56 @@ fn run_screens() {
         )),
         Some(0)
     );
+    skip_recovery_during_download(&session);
+    session.finish(None);
     drop(session);
 
     assert_eq!(
         runtime.block_on(ck_ui::run(snapshot)).unwrap(),
         RunExit::Quit
     );
+}
+
+fn skip_recovery_during_download(session: &SetupSession) {
+    use crate::setup::presentation::{done, emit, working};
+
+    let _events = session.event_scope();
+    emit(SetupEvent::Started {
+        parts: vec![part(Component::AlfonsoDesktop, "Alfonso", 112_000_000)],
+        total_download_bytes: 112_000_000,
+        dry_run: false,
+        removing: false,
+    });
+    let (release, download) = mpsc::channel();
+    let (announce, announced) = mpsc::channel();
+    let installer = std::thread::spawn(move || {
+        working(Component::AlfonsoDesktop, "downloading");
+        announce.send(()).unwrap();
+        download.recv().unwrap();
+        done(Component::AlfonsoDesktop, "installed");
+    });
+    announced.recv().unwrap();
+    let screen = session.screen().unwrap();
+    assert_eq!(
+        screen.ask(ck_ui::setup::Question::new(
+            "Your recovery key",
+            &[],
+            &[
+                "Show my recovery key",
+                "Save a protected file",
+                "Skip for now",
+            ],
+        )),
+        Some(2)
+    );
+    assert!(matches!(
+        super::lock(&screen.shared.renderer).states[&Component::AlfonsoDesktop],
+        PartState::Working { .. }
+    ));
+    // The question has closed; only the installer can complete the download.
+    release.send(()).unwrap();
+    installer.join().unwrap();
+    emit(SetupEvent::Summary {
+        settings_path: "subc.jsonc".into(),
+    });
 }

@@ -26,6 +26,7 @@ use super::{
 };
 
 mod backup;
+mod changes;
 pub(super) mod check_report;
 mod planning;
 mod progress;
@@ -130,6 +131,7 @@ pub(super) enum Undo {
 #[derive(Clone, Copy)]
 pub(super) struct Options {
     pub check: bool,
+    pub changes: bool,
     pub verbose: bool,
     pub dry_run: bool,
     pub backup: Option<bool>,
@@ -148,6 +150,7 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
     if let Some(token) = undo_command::request_of(tail) {
         return Ok(Command::Upgrade {
             check: false,
+            changes: false,
             dry_run: false,
             verbose: false,
             backup: None,
@@ -157,11 +160,13 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
     let (mut check, mut dry_run, mut verbose, mut undo, mut list, mut forget) =
         (false, false, false, false, false, false);
     let mut report = false;
+    let mut changes = false;
     let mut backup = None;
     let usage = |message| CkError::Usage(format!("{message}\n\n{UPGRADE_HELP}"));
     for argument in tail {
         match argument.to_string_lossy().as_ref() {
             "--check" if !check => check = true,
+            "--changes" if !changes => changes = true,
             "--report" if !report => report = true,
             "--dry-run" if !dry_run => dry_run = true,
             "--verbose" if !verbose => verbose = true,
@@ -181,6 +186,9 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
     }
     if check && dry_run {
         return Err(usage("cannot combine --check and --dry-run".into()));
+    }
+    if changes && (!check || report) {
+        return Err(usage("--changes requires --check without --report".into()));
     }
     if list && forget {
         return Err(usage("cannot combine --list and --forget".into()));
@@ -209,6 +217,7 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
     });
     Ok(Command::Upgrade {
         check,
+        changes,
         dry_run,
         verbose,
         backup,
@@ -237,6 +246,10 @@ struct Report {
 #[derive(serde::Serialize)]
 struct CheckUpdate {
     component: &'static str,
+    #[serde(skip)]
+    notes_component: Option<&'static str>,
+    #[serde(skip)]
+    notes_name: &'static str,
     target: &'static str,
     module_id: Option<&'static str>,
     from: String,
@@ -248,6 +261,11 @@ impl CheckUpdate {
     fn new(target: setup::UpgradeTarget, from: String, to: String, reason: Option<String>) -> Self {
         Self {
             component: target.component.label(),
+            notes_component: setup::upgrade_changelog::component_for(target),
+            notes_name: target
+                .component
+                .display_name()
+                .unwrap_or(target.component.label()),
             target: target.label(),
             module_id: target.module_id(),
             from,
@@ -511,6 +529,7 @@ async fn look(
 ) -> Result<(), CkError> {
     let Options {
         check,
+        changes,
         verbose,
         dry_run,
         json,
@@ -566,6 +585,7 @@ async fn look(
     let off = off_after(&planned, in_place);
     let Planned {
         plan,
+        index,
         observed,
         discovered,
         waiting,
@@ -618,9 +638,13 @@ async fn look(
             _ => None,
         })
         .collect::<Vec<_>>();
+    let mut notes = Default::default();
     if updates.is_empty() {
         out.line(upgrade_current_summary(&discovered));
     } else {
+        if !json {
+            notes = changes::read(&index, &updates).await;
+        }
         for update in &updates {
             out.line(format_args!(
                 "{}. Run ck upgrade.",
@@ -642,10 +666,14 @@ async fn look(
                 _ => None,
             }
         }));
-        summary.updates = updates;
     }
     out.text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
     out.line(format_args!("Backup size: {} bytes.", backup.bytes));
+    if json {
+        summary.updates = updates;
+    } else {
+        out.text(changes::render(&updates, notes, changes));
+    }
     Ok(())
 }
 

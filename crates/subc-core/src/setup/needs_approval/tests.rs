@@ -120,3 +120,22 @@ fn a_module_that_the_service_doesnt_run_isnt_held_back() {
     assert!(!counts(&refusal, "insula", &running));
     assert!(counts(&refused(codes::NEEDS_APPROVAL), "insula", &running));
 }
+
+#[test]
+fn upgrade_review_names_known_refusals_but_not_a_locally_missing_release_list() {
+    let observed = observed(&[Component::Aft, Component::Mc], &["ck-aft", "ck-mc"]);
+    let plan = plan_upgrade(&observed);
+    let preview = |refusals| review_refusals(&plan, &observed, refusals);
+    let unavailable = ("aft".into(), refused(codes::RELEASE_LIST_MISSING));
+    assert!(preview(vec![unavailable.clone()]).is_empty());
+
+    for (code, sentence) in [
+        (codes::WITHDRAWN_VERSION, "Context and Memory Manager won't be updated. CortexKit withdrew the new version. Update again when there is a newer one."),
+        (codes::NEEDS_APPROVAL, "Context and Memory Manager won't be updated. Settings protection is on, and the new file isn't a CortexKit release this computer can check. Approve it in Alfonso on the module's Settings page, then update again."),
+    ] {
+        let rows = preview(vec![unavailable.clone(), ("magic-context".into(), refused(code))]);
+        let [part] = rows.as_slice() else { panic!("{rows:?}") };
+        assert_eq!(part.module_id, "magic-context");
+        assert_eq!(part.sentence, sentence);
+    }
+}

@@ -11,7 +11,7 @@ use std::{
 
 use cortexkit_restore::{
     answer::{Answer, AnswerResult},
-    folder::{FolderError, RestoredStatus, PROGRESS_NAME, REFUSED_NAME, RESTORED_NAME},
+    folder::{FolderError, Restored, RestoredStatus, PROGRESS_NAME, REFUSED_NAME, RESTORED_NAME},
     manifest::How,
     plan::{Plan, PlanModule},
     run::{Phase, Step},
@@ -44,6 +44,9 @@ struct Worker<'a> {
     plan: Plan,
     installed_check: bool,
     record_lost: bool,
+    /// Whether there was room for everything that is still missing. From then on, each
+    /// download checks its own room.
+    room_checked: bool,
     installed: BTreeMap<String, Installed>,
 }
 
@@ -93,6 +96,7 @@ pub(super) async fn work(host: &Local, run: &str) -> Result<(), Refusal> {
         host,
         service,
         record_lost,
+        room_checked: false,
         journal,
         run,
         folder,
@@ -384,7 +388,7 @@ impl Worker<'_> {
             self.run,
             Phase::Here,
             (None, None),
-            (self.service, opening),
+            (self.host, self.service, opening),
         )
         .await?;
         if self.plan.may_delete(&row.module, &answer.here_now).is_err() {
@@ -404,17 +408,17 @@ impl Worker<'_> {
         wait: &mut Wait,
     ) -> Result<(), Refusal> {
         let prepared = backup_run::prepared_bytes(self.host, self.run, &row.module).await?;
-        let planned = self
-            .plan
-            .modules
-            .iter()
-            .filter_map(|row| row.bytes)
-            .try_fold(0_u64, u64::checked_add)
-            .unwrap_or(u64::MAX);
-        let free = self.host.download_disk()?.free_bytes;
-        let remaining = backup_run::missing_bytes(planned, prepared);
-        if remaining > free {
-            return Err(no_room(&row.module, remaining, free));
+        if !self.room_checked {
+            let others =
+                backup_run::missing_of_others(self.host, self.run, &self.plan.modules, &row.module)
+                    .await;
+            let missing =
+                others.saturating_add(backup_run::missing_bytes(row.bytes.unwrap_or(0), prepared));
+            let free = self.host.download_disk()?.free_bytes;
+            if missing > free {
+                return Err(no_room(&row.module, missing, free));
+            }
+            self.room_checked = true;
         }
         loop {
             let (done, total) = match backup_run::prepare(self.host, self.run, &row.module).await? {
@@ -470,7 +474,7 @@ impl Worker<'_> {
             self.run,
             Phase::Check,
             (folder, undo),
-            (self.service, opening),
+            (self.host, self.service, opening),
         )
         .await?;
         self.journal.event(
@@ -546,7 +550,7 @@ impl Worker<'_> {
             self.run,
             Phase::Place,
             (folder, Some(undo)),
-            (self.service, opening),
+            (self.host, self.service, opening),
         )
         .await?;
         let tasks = answer.todo.into_iter().enumerate().map(|(index, cause)| {
@@ -578,11 +582,19 @@ impl Worker<'_> {
             let sign = match status {
                 None | Some(RestoredStatus::TakenOver) if live => break,
                 Some(RestoredStatus::Refused { code }) => {
+                    // The code decides; without the rest the restore ends the same way.
+                    let more = data
+                        .as_deref()
+                        .and_then(|data| Restored::refusal(data).ok().flatten());
                     return Err(Refusal::from_module(
                         &code,
                         "This part could not start with the backup's data.",
                         &row.module,
-                    ))
+                    )
+                    .with_the_parts_facts(
+                        more.as_ref().map(|refusal| json!(refusal.values)),
+                        more.as_ref().and_then(|refusal| refusal.causes.as_ref()),
+                    ));
                 }
                 Some(RestoredStatus::Pending { progress }) => format!("{live} {progress:?}"),
                 _ => String::new(),
@@ -661,7 +673,7 @@ impl Worker<'_> {
                 self.run,
                 Phase::Undo,
                 (None, Some(undo)),
-                (self.service, opening),
+                (self.host, self.service, opening),
             )
             .await?;
             self.journal
@@ -752,7 +764,7 @@ async fn command(
     run: &str,
     phase: Phase,
     (folder, undo): (Option<&Path>, Option<&Path>),
-    (service, opening): (&SubcConsumer, u64),
+    (host, service, opening): (&Local, &SubcConsumer, u64),
 ) -> Result<Answer, Refusal> {
     let bad_answer = || {
         Refusal::new(
@@ -777,6 +789,7 @@ async fn command(
         _ => return Err(bad_answer()),
     }
     args.extend(["--run".into(), run.into(), "--json".into()]);
+    let settings = program::settings_for(row.how, &host.connection).ok_or_else(bad_answer)?;
     let stop = async {
         loop {
             if matches!(
@@ -788,7 +801,7 @@ async fn command(
             tokio::time::sleep(control::LOOK_AGAIN).await;
         }
     };
-    let answer = match program::invoke_until(program.into(), args, stop).await {
+    let answer = match program::invoke_until(program.into(), args, settings, stop).await {
         Ok(answer) => answer,
         Err(said) if said.stopped => {
             return Err(Refusal::new("stopped", "The restore was asked to stop."))
@@ -805,20 +818,14 @@ async fn command(
             "A part of CortexKit refused to bring data back.",
             &row.module,
         )
-        .with_causes_from(Some(&json!({"causes":answer.extra.get("causes")})));
-        for cause in &mut error.causes {
-            cause.module.get_or_insert_with(|| row.module.clone());
-        }
+        .with_the_parts_facts(
+            answer.extra.get("values").cloned(),
+            answer.extra.get("causes"),
+        );
         if !answer.sentence.trim().is_empty() {
             error.message = answer.sentence.into();
             error.in_its_words = true;
         }
-        error.values = answer
-            .extra
-            .get("values")
-            .cloned()
-            .and_then(|value| serde_json::from_value(value).ok())
-            .unwrap_or_default();
         return Err(error);
     }
     let expected = match phase {
@@ -936,7 +943,6 @@ fn no_room(module: &str, needed: u64, free: u64) -> Refusal {
 mod start_status_tests {
     use std::{fs, os::windows::fs::OpenOptionsExt as _};
 
-    use cortexkit_restore::folder::Restored;
     use tokio::time::{timeout, Duration};
 
     use super::*;

@@ -73,7 +73,7 @@ pub(super) fn warning_with_stream(line: String, app: String) {
 }
 
 /// Something the person should know while a step is still running.
-pub(super) fn progress(line: String) {
+pub(crate) fn progress(line: String) {
     if crate::setup::presentation::is_listening() {
         crate::setup::presentation::important(line);
         return;

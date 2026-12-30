@@ -56,6 +56,50 @@ impl Fixture {
 }
 
 #[test]
+fn setup_image_check_accepts_signed_history_and_a_trusted_build_at_that_path() {
+    use crate::operator_apps::checksum_builds::ChecksumBuilds;
+    use subc_control::ChecksumAppBuild;
+
+    let Some(mut fixture) = Fixture::new(concat!(
+        module_path!(),
+        "::setup_image_check_accepts_signed_history_and_a_trusted_build_at_that_path"
+    )) else {
+        return;
+    };
+    let installed = fixture.root.join("installed.exe");
+    let signed = b"older signed Alfonso";
+    let signed_digest = super::super::image_digest(signed.as_slice()).unwrap();
+    fixture.generation("1.2.10", &signed_digest, None, true);
+    fixture.set_current(&fixture.generation("1.2.11", &"0".repeat(64), None, true));
+    std::fs::write(&installed, signed).unwrap();
+
+    let check = |fixture: &Fixture| super::super::check_setup_image(&fixture.policy, &installed);
+    let verified = check(&fixture).unwrap();
+    assert!(!verified.trusted_build);
+    assert_eq!(verified.digest, signed_digest);
+
+    let local = b"local Alfonso";
+    let local_digest = super::super::image_digest(local.as_slice()).unwrap();
+    std::fs::write(&installed, local).unwrap();
+    let other = fixture.root.join("other.exe");
+    std::fs::write(&other, local).unwrap();
+    let grant = |path: &Path| {
+        ChecksumBuilds::memory(vec![ChecksumAppBuild::new(
+            local_digest.clone(),
+            path.to_str().unwrap().into(),
+            None,
+            0,
+        )])
+    };
+    fixture.policy.checksum_builds = grant(&other).into();
+    assert!(check(&fixture).is_err());
+    fixture.policy.checksum_builds = grant(&installed).into();
+    let verified = check(&fixture).unwrap();
+    assert!(verified.trusted_build);
+    assert_eq!(verified.digest, local_digest);
+}
+
+#[test]
 fn kept_app_release_current_wins_but_a_bad_current_never_falls_back() {
     let Some(fixture) = Fixture::new(concat!(
         module_path!(),

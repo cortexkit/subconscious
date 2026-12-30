@@ -25,6 +25,27 @@ struct Observation {
 }
 
 impl<R: runtime::CommandRunner> SystemControl<'_, R> {
+    /// Like the strict activation check, but distinguishes a missing process
+    /// from a process that cannot prove it is the requested one.
+    pub fn observe_setup_start(&mut self, step: &super::Step) -> Result<super::SetupStart, String> {
+        use super::SetupStart;
+
+        let (module, before, after) = super::facts(step);
+        let Some(observed) = self.observe(module)? else {
+            return Ok(SetupStart::Absent);
+        };
+        if before.is_some_and(|before| before.identity == observed.identity) {
+            return Ok(SetupStart::Conflict(
+                "the previous process is still running".into(),
+            ));
+        }
+        Ok(match self.build(module, &observed) {
+            Ok(build) if Some(&build) == after => SetupStart::Verified,
+            Ok(_) => SetupStart::Conflict("the running process reports a different build".into()),
+            Err(error) => SetupStart::Conflict(error),
+        })
+    }
+
     pub fn reported_module_build(&mut self, module: &str) -> Option<Build> {
         let observation = self.observe(Some(module)).ok().flatten()?;
         daemon_build(&observation.facts["module_declared"]["build"]).ok()

@@ -64,6 +64,7 @@ interface ReleaseFixture {
   createdAt?: string;
   assetIds?: Record<string, number>;
   assetSizes?: Record<string, number>;
+  body?: string;
 }
 
 async function rebuildFixtures(
@@ -110,6 +111,7 @@ async function rebuildFixtures(
         prerelease: false,
         created_at: fixture.createdAt ?? "2026-04-01T00:00:00Z",
         published_at: "2026-04-02T00:00:00Z",
+        body: fixture.body,
         assets,
       },
     );
@@ -154,6 +156,18 @@ describe("rebuild", () => {
     await kv.delete(KV_REFUSALS);
     await kv.delete("index.json");
     await kv.delete("index.json.sig");
+  });
+
+  it("lists a release but not its notes without own storage", async () => {
+    const repository = "cortexkit/aft";
+    const tag = "v1.0.0";
+    const component = { id: "aft", repository, resolve: "latest-non-draft" } as const;
+    const { doc, refusals } = await rebuildFixtures([{ repository, tag, zips: [], body: "## What's new\n- A fix." }], {
+      components: [component], storage: new MemoryStorage(),
+    });
+    expect(doc.components.aft.release).toBe(tag);
+    expect(doc.components.aft.changelog).toBeUndefined();
+    expect(refusals).toEqual([]);
   });
 
   it("indexes Account's six release archives and requires_core without stores", async () => {

@@ -12,10 +12,11 @@ use cortexkit_restore::{
     run::HereReply,
 };
 use serde_json::{json, Value};
-use subc_client_rs::{CallError, CallOptions, ConsumerOptions, SubcConsumer};
+use subc_client_rs::{CallError, CallOptions, ConsumerError, ConsumerOptions, SubcConsumer};
 use subc_control::SupervisorHealthStatus;
 use subc_daemon::daemon_config::{self, StorageConfig};
 use subc_protocol::{manifest::ProviderRole, BindIdentity, RouteTarget};
+use subc_transport::connection_file;
 
 use crate::{
     machine::Held,
@@ -32,6 +33,8 @@ use super::{
 pub(super) struct Local {
     pub client: SubcConsumer,
     pub root: PathBuf,
+    /// The connection file of the service that `client` talks to.
+    pub connection: PathBuf,
 }
 
 impl Local {
@@ -40,16 +43,21 @@ impl Local {
 
         let deadline = Instant::now() + Duration::from_secs(4);
         let mut last_error = None;
-        let client = loop {
+        let (client, connection) = loop {
             let connect = async {
-                let options = ConsumerOptions::default();
-                match connection {
-                    Some(path) => SubcConsumer::connect_local(path, options).await,
-                    None => SubcConsumer::connect_default_local(options).await,
-                }
+                let path = match connection {
+                    Some(path) => path.to_owned(),
+                    None => {
+                        connection_file::discover(None)
+                            .map_err(|source| ConsumerError::Discovery { source })?
+                            .path
+                    }
+                };
+                let client = SubcConsumer::connect_local(&path, ConsumerOptions::default()).await?;
+                Ok::<_, ConsumerError>((client, path))
             };
             match timeout_at(deadline, connect).await {
-                Ok(Ok(client)) => break client,
+                Ok(Ok(connected)) => break connected,
                 Ok(Err(error)) => last_error = Some(error.to_string()),
                 Err(_) => (),
             }
@@ -68,7 +76,11 @@ impl Local {
         let root = setup::data_directory().map_err(|_| destination_unreadable())?;
         #[cfg(unix)]
         let root = root.canonicalize().map_err(|_| destination_unreadable())?;
-        Ok(Self { client, root })
+        Ok(Self {
+            client,
+            root,
+            connection,
+        })
     }
 
     /// Nothing can come back while no module may run. An older service doesn't
@@ -400,9 +412,12 @@ impl Host for Local {
                 None => Err(here_unreadable(module)),
             };
         }
+        let settings =
+            program::settings_for(how, &self.connection).ok_or_else(|| here_unreadable(module))?;
         let answer = program::invoke(
             installed.program.clone(),
             vec!["--here".into(), "--json".into()],
+            settings,
         )
         .await
         .map_err(|_| here_unreadable(module))?;

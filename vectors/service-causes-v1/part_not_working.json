@@ -1,0 +1,21 @@
+{
+  "code": "module_warming",
+  "detail": {
+    "causes": [
+      {
+        "code": "part_not_working",
+        "group": "other",
+        "module": "subc",
+        "values": {
+          "module": {
+            "id": "failing-recovery"
+          }
+        }
+      }
+    ],
+    "expected_back": false,
+    "reason": "declared_not_ready",
+    "state": "running"
+  },
+  "message": "The database could not be read."
+}

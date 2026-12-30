@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.120
+
+- The memory module can ask the main computer to close the old shared-memory stream and open a mailbox and a file store. A hub keeps using the old stream until asked.
+- Built with the newest `subc-control`.
+
 ## 0.13.119
 
 - Automations (`basal`) may hear that the matches of a mail rule have changed, from Service Connections and from Browser and Computer Use. It gets no stored events with it.

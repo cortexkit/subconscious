@@ -240,6 +240,12 @@ async fn setup_command_inner(
             ..Default::default()
         });
     };
+    let result = if matches!(result, Ok(SetupCompletion::Completed)) && session.summary_incomplete()
+    {
+        Err(CkError::RenderedExit { exit_code: 1 })
+    } else {
+        result
+    };
     // The screen shows an error until it closes; ck prints it afterwards.
     let error = match &result {
         Ok(_) | Err(CkError::RenderedExit { .. }) => None,
@@ -856,9 +862,14 @@ async fn run_setup(
             }
         }
         if plan.mutation_count() == 0 {
+            if !request.dry_run && backend.check_existing_parts(&plan).is_err() {
+                presentation::emit(SetupEvent::Unfinished);
+                presentation::emit(SetupEvent::Summary { settings_path });
+                return Err(CkError::RenderedExit { exit_code: 1 });
+            }
             for part in parts {
                 presentation::working(part.component, "checking program files");
-                presentation::done(part.component, "matches the installed release");
+                backend.complete_checked_programs(part.component);
             }
             if !request.dry_run {
                 backend.note_vault_key();
@@ -905,12 +916,18 @@ async fn run_setup(
                 .finish_unchanged_install(false)
                 .map_err(CkError::Message)?;
             app.note_answer(&mut backend);
+            if backend.check_existing_parts(&plan).is_err() {
+                presentation::emit(SetupEvent::Unfinished);
+                presentation::emit(SetupEvent::Summary { settings_path });
+                return Err(CkError::RenderedExit { exit_code: 1 });
+            }
         }
         for part in parts {
             presentation::working(part.component, "checking");
             backend.complete_unchanged_part(part.component);
         }
-        let synapse = has_synapse.then(|| backend.synapse_backend_check());
+        let synapse = (has_synapse && !backend.part_has_health_problem(setup::Component::Synapse))
+            .then(|| backend.synapse_backend_check());
         if !request.dry_run {
             backend.note_vault_key();
         }
@@ -949,6 +966,7 @@ async fn run_setup(
             }
             .await;
             if let Err(error) = recovery_result {
+                presentation::emit(SetupEvent::Unfinished);
                 presentation::emit(SetupEvent::Summary { settings_path });
                 return Err(recovery_error(&recovery, error));
             }
@@ -984,6 +1002,9 @@ async fn run_setup(
                 stdin_terminal && stdout_terminal && !json,
             )
             .await?;
+        }
+        if !request.dry_run {
+            newer_parts::note_service_update(&observed);
         }
         presentation::emit(SetupEvent::Summary { settings_path });
         return session
@@ -1128,6 +1149,7 @@ async fn run_setup(
             return Ok(SetupCompletion::FreshStart);
         }
         session.freeze();
+        presentation::emit(SetupEvent::Unfinished);
         presentation::emit(SetupEvent::Summary { settings_path });
         session.check().map_err(CkError::Message)?;
         return Err(CkError::RenderedExit {
@@ -1163,7 +1185,8 @@ async fn run_setup(
         stream.set_installed_app(backend.installed_app());
     }
     app.note_answer(&mut backend);
-    let synapse = has_synapse.then(|| backend.synapse_backend_check());
+    let synapse = (has_synapse && !backend.part_has_health_problem(setup::Component::Synapse))
+        .then(|| backend.synapse_backend_check());
     let mut well = backend.finished_everything();
     let release_recheck =
         if !request.uninstall && !json && (stdout_terminal || stream.is_some()) && well {
@@ -1214,6 +1237,7 @@ async fn run_setup(
         && !recovered_before_join
     {
         if let Err(error) = recovery.after_join() {
+            presentation::emit(SetupEvent::Unfinished);
             presentation::emit(SetupEvent::Summary { settings_path });
             return Err(recovery_error(&recovery, error));
         }
@@ -1251,6 +1275,9 @@ async fn run_setup(
             stdin_terminal && stdout_terminal && !json,
         )
         .await?;
+    }
+    if !request.uninstall {
+        newer_parts::note_service_update(&observed);
     }
     presentation::emit(SetupEvent::Summary { settings_path });
     session
@@ -1517,10 +1544,11 @@ async fn run_choice_setup(
     let added_synapse = request
         .optional_components
         .contains(&setup::Component::Synapse);
-    let synapse = (added_synapse
+    let synapse = ((added_synapse
         || request
             .optional_components
             .contains(&setup::Component::Colliculus))
+        && !backend.part_has_health_problem(setup::Component::Synapse))
     .then(|| backend.synapse_backend_check());
     let well = backend.finished_everything();
     let release_recheck = if well {

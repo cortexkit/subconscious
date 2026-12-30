@@ -1,0 +1,56 @@
+[
+  {
+    "name": "what's new with a list",
+    "body": "News from the team.\r\n\r\n## WHAT'S NEW ###\r\n\r- **Faster** checks.\r\n- Use `ck setup` to get started.\r\n\r\n",
+    "notes": "- **Faster** checks.\n- Use `ck setup` to get started.",
+    "truncated": false
+  },
+  {
+    "name": "same-level headings after what's new",
+    "body": "## What’s new\n## New\n- A [guide](https://example.test/guide).\n## Changed\n- A better layout.\n## Fixed\n- A race.\n## The files in this release\n- archive.zip",
+    "notes": "## New\n- A [guide](https://example.test/guide).\n## Changed\n- A better layout.\n## Fixed\n- A race.",
+    "truncated": false
+  },
+  {
+    "name": "level-one title without what's new",
+    "body": "# A smaller installer\n\n## New\n- A progress view.\n## Changed\n- A smaller download.\n## Fixed\n- Reporting on slow links.\n\n**Full Changelog**: https://example.test/compare\n",
+    "notes": "## New\n- A progress view.\n## Changed\n- A smaller download.\n## Fixed\n- Reporting on slow links.",
+    "truncated": false
+  },
+  {
+    "name": "plain paragraphs preserve Markdown and strip control and bidi formatting",
+    "body": " \nKeep the **new** layout.\u0000\u001b\u0085\u061c\u200e\u200f\u202d\u202e\u2066\u2069  \n\n\tExample: `ck update`.\n\t",
+    "notes": "Keep the **new** layout.  \n\n\tExample: `ck update`.",
+    "truncated": false
+  },
+  {
+    "name": "duplicate heading run and a later unrelated what's new heading",
+    "body": "## What's new\n \n### What’s new\n\n- A repair.\n\n## What's new\n- The second topic stays.\n# Before you go back…\nAn older version cannot read this format.",
+    "notes": "- A repair.\n\n## What's new\n- The second topic stays.",
+    "truncated": false
+  },
+  {
+    "name": "upgrading ends notes when an introduction stays",
+    "body": "# Release v1.2.3\n\nThe installer is smaller.\n\n## Upgrading from 1.1\nDo this first.\n\n## Fixed\n- A layout issue.",
+    "notes": "The installer is smaller.",
+    "truncated": false
+  },
+  {
+    "name": "remove instruction sections if truncating there leaves nothing",
+    "body": "# Release v1.2.3\n\n## Upgrading from 1.1\nDo this first.\n### On Linux\nDo this too.\n\n## Fixed\n- A layout issue.\n### Downloads\nThe archives.\n\n## Changed\n- A better prompt.",
+    "notes": "## Fixed\n- A layout issue.\n## Changed\n- A better prompt.",
+    "truncated": false
+  },
+  {
+    "name": "empty after title and instructions",
+    "body": "# Nothing new\n\n## Install\n\nUse the installer.",
+    "notes": "",
+    "truncated": false
+  },
+  {
+    "name": "setext headings and ignored headings in fences",
+    "body": "Release title\n=======\n\nWhat's new\n----------\n\n~~~text\n## Install here\n~~~\n\nChecksums\n---------\n000",
+    "notes": "~~~text\n## Install here\n~~~",
+    "truncated": false
+  }
+]

@@ -11,6 +11,7 @@ use super::{Approved, FileEdit};
 use crate::setup::{
     install_lock::InstallHold,
     own_apps::{machine::Failure, protocol::Refusal},
+    settings_protection::decided_policy,
 };
 
 #[cfg(test)]
@@ -347,7 +348,7 @@ impl Staged {
             && rows(&view["refusals"]).is_empty()
             && rows(&view["waiting_modules"]).is_empty()
             && rows(&view["program_changes"]).is_empty()
-            && rows(&changes["policy_changes"]).is_empty()
+            && decided_policy(changes).next().is_none()
             && recorded.as_ref() == Some(&expected)
             && rows(&changes["fields"]).iter().all(|field| {
                 field["module_id"]

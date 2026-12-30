@@ -1337,6 +1337,38 @@ fn config_store_fresh_digest_stamp_resets_exhausted_revision() {
 }
 
 #[test]
+fn only_a_trace_of_protection_says_that_somebody_turned_it_off() {
+    let keys = subc_protocol::approver::TakeOverRequest::new("ab".repeat(32), vec![]);
+    let keys = serde_json::to_vec(&keys).unwrap();
+    for sealed in [false, true] {
+        // A new computer keeps its approval keys here before protection goes on.
+        let rig = Rig::new();
+        let mut store = rig.open(sealed);
+        store.take_over_approvers(&keys, 1).unwrap();
+        for mut store in [store, rig.open(sealed)] {
+            assert_eq!(store.status().state, StoreState::Unstamped);
+            assert!(!store.was_turned_off(), "sealed: {sealed}");
+        }
+
+        let mut store = rig.open(sealed);
+        commit(&mut store, CommitKind::Stamp);
+        commit(&mut store, CommitKind::Unstamp);
+        assert!(store.was_turned_off() && rig.open(sealed).was_turned_off());
+    }
+    // The key store still knows about a file that is gone, also after the
+    // approval keys have made a new one.
+    let rig = Rig::new();
+    let mut store = rig.open(true);
+    commit(&mut store, CommitKind::Stamp);
+    commit(&mut store, CommitKind::Unstamp);
+    fs::remove_file(rig.path.join(STORE_FILE)).unwrap();
+    let mut store = rig.open(true);
+    assert!(store.was_turned_off());
+    store.take_over_approvers(&keys, 1).unwrap();
+    assert!(store.was_turned_off() && rig.open(true).was_turned_off());
+}
+
+#[test]
 fn config_store_unstamped_retained_edits_deletion_and_stamped_bit_are_not_authority() {
     for sealed in [false, true] {
         let rig = Rig::new();

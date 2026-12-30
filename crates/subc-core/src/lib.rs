@@ -7,6 +7,7 @@ mod apart;
 pub mod causes;
 #[doc(hidden)]
 pub mod cli_output;
+mod config_plan_text;
 
 pub mod doctor;
 #[doc(hidden)]

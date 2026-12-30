@@ -2005,6 +2005,11 @@ describe("tool provider calls", () => {
       message: string;
       detail: unknown;
     }],
+    ["failing-recovery", JSON.parse(readFileSync(new URL("../../../vectors/service-causes-v1/part_not_working.json", import.meta.url), "utf8")) as {
+      code: string;
+      message: string;
+      detail: unknown;
+    }],
   ])("stops after one route.open refusal for %s when expected_back is false", async (moduleId, refusal) => {
     const { connFile } = tempConnectionFile();
     const stats = newStats();

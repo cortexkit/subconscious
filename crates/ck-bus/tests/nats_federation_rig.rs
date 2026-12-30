@@ -1216,8 +1216,8 @@ mod leaf_link {
     };
 
     use super::{
-        b64url, http_get, leafs_at, nats_server_bin, note, unix_now, url_port, wait_for, Account,
-        Operator, Proxy, Resolver, Server, User, RIG_LOCK,
+        b64url, http_get, js_publish, leafs_at, nats_server_bin, note, stream_contents, unix_now,
+        url_port, wait_for, Account, Operator, Proxy, Resolver, Server, User, RIG_LOCK,
     };
     use crate::{
         bootstrap::{
@@ -1294,6 +1294,7 @@ mod leaf_link {
             leaf_port: None,
             admin_port: conf::url_port(&server.url()),
             role_generation: None,
+            memory_change: None,
         };
 
         let desired = config_for(&HubStream::Memory).unwrap();
@@ -1481,6 +1482,7 @@ mod leaf_link {
                 leaf_port: None,
                 admin_port,
                 role_generation: None,
+                memory_change: None,
             },
             account,
         }
@@ -3487,9 +3489,62 @@ mod leaf_link {
             .connect(admin_url(ports.admin))
             .await
         };
-        connect_other(other_jwt.clone(), other_key.clone())
+        let computer = connect_other(other_jwt.clone(), other_key.clone())
             .await
             .unwrap();
+        let memory = async_nats::jetstream::with_domain(computer, "hub");
+        let old_subject = format!("ck.fleet.memory.{OTHER_BOX}.change");
+        assert!(js_publish(&memory, &old_subject, "before change-over")
+            .await
+            .unwrap()
+            .contains("stream=HUB_MEMORY seq=1"));
+        let response = crate::federation::hub::handler::query(
+            &restarted_hub,
+            &restarted_leaf,
+            Some(&crate::federation::hub::handler::Caller {
+                principal: Some(subc_protocol::Principal::Reserved {
+                    module_id: "magic-context".into(),
+                }),
+                harness: "memory-test".into(),
+            }),
+            &json!({"method": "ckbus.hub_memory", "params": {"step": "change_over"}}),
+        )
+        .await;
+        let Some(subc_client_rs::HandlerOutcome::Response(body)) = response else {
+            panic!("the memory change-over did not return a response");
+        };
+        let reply: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(reply["result"]["state"], "changed", "{reply}");
+        // The computer's reader uses the hub domain across the leaf link. The direct
+        // connection above exercises the publishing permissions of the issued login.
+        let reader = async_nats::jetstream::with_domain(probe.clone(), "hub");
+        let old = reader.get_stream("HUB_MEMORY").await.unwrap();
+        assert!(old.cached_info().config.sealed);
+        assert_eq!(
+            old.get_raw_message(1).await.unwrap().payload,
+            "before change-over"
+        );
+        let error = js_publish(&memory, &old_subject, "after change-over")
+            .await
+            .unwrap_err();
+        assert!(error.contains("sealed"), "{error}");
+        let own_box = format!("ck.fleet.membox.{OTHER_BOX}");
+        assert!(js_publish(&memory, &own_box, "own mailbox")
+            .await
+            .unwrap()
+            .contains("stream=HUB_MEMORY_BOX seq=1"));
+        assert!(js_publish(
+            &memory,
+            &format!("ck.fleet.membox.{LEAF_BOX}"),
+            "other mailbox"
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            stream_contents(&reader, "HUB_MEMORY_BOX").await,
+            [(1, own_box, "own mailbox".into())]
+        );
+
         let next_key = Arc::new(KeyPair::new_user());
         let next_jwt = hub
             .leaf_issue(OTHER_FP, &next_key.public_key())

@@ -78,6 +78,16 @@ impl ModuleHandle {
         active_run(&reply).map_err(ScopeCallError::Protocol)
     }
 
+    /// The whole answer to `restore.active`, as JSON: `run`, and in `half_placed` the
+    /// modules whose data is only half replaced, which stand there without a run too.
+    /// `cortexkit_restore::run::RestoreActiveReply` reads it. An answer whose `run` can't
+    /// be read is an error, as in [`Self::restore_active`].
+    pub async fn restore_active_reply(&self) -> Result<Value, ScopeCallError> {
+        let reply = self.restore_call(&json!({"op": "restore.active"})).await?;
+        active_run(&reply).map_err(ScopeCallError::Protocol)?;
+        Ok(reply)
+    }
+
     /// Which data formats the installed modules read (`restore.formats`), for
     /// Backup and Restore.
     pub async fn restore_formats(&self) -> Result<RestoreFormatsReply, ScopeCallError> {

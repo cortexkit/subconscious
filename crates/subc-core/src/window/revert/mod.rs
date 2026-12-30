@@ -889,6 +889,7 @@ fn store_step<'a>(dir: &'a Path, i: usize, step: &'a journal::Step) -> Option<St
         Action::Store {
             snapshot_sha256,
             floors,
+            damaged,
             ..
         } => Some(Store {
             target: &step.target,
@@ -896,6 +897,7 @@ fn store_step<'a>(dir: &'a Path, i: usize, step: &'a journal::Step) -> Option<St
             index: i + 1,
             sha: snapshot_sha256,
             floors,
+            damaged: damaged.as_ref(),
         }),
         _ => None,
     }

@@ -186,11 +186,20 @@ fn live_setup_fixture() -> SetupFixture {
 }
 
 fn release_index() -> SignedIndex {
+    release_index_with_cingulate(None)
+}
+
+fn release_index_with_cingulate(cingulate: Option<&[u8]>) -> SignedIndex {
     let program = fs::read(env!("CARGO_BIN_EXE_channel-module-rs")).unwrap();
     serve_signed_index(|base| {
         let (mut index, mut assets) = setup_index(base, None);
         for (part, name) in [("occipital", "ck-occipital"), ("cingulate", "ck-cingulate")] {
-            let archive = stored_zip(&[(name, &program)]);
+            let payload = if part == "cingulate" {
+                cingulate.unwrap_or(&program)
+            } else {
+                &program
+            };
+            let archive = stored_zip(&[(name, payload)]);
             let path = format!("/{name}.zip");
             let asset = fixture_asset(
                 format!("{base}{path}"),
@@ -204,6 +213,118 @@ fn release_index() -> SignedIndex {
         }
         (index, assets)
     })
+}
+
+#[test]
+fn setup_keeps_a_part_that_exits_before_hello_and_checks_it_again() {
+    let fixture = live_setup_fixture();
+    let crash = fixture._root.path().join("cingulate.exit-before-hello");
+    fs::write(&crash, []).unwrap();
+    let index = release_index();
+    let daemon = LiveDaemon::start(&fixture, &index);
+    wait_for_live_modules(
+        &daemon,
+        &fixture,
+        &index,
+        &["claustrum", "ckbus", "nats-server"],
+    );
+
+    let run = begin_change(
+        &daemon,
+        &fixture,
+        &index,
+        &["cingulate", "occipital"],
+        &[],
+        None,
+    );
+    let began = Instant::now();
+    let events = run.finish(0, None);
+    assert!(began.elapsed() < Duration::from_secs(60));
+    assert_eq!(
+        fs::read(bin(&fixture, "ck-cingulate")).unwrap(),
+        fs::read(env!("CARGO_BIN_EXE_channel-module-rs")).unwrap(),
+    );
+    assert_occipital_config(&fixture, true);
+    assert!(part_done(&events, "occipital"));
+    let part = events
+        .iter()
+        .find(|row| {
+            row["type"] == "part" && row["component"] == "cingulate" && row["state"] == "done"
+        })
+        .unwrap();
+    assert_eq!(part["running"], false);
+    assert_eq!(part["text"], "installed");
+    let sentence = part["sentence"].as_str().unwrap();
+    assert!(
+        sentence.starts_with("Approvals isn't running. "),
+        "{sentence}"
+    );
+    assert!(events
+        .iter()
+        .any(|row| row["type"] == "summary_note" && row["text"] == sentence));
+    assert_eq!(
+        events.last().unwrap()["installed_with_problems"],
+        json!([
+            {"component": "cingulate", "running": false, "sentence": sentence}
+        ])
+    );
+
+    let checked = daemon
+        .command(&fixture, &index, &["setup", "cingulate"])
+        .output()
+        .unwrap();
+    assert_exit(&checked, 0);
+    let terminal = text(&checked.stdout);
+    assert!(terminal.contains(sentence), "{terminal}");
+    // The targeted check also includes the locked parts. The fixture has no
+    // Connected Devices module, so the service row is already limited.
+    assert!(
+        terminal.contains("2 of 4 parts are installed and healthy"),
+        "{terminal}"
+    );
+
+    fs::remove_file(crash).unwrap();
+    let restarted = daemon
+        .command(&fixture, &index, &["module", "restart", "cingulate"])
+        .output()
+        .unwrap();
+    assert_exit(&restarted, 0);
+    wait_for_live_modules(&daemon, &fixture, &index, &["cingulate"]);
+    let checked = daemon
+        .command(&fixture, &index, &["setup", "cingulate"])
+        .output()
+        .unwrap();
+    assert_exit(&checked, 0);
+    assert!(!text(&checked.stdout).contains("isn't running."));
+}
+
+#[test]
+fn setup_rolls_back_a_part_whose_program_fails_acceptance() {
+    let fixture = live_setup_fixture();
+    let index = release_index_with_cingulate(Some(b"#!/bin/sh\necho 'ck-cingulate 99.0.0'\n"));
+    let daemon = LiveDaemon::start(&fixture, &index);
+    wait_for_live_modules(
+        &daemon,
+        &fixture,
+        &index,
+        &["claustrum", "ckbus", "nats-server"],
+    );
+
+    let events = begin_change(
+        &daemon,
+        &fixture,
+        &index,
+        &["cingulate", "occipital"],
+        &[],
+        None,
+    )
+    .finish(1, None);
+    assert!(events.iter().any(|row| row["type"] == "part"
+        && row["component"] == "cingulate"
+        && row["state"] == "failed"));
+    assert!(!bin(&fixture, "ck-cingulate").exists());
+    assert!(read_json(&settings(&fixture))["modules"]["cingulate"].is_null());
+    assert_occipital_config(&fixture, false);
 }
 
 fn begin_change(

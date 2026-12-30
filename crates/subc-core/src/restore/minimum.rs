@@ -25,7 +25,7 @@ const MINIMUM: [(&str, Option<&str>); 14] = [
     ("cingulate", Some("0.92.0")),
     ("cerebellum", Some("0.3.0")),
     ("plexus", Some("0.1.11")),
-    ("prefrontal", Some("0.1.6")),
+    ("prefrontal", Some("0.1.16")),
     ("fusiform", Some("0.1.3")),
     ("broca", None),
     ("basal", None),

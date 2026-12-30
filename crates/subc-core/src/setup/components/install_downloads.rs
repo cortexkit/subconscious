@@ -188,6 +188,9 @@ impl ReleaseArtifactSource {
                                 .entry(component)
                                 .or_default()
                                 .insert(*binary, fetched?);
+                            if component == Component::AlfonsoDesktop {
+                                presentation::working(component, "downloaded");
+                            }
                         }
                         reports.next += 1;
                         reports.open(&mut announce);
@@ -227,13 +230,15 @@ impl ReleaseArtifactSource {
                     break;
                 }
             };
-            let before = plan.len();
             for binary in binaries {
                 let destination = desired_binary_path(binary_home, binary);
+                // An existing app needs the launch check before Setup knows
+                // whether to fetch a replacement, even without a receipt.
                 if destination.is_file()
-                    && OWNED_BINARY_KINDS
-                        .iter()
-                        .any(|kind| inventory.owns_path(kind, &destination))
+                    && (component == Component::AlfonsoDesktop
+                        || OWNED_BINARY_KINDS
+                            .iter()
+                            .any(|kind| inventory.owns_path(kind, &destination)))
                 {
                     continue;
                 }
@@ -245,13 +250,6 @@ impl ReleaseArtifactSource {
                 if missing {
                     break 'components;
                 }
-            }
-            if plan.len() == before {
-                // Setup still announces a component with no files left to download.
-                plan.push(InstallFile {
-                    component,
-                    job: Ok(None),
-                });
             }
         }
         plan
@@ -271,6 +269,9 @@ impl ReleaseArtifactSource {
                 return Err(error);
             }
         };
+        if show_progress {
+            presentation::working(component, "downloading");
+        }
         let lock = self
             .cache_manifest
             .as_deref()

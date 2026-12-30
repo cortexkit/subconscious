@@ -1,9 +1,10 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { sha256Hex } from "../src/assets";
+import { canonicalize } from "../src/canonicalize";
 import type { ComponentEntry, ComponentSpec } from "../src/components";
 import type { Env, FetchFn } from "../src/env";
-import { resetInstallationTokenCache } from "../src/github";
+import { resetInstallationTokenCache, type GitHubRelease } from "../src/github";
 import { KV_BUNDLE, KV_NEXT_BUNDLE, parseIndexBundle, rebuild, type RebuildOptions, type RebuildStorage } from "../src/rebuild";
 import worker from "../src/worker";
 import { downloadUrl, fakeGitHub, zipAsset } from "./fake-github";
@@ -20,6 +21,17 @@ function memory(): RebuildStorage {
     get: async (key) => structuredClone(values.get(key)),
     put: async (key, value) => void values.set(key, structuredClone(value)),
   };
+}
+
+const PUBLISHED = "2026-04-02T00:00:00Z";
+
+function fromBodies(...releases: [tag: string, body: string][]) {
+  return fakeGitHub({ capture: { apiAuth: [] }, blobs: {}, repos: {
+    [REPOSITORY]: releases.map(([tag_name, body]): GitHubRelease => ({
+      tag_name, body, draft: false, prerelease: false,
+      created_at: "2026-04-01T00:00:00Z", published_at: PUBLISHED, assets: [],
+    })),
+  } });
 }
 
 async function release(names: string[], tag = TAG) {
@@ -53,7 +65,7 @@ async function run(github: FetchFn, options: RebuildOptions, e = listing) {
   };
   const listed = Object.fromEntries(Object.values(doc.components.core.assets).flatMap((platform) =>
     Object.values(platform).map((asset) => [asset.sha256, asset])));
-  return { result, listed };
+  return { result, listed, entry: doc.components.core };
 }
 
 const get = (url: string, init?: RequestInit) => worker.fetch(new Request(url, init), listing);
@@ -103,6 +115,60 @@ describe("our own copies of the archives", () => {
     expect(await stored()).toEqual([`${files[name].sha256}/${name}`]);
     const second = await run(github, { storage });
     expect(second.listed[files[name].sha256].url).toBe(files[name].own);
+  });
+
+  it("stores and serves canonical notes once per digest, without a GitHub fallback", async () => {
+    const markdown = "### Fixed\n\n- **Preserve** [links](https://example.test).";
+    const body = canonicalize({ schema: 1, component: "core", versions: [
+      { version: "1.0.0", published_at: PUBLISHED, notes: markdown },
+      { version: "0.9.9", published_at: PUBLISHED, notes: "- Earlier repair." },
+    ] });
+    const github = fromBodies([TAG, `# Release title\n\n## What's new\n\n${markdown}\n\n## Checksums`],
+      ["subc-core-v0.9.9", "- Earlier repair."]);
+    const bytes = new TextEncoder().encode(body);
+    const sha256 = await sha256Hex(bytes);
+    const key = `${sha256}/notes.json`;
+    const own = `https://cortexkit.io/releases/v1/files/${key}`;
+    const storage = memory();
+    const put = vi.fn(base.RELEASE_FILES!.put.bind(base.RELEASE_FILES!));
+    const withPut = { ...listing, RELEASE_FILES: { put } as unknown as R2Bucket };
+    expect((await run(github, { storage }, { ...withPut, LIST_OWN_FILES: "0" })).entry.changelog).toBeUndefined();
+    expect((await run(github, {}, withPut)).entry.changelog).toBeUndefined();
+    expect(put).not.toHaveBeenCalled();
+    const expected = { url: own, sha256, bytes: bytes.length };
+    expect((await run(github, { storage }, withPut)).entry.changelog).toEqual(expected);
+    expect((await run(github, { storage }, withPut)).entry.changelog).toEqual(expected);
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(await stored()).toEqual([key]);
+    const response = await get(own);
+    expect(response.headers.get("content-type")).toBe("application/json");
+    expect(await response.text()).toBe(body);
+    await base.RELEASE_FILES!.delete(key);
+    const missing = await get(own);
+    expect([missing.status, missing.headers.get("location")]).toEqual([404, null]);
+  });
+
+  it("keeps notes on a failed store only for the same release, including a held list", async () => {
+    const storage = memory();
+    const publicEntry = (await run(fromBodies([TAG, "- Public fix."]), { storage })).entry;
+    const held = { ...listing, HOLD_LIST: "1" };
+    const tag = "subc-core-v1.0.1";
+    const first = (await run(fromBodies([tag, "- Pending fix."]), { storage }, held)).entry;
+    expect(first.changelog).toBeDefined();
+    expect(first.changelog).not.toEqual(publicEntry.changelog);
+    const put = vi.fn(async () => { throw new Error("object store offline"); });
+    const failing = { ...held, RELEASE_FILES: { put } as unknown as R2Bucket };
+    const stale = await run(fromBodies([tag, "- Edited pending fix."]), { storage }, failing);
+    expect(stale.result).toEqual({ ok: true });
+    expect(stale.entry.changelog).toEqual(first.changelog);
+    const laterTag = "subc-core-v1.0.2";
+    const later = await run(fromBodies([laterTag, "- Later fix."]), { storage }, failing);
+    expect(later.result).toEqual({ ok: true });
+    expect(later.entry.release).toBe(laterTag);
+    expect(later.entry.changelog).toBeUndefined();
+    expect(put).toHaveBeenCalledTimes(2);
+    const publicList = JSON.parse(parseIndexBundle((await base.RELEASE_INDEX.get(KV_BUNDLE))!)!.body);
+    expect(publicList.components.core).toEqual(publicEntry);
   });
 
   it("publishes at once with GitHub's address when a copy has to wait, and copies in the next run", async () => {

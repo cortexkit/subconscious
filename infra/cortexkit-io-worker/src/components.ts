@@ -89,13 +89,16 @@ export interface TagFields {
   train: string | null;
 }
 
-export interface AssetEntry {
+export interface ChangelogAsset {
   url: string;
+  sha256: string;
+  bytes: number;
+}
+
+export interface AssetEntry extends ChangelogAsset {
   /** GitHub's address of the same file, beside an address of our own. */
   source_url?: string;
-  sha256: string;
   executable_sha256?: string;
-  bytes: number;
   reports: string | null;
 }
 
@@ -110,6 +113,7 @@ export interface ComponentEntry {
   stores?: StoreFormats;
   formats?: NamedFormats;
   restore?: RestoreDeclaration;
+  changelog?: ChangelogAsset;
   assets: Record<string, Record<string, AssetEntry>>;
 }
 

@@ -72,6 +72,7 @@ as the small downloader.
 | `operator-prompt-alone-needs-administrator.jsonl` | The same, but this account is no administrator. The last `part` has `reason` and, in `command`, what an administrator can run. The account's number in it is replaced by 1000. |
 | `operator-prompt-alone-nothing-missing.jsonl` | The same on a computer where nothing is missing, as always on macOS. The row's action is `keep`, and no question follows. |
 | `protection-on.jsonl` | The end of a complete setup turned settings protection on. `summary` has the optional member `settings_protection` with `state` `on`. |
+| `protection-part-down.jsonl` | A kept part isn't running, but settings protection turns on. The part is `done` with `running: false` and a `sentence`, which also appears in the final notes and `end.installed_with_problems`. Setup exits 0. |
 | `protection-not-standard.jsonl` | It stays off, because something here isn't as CortexKit sets it up. `reason` holds at most two finished sentences for the person. |
 | `protection-nobody-to-ask.jsonl` | It stays off, because nobody can be asked on this computer yet. |
 | `dry-run.jsonl` | Show the plan without asking questions or applying changes. |

@@ -85,7 +85,9 @@ async fn undo(subc: Option<&Path>, json: bool) -> Result<UndoAnswer, CkError> {
     // has begun yet.
     let asked = blocking(move || {
         let connection = connection.as_deref();
-        UndoReport::ask(connection, in_place(connection))
+        subc_core::setup::with_upgrade_output(json, || {
+            UndoReport::ask(connection, in_place(connection))
+        })
     })
     .await?;
     let request = match asked {

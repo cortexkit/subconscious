@@ -482,6 +482,7 @@ impl SystemUpgradeBackend {
         // Whoever starts it before the new program is there makes that copy too
         // old. That is repaired once; a second time somebody needs the module.
         if let Some(plan) = self.rollback.final_copies.remove(module) {
+            let helpers = self.rollback.helpers_before_stores.contains(module);
             let candidate = match self.prepared.get(main.label()) {
                 Some(prepared) if main != target => prepared.candidate.clone(),
                 _ => prepared.candidate.clone(),
@@ -493,7 +494,7 @@ impl SystemUpgradeBackend {
                     // It was off when this update looked at it first.
                     self.prepare_journal_target(main, &candidate)?;
                 }
-                if self.rollback.helpers_before_stores.contains(module) {
+                if helpers {
                     self.stop_carried_writers_for_placement(main, running)?;
                 } else if running {
                     self.stop_module_for_update(
@@ -511,15 +512,37 @@ impl SystemUpgradeBackend {
                         .data_changes
                         .insert(module.into(), DataChange::Unknown);
                     crate::window::upgrade_recording::record(|recording| {
-                        recording.drop_copies(module).map(drop)
+                        recording.stores_in_use(module)?;
+                        recording.store_refresh_notice(module, "the data folder is not known");
+                        Ok(())
                     })?;
                     break;
                 };
-                upgrade_backup::copy_stores_again(module, &plan.clone().in_folder(folder))?;
-                #[cfg(test)]
-                before_last_look();
-                if !self.runs(main)? {
+                let plan = plan.clone().in_folder(folder);
+                // A service that is off or does not supervise this part cannot
+                // prove that there are no writers. SQLite can safely copy it.
+                if !helpers && (!self.is_module_supervised(main) || self.person_stopped()) {
+                    if !upgrade_backup::refresh_stores_with_sqlite(module, &plan)? {
+                        let name = Component::module_name(None, module);
+                        return self.refuse_store_placement(main, format!(
+                            "{name} wasn't updated. CortexKit couldn't confirm that the damaged database was no longer in use. Start CortexKit, then update again."
+                        ));
+                    }
                     break;
+                }
+                if !self.runs(main)? {
+                    let capture = upgrade_backup::capture_stopped_stores(module, &plan, helpers)?;
+                    #[cfg(test)]
+                    before_last_look();
+                    if !self.runs(main)? {
+                        if let Some(capture) = capture {
+                            self.rollback.stopped_copies.insert(module, capture);
+                        }
+                        break;
+                    }
+                    crate::window::upgrade_recording::record(|recording| {
+                        recording.discard_planned_damage(module)
+                    })?;
                 }
                 if std::mem::replace(&mut again, true) {
                     return Err(format!(
@@ -534,6 +557,29 @@ impl SystemUpgradeBackend {
         }
         crate::window::upgrade_recording::record(|recording| recording.stores_in_use(module))?;
         self.keep_new_before_placement(target, prepared, program)
+    }
+
+    pub(super) fn finish_store_refresh(&mut self, target: UpgradeTarget) {
+        let Some(module) = target.module_id() else {
+            return;
+        };
+        self.finish_module_store_refresh(module);
+    }
+
+    fn finish_module_store_refresh(&mut self, module: &'static str) {
+        if let Some(capture) = self.rollback.stopped_copies.remove(module) {
+            if !super::super::upgrade_backup::finish_stopped_stores(module, capture) {
+                self.rollback.data_changes.insert(
+                    module.into(),
+                    super::super::upgrade_backup::DataChange::Unknown,
+                );
+                if self.rollback.helpers_before_stores.contains(module) {
+                    if let Some(probe) = self.rollback.store_probes.get_mut(module) {
+                        probe.include_all();
+                    }
+                }
+            }
+        }
     }
 
     fn main_program(&self, module: &str) -> Option<UpgradeTarget> {
@@ -580,6 +626,13 @@ impl SystemUpgradeBackend {
             if !placed {
                 // The old version may have run again and saved more than the copy has.
                 continue;
+            }
+            self.finish_module_store_refresh(module);
+            if self.data_change(module) != DataChange::InBackup {
+                let name = Component::module_display_name(module).unwrap_or(module);
+                return Err(format!(
+                    "{name} keeps its new version, because the copy of its data is missing."
+                ));
             }
             let running = self.runs(main)?;
             if running && !self.journal_activations.contains_key(main.label()) {
@@ -816,11 +869,19 @@ impl SystemUpgradeBackend {
         let Some(reason) = self.stop_carried_writers(target, running)? else {
             return Ok(());
         };
+        self.refuse_store_placement(target, reason)
+    }
+
+    fn refuse_store_placement(
+        &mut self,
+        target: UpgradeTarget,
+        reason: String,
+    ) -> Result<(), String> {
         // Nothing went into its destination. Close the prepared journal so
         // that subsequent components cannot inherit this one's staging steps.
         self.close_upgrade_journal(true)
             .map_err(|error| format!("{reason} {error}"))?;
-        self.rollback.helper_refusals.insert(target.component);
+        self.rollback.store_refusals.insert(target.component);
         for item in self
             .targets
             .values()
@@ -1056,6 +1117,11 @@ impl SystemUpgradeBackend {
 
     pub(super) fn close_upgrade_journal(&mut self, commit: bool) -> Result<(), String> {
         let started_since = if commit {
+            let mut modules: Vec<_> = self.rollback.stopped_copies.keys().copied().collect();
+            modules.sort_by_key(|module| !self.rollback.helpers_before_stores.contains(*module));
+            for module in modules {
+                self.finish_module_store_refresh(module);
+            }
             Vec::new()
         } else {
             self.put_data_back()?
@@ -1086,6 +1152,7 @@ impl SystemUpgradeBackend {
         self.activated_inodes.clear();
         self.rollback.started.clear();
         self.rollback.decided.clear();
+        self.rollback.stopped_copies.clear();
         self.grouped_placement = false;
         Ok(())
     }

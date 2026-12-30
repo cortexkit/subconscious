@@ -1,7 +1,7 @@
 use super::*;
 use crate::setup::app_bundle;
 use crate::setup::install_journal::{
-    activation, bootstrap::FileRecovery, files, system::SystemRecovery, Build, JournalKind,
+    activation, bootstrap::FileRecovery, files, system::SystemRecovery, Build, JournalKind, Step,
 };
 use crate::setup::planner::{execute_setup_with_prepare, ExecutionMode, SetupChecklist};
 
@@ -643,7 +643,7 @@ impl SetupBackend {
             super::super::install_journal::crash_hook("before-bus-monitoring");
             self.monitor_nats_after_commit(target, &mut bus_monitoring::CkBusCommand)?;
         }
-        self.check_unchanged(unchanged)?;
+        self.finish_unchanged_parts(unchanged)?;
         if local_mcp {
             check_stop(stopping)?;
             self.install_local_mcp();
@@ -701,8 +701,23 @@ impl SetupBackend {
         }
         self.keep_first_app();
         if component == Component::AlfonsoDesktop && self.finish_continued_app() {
-            super::super::presentation::done(component, "not changed");
+            if self.continues_first_install {
+                super::super::presentation::done(component, "not changed");
+            } else {
+                super::super::presentation::failed(
+                    component,
+                    "Close Alfonso, then run ck setup alfonso-desktop again.",
+                );
+                self.unfinished = true;
+            }
             self.active_part = None;
+            return self.continues_first_install;
+        } else if self
+            .component_steps
+            .get(&component)
+            .is_some_and(|steps| steps.app_kept)
+        {
+            self.complete_unchanged_part(component);
         } else {
             // Uninstalling is one step for all parts, and each has a row of its own.
             for operation in operations {
@@ -717,33 +732,45 @@ impl SetupBackend {
         true
     }
 
-    pub(super) fn check_unchanged(&mut self, unchanged: Vec<Component>) -> Result<(), String> {
+    fn check_unchanged(&mut self, unchanged: &[Component]) -> Result<(), String> {
         if !unchanged.is_empty() {
-            for &component in &unchanged {
-                super::super::presentation::working(component, "checking");
-            }
             self.active_part = Some(Component::Core);
             let mut validator = CkValidator {
                 executable: &self.executable,
                 connection: None,
             };
-            if let Err(error) = validation::validate_selected(&mut validator, &unchanged, false) {
-                self.active_part = Some(
-                    unchanged
-                        .iter()
-                        .copied()
-                        .find(|component| {
-                            component
-                                .module_id()
-                                .is_some_and(|id| error.contains(&format!("health {id}")))
-                        })
-                        .unwrap_or(Component::Core),
-                );
-                return Err(error);
+            validation::check_service(&mut validator)?;
+            for &component in unchanged {
+                self.active_part = Some(component);
+                let problem = validation::part_health(&mut validator, component, false, None)?;
+                self.component_steps
+                    .entry(component)
+                    .or_default()
+                    .health_problem = problem;
             }
-            for component in unchanged {
-                self.complete_unchanged_part(component);
+        }
+        Ok(())
+    }
+
+    #[doc(hidden)]
+    pub fn check_existing_parts(&mut self, plan: &SetupPlan) -> Result<(), String> {
+        self.check_unchanged(&plan.validation).inspect_err(|error| {
+            if let Some(component) = self.active_part.take() {
+                super::super::presentation::failed(component, error);
             }
+        })
+    }
+
+    pub(super) fn finish_unchanged_parts(
+        &mut self,
+        unchanged: Vec<Component>,
+    ) -> Result<(), String> {
+        for &component in &unchanged {
+            super::super::presentation::working(component, "checking");
+        }
+        self.check_unchanged(&unchanged)?;
+        for component in unchanged {
+            self.complete_unchanged_part(component);
         }
         Ok(())
     }
@@ -1332,7 +1359,16 @@ impl SetupBackend {
             connection: None,
         };
         if validate_health {
-            validation::validate_selected(&mut validator, &[component], fusiform_is_starting)?;
+            validation::check_service(&mut validator)?;
+            let steps = self.component_steps.entry(component).or_default();
+            if steps.health_problem.is_none() {
+                steps.health_problem = validation::part_health(
+                    &mut validator,
+                    component,
+                    fusiform_is_starting,
+                    steps.start_observed_at,
+                )?;
+            }
         }
         #[cfg(target_os = "macos")]
         if component == Component::Core && self.paths.runtime_paths.daemon.is_file() {
@@ -1537,10 +1573,8 @@ impl SetupBackend {
             .transaction()
             .ok_or("module start has no install transaction")?;
         let journal = transaction.journal();
-        let rescan_activation = self
-            .component_steps
-            .get(&component)
-            .and_then(|steps| steps.rescan_activation);
+        let steps = self.component_steps.entry(component).or_default();
+        let rescan_activation = steps.rescan_activation;
         let index = if let Some(index) = rescan_activation {
             index
         } else {
@@ -1552,11 +1586,23 @@ impl SetupBackend {
             activation::prepare_with_before(journal, &target, Some(module), prior, Some(build))?
         };
         let step = journal.step(index);
-        if rescan_activation.is_none() || !activation::verify(step, &mut control)? {
-            activation::replay(step, &mut control)?;
-        }
-        activation::wait_verified(step, &mut control)?;
-        let reported_build = control.reported_module_build(module);
+        let needs_request = rescan_activation.is_none() || !activation::verify(step, &mut control)?;
+        check_module_start(
+            component,
+            step,
+            steps,
+            needs_request,
+            &mut control,
+            &mut CkValidator {
+                executable: &self.executable,
+                connection: None,
+            },
+        )?;
+        let reported_build = if steps.health_problem.is_none() {
+            control.reported_module_build(module)
+        } else {
+            None
+        };
         journal.done_with_build(index, reported_build)
     }
 
@@ -1569,6 +1615,98 @@ impl SetupBackend {
             .into_iter()
             .next()
             .ok_or_else(|| format!("no installed program for {module}"))
+    }
+}
+
+/// A start request can succeed even when the new program ends before it can
+/// identify itself. Only a signed installation from this run can stay without
+/// the usual live proof, and a conflicting process can never supply that proof.
+pub(super) fn check_module_start(
+    component: Component,
+    step: &Step,
+    steps: &mut ComponentSteps,
+    needs_request: bool,
+    control: &mut activation::system::SystemControl<'_, impl CommandRunner>,
+    validator: &mut impl Validator,
+) -> Result<(), String> {
+    if programs_that_may_stay_down(component, steps).is_none() {
+        if needs_request {
+            activation::replay(step, control)?;
+        }
+        return activation::wait_verified(step, control);
+    }
+    let started = validator.now();
+    steps.start_observed_at = Some(started);
+    if needs_request && !activation::request_activation(step, control)? {
+        return Ok(());
+    }
+    wait_for_optional_start(component, steps, started, validator, || {
+        control.observe_setup_start(step)
+    })
+}
+
+/// The programs this run installed, if CortexKit works without this part.
+fn programs_that_may_stay_down(
+    component: Component,
+    steps: &ComponentSteps,
+) -> Option<&components::InstalledPrograms> {
+    steps
+        .installed_programs
+        .as_ref()
+        .filter(|_| !super::super::conversion::REQUIRED_COMPONENTS.contains(&component))
+}
+
+fn wait_for_optional_start(
+    component: Component,
+    steps: &mut ComponentSteps,
+    started: std::time::Instant,
+    validator: &mut impl Validator,
+    mut observe: impl FnMut() -> Result<activation::SetupStart, String>,
+) -> Result<(), String> {
+    use super::super::comeback::Verdict;
+
+    let module = component.module_id().expect("only modules are started");
+    let deadline = started + validation::MODULE_SETTLE_DEADLINE;
+    let mut comeback = validation::comeback();
+    // Once another process answered for this part, only the expected program counts.
+    let mut conflict = None;
+    loop {
+        let status = validation::module_status(validator, module);
+        let observation = match observe() {
+            Ok(activation::SetupStart::Verified) => return Ok(()),
+            Ok(activation::SetupStart::Conflict(error)) => {
+                conflict = Some(error);
+                Ok(false)
+            }
+            Ok(activation::SetupStart::Absent) => Ok(true),
+            Err(error) => Err(error),
+        };
+        let now = validator.now();
+        let verdict = comeback.look(status.as_ref(), now);
+        let down = Some(Verdict::Down {
+            process_runs: false,
+        });
+        if conflict.is_none()
+            && matches!(observation, Ok(true))
+            && (verdict == down || now >= deadline && comeback.at_deadline() == down)
+        {
+            programs_that_may_stay_down(component, steps)
+                .ok_or("a part that CortexKit needs must start")?
+                .check_on_disk()?;
+            steps.health_problem = Some(validation::HealthProblem::down(status.as_ref()));
+            return Ok(());
+        }
+        if now >= deadline {
+            return Err(conflict.or_else(|| observation.err()).unwrap_or_else(|| {
+                format!(
+                    "{} did not start with the expected program and process identity.",
+                    super::super::presentation::part_plain_name(component)
+                )
+            }));
+        }
+        validator.settle_pause(
+            std::time::Duration::from_millis(500).min(deadline.saturating_duration_since(now)),
+        );
     }
 }
 
@@ -2307,6 +2445,99 @@ mod removal_tests {
             output.contains("Nothing was changed. Run ck setup again."),
             "{output}"
         );
+    }
+
+    #[test]
+    fn setup_rolls_back_its_own_removal_but_not_the_foreign_file_after_no_approval() {
+        use crate::setup::{
+            owner_control::tests::{exchange, exchange_before_reply, script, ModuleControl},
+            presentation::{self, SetupEvent, SetupLog, TerminalRenderer},
+        };
+        use std::sync::{Arc, Mutex};
+        use subc_protocol::FrameType;
+
+        for timeout in [false, true] {
+            let root = ScratchDir::new("setup-approval-refused");
+            let part = Component::Occipital;
+            let mut backend = choice_fixture(&root, &[part]);
+            let config = backend.paths.config_path.clone();
+            let before = fs::read(&config).unwrap();
+            let foreign = config.with_file_name("aft.jsonc");
+            let unchanged =
+                b"{\n // Keep this too.\n \"file_access\": {\"outside_project\": \"allow\"}\n}\n";
+            fs::write(&foreign, unchanged).unwrap();
+            let connection = root.join("c.json");
+            let staged = config.clone();
+            let service =
+                script(&connection, &root.join("s"), move |mut stream| {
+                    Box::pin(async move {
+                        let digest = format!("sha256:{:064x}", 1);
+                        exchange(&mut stream, json!({"op":"config.plan"}), FrameType::Response,
+                        json!({"op":"config.plan", "view":{"digest":digest, "plan":{"changeset":{
+                            "launch_manifests":{"occipital":{"entry":{"new":null}}},
+                            "fields":[{"module_id":"aft", "path":"/file_access/outside_project",
+                                "old":{"kind":"value", "value":"ask"}, "old_source":"user",
+                                "new":{"kind":"value", "value":"allow"}, "new_source":"user",
+                                "apply":"live", "reasons":[]}]
+                        }}}})).await;
+                        let mut reply =
+                            json!({"code":"approval_declined", "message":"Nobody answered."});
+                        if timeout {
+                            reply["detail"] = json!({"reason":"timeout"});
+                        }
+                        exchange_before_reply(
+                            &mut stream,
+                            json!({"op":"config.apply", "digest":digest}),
+                            FrameType::Error,
+                            reply,
+                            || {
+                                let (_, document) = subc_jsonc::read_document(&staged).unwrap();
+                                assert!(document["modules"].get("occipital").is_none());
+                            },
+                        )
+                        .await;
+                    })
+                });
+            backend.module_control =
+                Some(ModuleControl::new(Some(&connection), "ck setup").unwrap());
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let captured = events.clone();
+            let result = presentation::with_test_listener(
+                Arc::new(move |event| captured.lock().unwrap().push(event)),
+                || {
+                    backend.execute_approved(
+                        &removal_plan(&[part]),
+                        approved::Work {
+                            removals: [part].into(),
+                            ..Default::default()
+                        },
+                        vec![],
+                        &mut vec![],
+                        &mut || Ok(()),
+                        None,
+                    )
+                },
+            );
+            assert!(result.unwrap_err().ends_with("Nothing was changed."));
+            drop(backend.module_control.take());
+            service.join().unwrap();
+            assert_eq!(fs::read(&config).unwrap(), before);
+            assert_eq!(fs::read(&foreign).unwrap(), unchanged);
+            let mut terminal = TerminalRenderer::new(
+                Vec::new(),
+                SetupLog::at(root.join("setup.log")).unwrap(),
+                false,
+                false,
+                false,
+            );
+            for event in events.lock().unwrap().iter().cloned() {
+                if matches!(event, SetupEvent::SettingsPrompt { .. }) {
+                    terminal.handle(event);
+                }
+            }
+            let output = String::from_utf8(terminal.output().clone()).unwrap();
+            assert!(output.contains("Your approval counts for them, too; the question names them.\n  Agent Foundational Toolkit (aft): /file_access/outside_project: \"ask\" becomes \"allow\"\n"), "{output}");
+        }
     }
 
     const UNRELATED_ENTRY: &str =

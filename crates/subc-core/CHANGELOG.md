@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.25.68
+
+- Setup keeps an optional part installed if it won't start or reports a problem. It goes on with the other parts and names the problem at the end, including when you run Setup again. The service, Credential Vault, and Message Bus still have to work.
+- `ck upgrade` keeps an update when a part reports database damage that was already there. It repeats the part's advice. When a backup is requested, undo can put a damaged database and its logs back exactly as they were.
+- With Settings protection on, Setup leaves someone else's waiting settings changes alone when it has none of its own to approve. When one approval would cover both, Setup lists the other changes before asking.
+- Setup turns Settings protection on again on a new Mac. On some new Macs it stayed off without a word since 0.25.60. The next update turns it on where it's missing, except where somebody turned it off.
+- On a computer that starts slowly, Setup waits until the shared list of Fonsos and projects is on. It used to say that the list wasn't on yet and left Settings protection off until the next update.
+- With Settings protection on, `ck setup` works again after an update. It took the service's note that a new version had looked at the approved settings for somebody else's waiting change and stopped, with advice that led nowhere. `ck config plan` now says that nothing waits then.
+- Setup checks whether Alfonso can be opened before it keeps the installed app. It repairs an app that no longer passes that check and names any parts it did not finish, instead of counting them as installed and healthy.
+- `ck upgrade --backup` starts a part again before checking its new database backup, so a large database keeps the part stopped for much less time. If the check fails, the update says what undo can still restore.
+- On Linux, `ck doctor` says when this computer can't ask "Verify it's you" and shows what to run. The JSON report now names a missing password `account.password_missing` instead of `service.operator_prompt`.
+- `ck upgrade` no longer says a part won't update just because it can't tell whether the service has a current release list. The service still checks the list before replacing anything.
+- Update checks include dated Markdown release notes across skipped versions. Use `ck upgrade --check --changes` to read them in the terminal.
+- `ck upgrade` finishes faster on a computer with much data: it no longer opens the folder of every single chat and job to look for format floors.
+- While an update waits for a part, the terminal says that only the current steps have to end, not whole tasks.
+- `ck doctor` shows what a module says about a serious problem beyond its one sentence: a longer explanation and the commands it suggests, for example how to start again after a database is damaged. For smaller problems, `--verbose` shows them. `ck` doesn't run these commands. The JSON report and the stream have them as `detail` and `commands`.
+
 ## 0.25.67
 
 - `ck hub join` lets you review and rejoin shared lists that split from your main computer's. It keeps a copy of the old list and leaves permissions paused while other computers report. Use `ck hub join --resume-permissions` to review the risk and resume sooner on this computer.

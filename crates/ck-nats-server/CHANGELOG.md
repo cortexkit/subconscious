@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.38
+
+- Built with the newest client library.
+
 ## 0.1.37
 
 - No change in behaviour: its dependencies are newer.

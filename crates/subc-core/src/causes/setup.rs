@@ -26,7 +26,7 @@ const DRAIN_WORK_COUNT: Definition = Definition::new("drain_work_count", Group::
 const DRAIN_WORK_MORE: Definition =
     Definition::new("drain_work_more", Group::WAIT, "{count} more").with_values(&[DRAIN_COUNT]);
 const DRAIN_WAIT_NAMED: Definition = Definition::new("drain_wait_named", Group::WAIT,
-    "{module} finishes {work} before it restarts. It has been running for {age}; {left} are left at most. Name the oldest answer or tool call when its phase is known.")
+    "{module} waits for the current step of {work} before it restarts. It has been running for {age}; {left} are left at most. Name the oldest answer or tool call when its phase is known.")
     .with_values(&[DRAIN_MODULE, StaticValueSpec::new("work", ValueType::Name),
         StaticValueSpec::choice("phase", &["answer", "tool", "other"]), StaticValueSpec::new("age", ValueType::Name), DRAIN_LEFT]);
 const DRAIN_WAIT_GENERAL: Definition = Definition::new(

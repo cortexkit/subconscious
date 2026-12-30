@@ -440,6 +440,7 @@ impl Rig {
             Action::Store {
                 snapshot_sha256: sha(&snapshot),
                 snapshot_transfer: SnapshotTransfer::Copied,
+                damaged: None,
                 floors,
             },
             Some("worker"),

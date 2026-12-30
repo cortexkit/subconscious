@@ -799,7 +799,7 @@ fields:
 | `ok` | boolean; true if the final findings contain no `error` |
 | `daemon_answered` | boolean; whether the daemon answered the `server.describe` identity request within its deadline in the final pass |
 | `connection_override` | string or null; the path from `--subc` or `SUBC_CONNECTION_FILE`, if supplied |
-| `findings` | array of `{id:string, layer:string, severity:"error"\|"warning"\|"info", owner:string, summary:string, evidence}`; `evidence` is an object for `ck`'s own findings and the module's `[{name,kind,value}]` array for a module check's findings |
+| `findings` | array of `{id:string, layer:string, severity:"error"\|"warning"\|"info", owner:string, summary:string, evidence, detail?:string, commands?:[string]}`; `evidence` is an object for `ck`'s own findings and the module's `[{name,kind,value}]` array for a module check's findings. `detail` and `commands` are explained below |
 | `offer` | `{window_id:string, command:string}` or null; `command` is `ck upgrade --undo`; an override suppresses the offer |
 | `report` | `{path:string, sanitized:false}` when the full report was written, otherwise null |
 | `fix` | null without `--fix`, otherwise `{result, skipped, findings_before:[Finding]}` |
@@ -808,6 +808,15 @@ fields:
 or null if no revert was attempted. `fix.skipped` is null when the revert ran,
 otherwise `"nothing_to_fix"` or `"manager_observation_overdue"`. `findings_before`
 holds the first pass; `findings` repeats it if there was no second pass.
+
+A module check's finding of any severity can carry two more fields, each absent
+when the module sent none. `detail` is the module's longer explanation: up to
+1,000 characters, with `\n` between lines. `commands` holds one to four commands
+the module suggests to the person. They are for a person to read and type.
+Nobody approved them, so a reader must never run them or offer to run them. Show
+`detail` as the module's text: in a terminal, indent every line of it, including
+the pieces of a wrapped line. The plain text of `ck doctor` shows both for an
+`error`, and for a `warning` or `info` only with `--verbose`.
 
 A finding can carry `causes` beside `summary` in either pass.
 `module_setting_invalid` and `module_setting_unknown` can include `setting`
@@ -838,7 +847,8 @@ uses the following fields (`?` here denotes an optional key):
 | `install.versions` | `binaries:{[name:string]:string}`; version `"unknown"` when a row has no version |
 | `service.not_loaded`, `service.not_running`, `service.stale_marker`, `service.unknown` | `manager:Manager`, `marker:Marker`, `recorded_pid:number\|null`, `message:string\|null`; when the configured port is taken, `service.not_loaded` and `service.not_running` also have `port:number` and `port_in_use:string` (the plain explanation) |
 | `service.stopped` | `manager:Manager`, `marker:Marker`, `recorded_pid:number\|null`, `message:null`, `start_blocked_by?:{id:string,window_id:string}` |
-| `service.operator_prompt` | `state:string`, `reason:string\|null`, `command:string\|null`: "Verify it's you" can't be asked on this Linux computer. State and reason are those of [`server.describe`](control-plane.md#can-the-person-confirm-here); `command` is the one that helps |
+| `service.operator_prompt` | `state:string`, `reason:string\|null`, `command:string\|null`: "Verify it's you" isn't set up on this Linux computer or another known problem keeps it from working. State and reason are those of [`server.describe`](control-plane.md#can-the-person-confirm-here). A missing or outdated rule is `info` and names `ck setup operator-prompt`. A missing password now has its own finding and is no longer reported under this id |
+| `account.password_missing` | `state:"password_missing"`, `reason:null`, `command:string` (`sudo passwd <account>`); `severity` is `info` (`layer` `service`, `owner` `ck`). The Linux account has no usable password. Absent when the password state is unknown. If the rule is also missing, both findings appear, with the password first |
 | `service.program_protection` | `alfonso:boolean`, `command:string` (`ck setup operator-prompt`); `severity` is `warning` (`layer` `service`). Other programs of the same account may look into a running one on this Linux computer (`kernel.yama.ptrace_scope` is 0), so the vault gives its keys to no command. `alfonso` says whether Alfonso is installed, whose window then stays empty. Agent Foundational Toolkit finds the same fault with the setup step `aft.saved_keys`; while this finding is there, that one is left out. Absent on a kernel without the setting |
 | `service.no_safety_level` | `reason:"never_set"\|"refused"`, `command:string`; `severity` is `warning` (`layer` `service`). `never_set`: no level was ever set here, and the settings match none. `refused`: the service answers no question about settings from this account (`owner_required`), so none can be set. Absent when the service is too old or too slow to say |
 | `account.deletion_pending` | `execute_after_ms:number` (Unix milliseconds), `when:string` (local day, date and clock time), `command:string` (`ck account delete --cancel`); `severity` is `warning` (`layer` `service`, `owner` `ck`), and it comes first in `findings` and counts as needing attention. Present only while the installed `ck-account status --json` reports `deletion` with `state:"pending"` and an integer `execute_after_ms`; any other state, missing value, failure or 4-second timeout adds nothing. Never included in problem reports (`--issue` titles, bodies, saved files and stdout, or the `--report` file) |
@@ -1007,7 +1017,7 @@ is written in that case.
 | --- | --- |
 | `start` | `mode:"check"`, `run_id`, `started_ms`, `computer` (local computer name or null if unavailable), `groups:[{id,title}]` in drawing order, `from:null\|{module}` |
 | `group_start` | `group` |
-| `finding` | `group`, `finding:{key,id,owner,section,severity,sentence,next:[{label,command}],fix,explains_from}`; `finding.evidence` is present only with `--evidence` |
+| `finding` | `group`, `finding:{key,id,owner,section,severity,sentence,next:[{label,command}],fix,explains_from}`; `finding.evidence` is present only with `--evidence`; `finding.detail` (string) and `finding.commands` (array of strings) are present only when the module sent them, for every severity |
 | `summary` | `group`, `sentence`; a Fine summary as in plain output. A group may send multiple `summary` events. Keep them in order and do not count them as findings. |
 | `group_end` | `group`, `outcome`, `sentence` when the outcome is not `checked` |
 | `end` | `counts:{attention,fine,no_checks}`, `ok`, `exit_code`, `from:null\|{module,explained}`; `explained` means a finding had `explains_from:true` |
@@ -1042,6 +1052,12 @@ for `error` and `warning` and `fine` for `info`. `fix` is null or
 `{class,needs_stop,steps,digest}` with a `sha256:` digest. Only `safe` and
 `risky` are valid classes in v1. A reader must not offer or submit a fix with an
 unknown class. `ck`-owned findings never have a fix in v1.
+
+`detail` and `commands` are those of the [report](#ckdoctorreportv1), complete
+and unchanged: `detail` can have several lines and isn't cut at 500 characters.
+What stands in `commands` is a module's suggestion for the person to read, so an
+app must not run it or offer to run it. `ck` never copies it into `next`. If the
+module also names one of these commands as a next step, it stands in both.
 
 A `next` command is advice, not a fix plan. An eligible update finding offers
 `ck upgrade --undo` in `next`, not as a fix stream plan. Titles and sentences
@@ -1215,7 +1231,7 @@ older `ck` without the stream.
 | `plan` | `parts` and `total_download_bytes`. Each row has `component`, `name` (the part's plain name, such as "Credential Vault"), `module_id` (the id `subc.jsonc` and `ck module` use, such as `claustrum`; `subconscious` for the daemon; null when the part has none), `action` (`install`, `update`, `keep`, `configure` or `remove`), `version` (after setup), `from_version` (before setup), `planned` (the terminal's short phrase), `download_bytes`, and `limit` (a sentence or null). Versions are null when absent or unknown. Sent at most once, before `confirm_plan`; in a `--choose` run the `components` question comes first. |
 | `part` | `component`, `state` (`waiting`, `working`, `model_download`, `done`, `not_now`, `skipped`, `limited` or `failed`) and `text`. `not_now` means that the person left this part for later: the run is finished as far as it is concerned, and it doesn't change the exit code. Show the `text` of a state you don't know, and count the part as finished when `end` arrives. States `working` and `model_download` also have `done_bytes` and `total_bytes` (null when unknown); updates can repeat a state as bytes move. A `skipped` part can have `reason`, a code (a `limited` `operator_prompt` can have one, too, as described below): `app_needs_newer_system` means that the Alfonso app wasn't installed because this computer's Linux is too old for it (its glibc is older than the one the app needs, or it has none). Everything else is installed, and `end` has exit code 0 and no `installed_app`. The exact cause of a failure is in the log, not the stream. |
 | `question` | `id` (unique within the run), `kind`, `title`, `body` (an array of sentences), `choices` (objects with `label`, `detail` as an array of sentences, and `tone`, which is `danger` for destructive choices or null), `selected` (the preselected choice's zero-based index, or the starting cursor index for `components`), and `leave` (the label for leaving, or null if not allowed). Only `components` has `select: "many"`; without `select` the question is single choice. |
-| `prompt` | `sentence` announcing a system prompt. The person answers on the computer; no stream command can answer it. |
+| `prompt` | `sentence` announcing a system prompt. The person answers on the computer; no stream command can answer it. When one settings approval covers both Setup's changes and other waiting changes, `other_changes` is an additional array of display lines, one for each of those other changes. Show it with the announcement. |
 | `prompt_end` | The last announced prompt was answered or is gone. |
 | `secret_needed` | `id`, `kind` (`recovery_words`), `title`, `body` (an array of sentences) and `word_count` (24). |
 | `notice` | `text`, a notice to keep visible. |
@@ -1235,6 +1251,15 @@ stream does not list the Alfonso desktop app as missing. A vault that needs
 its password ends the run with `vault_locked` before a plan is shown. A kept
 `account` part has an ordinary `keep` row and a `done` result; it counts even
 though it is a command, not a running module.
+
+A part that is installed but doesn't answer its health check or reports a
+failure still ends with `state: "done"` and `text: "installed"`. That event also
+has `running` (`false` when it didn't answer, `true` when it reported a problem)
+and `sentence` (the problem in plain words). Setup repeats the sentence in a
+`summary_note` so clients that don't know the new fields can still display it. When
+there are any such parts, `end` also has `installed_with_problems`, an array
+of objects with `component`, `running`, and `sentence`. These parts don't
+change the exit code.
 
 A `summary` can include `unlock_after_restart: true` when the kept Credential
 Vault says it needs its password after the computer restarts. An absent member
@@ -1256,6 +1281,10 @@ just installed for this computer. Show its text; Setup does not install the new
 versions. An unavailable list is not an error and adds no row. This is additive
 within `ck.setup.event/v1`.
 
+A `summary_note` of kind `settings_approval_waiting` counts changes to
+CortexKit's settings that Setup left for separate approval. Setup didn't ask
+about them and they didn't hold up its work.
+
 When Setup turns Settings protection on after the safety-level question, the
 `safety_level` summary note uses the protected level's explanation, not the
 one shown before protection was on.
@@ -1264,7 +1293,8 @@ The v1 question kinds are `confirm_plan`, `computer`, `safety_level`,
 `search_models`, `speech_models`, `search_unavailable`, `operator_prompt` and `components`. Draw an unrecognized question using
 its title, body and choices. A kind helps a reader choose how to draw the
 question; only choice indexes say which answers were picked. Except for the
-opt-in `every_setting` diagnostics, the stream's texts are written for a person
+opt-in `every_setting` diagnostics and setting names that have no display title
+in `other_changes`, the stream's texts are written for a person
 in the app and name no command, flag, raw setting or terminal; the member `command` of
 the part `operator_prompt` is no text. Only a vault that
 needs a password sends the person to a terminal, because the stream never takes
@@ -2246,7 +2276,7 @@ whether the check succeeded or was unavailable. `--report` requires both
 `--json` and `--check`; using it without either is a usage error. Without
 `--report`, the JSON check still prints `ck.upgrade/v1`. The report check
 reads the index at most once and does not download archives or apply updates.
-The one thing it may change is the
+It may fetch and cache release notes and keep the
 [first kept release list](setup-and-upgrade-contract.md#update-checks-that-the-service-runs)
 of an installation that has none.
 
@@ -2256,7 +2286,10 @@ of an installation that has none.
         reason:{code:string, message:string}|null},
  plan_digest:string|null,
  updates:[{id:string, name:string, from:string|null, to:string,
-           finish:string, notes_url:string|null}],
+           finish:string, notes_url:string|null,
+           changelog?:{entries:[{version:string, published_at:string, notes:string,
+                                 truncated?:true}], earlier_missing?:true},
+           changelog_in?:"core"}],
  held:[{id:string, name:string, code:string}],
  app:{installed:string|null, staged:{version:string, sha256:string,
                                      verified_at_ms:number}|null,
@@ -2272,7 +2305,7 @@ of an installation that has none.
          error:{code:string, sentence:string}|null, sentence?:string}}
 ```
 
-All keys except `app_placement` and `apply` are present, including nullable keys. `checked_at_ms` is the check's
+Keys without `?` are present, including nullable keys. `checked_at_ms` is the check's
 time in Unix milliseconds. `index.signed_at_ms` is the verified index's signed
 generation time, including when it is stale, or null when no verified time is
 available. An unavailable check has a `reason`, empty `updates` and `held`,
@@ -2295,6 +2328,21 @@ the component's signed index entry has a `repository` matching
 and neither the repository name nor the release is `.` or `..`. Otherwise it
 is null. The check does not follow
 the link or look up whether the page exists.
+
+`changelog`, when present, lists verified Markdown notes, newest version
+first, for `from < version <= to`. When `from` is unknown, it only lists `to`.
+Each entry has the release's RFC 3339 publication date and `truncated: true`
+when its Markdown was cut short.
+`earlier_missing: true` means the file starts after the installed version or
+the report trimmed older sections. The report retains at most ten versions per
+row and at most 1 MiB of JSON for notes across all rows. To fit, it cuts the
+oldest sections from rows with the most notes first, then omits whole changelogs
+if necessary. It never omits an update row to make room for notes.
+`changelog_in: "core"` directs a row that shares CortexKit's release to the
+`core` row instead of repeating notes. Neither an absent changelog nor a missing
+referenced row means nothing changed. Checks allow all notes fetches together
+at most ten seconds; missing or invalid notes do not change the result or the
+plan digest.
 
 Apps should open the link only if the entire value matches
 `^https://github\.com/cortexkit/[A-Za-z0-9._-]+/releases/tag/[A-Za-z0-9._+-]+$`

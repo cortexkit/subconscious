@@ -53,6 +53,7 @@ fn undo_warns_about_the_recovery_key_only_when_restoring_a_vault_copy() {
             action: Action::Store {
                 snapshot_sha256: "00".repeat(32),
                 snapshot_transfer: SnapshotTransfer::Copied,
+                damaged: None,
                 floors: Vec::new(),
             },
             owner: Owner::current().unwrap(),

@@ -364,15 +364,30 @@ impl Place {
             == recorded(&self.app, bundle::TREE_DIGEST));
         #[cfg(not(target_os = "macos"))]
         {
-            for helper in HELPERS {
-                let path = self.app.with_file_name(helper.name);
-                let optional = helper.missing_error.is_none() && !owns_binary(inventory, &path);
-                if !optional && !matches(&path)? {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
+            Ok(self.damaged_companion(inventory, true)?.is_none())
         }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn damaged_companion(
+        &self,
+        inventory: &Inventory,
+        require_listed_helpers: bool,
+    ) -> Result<Option<&'static str>, String> {
+        for helper in HELPERS {
+            let path = self.app.with_file_name(helper.name);
+            if !owns_binary(inventory, &path) {
+                if require_listed_helpers && helper.missing_error.is_some() {
+                    return Ok(Some(helper.name));
+                }
+                continue;
+            }
+            let recorded = super::upgrade::inventory_string(inventory, &path, "sha256");
+            if recorded.is_none() || files::digest(&path)? != recorded {
+                return Ok(Some(helper.name));
+            }
+        }
+        Ok(None)
     }
 
     #[cfg(target_os = "macos")]
@@ -540,6 +555,8 @@ pub(super) enum Want {
 
 /// What [`install`] did.
 pub(super) enum Installed {
+    /// The installed app passed its checks without replacing it.
+    Kept(Option<&'static str>),
     /// The app is good enough or was just placed. The download is there if the
     /// app was placed from it, or if `want` asks for it.
     InPlace(Option<FetchedCandidate>),
@@ -560,8 +577,58 @@ pub(super) fn install(
 ) -> Result<Installed, String> {
     let place = Place::from_env()?;
     let component = Component::AlfonsoDesktop;
+    let platform = source.target();
     let intact = place.is_intact(inventory)?;
     let mut kept = intact;
+    #[cfg(any(windows, target_os = "linux"))]
+    let mut companion_limit = None;
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let companion_limit = None;
+    #[cfg(any(windows, target_os = "linux"))]
+    if want == Want::Intact && (intact || place.app.is_file()) {
+        // A receipt can describe bytes that app.open would refuse. Conversely,
+        // an explicitly trusted build need not match a Setup receipt.
+        kept = match subc_daemon::app_open::check_setup_app_image(&place.app) {
+            Ok(image) => {
+                let evidence = if image.trusted_build {
+                    "trusted build"
+                } else {
+                    "signed release"
+                };
+                let listed = listed_program(source.loaded_index()?, platform)
+                    .is_ok_and(|digest| digest.eq_ignore_ascii_case(&image.digest));
+                let damaged = if image.trusted_build {
+                    None
+                } else {
+                    place.damaged_companion(inventory, listed)?
+                };
+                let kept = image.trusted_build
+                    || !listed
+                    || (owns_binary(inventory, &place.app) && damaged.is_none());
+                if kept {
+                    companion_limit = damaged;
+                }
+                super::presentation::log(format!(
+                    "Alfonso: {} ({evidence}, {}).",
+                    if kept {
+                        "kept"
+                    } else {
+                        "checking placement and companion files"
+                    },
+                    &image.digest[..12]
+                ));
+                kept
+            }
+            Err(reason) => {
+                let digest = files::digest(&place.app)?.unwrap_or_default();
+                super::presentation::log(format!(
+                    "Alfonso: could not keep the installed file ({}): {reason}",
+                    digest.get(..12).unwrap_or("no digest")
+                ));
+                false
+            }
+        };
+    }
     if intact && want != Want::Intact {
         let listed = source.lookup_app_asset()?.sha256;
         kept = OWNED_BINARY_KINDS.iter().any(|kind| {
@@ -582,7 +649,6 @@ pub(super) fn install(
             return Ok(Installed::Left(None, why));
         }
     }
-    let platform = source.target();
     let mut placed = None;
     if !kept {
         listed_program(source.loaded_index()?, platform)?;
@@ -616,9 +682,12 @@ pub(super) fn install(
             };
             return Ok(Installed::NeedsNewerSystem(sentence, cause));
         }
-        let lock = if intact {
-            // Another version for an app that works is an update and not a
-            // repair. Its files don't change while something may use them.
+        let lock = if intact
+            || (cfg!(any(windows, target_os = "linux"))
+                && want == Want::Intact
+                && place.app.is_file())
+        {
+            // A running app may still need files beside its main executable.
             match waiting_app::take_app(&place) {
                 Ok(lock) => Some(lock),
                 Err(why) => return Ok(Installed::Left(Some(fetched), why)),
@@ -640,6 +709,11 @@ pub(super) fn install(
     let index = source.loaded_index()?;
     if !kept {
         verify_digest(&place.app, index, platform)?;
+        let digest = listed_program(index, platform)?;
+        super::presentation::log(format!(
+            "Alfonso: placed and checked against the signed release ({}).",
+            digest.get(..12).unwrap_or(digest)
+        ));
     }
     #[cfg(not(target_os = "macos"))]
     place_menu(
@@ -648,7 +722,11 @@ pub(super) fn install(
         placed.as_ref().map(|fetched| fetched.candidate.as_path()),
     )?;
     transaction(inventory)?.finish_desktop();
-    Ok(Installed::InPlace(placed))
+    Ok(if kept && want == Want::Intact {
+        Installed::Kept(companion_limit)
+    } else {
+        Installed::InPlace(placed)
+    })
 }
 
 /// Record the app that was just put in place, with its notices.

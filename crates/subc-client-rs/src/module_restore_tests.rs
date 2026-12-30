@@ -89,6 +89,21 @@ async fn an_answer_that_cannot_be_read_never_means_that_no_restore_runs() {
             (other, _) => panic!("{reply}: {other:?}"),
         }
     }
+    let whole = json!({"op": "restore.active", "half_placed": ["example"]});
+    for (reply, read) in [
+        (whole.clone(), true),
+        (json!({"op": "restore.active", "run": 7, "half_placed": []}), false),
+    ] {
+        let caller = handle.clone();
+        let call = tokio::spawn(async move { caller.restore_active_reply().await });
+        let (request, _) = sent(&mut rx).await;
+        answer(&handle, FrameType::Response, request.header.corr, reply);
+        match call.await.unwrap() {
+            Ok(reply) => assert!(read && reply == whole, "{reply}"),
+            Err(ScopeCallError::Protocol(_)) => assert!(!read),
+            other => panic!("{other:?}"),
+        }
+    }
     let caller = handle.clone();
     let call = tokio::spawn(async move { caller.restore_own_todo("run-1", "look_through", true).await });
     let (request, _) = sent(&mut rx).await;

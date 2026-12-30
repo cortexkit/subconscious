@@ -641,7 +641,7 @@ fn a_lost_backup_stops_the_run_instead_of_leaving_out_every_module() {
     rig.does_all(&[("first", Here), ("second", Here)]);
     rig.backup_ready();
     let open = rig.step("first", Prepare);
-    rig.refuse(open.opening, "backup_pin_lost");
+    rig.refuse(open.opening, "restore_pin_lost");
     assert_eq!(rig.end(), RestoreOutcome::Stopped);
 }
 
@@ -843,17 +843,24 @@ fn status_blocks_updates_until_a_half_placed_module_is_whole() {
             .facts
             .blocks_update
     };
+    let half = BTreeSet::from(["example".to_owned()]);
     assert!(blocks(&rig));
     rig.does("example", Here);
     rig.backup_ready();
     rig.does_all(&[("example", Prepare), ("example", Check)]);
+    assert_eq!(rig.records.half_modules(), BTreeSet::new());
     rig.step("example", Place);
+    assert_eq!(rig.records.half_modules(), half);
     rig.stop();
     assert!(blocks(&rig));
+    // Named although no run is under way any more.
+    assert_eq!(rig.records.active_id(), None);
+    assert_eq!(rig.records.half_modules(), half);
     rig.take_back();
     rig.does("example", Undo);
     assert_eq!(rig.end(), RestoreOutcome::Undone);
     assert!(!blocks(&rig));
+    assert_eq!(rig.records.half_modules(), BTreeSet::new());
 }
 
 #[test]

@@ -835,6 +835,7 @@ impl ReleaseArtifactSource {
         )?;
         if inventory.transaction_is_open() {
             let fetched = self.take_candidate(component, binary)?;
+            let binary_sha256 = digest_file(&fetched.candidate)?;
             super::app_bundle::check_place(destination, &fetched.candidate, binary, inventory)?;
             let transaction = inventory
                 .transaction()
@@ -859,7 +860,7 @@ impl ReleaseArtifactSource {
                     fetched.notices.as_deref(),
                 )?;
                 return Ok(PlacementDigests {
-                    binary_sha256: digest_file(destination)?,
+                    binary_sha256,
                     archive_sha256: fetched.archive_sha256.clone(),
                 });
             }
@@ -887,7 +888,7 @@ impl ReleaseArtifactSource {
                 }
             }
             return Ok(PlacementDigests {
-                binary_sha256: digest_file(destination)?,
+                binary_sha256,
                 archive_sha256: fetched.archive_sha256.clone(),
             });
         }
@@ -1730,6 +1731,31 @@ pub fn install_component<S: ArtifactSource>(
         inventory,
         source,
     )
+    .map(|_| ())
+}
+
+/// Program digests from this run's signed downloads, not from ownership records.
+#[derive(Debug)]
+pub(super) struct InstalledPrograms(Vec<(PathBuf, String)>);
+
+impl InstalledPrograms {
+    // Only tests with an executable shell script need it.
+    #[cfg(all(test, unix))]
+    pub(super) fn none() -> Self {
+        Self(Vec::new())
+    }
+
+    pub(super) fn check_on_disk(&self) -> Result<(), String> {
+        for (path, expected) in &self.0 {
+            if super::install_journal::files::program_digest(path)?.as_ref() != Some(expected) {
+                return Err(format!(
+                    "{} no longer matches the release.",
+                    display_home_path(path)
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn install_component_for_target<S: ArtifactSource>(
@@ -1738,12 +1764,13 @@ pub(super) fn install_component_for_target<S: ArtifactSource>(
     binary_home: &Path,
     inventory: &mut Inventory,
     source: &mut S,
-) -> Result<(), String> {
+) -> Result<Option<InstalledPrograms>, String> {
     let formats = super::release_stores::ReleaseFormats {
         stores: Some(source.store_formats(component)?),
         named: source.named_formats(component)?,
     };
     let binaries = source.release_binaries(component)?;
+    let mut verified = Vec::new();
     for binary in &binaries {
         let destination = desired_binary_path(binary_home, binary);
         if let Some(bundle) = AppBundle::for_release(host_alpha_target(), binary) {
@@ -1759,16 +1786,30 @@ pub(super) fn install_component_for_target<S: ArtifactSource>(
                 display_home_path(&destination)
             ));
         }
-        if destination.is_file()
-            && OWNED_BINARY_KINDS
+        if destination.is_file() {
+            if let Some(record) = OWNED_BINARY_KINDS
                 .iter()
-                .any(|kind| inventory.owns_path(kind, &destination))
-        {
-            continue;
+                .find_map(|kind| inventory.entry_for_path(kind, &destination))
+            {
+                let digest = record["sha256"].as_str().and_then(|sha| sha.get(..12));
+                super::presentation::log(format!(
+                    "{binary}: kept the installer-owned file (receipt digest {}).",
+                    digest.unwrap_or("not recorded")
+                ));
+                continue;
+            }
         }
         if destination.exists() {
             match source.adopt_if_identical(component, binary, &destination)? {
                 Some(digests) => {
+                    verified.push((destination.clone(), digests.binary_sha256.clone()));
+                    super::presentation::log(format!(
+                        "{binary}: adopted the file matching the signed release ({}).",
+                        digests
+                            .binary_sha256
+                            .get(..12)
+                            .unwrap_or(&digests.binary_sha256)
+                    ));
                     record_placement(
                         component,
                         binary,
@@ -1807,6 +1848,14 @@ pub(super) fn install_component_for_target<S: ArtifactSource>(
             }
         }
         accepted?;
+        verified.push((destination.clone(), digests.binary_sha256.clone()));
+        super::presentation::log(format!(
+            "{binary}: placed and checked the signed release ({}).",
+            digests
+                .binary_sha256
+                .get(..12)
+                .unwrap_or(&digests.binary_sha256)
+        ));
         record_placement(
             component,
             binary,
@@ -1823,7 +1872,9 @@ pub(super) fn install_component_for_target<S: ArtifactSource>(
             super::cli_faces::place(component, binary_home, binary, inventory)?;
         }
     }
-    remove_retired_optional_companions(component, target, &binaries, binary_home, inventory)
+    remove_retired_optional_companions(component, target, &binaries, binary_home, inventory)?;
+    Ok((!verified.is_empty() && verified.len() == binaries.len())
+        .then_some(InstalledPrograms(verified)))
 }
 
 fn remove_retired_optional_companions(

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.52.48
+
+- `restore_active_reply` returns the whole answer to `restore.active`, for Backup and Restore.
+- Built with `subc-control` 0.52.40.
+
 ## 0.52.47
 
 - `SubcConsumer` can list approving devices and ask to allow or remove one on a local owner connection.

@@ -1471,8 +1471,10 @@ struct RollbackRule {
     data_changes: BTreeMap<String, super::upgrade_backup::DataChange>,
     /// Databases to copy again once their module has stopped.
     final_copies: BTreeMap<String, super::store_snapshot::StorePlan>,
+    store_probes: BTreeMap<String, super::upgrade_backup::StoreProbes>,
+    stopped_copies: BTreeMap<&'static str, super::upgrade_backup::StoppedRefresh>,
     helpers_before_stores: BTreeSet<String>,
-    helper_refusals: BTreeSet<Component>,
+    store_refusals: BTreeSet<Component>,
     /// New versions that were started in the open transaction, or may have been.
     started: BTreeSet<&'static str>,
     /// Modules for which the open transaction says already that recovery finishes
@@ -1749,6 +1751,7 @@ impl SystemUpgradeBackend {
     pub fn set_data_changes(&mut self, backup: &super::UpgradeBackupPlan, backed_up: bool) {
         self.rollback.data_changes = backup.data_changes(backed_up);
         self.rollback.final_copies = backup.final_copies(backed_up);
+        self.rollback.store_probes = backup.store_probes(backed_up);
         self.rollback.helpers_before_stores = backup.helpers_before_stores();
     }
 
@@ -2386,7 +2389,7 @@ impl SystemUpgradeBackend {
 
 impl UpgradeExecutionBackend for SystemUpgradeBackend {
     fn defer_unchanged_part(&self, target: UpgradeTarget) -> bool {
-        self.rollback.helper_refusals.contains(&target.component)
+        self.rollback.store_refusals.contains(&target.component)
     }
 
     fn module_left_stopped(&self, target: UpgradeTarget) -> bool {
@@ -2853,6 +2856,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
 
     fn start_module(&mut self, target: UpgradeTarget) -> Result<String, String> {
         if self.module_left_stopped(target) {
+            self.finish_store_refresh(target);
             return Ok("module was switched off by the person; left stopped".into());
         }
         if self.journal_activations.contains_key(target.label()) {
@@ -2871,6 +2875,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
                 transaction.journal().note_update_stop(module, false)?;
             }
         }
+        self.finish_store_refresh(target);
         result
     }
 
@@ -2960,6 +2965,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         }
         if self.module_left_stopped(target) || self.module_is_off(module_id) {
             self.left_stopped.insert(module_id.into());
+            self.finish_store_refresh(target);
             return Ok("module left stopped; no restart requested".into());
         }
         self.note_complete_placement(target)?;
@@ -2989,6 +2995,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
                 })
         };
         if let Err((code, message)) = result {
+            self.finish_store_refresh(target);
             self.forget_refused_start(target);
             if code.as_deref() == Some("module_disabled") {
                 self.left_stopped.insert(module_id.into());
@@ -2999,6 +3006,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             }
             return Err(message);
         }
+        self.finish_store_refresh(target);
         Ok("initiation acknowledged".into())
     }
 
@@ -3113,11 +3121,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         }
         display.end();
         stream.end();
-        if let Some(report) = &settling.report {
-            let line = format!(
-                "{} is updated and runs. {report}",
-                super::Component::module_name(None, module)
-            );
+        if let Some(line) = settling.report_line(module) {
             self.lines.completed(line.clone());
             say(StageStatus::Waiting(line));
         }

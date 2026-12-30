@@ -16,6 +16,8 @@ ck upgrade --check
 ck upgrade --dry-run
 ```
 
+When release notes are available, the check shows a hint. Run `ck upgrade --check --changes` to read them in the terminal, grouped by part and version, including versions you skipped.
+
 Then update:
 
 ```sh

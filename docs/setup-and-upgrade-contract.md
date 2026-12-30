@@ -189,6 +189,26 @@ Rules:
   omits `min_version` re-admits older releases. This is a publisher mistake
   in the signed pipeline, not something a program running under the same
   user account can cause by editing the signed floor.
+- **`changelog`** is optional. Write the notes in the GitHub release body, not
+  in an attachment. The list service drops an opening level-one title and, if
+  present, starts after the first “What's new” heading (or consecutive copies
+  of it). Headings, lists, emphasis, code and links in the notes stay as written.
+  Put download and upgrade instructions after the notes: the first heading
+  beginning with “The files”, “Files”, “Download”, “Install”, “Upgrading”,
+  “If you go back”, “Before you go back”, “Going back”, “Checksums” or
+  “Full changelog” ends the notes, ignoring case. If that would leave no notes,
+  those sections are skipped and the other Markdown is kept. A final bold
+  “Full Changelog” link line, outer blank lines, control characters other than
+  tabs and line breaks, and bidirectional formatting characters are removed.
+  The service uses the listed release and older published, non-withheld releases
+  of the same tag family, newest first, excluding drafts and prereleases. Empty
+  notes are left out. It considers at most ten versions and cuts each version
+  at a line boundary at 16 KiB, closing an open code fence if needed. It marks
+  that version as truncated. `notes.json` is at most 256 KiB; the service drops
+  the oldest versions if needed. The signed entry contains only `url`, `sha256`
+  and `bytes` and is present only when our own file storage is enabled for the
+  list (`LIST_OWN_FILES=1`). Only `core` publishes notes for its shared release.
+  Missing notes never hold back the release.
 - **`stores`** declares the module's SQLite stores and their format numbers.
   The owner publishes it in `release-manifest.json` (`{"stores":{"db/index.sqlite":2}}`)
   and the ingester copies the object into the component entry. An absent field,
@@ -269,6 +289,8 @@ Rules:
   Floors are read without following symbolic links or reparse points; keep
   the file next to the data it covers. From core 0.25.66, `ck` looks for them in the data folder
   and three levels of folders below it, and beside each declared store. A file that lies deeper isn't seen.
+  From core 0.25.68, neither is one inside of the subfolders of a folder below the data folder that has more than 256 of
+  them (one for each chat or job, for example); beside those subfolders it is.
 - **Digests are verified at ingest.** The ingester downloads every listed
   archive once, computes sha256, and compares it to the sidecar; a mismatch
   refuses the whole release. `ck` still verifies the sidecar-equal digest
@@ -869,9 +891,12 @@ While it is on, setup works in this order:
 1. Fetch and check all programs. Set up what isn't in a settings file, such as
    vault grants, if the vault runs already.
 2. In one journaled transaction, place the programs and write every entry.
-3. Plan the files and apply the plan. That is the one question of the run. If
-   the answer isn't a yes, undo the transaction. No module has been stopped or
-   started by then.
+3. Plan the files. If the plan has no changes of Setup's own, leave it for
+   separate approval and say in the summary how many changes wait. Otherwise,
+   apply the whole plan in one question. When the same approval also covers
+   somebody else's changes, list them before asking. On a refusal or timeout,
+   undo the transaction without undoing somebody else's edits. No module has
+   been stopped or started by then.
 4. Start one module after the other, each in a transaction of its own. A module
    that doesn't become healthy keeps its entry and program and is switched off.
    The others go on. The run ends with exit 1 and "Not finished", and the next
@@ -881,6 +906,8 @@ If a process of one of the daemon's modules started setup, the daemon asks
 nobody and answers that the change waits. The person gets a card in Alfonso that
 shows what differs between the files and the approved settings. So setup leaves
 the files as it wrote them; putting them back would empty that card.
+The next Setup still treats those entries and settings as its own, including
+when the earlier run was interrupted before it could ask.
 
 The proxy setting that setup writes (see `proxy` in
 [operating-the-daemon.md](operating-the-daemon.md#safety-levels-and-live-daemon-settings))
@@ -1036,11 +1063,15 @@ block the bare command.
 10 seconds per target. On expiry it fails with a typed failure naming that
 target. It prints the current target plan and availability without replacing
 binaries or restarting a runtime. It changes nothing in the installation.
+When release notes are available, the terminal shows one hint to run
+`ck upgrade --check --changes` to read the notes, grouped by part and version.
 
 ### Update checks that the service runs
 
-Every ten minutes the service runs `ck --json upgrade --check --report`. This
-check reads as well, with one exception: it keeps the signed list that it has
+Every ten minutes the service runs `ck --json upgrade --check --report`. The
+check keeps validated notes by digest in `update-changelogs` under the CortexKit
+data folder and removes files that the current signed list no longer names.
+It also keeps the signed list that it has
 just verified if all of these hold:
 
 - The installer's manifest exists and has rows. The check never creates an
@@ -1169,7 +1200,7 @@ command can't know what the new version has done with the data. These rules foll
   from before everything was placed has no archive digest for the part, so the next
   update does the part once more.
 - An update that goes back stops the module, gets all its databases ready beside
-  their places and checks them, and exchanges each with one rename. Then it puts the
+  their places and checks them, and exchanges the database files. Then it puts the
   main program back, then the helper programs, and starts the module. While the new
   main program is at its place, a cut-off is still recovered forward, and the new
   version reads the older data as in any update. Once the old one is back, recovery
@@ -1185,16 +1216,39 @@ A journal without `keep-new`, as an older `ck` wrote it, is recovered as before,
 so is one of the service, of `ck` itself or of a setup: complete transactions are
 finished, others are undone.
 
-The copies are made twice. The first ones, before anything changes, show whether a
-backup is possible at all. A module whose release changes the format of a database
-is then stopped before its new program is placed, and so is one whose helper
-programs are replaced with it
-([`supervisor.stop_for_update`](control-plane.md), or `supervisor.set_enabled` on
-a service without it), and its databases are copied again once its process has
-ended. Those copies replace the first ones, so a rollback has everything that the
-old version saved. `ck` waits for the end as long as for a restart, and longer
-while the module finishes its work. If the module doesn't end, or can't be copied,
-nothing of it is replaced and its old version goes on.
+Before anything changes, `ck` usually makes a checked SQLite backup of each
+database whose format will change. It stops the module before placing its new
+program ([`supervisor.stop_for_update`](control-plane.md), or
+`supervisor.set_enabled` on a service without it). If the module can leave helper
+programs running that write its data, `ck` also needs proof that they ended and
+does not make the first copy. `ck` waits for the end as long as for a restart,
+and longer while the module finishes its work.
+
+Once the writers have ended, `ck` copies the database files into a private folder.
+It clones them on filesystems that support cloning, and copies them directly
+otherwise. The SQLite write-ahead log (`-wal`) and any rollback journal
+(`-journal`) are copied with the main file, never the shared-memory file (`-shm`).
+If the module doesn't end or its files can't be copied, its old program stays.
+If the service cannot observe the module, `ck` instead uses SQLite to make a
+second checked copy before placement, without assuming the writers have stopped.
+
+When SQLite reports damage during the first checked backup, `ck` notes the
+store in the update record and takes the raw copy when the writers have ended.
+It selects that copy before starting the new program. Undo verifies the saved
+bytes, not SQLite integrity, and puts back the main file and exactly the logs
+that were saved. An older `ck` refuses to restore this kind of copy. If `ck`
+cannot confirm that the writers have ended, that part keeps its old version
+and the other parts go on.
+
+After the new program is started, `ck` opens the private copy, brings the log into
+the database, checks it, and flushes it to disk. Only then does the undo record use
+it. The earlier copy stays until that point, unless an ordinary file copy would
+run out of space with both copies present. In that case `ck` makes room by
+deleting the earlier one first. If checking the newer copy fails, the update
+doesn't fail: it says which earlier copy undo can use, or that it has none. If
+the command is interrupted, recovery discards the unchecked copy and says the
+same. Undo waits for a live copy to finish; if the install transaction is still
+unfinished, it asks the person to run upgrade to recover the install first.
 
 The folder of the data is looked up again for the second copy, because a module can
 make its first database after the backup was taken. If two folders have data and
@@ -1328,7 +1382,14 @@ Restart semantics are target-specific:
   | `ok` | `declared_not_ready`, or none | The update of this module fails when the time is over. |
   | `ok` | Any other, such as `required_capability_unprovided` | The module itself is ready, so it counts as updated after 60 seconds. The update names the module that is missing, and does so again at its end if it's still missing then. |
   | `degraded` with a `summary` | Any | Counts as updated after 60 seconds, and the update repeats the summary. |
+  | `failing` with verified database damage | Any | Counts as updated after 20 seconds, and the update repeats the module's advice. |
   | As before the update | As before the update | Counts as updated after 20 seconds. |
+
+ A checked backup can prove that a declared database was already damaged.
+ Without a copy, `ck` checks a database declared by either release only when
+ the new program first says `failing` and reports the `database_damaged`
+ cause. This check is read-only and includes the WAL. Busy, missing, or
+ unreadable files do not prove damage. A healthy module gets no extra check.
 
   A module that didn't run before the update never fails it. If it says `ok` and
   isn't ready when the time is over, it is reported as not working properly, as

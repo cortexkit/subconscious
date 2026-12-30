@@ -279,6 +279,17 @@ impl Service {
         Some((marker, message))
     }
 
+    /// The modules whose data a restore or its undo has begun to replace and not finished.
+    /// A mark counts too when the record of its restore is lost.
+    pub(crate) fn half_placed(
+        &self,
+        records: &Records,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        let mut modules = self.unfinished().orphans(records)?;
+        modules.extend(records.half_modules());
+        Ok(modules)
+    }
+
     pub(crate) fn fence_blocks_update(&self) -> bool {
         self.records
             .read()

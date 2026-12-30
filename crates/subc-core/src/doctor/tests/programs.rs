@@ -741,6 +741,59 @@ fn program_errors_affect_status_but_runner_errors_hide_output() {
 }
 
 #[test]
+fn json_keeps_a_modules_detail_and_commands_for_every_severity() {
+    use cortexkit_doctor::{CheckOutput, Finding, FindingId, Fix, Severity};
+    let row = |id: &str, severity| {
+        let id = FindingId::new(id).unwrap();
+        Finding::new(
+            id,
+            severity,
+            "The store needs care.",
+            vec![],
+            Fix::none(false),
+        )
+        .unwrap()
+    };
+    let detail = "The store can't be read.\nMove it aside to start again.";
+    let commands = ["ck module stop m", "ck module start m"];
+    let full = |id, severity| {
+        row(id, severity)
+            .with_detail(detail)
+            .unwrap()
+            .with_commands(commands.map(String::from).to_vec())
+            .unwrap()
+    };
+    let answer = CheckOutput::new(vec![
+        full("store.damaged", Severity::Error),
+        full("store.old", Severity::Warning),
+        full("store.seen", Severity::Info),
+        row("store.plain", Severity::Warning),
+    ])
+    .unwrap();
+    let mut rig = Rig::new();
+    rig.program("m", json!({}));
+    fs::write(
+        rig.scenarios.join("m.answer"),
+        serde_json::to_vec(&answer).unwrap(),
+    )
+    .unwrap();
+    rig.write_config();
+    let run = rig.run(false, &NoTerminal).run;
+    let document = serde_json::to_value(&run.document).unwrap();
+    let find = |id: &str| {
+        let rows = document["findings"].as_array().unwrap();
+        rows.iter().find(|row| row["id"] == id).unwrap()
+    };
+    for id in ["store.damaged", "store.old", "store.seen"] {
+        assert_eq!(find(id)["detail"], detail, "{id}");
+        assert_eq!(find(id)["commands"], json!(commands), "{id}");
+    }
+    let plain = find("store.plain");
+    assert!(plain.get("detail").is_none(), "{plain}");
+    assert!(plain.get("commands").is_none(), "{plain}");
+}
+
+#[test]
 fn sleeping_program_times_out_without_affecting_status() {
     let mut rig = Rig::new();
     rig.config.limits.check = Duration::from_millis(300);

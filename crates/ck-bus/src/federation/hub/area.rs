@@ -66,6 +66,9 @@ use crate::{
     },
 };
 
+mod memory;
+pub(super) use memory::{MemoryStep, NOT_READY as MEMORY_NOT_READY};
+
 /// How often things happen. Production uses `HubTiming::default()`; tests shorten it.
 #[derive(Debug, Clone)]
 pub struct HubTiming {
@@ -352,6 +355,9 @@ struct Inner {
     /// The hub instance has the current accounts and the account-wide streams.
     online: bool,
     online_retry: Retry,
+    memory_ready: bool,
+    memory_retry: Retry,
+    memory_error: Option<String>,
     /// Answers requests to delete files in this hub account.
     releases: Option<(String, Box<dyn ReleaseConnection>)>,
     releases_retry: Retry,
@@ -523,6 +529,9 @@ impl HubArea {
                 key_refusals: RefusalWait::default(),
                 online: false,
                 online_retry: Retry::default(),
+                memory_ready: false,
+                memory_retry: Retry::default(),
+                memory_error: None,
                 releases: None,
                 releases_retry: Retry::default(),
                 revocation_retry: Retry::default(),
@@ -581,12 +590,13 @@ impl HubArea {
         self.published.borrow().clone()
     }
 
-    /// Why the message hub on this computer can't start, while it should run here.
+    /// Why the message hub on this computer can't start or finish a memory change.
     pub fn setup_failure(&self) -> Option<String> {
         let inner = self.inner();
         (inner.setup == SetupState::Failed)
             .then(|| inner.last_error.clone())
             .flatten()
+            .or_else(|| inner.active_memory_error().cloned())
     }
 
     /// The hub's `fed.` entries in health. They never change the module's status.
@@ -594,7 +604,13 @@ impl HubArea {
         let inner = self.inner();
         let mut metrics = Map::new();
         metrics.insert("fed.hub_setup".into(), json!(inner.setup.name()));
-        metrics.insert("fed.hub_setup_error".into(), json!(inner.last_error));
+        metrics.insert(
+            "fed.hub_setup_error".into(),
+            json!(inner
+                .last_error
+                .as_ref()
+                .or_else(|| inner.active_memory_error())),
+        );
         metrics.insert(
             "fed.hub_leafs_connected".into(),
             json!(inner.leafs_connected),
@@ -808,6 +824,7 @@ impl HubArea {
         }
         self.ensure_online(now).await;
         self.ensure_releases(now).await;
+        self.ensure_memory(now).await;
         self.revoke_removed().await;
         self.push_revocations(now).await;
         self.poll_leafs(now).await;
@@ -1106,6 +1123,8 @@ impl HubArea {
                 let ports = choose_ports(self.deps.account, local_port, self.deps.port_is_free)?;
                 (record.leaf_port, record.admin_port) = (Some(ports.leaf), Some(ports.admin));
             }
+            // The new identity serves a fresh store, not the streams just set aside.
+            record.memory_change = None;
             self.setup(Some(&record), &keys, account_iat, generation)
                 .await
         }
@@ -1271,6 +1290,9 @@ impl HubArea {
         inner.setup = SetupState::SettingUp;
         inner.online = false;
         inner.online_retry = Retry::default();
+        inner.memory_ready = false;
+        inner.memory_retry = Retry::default();
+        inner.memory_error = None;
         inner.setup_retry.succeeded();
         inner.key_next_poll = Some(now + self.timing.key_poll);
         inner.last_error = None;
@@ -1409,6 +1431,7 @@ impl HubArea {
             leaf_port: previous.map_or(Some(ports.leaf), |r| r.leaf_port),
             admin_port: previous.map_or(Some(ports.admin), |r| r.admin_port),
             role_generation,
+            memory_change: previous.and_then(|record| record.memory_change),
         };
         record::write(&files.store_root, &record)?;
         Ok((record, iat))
@@ -1439,6 +1462,9 @@ impl HubArea {
                 );
                 inner.online = true;
                 inner.online_retry.succeeded();
+                inner.memory_ready = false;
+                inner.memory_retry = Retry::default();
+                inner.memory_error = None;
                 inner.setup = SetupState::Ready;
                 inner.last_error = None;
                 inner.account_iat = iat;
@@ -1508,7 +1534,6 @@ impl HubArea {
             HubStream::Residence,
             HubStream::Cuts,
             HubStream::Rooms,
-            HubStream::Memory,
             HubStream::VaultSharedLogins,
             HubStream::VaultManifestActive,
             HubStream::VaultRecoveryKey,

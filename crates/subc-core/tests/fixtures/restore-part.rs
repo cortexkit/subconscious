@@ -19,8 +19,10 @@
 //! `<root>/fixture` steers it, where `<root>` is the folder above
 //! `XDG_DATA_HOME`: a file `refuse-<phase>-<module>` makes that phase refuse,
 //! `slow-<phase>-<module>` makes it take longer, and `backup` holds what the
-//! backup has. `lost-in-account` keeps the lost computer in the account. Everything it does is appended to `log`, so the test can see
-//! whether two programs ever wrote at once.
+//! backup has. `lost-in-account` keeps the lost computer in the account, and with
+//! `wrong-key-engram` a real vault hears that the typed recovery key is wrong.
+//! Everything it does is appended to `log`, so the test can see whether two
+//! programs ever wrote at once.
 
 use std::{
     ffi::OsString,
@@ -34,20 +36,23 @@ use std::{
 use cortexkit_restore::{
     answer::{Answer, AnswerResult, HereNow},
     call::Call,
-    folder::{restore_json_sha256, Computer, FolderEntry, Handoff, Restored, Undone},
+    folder::{restore_json_sha256, Computer, FolderEntry, Handoff, Refusal, Restored, Undone},
 };
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use subc_client_rs::{
-    async_trait, ConsumerOptions, HandlerOutcome, HealthReport, ModuleHandle, ModuleHandler,
-    RequestCtx, ServeOptions, SubcConsumer,
+    async_trait, CallOptions, ConsumerOptions, HandlerOutcome, HealthReport, ModuleHandle,
+    ModuleHandler, RequestCtx, ServeOptions, SubcConsumer,
 };
 use subc_control::restore::{
     RestoreBackupReadyRequest, RestorePreparedRequest, RestoreRunReply, RestoreSeenBackup,
     RestoreSeenComputer,
 };
-use subc_protocol::manifest::{
-    Concurrency, ManagementOperation, ManagementOperationKind, ModuleManifest, ProviderRole,
+use subc_protocol::{
+    manifest::{
+        Concurrency, ManagementOperation, ManagementOperationKind, ModuleManifest, ProviderRole,
+    },
+    BindIdentity, RouteTarget,
 };
 
 fn root() -> PathBuf {
@@ -174,6 +179,11 @@ async fn answer(
         log(module, "restore.run", why);
         Answer::refused("run_unknown", "The service doesn't know this restore.")
     };
+    // "talker" is the running module of these tests. Only its program is told which
+    // service the module belongs to.
+    if std::env::var_os("SUBC_CONNECTION_FILE").is_some() != (module == "talker") {
+        return Answer::refused("run_unknown", "The wrong program knows the service.");
+    }
     if let Some(run) = run {
         // As a real one does: the service says which step it is and which
         // folders count, not the caller.
@@ -409,6 +419,9 @@ impl Module {
         let run = params["restore_run"].as_str().unwrap_or_default();
         let op = request["method"].as_str()?;
         let phase = op.strip_prefix("engram.restore_")?;
+        if phase == "key_try" {
+            return Some(self.try_key(service, params["try"].as_str()?).await);
+        }
         if let Some(style) = flag("needs-key", phase, "engram") {
             if !root().join("fixture/key-accepted").exists() || style == "always" {
                 log("engram", phase, "needs_key");
@@ -478,6 +491,38 @@ impl Module {
             "finish" => json!({"released": true}),
             _ => return None,
         })
+    }
+
+    /// A real vault gives the typed recovery key only to Backup and Restore, and only
+    /// for this one try. Whether it opens a backup is what the test says.
+    async fn try_key(&self, service: &ModuleHandle, id: &str) -> Value {
+        let path = subc_transport::connection_file::discover(None)
+            .unwrap()
+            .path;
+        let vault = service.consumer(&path, ConsumerOptions::default());
+        let ask = json!({"method": "recovery.restore_key",
+            "params": {"purpose": "engram/recovery-copy/v1", "try": id}});
+        let reply = vault
+            .await
+            .unwrap()
+            .call(
+                RouteTarget::ManagementSurface {
+                    module_id: "claustrum".into(),
+                },
+                BindIdentity::new("restore", "engram"),
+                ask.to_string().into_bytes(),
+                CallOptions::default(),
+            )
+            .await;
+        let got = reply.is_ok_and(|reply| {
+            serde_json::from_slice::<Value>(&reply).is_ok_and(|reply| reply["result"].is_object())
+        });
+        log("engram", "key_try", if got { "got" } else { "nothing" });
+        if !got {
+            return json!({"error": {"code": "recovery_unavailable"}});
+        }
+        let wrong = flag("wrong", "key", "engram").is_some();
+        json!({"result": {"state": if wrong { "other_key" } else { "opens" }}})
     }
 
     async fn prepare(&self, service: &ModuleHandle, run: &str, module: &str) -> Value {
@@ -631,6 +676,14 @@ fn private(folder: &Path) {
     subc_os::create_private_directory_exclusive(folder).unwrap();
 }
 
+fn operation(name: &str, kind: ManagementOperationKind) -> ManagementOperation {
+    ManagementOperation {
+        name: name.into(),
+        kind,
+        description: None,
+    }
+}
+
 async fn serve(name: &str) {
     let id = std::env::var("SUBC_MODULE_ID").unwrap();
     assert_eq!(id, name);
@@ -641,14 +694,14 @@ async fn serve(name: &str) {
         .hosts_third_party_code(false)
         // As the real ones: a call on any other role wouldn't reach them.
         .provides(vec![ProviderRole::ManagementSurface {
-            operations: (name == "mover")
-                .then(|| ManagementOperation {
-                    name: "restore.here".into(),
-                    kind: ManagementOperationKind::Query,
-                    description: None,
-                })
-                .into_iter()
-                .collect(),
+            operations: match name {
+                "mover" => vec![operation("restore.here", ManagementOperationKind::Query)],
+                "engram" => vec![operation(
+                    "engram.restore_key_try",
+                    ManagementOperationKind::Mutate,
+                )],
+                _ => vec![],
+            },
             config_schema: json!({}),
             observability: vec![],
             identity_scope: vec![],
@@ -702,7 +755,14 @@ async fn take_over(module: &str) {
         return;
     }
     if flag("refuse", "start", module).is_some() {
-        restored.refuse("fixture_refused").unwrap();
+        let more = json!([
+            {"code": "fixture_refused", "group": "other", "values": {"needs_bytes": 4096}},
+            {"module": "claustrum", "code": "vault_locked", "group": "sign_in"},
+        ]);
+        let refusal = Refusal::new("fixture_refused")
+            .with_value("needs_bytes", 4096)
+            .with_causes(&serde_json::from_value(more).unwrap());
+        restored.refuse_with(&refusal).unwrap();
         return;
     }
     if let Some(ms) = flag("slow", "start", module) {

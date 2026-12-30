@@ -12,8 +12,8 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 
 use super::{
-    listen_with_stream, part_name, EventScope, PartState, PresentationSink, SetupEvent, SetupLog,
-    SetupPart, ALREADY_CURRENT,
+    incomplete_parts, listen_with_stream, part_name, unsettled_part, EventScope, PartState,
+    PresentationSink, SetupEvent, SetupLog, SetupPart, ALREADY_CURRENT,
 };
 use crate::causes::{self, setup as words};
 use crate::setup::{first_app::InstalledApp, setup_steps, Component, SetupChecklist};
@@ -94,6 +94,10 @@ struct State {
     unlock_after_restart: bool,
     repairs_found: Option<&'static str>,
     settings_protection: Option<Value>,
+    parts: Vec<SetupPart>,
+    states: BTreeMap<Component, PartState>,
+    unfinished: bool,
+    summary_incomplete: bool,
     /// What an update before this setup did with its parts.
     updated: BTreeMap<Component, PartState>,
 }
@@ -245,6 +249,10 @@ impl SetupStream {
                 unlock_after_restart: false,
                 repairs_found: None,
                 settings_protection: None,
+                parts: Vec::new(),
+                states: BTreeMap::new(),
+                unfinished: false,
+                summary_incomplete: false,
                 updated: BTreeMap::new(),
             }),
             input: Condvar::new(),
@@ -418,11 +426,17 @@ impl SetupStream {
         let mut state = self.state();
         let exit_code = if state.choice_stopping() {
             130
+        } else if exit_code == 0 && state.summary_incomplete {
+            1
         } else {
             exit_code
         };
         state.end(exit_code);
         exit_code
+    }
+
+    pub(super) fn summary_incomplete(&self) -> bool {
+        self.state().summary_incomplete
     }
 
     pub fn event_scope(&self) -> EventScope {
@@ -922,6 +936,21 @@ impl State {
         if let Some(app) = self.installed_app.take().filter(|_| exit_code == 0) {
             end["installed_app"] = json!(app);
         }
+        let problems: Vec<_> = self
+            .states
+            .iter()
+            .filter_map(|(component, state)| match state {
+                PartState::InstalledWithProblem { running, sentence } => Some(json!({
+                    "component": component.label(),
+                    "running": running,
+                    "sentence": plain(sentence, 500),
+                })),
+                _ => None,
+            })
+            .collect();
+        if !problems.is_empty() {
+            end["installed_with_problems"] = json!(problems);
+        }
         self.write("end", end);
         self.ended = true;
     }
@@ -951,6 +980,8 @@ impl State {
                 total_download_bytes,
                 ..
             } => {
+                self.states.clear();
+                self.parts = parts.clone();
                 let parts = parts
                     .into_iter()
                     .map(plan_part_row)
@@ -987,6 +1018,18 @@ impl State {
             SetupEvent::Prompt { sentence } => {
                 self.event("prompt", json!({"sentence": plain(&sentence, 500)}))
             }
+            SetupEvent::SettingsPrompt {
+                sentence,
+                other_changes,
+            } => {
+                // Leave room for the disclosure even if Setup has a long list
+                // of its own parts to name.
+                let also = super::MIXED_APPROVAL;
+                let sentence = plain(&sentence, 499 - also.len());
+                self.event("prompt", json!({
+                    "sentence": format!("{sentence} {also}"), "other_changes": sentences(&other_changes)
+                }))
+            }
             SetupEvent::PromptEnded => self.event("prompt_end", json!({})),
             SetupEvent::Notice { line } => {
                 let mut fields = json!({"text": plain(&line, 500)});
@@ -1008,9 +1051,8 @@ impl State {
             // The terminal's own. The app has `command` in the part's line.
             SetupEvent::SummaryCommand { .. }
             | SetupEvent::UninstallSummary { .. }
-            | SetupEvent::Log { .. }
-            | SetupEvent::Unfinished
-            | SetupEvent::HealthUnknown => {}
+            | SetupEvent::Log { .. } => {}
+            SetupEvent::Unfinished | SetupEvent::HealthUnknown => self.unfinished = true,
             SetupEvent::NothingChanged => self.event("nothing_changed", json!({})),
             SetupEvent::SettingsProtection { on, reason, .. } => {
                 let mut member = json!({"state": if on { "on" } else { "off" }});
@@ -1023,6 +1065,26 @@ impl State {
                 self.settings_protection = Some(member);
             }
             SetupEvent::Summary { settings_path } => {
+                if !self.dry_run {
+                    self.summary_incomplete = self.unfinished
+                        || incomplete_parts(&self.parts, &self.states, self.choosing);
+                    let notes: Vec<_> = self
+                        .parts
+                        .iter()
+                        .filter_map(|part| {
+                            let state = self.states.get(&part.component);
+                            match state {
+                                Some(PartState::InstalledWithProblem { sentence, .. }) => {
+                                    Some(sentence.clone())
+                                }
+                                _ => unsettled_part(part, state, self.choosing),
+                            }
+                        })
+                        .collect();
+                    for note in notes {
+                        self.note("text", &note, &[], None);
+                    }
+                }
                 let mut summary = json!({
                     "settings_path": settings_path,
                     "log_path": self.log.as_ref().map(SetupLog::path),
@@ -1060,6 +1122,7 @@ impl State {
         total_bytes: Option<u64>,
         causes: Option<&Causes>,
     ) {
+        self.states.insert(component, state.clone());
         let (code, default) = match &state {
             PartState::Skipped { code, .. } => (*code, Some(words::SETUP_PART_SKIPPED)),
             PartState::Limited { .. } => (None, Some(words::SETUP_PART_LIMITED)),
@@ -1067,11 +1130,20 @@ impl State {
             PartState::Waiting
             | PartState::Working { .. }
             | PartState::ModelDownload { .. }
+            | PartState::InstalledWithProblem { .. }
             | PartState::Done { .. } => (None, None),
+        };
+        let problem = match &state {
+            PartState::InstalledWithProblem { running, sentence } => Some((*running, sentence)),
+            _ => None,
         };
         let (state, text) = part_text(&state);
         let mut fields =
             json!({"component": component.label(), "state": state, "text": plain(text, 500)});
+        if let Some((running, sentence)) = problem {
+            fields["running"] = json!(running);
+            fields["sentence"] = json!(plain(sentence, 500));
+        }
         if let Some(code) = code {
             fields["reason"] = json!(code);
         }
@@ -1119,6 +1191,7 @@ fn part_text(state: &PartState) -> (&'static str, &str) {
         PartState::Working { phrase } => ("working", phrase),
         PartState::ModelDownload { phrase } => ("model_download", phrase),
         PartState::Done { result } => ("done", result),
+        PartState::InstalledWithProblem { .. } => ("done", "installed"),
         PartState::Skipped { reason, .. } => ("skipped", reason),
         PartState::Limited { reason } => ("limited", reason),
         PartState::Failed { reason } => ("failed", reason),

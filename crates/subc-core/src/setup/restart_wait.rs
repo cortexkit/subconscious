@@ -167,7 +167,7 @@ mod tests {
         use subc_protocol::session::DrainWaitingWork;
         let drain = SupervisorDrain::new(420_000, 180_000)
             .with_report(vec![DrainWaitingWork::new("consultation", 540_000)], None);
-        assert_eq!(words::waiting_line("broca", &drain), "Model Runner finishes 1 consultation before it restarts. It has been running for 9 minutes; 3 minutes are left at most.");
+        assert_eq!(words::waiting_line("broca", &drain), "Model Runner waits for the current step of 1 consultation before it restarts. It has been running for 9 minutes; 3 minutes are left at most.");
         let unknown = SupervisorDrain::new(10_000, 20_000).with_report(
             vec![DrainWaitingWork::new("unfamiliar_kind", 12_000).with_phase("unfamiliar_phase")],
             None,

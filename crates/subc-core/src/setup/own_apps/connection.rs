@@ -37,6 +37,9 @@ pub trait Transport {
     async fn control(&mut self, body: Value, budget: Duration) -> Result<Value, WireFailure>;
 
     async fn restart(&mut self, module: &str) -> Result<(), WireFailure>;
+
+    /// For the setup log: what stood in the way of `step`.
+    fn note(&mut self, _step: &str, _found: &str) {}
 }
 
 pub(super) fn refusal(error: WireFailure, writes: bool) -> Refusal {

@@ -55,6 +55,65 @@ fn details(renderer: &ScreenRenderer) -> String {
 }
 
 #[test]
+fn setup_summary_does_not_count_work_that_never_finished() {
+    let scratch = ScratchDir::new("setup-summary-unfinished-download");
+    let mut screen = renderer(&scratch, false);
+    let path = scratch.path().join("stream.jsonl");
+    let stream =
+        super::super::SetupStream::new(std::fs::File::create(&path).unwrap(), None, false, false);
+    let events = [
+        SetupEvent::Started {
+            parts: vec![
+                part(Component::Core, "CortexKit", 0),
+                part(Component::Claustrum, "Credential Vault", 0),
+                part(Component::AlfonsoDesktop, "Alfonso", 112_000_000),
+            ],
+            total_download_bytes: 112_000_000,
+            dry_run: false,
+            removing: false,
+        },
+        SetupEvent::Part {
+            component: Component::Core,
+            state: PartState::Done {
+                result: "already current".into(),
+            },
+        },
+        SetupEvent::Part {
+            component: Component::AlfonsoDesktop,
+            state: PartState::Working {
+                phrase: "downloading".into(),
+            },
+        },
+        SetupEvent::Summary {
+            settings_path: "subc.jsonc".into(),
+        },
+    ];
+    stream.with_test_events(|| {
+        for event in events {
+            screen.handle(event.clone());
+            super::super::emit(event);
+        }
+    });
+    let lines = view(&screen).summary.unwrap();
+    assert_eq!(
+        lines[0].0,
+        "Not finished: 1 of 3 parts are installed and healthy."
+    );
+    assert!(lines
+        .iter()
+        .any(|(line, _)| line.contains("Alfonso: Setup did not finish")));
+    assert!(lines
+        .iter()
+        .any(|(line, _)| line.contains("Credential Vault: Setup did not reach")));
+    assert_eq!(stream.finish(0), 1);
+    let json = std::fs::read_to_string(path).unwrap();
+    assert!(json.contains("Alfonso: Setup did not finish"), "{json}");
+    let end: serde_json::Value = serde_json::from_str(json.lines().last().unwrap()).unwrap();
+    assert_eq!(end["type"], "end");
+    assert_eq!(end["exit_code"], 1);
+}
+
+#[test]
 fn only_an_interactive_terminal_gets_the_full_screen() {
     assert!(full_screen_wanted(true, true, false, false, None));
     assert!(full_screen_wanted(true, true, false, false, Some("xterm")));

@@ -131,6 +131,7 @@ pub(super) async fn run_here(
     ck_terminal_confirm::ensure_ready();
     let options = ck_upgrade_cli::Options {
         check: false,
+        changes: false,
         verbose,
         dry_run: false,
         backup: unattended.then_some(true),

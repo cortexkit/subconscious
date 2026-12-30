@@ -153,6 +153,7 @@ impl ChoiceApply<'_> {
 
 #[derive(Default)]
 struct ComponentSteps {
+    app_kept: bool,
     message_hub_change: Option<config::ConfigChange>,
     message_grants_changed: bool,
     component_grants_changed: bool,
@@ -164,6 +165,9 @@ struct ComponentSteps {
     synapse_backend: Option<super::SynapseBackendCheck>,
     added_module: bool,
     rescan_activation: Option<usize>,
+    installed_programs: Option<components::InstalledPrograms>,
+    start_observed_at: Option<std::time::Instant>,
+    health_problem: Option<validation::HealthProblem>,
 }
 
 struct BootstrapDirectory {
@@ -1100,13 +1104,11 @@ impl SetupBackend {
                 .assets
                 .into_iter()
                 .filter_map(|(binary, bytes)| {
-                    let destination = self
-                        .paths
-                        .binary_home
-                        .join(components::platform_binary(binary));
-                    // An installed engine gets only its program for NVIDIA cards.
-                    let kept = (component == Component::Synapse
-                        || components::is_new_component_module(component, binary))
+                    let destination =
+                        components::desired_binary_path(&self.paths.binary_home, binary);
+                    // The app checks whether it can be opened before it decides
+                    // to keep a file. Other parts keep the files Setup owns.
+                    let kept = component != Component::AlfonsoDesktop
                         && destination.is_file()
                         && owns_binary(&self.inventory, &destination);
                     (!kept).then_some(bytes)
@@ -1162,7 +1164,8 @@ impl SetupBackend {
     fn complete_part(&mut self, component: Component, operations: &[SetupOperation]) {
         if let Some(report) = &self.uninstall_report {
             super::presentation::done(component, report.part_result(component));
-        } else if !self.show_limit(component) {
+        } else if !self.show_health_problem(component) && !self.show_limit(component) {
+            super::presentation::log(format!("{}: finished the setup steps.", component.label()));
             super::presentation::done(
                 component,
                 super::presentation::done_phrase(component, operations),
@@ -1173,10 +1176,44 @@ impl SetupBackend {
 
     #[doc(hidden)]
     pub fn complete_unchanged_part(&mut self, component: Component) {
-        if !self.show_limit(component) {
+        if !self.show_health_problem(component) && !self.show_limit(component) {
+            super::presentation::log(format!(
+                "{}: checked and kept the existing part.",
+                component.label()
+            ));
             super::presentation::done(component, super::presentation::ALREADY_CURRENT);
         }
         self.active_part = None;
+    }
+
+    fn show_health_problem(&self, component: Component) -> bool {
+        let Some(problem) = self
+            .component_steps
+            .get(&component)
+            .and_then(|steps| steps.health_problem.as_ref())
+        else {
+            return false;
+        };
+        super::presentation::emit(super::presentation::SetupEvent::Part {
+            component,
+            state: problem.state(component),
+        });
+        true
+    }
+
+    #[doc(hidden)]
+    pub fn complete_checked_programs(&mut self, component: Component) {
+        if !self.show_health_problem(component) {
+            super::presentation::done(component, "matches the installed release");
+        }
+        self.active_part = None;
+    }
+
+    #[doc(hidden)]
+    pub fn part_has_health_problem(&self, component: Component) -> bool {
+        self.component_steps
+            .get(&component)
+            .is_some_and(|steps| steps.health_problem.is_some())
     }
 
     pub fn unmanaged_uninstall_notes(&self) -> Vec<String> {
@@ -1738,7 +1775,9 @@ impl SetupBackend {
                 || steps.plexus_maintenance_changed
         });
         let changed = !maintenance_only || maintenance_changed || completed;
-        println!("{}", if changed { "Done." } else { "Nothing changed." });
+        if !self.unfinished {
+            println!("{}", if changed { "Done." } else { "Nothing changed." });
+        }
         let removal_only = plan
             .operations
             .iter()
@@ -2632,6 +2671,18 @@ impl SetupBackend {
             (true, None) => Want::ListedAndDownload,
         };
         match desktop::install(&mut self.artifacts, &mut self.inventory, want)? {
+            Installed::Kept(damaged_companion) => {
+                self.component_steps
+                    .entry(Component::AlfonsoDesktop)
+                    .or_default()
+                    .app_kept = true;
+                if let Some(companion) = damaged_companion {
+                    self.presentation_limits.insert(Component::AlfonsoDesktop, (
+                        format!("Alfonso was kept, but {companion} is missing or changed. Run ck upgrade to install a complete version."),
+                        Some("Alfonso was kept, but one of its companion programs is missing or changed. Update CortexKit in Alfonso to install a complete version."),
+                    ));
+                }
+            }
             Installed::InPlace(None) => self.installed_app = kept,
             Installed::InPlace(placed) => {
                 if want != Want::Intact || self.artifacts.expected_bootstrap_archive().is_some() {
@@ -2704,13 +2755,18 @@ impl SetupExecutor for SetupBackend {
                     release.release,
                     release.target
                 );
-                components::install_component_for_target(
+                let programs = components::install_component_for_target(
                     *component,
                     self.artifacts.target(),
                     &self.paths.binary_home,
                     &mut self.inventory,
                     &mut self.artifacts,
-                )
+                )?;
+                self.component_steps
+                    .entry(*component)
+                    .or_default()
+                    .installed_programs = programs;
+                Ok(())
             }
             SetupOperation::ConfigureComponent { component } => {
                 let mut nats = if *component == Component::Core {
@@ -3076,7 +3132,25 @@ impl Validator for CkValidator<'_> {
     ) -> Result<validation::ValidationResult, String> {
         #[cfg(feature = "test-support")]
         if env::var_os("CK_TEST_SETUP_CONTROL_OK").is_some() {
-            return Ok(validation::ValidationResult::success());
+            if let Some(down) = env::var_os("CK_TEST_SETUP_DOWN_PART") {
+                if matches!(args, [json, health, module] if json == "--json" && health == "health" && module == &down.to_string_lossy())
+                {
+                    return Ok(validation::ValidationResult::failed(
+                        "module did not answer",
+                    ));
+                }
+                if matches!(args, [json, module, status, id] if json == "--json" && module == "module" && status == "status" && id == &down.to_string_lossy())
+                {
+                    return Ok(validation::ValidationResult {
+                        success: true,
+                        output: r#"{"module":{"state":"restarting","live":false,"restart_count":3,"last_exit_code":7}}"#.into(),
+                    });
+                }
+            }
+            return Ok(validation::ValidationResult {
+                success: true,
+                output: r#"{"status":"healthy"}"#.into(),
+            });
         }
         let mut command = Command::new(self.executable);
         if let Some(connection) = self.connection {
@@ -3089,15 +3163,17 @@ impl Validator for CkValidator<'_> {
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         super::presentation::command_output(label, args, &output);
-        let captured = match (stdout.is_empty(), stderr.is_empty()) {
-            (true, true) => String::new(),
-            (false, true) => stdout,
-            (true, false) => stderr,
-            (false, false) => format!("{stdout}\n{stderr}"),
-        };
         Ok(if output.status.success() {
-            validation::ValidationResult::success()
+            validation::ValidationResult {
+                success: true,
+                output: stdout,
+            }
         } else {
+            let captured = match (stdout.is_empty(), stderr.is_empty()) {
+                (true, _) => stderr,
+                (false, true) => stdout,
+                (false, false) => format!("{stdout}\n{stderr}"),
+            };
             validation::ValidationResult::failed(captured)
         })
     }

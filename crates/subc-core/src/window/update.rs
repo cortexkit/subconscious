@@ -44,6 +44,12 @@ pub struct UpdateMetadata {
     /// The modules that ran but were already not ready in the catalog before the update.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) not_ready_before: BTreeSet<String>,
+    /// Declared stores whose damage was established by the upgrade itself.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) damaged_stores: BTreeMap<String, BTreeSet<String>>,
+    /// Damage seen without a pre-update copy also needs the module's diagnosis.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) damaged_stores_after_start: BTreeMap<String, BTreeSet<String>>,
     /// Modules the catalog says aren't ready now, which may have worked before the update.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) newly_not_ready: BTreeSet<String>,
@@ -259,6 +265,8 @@ impl UpdateMetadata {
             health: BTreeMap::new(),
             down_before: None,
             not_ready_before: BTreeSet::new(),
+            damaged_stores: BTreeMap::new(),
+            damaged_stores_after_start: BTreeMap::new(),
             newly_not_ready: BTreeSet::new(),
             seen_running_ms: 0,
             last_look: None,

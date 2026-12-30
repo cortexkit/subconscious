@@ -552,7 +552,7 @@
     {
       "code": "drain_wait_named",
       "group": "wait",
-      "about": "{module} finishes {work} before it restarts. It has been running for {age}; {left} are left at most. Name the oldest answer or tool call when its phase is known.",
+      "about": "{module} waits for the current step of {work} before it restarts. It has been running for {age}; {left} are left at most. Name the oldest answer or tool call when its phase is known.",
       "values": [
         {
           "name": "age",
@@ -2064,6 +2064,11 @@
       ]
     },
     {
+      "code": "recovery_incomplete",
+      "group": "defect",
+      "about": "The recovery copy of the account lacks a key. Another recovery key does not help."
+    },
+    {
       "code": "recovery_key_wrong",
       "group": "permission",
       "about": "The recovery key did not open the account's backup."
@@ -2074,6 +2079,11 @@
       "about": "The account has no recovery key, so its backup cannot be opened here."
     },
     {
+      "code": "recovery_other_key",
+      "group": "permission",
+      "about": "The recovery key is valid, but belongs to something else than this account's backups. The person must keep it."
+    },
+    {
       "code": "recovery_unavailable",
       "group": "other",
       "about": "The vault could not check the recovery key."
@@ -2082,6 +2092,11 @@
       "code": "recovery_unreachable",
       "group": "connection",
       "about": "The account service could not be reached to check the recovery key."
+    },
+    {
+      "code": "recovery_uses_old_code",
+      "group": "settings",
+      "about": "The account's backups still open with the old recovery code, not with the 24 words."
     },
     {
       "code": "release_list_too_old",

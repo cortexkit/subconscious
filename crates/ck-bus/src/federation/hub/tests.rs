@@ -51,6 +51,7 @@ use crate::{
     },
 };
 
+mod memory;
 /// A computer that becomes the hub again.
 mod renewal;
 
@@ -126,6 +127,7 @@ struct FakeServer {
     listening: AtomicBool,
     applied: Mutex<Vec<(String, String)>>,
     streams: Mutex<Vec<HubStream>>,
+    memory: Mutex<FakeMemory>,
     leafs: AtomicUsize,
     /// The vault refuses the key a connection to the instance is signed with.
     key_refused: AtomicBool,
@@ -137,6 +139,15 @@ struct FakeServer {
     answers_after: Mutex<Option<Arc<Notify>>>,
     /// Every connection that was opened for release requests, and whether each is usable.
     releases: Mutex<Vec<Arc<AtomicBool>>>,
+}
+
+const BOX_CREATED_MS: u64 = 1_800_000_000_123;
+
+#[derive(Default)]
+struct FakeMemory {
+    sealed: bool,
+    fault: Option<&'static str>,
+    actions: Vec<&'static str>,
 }
 
 struct FakeReleases(Arc<AtomicBool>);
@@ -196,12 +207,65 @@ impl HubServer for FakeServer {
             return Err("the hub instance is not up".into());
         }
         let mut known = self.streams.lock().unwrap();
+        let mut memory = self.memory.lock().unwrap();
         for stream in streams {
+            match stream {
+                HubStream::Memory => memory.actions.push("old"),
+                HubStream::MemoryFile => {
+                    memory.actions.push("file");
+                    if memory.fault == Some("file") {
+                        return Err("create HUB_MEMORY_FILE: insufficient storage resources".into());
+                    }
+                }
+                HubStream::MemoryBox => memory.actions.push("box"),
+                _ => {}
+            }
             if !known.contains(stream) {
                 known.push(stream.clone());
             }
         }
         Ok(Default::default())
+    }
+
+    async fn memory_box_created(&self, _: &HubRecord) -> Result<Option<u64>, KeyFailure> {
+        if self.down.load(Ordering::SeqCst) || self.memory.lock().unwrap().fault == Some("info") {
+            return Err("the hub instance is not up".into());
+        }
+        Ok(self
+            .streams
+            .lock()
+            .unwrap()
+            .contains(&HubStream::MemoryBox)
+            .then_some(BOX_CREATED_MS))
+    }
+
+    async fn seal_old_memory(&self, record: &HubRecord) -> Result<bool, KeyFailure> {
+        assert!(record.memory_change.is_some());
+        let present = self.streams.lock().unwrap().contains(&HubStream::Memory);
+        let wait = self.memory.lock().unwrap().fault == Some("wait");
+        if wait {
+            std::future::pending::<()>().await;
+        }
+        let mut memory = self.memory.lock().unwrap();
+        memory.actions.push("seal");
+        if memory.fault == Some("seal") {
+            return Err("seal HUB_MEMORY: request timed out".into());
+        }
+        memory.sealed = present;
+        Ok(present)
+    }
+
+    async fn delete_old_memory(&self, _: &HubRecord) -> Result<(), KeyFailure> {
+        self.streams
+            .lock()
+            .unwrap()
+            .retain(|stream| stream != &HubStream::Memory);
+        let mut memory = self.memory.lock().unwrap();
+        memory.actions.push("delete");
+        if memory.fault == Some("delete") {
+            return Err("delete HUB_MEMORY: request timed out".into());
+        }
+        Ok(())
     }
 
     async fn serve_releases(
@@ -579,7 +643,6 @@ async fn setup_writes_the_conf_and_record_then_listens_and_brings_the_instance_u
             HubStream::Residence,
             HubStream::Cuts,
             HubStream::Rooms,
-            HubStream::Memory,
             HubStream::VaultSharedLogins,
             HubStream::VaultManifestActive,
             HubStream::VaultRecoveryKey,
@@ -590,6 +653,7 @@ async fn setup_writes_the_conf_and_record_then_listens_and_brings_the_instance_u
             HubStream::PlexusEvents,
             HubStream::PlexusWatches,
             HubStream::EngramDeletions,
+            HubStream::Memory,
         ]
     );
     assert_eq!(fixture.metric("fed.hub_setup"), json!("ready"));

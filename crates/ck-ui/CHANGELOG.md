@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.67
+
+- Built with the newest client library.
+
 ## 0.9.66
 
 - No change in behaviour: its dependencies are newer.

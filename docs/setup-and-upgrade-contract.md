@@ -1211,16 +1211,31 @@ A journal without `keep-new`, as an older `ck` wrote it, is recovered as before,
 so is one of the service, of `ck` itself or of a setup: complete transactions are
 finished, others are undone.
 
-The copies are made twice. The first ones, before anything changes, show whether a
-backup is possible at all. A module whose release changes the format of a database
-is then stopped before its new program is placed, and so is one whose helper
-programs are replaced with it
-([`supervisor.stop_for_update`](control-plane.md), or `supervisor.set_enabled` on
-a service without it), and its databases are copied again once its process has
-ended. Those copies replace the first ones, so a rollback has everything that the
-old version saved. `ck` waits for the end as long as for a restart, and longer
-while the module finishes its work. If the module doesn't end, or can't be copied,
-nothing of it is replaced and its old version goes on.
+Before anything changes, `ck` usually makes a checked SQLite backup of each
+database whose format will change. It stops the module before placing its new
+program ([`supervisor.stop_for_update`](control-plane.md), or
+`supervisor.set_enabled` on a service without it). If the module can leave helper
+programs running that write its data, `ck` also needs proof that they ended and
+does not make the first copy. `ck` waits for the end as long as for a restart,
+and longer while the module finishes its work.
+
+Once the writers have ended, `ck` copies the database files into a private folder.
+It clones them on filesystems that support cloning, and copies them directly
+otherwise. The SQLite write-ahead log (`-wal`) and any rollback journal
+(`-journal`) are copied with the main file, never the shared-memory file (`-shm`).
+If the module doesn't end or its files can't be copied, its old program stays.
+If the service cannot observe the module, `ck` instead uses SQLite to make a
+second checked copy before placement, without assuming the writers have stopped.
+
+After the new program is started, `ck` opens the private copy, brings the log into
+the database, checks it, and flushes it to disk. Only then does the undo record use
+it. The earlier copy stays until that point, unless an ordinary file copy would
+run out of space with both copies present. In that case `ck` makes room by
+deleting the earlier one first. If checking the newer copy fails, the update
+doesn't fail: it says which earlier copy undo can use, or that it has none. If
+the command is interrupted, recovery discards the unchecked copy and says the
+same. Undo waits for a live copy to finish; if the install transaction is still
+unfinished, it asks the person to run upgrade to recover the install first.
 
 The folder of the data is looked up again for the second copy, because a module can
 make its first database after the backup was taken. If two folders have data and

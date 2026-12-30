@@ -694,6 +694,9 @@ impl UndoReport {
             }
             _ => {
                 let windows = Windows::at(&root, connection).map_err(|error| error.message)?;
+                if matches!((&self.action, &part), (UndoAction::Undo, Part::Ask)) {
+                    windows.wait_for_store_refresh()?;
+                }
                 candidates = windows.undo_candidates()?;
                 Some(windows)
             }

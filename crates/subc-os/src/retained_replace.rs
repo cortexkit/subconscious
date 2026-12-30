@@ -12,6 +12,70 @@ use std::{
 #[cfg_attr(windows, path = "retained_replace/windows.rs")]
 mod platform;
 
+/// Copy a regular file that no process is writing to into a private staging directory. Try a
+/// copy-on-write clone before reading the file. With `allow_copy` off, return
+/// `Ok(false)` if cloning is unavailable, without creating the destination.
+/// Never follow links or replace an existing destination. The caller must
+/// keep the destination private and flush it before relying on its durability.
+pub fn clone_or_copy_private_at(
+    source: &Path,
+    parent: &File,
+    leaf: &OsStr,
+    allow_copy: bool,
+) -> io::Result<bool> {
+    validate_leaf(leaf)?;
+    platform::ensure_directory(parent)?;
+    if open_single_link_file_nofollow_at(parent, leaf)
+        .map_err(io::Error::other)?
+        .is_some()
+    {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    let mut source = crate::open_regular_nofollow_all(source).map_err(io::Error::other)?;
+    #[cfg(target_os = "macos")]
+    if platform::clone_private(&source, parent, leaf)? {
+        return Ok(true);
+    }
+    #[cfg(not(target_os = "linux"))]
+    if !allow_copy {
+        return Ok(false);
+    }
+    let mut destination = RetainedTempFile::create(parent)?;
+    #[cfg(target_os = "linux")]
+    let cloned = match rustix::fs::ioctl_ficlone(destination.file_mut(), &source) {
+        Ok(()) => true,
+        Err(
+            rustix::io::Errno::OPNOTSUPP
+            | rustix::io::Errno::XDEV
+            | rustix::io::Errno::INVAL
+            | rustix::io::Errno::NOTTY
+            | rustix::io::Errno::NOSYS,
+        ) => false,
+        Err(error) => return Err(error.into()),
+    };
+    #[cfg(not(target_os = "linux"))]
+    let cloned = false;
+    if !cloned {
+        if !allow_copy {
+            return Ok(false);
+        }
+        io::copy(&mut source, destination.file_mut())?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        destination
+            .file_mut()
+            .set_permissions(Permissions::from_mode(0o600))?;
+    }
+    // This directory is disposable until the caller checks and flushes the copy.
+    let stage = &mut destination.stage;
+    stage.verify()?;
+    platform::rename(stage, leaf, false)?;
+    stage.published = true;
+    Ok(true)
+}
+
 /// Delete only recognized directory trees at the end of `parents`, without
 /// going through any reparse point. Reparse-point leaves inside such a tree
 /// can themselves be deleted. Returns the number of unrecognized entries.

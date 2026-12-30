@@ -35,6 +35,13 @@ struct Watching {
     service: Box<dyn CommandRunner>,
     root: PathBuf,
     starts: Starts,
+    refresh: Option<RefreshAtStart>,
+}
+
+enum RefreshAtStart {
+    Observe,
+    Damage,
+    Pause(PathBuf),
 }
 
 impl CommandRunner for Watching {
@@ -51,6 +58,29 @@ impl CommandRunner for Watching {
                 bring_data_forward(&self.root);
                 if self.root.join("works").exists() {
                     fs::write(self.root.join("aft"), "new").unwrap();
+                    if let Some(action) = &self.refresh {
+                        let record = only_record(&self.root);
+                        let pending = pending_refresh(&record)
+                            .expect("new program started before the refresh was checked");
+                        let earlier = selected_copies(&record);
+                        assert_eq!(earlier.len(), 1);
+                        assert_eq!(notes(&earlier[0].0), ["before the update"]);
+                        let copy = pending.join("files/1.db");
+                        assert_eq!(&fs::read(&copy).unwrap()[18..20], &[2, 2], "checking the copy switches its journal mode out of WAL, but the start has just happened");
+                        assert_eq!(notes(&copy), ["before the update", "when it was stopped"]);
+                        match action {
+                            RefreshAtStart::Observe => (),
+                            RefreshAtStart::Damage => fs::write(copy, b"not sqlite").unwrap(),
+                            RefreshAtStart::Pause(marker) => {
+                                let complete = marker.with_extension("ready");
+                                fs::write(&complete, self.root.to_str().unwrap()).unwrap();
+                                fs::rename(complete, marker).unwrap();
+                                loop {
+                                    std::thread::park();
+                                }
+                            }
+                        }
+                    }
                     return Ok(CommandResult {
                         success: true,
                         ..Default::default()
@@ -64,6 +94,12 @@ impl CommandRunner for Watching {
             }
         }
         if called == ["module", "stop", "aft"] && old {
+            if self.refresh.is_some() {
+                assert!(
+                    pending_refresh(&only_record(&self.root)).is_none(),
+                    "the old module was still running"
+                );
+            }
             if self.root.join("never-ends").exists() {
                 fs::write(self.root.join("aft"), "draining").unwrap();
                 return Ok(CommandResult {
@@ -214,8 +250,24 @@ exit 1
             service: switched_off_tests::service(&root),
             root,
             starts: starts.clone(),
+            refresh: None,
         });
         Self { fixture, starts }
+    }
+
+    fn watch_refresh(&mut self, refresh: RefreshAtStart) {
+        let root = self.fixture.root.path().to_owned();
+        Connection::open(root.join("data/cortexkit/aft/state.db"))
+            .unwrap()
+            .pragma_update(None, "journal_mode", "WAL")
+            .unwrap();
+        fs::write(root.join("works"), []).unwrap();
+        self.fixture.backend.runner = Box::new(Watching {
+            service: switched_off_tests::service(&root),
+            root,
+            starts: self.starts.clone(),
+            refresh: Some(refresh),
+        });
     }
 
     fn plan(&self) -> UpgradePlan {
@@ -392,6 +444,7 @@ impl After {
             service: switched_off_tests::service(self.root.path()),
             root: self.root.path().to_owned(),
             starts: self.starts.clone(),
+            refresh: None,
         };
         upgrade_backup::recover(self.root.path(), || {
             recover_with_module_control(
@@ -428,6 +481,178 @@ fn unattended(plan: &UpgradePlan, mut backend: SystemUpgradeBackend) {
     let (result, _) = crate::setup::wizard::execute_reported(plan, backend, &mut |_| ());
     let failure = result.unwrap_err();
     assert_eq!(failure.stage, "restart-initiation", "{failure}");
+}
+
+fn only_record(root: &Path) -> PathBuf {
+    let rows = fs::read_dir(root.join("windows"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path());
+    let mut records = rows.filter(|path| path.is_dir());
+    let record = records.next().unwrap();
+    assert!(records.next().is_none());
+    record
+}
+
+fn pending_refresh(record: &Path) -> Option<PathBuf> {
+    fs::read_dir(record.join("saved"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".before-refresh-")
+        })
+}
+
+fn selected_copies(record: &Path) -> Vec<(PathBuf, u64)> {
+    use crate::window::update::{ChangeAction, ChangeState, UpdateMetadata};
+    let update = UpdateMetadata::read(record).unwrap().unwrap();
+    update
+        .changes
+        .iter()
+        .filter_map(|change| match (change.state, &change.action) {
+            (
+                ChangeState::Done,
+                ChangeAction::Snapshot {
+                    index, captured_ms, ..
+                },
+            ) => Some((
+                record
+                    .join("saved")
+                    .join(index.to_string())
+                    .join("snapshot"),
+                *captured_ms,
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn successful_refresh(plan: &UpgradePlan, mut backend: SystemUpgradeBackend) {
+    execute_upgrade(plan, &mut backend).unwrap();
+}
+
+#[test]
+fn stopped_store_refresh_uses_the_stop_then_starts_before_checking() {
+    let mut world = World::new();
+    world.watch_refresh(RefreshAtStart::Observe);
+    let after = world.update(Keeps::Backup, successful_refresh);
+    let record = after.record().unwrap();
+    let [(copy, _)]: [(PathBuf, u64); 1] = selected_copies(&record).try_into().unwrap();
+    assert_eq!(notes(&copy), ["before the update", "when it was stopped"]);
+    assert!(pending_refresh(&record).is_none());
+    assert_eq!(after.state(), "new");
+}
+
+#[test]
+fn stopped_store_refresh_damage_keeps_the_earlier_copy_and_does_not_fail_upgrade() {
+    let mut world = World::new();
+    world.watch_refresh(RefreshAtStart::Damage);
+    let (after, notices) =
+        super::super::messages::keep(|| world.update(Keeps::Backup, successful_refresh));
+    let record = after.record().unwrap();
+    let [(copy, _)]: [(PathBuf, u64); 1] = selected_copies(&record).try_into().unwrap();
+    assert_eq!(notes(&copy), ["before the update"]);
+    assert!(pending_refresh(&record).is_none());
+    assert_eq!(after.state(), "new");
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|line| line.contains("Undo still uses the earlier backup, from"))
+            .count(),
+        1,
+        "{notices:?}"
+    );
+}
+
+#[test]
+fn stopped_store_refresh_after_kill_recovers_with_the_earlier_copy() {
+    const MARKER: &str = "CK_TEST_STOPPED_STORE_REFRESH_MARKER";
+    if let Some(marker) = std::env::var_os(MARKER) {
+        let mut world = World::new();
+        world.watch_refresh(RefreshAtStart::Pause(marker.into()));
+        world.update(Keeps::Backup, successful_refresh);
+        panic!("the update did not pause after the new program started");
+    }
+    let scratch = cortexkit_test_support::ScratchDir::new("refresh-kill");
+    let marker = scratch.join("started");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            concat!(
+                module_path!(),
+                "::stopped_store_refresh_after_kill_recovers_with_the_earlier_copy"
+            )
+            .trim_start_matches("subc_core::"),
+            "--nocapture",
+        ])
+        .env(MARKER, &marker)
+        .env("TMPDIR", scratch.path())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !marker.exists() {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "update ended before it started the new program"
+        );
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("update did not reach the new program");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    assert!(!child.wait().unwrap().success());
+    let root = PathBuf::from(fs::read_to_string(marker).unwrap());
+    assert_eq!(fs::read_to_string(root.join("aft")).unwrap(), "new");
+    let record = only_record(&root);
+    let earlier = selected_copies(&record);
+    assert_eq!(earlier.len(), 1);
+    let pending = pending_refresh(&record).unwrap();
+    let manifest = root.join("installer-manifest.json");
+    let _hold = InstallHold::take(&manifest, "upgrade test recovery", WAIT).unwrap();
+    let paths = super::super::runtime::session_runtime_paths(
+        super::super::runtime::RuntimePlatform::current(),
+        &root.join("bin"),
+        &root,
+    )
+    .unwrap();
+    let mut service = Watching {
+        service: switched_off_tests::service(&root),
+        root: root.clone(),
+        starts: Starts::default(),
+        refresh: None,
+    };
+    let (recovered, notices) = super::super::messages::keep(|| {
+        upgrade_backup::recover(&root, || {
+            recover_with_module_control(
+                &manifest,
+                &root.join("ck"),
+                || None,
+                &paths,
+                &mut service,
+                None,
+                None,
+            )
+            .map(drop)
+        })
+    });
+    assert!(recovered.unwrap().flatten().is_some());
+    assert!(!Journal::exists(&manifest).unwrap());
+    assert!(!pending.exists());
+    assert_eq!(selected_copies(&record), earlier);
+    assert_eq!(notes(&earlier[0].0), ["before the update"]);
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|line| line.contains("Undo still uses the earlier backup, from"))
+            .count(),
+        1,
+        "{notices:?}"
+    );
 }
 
 #[test]

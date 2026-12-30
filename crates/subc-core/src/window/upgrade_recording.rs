@@ -16,6 +16,8 @@ use super::{
     Windows,
 };
 
+const REFRESH_PREFIX: &str = ".before-refresh-";
+
 pub(crate) struct UpdateSet {
     windows: Windows,
     _lock: WindowLock,
@@ -45,6 +47,43 @@ impl Windows {
         let windows = self.root.join("windows");
         durable::ensure_dir(&self.root, &windows)?;
         journal::lock_file(&windows.join(".lock"))
+    }
+
+    /// Undo must read the timestamps and file list after a live refresh has
+    /// finished, not show a prompt for the copies that are being replaced.
+    pub(super) fn wait_for_store_refresh(&self) -> Result<(), String> {
+        for (snapshot, metadata) in self.open_upgrade_updates()? {
+            if metadata.is_none_or(|metadata| metadata.finished_ms.is_some()) {
+                continue;
+            }
+            let saved = journal::dir(&self.root, &snapshot.id)?.join("saved");
+            if !paths::plain_dir(&saved)?
+                || !journal::entries(&saved)?
+                    .iter()
+                    .any(|path| refresh_directory_name(path).is_some())
+            {
+                continue;
+            }
+            let manifest = self.root.join("installer-manifest.json");
+            let hold = loop {
+                if let Some(hold) =
+                    crate::setup::InstallHold::take_if_free(&manifest, "ck upgrade --undo")?
+                {
+                    break hold;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            };
+            // An undo never recovers an open install transaction before the
+            // person confirms that they want to undo the update.
+            // If the install was committed, only the abandoned backup record is left.
+            super::undo::require_installer_idle(&self.root)?;
+            self.clone()
+                .lock_updates()?
+                .finish_stopped_halfway(id::now_ms())?;
+            drop(hold);
+            break;
+        }
+        Ok(())
     }
 }
 
@@ -835,66 +874,152 @@ impl Recording {
         self.save()
     }
 
-    /// Delete what this update has copied of the databases of `module`, because
-    /// newer copies take its place. Returns an unused folder for those.
-    pub(crate) fn drop_copies(&mut self, module: &str) -> Result<PathBuf, String> {
-        let mut dropped = Vec::new();
-        for item in &mut self.metadata.changes {
-            if is_store_of(&item.action, module) && item.state != ChangeState::Undone {
-                if let ChangeAction::Snapshot { index, .. } = item.action {
-                    dropped.push(index);
-                }
-                item.state = ChangeState::Undone;
-                item.transaction = None;
-            }
-        }
-        self.save()?;
+    /// An unused folder whose name also lets recovery identify an interrupted
+    /// refresh without making the unchecked files part of the undo record.
+    pub(crate) fn stopped_store_directory(&self, module: &str) -> Result<PathBuf, String> {
         let directory = self.locked.directory();
         let saved = directory.join("saved");
         durable::ensure_dir(directory, &saved)?;
-        for index in dropped {
-            durable::remove_artifact(&saved.join(index.to_string()))?;
-        }
-        // Whatever a cut-off command leaves with this prefix is cleaned up.
         Ok(saved.join(format!(
-            ".before-stores-{}",
-            self.locked.snapshot().steps.len()
+            "{REFRESH_PREFIX}{}-{module}",
+            self.metadata.changes.len()
         )))
     }
 
-    /// The data of `module` lies in `folder`, where its databases were copied for
-    /// the last time.
-    pub(crate) fn set_data_folder(&mut self, module: &str, folder: &Path) {
+    /// Make space for a stopped copy on a filesystem that could not clone it.
+    pub(crate) fn drop_copies(&mut self, module: &str) -> Result<(), String> {
+        let dropped = retire_store_changes(&mut self.metadata.changes, module);
+        self.save()?;
+        for index in dropped {
+            self.remove_store_copy(index)?;
+        }
+        Ok(())
+    }
+
+    fn remove_store_copy(&self, index: usize) -> Result<(), String> {
+        durable::remove_artifact(
+            &self
+                .locked
+                .directory()
+                .join("saved")
+                .join(index.to_string()),
+        )
+    }
+
+    pub(crate) fn store_refresh_notice(&self, module: &str, reason: &str) {
+        let first = self
+            .metadata
+            .changes
+            .iter()
+            .filter_map(|change| {
+                if change.state != ChangeState::Done || !is_store_of(&change.action, module) {
+                    return None;
+                }
+                match change.action {
+                    ChangeAction::Snapshot { captured_ms, .. }
+                    | ChangeAction::AbsentStore { captured_ms, .. } => Some(captured_ms),
+                    _ => None,
+                }
+            })
+            .min();
+        let name = crate::setup::Component::module_display_name(module).unwrap_or(module);
+        let undo = match first {
+            Some(time) => format!(
+                "Undo still uses the earlier backup, from {}.",
+                super::undo::local_time(time)
+            ),
+            None => "Undo has no backup of its databases.".into(),
+        };
+        crate::setup::messages::progress(format!(
+            "The newer database backup for {name} was not saved: {reason}. {undo}"
+        ));
+    }
+
+    pub(crate) fn has_active_store_backup(&self, module: &str) -> bool {
+        self.metadata
+            .changes
+            .iter()
+            .any(|change| change.state == ChangeState::Done && is_store_of(&change.action, module))
+    }
+
+    /// Publish all the checked copies together. A stop before the metadata save
+    /// leaves only the previous copies selected, even if a new journal step is
+    /// durable already. A stop after the save cannot select an older copy.
+    pub(crate) fn replace_stores(
+        &mut self,
+        module: &str,
+        folder: &Path,
+        stage_checked: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let first = self.metadata.changes.len();
+        if let Err(error) = stage_checked(self) {
+            // Nothing from this attempt was selected for undo, even if some
+            // of its copies were moved to their journal paths before the error.
+            for change in &self.metadata.changes[first..] {
+                if let ChangeAction::Snapshot { index, .. } = change.action {
+                    if let Err(error) = self.remove_store_copy(index) {
+                        crate::setup::presentation::log(error);
+                    }
+                }
+            }
+            return Err(error);
+        }
+        let staged = self.metadata.clone();
+        let (old, new) = self.metadata.changes.split_at_mut(first);
+        let dropped = retire_store_changes(old, module);
+        for change in new {
+            change.state = ChangeState::Done;
+            change.transaction = self.metadata.install_transaction.clone();
+        }
         if let Some(stores) = self.metadata.native_stores.get_mut(module) {
             stores.folder = folder.to_owned();
         }
+        if let Err(error) = self.save() {
+            self.metadata = staged;
+            return Err(error);
+        }
+        for index in dropped {
+            if let Err(error) = self.remove_store_copy(index) {
+                crate::setup::presentation::log(error);
+            }
+        }
+        Ok(())
     }
 
-    /// Add `copy` of a database of `module` to the update.
-    pub(crate) fn copy_of_store(
+    /// Stage a checked copy without selecting it for undo yet.
+    pub(crate) fn stage_checked_store(
         &mut self,
         module: &str,
         target: &Path,
         copy: &Path,
         captured_ms: u64,
+        floors: Vec<Floor>,
     ) -> Result<(), String> {
         let owner = self.metadata.owner.clone().expect("recording owner");
         let directory = self.locked.directory().to_owned();
-        let step = keep_copy(
-            &self.root,
-            &directory,
-            &self.locked,
-            owner,
-            module,
-            target,
-            copy,
-        )?;
         let index = self.locked.snapshot().steps.len() + 1;
-        self.planned_store(ChangeAction::Snapshot {
+        let target = paths::placement(&self.root, target)?;
+        let saved = directory.join("saved").join(index.to_string());
+        durable::ensure_dir(&directory, &saved)?;
+        let step = (|| {
+            if !floors.is_empty() {
+                durable::rename_new(&copy.with_extension("floors"), &saved.join("floors"))?;
+            }
+            store_step(target, &saved, owner, module, copy, floors)
+        })();
+        let step = step.inspect_err(|_| {
+            let _ = self.remove_store_copy(index);
+        })?;
+        let reservation = self.metadata.changes.len();
+        if let Err(error) = self.planned_store(ChangeAction::Snapshot {
             index,
             captured_ms,
             module: module.into(),
-        })?;
+        }) {
+            self.metadata.changes.truncate(reservation);
+            let _ = self.remove_store_copy(index);
+            return Err(error);
+        }
         append_step(&mut self.locked, step)
     }
 
@@ -1046,11 +1171,16 @@ impl Recording {
             // The install journal could not have acted before the backup step was written.
             warn(self.locked.append(Record::Done { index })?);
         }
+        let mut unused = BTreeSet::new();
+        let mut selected = BTreeSet::new();
         for item in &mut self.metadata.changes {
             if item.state == ChangeState::Planned {
                 item.state = ChangeState::Undone;
             }
             if item.state == ChangeState::Done {
+                if let ChangeAction::Snapshot { index, .. } = item.action {
+                    selected.insert(index);
+                }
                 let module = match &item.action {
                     ChangeAction::Restart { module } | ChangeAction::Snapshot { module, .. } => {
                         Some(module)
@@ -1072,13 +1202,53 @@ impl Recording {
         }
         let saved = self.locked.directory().join("saved");
         if paths::plain_dir(&saved)? {
-            for path in journal::entries(&saved)? {
+            let entries = journal::entries(&saved)?;
+            for path in &entries {
+                if let Some((first, module)) = refresh_directory_name(path) {
+                    let promoted = self.metadata.changes.iter().skip(first).any(|change| {
+                        change.state == ChangeState::Done && is_store_of(&change.action, module)
+                    });
+                    if !promoted {
+                        self.store_refresh_notice(module, "the update was interrupted");
+                    }
+                    for (at, change) in self.metadata.changes.iter().enumerate() {
+                        if let ChangeAction::Snapshot {
+                            index, module: id, ..
+                        } = &change.action
+                        {
+                            if id == module
+                                && change.state == ChangeState::Undone
+                                && (at >= first || promoted)
+                            {
+                                unused.insert(*index);
+                            }
+                        }
+                    }
+                    // A checked file can be moved before its Step is durable.
+                    // The index of that orphan cannot be part of this journal.
+                    let written = self.locked.snapshot().steps.len();
+                    unused.extend(
+                        entries
+                            .iter()
+                            .filter_map(|path| path.file_name()?.to_str()?.parse::<usize>().ok())
+                            .filter(|index| *index > written),
+                    );
+                    if let Err(error) = durable::remove_artifact(path) {
+                        crate::setup::presentation::log(error);
+                    }
+                    continue;
+                }
                 if path
                     .file_name()
                     .and_then(|name| name.to_str())
                     .is_some_and(|name| name.starts_with(".before-"))
                 {
-                    durable::remove_artifact(&path)?;
+                    durable::remove_artifact(path)?;
+                }
+            }
+            for index in unused.difference(&selected) {
+                if let Err(error) = self.remove_store_copy(*index) {
+                    crate::setup::presentation::log(error);
                 }
             }
         }
@@ -1122,6 +1292,30 @@ impl Recording {
     }
 }
 
+fn refresh_directory_name(path: &Path) -> Option<(usize, &str)> {
+    let (first, module) = path
+        .file_name()?
+        .to_str()?
+        .strip_prefix(REFRESH_PREFIX)?
+        .split_once('-')?;
+    Some((first.parse().ok()?, module))
+}
+
+fn retire_store_changes(changes: &mut [Change], module: &str) -> Vec<usize> {
+    let mut dropped = Vec::new();
+    for item in changes
+        .iter_mut()
+        .filter(|item| is_store_of(&item.action, module) && item.state != ChangeState::Undone)
+    {
+        if let ChangeAction::Snapshot { index, .. } = item.action {
+            dropped.push(index);
+        }
+        item.state = ChangeState::Undone;
+        item.transaction = None;
+    }
+    dropped
+}
+
 fn is_store_of(action: &ChangeAction, module: &str) -> bool {
     matches!(action, ChangeAction::Snapshot { module: id, .. }
         | ChangeAction::AbsentStore { module: id, .. } if id == module)
@@ -1142,14 +1336,34 @@ fn keep_copy(
     let target = paths::placement(root, target)?;
     let saved = directory.join("saved").join(index.to_string());
     durable::ensure_dir(directory, &saved)?;
+    let floors = capture_store_floors(&target, directory, &saved.join("floors"))?;
+    store_step(target, &saved, owner, module, copy, floors)
+}
+
+pub(crate) fn capture_store_floors(
+    target: &Path,
+    directory: &Path,
+    output: &Path,
+) -> Result<Vec<Floor>, String> {
     let tree = target.parent().ok_or("store has no parent directory")?;
     let mut floors = Vec::new();
     for path in content::floor_paths(tree)? {
-        let saved_floor = saved.join("floors").join(&path);
+        let saved_floor = output.join(&path);
         durable::ensure_dir(directory, saved_floor.parent().expect("saved floor parent"))?;
         let sha256 = content::copy_checked(&tree.join(&path), &saved_floor)?;
         floors.push(Floor { path, sha256 });
     }
+    Ok(floors)
+}
+
+fn store_step(
+    target: PathBuf,
+    saved: &Path,
+    owner: Owner,
+    module: &str,
+    copy: &Path,
+    floors: Vec<Floor>,
+) -> Result<Step, String> {
     let digest = content::move_snapshot(copy, &saved.join("snapshot"))
         .map_err(|error| error.message)?
         .ok_or("snapshot and update journal are on different filesystems")?;

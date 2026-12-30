@@ -623,3 +623,47 @@ fn retained_read_and_replace_refuse_reparse_parent_and_leaf() {
     assert_eq!(io::Error::from(error).kind(), io::ErrorKind::InvalidData);
     assert_eq!(fs::read_dir(target).unwrap().count(), 0);
 }
+#[test]
+fn stopped_store_clone_or_copy_refuses_links_and_never_replaces() {
+    let root = cortexkit_test_support::ScratchDir::new("private-clone-copy");
+    let root = root.path().canonicalize().unwrap();
+    let source = root.join("source");
+    std::fs::write(&source, b"original database bytes").unwrap();
+    let parent = crate::open_directory_nofollow_all(&root).unwrap();
+    let leaf = std::ffi::OsStr::new("cloned");
+    let cloned = super::clone_or_copy_private_at(&source, &parent, leaf, false).unwrap();
+    #[cfg(target_os = "macos")]
+    assert!(
+        cloned,
+        "the macOS test volume must support copy-on-write cloning"
+    );
+    if !cloned {
+        assert!(!root.join(leaf).exists());
+        assert!(super::clone_or_copy_private_at(&source, &parent, leaf, true).unwrap());
+    }
+    std::fs::write(&source, b"source changed").unwrap();
+    assert!(super::clone_or_copy_private_at(&source, &parent, leaf, true).is_err());
+    assert_eq!(
+        std::fs::read(root.join(leaf)).unwrap(),
+        b"original database bytes"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let link = root.join("link");
+        symlink(&source, &link).unwrap();
+        assert!(super::clone_or_copy_private_at(&link, &parent, "unused".as_ref(), true).is_err());
+        assert!(super::clone_or_copy_private_at(&source, &parent, "link".as_ref(), true).is_err());
+        assert_eq!(std::fs::read_link(link).unwrap(), source);
+        assert_eq!(
+            std::fs::metadata(root.join(leaf))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+    #[cfg(windows)]
+    crate::windows_acl::verify_owner_only(&std::fs::File::open(root.join(leaf)).unwrap()).unwrap();
+}

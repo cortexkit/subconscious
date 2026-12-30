@@ -3,6 +3,7 @@
 ## 0.25.68
 
 - Setup checks whether Alfonso can be opened before it keeps the installed app. It repairs an app that no longer passes that check and names any parts it did not finish, instead of counting them as installed and healthy.
+- `ck upgrade --backup` starts a part again before checking its new database backup, so a large database keeps the part stopped for much less time. If the check fails, the update says what undo can still restore.
 - On Linux, `ck doctor` says when this computer can't ask "Verify it's you" and shows what to run. The JSON report now names a missing password `account.password_missing` instead of `service.operator_prompt`.
 - `ck upgrade` no longer says a part won't update just because it can't tell whether the service has a current release list. The service still checks the list before replacing anything.
 - Update checks include dated Markdown release notes across skipped versions. Use `ck upgrade --check --changes` to read them in the terminal.

@@ -229,6 +229,103 @@ fn captures_committed_wal_rows_with_owner_only_permissions() {
     drop(writer);
 }
 
+#[test]
+fn stopped_store_refresh_checkpoints_wal_and_keeps_its_last_commit() {
+    let root = ScratchDir::new("refresh-wal-store");
+    let root = snapshot_root(&root);
+    let live = root.join("live.db");
+    let writer = create_db(&live);
+    writer.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; INSERT INTO messages VALUES ('last commit');").unwrap();
+    // Model a stopped process which left the WAL instead of checkpointing at
+    // close, without allowing a writer to either file that capture will read.
+    let stopped = root.join("stopped.db");
+    for suffix in ["", "-wal", "-shm"] {
+        fs::copy(sidecar(&live, suffix), sidecar(&stopped, suffix)).unwrap();
+    }
+    drop(writer);
+    let main_only = root.join("main-only.db");
+    fs::copy(&stopped, &main_only).unwrap();
+    let read = |path: &Path| {
+        open_store_reader(path)
+            .unwrap()
+            .query_row("SELECT count(*) FROM messages", [], |row| {
+                row.get::<_, u32>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(read(&main_only), 1);
+    let plan = plan(
+        &root,
+        &formats([("stopped.db", 1)]),
+        &formats([("stopped.db", 2)]),
+    )
+    .unwrap();
+    let capture = plan
+        .capture_stopped(&root.join("priv"), |_| true)
+        .unwrap()
+        .unwrap();
+    let copy = capture.capture.stores[0].snapshot.as_ref().unwrap();
+    assert!(!sidecar(copy, "-shm").exists());
+    capture.check().unwrap();
+    for suffix in ["-wal", "-shm", "-journal"] {
+        assert!(!sidecar(copy, suffix).exists(), "{suffix} was left behind");
+    }
+    assert_eq!(read(copy), 2);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(copy).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    #[cfg(windows)]
+    subc_os::windows_acl::verify_owner_only(&File::open(copy).unwrap()).unwrap();
+}
+
+#[test]
+fn stopped_store_refresh_uses_a_hot_journal_to_roll_back_uncommitted_pages() {
+    let scratch = ScratchDir::new("refresh-rollback-journal");
+    let root = snapshot_root(&scratch);
+    let live = root.join("live.db");
+    let writer = create_db(&live);
+    writer.execute_batch("PRAGMA journal_mode=DELETE; WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<64) INSERT INTO messages SELECT printf('before%01000d', i) FROM n;").unwrap();
+    let committed = fs::read(&live).unwrap();
+    writer.execute_batch("PRAGMA cache_size=2; BEGIN IMMEDIATE; UPDATE messages SET body=replace(body, 'before', 'broken');").unwrap();
+    assert_ne!(
+        committed,
+        fs::read(&live).unwrap(),
+        "uncommitted pages must have spilled to the main database"
+    );
+    let stopped = root.join("stopped.db");
+    for suffix in ["", "-journal"] {
+        fs::copy(sidecar(&live, suffix), sidecar(&stopped, suffix)).unwrap();
+    }
+    drop(writer);
+    let plan = plan(
+        &root,
+        &formats([("stopped.db", 1)]),
+        &formats([("stopped.db", 2)]),
+    )
+    .unwrap();
+    let capture = plan
+        .capture_stopped(&root.join("priv"), |_| true)
+        .unwrap()
+        .unwrap();
+    let copy = capture.capture.stores[0].snapshot.as_ref().unwrap();
+    capture.check().unwrap();
+    assert!(!sidecar(copy, "-journal").exists());
+    let kept: u32 = open_store_reader(copy)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM messages WHERE body LIKE 'before%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 65);
+}
+
 #[cfg(windows)]
 #[test]
 fn vacuum_writes_to_a_precreated_owner_only_windows_file() {

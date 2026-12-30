@@ -14,6 +14,41 @@ pub(super) fn remove_inherited_acl(file: &File) -> io::Result<()> {
     os::write_acl(file, None)
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn clone_private(source: &File, parent: &File, leaf: &OsStr) -> io::Result<bool> {
+    use std::{
+        ffi::CString,
+        os::{
+            fd::AsRawFd,
+            unix::{ffi::OsStrExt, fs::PermissionsExt},
+        },
+    };
+
+    const CLONE_NOOWNERCOPY: u32 = 0x0002; // Darwin's <sys/clonefile.h>.
+    let name = CString::new(leaf.as_bytes()).map_err(io::Error::other)?;
+    // SAFETY: the source and parent descriptors remain open and name is a
+    // single NUL-terminated component. fclonefileat requires an absent leaf.
+    let result = unsafe {
+        libc::fclonefileat(
+            source.as_raw_fd(),
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            CLONE_NOOWNERCOPY,
+        )
+    };
+    if result != 0 {
+        let error = io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::ENOTSUP | libc::EXDEV | libc::EINVAL | libc::ENOSYS) => Ok(false),
+            _ => Err(error),
+        };
+    }
+    let file = open_target(parent, leaf)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    remove_inherited_acl(&file)?;
+    Ok(true)
+}
+
 pub(super) fn ensure_directory(parent: &File) -> io::Result<()> {
     if !parent.metadata()?.is_dir() {
         return Err(invalid("retained parent is not a directory"));

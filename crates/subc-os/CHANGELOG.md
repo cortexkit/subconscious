@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.104
+
+- Make private file copies without following links. Use a copy-on-write clone when the filesystem supports it on macOS or Linux.
+
 ## 0.1.103
 
 - Check a connection opener's process for Seatbelt, Linux confinement markers or an AppContainer token without trusting a reused PID.

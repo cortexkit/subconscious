@@ -42,6 +42,46 @@ pub(super) struct CapturedStores {
     pub(super) stores: Vec<CapturedStore>,
 }
 
+#[derive(Debug)]
+pub(super) struct RefreshCopies {
+    pub(super) folder: PathBuf,
+    pub(super) capture: CapturedStores,
+    pub(super) absent: Vec<Option<StoreAnchor>>,
+}
+
+impl RefreshCopies {
+    fn new(folder: &Path, capture: CapturedStores) -> Result<Self, String> {
+        let absent = capture
+            .stores
+            .iter()
+            .map(|store| {
+                if store.snapshot.is_none() {
+                    StoreAnchor::capture(&store.target).map(Some)
+                } else {
+                    Ok(None)
+                }
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            folder: folder.to_owned(),
+            capture,
+            absent,
+        })
+    }
+
+    pub(super) fn check(&self) -> Result<(), String> {
+        for copy in self
+            .capture
+            .stores
+            .iter()
+            .filter_map(|store| store.snapshot.as_deref())
+        {
+            finish_stopped_store(copy)?;
+        }
+        Ok(())
+    }
+}
+
 impl Drop for CapturedStores {
     fn drop(&mut self) {
         if let Some(staging) = &self.staging {
@@ -102,9 +142,85 @@ impl StorePlan {
             .any(|candidate| !candidate.format_unchanged)
     }
 
+    /// Capture only the files of stores whose writers have all stopped. If a
+    /// clone is unavailable and ordinary copying would take too much space,
+    /// return `None` so the caller can release its first copies before retrying.
+    pub(super) fn capture_stopped(
+        &self,
+        staging: &Path,
+        allow_copy: impl FnOnce(u64) -> bool,
+    ) -> Result<Option<RefreshCopies>, String> {
+        let captured_ms = super::upgrade_backup::now_ms();
+        let inspected = self
+            .candidates
+            .iter()
+            .map(|candidate| {
+                inspect_store(&self.data_folder, &candidate.relative)
+                    .map(|store| (candidate, store))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let bytes = inspected
+            .iter()
+            .filter(|(candidate, _)| !candidate.format_unchanged)
+            .fold(0_u64, |total, (_, store)| {
+                total.saturating_add(store.bytes.unwrap_or(0))
+            });
+        let allow_copy = allow_copy(bytes);
+        let directory = canonical_store_file(staging)?;
+        subc_os::create_private_directory_exclusive(&directory)
+            .map_err(|error| at(&directory, error))?;
+        let mut capture = CapturedStores {
+            staging: Some(directory.clone()),
+            stores: Vec::new(),
+        };
+        let parent = subc_os::open_directory_nofollow_all(&directory)
+            .map_err(|error| at(&directory, error))?;
+        for (index, (candidate, store)) in inspected.into_iter().enumerate() {
+            let snapshot = match store.bytes {
+                None => None,
+                Some(_) if candidate.format_unchanged => continue,
+                Some(_) => {
+                    let output = directory.join(format!("{index}.db"));
+                    for suffix in ["", "-wal", "-journal"] {
+                        let source = sidecar(&store.path, suffix);
+                        if !suffix.is_empty() && file_size(&source)?.is_none() {
+                            continue;
+                        }
+                        let leaf = sidecar(&output, suffix);
+                        if !subc_os::clone_or_copy_private_at(
+                            &source,
+                            &parent,
+                            leaf.file_name().expect("snapshot leaf"),
+                            allow_copy,
+                        )
+                        .map_err(|error| at(&source, error))?
+                        {
+                            return Ok(None);
+                        }
+                    }
+                    Some(output)
+                }
+            };
+            capture.stores.push(CapturedStore {
+                target: store.path,
+                relative: candidate.relative.clone(),
+                captured_ms,
+                snapshot,
+            });
+        }
+        RefreshCopies::new(&self.data_folder, capture).map(Some)
+    }
+
+    /// The supervisor cannot always prove the writers have stopped. Use
+    /// SQLite's transactional copy in that case, even if no writer is visible.
+    pub(super) fn capture_checked(&self, staging: &Path) -> Result<RefreshCopies, String> {
+        RefreshCopies::new(&self.data_folder, self.capture_for_run(staging, None)?)
+    }
+
     /// Capture after backup is accepted and before changing the install. Pass
     /// an unused staging path on the journal's filesystem so the copies can
     /// be moved into the journal. Dropping the result removes any copies not moved.
+    #[cfg(test)]
     pub(super) fn capture(&self, staging: &Path) -> Result<CapturedStores, String> {
         self.capture_for_run(staging, None)
     }
@@ -176,7 +292,7 @@ impl StorePlan {
 
 struct Store {
     path: PathBuf,
-    /// Main file plus WAL, if the main file exists.
+    /// Main file plus WAL and rollback journal, if the main file exists.
     bytes: Option<u64>,
 }
 
@@ -186,7 +302,11 @@ fn inspect_store(data_folder: &Path, relative: &str) -> Result<Store, String> {
     let journal = file_size(&sidecar(&path, "-journal"))?;
     // SQLite's read-only WAL reader can open the shared-memory sidecar too.
     let shm = file_size(&sidecar(&path, "-shm"))?;
-    let bytes = file_size(&path)?.map(|bytes| bytes.saturating_add(wal.unwrap_or(0)));
+    let bytes = file_size(&path)?.map(|bytes| {
+        bytes
+            .saturating_add(wal.unwrap_or(0))
+            .saturating_add(journal.unwrap_or(0))
+    });
     if bytes.is_none() && (wal.is_some() || journal.is_some() || shm.is_some()) {
         return Err(at(&path, "SQLite sidecar exists without the main database"));
     }
@@ -363,6 +483,54 @@ fn vacuum_into(
 fn quick_check(path: &Path, run: Option<&super::update_run::UpdateRun>) -> Result<(), String> {
     let mut db = open_store_reader(path)?;
     interrupt_on_stop(&mut db, run)?;
+    check_connection(path, &db)
+}
+
+fn finish_stopped_store(path: &Path) -> Result<(), String> {
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|error| at(path, error))?;
+    let pages: i64 = db
+        .query_row("PRAGMA page_count", [], |row| row.get(0))
+        .map_err(|error| at(path, error))?;
+    if pages == 0 {
+        return Err(at(path, "not a SQLite database"));
+    }
+    let busy: i64 = db
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+        .map_err(|error| at(path, error))?;
+    let mode: String = db
+        .query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))
+        .map_err(|error| at(path, error))?;
+    if busy != 0 || mode != "delete" {
+        return Err(at(
+            path,
+            "could not make the snapshot independent of its SQLite sidecars",
+        ));
+    }
+    check_connection(path, &db)?;
+    db.close().map_err(|(_, error)| at(path, error))?;
+    for suffix in ["-wal", "-shm"] {
+        if file_size(&sidecar(path, suffix))?.is_some() {
+            return Err(at(path, format!("SQLite left a {suffix} sidecar")));
+        }
+    }
+    // SQLite has already read and checked the database in DELETE mode. It
+    // no longer needs a rollback journal left behind (for example by PERSIST).
+    let journal = sidecar(path, "-journal");
+    if file_size(&journal)?.is_some() {
+        fs::remove_file(&journal).map_err(|error| at(&journal, error))?;
+    }
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|error| at(path, error))?;
+    file.sync_all().map_err(|error| at(path, error))
+}
+
+fn check_connection(path: &Path, db: &Connection) -> Result<(), String> {
     let check_error = |error: rusqlite::Error| at(path, format!("quick_check: {error}"));
     let mut check = db.prepare("PRAGMA quick_check").map_err(check_error)?;
     let mut rows = check.query([]).map_err(check_error)?;

@@ -228,11 +228,10 @@ impl Prompt {
                 return Err(self.interrupted().expect("active recovery question"));
             };
             let call = (program.clone(), env.clone());
-            let reply = tokio::task::spawn_blocking(move || {
-                submit(&call.0, &call.1, words, HELPER_LIMIT)
-            })
-            .await
-            .unwrap_or(UNAVAILABLE);
+            let reply =
+                tokio::task::spawn_blocking(move || submit(&call.0, &call.1, words, HELPER_LIMIT))
+                    .await
+                    .unwrap_or(UNAVAILABLE);
             match reply {
                 Reply::Accepted => return Ok(()),
                 Reply::Wrong => eprintln!("{WRONG}"),

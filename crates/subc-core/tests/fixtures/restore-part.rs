@@ -522,7 +522,7 @@ impl Module {
             return json!({"error": {"code": "recovery_unavailable"}});
         }
         let wrong = flag("wrong", "key", "engram").is_some();
-        json!({"result": {"state": if wrong { "wrong" } else { "opens" }}})
+        json!({"result": {"state": if wrong { "other_key" } else { "opens" }}})
     }
 
     async fn prepare(&self, service: &ModuleHandle, run: &str, module: &str) -> Value {

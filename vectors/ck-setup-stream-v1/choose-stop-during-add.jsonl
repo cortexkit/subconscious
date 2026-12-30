@@ -12,6 +12,6 @@
 {"component":"aft","done_bytes":null,"schema":"ck.setup.event/v1","seq":12,"state":"working","text":"stopping","total_bytes":null,"type":"part"}
 {"component":"aft","done_bytes":null,"schema":"ck.setup.event/v1","seq":13,"state":"working","text":"removing program files","total_bytes":null,"type":"part"}
 {"component":"aft","schema":"ck.setup.event/v1","seq":14,"state":"done","text":"removed","type":"part"}
-{"component":"synapse","done_bytes":null,"schema":"ck.setup.event/v1","seq":15,"state":"working","text":"downloading","total_bytes":null,"type":"part"}
+{"component":"synapse","done_bytes":null,"schema":"ck.setup.event/v1","seq":15,"state":"working","text":"checking program files","total_bytes":null,"type":"part"}
 {"schema":"ck.setup.event/v1","seq":16,"type":"stopping"}
 {"exit_code":130,"schema":"ck.setup.event/v1","seq":17,"type":"end"}

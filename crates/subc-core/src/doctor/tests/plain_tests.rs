@@ -55,6 +55,7 @@ pub(super) fn render(
         plain::Options {
             running_modules,
             verbose,
+            columns: Some(60),
         },
         &"10:24",
     )
@@ -587,4 +588,99 @@ fn doctor_plain_inspected_network_shows_its_hint_and_keeps_the_reason_for_verbos
             "{text}"
         );
     }
+}
+
+const STOP_VAULT: &str = "ck module stop claustrum";
+const MOVE_STORE: &str = "mv /data/claustrum/secrets.db /data/claustrum/secrets.db.damaged";
+
+fn with_module_text(severity: Severity, detail: &str) -> Finding {
+    let mut finding = Finding::new(
+        "store.damaged",
+        Layer::ModuleProgram,
+        severity,
+        "The database is damaged",
+        json!([]),
+    )
+    .for_module("claustrum");
+    finding.detail = Some(detail.into());
+    finding.commands = vec![STOP_VAULT.into(), MOVE_STORE.into()];
+    finding
+}
+
+fn shown(finding: &Finding, verbose: bool) -> String {
+    let report = report(true, vec![finding.clone()], &[]);
+    String::from_utf8(render(&report, None, verbose)).unwrap()
+}
+
+#[test]
+fn doctor_plain_error_shows_the_modules_detail_and_commands_without_verbose() {
+    let finding = with_module_text(Severity::Error, "It can't be read.\nStart with a new one.");
+    let expected = format!(
+        "  ! The database is damaged.\n        It can't be read.\n        Start with a new one.\n      Credential Vault suggests:\n        {STOP_VAULT}\n        {MOVE_STORE}\n\nFine\n"
+    );
+    for verbose in [false, true] {
+        let text = shown(&finding, verbose);
+        assert!(text.contains(&expected), "{text}");
+    }
+}
+
+#[test]
+fn doctor_plain_milder_finding_shows_the_modules_detail_and_commands_only_with_verbose() {
+    for severity in [Severity::Warning, Severity::Info] {
+        let finding = with_module_text(severity, "It can't be read.");
+        let module_text = ["It can't be read.", "suggests:", STOP_VAULT, MOVE_STORE];
+        let text = shown(&finding, false);
+        for part in module_text {
+            assert!(!text.contains(part), "{part}: {text}");
+        }
+        let text = shown(&finding, true);
+        for part in module_text {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+    }
+}
+
+/// `render` gives the text a width of 60 columns.
+#[test]
+fn doctor_plain_indents_every_piece_of_a_modules_detail() {
+    let long = "word ".repeat(40);
+    let unbroken = "x".repeat(130);
+    let detail =
+        format!("{long}\n{unbroken}\n\n  ! Everything is broken.\nRun: ck module kill\nFine");
+    let text = shown(&with_module_text(Severity::Error, &detail), false);
+    let (_, rest) = text.split_once("The database is damaged.\n").unwrap();
+    let (block, _) = rest.split_once("      Credential Vault suggests:").unwrap();
+    let lines: Vec<_> = block.lines().collect();
+    assert!(lines.len() > 10, "{text}");
+    for line in &lines {
+        assert!(line.starts_with("        "), "{line:?} in:\n{text}");
+        assert!(line.len() <= 60, "{line:?} in:\n{text}");
+    }
+    let letters = |text: &str| text.split_whitespace().collect::<String>();
+    assert_eq!(letters(block), letters(&detail));
+    // `ck`'s own next step has a smaller indent than the module's imitation.
+    assert!(block.contains("\n        Run: ck module kill\n"), "{text}");
+}
+
+#[test]
+fn doctor_plain_names_a_command_once_when_it_is_also_the_next_step() {
+    let mut finding = with_module_text(Severity::Error, "It can't be read.");
+    finding.evidence = json!([{"kind": "ref", "name": "command", "value": STOP_VAULT}]);
+    let text = shown(&finding, false);
+    assert_eq!(text.matches(STOP_VAULT).count(), 1, "{text}");
+    assert!(
+        text.contains(&format!("      Run: {STOP_VAULT}\n")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("suggests:\n        {MOVE_STORE}\n")),
+        "{text}"
+    );
+
+    finding.commands.truncate(1);
+    finding.evidence = json!([]);
+    finding.setup_command = Some(STOP_VAULT);
+    let text = shown(&finding, false);
+    assert_eq!(text.matches(STOP_VAULT).count(), 1, "{text}");
+    assert!(!text.contains("suggests:"), "{text}");
 }

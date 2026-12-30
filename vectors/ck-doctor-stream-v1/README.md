@@ -4,6 +4,8 @@ These fixtures accompany the [doctor JSON contract](../../docs/ck-json.md#ckdoct
 
 The recorded `findings`, `declined`, and `signin-refused` cases show `causes` on a local finding, a confirmation refusal, and a rescue sign-in refusal, respectively.
 
+`check/module-advice` shows the optional `detail` and `commands` of a module's finding. An app shows both as text and never offers to run the commands.
+
 Each sample has UTF-8, LF-terminated `<name>.stdout.jsonl` and a decimal `<name>.exit`; `<name>.stdin.jsonl` is present only when the app sends commands. Closing stdin is an action, not a record in that file. The sole stdout substitution is the `text_path` value, which becomes `<text_path>`. Agent API-key stdin uses `<redacted>` rather than the key passed in the test.
 
 Check without contacting a host daemon, OS prompt, model provider or GitHub:

@@ -799,7 +799,7 @@ fields:
 | `ok` | boolean; true if the final findings contain no `error` |
 | `daemon_answered` | boolean; whether the daemon answered the `server.describe` identity request within its deadline in the final pass |
 | `connection_override` | string or null; the path from `--subc` or `SUBC_CONNECTION_FILE`, if supplied |
-| `findings` | array of `{id:string, layer:string, severity:"error"\|"warning"\|"info", owner:string, summary:string, evidence}`; `evidence` is an object for `ck`'s own findings and the module's `[{name,kind,value}]` array for a module check's findings |
+| `findings` | array of `{id:string, layer:string, severity:"error"\|"warning"\|"info", owner:string, summary:string, evidence, detail?:string, commands?:[string]}`; `evidence` is an object for `ck`'s own findings and the module's `[{name,kind,value}]` array for a module check's findings. `detail` and `commands` are explained below |
 | `offer` | `{window_id:string, command:string}` or null; `command` is `ck upgrade --undo`; an override suppresses the offer |
 | `report` | `{path:string, sanitized:false}` when the full report was written, otherwise null |
 | `fix` | null without `--fix`, otherwise `{result, skipped, findings_before:[Finding]}` |
@@ -808,6 +808,15 @@ fields:
 or null if no revert was attempted. `fix.skipped` is null when the revert ran,
 otherwise `"nothing_to_fix"` or `"manager_observation_overdue"`. `findings_before`
 holds the first pass; `findings` repeats it if there was no second pass.
+
+A module check's finding of any severity can carry two more fields, each absent
+when the module sent none. `detail` is the module's longer explanation: up to
+1,000 characters, with `\n` between lines. `commands` holds one to four commands
+the module suggests to the person. They are for a person to read and type.
+Nobody approved them, so a reader must never run them or offer to run them. Show
+`detail` as the module's text: in a terminal, indent every line of it, including
+the pieces of a wrapped line. The plain text of `ck doctor` shows both for an
+`error`, and for a `warning` or `info` only with `--verbose`.
 
 A finding can carry `causes` beside `summary` in either pass.
 `module_setting_invalid` and `module_setting_unknown` can include `setting`
@@ -1008,7 +1017,7 @@ is written in that case.
 | --- | --- |
 | `start` | `mode:"check"`, `run_id`, `started_ms`, `computer` (local computer name or null if unavailable), `groups:[{id,title}]` in drawing order, `from:null\|{module}` |
 | `group_start` | `group` |
-| `finding` | `group`, `finding:{key,id,owner,section,severity,sentence,next:[{label,command}],fix,explains_from}`; `finding.evidence` is present only with `--evidence` |
+| `finding` | `group`, `finding:{key,id,owner,section,severity,sentence,next:[{label,command}],fix,explains_from}`; `finding.evidence` is present only with `--evidence`; `finding.detail` (string) and `finding.commands` (array of strings) are present only when the module sent them, for every severity |
 | `summary` | `group`, `sentence`; a Fine summary as in plain output. A group may send multiple `summary` events. Keep them in order and do not count them as findings. |
 | `group_end` | `group`, `outcome`, `sentence` when the outcome is not `checked` |
 | `end` | `counts:{attention,fine,no_checks}`, `ok`, `exit_code`, `from:null\|{module,explained}`; `explained` means a finding had `explains_from:true` |
@@ -1043,6 +1052,12 @@ for `error` and `warning` and `fine` for `info`. `fix` is null or
 `{class,needs_stop,steps,digest}` with a `sha256:` digest. Only `safe` and
 `risky` are valid classes in v1. A reader must not offer or submit a fix with an
 unknown class. `ck`-owned findings never have a fix in v1.
+
+`detail` and `commands` are those of the [report](#ckdoctorreportv1), complete
+and unchanged: `detail` can have several lines and isn't cut at 500 characters.
+What stands in `commands` is a module's suggestion for the person to read, so an
+app must not run it or offer to run it. `ck` never copies it into `next`. If the
+module also names one of these commands as a next step, it stands in both.
 
 A `next` command is advice, not a fix plan. An eligible update finding offers
 `ck upgrade --undo` in `next`, not as a fix stream plan. Titles and sentences

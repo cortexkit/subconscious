@@ -1,0 +1,11 @@
+{
+  "added": "Let my-weather run on this computer",
+  "file-changed": "Let my-weather run on this computer",
+  "options-changed": "Let my-weather run on this computer",
+  "path-changed": "Let my-weather run on this computer",
+  "release-replaced-by-hand": "Let a changed Automations run that isn't a CortexKit release",
+  "removed": "Stop my-weather",
+  "reserved-capabilities-changed": "Approve the settings change",
+  "switched-off": "Stop my-weather",
+  "two-at-once": "Let a changed Automations run that isn't a CortexKit release and let my-weather run"
+}

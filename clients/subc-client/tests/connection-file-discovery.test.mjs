@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -146,6 +147,31 @@ test("Windows discovery rejects a junction under the profile", { skip: !windows 
     code: "CONNECTION_FILE_UNUSABLE", message: /ordinary files and directories|reparse point/,
   });
 });
+
+test("Windows discovery follows short names, but no link behind one", { skip: !windows }, async (t) => {
+  const { root } = await scratch(t);
+  const folder = join(root, "a folder with a long name");
+  const path = join(folder, "run", fileName);
+  await publish(path, 42);
+  const short = shortName(folder);
+  if (short === undefined) return t.skip("this drive makes no short names");
+  const viaShort = join(short, "run", fileName);
+  assert.notEqual(viaShort.toLowerCase(), path.toLowerCase());
+  assert.equal(await discoverConnectionFile({ explicitPath: viaShort }), viaShort);
+
+  await symlink(join(folder, "run"), join(folder, "other"), "junction");
+  await assert.rejects(discoverConnectionFile({ explicitPath: join(short, "other", fileName) }), {
+    code: "CONNECTION_FILE_UNUSABLE", message: /ordinary files and directories|reparse point/,
+  });
+});
+
+function shortName(folder) {
+  const script = "(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:LONG_FOLDER).ShortPath";
+  const short = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+    env: { ...process.env, LONG_FOLDER: folder }, encoding: "utf8",
+  }).trim();
+  return short.includes("~") ? short : undefined;
+}
 
 test("SubcClient.connect({}) discovers a file before opening the transport", async (t) => {
   const { runtime } = await scratch(t);

@@ -128,28 +128,48 @@ interface CheckedConnectionFile {
 }
 
 async function checkWindowsProfilePath(path: string) {
+  const local = /^[a-z]:[\\/]/i;
   const profile = userInfo().homedir;
-  const relative = win32.relative(profile, path);
-  if (!/^[a-z]:[\\/]/i.test(path) || !/^[a-z]:[\\/]/i.test(profile) || !relative
-      || relative === ".." || relative.startsWith("..\\") || win32.isAbsolute(relative)
-      || path.slice(3).split(/[\\/]/).some((part) => /[.: ]$|:/.test(part))) {
-    throw new ConnectionFileError(`connection file ${path} is not inside the user profile`);
-  }
-  const resolved = win32.normalize(path);
-  const file = await fs.lstat(resolved, { bigint: true });
+  const outside = () => new ConnectionFileError(`connection file ${path} is not inside the user profile`);
+  if (!local.test(path) || !local.test(profile)
+      || path.slice(3).split(/[\\/]/).some((part) => /[.: ]$|:/.test(part))) throw outside();
+  const given = win32.normalize(path);
+  const file = await fs.lstat(given, { bigint: true });
   if (!file.isFile()) {
     throw new ConnectionFileError(`connection file ${path} is not a regular file`);
   }
-  for (let component = win32.dirname(resolved); ; component = win32.dirname(component)) {
+  for (let component = win32.dirname(given); ; component = win32.dirname(component)) {
     if (!(await fs.lstat(component)).isDirectory()) {
       throw new ConnectionFileError(`connection file ${path} is not reached through ordinary files and directories`);
     }
     if (component === win32.dirname(component)) break;
   }
-  if (win32.normalize(await fs.realpath(resolved)).toLowerCase() !== resolved.toLowerCase()) {
+  const real = win32.normalize(await fs.realpath(given));
+  if (!(await sameFolders(given, real))) {
     throw new ConnectionFileError(`connection file ${path} resolves through a link or reparse point`);
   }
+  const relative = win32.relative(await fs.realpath(profile), real);
+  if (!relative || relative === ".." || relative.startsWith("..\\") || win32.isAbsolute(relative)) throw outside();
   return file;
+}
+
+/**
+ * Whether the real path is the given one, apart from upper and lower case and short
+ * names. If the profile folder's name is longer than eight characters or has a space,
+ * Windows itself sets %TEMP% with its short name, such as C:\Users\JANESM~1.
+ */
+async function sameFolders(given: string, real: string): Promise<boolean> {
+  const names = given.split("\\");
+  const realNames = real.split("\\");
+  if (names.length !== realNames.length) return false;
+  for (const [index, name] of names.entries()) {
+    if (name.toLowerCase() === realNames[index]!.toLowerCase()) continue;
+    if (!name.includes("~")) return false;
+    const [here, there] = await Promise.all([names, realNames].map((parts) =>
+      fs.lstat(parts.slice(0, index + 1).join("\\"), { bigint: true })));
+    if (here!.dev !== there!.dev || here!.ino !== there!.ino) return false;
+  }
+  return true;
 }
 
 async function readChecked(

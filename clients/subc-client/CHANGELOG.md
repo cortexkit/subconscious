@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.32.4
+
+- On Windows, `discoverConnectionFile` finds the local service also when `%TEMP%` has a short name in it, as Windows sets it for a user folder that is longer than eight characters or has a space.
+
 ## 0.32.3
 
 - Add `discoverConnectionFile` with typed discovery errors. `SubcClient.connect({})` can now find the local service without a connection-file path.

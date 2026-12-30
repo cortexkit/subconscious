@@ -485,25 +485,12 @@ impl ControlHandler {
                 .map_or(reported, |entry| entry.effective_status(reported));
             let update_hold_until_ms = module.update_hold_until_ms();
             let hold = self.supervisor.module_hold(&status.module_id);
-            let lost_restore = hold
-                .is_none_or(|hold| hold == crate::supervise::HoldReason::RestoreRecordLost)
-                .then(|| self.lost_restore_reason(&status.module_id))
-                .flatten();
-            let stopped = if let Some(stopped) = lost_restore {
-                Some(stopped)
-            } else if let Some(hold) = hold {
-                Some(subc_control::StoppedReason::new(
-                    hold.code(),
-                    hold.supervisor_message(),
-                ))
-            } else {
-                stopped_reason::stopped_reason(
-                    &status,
-                    publication.as_deref(),
-                    update_hold_until_ms.is_some(),
-                    |module| self.config_runtime.as_ref()?.long_put_off(module),
-                )
-            };
+            let stopped = self.why_stopped(
+                &status,
+                hold,
+                publication.as_deref(),
+                update_hold_until_ms.is_some(),
+            );
             let mut entry = SupervisorEntry::new(
                 status.module_id.clone(),
                 if let Some(hold) = hold {
@@ -1044,13 +1031,10 @@ impl ControlHandler {
                     )
                 })?;
                 let update_hold_until_ms = module.update_hold_until_ms();
-                let lost_restore = self.lost_restore_reason(&status.module_id);
-                let stopped = lost_restore.clone().or_else(|| stopped_reason::stopped_reason(
-                    &status,
-                    publication.as_deref(),
-                    update_hold_until_ms.is_some(),
-                    |module| self.config_runtime.as_ref()?.long_put_off(module),
-                ));
+                let hold = self.supervisor.module_hold(&status.module_id);
+                let lost_restore = self.lost_restore(&status.module_id, hold);
+                let stopped =
+                    self.why_stopped(&status, hold, publication.as_deref(), update_hold_until_ms.is_some());
                 let health = stopped_reason::reported_health(&status);
                 let module_id = status.module_id;
                 let capability_detail = self
@@ -1437,6 +1421,40 @@ impl ControlHandler {
             crate::restore::RECORD_LOST,
             message,
         ))
+    }
+
+    /// A restore whose record is gone, unless the module is held for another reason.
+    fn lost_restore(
+        &self,
+        module: &str,
+        hold: Option<crate::supervise::HoldReason>,
+    ) -> Option<subc_control::StoppedReason> {
+        hold.is_none_or(|hold| hold == crate::supervise::HoldReason::RestoreRecordLost)
+            .then(|| self.lost_restore_reason(module))
+            .flatten()
+    }
+
+    /// Why a module doesn't run, in the same words for `supervisor.list` and
+    /// `supervisor.health`. A hold comes before the module's own switch: the way
+    /// out of it isn't `ck module start`.
+    fn why_stopped(
+        &self,
+        status: &ModuleStatus,
+        hold: Option<crate::supervise::HoldReason>,
+        publication: Option<&crate::config_gate::runtime::Published>,
+        updating: bool,
+    ) -> Option<subc_control::StoppedReason> {
+        self.lost_restore(&status.module_id, hold)
+            .or_else(|| {
+                hold.map(|hold| {
+                    subc_control::StoppedReason::new(hold.code(), hold.supervisor_message())
+                })
+            })
+            .or_else(|| {
+                stopped_reason::stopped_reason(status, publication, updating, |module| {
+                    self.config_runtime.as_ref()?.long_put_off(module)
+                })
+            })
     }
 
     pub(super) async fn handle_supervisor_set_enabled(

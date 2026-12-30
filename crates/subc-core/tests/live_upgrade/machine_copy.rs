@@ -345,13 +345,15 @@ async fn copied_computer_hold_blocks_process_entry_after_lifecycle_requests_and_
     assert_eq!(status.state, MachineState::Copied);
     assert_eq!(status.machine.system, Some(fingerprint(OLD)));
     let mut wire = connect_authed_client(&rig.connection).await.unwrap();
-    let (_, list) = control(&mut wire, &json!({"op":"supervisor.list"}))
-        .await
-        .unwrap();
-    let entries = list["modules"].as_array().unwrap();
-    assert_eq!(entries.len(), PARTS.len());
-    for entry in entries {
-        assert_eq!(entry["stopped"]["code"], "copied_computer", "{entry}");
+    // `ck health` too: it must not send anybody to `ck module start`.
+    for op in ["supervisor.list", "supervisor.health"] {
+        let (_, reply) = control(&mut wire, &json!({"op": op})).await.unwrap();
+        let entries = reply["modules"].as_array().unwrap();
+        assert_eq!(entries.len(), PARTS.len());
+        for entry in entries {
+            let stopped = &entry["stopped"];
+            assert_eq!(stopped["code"], "copied_computer", "{op}: {entry}");
+        }
     }
     let (_, list) = control(&mut wire, &json!({"op":"catalog.list"}))
         .await

@@ -296,6 +296,7 @@ impl Trial {
         // What a part began after its backup is counted from here on.
         if let Some(made_at) = made_at.filter(|_| backup_of_this_computer()) {
             backup["inventory"]["backup"]["made_at_ms"] = made_at.into();
+            backup["source"]["newest"]["made_at_ms"] = made_at.into();
         }
         let identities: Vec<_> = (self.parts.iter())
             .map(|module| self.from.join(module).join("identity.json"))

@@ -1,6 +1,6 @@
 [package]
 name = "ck-nats-server"
-version = "0.1.37"
+version = "0.1.38"
 edition = "2021"
 license = "MIT"
 description = "Supervised owner of the ck-nats-engine local server."

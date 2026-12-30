@@ -836,7 +836,8 @@ async fn command(
         _ => return Err(bad_answer()),
     };
     let fits = answer.result == expected
-        || (phase == Phase::Place && answer.result == AnswerResult::Nothing);
+        // Also at the check: a second restore of the same backup may find that everything is here already.
+        || (matches!(phase, Phase::Check | Phase::Place) && answer.result == AnswerResult::Nothing);
     // After an undo a program may also name where it put what it took back.
     let taken_back = undo
         .filter(|_| phase == Phase::Undo)

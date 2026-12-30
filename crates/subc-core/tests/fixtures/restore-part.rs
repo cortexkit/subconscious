@@ -265,6 +265,10 @@ async fn answer(
             answer.here_now = here_now;
             answer
         }
+        // A second restore of the same backup: as the vault does, it finds that all is here.
+        "check" if module == "talker" && missing_keys(folder, &data).is_empty() => {
+            Answer::new(AnswerResult::Nothing, "Everything is here already.")
+        }
         "check" => Answer::new(AnswerResult::WouldPlace, "It would work."),
         "undo" => {
             take_back(module, &data, Path::new(&args[1]));
@@ -285,10 +289,12 @@ async fn answer(
                 exchange(&handoff, folder, &data);
             } else {
                 // A module that runs keeps what it has and adds what is missing.
+                let missing = missing_keys(folder, &data);
+                if missing.is_empty() {
+                    return Answer::new(AnswerResult::Nothing, "Everything is here already.");
+                }
                 fs::create_dir_all(data.join("keys")).unwrap();
-                for entry in &handoff.entries {
-                    let from = handoff.entry(&entry.id).unwrap().join("source");
-                    let key = data.join("keys").join(entry.id.replace('/', "-"));
+                for (from, key) in missing {
                     fs::copy(from, key).unwrap();
                 }
             }
@@ -300,6 +306,18 @@ async fn answer(
             answer
         }
     }
+}
+
+/// The keys in the backup that this computer doesn't have, each with its place here.
+fn missing_keys(folder: &Path, data: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let handoff = Handoff::open(folder, "talker").unwrap();
+    let pairs = handoff.entries.iter().map(|entry| {
+        let from = handoff.entry(&entry.id).unwrap().join("source");
+        (from, data.join("keys").join(entry.id.replace('/', "-")))
+    });
+    pairs
+        .filter(|(from, key)| fs::read(from).ok() != fs::read(key).ok())
+        .collect()
 }
 
 fn exchange(handoff: &Handoff, folder: &Path, data: &Path) {

@@ -311,6 +311,8 @@ mod tests {
         let own = Own::new(files(None), files(Some(b"written")), [], false, false);
         let mut project = field(BROWSER, "/browser/mode");
         project["project_id"] = json!("A");
+        // The project's value takes the place of the person's own.
+        project["old_source"] = json!("user");
         project["new_source"] = json!("project");
         let view = json!({"plan":{"changeset":{
             "fields":[field(BROWSER, "/browser/mode"), project], "affected_projects":["A"]

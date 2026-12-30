@@ -294,10 +294,16 @@ impl Locked {
             return Err(());
         }
         match std::fs::remove_file(&self.path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(()),
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(()),
         }
+        // Nothing uses the folder any more. Windows keeps an open lock file, so there it stays.
+        if let Some(folder) = self.path.parent() {
+            let _ = std::fs::remove_file(folder.join("connect.lock"));
+            let _ = std::fs::remove_dir(folder);
+        }
+        Ok(())
     }
 
     pub(super) fn update(&mut self, edit: impl FnOnce(&mut Journal)) -> Result<(), ()> {

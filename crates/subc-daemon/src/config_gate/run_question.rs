@@ -109,7 +109,7 @@ fn sentence(
     if parts.is_empty() {
         return None;
     }
-    if !changes.fields.is_empty() || !changes.policy_changes.is_empty() {
+    if changes_other_settings(changes) {
         parts.push("change settings".into());
     }
     let last = parts.pop().expect("not empty");
@@ -121,6 +121,27 @@ fn sentence(
     let one_kind = programs.foreign.is_empty() && text.ends_with(" run");
     let on_here = if one_kind { " on this computer" } else { "" };
     Some(text[..1].to_uppercase() + &text[1..] + on_here)
+}
+
+/// Whether the plan changes more than the entries of the programs that the question names.
+/// Those entries stand in the service's own settings file, too.
+fn changes_other_settings(changes: &Changeset) -> bool {
+    let without_named = |side: &Value| {
+        let mut settings = (side["kind"] == "value").then(|| side["value"].clone())?;
+        let members = settings.as_object_mut()?;
+        if let Some(modules) = members.get_mut("modules").and_then(Value::as_object_mut) {
+            modules.retain(|id, _| {
+                let named = changes.launch_manifests.get(id);
+                named.is_none_or(|manifest| manifest.get("entry").is_none())
+            });
+        }
+        Some(settings)
+    };
+    let same = |change: &Value| {
+        let old = without_named(&change["old"]);
+        old.is_some() && old == without_named(&change["new"])
+    };
+    !changes.fields.is_empty() || !changes.policy_changes.iter().all(same)
 }
 
 #[cfg(test)]
@@ -195,6 +216,35 @@ mod tests {
             ),
         ] {
             assert_eq!(text(&plan(manifests, policy)).as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn config_run_question_names_other_settings_only_beside_the_programs_own_entry() {
+        let on = json!({"program":"/x"});
+        let manifests =
+            json!({"my-weather":{"origin":"other","entry":entry(Value::Null, on.clone())}});
+        let policy = |old: Value, new: Value| {
+            let mut change = entry(old, new);
+            change["path"] = json!("subc.jsonc");
+            json!([change])
+        };
+        let before = json!({"version":1,"modules":{"aft":{"program":"/aft"}}});
+        let mut after = before.clone();
+        after["modules"]["my-weather"] = on;
+        let alone = plan(manifests.clone(), policy(before.clone(), after.clone()));
+        assert_eq!(text(&alone).unwrap(), "Let my-weather run on this computer");
+
+        let mut more = after.clone();
+        more["reserved_capabilities"] = json!({"x/v1":"my-weather"});
+        let mut other_module = after;
+        other_module["modules"]["aft"]["program"] = json!("/other");
+        for new in [more, other_module] {
+            let changes = plan(manifests.clone(), policy(before.clone(), new));
+            assert_eq!(
+                text(&changes).unwrap(),
+                "Let my-weather run and change settings"
+            );
         }
     }
 

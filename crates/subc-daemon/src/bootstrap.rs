@@ -728,6 +728,9 @@ impl BootstrapConfig {
         self.configured_modules = modules.into_iter().collect();
         self.configured_modules
             .sort_by(|left, right| left.module_id.cmp(&right.module_id));
+        crate::cortexkit_modules::sort_starts(&mut self.configured_modules, |module| {
+            &module.module_id
+        });
         self
     }
 

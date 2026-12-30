@@ -4354,7 +4354,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.84.1"
+version = "0.84.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.84.2
+
+- After a start of the computer, the Credential Vault, the Message Bus and the parts that a chat needs start first. They started in the order of their names, so a Fonso on a computer with a slow disk could only answer after all the others.
+
 ## 0.84.1
 
 - Settings protection goes on by itself again on a new Mac. The service took the list of approval keys, which Connected Devices saves right after its first start, for a sign that somebody had turned protection off.

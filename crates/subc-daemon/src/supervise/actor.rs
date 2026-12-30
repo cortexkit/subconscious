@@ -123,6 +123,13 @@ impl SupervisorCommand {
     }
 }
 
+fn config_exit_deferred(module_id: &str) -> SuperviseError {
+    SuperviseError::ConfigDeliveryDeferred {
+        module_id: module_id.into(),
+        reason: "its last exit is being recorded".into(),
+    }
+}
+
 pub(super) async fn supervise_loop(
     mut spec: ModuleSpec,
     mut runtime: SupervisorRuntimeConfig,
@@ -518,7 +525,7 @@ pub(super) async fn supervise_loop(
                                  let Some(command)=command else {containment::terminate(&runtime.child_roster.containment).await;return;};
                                  #[cfg(any(target_os = "linux", target_os = "macos"))]
                                  let Some(command) = live_upgrade::defer_exit_publication_command(command, &mut requeued) else { continue; };
-                                 let deferred=||SuperviseError::ConfigDeliveryDeferred {module_id:spec.module_id.clone(),reason:"its last exit is being recorded".into()};
+                                 let deferred=||config_exit_deferred(&spec.module_id);
                                  let command=match command {
                                     SupervisorCommand::Restart {reply,..}|SupervisorCommand::Reload {reply,..}=>{let _=reply.send(Err(deferred()));continue;}
                                     SupervisorCommand::Swap {reply,..}=>{let _=reply.send(Err(deferred()));continue;}
@@ -1016,6 +1023,28 @@ pub(super) async fn handle_supervisor_command(
         Some(work)
     } else {
         None
+    };
+    // A restart-class command can win the actor's select even when the child
+    // is already waitable. Leave that child with the exit handler so it can
+    // record the configuration outcome before any replacement is admitted.
+    let mut exit_pending = || {
+        runtime.config_delivery.is_some()
+            && child
+                .as_mut()
+                .is_some_and(|child| !matches!(child.try_wait(), Ok(None)))
+    };
+    let command = match command {
+        SupervisorCommand::Restart { reply, .. } | SupervisorCommand::Reload { reply, .. }
+            if exit_pending() =>
+        {
+            let _ = reply.send(Err(config_exit_deferred(&spec.module_id)));
+            return true;
+        }
+        SupervisorCommand::Swap { reply, .. } if exit_pending() => {
+            let _ = reply.send(Err(config_exit_deferred(&spec.module_id)));
+            return true;
+        }
+        command => command,
     };
     if let SupervisorCommand::SetEnabled {
         enabled: true,

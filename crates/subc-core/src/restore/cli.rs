@@ -406,6 +406,16 @@ fn part(module: &str) -> &str {
     crate::setup::Component::module_display_name(module).unwrap_or("Another part of CortexKit")
 }
 
+/// What happens to `count` things that a part named as lost. A backup of this
+/// computer itself may have an older state of them, and the part can't always tell.
+fn fate(count: u64, this_computer: bool) -> &'static str {
+    match (this_computer, count) {
+        (false, _) => "will be deleted",
+        (true, 1) => "is newer than the backup. It's deleted, or goes back to how it was",
+        (true, _) => "are newer than the backup. They're deleted, or go back to how they were",
+    }
+}
+
 fn noun(what: &str, count: u64) -> &str {
     let plural = match what {
         "fonsos" => "Fonsos",
@@ -522,8 +532,9 @@ pub(super) fn plan_text(preview: &plan::Preview, prior_undo: Option<u64>) -> Str
                 let demonstrative = if count == 1 { "This" } else { "These" };
                 let _ = writeln!(
                     text,
-                    "  {demonstrative} {} will be deleted:",
-                    noun(lost.what.as_str(), count)
+                    "  {demonstrative} {} {}:",
+                    noun(lost.what.as_str(), count),
+                    fate(count, plan.this_computer)
                 );
                 for name in names {
                     let _ = writeln!(text, "    {}", one_line(name));
@@ -539,8 +550,9 @@ pub(super) fn plan_text(preview: &plan::Preview, prior_undo: Option<u64>) -> Str
                 let count = lost.count.unwrap_or(lost.ids.len() as u64);
                 let _ = writeln!(
                     text,
-                    "  {count} {} will be deleted.",
-                    noun(lost.what.as_str(), count)
+                    "  {count} {} {}.",
+                    noun(lost.what.as_str(), count),
+                    fate(count, plan.this_computer)
                 );
             }
         }

@@ -455,6 +455,17 @@ async fn restore_words_use_readable_sizes_and_singular_counts() {
         1,
         "two parts named the same Fonso: {text}"
     );
+    preview.plan.this_computer = true;
+    preview.plan.modules[1].lost_here =
+        serde_json::from_value(json!([{"what":"chats", "count":2}])).unwrap();
+    let text = cli::plan_text(&preview, None);
+    assert!(!text.contains("will be deleted"), "{text}");
+    assert!(
+        text.contains(
+            "  This Fonso is newer than the backup. It's deleted, or goes back to how it was:\n    Juniper\n  2 chats are newer than the backup. They're deleted, or go back to how they were.\n"
+        ),
+        "{text}"
+    );
     let mut listed: Source = serde_json::from_value(selection_json()).unwrap();
     listed.newest.download_bytes = Some(120_000_000);
     let text = cli::list_text(&[listed]);

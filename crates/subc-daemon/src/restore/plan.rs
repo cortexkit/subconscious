@@ -298,7 +298,14 @@ pub(crate) fn question(plan: &Plan, facts: &Facts, prior_undo: Option<u64>) -> S
     let unreadable = kinds.remove("unreadable").is_some();
     if !kinds.is_empty() {
         let kinds: Vec<_> = kinds.iter().map(|(what, n)| counted(what, *n)).collect();
-        question += &format!(" This is deleted here: {}.", kinds.join(", "));
+        // This computer's own backup has older data of some of it, and a module
+        // can't always tell which.
+        let what = if facts.source.this_computer {
+            "Newer than the backup, so it's deleted or goes back to how it was"
+        } else {
+            "This is deleted here"
+        };
+        question += &format!(" {what}: {}.", kinds.join(", "));
     }
     if unreadable {
         question +=
@@ -387,7 +394,11 @@ pub(crate) fn review_sections(plan: &Plan, facts: &Facts) -> Vec<OperatorReviewS
         entries: entries.to_vec(),
     }));
     sections.extend(deleted.chunks(1000).map(|entries| OperatorReviewSection {
-        heading: "Deleted on this computer".into(),
+        heading: if facts.source.this_computer {
+            "Newer than the backup: deleted, or back to how it was".into()
+        } else {
+            "Deleted on this computer".into()
+        },
         entries: entries.to_vec(),
     }));
     sections

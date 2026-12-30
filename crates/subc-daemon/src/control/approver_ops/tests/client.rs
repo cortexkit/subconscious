@@ -495,6 +495,34 @@ async fn approver_client_vectors_are_handler_bodies() {
         .await["code"],
         "caller_not_authorized"
     );
+
+    // A second app of this computer has a key of its own, and finds its row by the
+    // key's fingerprint.
+    let (second, second_id) = key(9);
+    offer(&fixture, second);
+    let waiting = list(handler).await;
+    let row = waiting.keys.iter().find(|row| row.id == second_id).unwrap();
+    assert_eq!((row.this_computer, row.state.as_str()), (true, "waiting"));
+    let request = decide(&second_id, true, &waiting.revision);
+    let send = async {
+        shown(&mut questions).await;
+        answer
+            .send(ProviderAnswer {
+                result: ProviderResult::Approved,
+                interactive: true,
+            })
+            .unwrap();
+    };
+    let (allowed, ()) = tokio::join!(
+        record(&mut records, handler, LOCAL, "allow-this-computer", request),
+        send
+    );
+    assert!(allowed["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["id"] == second_id && row["state"] == "taken"));
+
     let no_store = ControlHandler::default();
     observe_owner(&no_store, LOCAL, true);
     assert_eq!(

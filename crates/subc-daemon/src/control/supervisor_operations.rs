@@ -1439,7 +1439,7 @@ impl ControlHandler {
     /// out of it isn't `ck module start`.
     fn why_stopped(
         &self,
-        status: &ModuleStatus,
+        status: &crate::supervise::ModuleStatus,
         hold: Option<crate::supervise::HoldReason>,
         publication: Option<&crate::config_gate::runtime::Published>,
         updating: bool,

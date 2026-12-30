@@ -8,6 +8,7 @@
 - `ck mcp` lists outside apps and the tool groups you can replace. Use `ck mcp replace` to switch groups to CortexKit's tools and `ck mcp give-back` to switch back. `ck doctor` reports when the app's settings and the gateway's settings disagree.
 - `ck upgrade --undo` no longer puts back unchanged settings or names them as part of the update. If only Alfonso was downloaded, undo removes the waiting version without restarting CortexKit.
 - After undoing an update, `ck upgrade --undo` tells you if Alfonso's new version stayed installed or its waiting download was removed.
+- `ck doctor` no longer says "exited without a report" about the MCP Gateway if the settings folder is a link, for example into your dotfiles (issue #281).
 
 ## 0.25.66
 

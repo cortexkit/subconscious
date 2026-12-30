@@ -2,7 +2,7 @@
 
 ## 0.2.73
 
-- No change in behaviour: its dependencies are newer.
+- `ck-subc-mcp doctor check` reads the settings folder if `cortexkit` in the config home is a link to another folder (issue #281). Until now it ended without a report.
 
 ## 0.2.72
 

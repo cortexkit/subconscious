@@ -388,7 +388,7 @@ impl Worker<'_> {
             self.run,
             Phase::Here,
             (None, None),
-            (self.service, opening),
+            (self.host, self.service, opening),
         )
         .await?;
         if self.plan.may_delete(&row.module, &answer.here_now).is_err() {
@@ -474,7 +474,7 @@ impl Worker<'_> {
             self.run,
             Phase::Check,
             (folder, undo),
-            (self.service, opening),
+            (self.host, self.service, opening),
         )
         .await?;
         self.journal.event(
@@ -550,7 +550,7 @@ impl Worker<'_> {
             self.run,
             Phase::Place,
             (folder, Some(undo)),
-            (self.service, opening),
+            (self.host, self.service, opening),
         )
         .await?;
         let tasks = answer.todo.into_iter().enumerate().map(|(index, cause)| {
@@ -673,7 +673,7 @@ impl Worker<'_> {
                 self.run,
                 Phase::Undo,
                 (None, Some(undo)),
-                (self.service, opening),
+                (self.host, self.service, opening),
             )
             .await?;
             self.journal
@@ -764,7 +764,7 @@ async fn command(
     run: &str,
     phase: Phase,
     (folder, undo): (Option<&Path>, Option<&Path>),
-    (service, opening): (&SubcConsumer, u64),
+    (host, service, opening): (&Local, &SubcConsumer, u64),
 ) -> Result<Answer, Refusal> {
     let bad_answer = || {
         Refusal::new(
@@ -789,6 +789,7 @@ async fn command(
         _ => return Err(bad_answer()),
     }
     args.extend(["--run".into(), run.into(), "--json".into()]);
+    let settings = program::settings_for(row.how, &host.connection).ok_or_else(bad_answer)?;
     let stop = async {
         loop {
             if matches!(
@@ -800,7 +801,7 @@ async fn command(
             tokio::time::sleep(control::LOOK_AGAIN).await;
         }
     };
-    let answer = match program::invoke_until(program.into(), args, stop).await {
+    let answer = match program::invoke_until(program.into(), args, settings, stop).await {
         Ok(answer) => answer,
         Err(said) if said.stopped => {
             return Err(Refusal::new("stopped", "The restore was asked to stop."))

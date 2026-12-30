@@ -74,11 +74,14 @@ async function rebuildFixtures(
     wrapFetch?: (fetchFn: FetchFn) => FetchFn;
     expectResult?: RebuildResult;
     held?: boolean;
+    nextOnly?: string;
     onPublished?: (generatedAtMs: number) => void;
   } = {},
 ) {
-  const { capture = { apiAuth: [] }, wrapFetch, expectResult = { ok: true }, held = false, onPublished, ...rebuildOptions } = options;
-  const e: Env = held ? { ...testEnv(), HOLD_LIST: "1" } : testEnv();
+  const { capture = { apiAuth: [] }, wrapFetch, expectResult = { ok: true }, held = false, nextOnly, onPublished, ...rebuildOptions } = options;
+  const e: Env = {
+    ...testEnv(), ...(held ? { HOLD_LIST: "1" } : {}), ...(nextOnly === undefined ? {} : { NEXT_ONLY: nextOnly }),
+  };
   const blobs: Record<string, string | Uint8Array<ArrayBuffer>> = {};
   const repos: Record<string, GitHubRelease[]> = {};
   for (const fixture of fixtures) {
@@ -1775,6 +1778,31 @@ describe("rebuild", () => {
     expect(lifted.result).toEqual({ ok: true });
     expect(lifted.doc.components).toEqual(JSON.parse(signed).components);
     expect(capture.downloads?.filter((d) => d.url.endsWith(".zip"))).toEqual([]);
+  });
+
+  it("names a release that waits only in the next list, and stops at a list of them that it can't read", async () => {
+    const repository = "cortexkit/aft";
+    const releases = [
+      { repository, tag: "v1.1.0", zips: [] },
+      { repository, tag: "v1.0.0", zips: [] },
+    ];
+    const nextOnly = "aft=v1.1.0";
+    const waiting = await rebuildFixtures(releases, { nextOnly });
+    expect(waiting.doc.components.aft?.release).toBe("v1.0.0");
+
+    const next = await rebuildFixtures(releases, { nextOnly, held: true });
+    expect(next.body).toBe(waiting.body);
+    const listed = await worker.fetch(
+      new Request("https://cortexkit.io/releases/v1/next/index.json"), { ...testEnv(), HOLD_LIST: "1" });
+    expect(JSON.parse(await listed.text()).components.aft.release).toBe("v1.1.0");
+
+    for (const wrong of ["aft:v1.1.0", "nothing=v1.1.0", "aft=", "aft=v1.1.0=x"]) {
+      const { body } = await rebuildFixtures(releases, {
+        nextOnly: wrong, expectResult: { ok: false, error: "next_only_invalid" },
+      });
+      expect(body).toBe(waiting.body);
+    }
+    expect((await rebuildFixtures(releases)).doc.components.aft?.release).toBe("v1.1.0");
   });
 
   it("serves 503 index_inconsistent when the bundle signature does not verify the body", async () => {

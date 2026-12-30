@@ -18,6 +18,8 @@
 //!   part's data folder, `{beside}` for the copy of the next folder.
 //! - `beside/`: files that must lie outside the data folder, such as an invented
 //!   key of a vault.
+//! - `state/`: what lies in the person's state folder, such as the sign-in.
+//! - `synthetic-words`: the recovery key of the backup, for the vault.
 //! - `identity.json`: the backup's `device` and `commit_hash`, if the part checks
 //!   them. Account and backup keep the stand-in's IDs. Only one part may bring it.
 //!
@@ -36,6 +38,12 @@ const LOST: &str = "51d7ad1e51d7ad1e51d7ad1e51d7ad1e";
 /// With this, the new computer has nothing of its own yet.
 fn nothing_here_yet() -> bool {
     std::env::var_os("CK_RESTORE_TRIAL_EMPTY").is_some()
+}
+
+/// With this, the backup is one of this computer itself. Only parts whose samples say
+/// so may be in the folder.
+fn backup_of_this_computer() -> bool {
+    std::env::var_os("CK_RESTORE_TRIAL_SAME").is_some()
 }
 
 /// Parts whose main program isn't called after their id.
@@ -155,6 +163,8 @@ impl Trial {
         // Real programs start slower than the stand-ins, and this is one run.
         let mut rig = Rig::install();
         rig.patience = Some(120_000);
+        let words = from.join("claustrum/synthetic-words");
+        rig.recovery_words = words.is_file().then_some(words);
         let trial = Self { rig, from, parts };
         trial.write_real_parts();
         trial
@@ -230,7 +240,9 @@ impl Trial {
                 started.as_object_mut().unwrap().extend(own);
             }
             modules.insert(module.clone(), started);
-            if !nothing_here_yet() && part.join("here").is_dir() {
+            // The person signs in before a restore, so the vault has that much.
+            let has_data = !nothing_here_yet() || module == "claustrum";
+            if has_data && part.join("here").is_dir() {
                 copy_private(&part.join("here"), &rig.data(module));
             }
             if part.join("beside").is_dir() {
@@ -240,13 +252,21 @@ impl Trial {
                 }
                 copy_private(&part.join("beside"), &beside.join(module));
             }
+            if part.join("state").is_dir() {
+                let state = rig.root.join("home/.local/state");
+                fs::create_dir_all(state.parent().unwrap()).unwrap();
+                copy_private(&part.join("state"), &state);
+            }
             if part.join("prepared").is_dir() {
                 let ready = rig.root.join("fixture/prepared").join(module);
                 fs::create_dir_all(ready.parent().unwrap()).unwrap();
                 copy_private(&part.join("prepared"), &ready);
                 let mut document = read_json(&ready.join("restore.json"));
                 // The parts' samples were made one by one. Here they are one backup.
-                document["computer"] = json!({"name": "Study", "machine_id": LOST});
+                let same = backup_of_this_computer();
+                document["computer"] = json!({"name": "Study",
+                    "machine_id": if same { "HERE_MACHINE_ID" } else { LOST }});
+                assert_eq!(document["this_computer"] == true, same, "{module}");
                 fs::write(ready.join("restore.json"), document.to_string()).unwrap();
                 for entry in document["entries"].as_array().unwrap() {
                     let bytes = size(&ready.join(entry["path"].as_str().unwrap()));
@@ -278,7 +298,9 @@ impl Trial {
         }
         fs::write(backup_path, backup.to_string()).unwrap();
         rig.backup_computer(LOST, '2');
-        rig.flag("lost-in-account", "");
+        if !backup_of_this_computer() {
+            rig.flag("lost-in-account", "");
+        }
     }
 
     async fn start(&mut self) {
@@ -293,7 +315,24 @@ impl Trial {
             .find(|word| word.len() == 32)
             .unwrap_or_else(|| panic!("no machine id in {shown:?}"));
         fs::write(self.rig.root.join("fixture/machine-id"), id).unwrap();
+        if backup_of_this_computer() {
+            self.rig.backup_computer(id, '1');
+        }
         self.all_run("after the start").await;
+    }
+
+    /// The state after a restore was taken back: the one from before, only the keys
+    /// that came into the vault stay there.
+    fn taken_back(
+        &self,
+        before: &BTreeMap<String, String>,
+        after: &BTreeMap<String, String>,
+    ) -> BTreeMap<String, String> {
+        let mut expected = before.clone();
+        if let Some(vault) = after.get("claustrum") {
+            expected.insert("claustrum".into(), vault.clone());
+        }
+        expected
     }
 
     async fn all_run(&self, when: &str) {
@@ -349,16 +388,34 @@ impl Trial {
             }
             states
         };
+        // A part takes the restore's note away when its data is in place. One that then
+        // has to ask another part keeps a note of its own until it has the answer.
+        let open = || {
+            let has_note = |module: &&String| {
+                let files = fs::read_dir(self.rig.data(module));
+                files.into_iter().flatten().flatten().any(|file| {
+                    let name = file.file_name();
+                    let name = name.to_string_lossy();
+                    name.starts_with("pending-") || name == "restored.json"
+                })
+            };
+            self.parts.iter().filter(has_note).collect::<Vec<_>>()
+        };
         let mut last = once();
-        for _ in 0..20 {
+        for _ in 0..90 {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let next = once();
-            if next == last {
+            if next == last && open().is_empty() {
                 break;
             }
             last = next;
         }
         println!("\n######## {when}");
+        for module in open() {
+            println!("STILL OPEN after 90 s: {module}");
+            self.print_logs(module);
+            self.print_logs("prefrontal");
+        }
         let mut health = Command::new(self.rig.program("ck"));
         self.rig.isolate(&mut health);
         let health = health.arg("health").output().unwrap();
@@ -451,11 +508,17 @@ async fn real_parts() {
         .rig
         .ck(&["--plan", "--json", "--stream", "--backup", BACKUP]);
     // `ck` can't take the lost computer out of the account yet. The person does it first.
-    trial.rig.unflag("lost-in-account");
+    if !backup_of_this_computer() {
+        trial.rig.unflag("lost-in-account");
+    }
     trial
         .rig
         .wait_for_fixture_output("fixture/log", r#""at":"one""#)
         .await;
+    assert!(
+        trial.rig.give_recovery_key(),
+        "the vault didn't take the key"
+    );
     let done = trial.rig.ck(&["--backup", BACKUP]);
     trial.say_status().await;
     trial.all_run("after the restore").await;
@@ -468,6 +531,7 @@ async fn real_parts() {
     trial.all_run("after it was taken back").await;
     let back = trial.look("after it was taken back").await;
     let mut wrong = usize::from(!undone.status.success());
+    let before = trial.taken_back(&before, &after);
     wrong += differences("taken back isn't like before", &before, &back);
     assert!(undone.status.success(), "taking it back didn't end well");
 
@@ -478,6 +542,10 @@ async fn real_parts() {
         if only.as_ref().is_some_and(|only| only != module) {
             continue;
         }
+        assert!(
+            trial.rig.give_recovery_key(),
+            "the vault didn't take the key"
+        );
         let begun = trial.rig.show(&["--backup", BACKUP]);
         let run = trial.rig.wait_for_step(module, Phase::Place).await;
         let Some(run) = run else {

@@ -412,9 +412,12 @@ impl Host for Local {
                 None => Err(here_unreadable(module)),
             };
         }
+        let settings =
+            program::settings_for(how, &self.connection).ok_or_else(|| here_unreadable(module))?;
         let answer = program::invoke(
             installed.program.clone(),
             vec!["--here".into(), "--json".into()],
+            settings,
         )
         .await
         .map_err(|_| here_unreadable(module))?;

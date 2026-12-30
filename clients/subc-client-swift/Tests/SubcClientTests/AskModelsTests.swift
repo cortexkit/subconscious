@@ -583,6 +583,28 @@ extension AskModelsTests {
         XCTAssertEqual(try JSONDecoder().decode([AskAttachment].self, from: JSONEncoder().encode(attachments)), attachments)
     }
 
+    func testAnAskThatWasOpenedAgainSaysHowItHadEnded() throws {
+        func ask(_ members: [String: Any]) throws -> AskRequest {
+            let fields: [String: Any] = ["requestID": "ask_1", "question": "Which name?", "askedAt": 1].merging(members) { $1 }
+            return try JSONDecoder().decode(AskRequest.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+        let reopened = try ask(["revision": 2, "previous": ["answer": "Settings", "at_ms": 20_000, "note": "Wrong option.", "outcome": "answered",
+                                                               "reopened_at_ms": 30_000, "reopened_by": "person"]])
+        XCTAssertTrue(reopened.isPending)
+        XCTAssertEqual(reopened.previous?.answer, "Settings")
+        XCTAssertEqual(reopened.previous?.reopenedAtMs, 30_000)
+        XCTAssertEqual(reopened.previous?.reopenedBy, "person")
+        XCTAssertEqual(try JSONDecoder().decode(AskRequest.self, from: JSONEncoder().encode(reopened)).previous, reopened.previous)
+        let form = try ask(["previous": ["answers": ["label": ["source": "person", "value": "Settings"]], "at_ms": 20_000, "outcome": "answered"]])
+        XCTAssertEqual(form.previous?.answers?.keys.sorted(), ["label"])
+
+        XCTAssertEqual(try ask(["answeredAt": 5, "reopenable": true]).reopenable, true)
+        XCTAssertEqual(try ask(["answeredAt": 5, "reopen_blocked": "hire"]).reopenBlocked, "hire")
+        // A shape that this version can't read leaves the ask as it is.
+        let unread = try ask(["previous": "answered", "reopenable": "yes", "reopen_blocked": 3])
+        XCTAssertTrue(unread.isPending && unread.previous == nil && unread.reopenable == nil && unread.reopenBlocked == nil)
+    }
+
     /// A list of asks says from this alone that a Fonso answered the person's notes. One that can't be read costs only itself, never the ask.
     func testReviewsOfItsDocumentsAreRead() throws {
         func ask(_ reviews: Any?) throws -> AskRequest {

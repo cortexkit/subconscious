@@ -173,6 +173,14 @@ impl Own {
             review.add(self.service, || "subc.jsonc changed".into());
             return;
         };
+        // Only the text of the file differs, such as a comment or the order of the
+        // entries. The service still needs an approval for the file as it is now.
+        if old == new {
+            review.add(self.service, || {
+                "subc.jsonc is written differently, with the same settings".into()
+            });
+            return;
+        }
         // The daemon includes the entire service file as well as a row for each
         // changed launch entry. Count the entry only once.
         for (member, old, new) in changed_members(Some(old), Some(new)) {
@@ -303,6 +311,24 @@ mod tests {
         assert_eq!(
             mixed.other,
             ["Agent Foundational Toolkit (aft): /enabled: false becomes true"]
+        );
+    }
+
+    #[test]
+    fn a_service_file_that_is_only_written_differently_belongs_to_the_one_who_wrote_it() {
+        let same = json!({"kind":"value", "value":{"version":1, "modules":{"aft":{}}}});
+        let view = json!({"plan":{"changeset":{"policy_changes":
+            [{"path":"subc.jsonc", "old":same, "new":same}]}}});
+        let mut written = files(None);
+        written.service = Some(b"written".to_vec());
+        let own = Own::new(files(None), written, [Component::Aft], false, false).review(&view);
+        assert!(own.own && own.other.is_empty());
+        let other = Own::new(files(None), files(None), [Component::Aft], false, false);
+        let other = other.review(&view);
+        assert!(!other.own);
+        assert_eq!(
+            other.other,
+            ["subc.jsonc is written differently, with the same settings"]
         );
     }
 

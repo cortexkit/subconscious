@@ -449,8 +449,6 @@ fn planned_updates(
                 .components
                 .get(Component::Core.label())
                 .and_then(|entry| release_notes_url(entry.repository.as_deref()?, &entry.release)),
-            changelog: None,
-            changelog_in: None,
             extra: BTreeMap::new(),
         });
         digest_targets.push(row_targets(
@@ -500,8 +498,6 @@ fn planned_updates(
             to,
             finish: finish.into(),
             notes_url,
-            changelog: None,
-            changelog_in: None,
             extra: BTreeMap::new(),
         });
         digest_targets.push(row_targets(targets)?);

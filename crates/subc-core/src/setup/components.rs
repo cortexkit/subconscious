@@ -1739,7 +1739,8 @@ pub fn install_component<S: ArtifactSource>(
 pub(super) struct InstalledPrograms(Vec<(PathBuf, String)>);
 
 impl InstalledPrograms {
-    #[cfg(test)]
+    // Only tests with an executable shell script need it.
+    #[cfg(all(test, unix))]
     pub(super) fn none() -> Self {
         Self(Vec::new())
     }

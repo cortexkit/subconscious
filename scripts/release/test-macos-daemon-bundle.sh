@@ -37,6 +37,10 @@ EOF
 cat > "$FIXTURE_DIR/bin/vtool" <<'EOF'
 #!/bin/sh
 [ "${CK_TEST_NO_BUILD_VERSION:-}" != 1 ] || exit 0
+if [ -n "${CK_TEST_OLDER_MINIMUM:-}" ]; then
+  printf 'Load command 8\n      cmd LC_VERSION_MIN_MACOSX\n  cmdsize 16\n  version %s\n      sdk 26.0\n' "$CK_TEST_OLDER_MINIMUM"
+  exit 0
+fi
 printf 'cmd LC_BUILD_VERSION\n platform MACOS\n minos %s\n' "${CK_TEST_MINOS:-11.0}"
 EOF
 cat > "$FIXTURE_DIR/bin/codesign" <<'EOF'
@@ -152,6 +156,11 @@ grep -Fq 'vtool found no LC_BUILD_VERSION' "$FIXTURE_DIR/error"
 for pair in 15.4=15.4 26.1=26.1 9.9=15.0; do
   minimum=$(CK_TEST_MINOS="${pair%=*}" "$SCRIPT_DIR/macos-minimum-version.sh" "$FIXTURE_DIR/ck-subc")
   [[ "$minimum" == "${pair#*=}" ]] || { echo "minos ${pair%=*} became $minimum, expected ${pair#*=}" >&2; exit 1; }
+done
+# Our Intel programs name their minimum in the command that came before `minos`.
+for pair in 10.12=15.0 15.4=15.4; do
+  minimum=$(CK_TEST_OLDER_MINIMUM="${pair%=*}" "$SCRIPT_DIR/macos-minimum-version.sh" "$FIXTURE_DIR/ck-subc")
+  [[ "$minimum" == "${pair#*=}" ]] || { echo "version ${pair%=*} became $minimum, expected ${pair#*=}" >&2; exit 1; }
 done
 
 CK_TEST_UNENTITLED=1 "$SCRIPT_DIR/macos-daemon-bundle.sh" --unentitled "$FIXTURE_DIR/ck-subc" "$FIXTURE_DIR/alpha" "$FIXTURE_DIR/notices.md"

@@ -22,6 +22,9 @@ use crate::{machine::vault, secret::Secret};
 
 const CONNECTION_FILE: &str = "SUBC_CONNECTION_FILE";
 const MAX_BYTES: usize = 4096;
+/// The vault answers within 60 seconds. Ending its helper in the same moment would
+/// lose an answer that is on its way.
+const HELPER_LIMIT: Duration = Duration::from_secs(65);
 const WORDS: usize = 24;
 const QUESTION: &str = "Type the 24 words of your recovery key. They aren't shown while you type.";
 const WRONG: &str = "That isn't your account's recovery key. Check the 24 words and try again.";
@@ -226,7 +229,7 @@ impl Prompt {
             };
             let call = (program.clone(), env.clone());
             let reply = tokio::task::spawn_blocking(move || {
-                submit(&call.0, &call.1, words, Duration::from_secs(60))
+                submit(&call.0, &call.1, words, HELPER_LIMIT)
             })
             .await
             .unwrap_or(UNAVAILABLE);
@@ -442,7 +445,7 @@ mod tests {
             stdout: String,
         }
         let cases: Vec<Case> = serde_json::from_str(include_str!(
-            "../../tests/fixtures/restore-key-stdin-v1.json"
+            "../../tests/fixtures/restore-key-stdin-v1.1.json"
         ))
         .unwrap();
         let root = tempfile::tempdir().unwrap();
@@ -458,6 +461,10 @@ mod tests {
             ("not_set_up", Reply::Refused("recovery_not_set_up")),
             ("unreachable", Reply::Refused("recovery_unreachable")),
             ("unavailable", UNAVAILABLE),
+            ("other_key", Reply::Refused("recovery_other_key")),
+            ("other_key_with_id", Reply::Refused("recovery_other_key")),
+            ("uses_old_code", Reply::Refused("recovery_uses_old_code")),
+            ("incomplete", Reply::Refused("recovery_incomplete")),
             ("wrong_call", UNAVAILABLE),
         ];
         assert_eq!(cases.len(), expectations.len());

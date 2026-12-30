@@ -1,0 +1,62 @@
+[
+  {
+    "case": "accepted",
+    "exit": 0,
+    "stdout": "{\"result\":\"accepted\"}\n"
+  },
+  {
+    "case": "wrong_key",
+    "exit": 1,
+    "stdout": "{\"result\":\"refused\",\"code\":\"recovery_key_wrong\"}\n"
+  },
+  {
+    "case": "no_account",
+    "exit": 1,
+    "stdout": "{\"result\":\"refused\",\"code\":\"needs_sign_in\"}\n"
+  },
+  {
+    "case": "locked",
+    "exit": 1,
+    "stdout": "{\"result\":\"refused\",\"code\":\"vault_locked\"}\n"
+  },
+  {
+    "case": "not_set_up",
+    "exit": 1,
+    "stdout": "{\"result\":\"refused\",\"code\":\"recovery_not_set_up\"}\n"
+  },
+  {
+    "case": "unreachable",
+    "exit": 1,
+    "stdout": "{\"result\":\"refused\",\"code\":\"recovery_unreachable\"}\n"
+  },
+  {
+    "case": "unavailable",
+    "exit": 1,
+    "stdout": "{\"result\":\"refused\",\"code\":\"recovery_unavailable\"}\n"
+  },
+  {
+    "case": "other_key",
+    "exit": 1,
+    "stdout": "{\"result\":\"refused\",\"code\":\"recovery_other_key\"}\n"
+  },
+  {
+    "case": "other_key_with_id",
+    "exit": 1,
+    "stdout": "{\"result\":\"refused\",\"code\":\"recovery_other_key\",\"needs_key_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}\n"
+  },
+  {
+    "case": "uses_old_code",
+    "exit": 1,
+    "stdout": "{\"result\":\"refused\",\"code\":\"recovery_uses_old_code\"}\n"
+  },
+  {
+    "case": "incomplete",
+    "exit": 1,
+    "stdout": "{\"result\":\"refused\",\"code\":\"recovery_incomplete\"}\n"
+  },
+  {
+    "case": "wrong_call",
+    "exit": 2,
+    "stdout": ""
+  }
+]

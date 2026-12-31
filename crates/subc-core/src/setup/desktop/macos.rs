@@ -324,7 +324,7 @@ mod tests {
         let system = Place::at_applications(&root.join("Applications"));
         let home = Place::at_applications(&root.join("home/Applications"));
         let mut inventory = Inventory::load(root.join("manifest"), "macos").unwrap();
-        let read = |inventory| {
+        let read = |inventory: &Inventory| {
             Place::installed_between(inventory, system.clone(), || Ok(home.clone())).app
         };
         assert_eq!(read(&inventory), system.app);

@@ -558,17 +558,57 @@ fn release_notices_invalid_archives_refuse_before_placement() {
         let archive = zip.finish().unwrap().into_inner();
         let index = serve_signed_index(|base| setup_index(base, Some(&archive)));
         let output = fixture.command(&index, &["setup", "mc"]).output().unwrap();
-        assert!(!output.status.success());
+        // The part stays out, and Setup goes on without it.
+        assert!(output.status.success());
+        let said = text(&output.stdout);
         assert!(
-            text(&output.stdout).contains(error) || text(&output.stderr).contains(error),
-            "{}\n{}",
-            text(&output.stdout),
-            text(&output.stderr)
+            said.contains("Context and Memory Manager isn't installed."),
+            "{said}"
         );
+        let log = setup_log(&fixture);
+        assert!(log.contains(error), "{log}");
         let root = fixture.data_home.join("cortexkit");
         assert!(!root.join("bin/ck-mc").exists());
         assert!(!root.join("licenses/mc/ck-mc.md").exists());
     }
+}
+
+/// What every run of Setup wrote into its log.
+fn setup_log(fixture: &SetupFixture) -> String {
+    fs::read_dir(fixture.home.join(".local/state/cortexkit/setup"))
+        .unwrap()
+        .map(|log| fs::read_to_string(log.unwrap().path()).unwrap())
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_says_that_a_part_it_could_not_repair_is_still_there() {
+    let fixture = SetupFixture::installed("setup-failed-repair");
+    set_setup_managed_modes(&fixture);
+    let archive = fixture_archive(fixture._root.path(), "ck-mc", "ck-mc-alpha.22464bf2", 0);
+    let good = serve_signed_index(|base| setup_index(base, Some(&archive)));
+    let output = fixture.command(&good, &["setup", "mc"]).output().unwrap();
+    assert!(output.status.success(), "{}", text(&output.stdout));
+    let program = fixture.data_home.join("cortexkit/bin/ck-mc");
+    let mut damaged = fs::read(&program).unwrap();
+    damaged.extend_from_slice(b"# damaged\n");
+    fs::write(&program, &damaged).unwrap();
+
+    let bad = serve_signed_index(|base| {
+        let (mut index, assets) = setup_index(base, Some(&archive));
+        index["components"]["mc"]["assets"][host_target()]["ck-mc"]["sha256"] =
+            json!("0".repeat(64));
+        (index, assets)
+    });
+    let output = fixture.command(&bad, &["setup", "mc"]).output().unwrap();
+    let said = text(&output.stdout);
+    assert!(output.status.success(), "{said}");
+    assert!(
+        said.contains("Context and Memory Manager couldn't be repaired and was left as it was."),
+        "{said}"
+    );
+    assert_eq!(fs::read(&program).unwrap(), damaged);
 }
 
 pub(super) fn kill_at(mut command: Command, marker: &Path, point: &str) {

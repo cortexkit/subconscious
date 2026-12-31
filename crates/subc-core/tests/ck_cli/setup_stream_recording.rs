@@ -37,6 +37,12 @@ pub(super) fn check(name: &str, mut recorded: String, events: &[Value]) {
         .join(&filename);
     let expected =
         fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    // Every sample names the `ck` that recorded it. A new version alone changes nothing.
+    let recorded_by = |recording: &str| -> String {
+        let start = serde_json::from_str::<Value>(recording.lines().next().unwrap()).unwrap();
+        format!("\"version\":{}", start["version"])
+    };
+    let recorded = recorded.replace(&recorded_by(&recorded), &recorded_by(&expected));
     match name {
         "full-install"
         | "newer-parts-available"

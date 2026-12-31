@@ -9,6 +9,7 @@
 - `ck doctor` lists a refused value in your settings file once, even when many projects use it.
 - The Setup preview says why it leaves an installed part as it is. It no longer asks you to install that part again.
 - While Setup waits for a pairing, it says to start it on the other computer, too, and that both have two minutes to answer.
+- In test builds that offer `ck restore`, the terminal asks for an earlier recovery key when the sign-ins and keys in the backup open only with that one. If you don't have it, you can go on without them.
 
 ## 0.25.73
 

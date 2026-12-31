@@ -292,8 +292,11 @@ impl Rig {
                 let event: Value = serde_json::from_str(line).unwrap();
                 let what = event["what"].as_str()?;
                 let at = event["at"].as_str()?;
-                matches!(at, "needs_key" | "has_key" | "wrong" | "accepted")
-                    .then(|| format!("{what}:{at}"))
+                matches!(
+                    at,
+                    "needs_key" | "has_key" | "wrong" | "accepted" | "other" | "forgot" | "skipped"
+                )
+                .then(|| format!("{what}:{at}"))
             })
             .collect()
     }
@@ -412,6 +415,25 @@ impl Rig {
         inventory["download_bytes"] = bytes.into();
         backup["source"]["newest"]["download_bytes"] = bytes.into();
         fs::write(path, backup.to_string()).unwrap();
+    }
+
+    /// The plan for the backup with the vault's part in it, before every other part.
+    /// `ck` checks a minimum version of the vault, and none has been approved for a
+    /// restore yet. So a test gives the service this plan itself.
+    fn plan_with_vault(&self) -> cortexkit_restore::plan::Plan {
+        let output = self.ck(&["--plan", "--backup", BACKUP, "--json"]);
+        assert!(output.status.success());
+        let event: Value =
+            serde_json::from_slice(output.stdout.split(|byte| *byte == b'\n').next().unwrap())
+                .unwrap();
+        let mut plan: cortexkit_restore::plan::Plan =
+            serde_json::from_value(event["plan"].clone()).unwrap();
+        let row = json!({
+            "module":"claustrum", "version":"1.0.0", "how":"running", "after":[],
+            "bytes":30, "replaces":"folder", "entries":["claustrum/store"], "comes_back":[], "lost_here":[],
+        });
+        plan.modules.insert(0, serde_json::from_value(row).unwrap());
+        plan
     }
 
     async fn wait_for_fixture_output(&self, path: &str, text: &str) {
@@ -1641,19 +1663,11 @@ async fn restore_vault_without_recovery(todo: bool) {
     const NOTE: &str = "The sign-ins and keys in this backup can't come back. The computer it is from had no recovery key.";
     let mut rig = Rig::install_with_vault(true);
     rig.start_service().await;
-    let output = rig.ck(&["--plan", "--backup", BACKUP, "--json"]);
-    assert!(output.status.success());
-    let event: Value =
-        serde_json::from_slice(output.stdout.split(|byte| *byte == b'\n').next().unwrap()).unwrap();
-    // The CLI checks a minimum vault version and none has been approved for restore yet.
-    // Confirm a synthetic plan directly to exercise the service and worker without changing that check.
-    let mut plan: cortexkit_restore::plan::Plan =
-        serde_json::from_value(event["plan"].clone()).unwrap();
-    plan.modules.insert(0, serde_json::from_value(json!({
-        "module":"claustrum", "version":"1.0.0", "how":"running", "after":[],
-        "bytes":30, "replaces":"folder", "entries":["claustrum/store"], "comes_back":[], "lost_here":[],
-        "warning":{"code":"no_recovery_key", "sentence":WARNING}
-    })).unwrap());
+    let mut plan = rig.plan_with_vault();
+    plan.modules[0].extra.insert(
+        "warning".into(),
+        json!({"code":"no_recovery_key", "sentence":WARNING}),
+    );
     rig.backup_vault_without_recovery();
 
     rig.flag("needs-key-inventory-engram", "code");
@@ -2165,6 +2179,8 @@ mod recovery_key_pty {
     }
 }
 
+#[path = "restore_run/earlier_key.rs"]
+mod earlier_key;
 #[path = "restore_run/real_parts.rs"]
 mod real_parts;
 

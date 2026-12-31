@@ -482,6 +482,16 @@ need it on its first step. A terminal following a new or continued restore also
 asks when the restore stops for the key. If the key isn't supplied, `ck` does
 not resume the run.
 
+The vault's part of a backup can open with an earlier recovery key than the
+account's present one. The vault's step then ends with the cause
+`recovery_key_earlier`. Its value `needs_key_id` has the ID of that key, unless
+the backup doesn't say it. In a terminal, `ck` asks for the 24 words of that key
+when a run that it follows ends with this cause, and before it continues such a run. Enter on an empty line and a yes let the restore go on
+without the sign-ins and keys, which leaves the to-do `restore_earlier_recovery_key`.
+A vault that has restarted since its step can't take either answer. `ck` then
+resumes the run once, so that the step runs again, and asks again. Without a
+terminal, `ck` neither asks nor resumes: the run stays as it is.
+
 | Call | Who | What |
 |---|---|---|
 | `restore.source {backup}` | operator | reads the service's facts for one backup without asking the person |

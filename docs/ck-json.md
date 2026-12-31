@@ -2565,6 +2565,11 @@ one, the planning stream stops with the `needs_recovery_key` or
 refusal on stderr and exits with status 1. Run `ck restore` in a terminal to
 enter the recovery key; it never appears in JSON or stream output.
 
+If the vault's part of a restore needs an earlier recovery key,
+`ck restore --status --json` passes on the vault's cause `recovery_key_earlier` with
+`needs_key_id: {id}`, or without that value if the backup doesn't say the ID.
+Run `ck restore --continue <run>` in a terminal to type the key or to go on without it.
+
 A running restore has no stream of its own. Whoever shows one reads
 [`restore.watch`](control-plane.md#restore-runs). `ck restore --status [<run>] --json`
 prints one [`restore.status`](control-plane.md#restore-runs) object without `op`.

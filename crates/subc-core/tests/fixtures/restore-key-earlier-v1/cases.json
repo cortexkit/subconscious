@@ -1,0 +1,35 @@
+[
+  {
+    "case": "earlier_with_id",
+    "exit": 1,
+    "stdout": "{\"result\":\"refused\",\"code\":\"recovery_key_earlier\",\"sentence\":\"The sign-ins and keys in this backup open with an earlier recovery key (ID aec4dddd678f50f442f2948f835c09d8).\",\"causes\":[{\"code\":\"recovery_key_earlier\",\"group\":\"input\",\"values\":{\"needs_key_id\":{\"id\":\"aec4dddd678f50f442f2948f835c09d8\"}}}]}\n"
+  },
+  {
+    "case": "wrong_second_key",
+    "exit": 1,
+    "reply_utf8": "{\"result\":{\"code\":\"recovery_other_key\",\"needs_key_id\":\"aec4dddd678f50f442f2948f835c09d8\",\"result\":\"refused\"}}",
+    "stdout": "{\"result\":\"refused\",\"code\":\"recovery_other_key\",\"needs_key_id\":\"aec4dddd678f50f442f2948f835c09d8\"}\n"
+  },
+  {
+    "case": "accepted_second_key",
+    "exit": 0,
+    "reply_utf8": "{\"result\":{\"result\":\"accepted\"}}",
+    "stdout": "{\"result\":\"accepted\"}\n"
+  },
+  {
+    "case": "skip",
+    "exit": 0,
+    "reply_utf8": "{\"result\":{\"result\":\"accepted\"}}",
+    "stdout": "{\"result\":\"accepted\"}\n"
+  },
+  {
+    "case": "nothing_after_skip",
+    "exit": 0,
+    "stdout": "{\"result\":\"nothing\",\"code\":\"nothing\",\"sentence\":\"The sign-ins and keys in this backup weren't brought back, because they open with an earlier recovery key (ID aec4dddd678f50f442f2948f835c09d8).\",\"todo\":[{\"code\":\"restore_earlier_recovery_key\",\"group\":\"sign_in\",\"values\":{\"needs_key_id\":{\"id\":\"aec4dddd678f50f442f2948f835c09d8\"}}}]}\n"
+  },
+  {
+    "case": "earlier_without_id",
+    "exit": 1,
+    "stdout": "{\"result\":\"refused\",\"code\":\"recovery_key_earlier\",\"sentence\":\"The sign-ins and keys in this backup open with an earlier recovery key.\",\"causes\":[{\"code\":\"recovery_key_earlier\",\"group\":\"input\"}]}\n"
+  }
+]

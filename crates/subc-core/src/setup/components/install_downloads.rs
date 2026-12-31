@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     sync::atomic::{AtomicBool, Ordering},
     thread,
 };
@@ -7,6 +8,7 @@ use crate::cli_output::println;
 
 use super::{
     super::{
+        apply::failure,
         archive_cache::ArchiveCache,
         archive_source::{self, Addresses, FileError, Run},
         download_batch::{self, Batch, Failure, Report},
@@ -39,7 +41,7 @@ impl ReleaseArtifactSource {
         stopping: &dyn Fn() -> bool,
         announce: impl FnMut(Component),
         mode: PrefetchInstall,
-    ) -> Result<bool, String> {
+    ) -> Result<Option<BTreeMap<Component, String>>, String> {
         self.prefetch_install_on(
             components,
             binary_home,
@@ -71,17 +73,17 @@ impl ReleaseArtifactSource {
         stopping: &dyn Fn() -> bool,
         mut announce: impl FnMut(Component),
         lanes: impl FnOnce(&[InstallFile]) -> Option<usize>,
-    ) -> Result<bool, String> {
+    ) -> Result<Option<BTreeMap<Component, String>>, String> {
         let plan = self.install_files(components, binary_home, inventory);
         let Some(lanes) = lanes(&plan) else {
-            return Ok(false);
+            return Ok(None);
         };
         let files: Vec<_> = plan
             .iter()
             .map(|file| download_batch::File {
                 part: 0,
                 bytes: file.asset().map_or(0, |asset| asset.bytes),
-                required: true,
+                required: false,
             })
             .collect();
         let target = self.target;
@@ -92,7 +94,10 @@ impl ReleaseArtifactSource {
         let cache = lock.as_ref().map(|lock| lock.archive_cache());
         let local = Run::default();
         let sources = cache.as_ref().map_or(&local, ArchiveCache::sources);
-        let mut outcome = Ok(());
+        let abort = Cell::new(false);
+        let reached_assets = AtomicBool::new(false);
+        let mut fatal = None;
+        let mut failures = BTreeMap::new();
         let mut staged = BTreeMap::<_, BTreeMap<_, _>>::new();
         let mut reports = OrderedProgress::new(&plan);
 
@@ -101,7 +106,7 @@ impl ReleaseArtifactSource {
                 files: &files,
                 lanes,
                 in_order: true,
-                stopping,
+                stopping: &|| abort.get() || stopping(),
             },
             |index, stop, seen| {
                 let job = plan[index]
@@ -110,7 +115,7 @@ impl ReleaseArtifactSource {
                     .map_err(|why| DownloadError::File(why.clone()).failure())?;
                 job.as_ref()
                     .map(|(binary, asset)| {
-                        download_checked(
+                        let fetched = download_checked(
                             binary,
                             target,
                             asset,
@@ -118,8 +123,11 @@ impl ReleaseArtifactSource {
                             stop,
                             || Ok(()),
                             seen,
-                        )
-                        .map_err(DownloadError::failure)
+                        );
+                        if fetched.is_ok() || matches!(&fetched, Err(DownloadError::Network(error)) if error.kind == archive_source::FailureKind::RetryElsewhere) {
+                            reached_assets.store(true, Ordering::Relaxed);
+                        }
+                        fetched.map_err(DownloadError::failure)
                     })
                     .transpose()
             },
@@ -140,13 +148,14 @@ impl ReleaseArtifactSource {
                     );
                     (unpacked.map(|()| fetched), bytes)
                 });
-                let stop = result
-                    .as_ref()
-                    .is_some_and(|(unpacked, _)| unpacked.is_err());
-                (result, stop)
+                (result, false)
             },
             |event| {
-                outcome = match event {
+                if abort.get() || stopping() {
+                    return;
+                }
+                let finished = matches!(&event, Report::Finished(..) | Report::Failed(..));
+                let result = match event {
                     Report::Started(index) => {
                         reports.started[index] = true;
                         reports.open(&mut announce);
@@ -172,7 +181,11 @@ impl ReleaseArtifactSource {
                             .ok()
                             .and_then(Option::as_ref)
                             .map_or("", |(binary, _)| *binary);
-                        Err(self.download_error(binary, error))
+                        Err(self.download_error(
+                            binary,
+                            error,
+                            reached_assets.load(Ordering::Relaxed),
+                        ))
                     }
                     Report::Finished(index, fetched) => (|| {
                         if let Some((fetched, bytes)) = fetched {
@@ -183,25 +196,41 @@ impl ReleaseArtifactSource {
                                 .and_then(Option::as_ref)
                                 .expect("downloaded from the plan");
                             let component = plan[index].component;
-                            report_verified(component, binary, asset.bytes, bytes);
-                            staged
-                                .entry(component)
-                                .or_default()
-                                .insert(*binary, fetched?);
-                            if component == Component::AlfonsoDesktop {
-                                presentation::working(component, "downloaded");
+                            if !failures.contains_key(&component) {
+                                report_verified(component, binary, asset.bytes, bytes);
+                                staged
+                                    .entry(component)
+                                    .or_default()
+                                    .insert(*binary, fetched?);
+                                if component == Component::AlfonsoDesktop {
+                                    presentation::working(component, "downloaded");
+                                }
                             }
                         }
-                        reports.next += 1;
-                        reports.open(&mut announce);
                         Ok(())
                     })(),
                 };
+                if let Err(error) = result {
+                    let component = plan[reports.next].component;
+                    if failure::stops_setup(component, &error) {
+                        fatal = Some(error);
+                        abort.set(true);
+                        return;
+                    }
+                    staged.remove(&component);
+                    failures.entry(component).or_insert(error);
+                }
+                if finished {
+                    reports.next += 1;
+                    reports.open(&mut announce);
+                }
             },
         );
-        outcome?;
+        if let Some(error) = fatal {
+            return Err(error);
+        }
         if stopping() {
-            return Err("setup was stopped".into());
+            return Err(failure::STOPPED.into());
         }
         for (component, programs) in staged {
             self.prefetched
@@ -209,7 +238,7 @@ impl ReleaseArtifactSource {
                 .or_default()
                 .extend(programs);
         }
-        Ok(true)
+        Ok(Some(failures))
     }
 
     fn install_files(
@@ -219,7 +248,7 @@ impl ReleaseArtifactSource {
         inventory: &Inventory,
     ) -> Vec<InstallFile> {
         let mut plan = Vec::new();
-        'components: for component in components {
+        for component in components {
             let binaries = match self.release_binaries(component) {
                 Ok(binaries) => binaries,
                 Err(error) => {
@@ -227,7 +256,7 @@ impl ReleaseArtifactSource {
                         component,
                         job: Err(error),
                     });
-                    break;
+                    continue;
                 }
             };
             for binary in binaries {
@@ -248,7 +277,7 @@ impl ReleaseArtifactSource {
                 let missing = job.is_err();
                 plan.push(InstallFile { component, job });
                 if missing {
-                    break 'components;
+                    break;
                 }
             }
         }
@@ -294,16 +323,31 @@ impl ReleaseArtifactSource {
                 Seen::StandsStill => messages::progress(STANDS_STILL.into()),
             },
         )
-        .map_err(|error| self.download_error(binary, error))?;
+        .map_err(|error| self.download_error(binary, error, false))?;
         if show_progress {
             report_verified(component, binary, asset.bytes, bytes);
         }
         Ok(fetched)
     }
 
-    fn download_error(&self, binary: &str, error: DownloadError) -> String {
+    fn download_error(&self, binary: &str, error: DownloadError, reached_assets: bool) -> String {
         match error {
-            DownloadError::Network(raw) => self.network_download_error(binary, &raw.reason()),
+            DownloadError::Network(raw) => {
+                let kind = raw.kind;
+                let detail = self.network_download_error(binary, &raw.reason());
+                match kind {
+                    archive_source::FailureKind::Unreachable if !reached_assets => {
+                        format!("{} {detail}", failure::OFFLINE)
+                    }
+                    // A peer in this batch got through. One unavailable
+                    // origin does not mean Setup has lost its connection.
+                    archive_source::FailureKind::Unreachable => {
+                        format!("A release file could not be downloaded: {detail}")
+                    }
+                    archive_source::FailureKind::Stopped => failure::STOPPED.into(),
+                    _ => detail,
+                }
+            }
             DownloadError::File(reason) => reason,
         }
     }

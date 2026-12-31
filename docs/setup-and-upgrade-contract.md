@@ -883,6 +883,31 @@ projects or Fonsos, the registry stays off and the output names
 The hub step is reported separately: its failure does not roll back the upgrade
 or change its exit status, and `ck upgrade --undo` does not undo the hub choice.
 
+### When a part cannot be installed
+
+Setup takes back the failed part's journaled changes and continues with the
+other parts, even ones that need it. A repair that fails leaves the part as
+it was. For each missing part, the summary gives its name, says why it isn't
+installed, and asks the person to run Setup again. Setup counts only the
+parts that are installed and healthy as such. If the rest of Setup completes,
+it exits successfully, including when a part is missing. The next Setup
+tries the missing part again and does not reinstall the ones that succeeded.
+
+Setup still stops for a failure in CortexKit, the Credential Vault, or the
+Message Bus, or if the person stops or declines the work, the service is
+unreachable or refuses the command, the install lock is lost, the disk is
+full, the network can't be reached, or a rollback fails. An individual file
+that can't be fetched or doesn't match the release list isn't enough to stop
+the whole run. Setup still finishes configuring the message bus and hub,
+the shared registry, Settings protection and recovery, and still offers
+Alfonso if selected and installed.
+
+The vault owns its keys and grants, so a grant may remain after the part's
+files and settings are taken back. That grant names the part that isn't
+installed. A Chrome extension folder may also remain after its program is
+taken back. The next Setup puts the matching program in place. Setup puts
+these steps after the writes it can take back and before module startup.
+
 ### Settings protection
 
 Settings protection (on the wire: a stamped configuration store) makes the
@@ -894,17 +919,20 @@ While it is on, setup works in this order:
 
 1. Fetch and check all programs. Set up what isn't in a settings file, such as
    vault grants, if the vault runs already.
-2. In one journaled transaction, place the programs and write every entry.
+2. In one journaled transaction, place the programs and write every entry. If
+   a part's step fails recoverably, undo the staged changes and stage only
+   the surviving parts again, reusing their checked downloads.
 3. Plan the files. If the plan has no changes of Setup's own, leave it for
    separate approval and say in the summary how many changes wait. Otherwise,
    apply the whole plan in one question. When the same approval also covers
    somebody else's changes, list them before asking. On a refusal or timeout,
    undo the transaction without undoing somebody else's edits. No module has
    been stopped or started by then.
-4. Start one module after the other, each in a transaction of its own. A module
-   that doesn't become healthy keeps its entry and program and is switched off.
-   The others go on. The run ends with exit 1 and "Not finished", and the next
-   one needs no question for that module.
+4. Start one module after the other, each in a transaction of its own. If an
+   optional part's remaining steps fail, undo only that transaction. The part
+   keeps its approved entry and program without starting, and the summary says
+   it isn't running. The others go on. The next Setup tries the unfinished steps
+   and needs no question for them if the approved settings didn't change.
 
 If a process of one of the daemon's modules started setup, the daemon asks
 nobody and answers that the change waits. The person gets a card in Alfonso that

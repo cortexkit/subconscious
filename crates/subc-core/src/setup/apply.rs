@@ -40,6 +40,7 @@ mod approved;
 mod bootstrap_expectation;
 pub(super) mod broca;
 pub(in crate::setup) mod extension;
+pub(super) mod failure;
 pub(super) mod joining;
 mod journal;
 mod kept_parts;
@@ -154,6 +155,8 @@ impl ChoiceApply<'_> {
 #[derive(Default)]
 struct ComponentSteps {
     app_kept: bool,
+    install_failed: bool,
+    start_failed: bool,
     message_hub_change: Option<config::ConfigChange>,
     message_grants_changed: bool,
     component_grants_changed: bool,
@@ -1218,7 +1221,7 @@ impl SetupBackend {
     pub fn part_has_health_problem(&self, component: Component) -> bool {
         self.component_steps
             .get(&component)
-            .is_some_and(|steps| steps.health_problem.is_some())
+            .is_some_and(|steps| steps.health_problem.is_some() || steps.start_failed)
     }
 
     pub fn unmanaged_uninstall_notes(&self) -> Vec<String> {
@@ -1752,7 +1755,10 @@ impl SetupBackend {
         });
         for operation in &plan.operations {
             if let SetupOperation::EnableComponent { component } = operation {
-                if *component == Component::Synapse && self.synapse_backend_skipped() {
+                if self.part_install_failed(*component)
+                    || self.part_has_health_problem(*component)
+                    || *component == Component::Synapse && self.synapse_backend_skipped()
+                {
                     continue;
                 }
                 let module_id = component
@@ -1844,6 +1850,13 @@ impl SetupBackend {
     pub fn synapse_backend_check(&self) -> super::SynapseBackendCheck {
         self.observed_synapse_backend()
             .unwrap_or_else(|| super::synapse::check_backend(&self.paths.binary_home))
+    }
+
+    #[doc(hidden)]
+    pub fn part_install_failed(&self, component: Component) -> bool {
+        self.component_steps
+            .get(&component)
+            .is_some_and(|steps| steps.install_failed)
     }
 
     fn apply_rescan(&self) -> Result<(), String> {

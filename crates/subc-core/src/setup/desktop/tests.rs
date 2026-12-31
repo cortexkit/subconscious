@@ -156,6 +156,33 @@ fn setup(paths: &LinuxPaths, index: SignedIndex) -> Result<(), String> {
         .apply_desktop_fixture(ReleaseArtifactSource::from_signed_index(index, PLATFORM))
 }
 
+fn setup_app_failure(paths: &LinuxPaths, index: SignedIndex) -> String {
+    use crate::setup::presentation::{with_test_listener, PartState, SetupEvent};
+    use std::sync::{Arc, Mutex};
+
+    let seen = Arc::new(Mutex::new((Vec::new(), false)));
+    let listener = seen.clone();
+    let result = with_test_listener(
+        Arc::new(move |event| match event {
+            SetupEvent::Log { line } => listener.lock().unwrap().0.push(line),
+            SetupEvent::Part {
+                component: crate::setup::Component::AlfonsoDesktop,
+                state: PartState::InstallFailed { .. },
+            } => listener.lock().unwrap().1 = true,
+            _ => {}
+        }),
+        || setup(paths, index),
+    );
+    match result {
+        Err(error) => error,
+        Ok(()) => {
+            let (lines, failed) = &*seen.lock().unwrap();
+            assert!(*failed, "Setup didn't report the failed app: {lines:?}");
+            lines.join("\n")
+        }
+    }
+}
+
 fn assert_helper(manifest: &Path, helper: &Path, expected: &[u8]) {
     assert_eq!(fs::read(helper).unwrap(), expected, "{}", helper.display());
     assert_eq!(
@@ -701,9 +728,7 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
 
     for digest in [None, Some("11")] {
         let invalid = release(guard.path(), &marker, "0.1.0", digest, true);
-        assert!(setup(&paths, invalid.clone())
-            .unwrap_err()
-            .contains("executable_sha256"));
+        assert!(setup_app_failure(&paths, invalid.clone()).contains("executable_sha256"));
         assert!(!app.exists() && !page_view.exists() && !pdf.exists());
         assert!(!paths.launcher_path().exists());
         assert!(!icon.exists());
@@ -711,9 +736,7 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
         fs::create_dir_all(app.parent().unwrap()).unwrap();
         fs::write(&app, test_app(&marker, "0.1.0")).unwrap();
         fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(setup(&paths, invalid)
-            .unwrap_err()
-            .contains("executable_sha256"));
+        assert!(setup_app_failure(&paths, invalid).contains("executable_sha256"));
         assert_eq!(fs::read(&app).unwrap(), test_app(&marker, "0.1.0"));
         assert!(!page_view.exists() && !pdf.exists() && !manifest.exists());
         fs::remove_file(&app).unwrap();
@@ -721,7 +744,7 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
 
     for stage in ["placement", "swap", "commit"] {
         FAULT.set(Some(stage));
-        let error = setup(&paths, v1.clone()).unwrap_err();
+        let error = setup_app_failure(&paths, v1.clone());
         FAULT.set(None);
         assert!(
             error.contains(&format!("injected desktop failure at {stage}")),
@@ -976,7 +999,7 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     inventory.commit_transaction(&mut recovery).unwrap();
     assert!(!app.exists() && !page_view.exists());
     assert_eq!(fs::read(&pdf).unwrap(), b"unowned PDF helper");
-    assert!(setup(&paths, v2).unwrap_err().contains(&refusal));
+    assert!(setup_app_failure(&paths, v2).contains(&refusal));
     assert!(!app.exists() && !page_view.exists());
     assert_eq!(fs::read(&pdf).unwrap(), b"unowned PDF helper");
     assert!(!marker.exists(), "setup or upgrade ran the app");

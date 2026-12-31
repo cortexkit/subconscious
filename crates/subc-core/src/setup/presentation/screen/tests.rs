@@ -563,6 +563,44 @@ fn a_command_to_copy_stands_whole_in_the_terminal_and_not_on_the_page() {
 }
 
 #[test]
+fn setup_summary_counts_healthy_parts_after_a_rolled_back_install() {
+    let scratch = ScratchDir::new("setup-screen-part-not-installed");
+    let mut renderer = renderer(&scratch, false);
+    started(&mut renderer, false);
+    let sentence = "Browser and Computer Use isn't installed. Run `ck setup` to try again.";
+    for (component, state) in [
+        (
+            Component::Core,
+            PartState::Done {
+                result: "installed".into(),
+            },
+        ),
+        (
+            Component::Broca,
+            PartState::Done {
+                result: "installed".into(),
+            },
+        ),
+        (
+            Component::Cerebellum,
+            PartState::InstallFailed {
+                kept: false,
+                sentence: sentence.into(),
+            },
+        ),
+    ] {
+        renderer.handle(SetupEvent::Part { component, state });
+    }
+    renderer.handle(SetupEvent::Summary {
+        settings_path: PathBuf::from("/settings/subc.jsonc"),
+    });
+    assert!(!renderer.summary_incomplete());
+    let lines = renderer.closing_lines(true);
+    assert_eq!(lines[0], "Done. 2 of 3 parts are installed and healthy.");
+    assert!(lines.iter().any(|line| line == sentence));
+}
+
+#[test]
 fn the_summary_names_each_limited_and_failed_part_and_stays_in_the_terminal() {
     let scratch = ScratchDir::new("setup-screen-summary");
     let mut renderer = renderer(&scratch, false);

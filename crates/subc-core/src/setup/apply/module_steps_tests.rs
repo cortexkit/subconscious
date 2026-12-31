@@ -947,7 +947,7 @@ const HEALTHY_CK: &[u8] =
 
 #[cfg(unix)]
 #[test]
-fn failing_cerebellum_grant_undoes_its_component_but_keeps_committed_broca() {
+fn setup_failing_grant_undoes_only_its_part_and_installs_the_next_one() {
     use crate::setup::{
         components::{component_binaries, host_alpha_target},
         release_index::{fixture_component, IndexAsset, ReleaseIndex},
@@ -996,7 +996,8 @@ fn failing_cerebellum_grant_undoes_its_component_but_keeps_committed_broca() {
     // macOS also ships its native-messaging host), so the index publishes
     // exactly that set for the host's target.
     let target = host_alpha_target();
-    for component in [Component::Broca, Component::Cerebellum] {
+    let installs = [Component::Broca, Component::Cerebellum, Component::Engram];
+    for component in installs {
         index.components.insert(
             component.label().into(),
             fixture_component(
@@ -1014,7 +1015,7 @@ fn failing_cerebellum_grant_undoes_its_component_but_keeps_committed_broca() {
     }
     backend.artifacts = ReleaseArtifactSource::from_index(index, target);
     let mut operations = Vec::new();
-    for component in [Component::Broca, Component::Cerebellum] {
+    for component in installs {
         operations.extend([
             SetupOperation::InstallComponent { component },
             SetupOperation::ConfigureComponent { component },
@@ -1025,7 +1026,9 @@ fn failing_cerebellum_grant_undoes_its_component_but_keeps_committed_broca() {
                 observation: "adopts intent".into(),
             });
         }
-        operations.push(SetupOperation::GrantComponentVault { component });
+        if component != Component::Engram {
+            operations.push(SetupOperation::GrantComponentVault { component });
+        }
     }
     const KEY_LIST: &str =
         r#"{"v":1,"credentials":[{"id":"opaque:broca-deployment:42","state":"active"}]}"#;
@@ -1044,15 +1047,15 @@ fn failing_cerebellum_grant_undoes_its_component_but_keeps_committed_broca() {
     let plan = SetupPlan {
         operations,
         outcomes: Vec::new(),
-        validation: vec![Component::Broca, Component::Cerebellum],
+        validation: installs.to_vec(),
         permission_repair: false,
     };
-    let error = backend.execute_transactions(&plan, false).unwrap_err();
-    assert!(
-        error.contains("reserved:cerebellum, category, browser-session, deposit"),
-        "{error}"
-    );
-    assert!(error.ends_with("ck setup --with broca"), "{error}");
+    // The failed grant should still take back the program, ownership and
+    // settings, but it no longer refuses the whole plan or tells the person
+    // to select a smaller set on a second run.
+    backend.execute_transactions(&plan, false).unwrap();
+    assert!(backend.part_install_failed(Component::Cerebellum));
+    assert!(backend.paths.binary_home.join("ck-engram").is_file());
     assert!(!broca_file.exists());
     assert!(!backend.inventory.owns_path("settings-receipt", &broca_file));
     assert!(!backend.inventory.owns_path("broca-key-intent", &broca_file));
@@ -1064,7 +1067,9 @@ fn failing_cerebellum_grant_undoes_its_component_but_keeps_committed_broca() {
     assert!(!components::owned_binary_paths(&backend.inventory).contains(&cerebellum));
     let config = fs::read_to_string(&backend.paths.config_path).unwrap();
     assert!(
-        config.contains("ck-broca") && !config.contains("ck-cerebellum"),
+        config.contains("ck-broca")
+            && !config.contains("ck-cerebellum")
+            && config.contains("ck-engram"),
         "{config}"
     );
 }

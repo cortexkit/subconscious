@@ -101,18 +101,21 @@ fn setup_with_nothing_else_to_do_saves_the_proxy_too() {
 }
 
 #[test]
-fn a_setup_that_fails_leaves_no_proxy_behind() {
-    let rig = Rig::new("setup-fails-with-proxy", false);
-    let (went_well, said) = rig.setup(ADD, &[("HTTPS_PROXY", PROXY)]);
-    assert!(!went_well, "{said}");
-    assert!(!said.contains(SAID), "{said}");
-    assert!(!rig.settings().exists());
-
+fn setup_saves_the_proxy_even_when_an_optional_part_fails() {
+    let rig = Rig::new("setup-optional-failure-with-proxy", false);
     let mine = "{\n  // Mine.\n  \"question_details\": true\n}\n";
     fs::write(rig.settings(), mine).unwrap();
     let (went_well, said) = rig.setup(ADD, &[("HTTPS_PROXY", PROXY)]);
-    assert!(!went_well, "{said}");
-    assert_eq!(fs::read_to_string(rig.settings()).unwrap(), mine);
+    assert!(went_well, "{said}");
+    assert!(
+        said.contains("Context and Memory Manager isn't installed."),
+        "{said}"
+    );
+    assert!(said.contains(SAID), "{said}");
+    assert_eq!(rig.proxy()["address"], PROXY);
+    assert!(fs::read_to_string(rig.settings())
+        .unwrap()
+        .contains("// Mine."));
 }
 
 #[test]

@@ -371,6 +371,7 @@ impl<W: Write> TerminalRenderer<W> {
             }
             PartState::Done { .. }
             | PartState::InstalledWithProblem { .. }
+            | PartState::InstallFailed { .. }
             | PartState::Skipped { .. }
             | PartState::Limited { .. }
             | PartState::Failed { .. } => self.current_part = None,
@@ -380,6 +381,7 @@ impl<W: Write> TerminalRenderer<W> {
             state,
             PartState::Done { .. }
                 | PartState::InstalledWithProblem { .. }
+                | PartState::InstallFailed { .. }
                 | PartState::Skipped { .. }
                 | PartState::Limited { .. }
                 | PartState::Failed { .. }
@@ -473,7 +475,11 @@ impl<W: Write> TerminalRenderer<W> {
                 writeln!(self.out, "{line}")?;
                 self.epilogue.push(line);
             }
-            if let Some(PartState::InstalledWithProblem { sentence, .. }) = state {
+            if let Some(
+                PartState::InstalledWithProblem { sentence, .. }
+                | PartState::InstallFailed { sentence, .. },
+            ) = state
+            {
                 writeln!(self.out, "{sentence}")?;
                 self.epilogue.push(sentence.clone());
             }
@@ -966,6 +972,15 @@ pub(super) fn plain_part_line(
         }
         PartState::Done { result } => (mark("ok"), result.clone()),
         PartState::InstalledWithProblem { .. } => (mark("!"), "installed".into()),
+        PartState::InstallFailed { kept, .. } => (
+            mark("x"),
+            if *kept {
+                "repair failed"
+            } else {
+                "not installed"
+            }
+            .into(),
+        ),
         PartState::Skipped { reason, .. } => (mark("-"), reason.clone()),
         PartState::Limited { reason } => (mark("!"), reason.clone()),
         PartState::Failed { reason } => (mark("x"), reason.clone()),

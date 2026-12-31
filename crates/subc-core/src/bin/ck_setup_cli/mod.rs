@@ -1263,8 +1263,10 @@ async fn run_setup(
         stream.set_installed_app(backend.installed_app());
     }
     app.note_answer(&mut backend);
-    let synapse = (has_synapse && !backend.part_has_health_problem(setup::Component::Synapse))
-        .then(|| backend.synapse_backend_check());
+    let synapse = (has_synapse
+        && !backend.part_install_failed(setup::Component::Synapse)
+        && !backend.part_has_health_problem(setup::Component::Synapse))
+    .then(|| backend.synapse_backend_check());
     let mut well = backend.finished_everything();
     let release_recheck =
         if !request.uninstall && !json && (stdout_terminal || stream.is_some()) && well {

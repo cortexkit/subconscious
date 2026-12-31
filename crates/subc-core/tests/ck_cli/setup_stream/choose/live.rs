@@ -318,13 +318,17 @@ fn setup_rolls_back_a_part_whose_program_fails_acceptance() {
         &[],
         None,
     )
-    .finish(1, None);
+    .finish(0, None);
     assert!(events.iter().any(|row| row["type"] == "part"
         && row["component"] == "cingulate"
         && row["state"] == "failed"));
     assert!(!bin(&fixture, "ck-cingulate").exists());
     assert!(read_json(&settings(&fixture))["modules"]["cingulate"].is_null());
-    assert_occipital_config(&fixture, false);
+    assert_eq!(
+        events.last().unwrap()["failed_parts"][0]["component"],
+        "cingulate"
+    );
+    assert_occipital_config(&fixture, true);
 }
 
 fn begin_change(

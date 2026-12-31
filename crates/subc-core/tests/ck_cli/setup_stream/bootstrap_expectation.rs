@@ -503,10 +503,10 @@ fn setup_stream_continued_first_install_records_its_samples() {
         })
     };
     let (failing, sound) = (index(false), index(true));
-    for (index, code, sample) in [
-        (&failing, 1, "continued-failed-part"),
-        (&sound, 0, "continued-first-install"),
-        (&sound, 0, "continued-app-in-place"),
+    for (index, installed, sample) in [
+        (&failing, false, "continued-failed-part"),
+        (&sound, true, "continued-first-install"),
+        (&sound, true, "continued-app-in-place"),
     ] {
         let mut command = adopted.fixture.command_from(
             Command::new(&adopted.ck),
@@ -523,10 +523,10 @@ fn setup_stream_continued_first_install_records_its_samples() {
         let question = run.question("confirm_plan");
         run.answer(&question, Some(0));
         run.input.take();
-        let events = run.finish(code, Some(sample));
+        let events = run.finish(0, Some(sample));
         let end = events.last().unwrap();
-        assert_eq!(end["installed_app"].is_object(), code == 0, "{sample}");
-        if code == 0 {
+        assert_eq!(end["installed_app"].is_object(), installed, "{sample}");
+        if installed {
             assert_installed_app_index(end, index);
         }
         assert!(events[0]["log_path"].is_string(), "{sample}");

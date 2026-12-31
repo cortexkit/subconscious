@@ -129,6 +129,7 @@ pub struct ReleaseArtifactSource {
     bootstrap_test_source: Option<bool>,
     cache_manifest: Option<PathBuf>,
     prefetched: BTreeMap<Component, BTreeMap<&'static str, FetchedCandidate>>,
+    keep_prefetched: bool,
     retry_component: Component,
     verbose: bool,
 }
@@ -151,6 +152,7 @@ impl ReleaseArtifactSource {
             bootstrap_test_source: None,
             cache_manifest: None,
             prefetched: BTreeMap::new(),
+            keep_prefetched: false,
             retry_component: Component::Core,
             verbose: false,
         }
@@ -172,6 +174,7 @@ impl ReleaseArtifactSource {
             bootstrap_test_source: None,
             cache_manifest: None,
             prefetched: BTreeMap::new(),
+            keep_prefetched: false,
             retry_component: Component::Core,
             verbose: false,
         }
@@ -593,6 +596,12 @@ impl ReleaseArtifactSource {
         }
     }
 
+    /// Settings approval stages all parts in one transaction. If a part fails,
+    /// the surviving parts can be staged again without fetching another copy.
+    pub(super) fn keep_prefetched_for_restage(&mut self, keep: bool) {
+        self.keep_prefetched = keep;
+    }
+
     pub(super) fn fetch_candidate(
         &mut self,
         component: Component,
@@ -782,7 +791,18 @@ impl ArtifactSource for ReleaseArtifactSource {
         binary: &str,
         destination: &Path,
     ) -> Result<Option<PlacementDigests>, String> {
-        let fetched = self.take_candidate(component, binary)?;
+        let owned;
+        let fetched = if self.keep_prefetched
+            && self
+                .prefetched
+                .get(&component)
+                .is_some_and(|programs| programs.contains_key(binary))
+        {
+            &self.prefetched[&component][binary]
+        } else {
+            owned = self.take_candidate(component, binary)?;
+            &owned
+        };
         // Matching the worker alone does not establish ownership of its bundle.
         if fetched
             .cuda_bundle
@@ -852,7 +872,18 @@ impl ReleaseArtifactSource {
             binary,
         )?;
         if inventory.transaction_is_open() {
-            let fetched = self.take_candidate(component, binary)?;
+            let owned;
+            let fetched = if self.keep_prefetched
+                && self
+                    .prefetched
+                    .get(&component)
+                    .is_some_and(|programs| programs.contains_key(binary))
+            {
+                &self.prefetched[&component][binary]
+            } else {
+                owned = self.take_candidate(component, binary)?;
+                &owned
+            };
             let binary_sha256 = digest_file(&fetched.candidate)?;
             super::app_bundle::check_place(destination, &fetched.candidate, binary, inventory)?;
             let transaction = inventory

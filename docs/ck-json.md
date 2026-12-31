@@ -1268,6 +1268,15 @@ there are any such parts, `end` also has `installed_with_problems`, an array
 of objects with `component`, `running`, and `sentence`. These parts don't
 change the exit code.
 
+When a part's installation fails and Setup takes its changes back, the part
+ends with `state: "failed"` and the plain sentence in `text`. Setup repeats it
+in a `summary_note`. `end.failed_parts` is present when there are such failures,
+with `component`, `kept` (whether an existing installation of the part was kept),
+and `sentence` for each one. These part failures don't change the exit code.
+If the part was already approved and only its remaining steps fail, it keeps
+its approved program and entry and is reported in `installed_with_problems`
+instead. The log still gives the exact technical cause.
+
 A `summary` can include `unlock_after_restart: true` when the kept Credential
 Vault says it needs its password after the computer restarts. An absent member
 doesn't establish whether the vault will ask. See `resume-open-points` in the

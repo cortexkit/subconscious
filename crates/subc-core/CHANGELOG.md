@@ -2,6 +2,7 @@
 
 ## 0.25.72
 
+- If a part can't be installed, Setup now installs the other parts and tells you which one to try again. It still stops when CortexKit, the Credential Vault, or the Message Bus can't be installed.
 - When Setup was interrupted and you start it again, the size it announces leaves out what is already downloaded.
 
 ## 0.25.71

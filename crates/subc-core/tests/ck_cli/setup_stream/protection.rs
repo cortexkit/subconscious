@@ -260,6 +260,78 @@ fn setup_stream_enables_protection_with_a_standard_part_that_is_down() {
 }
 
 #[test]
+fn setup_stream_enables_protection_after_a_failed_install_and_retries_only_the_missing_part() {
+    let fixture = installed("setup-missing-part-protection-retry");
+    let mc = fixture_archive(fixture._root.path(), "ck-mc", "ck-mc-alpha.22464bf2", 0);
+    let browser = fixture_archive(fixture._root.path(), "ck-occipital", "1.0.0", 0);
+    let release = |damaged: bool| {
+        serve_signed_index(|base| {
+            let (mut index, mut assets) = setup_index(base, Some(&mc));
+            if damaged {
+                index["components"]["mc"]["assets"][host_target()]["ck-mc"]["sha256"] =
+                    json!("0".repeat(64));
+            }
+            index["components"]["occipital"] = index_component(
+                "v1.0.0",
+                Some("1.0.0"),
+                &host_target(),
+                [(
+                    "ck-occipital",
+                    fixture_asset(
+                        format!("{base}/ck-occipital.zip"),
+                        sha256_hex(&browser),
+                        browser.len() as u64,
+                        Some("1.0.0"),
+                    ),
+                )],
+            );
+            assets.insert("/ck-occipital.zip".into(), browser.clone());
+            (index, assets)
+        })
+    };
+    let service = service(Ok(()), false);
+    for (damaged, sample) in [(true, Some("protection-missing-part")), (false, None)] {
+        let index = release(damaged);
+        let mut command = stream_command(
+            &fixture,
+            &index,
+            &[
+                "setup",
+                "--with",
+                "mc,occipital",
+                "--stream",
+                "--add-computer",
+            ],
+        );
+        command
+            .env("SUBC_CONNECTION_FILE", &service.connection)
+            .env("CK_TEST_OPERATOR_PROMPT", "ready")
+            .env_remove("CK_TEST_SERVICE_WAIT_MS");
+        let mut run = SetupRun::new(&mut command);
+        let question = run.question("confirm_plan");
+        run.answer(&question, Some(0));
+        let events = run.finish(0, sample);
+        let summary = events
+            .iter()
+            .find(|line| line["type"] == "summary")
+            .unwrap();
+        assert_eq!(summary["settings_protection"], json!({"state":"on"}));
+        assert_eq!(events.last().unwrap()["failed_parts"].is_array(), damaged);
+        assert_eq!(downloads(&index, "/ck-mc.zip"), if damaged { 2 } else { 1 });
+        assert_eq!(downloads(&index, "/ck-occipital.zip"), usize::from(damaged));
+        assert!(manifest_rows(&fixture, "managed-binary")
+            .iter()
+            .any(|row| row["component"] == "occipital"));
+        assert_eq!(
+            manifest_rows(&fixture, "managed-binary")
+                .iter()
+                .any(|row| row["component"] == "mc"),
+            !damaged
+        );
+    }
+}
+
+#[test]
 fn setup_stream_says_at_its_end_that_settings_protection_is_on() {
     let (summary, requests) = run("protection-on", "ready", Ok(()));
     assert_eq!(summary["settings_protection"], json!({"state": "on"}));

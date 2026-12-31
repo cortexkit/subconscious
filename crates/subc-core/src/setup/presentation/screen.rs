@@ -209,6 +209,7 @@ pub struct ScreenRenderer {
     /// Lines only the screen shows, such as an error the caller prints
     /// itself once the screen is gone.
     screen_only: Vec<String>,
+    follow_up_progress: Vec<String>,
     prompt: Option<String>,
     /// Detailed lines kept for `--verbose`, printed after the screen closes.
     details: Vec<String>,
@@ -239,6 +240,7 @@ impl ScreenRenderer {
             unfinished: false,
             health_unknown: false,
             screen_only: Vec::new(),
+            follow_up_progress: Vec::new(),
             prompt: None,
             details: Vec::new(),
             finished: None,
@@ -464,6 +466,7 @@ impl ScreenRenderer {
             .messages
             .iter()
             .chain(&self.screen_only)
+            .chain(&self.follow_up_progress)
             .cloned()
             .collect();
         view.prompt = self.prompt.clone();
@@ -798,6 +801,17 @@ impl ScreenSession {
     /// Asks on the screen, reporting a closed screen separately from dismissal.
     pub fn try_ask(&self, question: Question) -> io::Result<Option<usize>> {
         self.shared.screen.try_ask(question)
+    }
+
+    /// Asks a question for which any number of rows may be selected.
+    pub fn ask_checklist(&self, checklist: ck_ui::setup::Checklist) -> Option<Vec<usize>> {
+        self.shared.screen.ask_checklist(checklist)
+    }
+
+    /// Shows progress without filling the log with each progress update.
+    pub fn follow_up_progress(&self, lines: Vec<String>) {
+        self.shared
+            .show(|renderer| renderer.follow_up_progress = lines);
     }
 
     pub fn check(&self) -> Result<(), String> {

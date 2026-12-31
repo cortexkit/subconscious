@@ -98,7 +98,7 @@ impl UseFile {
         self
     }
 
-    fn own_apps_only(&self) -> bool {
+    pub(super) fn own_apps_only(&self) -> bool {
         self.0.get("alfonso") == Some(&Value::Bool(false))
             && self.0.get("own_apps") == Some(&Value::Bool(true))
     }

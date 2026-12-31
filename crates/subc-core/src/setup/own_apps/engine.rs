@@ -11,6 +11,10 @@ use super::{
 const REPLY: Duration = Duration::from_secs(10);
 const MODEL_LIMIT: Duration = Duration::from_secs(60 * 60);
 
+/// Approximate download for the two Qwen models on CUDA; the engine's
+/// selection and the actual download size can differ by backend.
+pub const MODEL_PAIR_ESTIMATED_BYTES: u64 = 2_400_000_000;
+
 #[derive(Clone)]
 pub(super) struct Model {
     id: &'static str,
@@ -117,11 +121,8 @@ pub(super) async fn download(
                         });
                     }
                     Some("failed" | "cancelled") => {
-                        return Err(Refusal::with_code(
-                            state["error"]["code"]
-                                .as_str()
-                                .unwrap_or("model_download_failed"),
-                        ));
+                        return Err(Refusal::from_wire(&state["error"])
+                            .with_part("synapse", "model.status"));
                     }
                     _ => return Err(unreadable()),
                 }

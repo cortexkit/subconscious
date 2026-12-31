@@ -4,7 +4,7 @@ use ck_ui::setup::Question;
 use subc_core::setup::{
     self,
     installation_use::{UseFor, OWN_APPS_OFFERED},
-    presentation::{self, SetupSession, StreamQuestion},
+    presentation::{SetupSession, StreamQuestion},
     Component, SetupBackend, SetupRequest,
 };
 
@@ -97,18 +97,37 @@ fn use_question(
     }
 }
 
-fn search_question(bytes: u64) -> Question {
-    let size = presentation::rough_size(bytes);
-    let mut question = Question::new(
-        "Search by meaning",
-        &[],
-        &[
-            &format!("Install the Local AI Engine ({size})"),
-            "Search for exact words",
-        ],
-    );
-    question.selected = 1;
-    question
+fn search_question(bytes: u64, small_model: bool) -> (Question, [bool; 2]) {
+    let mb = bytes
+        .saturating_add(setup::own_apps::MODEL_PAIR_ESTIMATED_BYTES)
+        .div_ceil(1_000_000);
+    let engine = format!("Install the Local AI Engine ({mb} MB)");
+    let better = vec!["Better results, and other languages than English.".into()];
+    let mut body = vec!["Finds code by what it does, not only by its exact words. Everything runs on this computer."];
+    let (labels, details, answers) = if small_model {
+        body.push("Your plugin has this already.");
+        (
+            ["Keep it as it is", engine.as_str()],
+            vec![
+                vec!["A small model, best with English text. No download.".into()],
+                better,
+            ],
+            [false, true],
+        )
+    } else {
+        (
+            [engine.as_str(), "Use a small model"],
+            vec![
+                better,
+                vec!["Best with English text. About 110 MB, loaded with the first search.".into()],
+            ],
+            [true, false],
+        )
+    };
+    (
+        Question::paragraphs("Search by meaning", &body, &labels).with_choice_details(details),
+        answers,
+    )
 }
 
 fn ask(
@@ -182,17 +201,16 @@ pub(super) fn prepare(
             && may_ask
             && !request.dry_run
         {
-            if let Some(bytes) = backend.install_download_bytes(Component::Synapse) {
-                let Some(picked) = ask(
-                    backend,
-                    session,
-                    search_question(bytes),
-                    "search_by_meaning",
-                )?
-                else {
+            if backend.engine_known_unusable() {
+                *choice = std::mem::take(choice).with_search(false);
+                parts = backend.installation_parts(Some(choice));
+            } else if let Some(bytes) = backend.install_download_bytes(Component::Synapse) {
+                let (question, answers) =
+                    search_question(bytes, setup::own_apps::legacy_small_model());
+                let Some(picked) = ask(backend, session, question, "search_by_meaning")? else {
                     return Ok(false);
                 };
-                *choice = std::mem::take(choice).with_search(picked == 0);
+                *choice = std::mem::take(choice).with_search(answers[picked]);
                 parts = backend.installation_parts(Some(choice));
             }
         }
@@ -206,7 +224,7 @@ pub(super) fn prepare(
     Ok(true)
 }
 
-pub(super) fn small(request: &SetupRequest) -> bool {
+pub(in super::super) fn small(request: &SetupRequest) -> bool {
     request
         .installation_parts
         .as_ref()
@@ -218,6 +236,28 @@ mod tests {
     use super::*;
     use cortexkit_test_support::ScratchDir;
     use std::{ffi::OsString, fs};
+
+    #[test]
+    fn setup_use_search_choice_includes_the_rounded_two_model_download() {
+        let (new, answers) = search_question(80_000_000, false);
+        assert_eq!(
+            new.choices,
+            ["Install the Local AI Engine (2480 MB)", "Use a small model"]
+        );
+        assert!(answers[new.selected]);
+        assert_eq!(
+            new.choice_detail(1),
+            ["Best with English text. About 110 MB, loaded with the first search."]
+        );
+
+        let (old, answers) = search_question(80_000_000, true);
+        assert_eq!(
+            old.choices,
+            ["Keep it as it is", "Install the Local AI Engine (2480 MB)"]
+        );
+        assert_eq!(old.body.last().unwrap(), "Your plugin has this already.");
+        assert!(!answers[old.selected]);
+    }
 
     #[test]
     fn setup_use_asks_only_with_an_app_and_alfonso_setup_defaults_to_not_now() {

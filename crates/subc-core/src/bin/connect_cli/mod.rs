@@ -214,6 +214,11 @@ pub(super) async fn run(
             if outcome.state == "disconnected" {
                 outcome.notices = ui.take_notices();
             }
+            if outcome.exit_code != 0 {
+                if let Some(path) = wire.log_path() {
+                    outcome.sentence.push_str(&format!(" Details: {}", path.display()));
+                }
+            }
             return json_output
                 .completion(&outcome, outcome.exit_code, || outcome.sentence.clone());
         }
@@ -339,6 +344,7 @@ pub(super) async fn after_setup(
         stream.defer_stop_for_choice();
     }
     session.freeze();
+    let own_apps_only = super::ck_setup_cli::installation_use::small(request);
     let ui = ui::Ui::new(Some(session), terminal, false);
     let mut wire = transport::Connection::open(connection)
         .await
@@ -348,6 +354,7 @@ pub(super) async fn after_setup(
         yes: request.yes,
         search: use_file
             .and_then(|file| file.search_by_meaning())
+            .or(own_apps_only.then_some(false))
             .map(|yes| {
                 if yes {
                     own_apps::Search::LocalEngine
@@ -358,9 +365,17 @@ pub(super) async fn after_setup(
         wait_minutes: 10,
         from_setup: true,
     };
-    let outcome = own_apps::connect(&root, options, &mut wire, &ui, ui.interrupt())
-        .await
-        .map_err(setup_error)?;
+    let outcome = match own_apps::connect(&root, options, &mut wire, &ui, ui.interrupt()).await {
+        Ok(outcome) => outcome,
+        Err(error) if error.code == "connect_parts_too_old" => {
+            if let Some(stream) = session.stream() {
+                stream.forward_error(&error.code, &error.sentence, true, None);
+                return Err(CkError::RenderedExit { exit_code: 4 });
+            }
+            return Err(setup_error(error));
+        }
+        Err(error) => return Err(setup_error(error)),
+    };
     if let Some(stream) = session.stream() {
         if outcome.exit_code != 0 && outcome.exit_code != 130 {
             stream.forward_error(
@@ -372,6 +387,9 @@ pub(super) async fn after_setup(
         } else {
             stream.important(&outcome.sentence);
         }
+    } else if let Some(screen) = session.screen() {
+        screen.follow_up_progress(Vec::new());
+        screen.important(&outcome.sentence);
     } else {
         println!("{}", outcome.sentence);
     }

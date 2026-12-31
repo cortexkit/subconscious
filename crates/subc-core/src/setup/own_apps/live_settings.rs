@@ -38,6 +38,7 @@ pub(super) struct Live<'a, T, P> {
     pub(super) config: &'a Path,
     pub(super) ui: &'a P,
     pub(super) yes: bool,
+    pub(super) setup_search: bool,
     pub(super) key_left_in: Option<String>,
     pub(super) missing_keys: BTreeSet<String>,
     pub(super) projects_left: Vec<String>,
@@ -54,6 +55,10 @@ struct Work {
 }
 
 impl<T: Transport, P> OwnAppsParts for Live<'_, T, P> {
+    fn note_failure(&mut self, step: super::journal::Step, error: &Refusal) {
+        self.wire.note_failure(step, error);
+    }
+
     async fn call(
         &mut self,
         module: &str,
@@ -487,17 +492,11 @@ impl<T: Transport, P: Presentation> Live<'_, T, P> {
     }
 
     fn file(&self, module: &str, alternate: bool) -> PathBuf {
-        let suffix = if alternate { "module.jsonc" } else { "jsonc" };
-        self.config.join(format!("{module}.{suffix}"))
+        settings_file(self.config, module, alternate)
     }
 
     fn current_file(&self, module: &str) -> Result<PathBuf, Refusal> {
-        let alternate = self.file(module, true);
-        Ok(if FileEdit::read(&alternate)?.is_some() {
-            alternate
-        } else {
-            self.file(module, false)
-        })
+        current_file(self.config, module)
     }
 
     fn unreadable_notice(&self, old: &OldSettings) -> Result<(), Refusal> {
@@ -544,16 +543,7 @@ impl<T: Transport, P: Presentation> Live<'_, T, P> {
             _ => ProjectChoices::default(),
         };
         self.projects_left = project_choices.left;
-        let search = if matches!(plan.search, Search::LocalEngine) {
-            if let Some(models) = engine::pair(&mut self.wire).await? {
-                engine::download(&mut self.wire, self.ui, models).await?;
-                Search::LocalEngine
-            } else {
-                Search::SmallModel
-            }
-        } else {
-            plan.search
-        };
+        let search = self.prepare_search(plan.search).await?;
         if let Some(old) = &old {
             if !old.report.is_null() {
                 let profiles = plan
@@ -665,6 +655,17 @@ impl<T: Transport, P: Presentation> Live<'_, T, P> {
                     })?,
                 );
             }
+        } else if self.setup_search && matches!(search, Search::SmallModel) {
+            let current = self.current_file(AFT)?;
+            let alternate = current == self.file(AFT, true);
+            add(
+                &mut files,
+                AFT,
+                alternate,
+                FileEdit::setting(current, "semantic", |previous| {
+                    search_setting(previous, search)
+                })?,
+            );
         }
         if !context_keys.is_empty() && key_left_in.is_none() {
             key_left_in = Some(self.file(CONTEXT, false));
@@ -681,6 +682,32 @@ impl<T: Transport, P: Presentation> Live<'_, T, P> {
             key_left_in,
             missing_keys: BTreeSet::new(),
         })
+    }
+
+    async fn prepare_search(&mut self, search: Search) -> Result<Search, Refusal> {
+        if !matches!(search, Search::LocalEngine) {
+            return Ok(search);
+        }
+        let result = match engine::pair(&mut self.wire).await {
+            Ok(Some(models)) => engine::download(&mut self.wire, self.ui, models).await,
+            Ok(None) => {
+                if self.setup_search {
+                    pages::notice(self.ui, "This computer can't run the Local AI Engine. Search by meaning uses the small model instead.");
+                }
+                return Ok(Search::SmallModel);
+            }
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(()) => Ok(Search::LocalEngine),
+            Err(error) if self.setup_search => {
+                self.wire
+                    .note_failure(super::journal::Step::Settings, &error);
+                pages::notice(self.ui, "The model for the Local AI Engine couldn't be downloaded. Search by meaning uses the small model for now.");
+                Ok(Search::SmallModel)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     async fn deposit(&self, work: &mut Work) -> Result<(), Refusal> {
@@ -747,6 +774,42 @@ fn add(files: &mut Vec<ModuleEdit>, module: &str, alternate: bool, edit: Option<
             edit,
         });
     }
+}
+
+fn settings_file(config: &Path, module: &str, alternate: bool) -> PathBuf {
+    let suffix = if alternate { "module.jsonc" } else { "jsonc" };
+    config.join(format!("{module}.{suffix}"))
+}
+
+fn current_file(config: &Path, module: &str) -> Result<PathBuf, Refusal> {
+    let alternate = settings_file(config, module, true);
+    Ok(if FileEdit::read(&alternate)?.is_some() {
+        alternate
+    } else {
+        settings_file(config, module, false)
+    })
+}
+
+/// Checks the configured old plugin, not just whether its default model is small.
+pub fn legacy_small_model() -> bool {
+    let Some(home) = crate::mcp_apps::user_home() else {
+        return false;
+    };
+    let has_plugin = [App::OpenCode, App::Pi].into_iter().any(|app| {
+        let Ok(path) = super::entries::settings_file(app, &home, |name| std::env::var_os(name))
+        else {
+            return false;
+        };
+        let Ok(Some(bytes)) = super::entries::read(&path) else {
+            return false;
+        };
+        super::entries::inspect(Some(&bytes), app, "").is_ok_and(|(parts, _)| parts.aft)
+    });
+    let config = subc_daemon::daemon_config::default_config_home().join("cortexkit");
+    has_plugin
+        && current_file(&config, AFT)
+            .and_then(|path| read_doc(&path))
+            .is_ok_and(|doc| aft_has_small_model(&doc))
 }
 
 fn read_doc(path: &Path) -> Result<Value, Refusal> {

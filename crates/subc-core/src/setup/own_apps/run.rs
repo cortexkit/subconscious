@@ -47,6 +47,33 @@ pub fn needs_resume(root: &Path) -> Result<bool, Refusal> {
     Ok(journal.active.is_some() || journal.back.is_some())
 }
 
+/// A stopped connection is separate from the installation. Upgrade only reads
+/// this journal; the next `ck connect` still owns the move and can continue it.
+pub fn pending_move_notices(root: &Path) -> Vec<&'static str> {
+    offered()
+        .ok()
+        .and_then(|()| Journal::read(root).ok())
+        .and_then(|journal| journal.active)
+        .into_iter()
+        .flat_map(|active| {
+            let work = super::journal::directory(root)
+                .join(active.id)
+                .join("work.json");
+            // Setup discovers its apps instead of naming them on the command line.
+            super::driver::load::<super::driver::Work>(&work)
+                .ok()
+                .flatten()
+                .map_or(active.requested, |work| {
+                    work.targets.into_iter().map(|target| target.app).collect()
+                })
+        })
+        .map(|app| match app {
+            App::OpenCode => "OpenCode isn't connected yet. Run ck connect opencode to go on.",
+            App::Pi => "Pi isn't connected yet. Run ck connect pi to go on.",
+        })
+        .collect()
+}
+
 pub(super) fn lock_error(err: LockError) -> Refusal {
     match err {
         LockError::Busy(_) => Refusal::new(
@@ -103,6 +130,7 @@ pub(super) async fn connect_in(
         )
         .await;
     }
+    super::preflight::check(wire, options.search).await?;
     super::back::retry_notices(&mut lock, &mut Parts { wire }).await?;
     if !lock.current().went_back.is_empty() {
         return Err(Refusal::new(
@@ -111,6 +139,11 @@ pub(super) async fn connect_in(
         ));
     }
     let manifest = root.join("installer-manifest.json");
+    let setup_search = options.from_setup
+        && super::super::installation_use::UseFile::read(root)
+            .ok()
+            .flatten()
+            .is_some_and(|file| file.own_apps_only());
     let mut live = Live {
         wire: Parts { wire },
         root,
@@ -118,6 +151,7 @@ pub(super) async fn connect_in(
         config,
         ui,
         yes: options.yes,
+        setup_search,
         key_left_in: None,
         missing_keys: BTreeSet::new(),
         projects_left: Vec::new(),
@@ -164,20 +198,26 @@ pub(super) async fn connect_in(
                 if let Ok(status) =
                     protocol::movement(&mut live.wire, &done.id, MoveRequest::Status).await
                 {
-                    let brought = |kind: &str| {
+                    let accounted = |kind: &str| {
                         status
                             .account
                             .as_ref()
                             .and_then(|rows| rows.iter().find(|r| r.kind == kind))
-                            .map_or(0, |row| row.brought)
                     };
                     let projects = status.projects.map_or(0, |row| row.done);
-                    let chats = brought("chat");
-                    let memory = brought("memory");
+                    let chats = accounted("chat").map_or(0, |row| row.brought);
+                    let memory = accounted("memory").map_or(0, |row| row.brought);
                     pages::notice(
                         ui,
                         format!("Moved: {projects} projects, {chats} chats, {memory} memories."),
                     );
+                    let left = accounted("chat").map_or_else(
+                        || status.chats.and_then(|row| row.left).unwrap_or(0),
+                        |row| row.left,
+                    );
+                    if left > 0 && ui.show_chat_report() {
+                        show_unmoved_chats(&mut live.wire, ui, &done.id, &apps).await;
+                    }
                 }
             }
             if let Some(path) = &live.key_left_in {
@@ -221,7 +261,8 @@ pub(super) async fn connect_in(
                 } else {
                     4
                 };
-                Connect::new("rolled_back", exit, Some(error.code), error.sentence, step)
+                let sentence = failure_sentence(&error, true);
+                Connect::new("rolled_back", exit, Some(error.code), sentence, step)
             }
             None => Connect::new(
                 "rolled_back",
@@ -258,7 +299,8 @@ pub(super) async fn connect_in(
             )
         }
         Outcome::Pending(error) => {
-            Connect::new("pending", 4, Some(error.code), error.sentence, step)
+            let sentence = failure_sentence(&error, false);
+            Connect::new("pending", 4, Some(error.code), sentence, step)
         }
         Outcome::JournalWriteFailed => return Err(recovery_error()),
     };
@@ -266,6 +308,61 @@ pub(super) async fn connect_in(
     result.missing_keys = live.missing_keys;
     result.projects_left = live.projects_left;
     Ok(result)
+}
+
+async fn show_unmoved_chats(
+    parts: &mut impl protocol::OwnAppsParts,
+    ui: &impl Presentation,
+    id: &str,
+    apps: &str,
+) {
+    let mut cursor = None;
+    let mut chats = Vec::new();
+    let mut count = 0u64;
+    for _ in 0..10_000 {
+        let Ok(page) = protocol::report(parts, id, cursor.clone()).await else {
+            return;
+        };
+        for row in page.left {
+            if let Some(line) = row.missed_chat() {
+                count = count.saturating_add(row.count);
+                chats.push(line);
+            }
+        }
+        if page.next.is_none() {
+            if count > 0 {
+                let noun = if count == 1 { "chat" } else { "chats" };
+                pages::notice(ui, format!("{count} {noun} of {apps} couldn't be moved."));
+                for line in chats {
+                    pages::notice(ui, line);
+                }
+            }
+            return;
+        }
+        if page.next == cursor {
+            return;
+        }
+        cursor = page.next;
+    }
+}
+
+fn failure_sentence(error: &Refusal, rolled_back: bool) -> String {
+    let Some(part) = error
+        .part
+        .as_ref()
+        .and_then(|(module, _)| crate::setup::Component::module_display_name(module))
+    else {
+        return error.sentence.clone();
+    };
+    let mut sentence = if error.sentence == "CortexKit couldn't complete this step." {
+        format!("{part} couldn't complete this step.")
+    } else {
+        format!("{part}: {}", error.sentence)
+    };
+    if rolled_back {
+        sentence.push_str(" Your apps still use their old plugins. Nothing was lost.");
+    }
+    sentence
 }
 
 impl Connect {

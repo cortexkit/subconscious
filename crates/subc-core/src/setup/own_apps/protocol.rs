@@ -60,6 +60,7 @@ pub struct Refusal {
     pub sentence: String,
     /// What was found, for the setup log. The person reads only the sentence.
     pub(super) found: Option<&'static str>,
+    pub(super) part: Option<(String, String)>,
 }
 
 impl Refusal {
@@ -68,6 +69,7 @@ impl Refusal {
             code: code.into(),
             sentence: sentence.into(),
             found: None,
+            part: None,
         }
     }
 
@@ -109,10 +111,30 @@ impl Refusal {
         self.code == "connect_outcome_unknown"
     }
 
-    fn from_wire(value: &Value) -> Self {
-        value["code"]
+    pub(super) fn from_wire(value: &Value) -> Self {
+        let error = value["code"]
             .as_str()
-            .map_or_else(Self::unreadable, Self::with_code)
+            .map_or_else(Self::unreadable, Self::with_code);
+        error.with_reported_sentence(value["message"].as_str())
+    }
+
+    pub(super) fn with_part(mut self, module: &str, operation: &str) -> Self {
+        self.part = Some((module.into(), operation.into()));
+        self
+    }
+
+    pub(super) fn with_reported_sentence(mut self, sentence: Option<&str>) -> Self {
+        // A part may return a technical token or traceback instead of a
+        // sentence. Keep those out of the terminal and show the usual refusal.
+        if let Some(sentence) = sentence.map(str::trim).filter(|line| {
+            line.len() <= 400
+                && line.contains(' ')
+                && line.ends_with(['.', '!', '?'])
+                && !line.chars().any(char::is_control)
+        }) {
+            self.sentence = crate::terminal_text::one_line(sentence);
+        }
+        self
     }
 }
 
@@ -250,6 +272,8 @@ pub(super) struct Movement {
 pub(super) struct Progress {
     pub(super) done: u64,
     pub(super) total: u64,
+    #[serde(default, skip_serializing)]
+    pub(super) left: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -277,13 +301,15 @@ impl Movement {
             return Err(Refusal::new(
                 "account_open",
                 "Some items were neither moved nor left behind for a known reason.",
-            ));
+            )
+            .with_part(CONTEXT, "app_move.status"));
         }
         if self.state == MoveState::Failed {
             return Err(self
                 .problem
                 .as_ref()
-                .map_or_else(Refusal::unreadable, Refusal::from_wire));
+                .map_or_else(Refusal::unreadable, Refusal::from_wire)
+                .with_part(CONTEXT, "app_move.status"));
         }
         Ok(())
     }
@@ -318,6 +344,8 @@ impl MoveRequest<'_> {
 /// Only this boundary knows how to send a request to another part. The caller
 /// decides which failures can be retried after reading durable state.
 pub(super) trait OwnAppsParts {
+    fn note_failure(&mut self, _step: super::journal::Step, _error: &Refusal) {}
+
     async fn call(
         &mut self,
         module: &str,
@@ -401,7 +429,8 @@ pub(super) async fn check_app(
                 .as_deref()
                 .filter(|message| !message.is_empty())
                 .unwrap_or(fallback),
-        ))
+        )
+        .with_part(HARNESSES, "personal.check_app"))
     }
 }
 
@@ -414,18 +443,20 @@ pub(super) async fn movement(
     let response = parts.call(CONTEXT, method, params, REPLY).await?;
     let writes = !matches!(request, MoveRequest::Status);
     let reply: MoveReply = if writes {
-        decode_write(response)?
+        decode_write(response)
     } else {
-        decode(response)?
-    };
+        decode(response)
+    }
+    .map_err(|error| error.with_part(CONTEXT, method))?;
     if reply.movement.move_id != id
         || (matches!(request, MoveRequest::LookAgain) && reply.movement.state != MoveState::Running)
     {
-        return Err(if writes {
+        let error = if writes {
             Refusal::unconfirmed()
         } else {
             Refusal::unreadable()
-        });
+        };
+        return Err(error.with_part(CONTEXT, method));
     }
     Ok(reply.movement)
 }
@@ -446,6 +477,28 @@ pub(super) struct ReportRow {
 }
 
 impl ReportRow {
+    pub(super) fn missed_chat(&self) -> Option<String> {
+        if self.kind != "chat" || matches!(self.reason.as_str(), "subagent" | "other_app") {
+            return None;
+        }
+        use crate::terminal_text::one_line;
+        let name = self.name.as_deref().unwrap_or("Untitled chat");
+        let folder = self
+            .folder
+            .as_deref()
+            .map_or_else(String::new, |path| format!(" ({})", one_line(path)));
+        let reason = match self.reason.as_str() {
+            "not_in_app" => "The chat wasn't found in the app.",
+            "cannot_read" => "The old chat couldn't be read.",
+            "folder_not_found" => "The chat's folder wasn't found.",
+            "no_project" => "No project was found for this chat.",
+            "not_in_chat" => "The item wasn't found in the chat.",
+            "already_there" => "A copy of this chat is already there.",
+            _ => "This chat stayed in the old data.",
+        };
+        Some(format!("{}{}: {reason}", one_line(name), folder))
+    }
+
     pub(super) fn group(&self) -> &'static str {
         if !matches!(
             self.kind.as_str(),

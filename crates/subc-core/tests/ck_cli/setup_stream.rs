@@ -438,7 +438,7 @@ fn a_fresh_terminal_setup_keeps_its_original_confirmation() {
     assert_eq!(code, 0, "{shown}");
     let (page, _) = shown.split_once("Continue? [y/N]").unwrap();
     assert!(
-        page.contains("This installs CortexKit Stack") && page.contains("will install"),
+        page.contains("This installs CortexKit:") && page.contains("will install"),
         "{page}"
     );
     assert!(
@@ -467,11 +467,12 @@ fn setup_use_stream_saves_the_small_choice_and_uses_it_on_the_next_bare_plan() {
             assert!(!question.to_string().contains("OpenCode"));
             run.answer(&question, Some(1));
             let search = run.question("search_by_meaning");
-            assert_eq!(search["selected"], 1);
+            assert_eq!(search["selected"], 0);
             assert!(search["choices"][0]["label"]
                 .as_str()
                 .unwrap()
                 .starts_with("Install the Local AI Engine ("));
+            assert_eq!(search["choices"][1]["label"], "Use a small model");
             run.answer(&search, Some(1));
         }
         let plan = run.event("plan");

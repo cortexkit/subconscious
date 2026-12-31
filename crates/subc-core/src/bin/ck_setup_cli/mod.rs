@@ -21,7 +21,7 @@ use super::{
 };
 
 mod app_offer;
-mod installation_use;
+pub(super) mod installation_use;
 pub(super) mod interaction;
 mod invocation;
 mod newer_parts;
@@ -1052,7 +1052,7 @@ async fn run_setup(
                 return Err(recovery_error(&recovery, error));
             }
         }
-        if let Some(check) = synapse {
+        if let Some(check) = synapse.filter(|_| !installation_use::small(request)) {
             synapse::offer(
                 session,
                 connection,
@@ -1074,7 +1074,9 @@ async fn run_setup(
             ..app_offer::Told::default()
         };
         app_offer::say_what_is_missing(session, connection, request, &app, told).await;
-        setup::report_engine_omission(&observed, request);
+        if !installation_use::small(request) {
+            setup::report_engine_omission(&observed, request);
+        }
         if well && !ckni {
             super::connect_cli::after_setup(
                 request,
@@ -1329,7 +1331,7 @@ async fn run_setup(
             return Err(recovery_error(&recovery, error));
         }
     }
-    if let Some(check) = synapse {
+    if let Some(check) = synapse.filter(|_| !installation_use::small(request)) {
         synapse::offer(
             session,
             connection,
@@ -1361,7 +1363,9 @@ async fn run_setup(
             "Open Alfonso from your applications menu."
         });
     }
-    setup::report_engine_omission(&observed, request);
+    if !installation_use::small(request) {
+        setup::report_engine_omission(&observed, request);
+    }
     newer_parts::say_if_newer(release_recheck).await;
     if well && !ckni {
         super::connect_cli::after_setup(

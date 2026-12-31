@@ -333,16 +333,22 @@ fn with_warning(summary: Summary) -> (SetupEvent, SetupEvent) {
 }
 
 fn vault_intro(own_apps_only: bool) -> Question {
-    let access = if own_apps_only {
-        "from this computer"
-    } else {
-        "from your phone or this computer"
-    };
+    if own_apps_only {
+        return Question::paragraphs(
+            "Your Credential Vault",
+            &[
+                "CortexKit keeps keys in one encrypted vault on this computer, for example the key of a search service.",
+                "OpenCode and Pi keep their own sign-ins, as before.",
+                "If you use Alfonso one day, your AI subscriptions and website logins go here, too.",
+            ],
+            &["Continue"],
+        );
+    }
     Question::paragraphs(
         "Your Credential Vault",
         &[
             "CortexKit keeps your AI subscriptions, API keys, website logins and other secrets in one encrypted vault on this computer. It works like a password manager, built for Fonsos.",
-            &format!("Your Fonsos use these secrets without ever seeing them. The vault gives each Fonso only what you allowed, signs in and refreshes logins for it, and signs or unlocks with keys that never leave the vault. You approve new access {access}, and the vault keeps a tamper-evident log of every change and approval."),
+            "Your Fonsos use these secrets without ever seeing them. The vault gives each Fonso only what you allowed, signs in and refreshes logins for it, and signs or unlocks with keys that never leave the vault. You approve new access from your phone or this computer, and the vault keeps a tamper-evident log of every change and approval.",
         ],
         &["Continue"],
     )

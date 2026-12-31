@@ -1526,6 +1526,16 @@ async fn apply_command(
                     run.notice(&sentence);
                 }
             }
+            if !nothing_changed {
+                if let Some(install) = setup::current_install() {
+                    for sentence in setup::own_apps::pending_move_notices(&install) {
+                        out.line(sentence);
+                        if let Some(run) = run {
+                            run.notice(sentence);
+                        }
+                    }
+                }
+            }
             finish_run(&result, recorder, undo_refused);
             // Nothing else was there to do, so this run did nothing at all.
             match app_failure {

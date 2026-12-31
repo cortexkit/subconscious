@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use ck_ui::setup::{Checklist, ChecklistRow, Question as ScreenQuestion};
 use serde_json::Value;
 use subc_core::setup::{
     own_apps::{Event, Presentation, Question, SearchKey},
@@ -79,10 +80,27 @@ impl Presentation for Ui<'_> {
                 .ok()
                 .flatten();
         }
+        if let Some(screen) = self.session.and_then(SetupSession::screen) {
+            screen.follow_up_progress(Vec::new());
+            let (question, checklist) = screen_question(question);
+            return match checklist {
+                Some(checklist) => screen.ask_checklist(checklist),
+                None => screen.ask(question).map(|answer| vec![answer]),
+            };
+        }
         tokio::task::spawn_blocking(move || terminal_question(question))
             .await
             .ok()
             .flatten()
+    }
+
+    async fn ask_move(&self, mut question: Question, apps: &[&str]) -> Option<Vec<usize>> {
+        if self.session.and_then(SetupSession::screen).is_some() {
+            question
+                .body
+                .insert(0, format!("For {} on this computer.", apps.join(" and ")));
+        }
+        self.ask(question).await
     }
 
     async fn search_key(&self, environment: &str) -> Option<SearchKey> {
@@ -91,14 +109,28 @@ impl Presentation for Ui<'_> {
         }
         let environment = environment.to_owned();
         let stopped = Arc::clone(&self.stopped);
-        let answer = tokio::task::spawn_blocking(move || masked_key(&environment, &stopped))
-            .await
-            .ok()
-            .flatten();
+        let terminal = match self.session {
+            Some(session) => session.release_terminal().ok()?,
+            None => None,
+        };
+        let answer = tokio::task::spawn_blocking(move || {
+            let answer = masked_key(&environment, &stopped);
+            if let Some(terminal) = terminal {
+                terminal.take_back().ok()?;
+            }
+            answer
+        })
+        .await
+        .ok()
+        .flatten();
         if self.stopped.load(Ordering::Relaxed) {
             std::future::pending::<()>().await;
         }
         answer
+    }
+
+    fn show_chat_report(&self) -> bool {
+        !self.json && self.session.and_then(SetupSession::stream).is_none()
     }
 
     fn event(&self, event: Event) {
@@ -116,14 +148,74 @@ impl Presentation for Ui<'_> {
             }
             return;
         }
-        if !self.json {
-            render(event);
+        if let Some(screen) = self.session.and_then(SetupSession::screen) {
+            let transient = matches!(
+                event,
+                Event::ConnectProgress { .. }
+                    | Event::ConnectWaiting { .. }
+                    | Event::ConnectModelDownload { .. }
+            );
+            let downloading = matches!(event, Event::ConnectModelDownload { .. });
+            let mut lines = event_lines(event);
+            if downloading && lines.is_empty() {
+                lines.push("Downloading the search models…".into());
+            }
+            if transient {
+                if !lines.is_empty() {
+                    screen.follow_up_progress(lines);
+                }
+            } else {
+                screen.follow_up_progress(Vec::new());
+                for line in lines {
+                    screen.important(&line);
+                }
+            }
+        } else if !self.json {
+            for line in event_lines(event) {
+                eprintln!("{line}");
+            }
         } else if let Event::Notice { text } = event {
             self.notices
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .push(text);
         }
+    }
+}
+
+fn screen_question(question: Question) -> (ScreenQuestion, Option<Checklist>) {
+    let labels: Vec<_> = question
+        .choices
+        .iter()
+        .map(|choice| choice.label.as_str())
+        .collect();
+    let body: Vec<_> = question.body.iter().map(String::as_str).collect();
+    let details = question
+        .choices
+        .iter()
+        .map(|choice| choice.detail.clone())
+        .collect();
+    let mut screen = ScreenQuestion::paragraphs(question.title, &body, &labels);
+    if matches!(question.kind, "connect_search" | "connect_move") && body.len() > 3 {
+        // Leave room for the opening sentence even on a short terminal.
+        screen.body.retain(|line| !line.is_empty());
+    }
+    if question.select_many {
+        let rows = labels
+            .into_iter()
+            .map(|name| ChecklistRow {
+                name: name.into(),
+                detail: String::new(),
+                ticked: false,
+                locked: false,
+                requires: Vec::new(),
+            })
+            .collect();
+        let checklist =
+            Checklist::new(question.title, screen.body.clone(), rows).with_detail_lines(details);
+        (screen, Some(checklist))
+    } else {
+        (screen.with_choice_details(details), None)
     }
 }
 
@@ -140,9 +232,9 @@ fn masked_key(environment: &str, stopped: &AtomicBool) -> Option<SearchKey> {
         }
     }
     const LIMIT: usize = 16 * 1024;
-    eprintln!("Your search service takes its key from the variable {environment}, which isn't set here. Paste the key, or press Enter to add it later.");
     terminal::enable_raw_mode().ok()?;
     let _restore = Restore;
+    write!(io::stderr(), "Your search service takes its key from the variable {environment}, which isn't set here. Paste the key, or press Enter to add it later.\r\n").ok()?;
     let mut buffer = [0; LIMIT];
     let mut len = 0;
     let answer = loop {
@@ -228,22 +320,25 @@ fn terminal_question(question: Question) -> Option<Vec<usize>> {
     }
 }
 
-fn render(event: Event) {
+fn event_lines(event: Event) -> Vec<String> {
     match event {
         Event::ConnectWaiting { apps } => {
-            eprintln!("Close {} to go on", apps.join(" and "));
-            eprintln!("Still open:");
+            let mut lines = vec![
+                format!("Close {} to go on", apps.join(" and ")),
+                "Still open:".into(),
+            ];
             for app in apps {
-                eprintln!("• {app}");
+                lines.push(format!("• {app}"));
             }
-            eprintln!("Setup waits, and goes on by itself when they are closed. It never closes them for you.");
+            lines.push("Setup waits, and goes on by itself when they are closed. It never closes them for you.".into());
+            lines
         }
         Event::ConnectProgress {
             projects,
             chats,
             messages,
         } => {
-            eprintln!("Moving your data");
+            let mut lines = vec!["Moving your data".into()];
             let counts = [
                 ("Projects", projects),
                 ("Chats", chats),
@@ -257,26 +352,19 @@ fn render(event: Event) {
                 .collect::<Vec<_>>()
                 .join(" · ");
             if !line.is_empty() {
-                eprintln!("{line}");
+                lines.push(line);
             }
-            eprintln!("You can stop with Ctrl+C. The next `ck setup` goes on from here.");
+            lines.push("You can stop with Ctrl+C. The next `ck setup` goes on from here.".into());
+            lines
         }
         Event::ConnectModelDownload {
             done_bytes: Some(done),
             total_bytes: Some(total),
-        } => {
-            eprintln!(
-                "{}",
-                subc_core::setup::presentation::model_download_progress_text(done, total)
-            );
-        }
-        Event::ConnectModelDownload { .. } => (),
-        Event::ConnectProjectsLeft { projects } => {
-            eprintln!("left behind:");
-            for project in projects {
-                eprintln!("• {project}");
-            }
-        }
-        Event::Notice { text } => eprintln!("{text}"),
+        } => vec![subc_core::setup::presentation::model_download_progress_text(done, total)],
+        Event::ConnectModelDownload { .. } => Vec::new(),
+        Event::ConnectProjectsLeft { projects } => std::iter::once("left behind:".into())
+            .chain(projects.into_iter().map(|project| format!("• {project}")))
+            .collect(),
+        Event::Notice { text } => vec![text],
     }
 }

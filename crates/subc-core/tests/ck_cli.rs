@@ -6055,9 +6055,9 @@ fn fresh_setup_installs_runner_without_agent_connection_instructions() {
     // test binaries were built, so only the shape of the sentence is pinned.
     let install_line = stdout
         .lines()
-        .find(|line| line.starts_with("This installs CortexKit Stack (1 module, download about "))
+        .find(|line| line.starts_with("This installs CortexKit: 3 parts, about "))
         .unwrap_or_else(|| panic!("no install summary line in:\n{stdout}"));
-    assert!(install_line.ends_with(" MB)."), "{install_line}");
+    assert!(install_line.ends_with(" MB to download."), "{install_line}");
     assert!(
         stdout.contains("Done. 2 of 3 parts are installed and healthy."),
         "{stdout}"

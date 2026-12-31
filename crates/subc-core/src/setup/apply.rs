@@ -1872,6 +1872,22 @@ impl SetupBackend {
             .unwrap_or_else(|| super::synapse::check_backend(&self.paths.binary_home))
     }
 
+    /// Before downloads, use an installed engine's own probe or a definite
+    /// result retained for this release. A missing probe says nothing.
+    #[doc(hidden)]
+    pub fn engine_known_unusable(&mut self) -> bool {
+        use super::SynapseBackendCheck::{Blocked, Unsupported};
+        if components::is_installed(Component::Synapse, &self.paths.binary_home, &self.inventory) {
+            return matches!(self.synapse_backend_check(), Unsupported | Blocked(_));
+        }
+        self.artifacts
+            .loaded_index()
+            .ok()
+            .and_then(|index| index.components.get(Component::Synapse.label()))
+            .and_then(|entry| entry.version.as_deref())
+            .is_some_and(|version| super::synapse::known_unsupported(&self.inventory, version))
+    }
+
     #[doc(hidden)]
     pub fn part_install_failed(&self, component: Component) -> bool {
         self.component_steps

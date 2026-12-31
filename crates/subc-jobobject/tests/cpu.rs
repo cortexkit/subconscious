@@ -34,12 +34,18 @@ fn job_cpu_fixture() {
         return;
     };
     if mode == "burn" {
-        let deadline = Instant::now() + Duration::from_millis(350);
-        while Instant::now() < deadline {
+        // It works until it's told to stop. A length in time would leave it with
+        // hardly any CPU time on a computer that is busy with other tests.
+        let stop = std::thread::spawn(|| {
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).unwrap();
+        });
+        while !stop.is_finished() {
             std::hint::black_box(
                 (0_u64..10_000).fold(1_u64, |a, b| a.wrapping_mul(31).wrapping_add(b)),
             );
         }
+        stop.join().unwrap();
         println!("BURNED");
         std::io::stdout().flush().unwrap();
         let mut line = String::new();
@@ -52,6 +58,12 @@ fn job_cpu_fixture() {
     let mut child = contained.child;
     let query = contained.job.query().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while query.cpu_ms().unwrap() < 200 {
+        assert!(Instant::now() < deadline, "the child must really burn CPU");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    writeln!(child.stdin.as_mut().unwrap(), "stop").unwrap();
     until(&mut output, "BURNED");
     println!("CHILD_CPU {}", query.cpu_ms().unwrap());
     std::io::stdout().flush().unwrap();

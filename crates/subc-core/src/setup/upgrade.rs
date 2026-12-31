@@ -747,9 +747,14 @@ pub(super) fn ownership_outcomes(
             }
         }
         if !unowned.is_empty() {
-            outcomes.push(super::PlanOutcome::Refusal {
-                reason: super::text::upgrade_unowned_binaries_refusal(&unowned),
-            });
+            // Setup notes the `ck` that runs it only near its end. So a missing note
+            // for this very program means that Setup was ended before that.
+            let reason = if unowned.iter().all(|path| path == executable) {
+                super::text::UPGRADE_BEFORE_SETUP_ENDED.into()
+            } else {
+                super::text::upgrade_unowned_binaries_refusal(&unowned)
+            };
+            outcomes.push(super::PlanOutcome::Refusal { reason });
         } else if discovered.is_empty() {
             outcomes.push(super::PlanOutcome::Refusal {
                 reason: super::text::upgrade_nothing_managed_refusal(),

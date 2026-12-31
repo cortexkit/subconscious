@@ -7480,16 +7480,13 @@ fn upgrade_mixed_ownership_refuses_before_checking_or_changing_binaries() {
 
 #[test]
 #[cfg(target_os = "linux")]
-fn upgrade_refuses_an_unowned_running_cli_even_when_other_binaries_are_managed() {
+fn upgrade_sends_a_ck_that_setup_never_noted_to_setup() {
     let fixture = UpgradeFixture::new("upgrade-unowned-running-cli");
     let inventory = fixture
         .home
         .join(".local/share/cortexkit/installer-manifest.json");
     let mut document: Value = serde_json::from_slice(&fs::read(&inventory).unwrap()).unwrap();
-    let cli = document["mutations"].as_array_mut().unwrap().remove(0)["path"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    document["mutations"].as_array_mut().unwrap().remove(0);
     fs::write(&inventory, serde_json::to_vec(&document).unwrap()).unwrap();
     let before = fs::read(&inventory).unwrap();
     let index = serve_signed_index(|base| core_release_index(base, "0.17.9"));
@@ -7499,7 +7496,7 @@ fn upgrade_refuses_an_unowned_running_cli_even_when_other_binaries_are_managed()
         .unwrap();
     assert_exit(&output, 1);
     assert!(output.stderr.is_empty());
-    assert_eq!(text(&output.stdout), format!("ck upgrade manages only what ck setup installed. ck setup did not install these, so ck upgrade won't replace them:\n  {cli}\nMove them aside and run ck setup again. Nothing was changed.\n"));
+    assert_eq!(text(&output.stdout), "Setup isn't finished on this computer. Run ck setup first, then ck upgrade. Nothing was changed.\n");
     assert_eq!(fs::read(&inventory).unwrap(), before);
     assert!(index.requests.lock().unwrap().is_empty());
 }

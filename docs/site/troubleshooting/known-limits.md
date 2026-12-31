@@ -39,12 +39,12 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **Removing a computer that you lost or sold.** A lost computer keeps every key and login that it had. So change the keys and passwords that were saved there, and use `ck auth login` to sign in again to the services whose sign-in was on it.
 
-Then remove the lost computer from your account. Alfonso can't do this yet. Do all of these steps in a terminal on one of your other computers:
+Then remove the lost computer from your account. Alfonso can't do this yet. Do this in a terminal on one of your other computers:
 
 1. Only if the lost one was your main computer: `ck hub move <name of the computer that you're using now>`.
-2. `ck account devices list` shows your computers. Take the lost one out with `ck account devices remove <its key ID>`, and sign in when it asks.
-3. `ck account human-token --output sign-in.txt` asks you to sign in to your CortexKit account once more, and writes a proof of it into that file. If you don't use GitHub, add `--method` with `passkey`, `google`, `apple` or `email`. Use the file for the next step within 15 minutes. For another lost computer, make a new one.
-4. `ck callosum devices list`, then `ck callosum devices remove <its fingerprint> --account-file sign-in.txt`. It shows a code. Type it in where the command asks for it, and confirm that it's you. Then delete `sign-in.txt`.
+2. `ck account devices list` shows your computers. Run `ck account devices remove <its name or key ID>`, and sign in when it asks. The computer leaves your account and Connected Devices together.
+
+Afterwards the terminal lists the API keys and passwords that were on the lost computer, as far as this computer knows. The list can be incomplete.
 
 To go on with a Fonso of the lost computer, run `ck agents take <the Fonso's name>` on the computer where it should live now.
 

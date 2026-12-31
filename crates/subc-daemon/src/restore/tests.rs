@@ -806,6 +806,31 @@ fn a_part_finds_its_empty_undo_folder_from_the_preparing_on() {
     assert_eq!(folders.len(), 1, "{first} is gone");
 }
 
+/// The number of a disk changes with the order in which disks are attached.
+#[cfg(unix)]
+#[test]
+fn an_undo_folder_is_known_without_the_number_of_its_disk() {
+    use std::os::unix::fs::MetadataExt as _;
+    let scratch = cortexkit_test_support::ScratchDir::new("undo-folder-identity");
+    let folder = scratch.join("example");
+    std::fs::create_dir(&folder).unwrap();
+    let facts = std::fs::metadata(&folder).unwrap();
+    let id = super::retention::folder_id(&folder).unwrap();
+    let (made, file) = id.split_once(':').unwrap();
+    assert_eq!(file, format!("{:x}", facts.ino()));
+    let since = facts.created().ok().map(|made| {
+        let since = made.duration_since(std::time::UNIX_EPOCH).unwrap();
+        since.as_nanos()
+    });
+    assert_eq!(made, format!("{:x}", since.unwrap_or(0)));
+    std::fs::write(folder.join("data"), b"kept").unwrap();
+    std::fs::rename(&folder, scratch.join("example.2")).unwrap();
+    assert_eq!(
+        super::retention::folder_id(&scratch.join("example.2")),
+        Some(id)
+    );
+}
+
 #[test]
 fn a_replacement_undo_folder_is_not_learned_when_a_step_closes_or_a_driver_binds() {
     let mut rig = Rig::new(&[copy("example")]);

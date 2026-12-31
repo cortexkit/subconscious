@@ -52,19 +52,27 @@ pub(super) struct UndoFolders {
     pub(super) cleanup: Option<CleanupAge>,
 }
 
-/// The volume and file id of a folder, without following a link to it.
+/// What [`identity`] gives, without following a link to the folder.
 #[cfg(test)]
 pub(super) fn folder_id(folder: &std::path::Path) -> Option<String> {
     identity(&subc_os::open_directory_nofollow_all(folder).ok()?)
 }
 
+/// How a folder is known again, also after a restart of the computer.
 pub(super) fn identity(folder: &std::fs::File) -> Option<String> {
     let id = subc_os::retained_file_identity(folder).ok()?;
+    // Unix gives a disk another device number when it is attached in another
+    // order, so the number of the file goes with the time it was made instead:
+    // a later folder can get the same number again.
     #[cfg(unix)]
-    let (volume, file) = (id.device, id.inode);
+    let (made, file) = {
+        let made = folder.metadata().ok()?.created().ok();
+        let made = made.and_then(|made| made.duration_since(std::time::UNIX_EPOCH).ok());
+        (made.map_or(0, |made| made.as_nanos()), id.inode)
+    };
     #[cfg(windows)]
-    let (volume, file) = (id.volume_serial_number, u128::from_le_bytes(id.file_id));
-    Some(format!("{volume:x}:{file:x}"))
+    let (made, file) = (id.volume_serial_number, u128::from_le_bytes(id.file_id));
+    Some(format!("{made:x}:{file:x}"))
 }
 
 impl Records {

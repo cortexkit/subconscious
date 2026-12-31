@@ -3,6 +3,7 @@
 ## 0.84.6
 
 - In a restore, a part finds its empty undo folder already when it prepares its data.
+- The way back of a restore still works after the computer was restarted with another disk attached.
 
 ## 0.84.5
 

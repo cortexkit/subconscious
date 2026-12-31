@@ -531,8 +531,8 @@ dependencies = [
 
 [[package]]
 name = "cause-words"
-version = "0.37.1"
-source = "git+https://github.com/cortexkit/alfonso-rules?tag=v0.37.1#9571450c457b73b5751247586fba5d2795714724"
+version = "0.53.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?tag=v0.53.0#180a91efcaf09cbd474dc698fc6af89cd9f8590f"
 dependencies = [
  "cortexkit-causes",
  "sentences",
@@ -3914,16 +3914,16 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "sentences"
-version = "0.37.1"
-source = "git+https://github.com/cortexkit/alfonso-rules?tag=v0.37.1#9571450c457b73b5751247586fba5d2795714724"
+version = "0.53.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?tag=v0.53.0#180a91efcaf09cbd474dc698fc6af89cd9f8590f"
 dependencies = [
  "chrono",
 ]
 
 [[package]]
 name = "sentences-build"
-version = "0.37.1"
-source = "git+https://github.com/cortexkit/alfonso-rules?tag=v0.37.1#9571450c457b73b5751247586fba5d2795714724"
+version = "0.53.0"
+source = "git+https://github.com/cortexkit/alfonso-rules?tag=v0.53.0#180a91efcaf09cbd474dc698fc6af89cd9f8590f"
 dependencies = [
  "fluent-syntax",
  "sentences",

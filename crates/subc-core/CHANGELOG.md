@@ -4,6 +4,7 @@
 
 - `ck stack stop`, `start` and `restart` say that they wait for your answer on the computer's screen. Over a remote login, or with the screen locked, they seemed to hang.
 - If a part can't be installed, Setup now installs the other parts and tells you which one to try again. It still stops when CortexKit, the Credential Vault, or the Message Bus can't be installed.
+- `ck upgrade` works when you start it right after the computer has started. If it was quicker than CortexKit's service, it put every part back to its old version and said that the new version didn't work here.
 - When Setup was interrupted and you start it again, the size it announces leaves out what is already downloaded.
 
 ## 0.25.71

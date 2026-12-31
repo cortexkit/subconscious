@@ -4171,7 +4171,7 @@ mod tests {
         for declaration in ["registration_channel", "reserved"] {
             aft.remove(declaration).expect("setup writes both now");
         }
-        config["modules"]["cingulate"]["env"] = serde_json::json!({"CUSTOM_SETTING": "keep"});
+        config["modules"]["cingulate"]["program"] = serde_json::json!("/elsewhere/ck-cingulate");
         fs::write(&backend.paths.config_path, config.to_string()).unwrap();
 
         let observed = backend.observe_checklist().unwrap();

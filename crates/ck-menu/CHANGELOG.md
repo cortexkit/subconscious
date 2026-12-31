@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.13
+
+- On a Mac, "Open Alfonso" opens the installed app. macOS could open any other copy that it knew, for example an old one on an external disk.
+
 ## 0.1.12
 
 - Each module in the Modules menu has a dot in front of its name: a full green one when it runs, a half yellow one when it starts, stops or has a problem, a red one with an exclamation mark when it doesn't work, and a grey ring when it is off or its state isn't known.

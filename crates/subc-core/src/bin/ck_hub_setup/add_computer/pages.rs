@@ -13,6 +13,7 @@ pub(super) const OUT: &str = "This computer is out of the account again.";
 pub(super) const VERIFY_TO_UNDO: &str = "Verify it's you to undo this.";
 pub(super) const VERIFY_TO_TAKE_OUT: &str =
     "Verify it's you to take this computer out of the other account.";
+pub(super) const LAST_APPROVER: &str = "None of your other devices can add a computer after this.";
 const LISTED: usize = 8;
 
 /// How far the program is, for the page.
@@ -24,7 +25,9 @@ pub(super) enum Shows {
         expires_at_ms: u64,
     },
     Taken,
-    Confirm,
+    Confirm {
+        last_approver: bool,
+    },
     WaitsForDevice {
         by: Option<String>,
     },
@@ -73,8 +76,13 @@ pub(super) fn follow(way: Way, shows: &Shows, connect_only: bool, verify: &str) 
         ),
         Shows::Code { code, .. } => page.code = Some(code.clone()),
         Shows::Taken => lines.push("Now allow it on your device.".into()),
-        Shows::Confirm if way == Way::Leave => lines.push(verify.into()),
-        Shows::Confirm => lines.push("Verify it's you to show the code.".into()),
+        Shows::Confirm { last_approver } if way == Way::Leave => {
+            lines.push(verify.into());
+            if *last_approver {
+                lines.push(LAST_APPROVER.into());
+            }
+        }
+        Shows::Confirm { .. } => lines.push("Verify it's you to show the code.".into()),
         Shows::WaitsForDevice { by } => lines.push(format!(
             "Waiting for your {}. Open Alfonso there once more.",
             by.as_deref().unwrap_or("device")

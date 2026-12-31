@@ -29,7 +29,11 @@ pub(super) enum Event {
     },
     /// A device has read the code, which is used up now.
     Taken,
-    Confirm,
+    Confirm {
+        /// Once this computer is out of the account, no other device of the person can
+        /// add a computer.
+        last_approver: bool,
+    },
     WaitsForDevice {
         by: Option<String>,
     },
@@ -115,7 +119,9 @@ pub(super) fn parse(line: &[u8]) -> Result<Option<Event>, ()> {
             connect_only: line["connect_only"] == true,
         },
         Some("taken") => Event::Taken,
-        Some("confirm") => Event::Confirm,
+        Some("confirm") => Event::Confirm {
+            last_approver: line["last_approver"] == true,
+        },
         Some("waiting") if line["for"] == "device" => Event::WaitsForDevice {
             by: text(&line, "by"),
         },

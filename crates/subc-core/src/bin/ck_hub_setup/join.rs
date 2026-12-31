@@ -830,6 +830,8 @@ async fn after(flow: &mut impl Join, outcome: Outcome) -> String {
             with_hub(flow, line, devices, None).await
         }
         Outcome::NotConfirmed => NOT_CONFIRMED.to_owned(),
+        // The page with the command is gone by then, so it is said once more.
+        Outcome::LeavesByCommand(message) => message,
         Outcome::Later => ADD_LATER.to_owned(),
     }
 }

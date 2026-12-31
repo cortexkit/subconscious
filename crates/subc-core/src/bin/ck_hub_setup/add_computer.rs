@@ -156,7 +156,17 @@ pub(super) enum Outcome {
     AlreadyAdded(Option<String>),
     /// In the account, but nobody here has said that it's the right one.
     NotConfirmed,
+    /// Setup can't take it out of its account. The text names the command that does.
+    LeavesByCommand(String),
     Later,
+}
+
+/// How taking this computer out of its account ended.
+enum Leaving {
+    Out,
+    GivenUp,
+    /// See [`Outcome::LeavesByCommand`].
+    ByCommand(String),
 }
 
 /// How one run of the program ended.
@@ -266,6 +276,7 @@ impl<'a, F: Front> Flow<'a, F> {
                             self.added = None;
                             self.new_code_after(&message)
                         }
+                        LastPage::ByCommand(message) => return Outcome::LeavesByCommand(message),
                     }
                 }
                 End::Refused(refusal) => {
@@ -274,8 +285,17 @@ impl<'a, F: Front> Flow<'a, F> {
                         "new_computer_unsupported" => return Outcome::WithoutCode,
                         "already_added" => return Outcome::AlreadyAdded(refusal.account_name),
                         "in_other_account" => {
-                            self.choose(pages::in_other_account()) == Some(0)
-                                && self.leave(pages::VERIFY_TO_TAKE_OUT, "Later")
+                            if self.choose(pages::in_other_account()) == Some(0) {
+                                match self.leave(pages::VERIFY_TO_TAKE_OUT, "Later") {
+                                    Leaving::Out => true,
+                                    Leaving::GivenUp => false,
+                                    Leaving::ByCommand(message) => {
+                                        return Outcome::LeavesByCommand(message)
+                                    }
+                                }
+                            } else {
+                                false
+                            }
                         }
                         "connected_devices_unavailable" if self.start_devices() => true,
                         _ => self.try_again(&refusal.message, refusal.retry_after_s),
@@ -316,7 +336,6 @@ impl<'a, F: Front> Flow<'a, F> {
         let mut drawn = None;
         let mut accepted_at = None;
         let mut lent = false;
-        let mut looked = false;
         // Where "Verify it's you" asks in this terminal, it can come right behind the
         // line that announces it. The page would still be there then, and would take
         // the first letters of the password. So it stays away from the start.
@@ -337,7 +356,7 @@ impl<'a, F: Front> Flow<'a, F> {
                     }
                     if drawn.as_ref() != Some(&page) {
                         drawn = Some(page.clone());
-                        if may_ask && (!heard || shows == Shows::Confirm) {
+                        if may_ask && (!heard || matches!(shows, Shows::Confirm { .. })) {
                             lent = true;
                             self.front.lend(&page.lines.join("\n"));
                         } else {
@@ -345,11 +364,6 @@ impl<'a, F: Front> Flow<'a, F> {
                                 self.front.take_back();
                             }
                             self.show(page);
-                        }
-                    }
-                    if shows == Shows::Confirm && !std::mem::replace(&mut looked, true) {
-                        if let Some(help) = (self.around.cannot_ask)() {
-                            break End::CannotAsk(help);
                         }
                     }
                     match self.adding.happened.recv_timeout(LOOK_AGAIN) {
@@ -385,9 +399,9 @@ impl<'a, F: Front> Flow<'a, F> {
                     };
                 }
                 Event::Taken => shows = Shows::Taken,
-                Event::Confirm => {
+                Event::Confirm { last_approver } => {
                     self.was_verified |= way == Way::Code;
-                    shows = Shows::Confirm;
+                    shows = Shows::Confirm { last_approver };
                 }
                 Event::WaitsForDevice { by } => shows = Shows::WaitsForDevice { by },
                 Event::Resumed => shows = Shows::GoesOn,
@@ -402,7 +416,16 @@ impl<'a, F: Front> Flow<'a, F> {
                     }
                 }
                 Event::Done(added) => break End::Done(added),
-                Event::Refused(refusal) => break End::Refused(refusal),
+                Event::Refused(refusal) => {
+                    // Not at `confirm` already: it can turn out that nobody has to be
+                    // asked. Where nobody can be asked, the refusal comes quickly.
+                    if refusal.code == "not_confirmed" {
+                        if let Some(help) = (self.around.cannot_ask)() {
+                            break End::CannotAsk(help);
+                        }
+                    }
+                    break End::Refused(refusal);
+                }
                 Event::Link { url, open, phrase } => {
                     let opened = (self.around.open)(&open.0);
                     shows = Shows::Link {
@@ -437,10 +460,12 @@ impl<'a, F: Front> Flow<'a, F> {
                 },
                 Some(_) => {
                     let question = pages::undo(added, self.was_verified);
-                    if self.choose(question) == Some(0)
-                        && self.leave(pages::VERIFY_TO_UNDO, "Go back")
-                    {
-                        return LastPage::Out;
+                    if self.choose(question) == Some(0) {
+                        match self.leave(pages::VERIFY_TO_UNDO, "Go back") {
+                            Leaving::Out => return LastPage::Out,
+                            Leaving::GivenUp => {}
+                            Leaving::ByCommand(message) => return LastPage::ByCommand(message),
+                        }
                     }
                 }
                 // Leaving the page isn't a yes.
@@ -483,19 +508,24 @@ impl<'a, F: Front> Flow<'a, F> {
     }
 
     /// Takes this computer out of its account. `back` is the choice to give up.
-    fn leave(&mut self, verify: &'static str, back: &str) -> bool {
+    fn leave(&mut self, verify: &'static str, back: &str) -> Leaving {
         self.verify = verify;
         loop {
             let message = match self.follow(Way::Leave) {
-                End::Done(_) => return true,
-                End::Refused(refusal) if refusal.code == "not_in_account" => return true,
+                End::Done(_) => return Leaving::Out,
+                End::Refused(refusal) if refusal.code == "not_in_account" => return Leaving::Out,
+                // The same call would be refused again.
+                End::Refused(refusal) if refusal.code == "needs_terminal" => {
+                    self.choose(Page::new(pages::ADD, &[&refusal.message], &["Close"]));
+                    return Leaving::ByCommand(refusal.message);
+                }
                 End::Refused(refusal) => refusal.message,
                 End::CannotAsk(help) => help,
                 _ => pages::NOT_TAKEN_OUT.to_owned(),
             };
             let page = Page::new(pages::ADD, &[&message], &["Try again", back]);
             if self.choose(page) != Some(0) {
-                return false;
+                return Leaving::GivenUp;
             }
         }
     }
@@ -577,6 +607,8 @@ enum LastPage {
     Out,
     /// Somebody else did.
     Gone(String),
+    /// See [`Outcome::LeavesByCommand`].
+    ByCommand(String),
 }
 
 /// What setup says at its end about a computer that is in the account.

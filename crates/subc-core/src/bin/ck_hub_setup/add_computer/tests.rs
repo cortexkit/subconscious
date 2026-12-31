@@ -29,7 +29,8 @@ fn sample(name: &str) -> Vec<Value> {
 }
 
 /// Stands in for `ck`. Each call says the next prepared run, a line at a time: it
-/// waits until setup has drawn what a line changes. Then it stays until its input
+/// waits until setup has drawn what a line changes. The same line once more changes
+/// nothing, so the one after it waits for nothing new. Then it stays until its input
 /// closes, or ends if the run is over.
 const STAND_IN: &str = r#"#!/bin/sh
 dir=${0%/*}
@@ -40,7 +41,8 @@ echo $n > "$dir/count"
 sleep 0.2
 while IFS= read -r line || [ -n "$line" ]; do
   while [ "$(cat "$dir/drawn")" = "$before" ]; do sleep 0.01; done
-  before=$(cat "$dir/drawn")
+  [ "$line" = "$last" ] || before=$(cat "$dir/drawn")
+  last=$line
   printf '%s\n' "$line"
   # These change nothing on the page.
   case "$line" in *'"accepted"}'* | *'"for":"sign_in"'* | *'"for":"approval"'*) before= ;; esac
@@ -589,15 +591,14 @@ fn the_page_leaves_the_terminal_while_the_question_is_open_there() {
     assert_eq!(next, expected);
 }
 
-/// Without this, the page would wait for a question that can't come.
+/// "Nobody confirmed" alone would leave the person with a "Try again" that can't help.
 #[test]
 fn a_computer_that_cannot_ask_says_what_helps() {
     fn help() -> Option<String> {
         Some("Set it up with `ck setup operator-prompt`.".into())
     }
     for asks_here in [false, true] {
-        // The program would wait for its answer for minutes.
-        let stand_in = StandIn::new(&[vec![json!({"event": "confirm"})]]);
+        let stand_in = StandIn::new(&[sample("not_confirmed")]);
         let mut front = Pages::new(&stand_in, &[Some("Later")]);
         let adding = Adding::new(stand_in.caller());
         let end = Flow::new(&mut front, adding, around(asks_here, help)).run();
@@ -605,8 +606,69 @@ fn a_computer_that_cannot_ask_says_what_helps() {
         let last = front.pages.last().unwrap();
         assert_eq!(last.lines, [help().unwrap()]);
         assert_eq!(last.choices, ["Try again", "Later"]);
-        assert_eq!(stand_in.calls(), [NEW, "ended 1"]);
+        assert_eq!(stand_in.calls(), [NEW]);
+
+        // It can also turn out that nobody has to be asked.
+        let stand_in = StandIn::new(&[sample("not_a_fresh_computer")]);
+        let mut front = Pages::new(&stand_in, &[LEAVES]);
+        let adding = Adding::new(stand_in.caller());
+        let end = Flow::new(&mut front, adding, around(asks_here, help)).run();
+        assert_eq!(end, Outcome::NotConfirmed);
+        assert_eq!(in_short(front.pages.last().unwrap()), ACCOUNT);
     }
+}
+
+/// Two parts of CortexKit can ask, one after the other. The page stays away until the
+/// code is there, and nothing is said twice.
+#[test]
+fn a_second_question_before_the_code_changes_nothing() {
+    let mut run = sample("not_a_fresh_computer");
+    assert_eq!(run[0]["event"], "confirm");
+    run.insert(1, run[0].clone());
+    for asks_here in [false, true] {
+        let stand_in = StandIn::new(&[run.clone()]);
+        let mut front = Pages::new(&stand_in, &[LEAVES]);
+        let adding = Adding::new(stand_in.caller());
+        Flow::new(&mut front, adding, around(asks_here, || None)).run();
+        let shown: Vec<String> = front.pages.iter().map(in_short).collect();
+        let lent: Vec<_> = front
+            .lent
+            .iter()
+            .map(|(line, at)| (line.as_str(), *at))
+            .collect();
+        let from_the_code = [FIRST, ALLOW, FINISHING, ACCOUNT];
+        if asks_here {
+            assert_eq!(lent, [(GETTING, 0), (VERIFY, 0)]);
+            assert_eq!(shown, from_the_code);
+        } else {
+            assert!(lent.is_empty(), "{lent:?}");
+            assert_eq!(shown, [&[GETTING, VERIFY][..], &from_the_code].concat());
+        }
+    }
+}
+
+/// Another window is adding this computer at that moment. Nothing was changed, so
+/// both ways stay open.
+#[test]
+fn an_undo_that_another_window_holds_up_can_be_tried_again() {
+    let busy = "Another window is adding this computer right now. Nothing was changed.";
+    let refused = json!({"event": "refused", "code": "enrollment_busy", "message": busy});
+    let runs = [sample("scan_same_network"), vec![refused], sample("undo")];
+
+    let stand_in = StandIn::new(&runs);
+    let answers = [UNDO, Some("Undo it"), Some("Try again"), Some("Later")];
+    let (end, pages) = go(&stand_in, &answers);
+    assert_eq!(end, Outcome::Later);
+    assert!(pages.iter().any(|page| page.lines == [busy]));
+    assert_eq!(in_short(pages.last().unwrap()), pages::OUT);
+    assert_eq!(stand_in.calls(), [NEW, LEAVE, LEAVE]);
+
+    let stand_in = StandIn::new(&runs);
+    let answers = [UNDO, Some("Undo it"), Some("Go back"), LEAVES];
+    let (end, pages) = go(&stand_in, &answers);
+    assert_eq!(end, Outcome::NotConfirmed);
+    assert_eq!(in_short(pages.last().unwrap()), ACCOUNT);
+    assert_eq!(stand_in.calls(), [NEW, LEAVE]);
 }
 
 #[test]
@@ -656,6 +718,85 @@ fn the_undo_asks_first_and_then_offers_a_new_code() {
     assert_eq!(end, Outcome::NotConfirmed);
     assert_eq!(stand_in.calls(), [NEW]);
     assert_eq!(in_short(&pages[6]), in_short(&pages[4]));
+}
+
+/// The person must read it before they confirm, on the page and also where the
+/// question comes to this terminal.
+#[test]
+fn leaving_says_when_no_other_device_can_add_a_computer_afterwards() {
+    for (last_approver, takes_out) in [(true, false), (true, true), (false, false)] {
+        let mut leaves = sample("undo");
+        assert_eq!(leaves[0]["event"], "confirm");
+        leaves[0]["last_approver"] = json!(last_approver);
+        let (first, answers, verify) = if takes_out {
+            (
+                "in_another_account",
+                vec![Some("Take it out and add it here"), LEAVES],
+                pages::VERIFY_TO_TAKE_OUT,
+            )
+        } else {
+            (
+                "scan_same_network",
+                vec![UNDO, Some("Undo it"), Some("Later")],
+                pages::VERIFY_TO_UNDO,
+            )
+        };
+        let mut expected = vec![verify];
+        if last_approver {
+            expected.push("None of your other devices can add a computer after this.");
+        }
+        for asks_here in [false, true] {
+            let runs = [sample(first), leaves.clone(), sample("scan_same_network")];
+            let stand_in = StandIn::new(&runs);
+            let mut front = Pages::new(&stand_in, &answers);
+            let adding = Adding::new(stand_in.caller());
+            Flow::new(&mut front, adding, around(asks_here, || None)).run();
+            let verifies = |lines: &str| lines.starts_with(verify);
+            let on_pages: Vec<_> = front
+                .pages
+                .iter()
+                .map(|page| page.lines.join("\n"))
+                .collect();
+            let on_pages: Vec<_> = on_pages.into_iter().filter(|page| verifies(page)).collect();
+            let lent = front.lent.iter().map(|(lines, _)| lines.clone());
+            let lent: Vec<_> = lent.filter(|lines| verifies(lines)).collect();
+            let (said, nothing) = if asks_here {
+                (lent, on_pages)
+            } else {
+                (on_pages, lent)
+            };
+            assert_eq!(said, [expected.join("\n")]);
+            assert!(nothing.is_empty(), "{nothing:?}");
+        }
+    }
+}
+
+/// The same call can never pass, so the page offers nothing that would repeat it.
+/// Nor does it go back to "Go on": the connections to the other computers are gone
+/// already, and only the account key is left.
+#[test]
+fn a_computer_that_only_a_command_takes_out_says_which_one() {
+    let help =
+        "Only the account key is left here. To remove it, run `ck account logout` in a terminal.";
+    let refused = json!({"event": "refused", "code": "needs_terminal", "message": help});
+    for (first, answers) in [
+        (
+            "scan_same_network",
+            &[UNDO, Some("Undo it"), Some("Close")][..],
+        ),
+        (
+            "in_another_account",
+            &[Some("Take it out and add it here"), Some("Close")],
+        ),
+    ] {
+        let stand_in = StandIn::new(&[sample(first), vec![refused.clone()]]);
+        let (end, pages) = go(&stand_in, answers);
+        let last = pages.last().unwrap();
+        assert_eq!(last.lines, [help]);
+        assert_eq!(last.choices, ["Close"]);
+        assert_eq!(end, Outcome::LeavesByCommand(help.into()));
+        assert_eq!(stand_in.calls(), [NEW, LEAVE]);
+    }
 }
 
 #[test]

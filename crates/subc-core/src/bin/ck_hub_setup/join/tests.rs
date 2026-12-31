@@ -347,6 +347,10 @@ async fn join_after_a_scan_makes_a_computer_that_is_alone_its_own_hub() {
 async fn join_with_a_code_ends_with_what_is_true() {
     for (outcome, end) in [
         (
+            Outcome::LeavesByCommand("Run `ck account logout` in a terminal.".into()),
+            "Run `ck account logout` in a terminal.",
+        ),
+        (
             Outcome::Later,
             "Add this computer to your others: run `ck setup join`.",
         ),

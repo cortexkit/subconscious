@@ -66,6 +66,22 @@ fn config_status_sdk_restarted_module_keeps_approved_settings_for_an_alternate_f
 }
 
 #[test]
+#[ignore = "requires CONFIG_SDK_DEV_DAEMON and CONFIG_SDK_CK built by the header commands"]
+fn stamped_safety_set_leaves_out_a_module_that_refuses_review() {
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(stamped_safety_set(false));
+}
+
+#[test]
+#[ignore = "requires CONFIG_SDK_DEV_DAEMON and CONFIG_SDK_CK built by the header commands"]
+fn stamped_safety_set_leaves_out_a_module_with_a_broken_file() {
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(stamped_safety_set(true));
+}
+
+#[test]
 #[ignore = "requires CONFIG_SDK_DEV_DAEMON and CONFIG_SDK_RUST_SAMPLE built by the header commands"]
 fn config_status_sdk_published_samples_rust() {
     tokio::runtime::Runtime::new()

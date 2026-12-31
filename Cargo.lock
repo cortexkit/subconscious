@@ -4343,6 +4343,7 @@ dependencies = [
  "tempfile",
  "terminal_size",
  "tokio",
+ "tokio-util",
  "toml_edit",
  "tracing",
  "tracing-subscriber",

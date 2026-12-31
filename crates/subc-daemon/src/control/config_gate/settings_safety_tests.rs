@@ -495,10 +495,24 @@ async fn config_plan_level_refuses_dirty_stamped_and_invalid_unstamped_files() {
     let pending = br#"{"confirm":false}"#;
     std::fs::write(&path, pending).unwrap();
     let reply = call(&stamped, &ctx, locked(), FrameType::Response).await;
-    let [plan]: [ConfigPlanView; 1] = views(&reply).try_into().unwrap();
-    assert_eq!(plan.refusals.len(), 1);
-    assert_eq!(plan.refusals[0].module_id, MODULES[0]);
-    assert_eq!(plan.refusals[0].code, "file_has_unapplied_edits");
+    let [applicable, refused]: [ConfigPlanView; 2] = views(&reply).try_into().unwrap();
+    assert!(applicable.refusals.is_empty());
+    assert!(applicable
+        .plan
+        .changeset
+        .fields
+        .iter()
+        .any(|field| field.module_id == MODULES[1]));
+    assert!(applicable
+        .plan
+        .changeset
+        .fields
+        .iter()
+        .all(|field| field.module_id != MODULES[0]));
+    assert!(refused.plan.changeset.fields.is_empty());
+    assert_eq!(refused.refusals.len(), 1);
+    assert_eq!(refused.refusals[0].module_id, MODULES[0]);
+    assert_eq!(refused.refusals[0].code, "file_has_unapplied_edits");
     assert_eq!(std::fs::read(path).unwrap(), pending);
 
     let (rig, unstamped) = fixture(true);
@@ -582,6 +596,28 @@ async fn config_plan_level_desktop_review_identifies_the_stamped_view() {
                 stamped.then_some(view)
             );
         }
+    }
+
+    *handler.config_review_test_refuse.lock().unwrap() = [MODULES[0].to_owned()].into();
+    for op in ["config.plan_level", "config.plan_level_all"] {
+        let frame = request(json!({"op":op,"level":"locked"}));
+        let replies = Box::pin(handler.handle_control_frame(&ctx, frame))
+            .await
+            .unwrap();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].header.ty, FrameType::Response);
+        let [applicable, refused]: [ConfigPlanView; 2] =
+            views(&serde_json::from_slice(&replies[0].body).unwrap())
+                .try_into()
+                .unwrap();
+        assert!(applicable.refusals.is_empty());
+        assert_eq!(refused.refusals[0].code, "module_review_refused");
+        assert_eq!(
+            handler
+                .config_desktop_review_response(ctx.connection_id, &replies[0])
+                .await,
+            Some(applicable)
+        );
     }
 }
 

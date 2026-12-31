@@ -28,7 +28,30 @@ impl ModuleHandler for Counter {
     async fn handle(&self, _: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
         HandlerOutcome::Response(body)
     }
+    fn control_ops(&self) -> Vec<String> {
+        if self.module == "entorhinal" {
+            vec!["projects.enumerate".into()]
+        } else {
+            Vec::new()
+        }
+    }
+    async fn on_control_request(
+        &self,
+        op: &str,
+        _request: Value,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<Value, subc_protocol::ErrorBody> {
+        assert_eq!(self.module, "entorhinal");
+        assert_eq!(op, "projects.enumerate");
+        self.event(json!({"state":"enumerated"}));
+        Ok(json!({"op":op,"result":{
+            "projects":[],"workspaces":[],"generation":1,"incarnation":"registry"
+        }}))
+    }
     fn config_declaration(&self) -> Option<ConfigDeclareRequest> {
+        if self.module == "entorhinal" {
+            return None;
+        }
         let directory = self.root.join("config/cortexkit");
         let alternate = directory.join(format!("{}.module.jsonc", self.module));
         let user_file = if alternate.exists() {
@@ -36,13 +59,19 @@ impl ModuleHandler for Counter {
         } else {
             directory.join(format!("{}.jsonc", self.module))
         };
+        let mut schema = json!({
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "unevaluatedProperties":false,
+            "type":"object", "properties":{"count":{"type":"integer", "description":"Counter value", "default":0,
+                "x-ck-apply":"live", "x-ck-layers":["user"]}}
+        });
+        if self.root.join("safety-fixture").exists() {
+            schema["properties"]["count"]["x-ck-bound"] = json!("raise_only");
+            schema["properties"]["count"]["x-ck-safety"] =
+                json!({"locked":{"value":8,"line":"Set the counter to eight"}});
+        }
         Some(ConfigDeclareRequest::new(
-            json!({
-                "$schema":"https://json-schema.org/draft/2020-12/schema",
-                "unevaluatedProperties":false,
-                "type":"object", "properties":{"count":{"type":"integer", "description":"Counter value", "default":0,
-                    "x-ck-apply":"live", "x-ck-layers":["user"]}}
-            }),
+            schema,
             user_file.to_str().unwrap(),
             vec![],
         ))
@@ -61,6 +90,16 @@ impl ModuleHandler for Counter {
             .map(|base| base.effective["count"].clone())
             .unwrap_or(Value::Null);
         self.event(json!({"state":"review","count":count,"request":request}));
+        if count == 8 && self.root.join(format!("refuse-{}", self.module)).exists() {
+            return ConfigReviewReply::new(
+                vec![],
+                vec![subc_protocol::config::ConfigReviewRefusal::new(
+                    "test_refusal",
+                    vec!["/count".into()],
+                    vec![],
+                )],
+            );
+        }
         if old == json!(count)
             && request
                 .base
@@ -154,13 +193,16 @@ pub async fn rust_module(root: PathBuf) {
         root.join("proxy-connection.json")
     };
     wait_for(|| connection.exists()).await;
-    let (handle, serving) = serve_with_handle(
-        &connection,
-        ModuleManifest::builder(module, "1.0.0").build(),
-        counter,
-    )
-    .await
-    .unwrap();
+    let mut manifest = ModuleManifest::builder(module.clone(), "1.0.0").build();
+    if module == "entorhinal" {
+        manifest.ready = Some(true);
+    }
+    let (handle, serving) = serve_with_handle(&connection, manifest, counter)
+        .await
+        .unwrap();
     assert!(handle.daemon_supports(CONFIG_GATE_CAPABILITY));
+    if module == "entorhinal" {
+        fs::write(root.join("registry-ready"), b"").unwrap();
+    }
     serving.await.unwrap();
 }

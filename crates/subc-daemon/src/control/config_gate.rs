@@ -1,7 +1,7 @@
 use subc_control::config::{ConfigControlRequest, ConfigControlResponse};
 use subc_protocol::config::{
-    ConfigDeclareReply, ConfigDeclareRequest, ConfigGetReply, ConfigGetRequest, ConfigView,
-    ConfigViewProblem, ConfigViewProblems,
+    ConfigDeclareReply, ConfigDeclareRequest, ConfigGetReply, ConfigGetRequest,
+    ConfigReviewRequest, ConfigView, ConfigViewProblem, ConfigViewProblems,
 };
 
 use subc_protocol::consent::ConsentDecision;
@@ -47,6 +47,14 @@ use crate::config_gate::{
     GateError, PlanKind, PresenceDecision,
 };
 use crate::operator_confirm::AnyDeviceContext;
+
+type LevelReviewCache = std::collections::BTreeMap<(String, Option<String>), CachedConfigReview>;
+
+struct CachedConfigReview {
+    reviewer: crate::registry::ConnectionId,
+    request: Vec<u8>,
+    reply: Vec<u8>,
+}
 
 pub(super) fn is_config_op(op: &str) -> bool {
     matches!(
@@ -1009,13 +1017,18 @@ impl ControlHandler {
             | ConfigControlResponse::Stamp { view }
             | ConfigControlResponse::Unstamp { view }
             | ConfigControlResponse::Rollback { view } => Some(view),
-            // Stamped level plans contain at most one view. Unstamped views
-            // need no approval receipt, even when the batch has one file.
+            // Unstamped views need no approval receipt. A stamped batch may
+            // also contain refusals, which can't be applied.
             ConfigControlResponse::PlanLevel { mut plans }
-            | ConfigControlResponse::PlanLevelAll { mut plans }
-                if plans.len() == 1 && !plans[0].unstamped =>
-            {
-                plans.pop()
+            | ConfigControlResponse::PlanLevelAll { mut plans } => {
+                if plans.len() == 1 {
+                    return plans.pop().filter(|view| !view.unstamped);
+                }
+                let mut applicable = plans
+                    .into_iter()
+                    .filter(|view| !view.unstamped && view.refusals.is_empty());
+                let view = applicable.next()?;
+                applicable.next().is_none().then_some(view)
             }
             _ => None,
         }
@@ -1305,10 +1318,33 @@ impl ControlHandler {
                     .prepare_level(level, self.settings_platform().into(), write_all)
                     .await?;
                 let mut batch = Vec::with_capacity(prepared.len());
-                for mut plan in prepared {
-                    let mut changes = subc_config::Changeset::new();
-                    changes.fields = self.collect_config_review(&runtime, &mut plan).await?;
-                    batch.push((plan, changes));
+                let mut refused_plan = None;
+                let mut reviews = LevelReviewCache::new();
+                for plan in prepared {
+                    let mut remaining = Some(plan);
+                    while let Some(mut plan) = remaining {
+                        let mut changes = subc_config::Changeset::new();
+                        let mut refusals = plan.separable_level_refusals();
+                        // Don't ask a module to review edits that already failed to plan.
+                        if refusals.is_none() {
+                            changes.fields = self
+                                .collect_config_review(&runtime, &mut plan, Some(&mut reviews))
+                                .await?;
+                            refusals = plan.separable_level_refusals();
+                        }
+                        let Some(refusals) = refusals else {
+                            batch.push((plan, changes));
+                            break;
+                        };
+                        // Each round leaves out at least one module. The rebuilt
+                        // candidate, not the original fields, supplies the plan.
+                        remaining = runtime
+                            .reprepare_level(plan, refusals, &mut refused_plan)
+                            .await?;
+                    }
+                }
+                if let Some(plan) = refused_plan {
+                    batch.push((plan, subc_config::Changeset::new()));
                 }
                 let plans = if batch.is_empty() {
                     Vec::new()
@@ -1953,7 +1989,9 @@ impl ControlHandler {
         runtime: Arc<crate::config_gate::runtime::RuntimeOwner>,
         mut prepared: crate::config_gate::runtime::PreparedPlan,
     ) -> std::result::Result<subc_control::config::ConfigPlanView, GateError> {
-        let fields = self.collect_config_review(&runtime, &mut prepared).await?;
+        let fields = self
+            .collect_config_review(&runtime, &mut prepared, None)
+            .await?;
         if prepared.capture_refused() {
             return config_work(runtime, ConfigWake::None, move |owner| {
                 owner.capture_refusal(&prepared)?.ok_or_else(|| {
@@ -1977,6 +2015,7 @@ impl ControlHandler {
         &self,
         runtime: &Arc<crate::config_gate::runtime::RuntimeOwner>,
         prepared: &mut crate::config_gate::runtime::PreparedPlan,
+        mut review_cache: Option<&mut LevelReviewCache>,
     ) -> Result<Vec<subc_config::FieldChange>, GateError> {
         if prepared.capture_refused() {
             return Ok(Vec::new());
@@ -2013,8 +2052,14 @@ impl ControlHandler {
                         },
                     )
                 });
-                self.review_config_tuple(runtime, module, base.as_ref(), &candidate)
-                    .await
+                self.review_config_tuple(
+                    runtime,
+                    module,
+                    base.as_ref(),
+                    &candidate,
+                    review_cache.as_deref_mut(),
+                )
+                .await
             };
             let reply = match reply {
                 Ok(reply) => reply,
@@ -2107,7 +2152,13 @@ impl ControlHandler {
             // it gets the project's file without what isn't used of it.
             let (base, candidate) = review.for_module(&tuple.module);
             let bytes = self
-                .review_config_tuple(runtime, &tuple.module, base.as_ref(), &candidate)
+                .review_config_tuple(
+                    runtime,
+                    &tuple.module,
+                    base.as_ref(),
+                    &candidate,
+                    review_cache.as_deref_mut(),
+                )
                 .await
                 .map_err(|error| error.with_settings_review_paths(paths()))?;
             let reply: subc_protocol::config::ConfigReviewReply =
@@ -2158,6 +2209,9 @@ impl ControlHandler {
             return Err(error.with_settings_review_paths(refused_paths.into_iter().collect()));
         }
         if prepared.capture_refused() {
+            if review_cache.is_some() {
+                prepared.add_edit_refusals(edit_refusals);
+            }
             return Ok(Vec::new());
         }
         prepared.add_edit_refusals(edit_refusals);
@@ -2171,6 +2225,7 @@ impl ControlHandler {
         module: &str,
         base: Option<&subc_protocol::config::ConfigView>,
         candidate: &subc_protocol::config::ConfigView,
+        review_cache: Option<&mut LevelReviewCache>,
     ) -> Result<Vec<u8>, GateError> {
         #[cfg(test)]
         if let Some(reply) = self
@@ -2240,7 +2295,7 @@ impl ControlHandler {
                 format!("{module}: config.review is not opted in"),
             ));
         }
-        let request = subc_protocol::config::ConfigReviewRequest::new(
+        let request = ConfigReviewRequest::new(
             base.map_or(0, |view| view.generation),
             candidate.layers.clone(),
             base.cloned(),
@@ -2248,14 +2303,33 @@ impl ControlHandler {
         let bytes = serde_json::to_vec(&request).map_err(|_| {
             GateError::new("config_unavailable", "could not encode immutable review")
         })?;
-        self.config_rpc(
-            runtime,
-            module,
-            registration.connection_id,
-            "config.review",
-            bytes,
-        )
-        .await
+        let reviewer = registration.connection_id;
+        let Some(reviews) = review_cache else {
+            return self
+                .config_rpc(runtime, module, reviewer, "config.review", bytes)
+                .await;
+        };
+        let key = (module.to_owned(), candidate.project_id.clone());
+        // A rebuilt plan can reuse a reply only for the same reviewer and
+        // exact request. It still checks that reply against the rebuilt view.
+        if let Some(cached) = reviews
+            .get(&key)
+            .filter(|cached| cached.reviewer == reviewer && cached.request == bytes)
+        {
+            return Ok(cached.reply.clone());
+        }
+        let reply = self
+            .config_rpc(runtime, module, reviewer, "config.review", bytes.clone())
+            .await?;
+        reviews.insert(
+            key,
+            CachedConfigReview {
+                reviewer,
+                request: bytes,
+                reply: reply.clone(),
+            },
+        );
+        Ok(reply)
     }
 
     #[cfg(test)]

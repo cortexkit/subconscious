@@ -2479,13 +2479,18 @@ the complete plan and active settings before applying it.
 `config.plan_level` returns `plans`, a list of the same view shape as
 `config.plan`. It plans only entries that set the requested level and either
 do not match it or carry `file_error`. With no edits or refusals,
-`plans` is empty. A stamped store gets one plan over all touched user files,
-committed as one generation. An unstamped store gets one plan per touched
-file, in entry order. The batch is registered all at once or not at all;
-`config_busy` leaves existing plans pending. A touched invalid file or an
-unapproved edit in a touched file causes a refusal, except that an invalid
-approved `daemon` layer can be replaced as a whole. An unrelated hand edit
-remains pending. If a touched file changes after planning, apply stops with
+`plans` is empty. A stamped store gets one plan for the changes, committed as
+one generation. If a module refuses review or its touched file causes a
+refusal, the service leaves that module out of the changes. It returns a
+separate plan with the refusals and no changed fields. A refusal of the
+`daemon` settings or one not tied to a module still refuses the whole plan.
+An unstamped store gets one plan per touched file, in entry order.
+
+The batch is registered all at once or not at all. `config_busy` leaves
+existing plans pending. A touched invalid file or an unapproved edit in a
+touched file causes a refusal, except that an invalid approved `daemon` layer
+can be replaced as a whole. An unrelated hand edit remains pending. If a
+touched file changes after planning, apply stops with
 `config_changed_since_review`.
 
 Use `{"op":"config.plan_level_all","level":"careful"}` when someone chooses a

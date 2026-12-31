@@ -4,6 +4,7 @@
 
 - In a restore, a part finds its empty undo folder already when it prepares its data.
 - The way back of a restore still works after the computer was restarted with another disk attached.
+- With Settings protection on, a module that refuses a safety level or has a broken settings file is left out. The other modules can take the level with one approval.
 
 ## 0.84.5
 

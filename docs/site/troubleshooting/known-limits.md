@@ -244,6 +244,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 ## Installing and the terminal
 
+**On a Mac, Setup stops when Google Chrome was never opened.** If Chrome is installed but you haven't opened it yet with your account, Setup ends early with "Not finished: 3 of 22 parts are installed and healthy", and macOS says that it blocked "ck". Open Chrome once, then run Setup again: it goes on where it stopped. This ends after CortexKit 0.25.70.
+
 **On a new Mac, Settings protection can stay off.** Setup should turn it on, so that no program changes CortexKit's settings without your approval. On some Macs that were set up with CortexKit 0.25.60 to 0.25.67, it stays off without a message. `ck config status` shows it in its first line. To turn it on, run `ck config protect on`. From 0.25.68 on, the next update turns it on, unless you turned it off yourself.
 
 **Installing a harness from Alfonso on Linux.** If installing OpenCode, Claude Code or Pi says "operator confirmation refused", run `ck setup operator-prompt` in a terminal once, and press **Try again**.

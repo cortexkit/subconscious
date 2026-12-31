@@ -23,7 +23,7 @@ use super::{
 /// Released programs don't offer this yet: installing the parts does not connect
 /// a person's apps to CortexKit. Tests run both the offered and unoffered paths.
 #[doc(hidden)]
-pub const OWN_APPS_RELEASED: bool = false;
+pub const OWN_APPS_RELEASED: bool = true;
 pub const OWN_APPS_OFFERED: bool = OWN_APPS_RELEASED || cfg!(any(test, feature = "test-support"));
 
 const SCHEMA: &str = "ck.use/v1";

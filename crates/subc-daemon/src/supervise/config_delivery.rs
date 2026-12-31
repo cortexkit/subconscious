@@ -1,6 +1,8 @@
 //! Supervisor-owned observations for configuration delivery, independent of
 //! module claims in `config.applied`.
 
+use std::path::Path;
+
 use super::*;
 use crate::config_gate::runtime::{
     AppliedDisposition, DeliveryObserver, DeliverySpawn, RuntimeOwner,
@@ -40,10 +42,11 @@ impl<'a> SpawnDelivery<'a> {
         spec: &ModuleSpec,
         base: &subc_config::Digest,
         detail: &str,
+        program: &Path,
     ) -> Result<bool, SuperviseError> {
         self.runtime
             .0
-            .record_start_refusal(&spec.module_id, base, detail)
+            .record_start_refusal(&spec.module_id, base, detail, program)
             .map_err(|error| gate_hold_error(spec, error, Some(self.runtime)))
     }
     pub(super) fn runtime(&self) -> ConfigDelivery {

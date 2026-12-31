@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.84.3
+
+- When Settings protection refuses an unsigned program on a Mac, the message shows how to sign it and names the file.
+
 ## 0.84.2
 
 - A module that starts with a replacement program no longer inherits the old program's crashes or restart-loop warning.

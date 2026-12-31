@@ -4,6 +4,8 @@
 
 - On Linux, the color that you pick for Alfonso's icon also shows in the dock, the next time you open Alfonso.
 - In test builds that offer `ck restore`: the list of backups says which computer was removed from the backup.
+- If `ck upgrade` only refreshes the release list, it no longer records an update. You can still undo the previous update.
+- On a Mac, `ck` shows how to sign a module's unsigned program when Settings protection stops it from starting.
 
 ## 0.25.69
 

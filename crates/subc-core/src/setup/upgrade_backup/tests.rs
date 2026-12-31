@@ -238,6 +238,116 @@ fn finished_upgrade_retires_the_record_if_only_the_release_list_changed() {
         .is_empty());
 }
 
+#[cfg(feature = "test-support")]
+#[test]
+fn release_only_refused_upgrade_leaves_the_previous_undo_available() {
+    use super::super::index_publication::{
+        publish,
+        release_index_publication::{isolated, signed},
+    };
+
+    isolated(
+        concat!(
+            module_path!(),
+            "::release_only_refused_upgrade_leaves_the_previous_undo_available"
+        ),
+        || {
+            for backup in [true, false] {
+                let root = ScratchDir::new("upgrade-release-only-refused");
+                let root = root.path();
+                fs::write(root.join("module"), b"old executable").unwrap();
+                let plan = record_fixture(root);
+                let hold = super::super::InstallHold::take(
+                    &root.join("installer-manifest.json"),
+                    "test",
+                    std::time::Duration::ZERO,
+                )
+                .unwrap();
+                let mut inventory = inventory(root);
+                let first = plan
+                    .apply(None, true, || {
+                        record_files(root, &mut inventory, b"new executable");
+                        inventory.commit_transaction(&mut FileRecovery).unwrap();
+                    })
+                    .unwrap();
+                let first_id = first.update_id.unwrap();
+                let newer = signed(2, &[]);
+                let refused = plan
+                    .apply(None, backup, || {
+                        publish(&mut inventory, &newer).unwrap();
+                        Err::<(), _>("the service refused the part before it changed")
+                    })
+                    .unwrap();
+                assert!(refused.result.is_err());
+                assert!(!refused.recorded);
+                assert_eq!(refused.update_id, None);
+
+                drop(inventory);
+                drop(hold);
+                let windows = Windows::at(root, None).unwrap();
+                let list = windows.list().unwrap().windows;
+                assert_eq!(list.len(), 1, "backup={backup}");
+                assert_eq!(list[0].id, first_id);
+                let undo = windows.undo_with_test_stack();
+                assert_eq!(undo.exit(), 0, "{}", undo.human());
+                assert_eq!(fs::read(root.join("module")).unwrap(), b"old executable");
+                assert_eq!(
+                    kept::read_kept_pair(&root.join("release-index"))
+                        .unwrap()
+                        .bytes,
+                    newer.bytes
+                );
+            }
+        },
+    );
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn release_only_filter_keeps_an_upgrade_with_one_real_change() {
+    use super::super::index_publication::{
+        publish,
+        release_index_publication::{isolated, signed},
+    };
+
+    isolated(
+        concat!(
+            module_path!(),
+            "::release_only_filter_keeps_an_upgrade_with_one_real_change"
+        ),
+        || {
+            let root = ScratchDir::new("upgrade-release-and-part");
+            let root = root.path();
+            fs::write(root.join("module"), b"old executable").unwrap();
+            let plan = record_fixture(root);
+            let _hold = super::super::InstallHold::take(
+                &root.join("installer-manifest.json"),
+                "test",
+                std::time::Duration::ZERO,
+            )
+            .unwrap();
+            let mut inventory = inventory(root);
+            let execution = plan
+                .apply(None, true, || {
+                    publish(&mut inventory, &signed(2, &[])).unwrap();
+                    record_files(root, &mut inventory, b"new executable");
+                    inventory.commit_transaction(&mut FileRecovery).unwrap();
+                })
+                .unwrap();
+            assert!(execution.recorded);
+            let (_, record) = read_update(root);
+            assert!(record.changes.iter().any(|change| {
+                change.state == ChangeState::Done
+                    && matches!(change.action, ChangeAction::ReleaseIndex { .. })
+            }));
+            assert!(record.changes.iter().any(|change| {
+                change.state == ChangeState::Done
+                    && matches!(change.action, ChangeAction::Journal { .. })
+            }));
+        },
+    );
+}
+
 #[test]
 fn finished_upgrade_undo_keeps_changes_to_settings_content_or_mode() {
     let cases: &[(&[u8], u32)] = if cfg!(unix) {

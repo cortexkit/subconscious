@@ -1382,7 +1382,11 @@ impl Journal {
                 recording.complete_transaction(
                     id,
                     outcome == Outcome::Committed,
-                    !self.state.steps.is_empty(),
+                    // Refreshing the release list alone must not replace an older undo.
+                    self.state
+                        .steps
+                        .iter()
+                        .any(|step| !matches!(step.action, Action::ReleaseIndex { .. })),
                 )
             })
             .map_err(|error| CleanupRefusal::at(&self.path, error))?;

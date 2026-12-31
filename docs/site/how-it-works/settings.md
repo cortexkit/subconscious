@@ -136,6 +136,8 @@ A new entry under `modules` in `subc.jsonc` changes more than one question can s
 
 Turn it on again soon. While it's off, any program on your computer can change CortexKit's settings.
 
+On an Intel Mac, the linker may leave your program unsigned. Before turning settings protection back on, sign the program you built with `codesign --force --sign - "/path/to/your/program"`.
+
 ### While settings protection is off
 
 A saved file takes effect as described under [When a change applies](#when-a-change-applies). Changes to `subc.jsonc` take effect when you apply them:

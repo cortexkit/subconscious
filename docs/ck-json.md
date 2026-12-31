@@ -892,6 +892,11 @@ uses the following fields (`?` here denotes an optional key):
 | `module.config_project_scan_incomplete` | `modules:[string]` (ids of the modules whose project settings could not all be checked). One finding for the computer, with the owner `ck` |
 | `<layer>.timed_out`, `<layer>.check_failed` | `check:string`, `module:string\|null`, `message:string` |
 
+Doctor reports a refused user setting once, not once for every project that
+inherits it. A project view is left out when it repeats the user view's refusal
+for the same file and setting, or for the same setting when neither view names
+a file. Refusals from different project files are reported separately.
+
 `Manager` is `running`, `loaded`, `not_loaded` or `unknown`. `Marker` is
 `present`, `absent`, `stale` or `unknown`. `MemoryKind` is `phys_footprint`,
 `resident_set` or `windows_working_set`. An `ExitRecord` is

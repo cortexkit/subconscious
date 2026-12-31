@@ -39,6 +39,8 @@ const LOG_FALLBACK: &str = "log fallback";
 pub(super) fn settings_view_problems(
     rows: Vec<subc_control::config::ConfigModule>,
 ) -> Vec<Finding> {
+    use subc_protocol::config::ConfigViewScope;
+
     let mut findings = Vec::new();
     // The project folders are the same for every module, so a scan that wasn't
     // complete is one fact about this computer and gets one finding.
@@ -47,7 +49,23 @@ pub(super) fn settings_view_problems(
         let module = &row.module_id;
         let name = Component::module_name(None, module);
         let mut sources = std::collections::BTreeSet::new();
-        for problem in row.problems.view_problems {
+        let problems = row.problems.view_problems;
+        for problem in &problems {
+            // Report the user view, not the projects that inherit its refusal.
+            // A different file is a different source, even for the same key.
+            if problem.scope == ConfigViewScope::Project
+                && (problem.file.is_some() || problem.pointer.is_some())
+                && problems.iter().any(|user| {
+                    user.scope == ConfigViewScope::User
+                        && user.file == problem.file
+                        && user.pointer == problem.pointer
+                        && user.code == problem.code
+                        && user.rule == problem.rule
+                        && user.detail == problem.detail
+                })
+            {
+                continue;
+            }
             // Inherited problems can repeat across many project views.
             if let Some(file) = &problem.file {
                 if !sources.insert((

@@ -846,6 +846,56 @@ fn doctor_repeated_key_view_problem_shows_detail_file_and_machine_fields() {
 }
 
 #[test]
+fn doctor_reports_each_refused_setting_at_its_source_not_each_project_view() {
+    let problem = |scope, project, pointer, file| {
+        let mut row = json!({"scope": scope, "code": "value_invalid", "pointer": pointer,
+                            "rule": "type"});
+        if let Some(project) = project {
+            row["project_id"] = json!(project);
+        }
+        if let Some(file) = file {
+            row["file"] = json!(file);
+        }
+        row
+    };
+    let row = serde_json::from_value(json!({
+        "module_id":"sample", "gated":true, "status":"active",
+        "view_problems":[
+            problem("project", Some("pj-one"), "/limit", None),
+            problem("user", None, "/limit", None),
+            problem("project", Some("pj-two"), "/limit", None),
+            problem("project", Some("pj-one"), "/limit", Some("/one/sample.jsonc")),
+            problem("project", Some("pj-two"), "/limit", Some("/two/sample.jsonc")),
+            problem("project", Some("pj-two"), "/model", Some("/settings/sample.jsonc")),
+            problem("user", None, "/model", Some("/settings/sample.jsonc")),
+        ]
+    }))
+    .unwrap();
+    let findings = module_checks::settings_view_problems(vec![row]);
+    let sources: Vec<_> = findings
+        .iter()
+        .map(|finding| {
+            (
+                finding.evidence["scope"].as_str().unwrap(),
+                finding.evidence["project_id"].as_str(),
+                finding.evidence["file"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sources,
+        [
+            ("user", None, None),
+            ("project", Some("pj-one"), Some("/one/sample.jsonc")),
+            ("project", Some("pj-two"), Some("/two/sample.jsonc")),
+            ("user", None, Some("/settings/sample.jsonc")),
+        ]
+    );
+    assert!(findings[0].summary.contains("saved user setting `/limit`"));
+    assert!(!findings[0].summary.contains("project"));
+}
+
+#[test]
 fn doctor_says_once_that_project_settings_could_not_be_checked() {
     let row = |id: &str, extra: serde_json::Value| {
         let mut row = json!({"module_id":id, "gated":true, "status":"active"});

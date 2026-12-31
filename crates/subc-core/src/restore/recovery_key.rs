@@ -188,7 +188,12 @@ pub(super) fn for_service(
 
 pub(super) struct Prompt {
     terminal: bool,
-    active: Mutex<Option<Refusal>>,
+    active: Mutex<Option<Active>>,
+}
+
+struct Active {
+    reason: Refusal,
+    ending: Option<String>,
 }
 
 impl Prompt {
@@ -207,19 +212,33 @@ impl Prompt {
         self.terminal = false;
     }
 
+    fn cancelled(&self) -> Option<Active> {
+        self.active.lock().expect("recovery question").take()
+    }
+
     pub(super) fn interrupted(&self) -> Option<Refusal> {
-        self.active
-            .lock()
-            .expect("recovery question")
-            .take()
-            .map(|reason| advice(reason, STOPPED))
+        let Active { reason, ending } = self.cancelled()?;
+        // A signal drops the follower too, so it can't print the stopped run itself.
+        if let Some(ending) = ending {
+            crate::cli_output::print(format_args!("{ending}"));
+        }
+        Some(advice(reason, STOPPED))
     }
 
     pub(super) async fn supply(&self, host: &Local, reason: Refusal) -> Result<(), Refusal> {
+        self.supply_with_ending(host, reason, None).await
+    }
+
+    pub(super) async fn supply_with_ending(
+        &self,
+        host: &Local,
+        reason: Refusal,
+        ending: Option<String>,
+    ) -> Result<(), Refusal> {
         if !self.terminal {
             return Err(advice(reason, TERMINAL_NEEDED));
         }
-        *self.active.lock().expect("recovery question") = Some(reason);
+        *self.active.lock().expect("recovery question") = Some(Active { reason, ending });
         let result = self.ask(host).await;
         self.active.lock().expect("recovery question").take();
         result
@@ -229,7 +248,8 @@ impl Prompt {
         let (program, env) = vault_for(host).await.ok_or_else(unavailable)?;
         for _ in 0..3 {
             let Some(words) = read_words().await.map_err(|_| unavailable())? else {
-                return Err(self.interrupted().expect("active recovery question"));
+                let active = self.cancelled().expect("active recovery question");
+                return Err(advice(active.reason, STOPPED));
             };
             let call = (program.clone(), env.clone());
             let reply =

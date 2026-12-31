@@ -474,10 +474,13 @@ begin, a resume and an undo, after a restart of the service, and again when a
 worker ended without finishing. Three workers in a row that finish no step stop
 the run with `continue_no_progress`.
 
-Check `restore.status` before continuing. If the run's causes include
-`needs_recovery_key` or `recovery_key_wrong`, `ck restore --continue <run>` asks
-for the key in a terminal before calling `restore.resume`. The worker may need
-it on its first step. If the key isn't supplied, `ck` does not resume the run.
+Check `restore.status` before continuing, or use `ck restore --status [<run>]`
+to see the restore from a terminal. If the run can continue and its causes
+include `needs_recovery_key` or `recovery_key_wrong`, `ck restore --continue <run>`
+asks for the key in a terminal before calling `restore.resume`. The worker may
+need it on its first step. A terminal following a new or continued restore also
+asks when the restore stops for the key. If the key isn't supplied, `ck` does
+not resume the run.
 
 | Call | Who | What |
 |---|---|---|

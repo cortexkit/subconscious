@@ -391,6 +391,69 @@ fn unlink_duplicate(_: &Paths) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
+/// A present row with no sentence means the part found nothing to do and left no task.
+pub(super) fn place_notes(root: &Path, run: &str) -> BTreeMap<String, Option<String>> {
+    let mut notes = BTreeMap::new();
+    if !valid_run(run) {
+        return notes;
+    }
+    let path = root.join("restores").join(format!("{run}.jsonl"));
+    if !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+        return notes;
+    }
+    let Ok(file) = File::open(path) else {
+        return notes;
+    };
+    // The writer can be appending the last line. An incomplete line doesn't count.
+    if read_events(&file, |row| {
+        if row["type"] != "place_answer" {
+            return;
+        }
+        if let Some(module) = row["module"].as_str() {
+            if row["nothing"] == true {
+                notes.insert(
+                    module.to_owned(),
+                    row["sentence"].as_str().map(super::one_line),
+                );
+            } else {
+                notes.remove(module);
+            }
+        }
+    })
+    .is_err()
+    {
+        notes.clear();
+    }
+    notes
+}
+
+fn read_events(
+    file: &File,
+    mut keep: impl FnMut(Value),
+) -> Result<(u64, u64, Option<u64>), Refusal> {
+    let mut seq = 0u64;
+    let mut valid = 0u64;
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::new();
+    let incomplete_at = loop {
+        line.clear();
+        let size = reader
+            .read_until(b'\n', &mut line)
+            .map_err(|_| journal_failed())?;
+        if size == 0 || !line.ends_with(b"\n") {
+            break (size != 0).then_some(valid);
+        }
+        let row: Value = serde_json::from_slice(&line).map_err(|_| journal_failed())?;
+        if row["schema"] != SCHEMA || row["seq"].as_u64() != seq.checked_add(1) {
+            return Err(journal_failed());
+        }
+        valid += size as u64;
+        seq += 1;
+        keep(row);
+    };
+    Ok((seq, valid, incomplete_at))
+}
+
 impl Journal {
     pub fn open(root: &Path, run: &str) -> Result<Self, Refusal> {
         if !valid_run(run) {
@@ -421,26 +484,7 @@ impl Journal {
             subc_os::sync_directory(parent).map_err(|_| journal_failed())?;
         }
         let mut rows = Vec::new();
-        let mut seq = 0u64;
-        let mut valid = 0u64;
-        let mut reader = BufReader::new(&file);
-        let mut line = Vec::new();
-        let incomplete_at = loop {
-            line.clear();
-            let size = reader
-                .read_until(b'\n', &mut line)
-                .map_err(|_| journal_failed())?;
-            if size == 0 || !line.ends_with(b"\n") {
-                break (size != 0).then_some(valid);
-            }
-            let row: Value = serde_json::from_slice(&line).map_err(|_| journal_failed())?;
-            if row["schema"] != SCHEMA || row["seq"].as_u64() != seq.checked_add(1) {
-                return Err(journal_failed());
-            }
-            valid += size as u64;
-            seq += 1;
-            rows.push(row);
-        };
+        let (seq, valid, incomplete_at) = read_events(&file, |row| rows.push(row))?;
         file.seek(SeekFrom::Start(valid))
             .map_err(|_| journal_failed())?;
         Ok(Self {

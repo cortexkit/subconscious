@@ -68,6 +68,8 @@ struct Candidate<'a> {
 /// The installed release doesn't say how this part comes back.
 pub(super) const NOT_DECLARED: &str = "restore_not_declared";
 
+const NO_RECOVERY_KEY: &str = "This backup has no recovery key, so your saved sign-ins and keys can't be brought back, nor chats that ran on Model Runner. You sign in again afterwards. Everything else comes back.";
+
 #[derive(Debug)]
 pub(super) struct Preview {
     pub plan: Plan,
@@ -110,6 +112,9 @@ pub(super) async fn build(
     let mut candidates = BTreeMap::new();
     let mut updates = Vec::new();
     for (module, rows) in entries {
+        let vault_without_recovery = module == "claustrum"
+            && rows.iter().any(|entry| entry.id == "claustrum/store")
+            && !rows.iter().any(|entry| entry.id == "claustrum/recovery");
         let Some(installed) = installed.get(module) else {
             omit(&mut plan, module, left_out_code::NOT_INSTALLED);
             continue;
@@ -168,6 +173,12 @@ pub(super) async fn build(
         };
         if !declaration.aside.is_empty() {
             row.extra.insert("aside".into(), json!(declaration.aside));
+        }
+        if vault_without_recovery {
+            row.extra.insert(
+                "warning".into(),
+                json!({"code": "no_recovery_key", "sentence": NO_RECOVERY_KEY}),
+            );
         }
         candidates.insert(
             module,

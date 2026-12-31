@@ -43,6 +43,7 @@ fn rules(module: &str) -> Option<Value> {
         "copier" | BYSTANDER => json!({"how": "copy"}),
         "keeper" => json!({"how": "copy", "replaces": "entries", "aside": ["cache"]}),
         "mover" => json!({"how": "command", "after": ["copier"]}),
+        "claustrum" => json!({"how": "running"}),
         "talker" => json!({"how": "running"}),
         _ => return None,
     })
@@ -125,6 +126,10 @@ impl Rig {
     /// An installation whose modules have data of their own, with a backup of
     /// another computer in the account. The service isn't started yet.
     fn install() -> Self {
+        Self::install_with_vault(false)
+    }
+
+    fn install_with_vault(vault: bool) -> Self {
         // A socket path must be short, and macOS's `/tmp` is a link.
         let base = if cfg!(target_os = "macos") {
             PathBuf::from("/private/tmp")
@@ -156,9 +161,14 @@ impl Rig {
             patience: None,
             recovery_words: None,
         };
-        rig.write_programs();
+        rig.write_programs(vault);
         rig.write_old_data();
         rig.write_backup();
+        if vault {
+            let folder = rig.data("claustrum");
+            subc_os::create_private_directory_exclusive(&folder).unwrap();
+            fs::write(folder.join("store.db"), "vault old store").unwrap();
+        }
         fs::write(rig.root.join("operator"), "approve\n".repeat(400)).unwrap();
         rig
     }
@@ -198,7 +208,7 @@ impl Rig {
         self.install_folder().join("bin").join(exe(name))
     }
 
-    fn write_programs(&self) {
+    fn write_programs(&self, vault: bool) {
         // A link needs no room and is as good as a copy, except on macOS, which
         // remembers a program's signature by its file.
         let place = |from: &Path, name: &str| {
@@ -216,10 +226,19 @@ impl Rig {
         let mut mutations = Vec::new();
         let target = current_target().unwrap();
         let sha256 = format!("{:x}", Sha256::digest(fs::read(fixture).unwrap()));
-        for name in PARTS.iter().chain(&[BYSTANDER, "engram", "callosum"]) {
-            place(fixture, name);
+        for name in PARTS
+            .iter()
+            .chain(&[BYSTANDER, "engram", "callosum"])
+            .chain(vault.then_some(&"claustrum"))
+        {
+            let binary = if *name == "claustrum" {
+                "ck-claustrum"
+            } else {
+                *name
+            };
+            place(fixture, binary);
             let stands_in = matches!(*name, "engram" | "callosum");
-            let mut entry = json!({"program": self.program(name), "args": [], "enabled": true});
+            let mut entry = json!({"program": self.program(binary), "args": [], "enabled": true});
             if ["copier", "keeper"].contains(name) {
                 // As Setup writes it. Their second connection then proves itself.
                 entry["registration_channel"] = true.into();
@@ -233,13 +252,15 @@ impl Rig {
                     (*name).into(),
                     json!({"release": "v1.0.0", "version": "1.0.0", "restore": rules,
                         "stores": {"store.db": 2}, "formats": {},
-                        "assets": {target: {*name: {"url": "https://example.invalid/a.zip",
+                        "assets": {target: {binary: {"url": "https://example.invalid/a.zip",
                             "sha256": "0".repeat(64), "bytes": 1, "reports": null,
                             "executable_sha256": sha256}}}}),
                 );
-                mutations.push(json!({"kind": "managed-binary", "path": self.program(name),
+                mutations.push(
+                    json!({"kind": "managed-binary", "path": self.program(binary),
                     "component": name, "sha256": sha256, "version": "1.0.0",
-                    "stores": {"store.db": 2}, "formats": {}}));
+                    "stores": {"store.db": 2}, "formats": {}}),
+                );
             }
         }
         let config = json!({"version": 1, "modules": modules,
@@ -374,6 +395,22 @@ impl Rig {
         let mut backup: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         backup["machine_id"] = machine_id.into();
         backup["fingerprint"] = fingerprint.to_string().repeat(32).into();
+        fs::write(path, backup.to_string()).unwrap();
+    }
+
+    fn backup_vault_without_recovery(&self) {
+        let path = self.root.join("fixture/backup");
+        let mut backup: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let inventory = &mut backup["inventory"];
+        let entries = inventory["entries"].as_array_mut().unwrap();
+        entries.push(
+            json!({"id": "claustrum/store", "module": "claustrum", "version": "1.0.0",
+            "download_bytes": 30, "disk_bytes": 30}),
+        );
+        let bytes = 30 * entries.len() as u64;
+        inventory["disk_bytes"] = bytes.into();
+        inventory["download_bytes"] = bytes.into();
+        backup["source"]["newest"]["download_bytes"] = bytes.into();
         fs::write(path, backup.to_string()).unwrap();
     }
 
@@ -1587,6 +1624,160 @@ async fn restore_blocks_upgrade_and_undo_before_questions_and_uninstall_names_st
 const RECOVERY_QUESTION: &str = "Type the 24 words of your recovery key.";
 
 #[tokio::test]
+async fn restore_vault_without_recovery_has_no_line_and_later_parts_finish() {
+    restore_vault_without_recovery(false).await;
+}
+
+#[tokio::test]
+async fn restore_vault_without_recovery_shows_its_todo_sentence_until_undo() {
+    restore_vault_without_recovery(true).await;
+}
+
+async fn restore_vault_without_recovery(todo: bool) {
+    const WARNING: &str = "This backup has no recovery key, so your saved sign-ins and keys can't be brought back, nor chats that ran on Model Runner. You sign in again afterwards. Everything else comes back.";
+    const NOTE: &str = "The sign-ins and keys in this backup can't come back. The computer it is from had no recovery key.";
+    let mut rig = Rig::install_with_vault(true);
+    rig.start_service().await;
+    let output = rig.ck(&["--plan", "--backup", BACKUP, "--json"]);
+    assert!(output.status.success());
+    let event: Value =
+        serde_json::from_slice(output.stdout.split(|byte| *byte == b'\n').next().unwrap()).unwrap();
+    // The CLI checks a minimum vault version and none has been approved for restore yet.
+    // Confirm a synthetic plan directly to exercise the service and worker without changing that check.
+    let mut plan: cortexkit_restore::plan::Plan =
+        serde_json::from_value(event["plan"].clone()).unwrap();
+    plan.modules.insert(0, serde_json::from_value(json!({
+        "module":"claustrum", "version":"1.0.0", "how":"running", "after":[],
+        "bytes":30, "replaces":"folder", "entries":["claustrum/store"], "comes_back":[], "lost_here":[],
+        "warning":{"code":"no_recovery_key", "sentence":WARNING}
+    })).unwrap());
+    rig.backup_vault_without_recovery();
+
+    rig.flag("needs-key-inventory-engram", "code");
+    let output = rig.ck(&["--plan", "--backup", BACKUP, "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["causes"][0]["code"],
+        "needs_recovery_key"
+    );
+    rig.unflag("needs-key-inventory-engram");
+
+    if todo {
+        rig.flag("todo-place-claustrum", "");
+        rig.flag("park-check-talker", "");
+    }
+    rig.flag("park-check-claustrum", "");
+    let digest = plan.canonical_digest().unwrap();
+    let begun = rig
+        .service()
+        .await
+        .restore_begin(&RestoreBeginRequest::new(plan))
+        .await
+        .unwrap();
+    assert_eq!(begun.plan_sha256, digest);
+    let mut shown = rig.show(&["--continue", &begun.run]);
+    rig.wait_for_fixture_output("ck.log", "The restore goes on.")
+        .await;
+    rig.unflag("park-check-claustrum");
+    if todo {
+        rig.wait_for_fixture_output("ck.log", NOTE).await;
+        rig.unflag("park-check-talker");
+    }
+    let deadline = Instant::now() + LIMIT;
+    while !shown.ended() {
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(shown.0.try_wait().unwrap().unwrap().success());
+    let output = fs::read_to_string(rig.root.join("ck.log")).unwrap();
+    assert!(!output.contains(RECOVERY_QUESTION));
+    assert!(!output.contains("Credential Vault is back."));
+    assert_eq!(output.matches(NOTE).count(), if todo { 2 } else { 0 });
+    assert_eq!(rig.status().await.state, RestoreStatusState::Done);
+    assert_eq!(
+        fs::read_to_string(rig.data("claustrum").join("store.db")).unwrap(),
+        "vault old store"
+    );
+    assert_eq!(rig.files(), restored());
+
+    let events: Vec<Value> = fs::read_to_string(rig.root.join("fixture/log"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let event = |module: &str, what: &str, at: &str| {
+        events
+            .iter()
+            .position(|row| row["module"] == module && row["what"] == what && row["at"] == at)
+            .unwrap()
+    };
+    let accepted = event("claustrum", "confirmed_warning", "no_recovery_key");
+    let check = event("claustrum", "check", "nothing");
+    let place = event("claustrum", "place", "nothing");
+    let after = event("talker", "place", "end");
+    assert!(accepted < check && check < place && place < after);
+    if todo {
+        let output = rig.ck(&["--status", &begun.run]);
+        assert!(String::from_utf8_lossy(&output.stdout).contains(NOTE));
+        let output = rig.ck(&["--undo", &begun.run]);
+        assert!(output.status.success());
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(NOTE));
+        let output = rig.ck(&["--status", &begun.run]);
+        assert!(output.status.success());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("CortexKit put back what was on this computer."));
+        assert!(!stdout.contains(NOTE));
+    }
+}
+
+#[tokio::test]
+async fn restore_status_shows_empty_running_stopped_and_finished_without_changing_the_run() {
+    let mut rig = Rig::install();
+    rig.flag("park-check-mover", "");
+    rig.start_service().await;
+    let check = |args: &[&str]| {
+        let output = rig.ck(args);
+        assert_eq!(output.status.code(), Some(0));
+        assert!(output.stderr.is_empty());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert!(check(&["--help"]).contains("--status"));
+    assert_eq!(check(&["--status"]), "No restore on this computer.\n");
+    assert_eq!(
+        serde_json::from_str::<Value>(&check(&["--status", "--json"])).unwrap(),
+        json!({"run":null,"recent":[]})
+    );
+    assert_eq!(rig.ck(&["--status", "unknown"]).status.code(), Some(1));
+
+    let (mut shown, run) = rig.begin_until("mover", Phase::Check).await;
+    let running = check(&["--status", &run]);
+    assert!(running.contains("Current part:"));
+    assert!(running.contains(&format!("ck restore --stop {run}")));
+    let json: Value = serde_json::from_str(&check(&["--status", &run, "--json"])).unwrap();
+    assert_eq!(json["run"]["step"]["module"], "mover");
+    assert_eq!(json["run"]["state"], "running");
+    rig.wait_for_fixture_output("fixture/parked-check-mover", "ready")
+        .await;
+    rig.flag("refuse-check-mover", "");
+    rig.unflag("park-check-mover");
+    let deadline = Instant::now() + LIMIT;
+    while !shown.ended() {
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let stopped = check(&["--status"]);
+    assert!(stopped.contains("fixture_refused"));
+    assert!(stopped.contains(&format!("ck restore --continue {run}")));
+    assert!(stopped.contains(&format!("ck restore --undo {run}")));
+    assert_eq!(rig.questions().len(), 1);
+    rig.unflag("refuse-check-mover");
+    assert!(rig.ck(&["--continue", &run]).status.success());
+    assert!(check(&["--status"]).contains("Your backup is back."));
+    assert!(check(&["--status", &run]).contains("Your backup is back."));
+    assert_eq!(rig.questions().len(), 1);
+}
+
+#[tokio::test]
 async fn recovery_key_nonterminal_and_stream_preserve_refusals() {
     let mut rig = Rig::install();
     rig.install_recovery_vault();
@@ -1616,6 +1807,21 @@ async fn recovery_key_nonterminal_and_stream_preserve_refusals() {
         assert_eq!(ended["causes"][0]["code"], code);
     }
     assert_eq!(rig.recovery_log(), ["sources:needs_key"; 4]);
+}
+
+#[tokio::test]
+async fn restore_follow_without_a_terminal_ends_at_the_first_key_stop() {
+    let mut rig = Rig::install();
+    rig.install_recovery_vault();
+    rig.flag("needs-key-ready-engram", "code");
+    rig.start_service().await;
+    let output = rig.ck(&["--backup", BACKUP]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("To go on with it: ck restore --continue")
+    );
+    assert_eq!(rig.recovery_log(), ["ready:needs_key"]);
 }
 
 #[cfg(unix)]
@@ -1786,6 +1992,173 @@ mod recovery_key_pty {
             ["ready:needs_key", "recovery_key:accepted", "ready:has_key"]
         );
         assert_eq!(rig.status().await.state, RestoreStatusState::Done);
+    }
+
+    #[tokio::test]
+    async fn start_follow_asks_and_retries_a_wrong_key() {
+        let mut rig = Rig::install();
+        rig.install_recovery_vault();
+        rig.flag("needs-key-ready-engram", "nested");
+        rig.start_service().await;
+        let mut tty = rig.recovery_tty(&["--backup", BACKUP]);
+        tty.expect(RECOVERY_QUESTION, 1);
+        tty.send(&WORDS.replacen("Amber", "incorrect", 1));
+        tty.expect(WRONG_KEY, 1);
+        tty.expect(RECOVERY_QUESTION, 2);
+        tty.send(WORDS);
+        let (stdout, dialogue) = tty.finish(0);
+        assert_hidden_and_restored(&stdout, &dialogue);
+        assert!(stdout.contains("The restore goes on."));
+        assert!(stdout.contains("Your backup is back."));
+        assert_eq!(
+            rig.recovery_log(),
+            [
+                "ready:needs_key",
+                "recovery_key:wrong",
+                "recovery_key:accepted",
+                "ready:has_key"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn continue_follow_asks_if_the_key_is_only_needed_after_resuming() {
+        let mut rig = Rig::install();
+        rig.install_recovery_vault();
+        rig.flag("refuse-ready-engram", "");
+        rig.start_service().await;
+        assert_eq!(rig.ck(&["--backup", BACKUP]).status.code(), Some(1));
+        let stopped = rig.status().await;
+        assert!(stopped
+            .causes
+            .iter()
+            .any(|cause| cause.code == "fixture_refused"));
+        rig.unflag("refuse-ready-engram");
+        rig.flag("needs-key-ready-engram", "code");
+
+        let mut tty = rig.recovery_tty(&["--continue", &stopped.run]);
+        tty.expect(RECOVERY_QUESTION, 1);
+        tty.send(WORDS);
+        let (stdout, dialogue) = tty.finish(0);
+        assert_hidden_and_restored(&stdout, &dialogue);
+        assert_eq!(stdout.matches("The restore goes on.").count(), 2);
+        assert_eq!(
+            rig.recovery_log(),
+            ["ready:needs_key", "recovery_key:accepted", "ready:has_key"]
+        );
+    }
+
+    #[tokio::test]
+    async fn follow_cancelled_key_question_shows_the_stopped_run() {
+        let mut rig = Rig::install();
+        rig.install_recovery_vault();
+        rig.flag("needs-key-ready-engram", "code");
+        rig.start_service().await;
+        for stop in ["\n", "\x03", "signal"] {
+            // End the old run to make room for a new Start, which asks while following.
+            if let Some(run) = rig.try_status().await.unwrap().run {
+                rig.service().await.restore_dismiss(&run.run).await.unwrap();
+            }
+            let mut tty = rig.recovery_tty(&["--backup", BACKUP]);
+            tty.expect(RECOVERY_QUESTION, 1);
+            if stop == "signal" {
+                use rustix::process::{kill_process_group, Signal};
+                assert_eq!(tty.foreground(), Some(tty.pid().as_raw_pid() as u32));
+                kill_process_group(tty.pid(), Signal::TERM).unwrap();
+            } else {
+                tty.send(stop);
+            }
+            let (stdout, dialogue) = tty.finish(1);
+            assert_hidden_and_restored(&stdout, &dialogue);
+            assert!(dialogue.contains(STOPPED));
+            assert_eq!(dialogue.matches(RECOVERY_QUESTION).count(), 1);
+            let run = rig.status().await;
+            assert!(stdout.contains("The restore stopped. Nothing changed."));
+            assert!(stdout.contains(&format!(
+                "To go on with it: ck restore --continue {}",
+                run.run
+            )));
+            assert_eq!(run.state, RestoreStatusState::Stopped);
+        }
+        assert_eq!(rig.recovery_log(), ["ready:needs_key"; 3]);
+    }
+
+    #[tokio::test]
+    async fn follow_stops_after_the_vault_forgets_two_accepted_keys() {
+        for continuing in [false, true] {
+            let mut rig = Rig::install();
+            rig.install_recovery_vault();
+            rig.flag("needs-key-ready-engram", "always");
+            rig.start_service().await;
+            let mut tty = if continuing {
+                assert_eq!(rig.ck(&["--backup", BACKUP]).status.code(), Some(1));
+                rig.recovery_tty(&["--continue", &rig.status().await.run])
+            } else {
+                rig.recovery_tty(&["--backup", BACKUP])
+            };
+            for count in 1..=2 {
+                tty.expect(RECOVERY_QUESTION, count);
+                tty.send(WORDS);
+            }
+            let (stdout, dialogue) = tty.finish(1);
+            assert_eq!(dialogue.matches(RECOVERY_QUESTION).count(), 2);
+            assert!(stdout.contains("To go on with it: ck restore --continue"));
+            assert_eq!(
+                rig.recovery_log(),
+                [
+                    "ready:needs_key",
+                    "recovery_key:accepted",
+                    "ready:needs_key",
+                    "recovery_key:accepted",
+                    "ready:needs_key"
+                ]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn follow_does_not_ask_if_continue_requires_a_new_plan() {
+        let mut rig = Rig::install();
+        rig.install_recovery_vault();
+        rig.flag("needs-key-ready-engram", "outdated");
+        rig.start_service().await;
+        let (stdout, dialogue) = rig.recovery_tty(&["--backup", BACKUP]).finish(1);
+        assert!(stdout.contains("The restore stopped. Nothing changed."));
+        assert!(!dialogue.contains(RECOVERY_QUESTION));
+        let run = rig.status().await;
+        let codes: Vec<_> = run.causes.iter().map(|cause| cause.code.as_str()).collect();
+        assert_eq!(codes, ["needs_recovery_key", "loss_changed"]);
+        let (_, dialogue) = rig.recovery_tty(&["--continue", &run.run]).finish(1);
+        assert!(dialogue.contains("Make a new restore plan"));
+        assert!(!dialogue.contains(RECOVERY_QUESTION));
+    }
+
+    #[tokio::test]
+    async fn continue_follow_asks_if_an_undo_stops_for_the_key() {
+        let mut rig = Rig::install();
+        rig.install_recovery_vault();
+        rig.start_service().await;
+        assert!(rig.ck(&["--backup", BACKUP]).status.success());
+        let run = rig.status().await.run;
+        rig.flag("refuse-undo-mover", "");
+        assert_eq!(rig.ck(&["--undo", &run]).status.code(), Some(1));
+        assert!(rig.status().await.undoing);
+        rig.unflag("refuse-undo-mover");
+        rig.flag("needs-key-undo-mover", "");
+        let mut tty = rig.recovery_tty(&["--continue", &run]);
+        tty.expect(RECOVERY_QUESTION, 1);
+        tty.send(WORDS);
+        let (stdout, _) = tty.finish(0);
+        assert!(stdout.contains("CortexKit put back what was on this computer."));
+        let status = rig.try_status().await.unwrap();
+        assert!(status
+            .recent
+            .iter()
+            .any(|past| past.run == run && past.state == RestoreStatusState::Undone));
+        assert_eq!(
+            rig.recovery_log(),
+            ["undo:needs_key", "recovery_key:accepted"]
+        );
     }
 }
 

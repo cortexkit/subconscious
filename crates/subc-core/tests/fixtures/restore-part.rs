@@ -93,15 +93,20 @@ fn data(module: &str) -> PathBuf {
 
 fn main() {
     let program = std::env::current_exe().unwrap();
-    let name = program.file_stem().unwrap().to_str().unwrap().to_owned();
+    let name = program.file_stem().unwrap().to_str().unwrap();
+    let name = if name == "ck-claustrum" {
+        "claustrum"
+    } else {
+        name
+    };
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     match args.first().and_then(|word| word.to_str()) {
-        Some("restore") => std::process::exit(runtime.block_on(restore(&name, &args[1..]))),
+        Some("restore") => std::process::exit(runtime.block_on(restore(name, &args[1..]))),
         Some("restore-key") => std::process::exit(restore_key(&args)),
         Some("--version") => println!("{name} 1.0.0"),
-        _ if flag("dead", "program", &name).is_some() => std::process::exit(1),
-        _ => runtime.block_on(serve(&name)),
+        _ if flag("dead", "program", name).is_some() => std::process::exit(1),
+        _ => runtime.block_on(serve(name)),
     }
 }
 
@@ -180,9 +185,10 @@ async fn answer(
         log(module, "restore.run", why);
         Answer::refused("run_unknown", "The service doesn't know this restore.")
     };
-    // "talker" is the running module of these tests. Only its program is told which
-    // service the module belongs to.
-    if std::env::var_os("SUBC_CONNECTION_FILE").is_some() != (module == "talker") {
+    // Only the modules that restore while running are told which service is theirs.
+    if std::env::var_os("SUBC_CONNECTION_FILE").is_some()
+        != matches!(module, "talker" | "claustrum")
+    {
         return Answer::refused("run_unknown", "The wrong program knows the service.");
     }
     if let Some(run) = run {
@@ -220,6 +226,20 @@ async fn answer(
         }
         if matches!(phase, "check" | "place") {
             let plan = reply.plan.unwrap();
+            if module == "claustrum" {
+                let row = plan
+                    .modules
+                    .iter()
+                    .find(|row| row.module == module)
+                    .unwrap();
+                if let Some(code) = row
+                    .extra
+                    .get("warning")
+                    .and_then(|warning| warning["code"].as_str())
+                {
+                    log(module, "confirmed_warning", code);
+                }
+            }
             let handoff = Handoff::open(folder, module);
             // Real parts resolve both paths, so the folder has to be there at the check, too.
             let undo = |path: Option<PathBuf>| path.and_then(|path| path.canonicalize().ok());
@@ -270,10 +290,37 @@ async fn answer(
     if flag("refuse", phase_or_plan, module).is_some() {
         return Answer::refused("fixture_refused", "The test asked for this refusal.");
     }
+    if flag("needs-key", phase_or_plan, module).is_some()
+        && !root().join("fixture/key-accepted").exists()
+    {
+        log(module, phase, "needs_key");
+        return Answer::refused("needs_recovery_key", "This needs your recovery key.");
+    }
     match phase {
         "here" => {
             let mut answer = Answer::new(AnswerResult::Nothing, "Nothing changes.");
             answer.here_now = here_now;
+            answer
+        }
+        "check" | "place"
+            if module == "claustrum"
+                && !Handoff::open(folder, module)
+                    .unwrap()
+                    .entries
+                    .iter()
+                    .any(|entry| entry.id == "claustrum/recovery") =>
+        {
+            log(module, phase, "nothing");
+            let mut answer = Answer::new(
+                AnswerResult::Nothing,
+                "The sign-ins and keys in this backup can't come back. The computer it is from had no recovery key.",
+            );
+            if phase == "place" && flag("todo", phase, module).is_some() {
+                answer.todo = vec![serde_json::from_value(
+                    json!({"code":"needs_sign_in", "group":"sign_in"}),
+                )
+                .unwrap()];
+            }
             answer
         }
         // A second restore of the same backup: as the vault does, it finds that all is here.
@@ -461,7 +508,12 @@ impl Module {
         if let Some(style) = flag("needs-key", phase, "engram") {
             if !root().join("fixture/key-accepted").exists() || style == "always" {
                 log("engram", phase, "needs_key");
-                return Some(if style == "nested" {
+                return Some(if style == "outdated" {
+                    json!({"error":{"code":"fixture_refused","detail":{"causes":[
+                        {"module":"engram","code":"needs_recovery_key","group":"permission"},
+                        {"module":"ck","code":"loss_changed","group":"other"}
+                    ]}}})
+                } else if style == "nested" {
                     json!({"error":{"code":"fixture_refused","detail":{"causes":[
                         {"module":"engram","code":"recovery_key_wrong","group":"permission"}
                     ]}}})

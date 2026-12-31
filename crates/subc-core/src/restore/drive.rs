@@ -553,6 +553,12 @@ impl Worker<'_> {
             (self.host, self.service, opening),
         )
         .await?;
+        let nothing = answer.result == AnswerResult::Nothing;
+        let sentence = (nothing && !answer.todo.is_empty()).then_some(&answer.sentence);
+        self.journal.event(
+            "place_answer",
+            json!({"module":row.module,"nothing":nothing,"sentence":sentence}),
+        )?;
         let tasks = answer.todo.into_iter().enumerate().map(|(index, cause)| {
             let module = cause.module.unwrap_or_else(|| row.module.clone());
             let code = &cause.code;

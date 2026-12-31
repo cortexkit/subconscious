@@ -2,7 +2,9 @@
 //! here a person only asks for something and sees how it goes.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    path::Path,
     time::{Duration, Instant},
 };
 
@@ -16,10 +18,11 @@ use super::{
     control::{explain, undo_refusal},
     drive,
     host::Local,
-    one_line, recovery_key, Refusal, CAUSE_CATALOG, CAUSE_OWNER,
+    journal, one_line, recovery_key, Refusal, CAUSE_CATALOG, CAUSE_OWNER,
 };
 
 pub(super) enum Action {
+    Status { id: Option<String>, json: bool },
     Continue(String),
     Stop(String),
     Undo(String),
@@ -27,7 +30,12 @@ pub(super) enum Action {
     Worker(String),
 }
 
-pub(super) async fn begin(host: &Local, before_asking: fn(), plan: Plan) -> Result<i32, Refusal> {
+pub(super) async fn begin(
+    host: &Local,
+    before_asking: fn(),
+    plan: Plan,
+    recovery: &recovery_key::Prompt,
+) -> Result<i32, Refusal> {
     let digest = plan.canonical_digest().map_err(|_| unknown_run())?;
     before_asking();
     let reply = host
@@ -39,7 +47,7 @@ pub(super) async fn begin(host: &Local, before_asking: fn(), plan: Plan) -> Resu
         return Err(unknown_run());
     }
     crate::cli_output::println!("CortexKit is bringing the backup back. You can close this terminal: it goes on. To stop it, run ck restore --stop {}.", one_line(&reply.run));
-    follow(host, &reply.run).await
+    follow(host, &reply.run, Some((recovery, 0))).await
 }
 
 pub(super) async fn action(
@@ -49,30 +57,16 @@ pub(super) async fn action(
     recovery: &recovery_key::Prompt,
 ) -> Result<i32, Refusal> {
     match action {
+        Action::Status { id, json } => status_command(host, id.as_deref(), json).await,
         Action::Continue(run) => {
             let status = known_run(host, &run).await?;
-            let outdated = |cause: &Cause| {
-                matches!(
-                    cause.code.as_str(),
-                    "undelivered" | "loss_changed" | "plan_changed"
-                )
-            };
-            if !status.changed
-                && !status.undoing
-                && causes(&status).any(|(_, cause)| outdated(cause))
-            {
-                return Err(Refusal::new("new_plan_needed", "Nothing changed on this computer. Make a new restore plan to check what would be lost now."));
-            }
-            if let Some((_, key)) =
-                causes(&status).find(|(_, cause)| recovery_key::needed(&cause.code))
-            {
-                let mut reason = recovery_key::needed_refusal(&key.code);
-                reason.causes = causes(&status).map(|(_, cause)| cause.clone()).collect();
+            let key = continue_key(&status)?;
+            let supplied = u8::from(key.is_some());
+            if let Some(reason) = key {
                 recovery.supply(host, reason).await?;
             }
-            host.client.restore_resume(&run).await.map_err(explain)?;
-            crate::cli_output::println!("The restore goes on.");
-            follow(host, &run).await
+            resume(host, &run).await?;
+            follow(host, &run, Some((recovery, supplied))).await
         }
         Action::Stop(run) => {
             let current = known_run(host, &run).await?;
@@ -82,7 +76,7 @@ pub(super) async fn action(
                     "CortexKit will stop this restore after the part it's working on."
                 );
             }
-            follow(host, &run).await.map(|_| 0)
+            follow(host, &run, None).await.map(|_| 0)
         }
         Action::Undo(run) => {
             let current = known_run(host, &run).await?;
@@ -111,7 +105,7 @@ pub(super) async fn action(
                 .restore_undo(&RestoreUndoRequest::new(run.clone()))
                 .await
                 .map_err(undo_refusal)?;
-            follow(host, &run).await
+            follow(host, &run, None).await
         }
         Action::Dismiss(run) => host
             .client
@@ -121,6 +115,92 @@ pub(super) async fn action(
             .map_err(explain),
         Action::Worker(run) => drive::work(host, &run).await.map(|()| 0),
     }
+}
+
+async fn status_command(host: &Local, id: Option<&str>, json: bool) -> Result<i32, Refusal> {
+    let mut reply = host.client.restore_status().await.map_err(explain)?;
+    let status: RestoreStatus = serde_json::from_value(reply.clone()).map_err(|_| unknown_run())?;
+    let current = status
+        .run
+        .as_ref()
+        .filter(|run| id.is_none_or(|id| id == run.run));
+    let past = status
+        .recent
+        .iter()
+        .enumerate()
+        .find(|(_, run)| id.is_none_or(|id| id == run.run));
+    if current.is_none() && past.is_none() && id.is_some() {
+        return Err(unknown_run());
+    }
+    if json {
+        if current.is_none() {
+            // Keep fields the service added even if this version of ck doesn't know them.
+            reply["run"] = past.map_or(serde_json::Value::Null, |(index, _)| {
+                reply["recent"][index].clone()
+            });
+        }
+        super::cli::emit(&reply)?;
+    } else {
+        let text = if let Some(run) = current {
+            if run.state == RestoreStatusState::Running {
+                running_status(run)
+            } else {
+                ending(&host.root, &run.run, &status, &run.state)
+            }
+        } else if let Some((_, run)) = past {
+            ending(&host.root, &run.run, &status, &run.state)
+        } else {
+            "No restore on this computer.\n".to_owned()
+        };
+        super::cli::write_stdout(text.as_bytes())?;
+    }
+    Ok(0)
+}
+
+fn running_status(run: &RestoreRunStatus) -> String {
+    let mut text = if run.undoing {
+        "CortexKit is taking the restore back.\n".to_owned()
+    } else {
+        "CortexKit is bringing the backup back.\n".to_owned()
+    };
+    if let Some(module) = run.step.as_ref().and_then(|step| step.module.as_deref()) {
+        let _ = writeln!(text, "Current part: {}.", name(module));
+    }
+    if run.can.contains(&RestoreAction::Stop) {
+        let _ = writeln!(
+            text,
+            "To stop it, run ck restore --stop {}.",
+            one_line(&run.run)
+        );
+    }
+    text
+}
+
+fn continue_key(status: &RestoreRunStatus) -> Result<Option<Refusal>, Refusal> {
+    if !status.changed
+        && !status.undoing
+        && causes(status).any(|(_, cause)| {
+            matches!(
+                cause.code.as_str(),
+                "undelivered" | "loss_changed" | "plan_changed"
+            )
+        })
+    {
+        return Err(Refusal::new("new_plan_needed", "Nothing changed on this computer. Make a new restore plan to check what would be lost now."));
+    }
+    Ok(causes(status)
+        .find(|(_, cause)| recovery_key::needed(&cause.code))
+        .map(|(_, key)| {
+            let mut reason = recovery_key::needed_refusal(&key.code);
+            reason.causes = causes(status).map(|(_, cause)| cause.clone()).collect();
+            reason
+        }))
+}
+
+async fn resume(host: &Local, run: &str) -> Result<(), Refusal> {
+    host.client.restore_resume(run).await.map_err(explain)?;
+    crate::cli_output::println!("The restore goes on.");
+    Ok(())
 }
 
 async fn stop(host: &Local, run: &str) -> Result<(), Refusal> {
@@ -204,31 +284,86 @@ async fn ended(
     }
 }
 
-async fn follow(host: &Local, run: &str) -> Result<i32, Refusal> {
+async fn follow(
+    host: &Local,
+    run: &str,
+    mut recovery: Option<(&recovery_key::Prompt, u8)>,
+) -> Result<i32, Refusal> {
     let mut said = BTreeMap::<String, String>::new();
-    let (status, state) = ended(host, run, |current| {
+    let mut back = BTreeSet::new();
+    let mut show = |current: &RestoreRunStatus| {
+        let mut notes = None;
         for row in &current.modules {
-            let text = match row.state {
-                RestoreModuleState::Back if !current.undoing => Some("back".to_owned()),
-                RestoreModuleState::AsBefore if current.undoing => Some("as it was".to_owned()),
-                _ => None,
-            };
             let name = name(&row.module);
-            let progress = download_progress(row.done_bytes, row.total_bytes);
-            let line = text
-                .map(|text| format!("{name} is {text}."))
-                .or(progress.map(|progress| format!("{name}: {progress}.")));
+            let line = match row.state {
+                RestoreModuleState::Back if !current.undoing => {
+                    if !back.insert(row.module.clone()) {
+                        continue;
+                    }
+                    let notes = notes.get_or_insert_with(|| journal::place_notes(&host.root, run));
+                    match notes.get(&row.module) {
+                        Some(sentence) if current.state == RestoreStatusState::Running => {
+                            sentence.clone()
+                        }
+                        Some(_) => None, // A note on the last watch event is printed in the ending.
+                        None => Some(format!("{name} is back.")),
+                    }
+                }
+                RestoreModuleState::AsBefore if current.undoing => {
+                    Some(format!("{name} is as it was."))
+                }
+                _ => download_progress(row.done_bytes, row.total_bytes)
+                    .map(|progress| format!("{name}: {progress}.")),
+            };
             if let Some(line) = line {
                 if said.insert(row.module.clone(), line.clone()).as_ref() != Some(&line) {
                     crate::cli_output::println!("{line}");
                 }
             }
         }
-    })
-    .await?;
+    };
+    loop {
+        let (status, state) = ended(host, run, &mut show).await?;
+        let ending = ending(&host.root, run, &status, &state);
+        if let Some((prompt, supplied)) = &mut recovery {
+            // A vault that forgets an accepted key gets one more try in this command.
+            if prompt.is_terminal()
+                && *supplied < 2
+                && matches!(
+                    state,
+                    RestoreStatusState::Stopped | RestoreStatusState::Partial
+                )
+            {
+                if let Some(current) = status.run.as_ref().filter(|current| current.run == run) {
+                    if let Ok(Some(key)) = continue_key(current) {
+                        match prompt
+                            .supply_with_ending(host, key, Some(ending.clone()))
+                            .await
+                        {
+                            Ok(()) => {
+                                *supplied += 1;
+                                resume(host, run).await?;
+                                continue;
+                            }
+                            Err(error) => eprintln!("{error}"),
+                        }
+                    }
+                }
+            }
+        }
+        crate::cli_output::print(format_args!("{ending}"));
+        return Ok(i32::from(!matches!(
+            state,
+            RestoreStatusState::Done | RestoreStatusState::Undone
+        )));
+    }
+}
+
+fn ending(root: &Path, run: &str, status: &RestoreStatus, state: &RestoreStatusState) -> String {
     let run = status.run.as_ref().filter(|current| current.run == run);
     let unchanged = run.is_some_and(|run| !run.changed);
-    crate::cli_output::println!("{}", match state {
+    let mut text = String::new();
+    let _ = writeln!(text, "{}", match state {
         RestoreStatusState::Done => "Your backup is back.",
         RestoreStatusState::Partial => "Some parts didn't come back. The others are ready.",
         RestoreStatusState::Undone => "CortexKit put back what was on this computer. The saved keys that were added to the vault stay there.",
@@ -236,29 +371,38 @@ async fn follow(host: &Local, run: &str) -> Result<i32, Refusal> {
         _ => "The restore stopped after making changes.",
     });
     if let Some(run) = run {
+        if !run.undoing {
+            let notes = journal::place_notes(root, &run.run);
+            for row in run
+                .modules
+                .iter()
+                .filter(|row| row.state == RestoreModuleState::Back)
+            {
+                if let Some(Some(sentence)) = notes.get(&row.module) {
+                    let _ = writeln!(text, "  {sentence}");
+                }
+            }
+        }
         for (part, cause) in causes(run) {
-            crate::cli_output::println!("  {}", reason(part, cause));
+            let _ = writeln!(text, "  {}", reason(part, cause));
         }
         let id = one_line(&run.run);
         for action in &run.can {
             match action {
                 RestoreAction::TryAgain => {
-                    crate::cli_output::println!("To go on with it: ck restore --continue {id}");
+                    let _ = writeln!(text, "To go on with it: ck restore --continue {id}");
                 }
                 RestoreAction::Undo => {
-                    crate::cli_output::println!("To take it back: ck restore --undo {id}");
+                    let _ = writeln!(text, "To take it back: ck restore --undo {id}");
                 }
                 _ => (),
             }
         }
     }
     if status.todo.is_some() {
-        crate::cli_output::println!("Open Backup and Restore to see what you still need to do.");
+        text.push_str("Open Backup and Restore to see what you still need to do.\n");
     }
-    Ok(i32::from(!matches!(
-        state,
-        RestoreStatusState::Done | RestoreStatusState::Undone
-    )))
+    text
 }
 
 fn name(module: &str) -> String {

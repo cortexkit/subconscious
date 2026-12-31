@@ -129,7 +129,7 @@ fn parse(
     mut connection: Option<PathBuf>,
     mut json: bool,
 ) -> Result<Args, Option<String>> {
-    let mut args = tail.iter();
+    let mut args = tail.iter().peekable();
     let (mut list, mut plan, mut stream) = (false, false, false);
     let (mut backup, mut run) = (None, None);
     while let Some(arg) = args.next() {
@@ -146,6 +146,11 @@ fn parse(
             "--stream" if !stream => stream = true,
             "--json" if !json => json = true,
             "--backup" if backup.is_none() => backup = Some(value(args.next())?),
+            "--status" if run.is_none() => {
+                let id = args.next_if(|word| !word.as_encoded_bytes().starts_with(b"-"));
+                let id = id.map(|word| value(Some(word))).transpose()?;
+                run = Some(run_cli::Action::Status { id, json: false });
+            }
             word @ ("--continue" | "--stop" | "--undo" | "--dismiss" | "--worker")
                 if run.is_none() =>
             {
@@ -176,6 +181,9 @@ fn parse(
             backup,
             stream: stream || json,
         },
+        (false, false, None, Some(run_cli::Action::Status { id, .. })) if !stream => {
+            Action::Run(run_cli::Action::Status { id, json })
+        }
         (false, false, None, Some(run)) if !json && !stream => Action::Run(run),
         (false, false, backup, None) if !json && !stream => Action::Start { backup },
         _ => return Err(None),
@@ -213,6 +221,46 @@ fn a_restore_plan_in_json_is_a_stream() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn restore_commands_named_in_advice_parse() {
+    // Help is handled before this parser; the CLI test exercises that path.
+    for (command, check) in [
+        ("", 0),
+        ("--backup backup-1", 0),
+        ("--list", 1),
+        ("--status", 2),
+        ("--stop rr_example", 3),
+        ("--continue rr_example", 4),
+        ("--undo rr_example", 5),
+    ] {
+        let words = command
+            .split_whitespace()
+            .map(OsString::from)
+            .collect::<Vec<_>>();
+        let action = parse(&words, None, false).unwrap().action;
+        assert!(
+            match (check, action) {
+                (0, Action::Start { .. }) | (1, Action::List { .. }) => true,
+                (
+                    2,
+                    Action::Run(run_cli::Action::Status {
+                        id: None,
+                        json: false,
+                    }),
+                ) => true,
+                (3, Action::Run(run_cli::Action::Stop(run)))
+                | (4, Action::Run(run_cli::Action::Continue(run)))
+                | (5, Action::Run(run_cli::Action::Undo(run))) => run == "rr_example",
+                _ => false,
+            },
+            "{command}"
+        );
+    }
+    let message = backup::backup_refusal("run_unknown").message;
+    assert!(message.contains("ck restore --status"));
+}
+
 async fn run(
     args: Args,
     before_asking: fn(),
@@ -221,7 +269,9 @@ async fn run(
     let host = Local::connect(args.connection.as_deref()).await?;
     let ends_or_goes_on = matches!(
         args.action,
-        Action::Run(run_cli::Action::Worker(_) | run_cli::Action::Stop(_))
+        Action::Run(
+            run_cli::Action::Worker(_) | run_cli::Action::Stop(_) | run_cli::Action::Status { .. }
+        )
     );
     if !ends_or_goes_on {
         host.refuse_if_held().await?;
@@ -229,14 +279,15 @@ async fn run(
     if let Action::Run(action) = args.action {
         return run_cli::action(&host, before_asking, action, recovery).await;
     }
-    let recovery = Some((recovery, &host));
-    let sources = backup::sources(&host, recovery).await?;
+    let backup_recovery = Some((recovery, &host));
+    let sources = backup::sources(&host, backup_recovery).await?;
     match args.action {
         Action::List { json: true } => emit(&json!({"computers": sources})),
         Action::List { json: false } => write_stdout(list_text(&sources).as_bytes()),
         Action::Plan { backup: id, stream } => {
             let source = selection(&sources, &id)?;
-            let (inventory, facts) = backup::confirmed_inventory(&host, source, recovery).await?;
+            let (inventory, facts) =
+                backup::confirmed_inventory(&host, source, backup_recovery).await?;
             let (machine_id, installed) = host.installed().await?;
             let plan = plan::build(&host, &machine_id, facts, &inventory, &installed).await?;
             minimum::check(&host, &plan.plan, &installed).await?;
@@ -263,7 +314,8 @@ async fn run(
             } else {
                 pick(&sources)?
             };
-            let (inventory, facts) = backup::confirmed_inventory(&host, source, recovery).await?;
+            let (inventory, facts) =
+                backup::confirmed_inventory(&host, source, backup_recovery).await?;
             if !CAN_REMOVE_LOST_COMPUTER {
                 if let Some(lost) = facts
                     .lost
@@ -286,7 +338,7 @@ async fn run(
                 write_stdout(b"There is nothing in this backup to bring back here.\n")?;
                 return Ok(0);
             }
-            return run_cli::begin(&host, before_asking, preview.plan).await;
+            return run_cli::begin(&host, before_asking, preview.plan, recovery).await;
         }
         Action::Run(_) => unreachable!("run actions are handled without reading the backup list"),
     }.map(|()| 0)
@@ -349,11 +401,11 @@ fn output_error() -> Refusal {
     )
 }
 
-fn emit(json: &serde_json::Value) -> Result<(), Refusal> {
+pub(super) fn emit(json: &serde_json::Value) -> Result<(), Refusal> {
     write_stdout(format!("{json}\n").as_bytes())
 }
 
-fn write_stdout(bytes: &[u8]) -> Result<(), Refusal> {
+pub(super) fn write_stdout(bytes: &[u8]) -> Result<(), Refusal> {
     crate::cli_output::stdout_result(io::stdout().lock().write_all(bytes))
         .map_err(|_| output_error())
 }
@@ -490,6 +542,13 @@ pub(super) fn plan_text(preview: &plan::Preview, prior_undo: Option<u64>) -> Str
     }
     for row in &plan.modules {
         let _ = writeln!(text, "  {}", part(&row.module));
+        if let Some(sentence) = row
+            .extra
+            .get("warning")
+            .and_then(|warning| warning["sentence"].as_str())
+        {
+            let _ = writeln!(text, "    {sentence}");
+        }
         for count in &row.comes_back {
             let _ = writeln!(
                 text,

@@ -8,6 +8,10 @@
 - If a part can't be installed, Setup now installs the other parts and tells you which one to try again. It still stops when CortexKit, the Credential Vault, or the Message Bus can't be installed.
 - When Setup was interrupted and you start it again, the size it announces leaves out what is already downloaded.
 - `ck upgrade` now updates the Chrome extension for Browser and Computer Use and registers it with Chrome. It also repairs a missing or outdated extension when the program is already current. If Chrome needs your attention, the rest of the update still finishes.
+- In test builds that offer `ck restore`, the terminal asks for your recovery key as soon as the restore stops for it. You no longer have to run `ck restore --continue` just to answer.
+- The restore preview tells you when a backup can't bring back your saved sign-ins and keys because it has no recovery entry for them.
+- `ck restore --status` shows where a restore is without changing it.
+- When a part has nothing to bring back, the restore says only what still needs your attention.
 
 ## 0.25.72
 

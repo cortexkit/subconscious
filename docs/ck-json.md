@@ -2536,6 +2536,14 @@ instead of a plan. The preview does not open or confirm a restore. If the lost
 computer is still in the account, the plan has its entry in `lost`, and only
 starting the restore is refused.
 
+The Credential Vault's row in `plan.modules` has an optional
+`warning: {code: "no_recovery_key", sentence: string}`. It appears when the
+backup contains the vault's store but has no recovery entry for it. The
+sentence is the same as in the terminal preview: "This backup has no recovery
+key, so your saved sign-ins and keys can't be brought back, nor chats that ran
+on Model Runner. You sign in again afterwards. Everything else comes back."
+This does not say whether Backup and Restore itself needs a key to open the backup.
+
 Neither `--json` nor `--stream` prompts for a recovery key. If the backup needs
 one, the planning stream stops with the `needs_recovery_key` or
 `recovery_key_wrong` cause and `changed: false`. `--list --json` reports the
@@ -2543,7 +2551,12 @@ refusal on stderr and exits with status 1. Run `ck restore` in a terminal to
 enter the recovery key; it never appears in JSON or stream output.
 
 A running restore has no stream of its own. Whoever shows one reads
-[`restore.watch`](control-plane.md#restore-runs). `ck` keeps a private journal of
+[`restore.watch`](control-plane.md#restore-runs). `ck restore --status [<run>] --json`
+prints one [`restore.status`](control-plane.md#restore-runs) object without `op`.
+Its `run` is the current restore, a summary from `recent` when that is the
+selected restore, or `null` when there is no restore. Giving an unknown restore
+ID reports an error. This command never starts, resumes, or confirms a restore.
+`ck` keeps a private journal of
 its file moves in `restores/<run>.jsonl` under the installation root. It is no
 interface, and no line in it authorizes a step.
 

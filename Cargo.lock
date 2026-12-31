@@ -634,7 +634,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.122"
+version = "0.13.123"
 dependencies = [
  "async-nats",
  "async-trait",

@@ -3510,7 +3510,10 @@ wrong password on Linux, or
 `"backoff"` and `detail.retry_after_ms` after three declines in ten minutes for
 the same caller. Only `person` counts as a decline. Every operation that asks
 the person shares this count, and each of its `backoff` refusals has
-`detail.retry_after_ms`. `operator_presence_unavailable` carries an open
+`detail.retry_after_ms`. A question of a module (`operator.confirm`) follows a
+second rule instead: after each `person` answer, that module can't ask for the
+same principal for 30 seconds. Both end in the same `backoff` refusal, and
+nobody was asked. `operator_presence_unavailable` carries an open
 `detail.reason`, for example `no_presence`, `provider_error`, `queue_full`,
 `provider_stuck`, `unsupported_platform`,
 [`account_without_password`](#account-without-password), or `timeout`. Treat errors and unknown

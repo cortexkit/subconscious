@@ -39,7 +39,7 @@ pub(super) enum Origin {
 type Entry = (u32, Option<Vec<u8>>);
 
 pub(super) struct Service {
-    folder: ShortRoot,
+    pub(super) folder: ShortRoot,
     pub(super) fixture: UpgradeFixture,
     pub(super) root: PathBuf,
 }
@@ -293,6 +293,11 @@ hold() {
   mv "$s/hold" "$s/held" 2>/dev/null || return 0
   while [ -f "$s/held" ]; do sleep 0.05; done
 }
+hold_stopped() {
+  mv "$s/hold-stopped" "$s/held-stopped" 2>/dev/null || return 0
+  while [ -f "$s/held-stopped" ]; do sleep 0.05; done
+  exit 0
+}
 if [ "$(basename "$0")" = systemctl ]; then
   [ "$1" = --user ] && shift
   case "$1" in
@@ -303,7 +308,7 @@ if [ "$(basename "$0")" = systemctl ]; then
     is-active) if running; then echo active; else echo inactive; exit 3; fi ;;
     start) start ;;
     stop) stop ;;
-    restart) stop; start || exit 1; hold ;;
+    restart) stop; hold_stopped; start || exit 1; hold ;;
     enable|disable|daemon-reload|show-environment) ;;
     *) echo "unexpected call: $*" >&2; exit 64 ;;
   esac
@@ -327,7 +332,8 @@ case "$1" in
   bootout)
     [ -f "$registered" ] || { echo 'Boot-out failed: 3: No such process' >&2; exit 3; }
     stop
-    rm "$registered" ;;
+    rm "$registered"
+    hold_stopped ;;
   bootstrap)
     [ -f "$registered" ] && { echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5; }
     /usr/libexec/PlistBuddy -c 'Print :ProgramArguments' "$definition" |
@@ -729,6 +735,7 @@ impl Service {
         let output = fs::File::create(self.folder.join("cut-off")).unwrap();
         let mut ck = self
             .command(index, args)
+            .env("CK_TEST_NO_KEEPER", "1")
             .stdout(output.try_clone().unwrap())
             .stderr(output)
             .spawn()
@@ -756,7 +763,9 @@ impl Service {
 
     /// Runs `ck` and ends it at one of the installer's own crash points.
     pub(super) fn cut_off_at(&self, index: &SignedIndex, args: &[&str], point: &str) {
-        install_crashes::kill_at(self.command(index, args), &self.folder.join(point), point);
+        let mut command = self.command(index, args);
+        command.env("CK_TEST_NO_KEEPER", "1");
+        install_crashes::kill_at(command, &self.folder.join(point), point);
     }
 }
 

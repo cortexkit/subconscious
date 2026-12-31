@@ -253,6 +253,7 @@ struct Session {
     stopped: Option<String>,
     watcher: Option<PromptWatcher>,
     approved_before: bool,
+    keeper: bool,
 }
 
 struct Runtime(Option<tokio::runtime::Runtime>);
@@ -290,9 +291,22 @@ impl ModuleControl {
                 stopped: None,
                 watcher: None,
                 approved_before: false,
+                keeper: false,
             })),
             rerun,
         })
+    }
+
+    pub(super) fn for_keeper(path: Option<&Path>) -> Result<Self, String> {
+        let control = Self::new(path, "ck upgrade")?;
+        control.session.lock().expect("module control state").keeper = true;
+        Ok(control)
+    }
+
+    pub(super) fn check_keeper(&self) -> Result<(), String> {
+        let mut session = self.session.lock().expect("module control state");
+        self.block(session.ensure_current(self.rerun))
+            .map_err(|error| error.text)
     }
 
     /// Tell `watcher` about every prompt from now on.
@@ -780,6 +794,30 @@ impl Session {
     }
 
     async fn renew_if_expired(&mut self, rerun: &str) -> Result<(), StepError> {
+        if self.keeper {
+            use subc_daemon::daemon_config::{self, PrivilegedOperatorPrompt};
+            // Check again on the connection that will do the work. If someone
+            // changes the policy between the check and the request, they are
+            // at the computer and the service can still ask them.
+            let client = self.client.as_mut().expect("connected");
+            let no_confirmation = client.confirms_module_control().await == Some(false);
+            let config_allows = daemon_config::load(daemon_config::default_config_path())
+                .is_ok_and(|config| {
+                    config.is_none_or(|config| {
+                        config.privileged_operator_prompt == PrivilegedOperatorPrompt::Log
+                    })
+                });
+            return if no_confirmation && config_allows {
+                self.grant = Grant::NotRequired;
+                Ok(())
+            } else {
+                Err(StepError {
+                    exit: 1,
+                    text: "Run ck upgrade to recover the part that may need approval.".into(),
+                    code: None,
+                })
+            };
+        }
         if match self.grant {
             Grant::Unchecked => true,
             Grant::NotRequired => false,

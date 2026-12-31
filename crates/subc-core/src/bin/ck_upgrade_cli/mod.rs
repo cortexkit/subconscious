@@ -440,6 +440,11 @@ async fn apply(
     report: &mut Report,
     applying: Applying<'_>,
 ) -> Result<(), CkError> {
+    setup::keeper::start(subc, applying.run, |token| {
+        ["upgrade", super::stack_cli::apart::DETACHED, token]
+            .map(OsString::from)
+            .to_vec()
+    });
     // Every window shows that an update runs, also one from a terminal.
     if let Some(run) = applying.run {
         let _ = while_planning(Some(run), super::app_cli::tell_service(subc)).await;
@@ -478,6 +483,33 @@ async fn apply(
     }
     super::app_cli::tell_service(subc).await;
     result
+}
+
+pub(super) async fn keeper_invocation(argv: &[OsString]) -> Option<i32> {
+    let [_, upgrade, detached, token] = argv else {
+        return None;
+    };
+    if upgrade != "upgrade" || detached != super::stack_cli::apart::DETACHED {
+        return None;
+    }
+    let token = token
+        .to_str()
+        .filter(|token| setup::keeper::is_token(token))?
+        .to_owned();
+    let runtime = tokio::runtime::Handle::current();
+    let outcome = tokio::task::spawn_blocking(move || {
+        setup::keeper::run(&token, |connection| {
+            runtime.block_on(vault_lock::look(connection)).is_closed()
+        })
+    })
+    .await;
+    if let Err(error) = outcome
+        .map_err(|error| error.to_string())
+        .and_then(|result| result)
+    {
+        tracing::debug!(%error, "install recovery was left to the next command");
+    }
+    Some(0)
 }
 
 /// A read-only planning request may wait on the network or on the service.

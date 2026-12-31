@@ -1240,6 +1240,15 @@ A journal without `keep-new`, as an older `ck` wrote it, is recovered as before,
 so is one of the service, of `ck` itself or of a setup: complete transactions are
 finished, others are undone.
 
+Before `ck upgrade` starts changing the installation, it tries to start a
+detached keeper. Once the update process ends, the keeper uses the same recovery
+rules to put CortexKit in order and get it running again. It does not continue
+the update or ask for approval. If another command still has the install lock
+after a short wait, or recovery needs a person, the keeper leaves recovery to
+that command or the next one. The run record still says the interrupted update
+needs to be started again to finish it. This keeper is for `ck upgrade` only;
+rerun `ck setup` to recover an interrupted Setup.
+
 Before anything changes, `ck` usually makes a checked SQLite backup of each
 database whose format will change. It stops the module before placing its new
 program ([`supervisor.stop_for_update`](control-plane.md), or

@@ -293,6 +293,33 @@ enum CutOff {
     Restarted,
 }
 
+#[test]
+fn keeper_brings_back_the_stopped_service_and_its_parts() {
+    use super::upgrade_run::keeper::{crashed, keeper_ended, keeper_pid};
+
+    let service = Service::start(Origin::Usual);
+    let new = release(&[]);
+    let installed = service.installed_service();
+    let version = service.running_version();
+    let pid_marker = service.folder.join("keeper-pid");
+    let stopped = service.folder.join("held-stopped");
+    fs::write(service.folder.join("hold-stopped"), []).unwrap();
+    let output = fs::File::create(service.folder.join("cut-off")).unwrap();
+    let mut ck = service
+        .command(&new.index, &["upgrade", "--backup"])
+        .env("CK_TEST_KEEPER_PID", &pid_marker)
+        .stdout(output.try_clone().unwrap())
+        .stderr(output)
+        .spawn()
+        .unwrap();
+    crashed(&mut ck, &stopped);
+    fs::remove_file(stopped).unwrap();
+    keeper_ended(keeper_pid(&pid_marker));
+    service.until_everything_runs();
+    service.assert_whole(&service.program(), &version, &service.log());
+    assert_same(&installed, &service.installed_service(), &service.log());
+}
+
 /// The computer goes off in an update, and `next` is the first command after
 /// it. Whichever version that leaves, it is one whole installation.
 fn cut_off(from: Origin, point: CutOff, next: &[&str]) {

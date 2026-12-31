@@ -293,6 +293,7 @@ fn power_lost_between_placing_and_handing_over_loses_nothing() {
     let marker = service.folder.join("placed");
     let mut update = service
         .command(&index, &["upgrade", "--no-backup"])
+        .env("CK_TEST_NO_KEEPER", "1")
         .env("CK_TEST_INSTALL_CRASH_POINT", "service-placed")
         .env("CK_TEST_INSTALL_CRASH_MARKER", &marker)
         .stdout(std::process::Stdio::null())

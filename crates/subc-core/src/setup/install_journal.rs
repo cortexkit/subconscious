@@ -720,23 +720,30 @@ impl Journal {
     }
 
     pub(super) fn status(manifest: &Path) -> Result<Option<Status>, String> {
+        let Some(state) = Self::read_only_state(manifest)? else {
+            return Ok((!retired::entries(manifest)?.is_empty()).then_some(Status::Retired));
+        };
+        Ok(Some(if state.outcome.is_some() {
+            Status::NeedsCleanup
+        } else {
+            Status::Open
+        }))
+    }
+
+    fn read_only_state(manifest: &Path) -> Result<Option<State>, String> {
         let path = Self::path(manifest);
         let mut file = match subc_os::open_regular_nofollow(&path) {
             Ok(file) => file,
             Err(subc_os::OpenRegularError::Io(error))
                 if error.kind() == io::ErrorKind::NotFound =>
             {
-                return Ok((!retired::entries(manifest)?.is_empty()).then_some(Status::Retired))
+                return Ok(None)
             }
             Err(error) => return Err(journal_error(&path, error)),
         };
         verify_journal_owner(&file).map_err(|error| journal_error(&path, error))?;
         let (state, _) = read_state(&mut file, &path)?;
-        Ok(Some(if state.outcome.is_some() {
-            Status::NeedsCleanup
-        } else {
-            Status::Open
-        }))
+        Ok(Some(state))
     }
 
     #[cfg(windows)]

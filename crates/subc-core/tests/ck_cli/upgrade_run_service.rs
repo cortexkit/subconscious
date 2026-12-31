@@ -9,6 +9,7 @@ use super::{
 };
 use common::kit::ShortRoot;
 use rusqlite::Connection;
+use std::process::Stdio;
 
 /// The service of an install, run from the program that the tests build.
 pub(super) struct Service {
@@ -48,6 +49,16 @@ impl Service {
     }
 
     pub(super) fn launch(first: &str, second: &str, installed: Option<Installed<'_>>) -> Self {
+        let confirm = installed.is_none();
+        Self::launch_with_confirmation(first, second, installed, confirm)
+    }
+
+    fn launch_with_confirmation(
+        first: &str,
+        second: &str,
+        installed: Option<Installed<'_>>,
+        confirm: bool,
+    ) -> Self {
         let build = Command::new(common::ckdev_subc_under_test())
             .arg("--build-info")
             .output()
@@ -84,7 +95,7 @@ impl Service {
         fs::write(config.join("subc.jsonc"), settings.to_string()).unwrap();
         fs::write(
             config.join("daemon.jsonc"),
-            json!({"confirm_module_control": installed.is_none()}).to_string(),
+            json!({"confirm_module_control": confirm}).to_string(),
         )
         .unwrap();
         fs::write(folder.join("answers"), first).unwrap();
@@ -495,6 +506,57 @@ fn upgrade_run_survives_the_restart_of_the_service_and_asks_once_more() {
     assert_eq!(code, Some(0), "{}", service.story(&said));
     assert_eq!(end["upgrade"]["result"], "updated");
     service.assert_module(NEW_MODULE, &said);
+}
+
+#[test]
+fn keeper_finishes_keep_new_but_leaves_a_part_that_needs_approval() {
+    use super::upgrade_run::keeper::{crashed, keeper_ended, keeper_pid};
+
+    for asking in [false, true] {
+        let answers = "approve\n".repeat(20);
+        let service = Service::launch_with_confirmation(&answers, &answers, None, asking);
+        let index = service_release(&module(NEW_MODULE), 1);
+        let marker = service.folder.join("cut-off");
+        let pid_marker = service.folder.join("keeper-pid");
+        let mut ck = service
+            .command(&index, &["upgrade", "--no-backup"])
+            .env("CK_TEST_KEEPER_PID", &pid_marker)
+            .env("CK_TEST_INSTALL_CRASH_POINT", "upgrade-module-placed")
+            .env("CK_TEST_INSTALL_CRASH_MARKER", &marker)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        super::upgrade_run::until("the new module was placed", || {
+            assert!(ck.try_wait().unwrap().is_none(), "{}", service.log());
+            marker.exists()
+        });
+        let journal = service.install.root.join("installer.journal");
+        let before = fs::read(&journal).unwrap();
+        assert!(text(&before).contains("keep-new"));
+        let old_pid = service.module_pid().unwrap();
+        crashed(&mut ck, &marker);
+        keeper_ended(keeper_pid(&pid_marker));
+        if asking {
+            assert_eq!(fs::read(&journal).unwrap(), before, "{}", service.log());
+            assert_eq!(service.module_pid().as_deref(), Some(old_pid.as_str()));
+        } else {
+            super::upgrade_run::until("the module registered again", || {
+                service.module_pid().is_some_and(|pid| pid != old_pid)
+            });
+            let run = subc_daemon::update_runs::newest(&service.install.root)
+                .unwrap()
+                .unwrap()
+                .run;
+            let record = fs::read(subc_daemon::update_runs::file(
+                &service.install.root,
+                &run.run_id,
+            ))
+            .unwrap();
+            service.assert_module(NEW_MODULE, &lines(&record));
+        }
+    }
 }
 
 /// The person says no after the service has restarted, or can't be asked. What

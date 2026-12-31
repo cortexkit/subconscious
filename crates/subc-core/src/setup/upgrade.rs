@@ -551,7 +551,7 @@ impl Recovered {
     }
 }
 
-fn recover_upgrade_with_control(
+pub(super) fn recover_upgrade_with_control(
     executable: &Path,
     connection: impl FnOnce() -> Option<PathBuf>,
     authorization: Option<(super::protected::Decision, super::ModuleControl)>,
@@ -602,6 +602,17 @@ pub fn current_install() -> Option<PathBuf> {
     load_current_inventory_root()
         .ok()
         .filter(|root| root.join("installer-manifest.json").is_file())
+}
+
+/// Find the install's own `ck`, even if recovery has yet to put it back.
+pub(super) fn installed_ck(root: &Path) -> Result<Option<PathBuf>, String> {
+    let inventory = Inventory::read(
+        root.join("installer-manifest.json"),
+        &super::model::PlatformObservation::current().to_string(),
+    )?;
+    Ok(components::ck_candidates(root)
+        .into_iter()
+        .find(|path| super::ckni::ck_is_owned(path, &inventory)))
 }
 
 pub(super) fn current_manifest() -> Result<PathBuf, String> {
@@ -2912,6 +2923,10 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             Ok(())
         };
         let result = ready.and_then(|()| self.journal_place(target, &destination, &prepared));
+        #[cfg(feature = "test-support")]
+        if result.is_ok() && target.module_id().is_some() {
+            super::install_journal::crash_hook("upgrade-module-placed");
+        }
         prepared.cleanup();
         result
     }

@@ -14,6 +14,7 @@
 - If you run a downloaded copy of `ck` and the command itself isn't installed, `ck upgrade` and `ck doctor` show the command that installs it.
 - On Windows, a "Verify it's you" question that ran out, or that you answered on another device, no longer keeps CortexKit from asking the next one.
 - Taking an update back shows its count of files on one line. It used to print a line for each file.
+- If you close the window during `ck upgrade`, CortexKit puts the interrupted change in order and runs again without finishing the update for you.
 
 ## 0.25.69
 

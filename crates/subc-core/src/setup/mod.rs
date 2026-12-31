@@ -27,6 +27,7 @@ mod comeback;
 #[doc(hidden)]
 pub use comeback::StillDown;
 mod components;
+pub(crate) use components::ck_candidates;
 pub(crate) use components::display_home_path;
 mod config;
 mod conversion;
@@ -128,6 +129,8 @@ mod update_first;
 pub use update_first::{row_component as update_row_component, UpdateFirst};
 #[path = "upgrade/after_self_update.rs"]
 mod after_self_update;
+#[doc(hidden)]
+pub mod keeper;
 mod upgrade;
 #[doc(hidden)]
 pub use after_self_update::updates_left_for_next_ck;

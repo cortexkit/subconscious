@@ -14,6 +14,9 @@ use subc_daemon::update_runs;
 
 const BOUND: Duration = Duration::from_secs(120);
 
+#[path = "upgrade_run/keeper.rs"]
+pub(super) mod keeper;
+
 pub(super) fn until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + BOUND;
     while !done() {
@@ -725,6 +728,7 @@ fn upgrade_run_that_was_killed_is_interrupted_and_blocks_nobody() {
     let marker = install.fixture._root.path().join("cut-off");
     let mut command = install.stream(&index, &digest, "--backup");
     command
+        .env("CK_TEST_NO_KEEPER", "1")
         .env("CK_TEST_INSTALL_CRASH_POINT", "file-act")
         .env("CK_TEST_INSTALL_CRASH_MARKER", &marker);
     let follower = install.follower(command);
@@ -868,6 +872,7 @@ fn cut_off(install: &Install, index: &SignedIndex) -> String {
     let marker = install.fixture._root.path().join("cut-off");
     let mut command = install.stream(index, &digest, "--no-backup");
     command
+        .env("CK_TEST_NO_KEEPER", "1")
         .env("CK_TEST_INSTALL_CRASH_POINT", "file-act")
         .env("CK_TEST_INSTALL_CRASH_MARKER", &marker);
     let follower = install.follower(command);
@@ -949,6 +954,7 @@ fn stop_between_parts(install: &Install, index: &SignedIndex, backup: &str) {
     let marker = install.fixture._root.path().join("between");
     let mut command = install.stream(index, &digest, backup);
     command
+        .env("CK_TEST_NO_KEEPER", "1")
         .env("CK_TEST_INSTALL_CRASH_POINT", "upgrade-part-committed")
         .env("CK_TEST_INSTALL_CRASH_MARKER", &marker);
     let follower = install.follower(command);
@@ -1019,6 +1025,7 @@ fn upgrade_run_that_was_killed_while_it_completed_the_last_one_can_be_started_ag
     let marker = install.fixture._root.path().join("completing");
     let mut command = install.stream(&index, &digest, "--backup");
     command
+        .env("CK_TEST_NO_KEEPER", "1")
         .env("CK_TEST_INSTALL_CRASH_POINT", "update-record-before-finish")
         .env("CK_TEST_INSTALL_CRASH_MARKER", &marker);
     let follower = install.follower(command);
@@ -1193,6 +1200,7 @@ fn upgrade_review_during_an_installation_is_busy() {
     let marker = install.fixture._root.path().join("in-between");
     let mut command = install.stream(&index, &digest, "--no-backup");
     command
+        .env("CK_TEST_NO_KEEPER", "1")
         .env("CK_TEST_INSTALL_CRASH_POINT", "file-act")
         .env("CK_TEST_INSTALL_CRASH_MARKER", &marker);
     let follower = install.follower(command);

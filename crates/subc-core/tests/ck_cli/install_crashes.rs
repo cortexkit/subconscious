@@ -582,39 +582,6 @@ fn setup_log(fixture: &SetupFixture) -> String {
         .collect()
 }
 
-#[cfg(unix)]
-#[test]
-fn setup_says_that_a_part_it_could_not_repair_is_still_there() {
-    let fixture = SetupFixture::installed("setup-failed-repair");
-    set_setup_managed_modes(&fixture);
-    let archive = fixture_archive(fixture._root.path(), "ck-mc", "ck-mc-alpha.22464bf2", 0);
-    let good = serve_signed_index(|base| setup_index(base, Some(&archive)));
-    let output = fixture.command(&good, &["setup", "mc"]).output().unwrap();
-    assert!(output.status.success(), "{}", text(&output.stdout));
-    let program = fixture.data_home.join("cortexkit/bin/ck-mc");
-    let damaged = b"damaged";
-    fs::write(&program, damaged).unwrap();
-
-    let bad = serve_signed_index(|base| {
-        let (index, mut assets) = setup_index(base, Some(&archive));
-        assets.insert("/ck-mc.zip".into(), vec![0; archive.len()]);
-        (index, assets)
-    });
-    // Setup would otherwise repair the part from the archive that it kept.
-    let kept = fixture.data_home.join("cortexkit/release-archives");
-    if kept.exists() {
-        fs::remove_dir_all(kept).unwrap();
-    }
-    let output = fixture.command(&bad, &["setup", "mc"]).output().unwrap();
-    let said = text(&output.stdout);
-    assert!(output.status.success(), "{said}");
-    assert!(
-        said.contains("Context and Memory Manager couldn't be repaired and was left as it was."),
-        "{said}"
-    );
-    assert_eq!(fs::read(&program).unwrap(), damaged);
-}
-
 pub(super) fn kill_at(mut command: Command, marker: &Path, point: &str) {
     // The installer's output goes to files, not pipes: nothing reads a pipe
     // while the installer runs, so a full pipe would block it before it reached

@@ -420,7 +420,7 @@ fn macos_explicit_setup_moves_the_bundle_and_uninstall_uses_its_receipt() {
     fs::write(&foreign, "not installed by Setup").unwrap();
     assert_exit(
         &install
-            .command(&["setup", "--uninstall", APP, "--yes"])
+            .command(&["setup", "--uninstall", "--yes"])
             .env("CK_TEST_MACOS_APPLICATIONS", &system)
             .output()
             .unwrap(),

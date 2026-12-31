@@ -11,7 +11,7 @@ Alfonso doesn't run the Fonsos. CortexKit does, in the background, so they go on
 
 Alfonso comes with CortexKit. The app Alfonso Setup always installs it, and [first-time setup](./first-setup.md) in the terminal asks whether you want it.
 
-- **macOS:** open Alfonso from the Applications folder in your home folder.
+- **macOS:** open Alfonso from the Applications folder. If you installed it with CortexKit 0.25.72 or older, it is in the Applications folder of your home folder until the next update.
 - **Windows:** open Alfonso from the Start menu.
 - **Linux:** open Alfonso from your applications menu.
 

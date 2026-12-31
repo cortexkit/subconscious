@@ -661,8 +661,9 @@ fn assert_scratch_paths(daemon: &Daemon, paths: &[PathBuf], module_image: Option
         // /proc is the kernel's process table, not a file the daemon owns: its
         // process scans hold a directory handle there for a moment, so a
         // snapshot taken during a scan can list it.
-        if target.is_absolute() && target != Path::new("/dev/null") && !target.starts_with("/proc")
-        {
+        // logind hands the daemon this one so that a restart of the computer waits for it.
+        let ours = ["/dev/null", "/proc", "/run/systemd/inhibit"];
+        if target.is_absolute() && !ours.iter().any(|path| target.starts_with(path)) {
             let canonical = fs::canonicalize(target).unwrap_or_else(|_| target.clone());
             assert!(
                 canonical.starts_with(&root)

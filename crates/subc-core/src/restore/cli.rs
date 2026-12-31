@@ -500,9 +500,7 @@ pub(super) fn plan_text(preview: &plan::Preview, prior_undo: Option<u64>) -> Str
             );
         }
         if row.replaces == cortexkit_restore::manifest::Replaces::Entries {
-            for entry in &row.entries {
-                let _ = writeln!(text, "    {}", one_line(entry));
-            }
+            text.push_str("    What the backup doesn't have stays as it is.\n");
         }
     }
     for module in &preview.unknown {

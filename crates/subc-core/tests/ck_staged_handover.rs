@@ -94,17 +94,22 @@ fn endpoint(listener: &TcpListener) -> Endpoint {
 }
 
 async fn accept(listener: &TcpListener, record: &ConnectionInfo) -> TcpStream {
-    let (mut socket, _) = listener.accept().await.unwrap();
-    authenticate_server(
-        &mut socket,
-        &record.key,
-        &record.daemon_id,
-        &record.daemon_ver,
-        WAIT,
-    )
-    .await
-    .unwrap();
-    socket
+    loop {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let proven = authenticate_server(
+            &mut socket,
+            &record.key,
+            &record.daemon_id,
+            &record.daemon_ver,
+            WAIT,
+        )
+        .await;
+        match proven {
+            Ok(_) => return socket,
+            // On a busy computer `ck` gives up a slow connection and opens another one.
+            Err(error) => eprintln!("a connection ended before it was proven: {error}"),
+        }
+    }
 }
 
 async fn request(socket: &mut TcpStream, corr: u64, body: Value) -> Frame {

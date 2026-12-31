@@ -15,7 +15,6 @@ use crate::{
 };
 
 const ALFONSO: &str = "alfonso-desktop";
-const ALFONSO_BUNDLE: &str = "io.cortexkit.alfonso.desktop";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Platform {
@@ -109,10 +108,15 @@ impl Commands {
     }
 
     fn ck(&self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Command {
+        let mut command = self.ck_plain(args);
+        command.arg("--json");
+        command
+    }
+
+    fn ck_plain(&self, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Command {
         let mut command = Command::new(self.ck_path());
         command
             .args(args)
-            .arg("--json")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -131,9 +135,10 @@ impl Commands {
             Action::StartForAlfonso => (self.ck(["stack", "start"]), Kind::Ck),
             Action::Module { verb, id } => (self.ck(["module", wire(*verb), id]), Kind::Ck),
             Action::OpenAlfonso if self.platform == Platform::MacOs => {
-                let mut open = Command::new("/usr/bin/open");
-                open.args(["-b", ALFONSO_BUNDLE]);
-                (open, Kind::OpenWithMacOs)
+                // `ck` opens the installed app by its path. macOS itself would
+                // take any copy with the app's identifier that it has ever seen,
+                // an old one on another disk too. Its answer here has no JSON form.
+                (self.ck_plain(["app", "open", ALFONSO]), Kind::OpenWithMacOs)
             }
             Action::OpenAlfonso => (self.ck(["app", "open", ALFONSO]), Kind::OpenWithCk),
         };
@@ -462,14 +467,7 @@ impl InteractiveJob {
                 output.status.success(),
                 outcome::message(kind, output.status.code(), &output.stdout, &output.stderr),
             ),
-            Err(error) => {
-                let program = if matches!(kind, Kind::OpenWithMacOs) {
-                    "/usr/bin/open"
-                } else {
-                    "ck"
-                };
-                (false, Some(format!("Could not run {program}: {error}")))
-            }
+            Err(error) => (false, Some(format!("Could not run ck: {error}"))),
         };
         Finished {
             action: self.0,
@@ -738,8 +736,7 @@ mod tests {
             }
             let open = commands.invocation(&Action::OpenAlfonso).command;
             if platform == Platform::MacOs {
-                assert_eq!(open.get_program(), "/usr/bin/open");
-                assert_eq!(args(&open), ["-b", "io.cortexkit.alfonso.desktop"]);
+                assert_ck(open, &["app", "open", "alfonso-desktop"]);
             } else {
                 assert_ck(open, &["app", "open", "alfonso-desktop", "--json"]);
             }

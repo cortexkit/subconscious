@@ -1464,6 +1464,9 @@ pub struct SystemUpgradeBackend {
     targets: BTreeMap<String, ManagedUpgradeTarget>,
     executable: PathBuf,
     subc: Option<PathBuf>,
+    /// Looks for the service's connection file when `subc` is empty. An update that starts right after
+    /// the computer did can plan before the service has written that file.
+    find_connection: Box<dyn Fn() -> Option<PathBuf> + Send + Sync>,
     /// Fixed at construction so inventory changes cannot redirect config writes.
     config_path: PathBuf,
     assets: ReleaseUpgradeAssetFetcher,
@@ -1762,6 +1765,11 @@ impl SystemUpgradeBackend {
                 .collect(),
             executable: executable.into(),
             subc: None,
+            find_connection: Box::new(|| {
+                connection_file::discover_reachable(None)
+                    .ok()
+                    .map(|found| found.discovered.path)
+            }),
             config_path: config_path.into(),
             assets: ReleaseUpgradeAssetFetcher::from_signed_index(index),
             index_published: false,
@@ -2169,6 +2177,10 @@ impl SystemUpgradeBackend {
         }
     }
 
+    fn service_connection(&self) -> Option<PathBuf> {
+        self.subc.clone().or_else(|| (self.find_connection)())
+    }
+
     fn daemon_ready(&self) -> Result<bool, String> {
         let target = self
             .targets
@@ -2178,18 +2190,16 @@ impl SystemUpgradeBackend {
                 "no managed daemon target was supplied for service verification".to_string()
             })?;
         let disk = self.daemon_build(target.target)?;
-        let Some(subc) = &self.subc else {
-            return Err(
-                "no daemon connection file was supplied for service verification".to_string(),
-            );
-        };
         // Polled from the moment the service manager returns, which on macOS
         // is before the new daemon has bound its port or rewritten the
         // connection file. An unreadable file, a stale pid, or a refused
         // connection are "not yet" here. The completion loop separately checks
         // for an ended service with no daemon, so a failed start need not spend
         // the entire health budget.
-        let Ok(connection) = connection_file::read_for_client(subc) else {
+        let Some(Ok(connection)) = self
+            .service_connection()
+            .map(connection_file::read_for_client)
+        else {
             return Ok(false);
         };
         if connection.pid == 0 {
@@ -3302,8 +3312,8 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             )
         } else if target.is_daemon() {
             let disk = self.daemon_build(target)?;
-            let subc = self.subc.as_ref().ok_or_else(|| {
-                "no daemon connection file was supplied for verification".to_string()
+            let subc = self.service_connection().ok_or_else(|| {
+                "CortexKit's service has not written its connection file".to_string()
             })?;
             let info = connection_file::read_for_client(subc)
                 .map_err(|error| format!("could not read daemon connection: {error}"))?;
@@ -4399,6 +4409,7 @@ pub(super) mod tests {
             .collect(),
             executable: root.join("ck"),
             subc: None,
+            find_connection: Box::new(|| None),
             config_path: root.join("subc.jsonc"),
             assets: ReleaseUpgradeAssetFetcher::from_index(ReleaseIndex {
                 schema: 1,
@@ -4505,6 +4516,24 @@ pub(super) mod tests {
         let build = core_build(Some(&"a".repeat(40)), Some(&"1".repeat(64)));
         let backend = daemon_build_backend(root.path(), build.clone(), build);
         assert!(backend.daemon_ready().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_update_that_planned_before_the_service_ran_finds_it_after_the_restart() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let root = fixture_dir("daemon-ready-late-connection");
+        let build = core_build(Some(&"a".repeat(40)), Some(&"1".repeat(64)));
+        let mut backend = daemon_build_backend(root.path(), build.clone(), build);
+        let path = backend.subc.take().unwrap();
+        let written = std::sync::Arc::new(AtomicBool::new(false));
+        let now = written.clone();
+        backend.find_connection =
+            Box::new(move || now.load(Ordering::SeqCst).then(|| path.clone()));
+        assert!(!backend.daemon_ready().unwrap());
+        written.store(true, Ordering::SeqCst);
+        assert!(backend.daemon_ready().unwrap());
+        backend.post_verify(upgrade_target("ck-subc")).unwrap();
     }
 
     #[cfg(unix)]
@@ -4657,6 +4686,7 @@ pub(super) mod tests {
             )]),
             executable: root.join("ck"),
             subc: None,
+            find_connection: Box::new(|| None),
             config_path: root.join("subc.jsonc"),
             assets: ReleaseUpgradeAssetFetcher::from_index(ReleaseIndex {
                 schema: 1,
@@ -5133,6 +5163,7 @@ exit 1
             .collect(),
             executable: ck,
             subc: None,
+            find_connection: Box::new(|| None),
             config_path: root.join("subc.jsonc"),
             assets: ReleaseUpgradeAssetFetcher::from_index(ReleaseIndex {
                 schema: 1,
@@ -5203,6 +5234,7 @@ exit 1
             .collect(),
             executable: root.join("ck"),
             subc: None,
+            find_connection: Box::new(|| None),
             config_path: root.join("subc.jsonc"),
             assets: ReleaseUpgradeAssetFetcher::from_index(ReleaseIndex {
                 schema: 1,

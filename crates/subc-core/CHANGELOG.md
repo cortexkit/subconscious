@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.25.72
+
+- Setup leaves an entry in your settings file as it is when it starts CortexKit's own program for a part that is installed. An entry that somebody had written before Setup existed kept every other part from being installed, Alfonso too. Where Setup has to refuse an entry, it names the file and says what to do.
+- On a Mac, an update no longer fails when a part ends in the moment in which the service looks at it. Rarely, the service missed that the old message bus, or another part, had ended, and waited for it forever. The update then put the old versions back, and the part stayed off until CortexKit was restarted.
+- `ck upgrade` works when you start it right after the computer has started. If it was quicker than CortexKit's service, it put every part back to its old version and said that the new version didn't work here.
+
 ## 0.25.71
 
 - On Ubuntu, "Open browser" and links in Alfonso open your browser. They did nothing, or opened the page in the text editor, because the service that starts Alfonso didn't tell it where Snap and Flatpak apps are.

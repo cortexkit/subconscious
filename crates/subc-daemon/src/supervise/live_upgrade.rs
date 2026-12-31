@@ -1619,6 +1619,24 @@ mod unix {
         AsyncFd::with_interest(open_watch(pid)?, Interest::READABLE).map(Arc::new)
     }
 
+    /// Read the exit status after the watcher reported the exit. macOS sends that
+    /// report up to about 10 ms before the status can be read, and sends it only
+    /// once: whoever goes back to waiting for a report waits forever. So this asks
+    /// again until the status is there, less and less often in case the report
+    /// was a false one.
+    async fn exit_after_report(
+        mut observe: impl FnMut() -> io::Result<Option<ExitStatus>>,
+    ) -> io::Result<ExitStatus> {
+        let mut pause = Duration::from_millis(1);
+        loop {
+            if let Some(status) = observe()? {
+                return Ok(status);
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(Duration::from_millis(250));
+        }
+    }
+
     #[derive(Debug)]
     enum Containment {
         Group,
@@ -2095,11 +2113,9 @@ mod unix {
             if self.observed.is_none() {
                 let mut cx = Context::from_waker(Waker::noop());
                 if let Poll::Ready(ready) = self.watcher.poll_read_ready(&mut cx) {
-                    let mut ready = ready?;
-                    self.observed = subc_os::child_exit::observe(self.verified.recorded.pid)?;
-                    if self.observed.is_none() {
-                        ready.clear_ready();
-                    }
+                    // An early report stays set, for the reason in `exit_after_report`.
+                    ready?.retain_ready();
+                    self.observed = self.observe_exit()?;
                 }
             }
             Ok(self.observed)
@@ -2118,16 +2134,17 @@ mod unix {
                 }
                 TestWait::Normal => {}
             }
-            loop {
-                if let Some(status) = self.observed {
-                    return Ok(status);
-                }
-                let mut ready = self.watcher.readable().await?;
-                self.observed = subc_os::child_exit::observe(self.verified.recorded.pid)?;
-                if self.observed.is_none() {
-                    ready.clear_ready();
-                }
+            if let Some(status) = self.observed {
+                return Ok(status);
             }
+            self.watcher.readable().await?.retain_ready();
+            let status = exit_after_report(|| self.observe_exit()).await?;
+            self.observed = Some(status);
+            Ok(status)
+        }
+
+        fn observe_exit(&self) -> io::Result<Option<ExitStatus>> {
+            subc_os::child_exit::observe(self.verified.recorded.pid)
         }
 
         pub(in crate::supervise) fn kill(
@@ -4234,6 +4251,73 @@ mod unix {
             process.reap().unwrap();
             process.reap().unwrap();
             assert!(subc_os::child_exit::observe(child.pid).is_err());
+            child.release_roster();
+        }
+
+        /// macOS reports an exit a moment before its status can be read. No
+        /// second report comes, so the wait has to ask again by itself.
+        #[tokio::test]
+        async fn an_exit_that_is_reported_too_early_is_still_noticed() {
+            use std::os::unix::process::ExitStatusExt;
+            let mut looks = 0;
+            let status = timeout(
+                Duration::from_secs(5),
+                exit_after_report(|| {
+                    looks += 1;
+                    Ok((looks > 3).then(|| ExitStatus::from_raw(9)))
+                }),
+            )
+            .await
+            .expect("the exit was never noticed")
+            .unwrap();
+            assert_eq!(status.signal(), Some(9));
+            assert_eq!(looks, 4);
+        }
+
+        /// The same through a real watcher: its only report comes while the child
+        /// still runs. Another child's exit stands for the early report.
+        #[tokio::test]
+        async fn an_adopted_child_whose_report_came_early_is_still_waited_for() {
+            use std::os::unix::fs::MetadataExt;
+            let (_scratch, mut child) = running_child().await;
+            // The child is recorded only once it runs its own program: until then it can
+            // still show the program that started it, and this test lets it run on.
+            let program = std::fs::metadata("/bin/sleep").unwrap().ino();
+            wait_until(|| {
+                crate::supervise::spawn::observe_spawned_image(child.pid)
+                    .and_then(|image| image.executable)
+                    .is_some_and(|file| file.inode == program)
+            })
+            .await;
+            let recorded = recorded(child.pid, "sample");
+            let ReconciledChild::Adopt(prepared) =
+                reconcile_child(witness(&recorded), Some(&recorded)).unwrap()
+            else {
+                panic!("owned child should be verified");
+            };
+            let mut process = prepared.process;
+            let mut other = std::process::Command::new("/bin/sh")
+                .args(["-c", "read line"])
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            process.watcher = async_watch(other.id()).unwrap();
+            other.kill().unwrap();
+            assert!(
+                timeout(Duration::from_millis(500), process.wait())
+                    .await
+                    .is_err(),
+                "a report alone doesn't prove that the child ended"
+            );
+            assert!(process.try_wait().unwrap().is_none());
+            process.verified.signal(Signal::KILL).unwrap();
+            assert!(!timeout(Duration::from_secs(5), process.wait())
+                .await
+                .expect("the exit was never noticed")
+                .unwrap()
+                .success());
+            process.reap().unwrap();
+            other.wait().unwrap();
             child.release_roster();
         }
 

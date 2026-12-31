@@ -277,6 +277,7 @@ fn check_choice_prerequisites(
             &paths.binary_home,
             paths.claustrum_key_path.as_deref(),
             Some(&paths.data_dir),
+            true,
         )
         .is_ok_and(|status| configuration_matches(&status.pending_keys))
     }) || legacy_nats_migration(paths, inventory)?
@@ -773,6 +774,7 @@ impl SetupBackend {
                 &self.paths.binary_home,
                 claustrum_key_path,
                 (!request.uninstall).then_some(self.paths.data_dir.as_path()),
+                components::is_installed(component, &self.paths.binary_home, &self.inventory),
             ) {
                 Ok(status) => {
                     if component == Component::Claustrum && selected.contains(&component) {
@@ -791,8 +793,9 @@ impl SetupBackend {
                                 )
                             } else {
                                 format!(
-                                    "user-owned configuration conflicts at key '{}'",
-                                    conflict.key
+                                    "user-owned configuration conflicts at key '{}' in {}. Setup writes this entry itself: remove yours from the file, then run ck setup again",
+                                    conflict.key,
+                                    self.paths.config_path.display()
                                 )
                             },
                         );
@@ -990,6 +993,7 @@ impl SetupBackend {
             &self.paths.binary_home,
             claustrum_key_path,
             None,
+            components::is_installed(Component::Core, &self.paths.binary_home, &self.inventory),
         )
         .map(|status| status.pending_keys)
         .unwrap_or_default();
@@ -1429,6 +1433,7 @@ impl SetupBackend {
                     .as_deref()
                     .or(self.paths.claustrum_key_path.as_deref()),
                 Some(&self.paths.data_dir),
+                components::is_installed(*component, &self.paths.binary_home, &self.inventory),
             )
             .map_err(|conflict| {
                 format!(
@@ -4145,7 +4150,7 @@ mod tests {
         for declaration in ["registration_channel", "reserved"] {
             aft.remove(declaration).expect("setup writes both now");
         }
-        config["modules"]["cingulate"]["env"] = serde_json::json!({"CUSTOM_SETTING": "keep"});
+        config["modules"]["cingulate"]["program"] = serde_json::json!("/elsewhere/ck-cingulate");
         fs::write(&backend.paths.config_path, config.to_string()).unwrap();
 
         let observed = backend.observe_checklist().unwrap();
@@ -4187,14 +4192,15 @@ mod tests {
         let request = checklist.request(&chosen);
         let after = backend.observe(&request).unwrap();
         let ordinary = crate::setup::plan_setup(&after, &request);
-        let reason = "user-owned configuration conflicts at key 'modules.cingulate'";
+        let reason = format!(
+            "user-owned configuration conflicts at key 'modules.cingulate' in {}. Setup writes this entry itself: remove yours from the file, then run ck setup again",
+            backend.paths.config_path.display()
+        );
         let plan = checklist.plan(&after, &chosen).unwrap();
         assert_eq!(ordinary.blocking_outcome(), plan.blocking_outcome());
         assert_eq!(
             plan.blocking_outcome(),
-            Some(&super::super::PlanOutcome::Refusal {
-                reason: reason.into()
-            })
+            Some(&super::super::PlanOutcome::Refusal { reason })
         );
         assert!(!plan
             .operations

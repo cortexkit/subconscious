@@ -462,6 +462,16 @@ fn refusal(error: RpcError) -> String {
         RpcError::Timeout(_) => return "Nobody answered the question in time.".into(),
         _ => ("", None),
     };
+    if [
+        error_codes::OPERATOR_PRESENCE_UNAVAILABLE,
+        "approval_surface_unavailable",
+    ]
+    .contains(&code)
+    {
+        if let Some(why) = subc_control::operator_prompt::refusal_sentence_in(detail) {
+            return format!("Nobody could be asked: {why}.");
+        }
+    }
     match code {
         "approval_declined" | error_codes::OPERATOR_DECLINED
             if detail.is_some_and(|detail| detail["reason"] == "backoff") =>
@@ -472,10 +482,7 @@ fn refusal(error: RpcError) -> String {
             "It wasn't confirmed that it's you.".into()
         }
         error_codes::OPERATOR_PRESENCE_UNAVAILABLE => {
-            match subc_control::operator_prompt::refusal_sentence_in(detail) {
-                Some(why) => format!("Nobody could be asked: {why}."),
-                None => "Nobody answered the question in time.".into(),
-            }
+            "Nobody answered the question in time.".into()
         }
         "approval_surface_unavailable" => ELSEWHERE.into(),
         _ => error.text(),

@@ -4889,7 +4889,9 @@ password. If the state can't be read, it asks. On Windows without Windows Hello 
 reason comes after the prompt: the person typed nothing, and Windows answered that an
 account without a password can't sign in this way. macOS never sends it. While a
 paired device can still answer an any-device question, the daemon waits for that answer.
-For an approval of settings, `approval_surface_unavailable` stands for this reason, too.
+For an approval of settings, the code is `approval_surface_unavailable`. `detail.reason`
+names the reason there, too, when the person can do something about it: this one,
+`operator_prompt_setup_required`, `root_user`, `no_presence` and `provider_stuck`.
 
 The prompt implementation is `crates/subc-daemon/src/operator_confirm.rs` and
 the operating-system prompts are in `crates/subc-presence`.

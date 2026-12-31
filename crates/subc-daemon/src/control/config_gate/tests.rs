@@ -412,3 +412,35 @@ async fn config_read_only_requests_do_not_wake_delivery() {
         "read-only calls notified delivery: {woke_delivery:?}"
     );
 }
+
+#[test]
+fn a_settings_approval_names_what_the_person_can_change() {
+    use crate::operator_confirm::{Outcome, Reason};
+    let unavailable = || GateError::new("approval_surface_unavailable", "no surface");
+    for (reason, word, sentence) in [
+        (
+            Reason::AccountWithoutPassword,
+            "account_without_password",
+            subc_control::operator_prompt::ACCOUNT_WITHOUT_PASSWORD_REFUSAL,
+        ),
+        (
+            Reason::ProviderStuck,
+            "provider_stuck",
+            subc_control::operator_prompt::EARLIER_QUESTION_REFUSAL,
+        ),
+    ] {
+        let error = explain_decline(unavailable(), &Outcome::unavailable(reason));
+        assert_eq!(error.code, "approval_surface_unavailable");
+        assert_eq!(error.detail, sentence);
+        let detail = error.wire_detail.unwrap();
+        assert_eq!(detail["reason"], word);
+        assert!(detail["causes"].is_array(), "{detail}");
+    }
+    // Nothing that the person could change here.
+    let error = explain_decline(unavailable(), &Outcome::unavailable(Reason::Busy));
+    assert_eq!(error.detail, "no surface");
+    assert_eq!(
+        error.wire_detail.map(|detail| detail["reason"].clone()),
+        Some(Value::Null)
+    );
+}

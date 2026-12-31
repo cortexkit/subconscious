@@ -136,8 +136,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Computers in different time zones.** A spending limit for all computers adds them up only while their days start at the same moment. If yours are in different time zones, each one counts only what it spends itself, so together they can spend more than the limit. Give all of them the same time zone: add `"time_zone": "Europe/Madrid"` under `spend_limits` in `cortexkit/astrocyte.jsonc` in the config folder of each computer. Computers in Madrid and Paris, for example, need nothing.
 
-**When a computer that already has Fonsos joins another computer's message hub.** Fonsos with a role of their own, such as the Assistant, can get the Software Head's instructions and tools on the joining computer. Chats, memory and permissions stay as they are. Look at each Fonso's page in Alfonso after the join: under **About**, press **Change…**, choose the role again, and press **Change now**. If you had changed ticks on the Tools page or added skills, do that again, too. Agent Coordination repairs this after 0.1.9; what was changed before has to be chosen again. New computers without Fonsos aren't affected.
-
 **Boards aren't shared between your computers.** Rooms are. A computer without a message hub can't make rooms yet.
 
 **A login that another computer keeps.** While that computer sleeps or is off, Fonsos on your other computers can't use the login. Wake that computer, or sign in on the other one with an account or key of its own. Before you switch that computer off for longer, you can also hand the login over: `ck auth move --id <its id> --to "<the other computer>"`, while both are on and share their logins.
@@ -153,8 +151,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **A company's AI gateway works for Claude models only.** You can save a gateway's key for other vendors, but no model uses it yet. For those vendors, use a key of the vendor itself.
 
 **A chat on Antigravity that can't change to another harness.** This happens when one of its tools gave an empty answer beside another one, for example when it read an empty file. Nothing is lost, and the chat goes on where it is. The next version of Third-Party Harnesses repairs it.
-
-**A change to another harness that stops.** The notice says only that it stopped before it finished, not why. The reason stands on the Fonso's page in Alfonso.
 
 **Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, with their summaries, memories and notes. The old chat stays as it was. Chats from Pi and Oh My Pi can't be brought in yet.
 

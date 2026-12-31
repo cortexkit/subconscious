@@ -11,7 +11,7 @@ use std::{
 
 use cortexkit_doctor::Mode;
 use serde_json::json;
-use subc_control::CatalogEntry;
+use subc_control::{CatalogEntry, ModuleProtocol};
 
 use crate::{stack::MarkerState, window::sweep::SweepReport};
 
@@ -72,13 +72,23 @@ pub fn run_with_programs(
     run_with_programs_and_summary(options, programs, logs).0
 }
 
+/// How many modules run, for the CLI's plain summary.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunningModules {
+    pub count: usize,
+    /// Those whose health the service doesn't know yet. Right after a start it takes only a
+    /// good answer, because a module may still be starting; a bad one counts about half a
+    /// minute later.
+    pub unreported: usize,
+}
+
 /// The CLI's plain summary uses the supervised running-module count.
 #[doc(hidden)]
 pub fn run_with_programs_and_summary(
     options: DoctorOptions,
     programs: Programs<'_>,
     logs: Arc<dyn LogFallback>,
-) -> (ProgramRun, Option<usize>) {
+) -> (ProgramRun, Option<RunningModules>) {
     let options = effective_options(options);
     let host = if options.fix || (programs.mode == Mode::Full && programs.full_feedback) {
         mutation_host(programs.operator_budget)
@@ -216,7 +226,7 @@ pub(super) fn full_check_progress_on(
 pub enum CheckProgress<'a> {
     Configured(&'a [String]),
     ModuleStarted(&'a str),
-    Stack(&'a DoctorReport, Option<usize>),
+    Stack(&'a DoctorReport, Option<RunningModules>),
     ModuleFinished(ModuleCheck, Vec<Finding>),
 }
 
@@ -432,7 +442,7 @@ pub(super) fn run_with_programs_on(
     logs: Arc<dyn LogFallback>,
     limits: &Limits,
     config: &ProgramConfig,
-) -> (ProgramRun, Option<usize>) {
+) -> (ProgramRun, Option<RunningModules>) {
     let path = options.connection_override;
     if options.fix && path.is_some() {
         let pass = Pass {
@@ -571,7 +581,7 @@ pub(super) struct Pass {
     programs: Option<ProgramChecks>,
     daemon: Option<Arc<dyn DoctorDaemon>>,
     doctor_declarations: BTreeSet<String>,
-    running_modules: Option<usize>,
+    running_modules: Option<RunningModules>,
     module_names: BTreeMap<String, String>,
 }
 
@@ -984,7 +994,7 @@ fn pass(
 type OnlineChecks = (
     Vec<Finding>,
     ModuleFindings,
-    Option<usize>,
+    Option<RunningModules>,
     BTreeMap<String, String>,
     Option<(u32, u64)>,
 );
@@ -1037,12 +1047,15 @@ fn online(
     let mut running = None;
     let modules = match check_rpc(list.receive()) {
         Ok(mut list) => {
-            running = Some(
-                list.modules
-                    .iter()
-                    .filter(|row| row.state == "running")
+            let rows = || list.modules.iter().filter(|row| row.state == "running");
+            running = Some(RunningModules {
+                count: rows().count(),
+                unreported: rows()
+                    .filter(|row| {
+                        row.protocol == ModuleProtocol::Subc && row.last_probe_ms.is_none()
+                    })
                     .count(),
-            );
+            });
             if let Some(row) = list.daemon {
                 let host = host.clone();
                 service_process = Some((row.pid, row.start_time_ms));

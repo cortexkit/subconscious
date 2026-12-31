@@ -815,7 +815,7 @@ pub(super) async fn supervise_loop(
                         Ok(next_child) => {
                             child = Some(next_child);
                             if !coalesced {
-                                runtime.observe_restart(&spec.module_id, pending.observed_cause);
+                                runtime.observe_restart(&spec.module_id, &snapshot, pending.observed_cause);
                             }
                             if runtime.pending_activity_restart {
                                 runtime.record_activity_transition("subc.module_restarted", &spec.module_id, runtime.start_requester.clone());
@@ -950,7 +950,7 @@ pub(super) async fn supervise_loop(
                         ).await {
                             error!(module_id = %spec.module_id, %error, "failed module retry could not start");
                         } else if child.is_some() {
-                            runtime.observe_restart(&spec.module_id, Some(observed_health::RestartCause::FailedRetry));
+                            runtime.observe_restart(&spec.module_id, &snapshot, Some(observed_health::RestartCause::FailedRetry));
                         }
                         continue;
                     }

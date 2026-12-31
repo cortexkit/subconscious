@@ -1,0 +1,40 @@
+ ◆ CortexKit setup                                                                                                      
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+  CortexKit is installed. Still open:                                                                                   
+  - Recovery key                                                                                                        
+  - Local AI Engine                                                                                                     
+  Setup also repairs 2 parts.                                                                                           
+                                                                                                                        
+  - CortexKit                 will configure                                                                            
+  - Credential Vault          will configure                                                                            
+  - Message Bus               will configure                                                                            
+  - Model Runner              already current                                                                           
+  - Code Tools                will configure                                                                            
+  - Browser and Computer Use  will configure                                                                            
+  - Agent Coordination        will configure                                                                            
+  - Service Connections       will configure                                                                            
+  - Connected Devices         already current                                                                           
+  - CortexKit account         will configure                                                                            
+  - Local AI Engine           will configure                                                                            
+  - Magic Context             will configure                                                                            
+  - Scheduler                 will configure                                                                            
+  - Web Search                already current                                                                           
+  - Backup and Restore        will configure                                                                            
+  - Notifications             will configure                                                                            
+  - Files                     will configure                                                                            
+  - Terminal                  will configure                                                                            
+  - Skills                    already current                                                                           
+  - Tool Gateway              will configure                                                                            
+  - Alfonso                   will configure                                                                            
+                                                                                                                        
+  ╭─ Continue setup? ────────────────────────────────────────────────────────────────────────────────────────────────╮  
+  │                                                                                                                  │  
+  │  ❯ Continue                                                                                                      │  
+  │    Cancel                                                                                                        │  
+  │                                                                                                                  │  
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  
+                                                                                                                        
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  choose    ⏎  select                                                                                               

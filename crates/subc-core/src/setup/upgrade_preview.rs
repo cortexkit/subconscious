@@ -422,6 +422,9 @@ fn plain_plan_error_sentence(code: &str, detail: &str) -> Cow<'static, str> {
         }
         "discovery_failed" => "The records of this installation couldn't be read.",
         super::upgrade_service::UNMANAGED_SERVICE => super::upgrade_service::UNMANAGED_SENTENCE,
+        super::upgrade_service::EDITED_DEFINITION => {
+            return super::upgrade_service::edited_definition_sentence(detail).into();
+        }
         _ => "No safe update plan could be made for this installation. Nothing was changed.",
     };
     sentence.into()

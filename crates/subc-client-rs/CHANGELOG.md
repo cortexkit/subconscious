@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.52.49
+
+- `OperatorQuestion::start_approver_list_anew`: one yes gives this computer a new identity in Connected Devices and starts its list of approval keys anew. `ModuleHandle::supports_approver_list_start_anew` says whether the service can do that; another one isn't sent the member.
+- `SubcConsumer::approver_start_anew` starts the list anew from a program of the owner, after a question in its terminal.
+- Built with `subc-control` 0.52.41.
+
 ## 0.52.48
 
 - `restore_active_reply` returns the whole answer to `restore.active`, for Backup and Restore.

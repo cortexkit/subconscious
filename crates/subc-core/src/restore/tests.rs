@@ -227,6 +227,7 @@ struct Computer {
     free: u64,
     data_disk: u64,
     queried: RefCell<Vec<String>>,
+    since: RefCell<Vec<Option<u64>>>,
     called_settings: Cell<bool>,
 }
 
@@ -237,6 +238,7 @@ impl Computer {
             free,
             data_disk: 1,
             queried: RefCell::default(),
+            since: RefCell::default(),
             called_settings: Cell::new(false),
         }
     }
@@ -247,8 +249,15 @@ impl Host for Computer {
         self.listed
     }
 
-    async fn here(&self, module: &str, _: &Installed, _: How) -> Result<HereReply, Refusal> {
+    async fn here(
+        &self,
+        module: &str,
+        _: &Installed,
+        _: How,
+        since_ms: Option<u64>,
+    ) -> Result<HereReply, Refusal> {
         self.queried.borrow_mut().push(module.into());
+        self.since.borrow_mut().push(since_ms);
         Ok(if module == "aft" {
             HereReply::rows(vec![HereNow::named(
                 "fonsos",
@@ -333,6 +342,8 @@ async fn restore_plan_orders_checks_and_accounts_for_each_disk() {
         .unwrap();
     let plan = &preview.plan;
     assert_eq!(&*host.queried.borrow(), &["cerebellum", "aft"]);
+    // Another computer's backup takes the place of everything here, whenever it began.
+    assert_eq!(&*host.since.borrow(), &[None, None]);
     assert_eq!(plan.modules[1].entries, ["aft/store"]);
     assert_eq!(
         plan.left_out
@@ -443,6 +454,17 @@ async fn restore_words_use_readable_sizes_and_singular_counts() {
             .count(),
         1,
         "two parts named the same Fonso: {text}"
+    );
+    preview.plan.this_computer = true;
+    preview.plan.modules[1].lost_here =
+        serde_json::from_value(json!([{"what":"chats", "count":2}])).unwrap();
+    let text = cli::plan_text(&preview, None);
+    assert!(!text.contains("will be deleted"), "{text}");
+    assert!(
+        text.contains(
+            "  This Fonso may be newer than the backup. It goes back to how it was, or is deleted if the backup doesn't have it:\n    Juniper\n  2 chats may be newer than the backup. They go back to how they were, or are deleted if the backup doesn't have them.\n"
+        ),
+        "{text}"
     );
     let mut listed: Source = serde_json::from_value(selection_json()).unwrap();
     listed.newest.download_bytes = Some(120_000_000);

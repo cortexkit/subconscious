@@ -115,7 +115,8 @@ export function makeNotes(spec: ComponentSpec, current: GitHubRelease, releases:
   if (!newest) return;
   const candidates = [];
   for (const release of releases) {
-    if (release.draft || release.prerelease || !release.published_at ||
+    // A part that is listed as an alpha has alphas as its history. For any other part they were never listed.
+    if (release.draft || (release.prerelease && !current.prerelease) || !release.published_at ||
       (spec.withheldReleases && Object.hasOwn(spec.withheldReleases, release.tag_name))) continue;
     const tag = versionOf(spec, release);
     if (!tag || (release !== current && compareSemVer(tag.parsed, newest.parsed) >= 0)) continue;

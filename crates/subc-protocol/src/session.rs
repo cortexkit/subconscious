@@ -1282,6 +1282,16 @@ pub struct OperatorConfirmRequest {
     /// exactly this key if it is offered within ten minutes. Rules as for `approver_pairing`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approver_key: Option<String>,
+    /// What the yes also does to the list of approval keys. Only from Connected Devices, not
+    /// together with `review`, `approver_pairing` or `approver_key`, and only to a service
+    /// that advertises [`LIST_START_ANEW_V1`](crate::approver::LIST_START_ANEW_V1). The
+    /// question is then asked and answered as with [`Self::answer_at`].
+    #[serde(
+        default,
+        deserialize_with = "present_approver_list",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub approver_list: Option<crate::approver::ApproverListChange>,
     /// Where the question must be answered. Absent means wherever the service
     /// may ask, paired devices included.
     ///
@@ -1315,6 +1325,7 @@ impl OperatorConfirmRequest {
             review: None,
             approver_pairing: None,
             approver_key: None,
+            approver_list: None,
             answer_at: None,
         }
     }
@@ -1392,6 +1403,14 @@ fn present_answer_at<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<OperatorConfirmAnswerAt>, D::Error> {
     OperatorConfirmAnswerAt::deserialize(d).map(Some)
+}
+
+// A JSON null must fail to decode. Read as an absent member, it would let the
+// module take a yes for one that also starts the approval list anew.
+fn present_approver_list<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<crate::approver::ApproverListChange>, D::Error> {
+    crate::approver::ApproverListChange::deserialize(d).map(Some)
 }
 
 /// Where an [`OperatorConfirmRequest`] must be answered, and where it was

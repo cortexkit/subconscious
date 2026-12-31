@@ -701,6 +701,25 @@ async fn approver_client_calls_channel_zero_and_does_not_repeat_a_decision() {
         call.await.unwrap().unwrap_err().code(),
         Some("approver_revision_old")
     );
+    let caller = consumer.clone();
+    let call = tokio::spawn(async move { caller.approver_start_anew().await });
+    let request = rx.recv().await.unwrap();
+    assert_eq!(request.frame.header.channel, 0);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&request.frame.body).unwrap(),
+        json!({"op":"approver.start_anew"})
+    );
+    answer(
+        &consumer,
+        request,
+        FrameType::Response,
+        json!({"op":"approver.start_anew", "result":"nothing_to_do"}),
+    )
+    .await;
+    assert_eq!(
+        call.await.unwrap().unwrap(),
+        crate::ApproverStartAnewResult::NothingToDo
+    );
     assert!(matches!(
         rx.try_recv(),
         Err(mpsc::error::TryRecvError::Empty)

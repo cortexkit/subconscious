@@ -360,6 +360,22 @@ impl UpdateRun {
         }
     }
 
+    pub(crate) fn backup_progress(&self, progress: super::BackupProgress) {
+        let phase = Phase::Backup;
+        self.state().phase = Some(phase);
+        let mut fields = json!({
+            "phase": phase.name(), "text": phase.text(),
+            "done_bytes": progress.done_bytes, "total_bytes": progress.total_bytes,
+        });
+        if let Some(component) = progress.component {
+            fields["component"] = json!(component.label());
+        }
+        if let Some(elapsed) = progress.elapsed_ms {
+            fields["elapsed_ms"] = json!(elapsed);
+        }
+        self.write("phase", fields);
+    }
+
     /// `bytes` is how much of a download is there, and its size.
     pub fn working(&self, component: &str, text: &str, bytes: Option<(u64, u64)>) {
         let (done, total) = bytes.unzip();

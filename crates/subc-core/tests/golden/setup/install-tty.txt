@@ -7,5 +7,5 @@ This installs CortexKit Stack (2 modules, download about 25 MB).
   ✓  Model Runner (broca)          installed
 
 Done. 4 of 4 parts are installed and healthy.
-Settings were written to ~/.config/cortexkit/subc.jsonc.
+Your settings file is at ~/.config/cortexkit/subc.jsonc.
 Details: ~/.local/state/cortexkit/setup/setup-20261204T171500Z.log

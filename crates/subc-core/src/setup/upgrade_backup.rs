@@ -27,13 +27,18 @@ use crate::window::{
 
 const RESERVE: u64 = 1024 * 1024 * 1024;
 
+#[path = "upgrade/backup_progress.rs"]
+pub(crate) mod progress;
 #[cfg(test)]
 mod tests;
+use progress::{BackupProgress, FileProgress, Reporter};
 
 struct File {
     bundle: bool,
     binary: bool,
     module: Option<String>,
+    component: Option<Component>,
+    bytes: u64,
 }
 
 /// What an update does to the databases of a module, from the formats that the
@@ -223,6 +228,18 @@ impl UpgradeBackupPlan {
         run: Option<&UpdateRun>,
         apply: impl FnOnce() -> T,
     ) -> Result<BackupExecution<T>, String> {
+        self.apply_with_progress(connection, backup, run, |_| {}, apply)
+    }
+
+    #[doc(hidden)]
+    pub fn apply_with_progress<T>(
+        &self,
+        connection: Option<&Path>,
+        backup: bool,
+        run: Option<&UpdateRun>,
+        output: impl FnMut(BackupProgress) + Send,
+        apply: impl FnOnce() -> T,
+    ) -> Result<BackupExecution<T>, String> {
         if !self.changes_install() {
             if let Some(run) = run {
                 run.before_change()?;
@@ -235,6 +252,31 @@ impl UpgradeBackupPlan {
                 update_id: None,
             });
         }
+        let stores = self.stores.iter().enumerate().filter(|(_, (module, _))| {
+            // These stores must not even be copied until the supervisor has
+            // proved that the programs started by the module have ended.
+            !self.helpers_before_stores.contains(module)
+        });
+        let progress = backup.then(|| {
+            let total = self
+                .files
+                .values()
+                .map(|file| file.bytes)
+                .chain(stores.clone().map(|(_, (_, store))| store.backup_bytes))
+                .fold(0_u64, u64::saturating_add);
+            let component = self
+                .files
+                .values()
+                .find_map(|file| (file.bytes > 0).then_some(file.component).flatten())
+                .or_else(|| {
+                    stores.clone().find_map(|(_, (module, store))| {
+                        (store.backup_bytes > 0)
+                            .then(|| progress::component_for_module(module))
+                            .flatten()
+                    })
+                });
+            Reporter::new(total, component, run, output)
+        });
         let set = self.windows(connection)?.lock_updates()?;
         if let Some(error) = self.capture_error.as_ref().filter(|_| backup) {
             return Err(error.clone());
@@ -253,19 +295,28 @@ impl UpgradeBackupPlan {
             if path.is_symlink() && !file.binary {
                 continue;
             }
-            stage.capture_file_for_run(path, file.bundle, file.binary, run)?;
+            let item = progress
+                .as_ref()
+                .map(|progress| progress.item(file.component, file.bytes));
+            stage.capture_file_for_run(path, file.bundle, file.binary, run, item.as_ref())?;
+            if let Some(item) = item {
+                item.complete();
+            }
             if let Some(module) = &file.module {
                 stage.module_binary(path, module)?;
             }
         }
-        for (index, (module, plan)) in self.stores.iter().filter(|_| backup).enumerate() {
-            // These stores must not even be copied until the supervisor has
-            // proved that the programs started by the module have ended.
-            if self.helpers_before_stores.contains(module) {
-                continue;
+        for (index, (module, plan)) in stores.filter(|_| backup) {
+            let directory = stage.directory().join(format!("store-{index}"));
+            let item = progress.as_ref().map(|progress| {
+                progress.item(progress::component_for_module(module), plan.backup_bytes)
+            });
+            let capture = FileProgress::watch(item.as_ref(), &directory, || {
+                plan.capture_for_run(&directory, run)
+            })?;
+            if let Some(item) = item {
+                item.complete();
             }
-            let capture =
-                plan.capture_for_run(&stage.directory().join(format!("store-{index}")), run)?;
             for store in &capture.stores {
                 if let Some(path) = &store.snapshot {
                     stage.snapshot(module, store.target.clone(), path, store.captured_ms)?;
@@ -294,7 +345,11 @@ impl UpgradeBackupPlan {
         if let Some(settings) = track_settings {
             stage.track_settings(&settings.path)?;
         }
-        let (result, mut recording) = upgrade_recording::record_during(stage.publish()?, apply);
+        let recording = stage.publish()?;
+        if let Some(progress) = progress {
+            progress.complete();
+        }
+        let (result, mut recording) = upgrade_recording::record_during(recording, apply);
         let update_id = recording.id().to_owned();
         let pending =
             super::install_journal::Journal::exists(&self.root.join("installer-manifest.json"))?;
@@ -698,10 +753,11 @@ pub(super) fn plan_backup_at(
         }
         backup.name_part(target.component);
         backup.plan_binary(found, platform)?;
-        backup.file(
+        backup.file_for(
             super::release_notices::path(&backup.root, target.component, target.label())?,
             false,
             false,
+            Some(target.component),
         );
         if target.component == super::model::Component::Synapse {
             backup.plan_nvidia_part(found, inventory, index, platform);
@@ -760,8 +816,13 @@ pub(super) fn plan_backup_at(
             }
             UpgradeOperation::RefreshPlexusCatalog { .. } => {
                 backup.name_part(Component::Plexus);
-                backup.file(super::plexus_catalog::path(&backup.root), true, false);
-                backup.file(
+                backup.file_for(
+                    super::plexus_catalog::path(&backup.root),
+                    true,
+                    false,
+                    Some(Component::Plexus),
+                );
+                backup.file_for(
                     super::release_notices::path(
                         &backup.root,
                         super::model::Component::Plexus,
@@ -769,6 +830,7 @@ pub(super) fn plan_backup_at(
                     )?,
                     false,
                     false,
+                    Some(Component::Plexus),
                 );
             }
             UpgradeOperation::RestartDaemonViaServiceManager { .. } => {
@@ -778,13 +840,18 @@ pub(super) fn plan_backup_at(
                     &backup.root.join("bin"),
                     &super::user_home()?,
                 )?;
-                backup.file(paths.definition.clone(), false, false);
+                backup.file_for(
+                    paths.definition.clone(),
+                    false,
+                    false,
+                    Some(Component::Core),
+                );
                 #[cfg(unix)]
                 if platform == super::runtime::RuntimePlatform::Linux {
                     if let Some(old) =
                         super::systemd_unit::recorded_elsewhere(&paths.definition, inventory)
                     {
-                        backup.file(old, false, false);
+                        backup.file_for(old, false, false, Some(Component::Core));
                     }
                 }
                 backup.file(config.clone(), false, false);
@@ -802,9 +869,12 @@ pub(super) fn plan_backup_at(
             names: settings_names,
         });
     }
-    for path in backup.files.keys() {
+    for (path, file) in &mut backup.files {
         match backup_file_bytes(path) {
-            Ok(bytes) => backup.bytes = backup.bytes.saturating_add(bytes),
+            Ok(bytes) => {
+                file.bytes = bytes;
+                backup.bytes = backup.bytes.saturating_add(bytes);
+            }
             Err(error) => {
                 backup.capture_error.get_or_insert(error);
             }
@@ -834,7 +904,7 @@ impl UpgradeBackupPlan {
             let bundle = kind
                 .containing_bundle(&new)
                 .ok_or("executable is not in its managed app bundle")?;
-            self.file(bundle.to_owned(), true, true);
+            self.file_for(bundle.to_owned(), true, true, Some(found.target.component));
             if new == found.destination {
                 return Ok(());
             }
@@ -845,7 +915,7 @@ impl UpgradeBackupPlan {
             None => found.destination.clone(),
         };
         let bundle = binary != found.destination;
-        self.file(binary.clone(), bundle, true);
+        self.file_for(binary.clone(), bundle, true, Some(found.target.component));
         self.files.get_mut(&binary).expect("planned binary").module =
             if found.target.is_local_mcp() {
                 found.target.module_id()
@@ -890,20 +960,32 @@ impl UpgradeBackupPlan {
             return;
         }
         for path in files {
-            self.file(path, false, false);
+            self.file_for(path, false, false, Some(target.component));
         }
         if let Ok(notices) =
             super::release_notices::path(&self.root, target.component, cuda_bundle::WORKER)
         {
-            self.file(notices, false, false);
+            self.file_for(notices, false, false, Some(target.component));
         }
     }
 
     fn file(&mut self, path: PathBuf, bundle: bool, binary: bool) {
+        self.file_for(path, bundle, binary, None);
+    }
+
+    fn file_for(
+        &mut self,
+        path: PathBuf,
+        bundle: bool,
+        binary: bool,
+        component: Option<Component>,
+    ) {
         self.files.entry(path).or_insert(File {
             bundle,
             binary,
             module: None,
+            component,
+            bytes: 0,
         });
     }
 

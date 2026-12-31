@@ -18,9 +18,10 @@ recorded statements with signatures that verify.
 | `end-device.json`, `end-key.json`, `end-reply.json` | A device isn't paired any more, or one key ends. |
 | `read.json`, `read-reply.json` | Read the service's current list and its opaque revision without changing it. |
 | `read-reply-removed.json` | A person took the first key off the list. It can't approve, but it is listed until `approver.end`. |
-| `changed.json` | A best-effort push to a module that provides `approver.changed/v1`. |
+| `changed.json` | A best-effort push to Connected Devices, if it names `approver.changed/v1` in its hello's `control_ops`. |
 | `announced.json` | The notice was shown. The answer is the same body. |
 | `confirm-pairing.json`, `confirm-own-key.json` | `operator.confirm` for a pairing, and for the key of Alfonso on this computer. |
+| `confirm-start-anew.json` | `operator.confirm` for a new identity of this computer, whose yes also starts the list anew. The service adds a sentence to the question; see [`operator-confirm-answer-at-v1`](../operator-confirm-answer-at-v1/README.md). |
 | `proof.json` | The member `proof` of `consent.answer`, of the answer to `presence.request` and of `presence.review_answer`. |
 | `hello-ack-approver-ops.json` | The approver operations in the service's hello answer when a settings store is configured. |
 

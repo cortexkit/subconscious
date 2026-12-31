@@ -90,8 +90,9 @@ fn every_recorded_command_reply_is_a_receipt_success_or_plain_refusal() {
             "unconfirmed_without_id" | "lost_start_reply" => Reply::Unconfirmed(None),
             "unconfirmed_with_id" => Reply::Unconfirmed(Some(REQUEST.into())),
             _ => Reply::Refused(match case {
-                "no_reader_before" | "no_reader_after" => "No device could approve the request; open your other computer or use the 24 words.",
-                "unavailable_before" | "unavailable_after" | "no_computer" | "no_key" | "unusable"
+                "no_reader_before" | "no_reader_after" => NO_APPROVER,
+                "unavailable_before" | "unavailable_after" => NOT_REACHED,
+                "no_computer" | "no_key" | "unusable"
                 | "unknown" | "key_not_offered" => "Setup couldn't get the key from your other computer; open it or use the 24 words.",
                 "declined" => "The recovery key request was declined.",
                 "expired" => "The recovery key request expired.",
@@ -325,7 +326,7 @@ async fn unconfirmed_requests_only_reconcile_against_new_or_matching_status() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_decline_offers_the_words_again_without_repeating_the_transfer_choice() {
+async fn a_decline_is_said_in_the_next_question_which_no_longer_offers_the_transfer() {
     let outcome = finish_reply(
         receipt(),
         KEY,
@@ -340,10 +341,10 @@ async fn a_decline_offers_the_words_again_without_repeating_the_transfer_choice(
     let picked = offer_import(
         true,
         |question| {
-            questions.push(question.choices);
+            questions.push([question.body, question.choices].concat());
             Ok(Some(0))
         },
-        || outcome.ok(),
+        || outcome,
     )
     .unwrap();
     assert_eq!(picked, Import::Words);
@@ -351,18 +352,50 @@ async fn a_decline_offers_the_words_again_without_repeating_the_transfer_choice(
         questions,
         [
             vec![
+                "Your other computer keeps a recovery key. Bring it to this computer now?",
                 "Get it from your other computer",
                 "Type the 24 words",
                 "Use the password-protected file",
                 "Not now"
             ],
             vec![
+                "The recovery key request was declined.",
                 "Type the 24 words",
                 "Use the password-protected file",
                 "Not now"
             ],
         ]
     );
+}
+
+/// The vault's own words are gone when the full screen comes back, so the question says
+/// what to do, and the person can do it and choose the same way again.
+#[test]
+fn what_the_person_can_change_stands_in_the_question_with_a_second_try() {
+    let mut questions = Vec::new();
+    let mut tries = [Err(NO_APPROVER), Ok(Summary::Imported)].into_iter();
+    let picked = offer_import(
+        true,
+        |question| {
+            questions.push((question.body, question.choices[0].clone()));
+            Ok(Some(0))
+        },
+        || tries.next().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(picked, Import::Done(Summary::Imported));
+    assert_eq!(
+        questions[1],
+        (
+            vec![NO_APPROVER.to_owned()],
+            "Try again to get it from your other computer".to_owned()
+        )
+    );
+
+    // The places in the list move by one while the first choice is there.
+    let mut answers = [Some(0), Some(1)].into_iter();
+    let picked = offer_import(true, |_| Ok(answers.next().unwrap()), || Err(NOT_REACHED));
+    assert_eq!(picked, Ok(Import::Words));
 }
 
 #[cfg(unix)]

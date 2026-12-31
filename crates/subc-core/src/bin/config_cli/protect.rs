@@ -159,8 +159,9 @@ fn refusal(error: CkError, on: bool, view: &Value, nobody: Option<&str>) -> CkEr
         "approval_surface_unavailable" if nobody.is_some() => {
             format!("{} {NOTHING}", nobody.unwrap_or_default())
         }
+        // Turning it off always fits one question, so only the asking can have failed.
         "approval_surface_unavailable" => format!(
-            "This needs a look at more than one change. Turn settings protection off in Alfonso: Settings, Settings protection. {NOTHING}"
+            "CortexKit couldn't ask you just now, for example because another question took its place. {NOTHING} Answer or close other questions from CortexKit, then try again."
         ),
         _ => return error,
     };
@@ -224,6 +225,12 @@ mod tests {
             review.contains("First. Second. There is 1 more. Turn it on in Alfonso"),
             "{review}"
         );
+        let not_asked = text("approval_surface_unavailable", false, Value::Null);
+        assert!(
+            not_asked.contains("couldn't ask you just now"),
+            "{not_asked}"
+        );
+        assert!(not_asked.ends_with("then try again."), "{not_asked}");
         let file = "CortexKit doesn't accept `key` in ~/aft.jsonc, because it doesn't fill in {env:…} or {file:…}.";
         let refused = text(
             "stamp_needs_review",

@@ -16,7 +16,7 @@ const PLAN_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 const RESTART_HINT: &str =
     "The change counts after a restart. Run `ck stack restart` to restart CortexKit and its parts.";
 
-pub(super) const HELP: &str = "ck config — CortexKit's settings and who may change them\n\nusage:\n  ck config protect on|off\n  ck config status|plan|stamp|unstamp|history\n  ck config approvers [--json]\n  ck config approvers allow|remove <id or name> [--json]\n  ck config show <module>\n  ck config fleet [<module>]\n  ck config apply <digest>\n  ck config approve-program <module> [--json]\n  ck config revert <digest>\n  ck config rollback <generation>\n  ck config place-program <module> <path> <sha256> [<manifest-json>]\n\nWith settings protection on, a changed settings file or program counts only\nafter you have approved it. Protect turns that on or off, and asks whether\nit's you when it turns it off.\nStatus says whether settings protection is on and what waits for your approval.\nApprovers lists the devices that can approve here and those still waiting.\nAllow asks for your approval. Remove takes a device off the list without asking.\nShow lists a module's settings, where each value comes from, and what its last\nupdate means for them. With --json both print every detail the service reports.\nFleet lists settings for all computers without changing them.\nPlan, stamp (settings protection on), unstamp (off) and rollback only prepare a\nplan. Apply its digest to ask for the approval; terminal output is not approval.\nApprove-program shows changed programs of your own module and asks for approval.\nRevert restores the approved settings files covered by a pending plan.\nplace-program is available only with the service's dev-placement feature.\n";
+pub(super) const HELP: &str = "ck config — CortexKit's settings and who may change them\n\nusage:\n  ck config protect on|off\n  ck config status|plan|stamp|unstamp|history\n  ck config approvers [--json]\n  ck config approvers allow|remove <id or name> [--json]\n  ck config approvers start-anew [--json]\n  ck config show <module>\n  ck config fleet [<module>]\n  ck config apply <digest>\n  ck config approve-program <module> [--json]\n  ck config revert <digest>\n  ck config rollback <generation>\n  ck config place-program <module> <path> <sha256> [<manifest-json>]\n\nWith settings protection on, a changed settings file or program counts only\nafter you have approved it. Protect turns that on or off, and asks whether\nit's you when it turns it off.\nStatus says whether settings protection is on and what waits for your approval.\nApprovers lists the devices that can approve here and those still waiting.\nAllow asks for your approval. Remove takes a device off the list without asking.\nStart-anew empties the list after Connected Devices gave this computer a new\nidentity, and asks for your approval. Otherwise it changes and asks nothing.\nShow lists a module's settings, where each value comes from, and what its last\nupdate means for them. With --json both print every detail the service reports.\nFleet lists settings for all computers without changing them.\nPlan, stamp (settings protection on), unstamp (off) and rollback only prepare a\nplan. Apply its digest to ask for the approval; terminal output is not approval.\nApprove-program shows changed programs of your own module and asks for approval.\nRevert restores the approved settings files covered by a pending plan.\nplace-program is available only with the service's dev-placement feature.\n";
 
 impl CkClient {
     pub(super) async fn connect_config_local(
@@ -72,6 +72,7 @@ pub(super) enum Action {
     Approvers {
         decision: Option<(bool, String)>,
     },
+    StartApproversAnew,
 }
 
 /// A digest as people copy it: with or without its `sha256:` in front.
@@ -94,6 +95,7 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
             }))
         }
         ["approvers"] => return Ok(Command::Config(Action::Approvers { decision: None })),
+        ["approvers", "start-anew"] => return Ok(Command::Config(Action::StartApproversAnew)),
         ["approvers", verb @ ("allow" | "remove"), selector] if !selector.is_empty() => {
             return Ok(Command::Config(Action::Approvers {
                 decision: Some((*verb == "allow", (*selector).into())),
@@ -171,6 +173,7 @@ pub(super) async fn run(
         Action::Approvers { decision } => {
             return approvers::run(client, decision, json_output).await
         }
+        Action::StartApproversAnew => return approvers::start_anew(client, json_output).await,
     };
     if let Request::FleetStatus { module_id } = request {
         return fleet::run(client, module_id, json_output).await;

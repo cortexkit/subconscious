@@ -20,8 +20,13 @@ pub const END_OP: &str = "approver.end";
 pub const READ_OP: &str = "approver.read";
 pub const ANNOUNCED_OP: &str = "approver.announced";
 pub const CHANGED_OP: &str = "approver.changed";
-/// In the manifest's `capabilities.provides`: receive [`ChangedPush`] notifications.
+/// In the hello `control_ops` of Connected Devices: it receives [`ChangedPush`]
+/// notifications. It isn't a manifest capability, whose names can't have a dot.
 pub const CHANGED_V1: &str = "approver.changed/v1";
+/// In the service's `HELLO_ACK.subc_capabilities`: `operator.confirm` understands
+/// [`ApproverListChange`] as `approver_list`. Send the member only on such a connection. An
+/// older service ignores it, asks without its own sentence, and later asks a second time.
+pub const LIST_START_ANEW_V1: &str = "approver-list-start-anew/v1";
 
 /// The connection isn't the Connected Devices that the service started.
 pub const SENDER_NOT_ALLOWED: &str = "approver_sender_not_allowed";
@@ -436,6 +441,39 @@ impl ApproverPairing {
             device_key,
             may_add,
         }
+    }
+}
+
+/// In `operator.confirm`, as `approver_list`: what the person's yes also does to the list of
+/// approval keys.
+///
+/// An unknown value keeps its spelling, so that the service can refuse the request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ApproverListChange {
+    /// The person gives this computer a new identity. The service adds a sentence of its own
+    /// to the question, asks only at this computer, and remembers an interactive yes for ten
+    /// minutes. The next [`TakeOverRequest`] with another `computer` then starts the list
+    /// anew and is answered with the empty list, without a second question.
+    StartAnew,
+    Unknown(String),
+}
+
+impl Serialize for ApproverListChange {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match self {
+            Self::StartAnew => "start_anew",
+            Self::Unknown(value) => value,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for ApproverListChange {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match String::deserialize(deserializer)?.as_str() {
+            "start_anew" => Self::StartAnew,
+            value => Self::Unknown(value.to_owned()),
+        })
     }
 }
 

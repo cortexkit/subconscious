@@ -358,11 +358,13 @@ async fn superseded_program_exit(release_before_park: bool) {
     drop(fixture.primary);
     fixture.module.stop().await.unwrap();
     assert!(restarted.process_alive);
+    // The replacement starts with a full budget, so the ledger shows the accounting.
     assert_eq!(
-        restarted.restart_count,
-        before.restart_count + 1,
+        restarted.lifetime_restarts,
+        before.lifetime_restarts + 1,
         "superseded refusal must use ordinary crash accounting, not a budget-free 100ms Spawn"
     );
+    assert_eq!(restarted.restart_count, 0);
     assert_eq!(restarted.spawn_generation, before.spawn_generation + 1);
 }
 

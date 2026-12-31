@@ -51,6 +51,12 @@ fn samples() -> BTreeMap<&'static str, Value> {
     ));
     let mut enroll = OperatorConfirmRequest::new("let Alfonso approve on this computer", 4, 2);
     enroll.approver_key = Some(first.clone());
+    let mut anew = OperatorConfirmRequest::new(
+        "Give this computer a new identity in Connected Devices? Every pairing on it ends.",
+        4,
+        2,
+    );
+    anew.approver_list = Some(ApproverListChange::StartAnew);
     let revision = "f1".repeat(32);
     let open = vec!["c3".repeat(32)];
     BTreeMap::from([
@@ -126,6 +132,7 @@ fn samples() -> BTreeMap<&'static str, Value> {
         ),
         ("confirm-pairing.json", both_ways(confirm)),
         ("confirm-own-key.json", both_ways(enroll)),
+        ("confirm-start-anew.json", both_ways(anew)),
         (
             "proof.json",
             both_ways(ApprovalProof::new(
@@ -160,6 +167,23 @@ fn approver_samples_are_the_real_bodies() {
         .filter(|name| name.ends_with(".json") && !samples.contains_key(name.as_str()))
         .collect::<Vec<_>>();
     assert!(extra.is_empty(), "samples without a test: {extra:?}");
+}
+
+/// The service refuses what it doesn't know instead of asking without it.
+#[test]
+fn an_unknown_change_of_the_list_stays_readable_and_null_never_reads_as_absent() {
+    let mut request = serde_json::json!({"op": "operator.confirm", "summary": "Start over",
+        "route_channel": 4, "route_epoch": 2, "approver_list": "empty_it"});
+    let read: OperatorConfirmRequest = serde_json::from_value(request.clone()).unwrap();
+    assert_eq!(
+        read.approver_list,
+        Some(ApproverListChange::Unknown("empty_it".into()))
+    );
+    assert_eq!(serde_json::to_value(read).unwrap(), request);
+    for wrong in [Value::Null, true.into(), serde_json::json!(["start_anew"])] {
+        request["approver_list"] = wrong;
+        assert!(serde_json::from_value::<OperatorConfirmRequest>(request.clone()).is_err());
+    }
 }
 
 /// A yes from a surface that sends no proof reads as before, and so does a proof with a

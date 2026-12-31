@@ -295,7 +295,21 @@ fn streams() -> BTreeMap<&'static str, String> {
     let mut samples = BTreeMap::new();
 
     let mut rig = Rig::approved();
-    rig.run.phase(Phase::Backup);
+    for (done_bytes, component, elapsed_ms) in [
+        (0, Some(Component::Core), None),
+        (64_000_000, Some(Component::Claustrum), None),
+        (120_000_000, None, Some(4300)),
+    ] {
+        if elapsed_ms.is_some() {
+            rig.run.before_change().unwrap();
+        }
+        rig.run.backup_progress(crate::setup::BackupProgress {
+            component,
+            done_bytes,
+            total_bytes: 120_000_000,
+            elapsed_ms,
+        });
+    }
     rig.all_parts();
     rig.succeed("waiting", false, true);
     samples.insert("updated", rig.stream());

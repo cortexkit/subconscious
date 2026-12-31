@@ -1478,12 +1478,12 @@ impl OperatorConfirms {
     fn window_text<'a>(
         &self,
         owner: &str,
-        phrase: Option<&cortexkit_causes::Phrase>,
+        words: &crate::prompt_words::NativeWords,
         fallback: &'a str,
     ) -> crate::prompt_words::WindowText<'a> {
         let catalog = self.lock().words.clone();
         match catalog {
-            Some(catalog) => crate::prompt_words::window_text(&*catalog, owner, phrase, fallback),
+            Some(catalog) => crate::prompt_words::window_text(&*catalog, owner, words, fallback),
             None => crate::prompt_words::WindowText::Legacy(fallback),
         }
     }
@@ -1560,6 +1560,14 @@ impl OperatorConfirms {
         // route isn't one, wherever its question must be answered.
         let app_only_refusal = app_only_refusal && phone.is_none();
         let answer_here = request.answer_at == Some(OperatorConfirmAnswerAt::ThisComputer);
+        let note = approver_confirmation
+            .as_ref()
+            .and_then(|confirmation| confirmation.sentence());
+        // The person's question, and what the audit keeps of it.
+        let summary = match note {
+            Some((sentence, _)) => crate::prompt_words::with_note(&request.summary, sentence),
+            None => request.summary.clone(),
+        };
         // Without these contexts, the question can only join the queue of this
         // computer's prompt: no shortcut can approve it and no device sees it.
         let (shortcut, phone, any_device) = if answer_here {
@@ -1578,7 +1586,7 @@ impl OperatorConfirms {
             Some(Outcome::refusal(
                 error_codes::OPERATOR_REQUEST_NOT_PERMITTED,
             ))
-        } else if !valid_summary(&request.summary) {
+        } else if !valid_summary(&request.summary) || !valid_summary(&summary) {
             Some(Outcome::refusal(error_codes::OPERATOR_SUMMARY_INVALID))
         } else if app_only_refusal {
             Some(Outcome::unavailable(Reason::AppOnly))
@@ -1643,18 +1651,19 @@ impl OperatorConfirms {
                 }
                 crate::prompt_words::module_phrase(&**catalog, module_id, &request.summary, raw)
             });
+        let note_words = note.and_then(|(_, code)| crate::prompt_words::service_phrase(code));
+        // The module's words never stand in the window without the service's sentence.
+        let phrase = phrase.filter(|_| note.is_none() || note_words.is_some());
         let presence_words = crate::prompt_words::presence_words(phrase.as_ref(), module_id);
         state.next_id += 1;
         let pending = Arc::new(Request {
             id: state.next_id,
-            text: format!(
-                "approve a request from {requester}: {} (requested by {opener})",
-                request.summary
-            ),
+            text: format!("approve a request from {requester}: {summary} (requested by {opener})"),
             module_id: module_id.to_owned(),
-            summary: request.summary,
+            summary,
             native: crate::prompt_words::NativeWords {
                 phrase,
+                note: note_words,
                 fallback: None,
             },
             presence_words,
@@ -1975,8 +1984,9 @@ impl OperatorConfirms {
                 native,
                 presence_words,
                 gate_presence: matches!(prompt, ClientPrompt::Presence | ClientPrompt::Approver),
-                program_of: (!matches!(prompt, ClientPrompt::Approver))
-                    .then_some(ctx.connection_id),
+                // A question that the service asks by itself comes from connection 0, which
+                // no program has.
+                program_of: Some(ctx.connection_id),
                 kind: RequestKind::Privileged {
                     answer: Mutex::new(Some(answer)),
                     key,
@@ -2633,11 +2643,7 @@ impl OperatorConfirms {
                             } else {
                                 "subc"
                             };
-                            let window = publish_to.window_text(
-                                owner,
-                                request.native.phrase.as_ref(),
-                                reason,
-                            );
+                            let window = publish_to.window_text(owner, &request.native, reason);
                             let publish = Box::new(move |handle| publish_to.publish(id, handle));
                             match window {
                                 crate::prompt_words::WindowText::Legacy(text) => provider.ask(

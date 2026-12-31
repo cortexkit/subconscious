@@ -1161,6 +1161,10 @@ is listed under “No checks yet”.
   final report or last writes in `on_connection_end`, not after `serve`, and keep
   it to a few seconds. The SDK sets no limit of its own; on daemon shutdown, a
   child still running 29 s after the drain started is signalled.
+
+  When a Linux computer restarts or shuts down, the module has the time logind
+  grants (30 seconds on Ubuntu, 5 seconds by default elsewhere), minus the time
+  other parts of shutdown need. The ordinary drain and stop limits still apply.
 - **Swap.** `supervisor.swap` starts a second process with
   `SUBC_SPAWN_ROLE=swap_candidate` and its own nonce. The candidate registers
   beside the running process but receives no routes until it reports ready

@@ -126,7 +126,11 @@ mod update_check;
 mod update_first;
 #[doc(hidden)]
 pub use update_first::{row_component as update_row_component, UpdateFirst};
+#[path = "upgrade/after_self_update.rs"]
+mod after_self_update;
 mod upgrade;
+#[doc(hidden)]
+pub use after_self_update::updates_left_for_next_ck;
 pub mod upgrade_changelog;
 mod upgrade_check_report;
 #[doc(hidden)]
@@ -137,6 +141,9 @@ pub(crate) use upgrade::unfinished_install;
 #[doc(hidden)]
 pub use upgrade_check_report::check_upgrade_report;
 mod upgrade_backup;
+pub(crate) use upgrade_backup::progress as backup_file_progress;
+#[doc(hidden)]
+pub use upgrade_backup::progress::BackupProgress;
 pub(crate) use upgrade_backup::{carries_helpers, write_update_metadata};
 pub use upgrade_backup::{
     plan_backup, undo_deadline, undo_refusal, with_upgrade_output, BackupExecution,

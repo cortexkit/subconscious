@@ -436,6 +436,68 @@ fn upgrade_backup_records_replaced_binary_and_its_inventory_row_with_config() {
     assert!(update.changes.iter().any(|change| matches!(&change.action, ChangeAction::Inventory { path, before: Some(old), after: Some(new), .. } if path.canonicalize().unwrap() == auth && old["archive_sha256"] != new["archive_sha256"])));
 }
 
+#[test]
+fn upgrade_backup_reports_start_size_and_completion_in_a_pipe_and_stream() {
+    #[cfg(windows)]
+    subc_jobobject::ensure_root_job().unwrap();
+    for stream in [false, true] {
+        let (fixture, _, root, _, before_config) = setup();
+        let auth = root.join("bin").join(platform_binary("ck-auth"));
+        let total = fs::metadata(&auth).unwrap().len() + before_config.len() as u64;
+        let index = replacement_auth_index();
+        let run = |args: &[&str]| {
+            backup_command(&fixture, &index, args, GIB * 2)
+                .output()
+                .unwrap()
+        };
+        if stream {
+            let preview = run(&["--json", "upgrade", "--dry-run"]);
+            assert_exit(&preview, 0);
+            let preview = result(&preview);
+            let digest = preview["plan"]["digest"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{preview}"));
+            let output = run(&["upgrade", "--stream", "--plan", digest, "--backup"]);
+            assert_exit(&output, 0);
+            let lines = super::upgrade_run::lines(&output.stdout);
+            let backup: Vec<_> = lines
+                .iter()
+                .filter(|line| line["phase"] == "backup")
+                .collect();
+            assert!(backup.len() >= 2, "{lines:?}");
+            assert_eq!(backup[0]["component"], "claustrum");
+            assert_eq!(backup[0]["done_bytes"], 0);
+            assert!(backup[0]["elapsed_ms"].is_null());
+            assert_eq!(backup.last().unwrap()["done_bytes"], total);
+            assert!(backup.last().unwrap()["elapsed_ms"].as_u64().is_some());
+            for entry in &backup {
+                assert_eq!(entry["type"], "phase");
+                assert_eq!(entry["total_bytes"], total);
+                assert!(entry["done_bytes"].as_u64().unwrap() <= total);
+            }
+        } else {
+            let output = run(&["upgrade", "--backup"]);
+            assert_exit(&output, 0);
+            let stdout = text(&output.stdout);
+            let backup: Vec<_> = stdout
+                .lines()
+                .filter(|line| line.contains("a backup of"))
+                .collect();
+            let size = subc_core::setup::presentation::rough_size(total);
+            assert_eq!(backup.len(), 2, "{stdout}");
+            assert_eq!(backup[0], format!("Saving a backup of {size}."));
+            let seconds = backup[1]
+                .strip_prefix(&format!("Saved a backup of {size} in "))
+                .and_then(|line| line.strip_suffix(" s."));
+            assert!(
+                seconds.is_some_and(|number| number.parse::<f64>().is_ok()),
+                "{stdout}"
+            );
+            assert!(!stdout.contains('\r') || cfg!(windows), "{stdout:?}");
+        }
+    }
+}
+
 /// A format floor stops `ck upgrade --undo` from putting this update back. The
 /// update still takes its backup and records that undo is unavailable, and it
 /// prints nothing about undo at the end.

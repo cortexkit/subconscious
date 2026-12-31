@@ -1,0 +1,7 @@
+{
+  "approver_list": "start_anew",
+  "op": "operator.confirm",
+  "route_channel": 4,
+  "route_epoch": 2,
+  "summary": "Give this computer a new identity in Connected Devices? Every pairing on it ends."
+}

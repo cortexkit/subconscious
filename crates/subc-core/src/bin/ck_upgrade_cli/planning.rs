@@ -129,6 +129,42 @@ impl Stopped {
     }
 }
 
+pub(super) fn may_refuse_edit_before_approval() -> bool {
+    setup::current_install()
+        .is_some_and(|root| setup::unfinished(&root).is_ok_and(|state| state.is_none()))
+        && setup::upgrade_service::edited_definition().is_some()
+}
+
+pub(super) async fn refuse_edit_before_approval(request: &Request<'_>) -> Result<(), CkError> {
+    // Nothing to approve while an interrupted update still needs recovery.
+    if !setup::current_install()
+        .is_some_and(|root| setup::unfinished(&root).is_ok_and(|state| state.is_none()))
+    {
+        return Ok(());
+    }
+    let candidate = plan(&Request {
+        read_only: true,
+        out: Out::Nobody,
+        authorization: None,
+        ..*request
+    })
+    .await;
+    let Err(stopped) = candidate else {
+        return Ok(());
+    };
+    if stopped.code != setup::upgrade_service::EDITED_DEFINITION {
+        return Ok(());
+    }
+    request
+        .out
+        .line(plan_error_sentence(stopped.code, &stopped.detail));
+    if let Some(run) = request.run {
+        run.start(None, None);
+        run.stop_unplanned(stopped.code, &stopped.detail);
+    }
+    Err(*stopped.error)
+}
+
 pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
     let &Request {
         executable,
@@ -305,6 +341,18 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
         (setup::plan_upgrade(&observed), observed)
     });
     let preflight = without_service.as_ref().map_or(&plan, |(plan, _)| plan);
+    if !check && setup::upgrade_service::touches_definition(preflight) {
+        if let Some(path) = tokio::task::block_in_place(setup::upgrade_service::edited_definition) {
+            let code = setup::upgrade_service::EDITED_DEFINITION;
+            let detail = path.display().to_string();
+            out.line(plan_error_sentence(code, &detail));
+            return Err(Stopped {
+                error: Box::new(CkError::RenderedExit { exit_code: 1 }),
+                code,
+                detail,
+            });
+        }
+    }
     if let Some(detail) = replacement_refusal(preflight, &discovered, async {
         running_build(discover_connection_file_quiet(connection.as_deref())).await
     })

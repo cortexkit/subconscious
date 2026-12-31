@@ -503,6 +503,40 @@ pub fn tokio_spawn_keeping(
     })
 }
 
+/// Spawn a child that gets `passed` beside its standard streams, under the same
+/// numbers. They become inheritable only in the forked child, so no other child of
+/// this process can receive them, however it is started.
+#[cfg(all(unix, feature = "tokio"))]
+#[allow(unsafe_code)]
+pub fn tokio_spawn_passing(
+    command: &mut tokio::process::Command,
+    passed: &[std::os::fd::BorrowedFd<'_>],
+) -> io::Result<tokio::process::Child> {
+    use std::os::fd::AsRawFd;
+    let passed: Vec<_> = passed.iter().map(AsRawFd::as_raw_fd).collect();
+    let numbers = passed.clone();
+    // SAFETY: fcntl is async-signal-safe and takes no pointer here, and the closure
+    // allocates nothing. The borrows keep the numbers open until the spawn returns.
+    // In a later spawn of the same command a closed number is an error.
+    unsafe {
+        command.pre_exec(move || {
+            for &fd in &numbers {
+                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    #[cfg(target_os = "macos")]
+    return tokio_spawn_keeping(command, &passed);
+    #[cfg(not(target_os = "macos"))]
+    {
+        drop(passed);
+        with_spawn_lock(|| command.spawn())
+    }
+}
+
 #[cfg(feature = "tokio")]
 /// Capture both output streams with null stdin. Custom stdio callers use
 /// [`tokio_spawn`] followed by `Child::wait_with_output`.
@@ -755,6 +789,29 @@ mod tests {
             .unwrap()
             .success());
         thread.join().unwrap();
+    }
+
+    /// The passed pipe reaches the child and stays closed to others. On macOS one that
+    /// other code left inheritable doesn't reach it.
+    #[cfg(all(feature = "tokio", any(target_os = "linux", target_os = "macos")))]
+    #[tokio::test]
+    async fn a_child_gets_the_passed_descriptors_and_no_others() {
+        use std::os::fd::{AsFd, AsRawFd};
+        let (passed, _keep) = io::pipe().unwrap();
+        let (stray, _open) = io::pipe().unwrap();
+        #[cfg(target_os = "macos")]
+        rustix::io::fcntl_setfd(&stray, rustix::io::FdFlags::empty()).unwrap();
+        let has = |fd: i32| format!("if [ -e /dev/fd/{fd} ]; then echo yes; else echo no; fi");
+        let script = [has(passed.as_raw_fd()), has(stray.as_raw_fd())].join("; ");
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command
+            .args(["-c", &script])
+            .stdout(process::Stdio::piped());
+        let child = tokio_spawn_passing(&mut command, &[passed.as_fd()]).unwrap();
+        let output = child.wait_with_output().await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "yes\nno\n");
+        let flags = rustix::io::fcntl_getfd(&passed).unwrap();
+        assert!(flags.contains(rustix::io::FdFlags::CLOEXEC));
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

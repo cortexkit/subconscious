@@ -66,6 +66,9 @@ fn approver_question(phrase: &Phrase, form: PromptForm) -> Option<String> {
             PromptForm::Reason => "start a new list of approving devices because this computer has a new identity in your account",
             PromptForm::Question => "This computer has a new identity in your account. Start its list of approving devices anew?",
         }.into()),
+        "note_approvers_start_anew" => {
+            Some("Your devices can't approve here until you allow them again.".into())
+        }
         "ask_approver_device" | "ask_approver_key" => {
             let Value::Quote { text: name, .. } = phrase.values.get("device")? else { return None };
             let Value::String(kind) = phrase.values.get("kind")? else { return None };
@@ -141,6 +144,8 @@ mod tests {
             ("ask_stop", "stop Usage Limits. It won’t run until somebody starts it.", "Stop Usage Limits? It won’t run until somebody starts it."),
             ("ask_swap", "replace the running copy of Usage Limits with a new one, without a pause.", "Replace the running copy of Usage Limits with a new one, without a pause?"),
             ("ask_update_service", "update the CortexKit service without restarting it.", "Update the CortexKit service without restarting it?"),
+            // A whole sentence after a module's question, the same in both forms.
+            ("note_approvers_start_anew", "Your devices can't approve here until you allow them again.", "Your devices can't approve here until you allow them again."),
         ];
         let list = CauseList::parse(subc_daemon::CAUSES_JSON).unwrap();
         assert_eq!(list.phrases.len(), cases.len());
@@ -185,7 +190,8 @@ mod tests {
                 | "ask_approver_device"
                 | "ask_approver_key"
                 | "ask_delete_account"
-                | "ask_reset_approvers" => &[("", "")],
+                | "ask_reset_approvers"
+                | "note_approvers_start_anew" => &[("", "")],
                 "ask_control_parts" | "ask_protection_off" => &[
                     ("alfonso", "Requested by Alfonso"),
                     ("program", "Requested by the program “/opt/bin/ck”"),

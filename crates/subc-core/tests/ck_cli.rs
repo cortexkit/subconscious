@@ -2583,9 +2583,9 @@ fn assert_setup_maintenance_summary(output: &Output) {
         "Done. 2 of 3 parts are installed and healthy.",
         "the message hub isn't ready yet: Connected Devices did not answer. Run `ck callosum hub set self` later.",
         if cfg!(windows) {
-            r"Settings were written to ~\.config\cortexkit\subc.jsonc."
+            r"Your settings file is at ~\.config\cortexkit\subc.jsonc."
         } else {
-            "Settings were written to ~/.config/cortexkit/subc.jsonc."
+            "Your settings file is at ~/.config/cortexkit/subc.jsonc."
         },
     ] {
         assert!(stdout.contains(expected), "missing {expected:?}:\n{stdout}");

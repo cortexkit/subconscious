@@ -5,13 +5,16 @@ use std::{
 };
 
 use ck_ui::screens::upgrade::wrap_verbatim;
+use cortexkit_causes::Group;
 use subc_core::machine::Held;
 
-use super::doctor::{DoctorReport, Finding, Layer, ModuleCheckMode, ModuleOutcome, Severity};
+use super::doctor::{
+    DoctorReport, Finding, Layer, ModuleCheckMode, ModuleOutcome, RunningModules, Severity,
+};
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct Options {
-    pub running_modules: Option<usize>,
+    pub running_modules: Option<RunningModules>,
     pub verbose: bool,
     /// The terminal's width, or `None` when the output has none.
     pub columns: Option<usize>,
@@ -62,8 +65,8 @@ pub(super) fn write_summary(
     if let Some(summary) = daemon_summary(report) {
         writeln!(out, "  {summary}")?;
     }
-    if let Some(count) = options.running_modules {
-        writeln!(out, "  {}", running_summary(count))?;
+    if let Some(running) = options.running_modules {
+        writeln!(out, "  {}", running_summary(running))?;
     }
     let mut local_notes = 0;
     let mut module_notes = BTreeMap::new();
@@ -174,11 +177,26 @@ fn is_health_problem(finding: &Finding) -> bool {
 
 /// Whether a finding isn't a problem of its own for the person: a waiting
 /// module's health, and what its own check found without a way to fix it.
+/// A trouble that lasts after the vault is opened, such as a damaged database,
+/// is one.
 fn follows_from_locked_vault(finding: &Finding, waiting: &BTreeSet<&str>) -> bool {
     waiting.contains(finding.owner.as_str())
         && finding.severity != Severity::Info
+        && !lasts_after_unlock(finding)
         && (is_health_problem(finding)
             || (finding.layer == Layer::ModuleProgram && finding.stream_fix().is_none()))
+}
+
+/// Whether the finding names a trouble that a locked vault can't cause.
+fn lasts_after_unlock(finding: &Finding) -> bool {
+    // A module that gives no causes still has the shared store check, whose id
+    // is the same in every module.
+    finding.id == "store.corrupt"
+        || finding.causes.as_ref().is_some_and(|causes| {
+            causes.as_slice().iter().any(|cause| {
+                [Group::DISK, Group::SETTINGS, Group::UPDATE].contains(&cause.group_for_reader())
+            })
+        })
 }
 
 /// The name for module `id` when no catalog names were read: ck's built-in
@@ -223,8 +241,13 @@ pub(super) fn daemon_summary(report: &DoctorReport) -> Option<String> {
     })
 }
 
-pub(super) fn running_summary(count: usize) -> String {
-    format!("{count} {} running", plural(count, "module", "modules"))
+pub(super) fn running_summary(running: RunningModules) -> String {
+    let RunningModules { count, unreported } = running;
+    let line = format!("{count} {} running", plural(count, "module", "modules"));
+    match unreported {
+        0 => line,
+        some => format!("{line}, {some} without a health report yet"),
+    }
 }
 
 pub(super) fn notes_summary(count: usize) -> String {
@@ -393,7 +416,7 @@ fn health_commands(mut detail: &str) -> Vec<&str> {
         let Some((span, remaining)) = after_open.split_once('`') else {
             break;
         };
-        if span.starts_with("ck ") && !commands.contains(&span) {
+        if span.starts_with("ck ") && span != "ck doctor" && !commands.contains(&span) {
             commands.push(span);
             if commands.len() == 3 {
                 break;
@@ -625,9 +648,15 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
         (Layer::Module, "module.unhealthy" | "module.degraded") => {
             // Never the module's operator `detail`: that is shown only with
             // --verbose and in --json.
-            let row = P::say(format!("{owner}: {}", health_line(evidence)));
+            // A module sends the person here from other places, too. In this report that
+            // would lead in a circle.
+            let line = health_line(evidence);
+            let line = line.strip_suffix("Run `ck doctor`.").unwrap_or(&line);
+            let row = P::say(format!("{owner}: {}", line.trim_end()));
             let commands = text("summary").map(health_commands).unwrap_or_default();
-            if commands.is_empty() {
+            if commands.is_empty() && line.len() < health_line(evidence).len() {
+                row
+            } else if commands.is_empty() {
                 row.run(module_status())
             } else {
                 commands.into_iter().fold(row, |row, command| row.run(command))

@@ -115,6 +115,38 @@ const MODULES: &[Module] = &[
     Module::new("wernicke", "Chat Bots", &[]),
 ];
 
+/// The parts that the service starts first, in this order. It reads every program
+/// completely before it starts it, one after the other, which takes seconds for each on
+/// a slow disk. First come those that the others wait for, then what a chat needs.
+const FIRST_STARTS: &[&str] = &[
+    "claustrum",
+    "nats-server",
+    "ckbus",
+    "entorhinal",
+    "prefrontal",
+    "striatum",
+    "astrocyte",
+    "broca",
+    "thalamus-harness",
+    "magic-context",
+    "aft",
+    "occipital",
+    "cingulate",
+    "callosum",
+];
+
+/// Sorts what the service starts. Modules without a place in [`FIRST_STARTS`] keep
+/// their order and come last.
+pub(crate) fn sort_starts<T>(modules: &mut [T], id: impl Fn(&T) -> &str) {
+    modules.sort_by_key(|module| {
+        let id = id(module);
+        FIRST_STARTS
+            .iter()
+            .position(|first| *first == id)
+            .unwrap_or(FIRST_STARTS.len())
+    });
+}
+
 /// A built-in display name, independent of whether the module is installed.
 pub const fn display_name(id: &str) -> Option<&'static str> {
     let mut i = 0;
@@ -159,6 +191,32 @@ pub(crate) fn providers_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_others_wait_for_starts_first() {
+        // Every name in the list is one of a real module.
+        assert!(FIRST_STARTS.iter().all(|id| display_name(id).is_some()));
+        let mut starts = [
+            "aft",
+            "basal",
+            "claustrum",
+            "my-weather",
+            "prefrontal",
+            "ckbus",
+        ];
+        sort_starts(&mut starts, |id| id);
+        assert_eq!(
+            starts,
+            [
+                "claustrum",
+                "ckbus",
+                "prefrontal",
+                "aft",
+                "basal",
+                "my-weather"
+            ]
+        );
+    }
 
     #[test]
     fn service_review_reserves_the_daemon_display_name_after_folding() {

@@ -13,6 +13,8 @@ use subc_protocol::{
 mod answer_at_tests;
 #[path = "any_device_tests.rs"]
 mod any_device_tests;
+#[path = "approver_list_tests.rs"]
+mod approver_list_tests;
 #[path = "presence_result_tests.rs"]
 mod presence_result_tests;
 pub(super) use presence_result_tests::result;

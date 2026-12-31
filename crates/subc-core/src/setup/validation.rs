@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use cortexkit_causes::{Causes, Group};
 use serde_json::Value;
 
 use super::{
@@ -115,6 +116,12 @@ fn summary(health: &Value) -> Option<String> {
     readable(&health["summary"])
 }
 
+/// Whether the part says that its trouble ends by itself soon.
+fn still_starting(health: &Value) -> bool {
+    Causes::from_object(health)
+        .is_some_and(|causes| causes.first().group_for_reader() == Group::WAIT)
+}
+
 pub(super) fn check_service(validator: &mut impl Validator) -> Result<(), String> {
     require_settled(
         validator,
@@ -166,6 +173,12 @@ pub(super) fn part_health(
             })?;
             match health["status"].as_str() {
                 Some("ok" | "healthy" | "degraded") => return Ok(None),
+                // A part that is still opening its data can't answer yet, so it
+                // calls itself failing for a moment.
+                Some("failing") if still_starting(&health) && validator.now() < deadline => {
+                    validator.settle_pause(SETTLE_PAUSE);
+                    continue;
+                }
                 Some("failing") => {
                     break HealthProblem {
                         running: true,
@@ -386,6 +399,52 @@ mod tests {
                         .into(),
             }
         );
+    }
+
+    #[test]
+    fn setup_waits_for_a_part_that_is_still_opening_its_data() {
+        struct Opening {
+            health: ModuleHealth,
+            ready_at: Instant,
+        }
+        impl Validator for Opening {
+            fn run(&mut self, label: &str, args: &[String]) -> Result<ValidationResult, String> {
+                if self.health.now >= self.ready_at {
+                    self.health.health = Some(r#"{"status":"ok"}"#);
+                }
+                self.health.run(label, args)
+            }
+            fn settle_pause(&mut self, pause: Duration) {
+                self.health.settle_pause(pause);
+            }
+            fn now(&self) -> Instant {
+                self.health.now
+            }
+        }
+        let started = Instant::now();
+        let part = |ready_after| Opening {
+            health: ModuleHealth {
+                now: started,
+                health: Some(
+                    r#"{"status":"failing","summary":"Model Catalog is starting.","causes":[{"code":"starting","group":"wait","module":"fusiform"}]}"#,
+                ),
+                status: None,
+            },
+            ready_at: started + Duration::from_secs(ready_after),
+        };
+        let look = |validator: &mut Opening| {
+            part_health(validator, Component::Fusiform, false, None)
+                .unwrap()
+                .map(|problem| problem.sentence(Component::Fusiform))
+        };
+        assert_eq!(look(&mut part(30)), None);
+
+        let mut never = part(3600);
+        assert_eq!(
+            look(&mut never).unwrap(),
+            "Model Catalog has a problem: Model Catalog is starting."
+        );
+        assert_eq!(never.health.now - started, MODULE_SETTLE_DEADLINE);
     }
 
     #[derive(Default)]

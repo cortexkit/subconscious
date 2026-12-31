@@ -37,7 +37,7 @@ pub use report::*;
 pub use run::{apply_stream_fix, check_with_progress, CheckProgress, StreamFix};
 #[doc(hidden)]
 pub use run::{full_check_with_progress, FullCheckRefusal, FullCheckRun};
-pub use run::{run, run_with_programs, run_with_programs_and_summary, ProgramRun};
+pub use run::{run, run_with_programs, run_with_programs_and_summary, ProgramRun, RunningModules};
 
 #[doc(hidden)]
 pub use host::safety_level_is_in_force;

@@ -78,6 +78,122 @@ fn decide(id: &str, allow: bool, revision: &str) -> Value {
     })
 }
 
+fn start_anew() -> Value {
+    json!(client::StartAnewRequest::new())
+}
+
+/// Connected Devices names another identity than the list has. The service's own question
+/// about it ends without an answer.
+async fn refuse_new_identity(
+    fixture: &ReadFixture,
+    answer: &std::sync::mpsc::Sender<ProviderAnswer>,
+    questions: &mut tokio::sync::mpsc::UnboundedReceiver<Shown>,
+) {
+    assert_eq!(
+        fixture.take_over_as(&"09".repeat(32)).await,
+        Err(COMPUTER_CHANGED.into())
+    );
+    assert!(shown(questions).await.contains("new identity"));
+    answer.send(ProviderResult::NoPresence.into()).unwrap();
+    // The next question starts only when this one is over.
+    drop(
+        fixture
+            .handler
+            .forwarding
+            .operator_confirms()
+            .approver_question_slot()
+            .await,
+    );
+}
+
+#[tokio::test]
+async fn approver_client_start_anew_asks_nobody_without_a_new_identity() {
+    let fixture = ReadFixture::new(false);
+    let handler = &fixture.handler;
+    observe_owner(handler, LOCAL, true);
+    let (answer, mut questions) = hold_answer(&fixture);
+    let nothing = json!({"op": "approver.start_anew", "result": "nothing_to_do"});
+    // Before the first take-over, after one that fits, and after one that isn't valid.
+    assert_eq!(
+        call(handler, LOCAL, start_anew()).await,
+        Ok(nothing.clone())
+    );
+    fixture.take_over().await;
+    assert_eq!(
+        call(handler, LOCAL, start_anew()).await,
+        Ok(nothing.clone())
+    );
+    refuse_new_identity(&fixture, &answer, &mut questions).await;
+    assert_eq!(
+        fixture.take_over_as("not a key").await,
+        Err(KEY_INVALID.into())
+    );
+    assert_eq!(
+        call(handler, LOCAL, start_anew()).await,
+        Ok(nothing.clone())
+    );
+
+    // A registration that names the list's own identity again has no new one either.
+    assert!(fixture.take_over_as(&"09".repeat(32)).await.is_err());
+    fixture.take_over().await;
+    assert_eq!(call(handler, LOCAL, start_anew()).await, Ok(nothing));
+    assert!(questions.try_recv().is_err(), "nobody was asked");
+    assert_eq!(fixture.computer(), "01".repeat(32));
+}
+
+#[tokio::test]
+async fn approver_client_start_anew_waits_for_the_open_question_and_needs_a_persons_yes() {
+    let fixture = ReadFixture::new(false);
+    let handler = &fixture.handler;
+    observe_owner(handler, LOCAL, true);
+    seed_list(&fixture, vec![phone(7, Some("Juniper Phone")).0]);
+    let (answer, mut questions) = hold_answer(&fixture);
+    assert_eq!(
+        fixture.take_over_as(&"09".repeat(32)).await,
+        Err(COMPUTER_CHANGED.into())
+    );
+    shown(&mut questions).await;
+
+    // The service's own question is open, so the caller's one waits for its end.
+    let ask = || {
+        let handler = handler.clone();
+        tokio::spawn(async move { call(&handler, LOCAL, start_anew()).await })
+    };
+    let asked = ask();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(questions.try_recv().is_err(), "two questions at once");
+    answer.send(ProviderResult::NoPresence.into()).unwrap();
+    assert!(shown(&mut questions).await.contains("new identity"));
+    let reply = |result, interactive| ProviderAnswer {
+        result,
+        interactive,
+    };
+    answer.send(reply(ProviderResult::Declined, true)).unwrap();
+    assert_eq!(asked.await.unwrap(), Err("operator_declined".into()));
+
+    let asked = ask();
+    shown(&mut questions).await;
+    answer.send(reply(ProviderResult::Approved, false)).unwrap();
+    assert_eq!(
+        asked.await.unwrap(),
+        Err("operator_presence_unavailable".into())
+    );
+    assert_eq!(fixture.computer(), "01".repeat(32));
+
+    let asked = ask();
+    shown(&mut questions).await;
+    answer.send(reply(ProviderResult::Approved, true)).unwrap();
+    assert_eq!(asked.await.unwrap().unwrap()["result"], "started_anew");
+    assert_eq!(fixture.computer(), "09".repeat(32));
+    assert!(list(handler).await.keys.is_empty());
+    // Until Connected Devices has started again, there is nothing more to do.
+    assert_eq!(
+        call(handler, LOCAL, start_anew()).await.unwrap()["result"],
+        "nothing_to_do"
+    );
+    assert!(questions.try_recv().is_err());
+}
+
 #[tokio::test]
 async fn approver_client_requires_direct_local_owner() {
     let fixture = ReadFixture::new(false);
@@ -85,7 +201,7 @@ async fn approver_client_requires_direct_local_owner() {
     observe_owner(handler, LOCAL, true);
     let current = list(handler).await;
     assert!(current.keys.is_empty());
-    for op in [client::LIST, client::DECIDE] {
+    for op in [client::LIST, client::DECIDE, client::START_ANEW] {
         assert!(handler.client_ops().iter().any(|name| name == op));
         assert!(!ControlHandler::default()
             .client_ops()
@@ -101,6 +217,7 @@ async fn approver_client_requires_direct_local_owner() {
     for request in [
         json!(ApproverRequest::List {}),
         decide("unknown", false, &current.revision),
+        start_anew(),
     ] {
         for connection in [network, unobserved, fixture.connection] {
             assert_eq!(
@@ -118,8 +235,13 @@ async fn approver_client_requires_direct_local_owner() {
 }
 
 struct HeldAnswer {
-    shown: tokio::sync::mpsc::UnboundedSender<String>,
+    shown: tokio::sync::mpsc::UnboundedSender<Shown>,
     answer: Mutex<std::sync::mpsc::Receiver<ProviderAnswer>>,
+}
+
+struct Shown {
+    text: String,
+    program: Option<u32>,
 }
 
 impl OperatorProvider for HeldAnswer {
@@ -134,11 +256,16 @@ impl OperatorProvider for HeldAnswer {
     fn ask(
         &self,
         question: &str,
-        _: Option<&crate::operator_confirm::LocalProgram>,
+        program: Option<&crate::operator_confirm::LocalProgram>,
         _: bool,
         _: Box<dyn FnOnce(Arc<dyn OperatorWithdraw>) + Send>,
     ) -> ProviderAnswer {
-        self.shown.send(question.to_owned()).unwrap();
+        self.shown
+            .send(Shown {
+                text: question.to_owned(),
+                program: program.map(crate::operator_confirm::LocalProgram::pid),
+            })
+            .unwrap();
         self.answer
             .lock()
             .unwrap()
@@ -151,7 +278,7 @@ fn hold_answer(
     fixture: &ReadFixture,
 ) -> (
     std::sync::mpsc::Sender<ProviderAnswer>,
-    tokio::sync::mpsc::UnboundedReceiver<String>,
+    tokio::sync::mpsc::UnboundedReceiver<Shown>,
 ) {
     let (shown, questions) = tokio::sync::mpsc::unbounded_channel();
     let (send, answer) = std::sync::mpsc::channel();
@@ -165,7 +292,11 @@ fn hold_answer(
     (send, questions)
 }
 
-async fn shown(questions: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> String {
+async fn shown(questions: &mut tokio::sync::mpsc::UnboundedReceiver<Shown>) -> String {
+    next_question(questions).await.text
+}
+
+async fn next_question(questions: &mut tokio::sync::mpsc::UnboundedReceiver<Shown>) -> Shown {
     tokio::time::timeout(Duration::from_secs(5), questions.recv())
         .await
         .unwrap()
@@ -173,8 +304,12 @@ async fn shown(questions: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> 
 }
 
 #[tokio::test]
-async fn approver_client_joins_existing_question_and_needs_an_interactive_yes() {
-    for interactive in [false, true] {
+async fn approver_client_joins_existing_question_and_retries_only_without_an_answer() {
+    for (result, interactive, expected) in [
+        (ProviderResult::Approved, true, "taken"),
+        (ProviderResult::Declined, true, "removed"),
+        (ProviderResult::Approved, false, "waiting"),
+    ] {
         let fixture = ReadFixture::new(true);
         let handler = &fixture.handler;
         observe_owner(handler, LOCAL, true);
@@ -187,7 +322,14 @@ async fn approver_client_joins_existing_question_and_needs_an_interactive_yes() 
         let waiting = WaitingKey::new(&fixture.owner.read_approvers().unwrap(), &id).unwrap();
         let original =
             confirms.ask_about_waiting_key(waiting.clone(), &handler.forwarding, &handler.registry);
-        assert!(shown(&mut questions).await.contains("Juniper Phone"));
+        let question = next_question(&mut questions).await;
+        assert!(question.text.contains("Juniper Phone"));
+        assert_eq!(
+            question.program, None,
+            "no caller for the service's question"
+        );
+        #[cfg(target_os = "linux")]
+        let _caller = record_prompt_program(&confirms);
         let task = tokio::spawn({
             let handler = handler.clone();
             async move {
@@ -205,21 +347,132 @@ async fn approver_client_joins_existing_question_and_needs_an_interactive_yes() 
         .expect("the request joined the already-open question");
         assert_eq!(list(handler).await.keys[0].state, "waiting");
         send.send(ProviderAnswer {
-            result: ProviderResult::Approved,
+            result,
             interactive,
         })
         .unwrap();
-        assert_eq!(approver_questions::allowed(original).await, interactive);
-        let result = task.await.unwrap();
         assert_eq!(
-            result["keys"][0]["state"],
-            if interactive { "taken" } else { "waiting" }
+            approver_questions::allowed(original).await,
+            expected == "taken"
         );
+        #[cfg(target_os = "linux")]
+        if expected == "waiting" {
+            let question = next_question(&mut questions).await;
+            assert!(question.text.contains("Juniper Phone"));
+            assert_eq!(question.program, Some(std::process::id()));
+            send.send(ProviderResult::NoPresence.into()).unwrap();
+        }
+        let result = task.await.unwrap();
+        assert_eq!(result["keys"][0]["state"], expected);
         assert!(
             questions.try_recv().is_err(),
-            "one question serves both requests"
+            "no further questions about the same key"
         );
     }
+}
+
+#[cfg(target_os = "linux")]
+fn record_prompt_program(
+    confirms: &crate::operator_confirm::OperatorConfirms,
+) -> std::os::unix::net::UnixStream {
+    let (client, accepted) = std::os::unix::net::UnixStream::pair().unwrap();
+    let peer = subc_os::local_peer::capture_unix_peer(&accepted);
+    confirms.record_program(
+        LOCAL,
+        crate::operator_confirm::program::ProgramEvidence::Local(peer),
+    );
+    client
+}
+
+#[tokio::test]
+async fn approver_client_asks_in_the_callers_program_and_saves_without_a_waiting_caller() {
+    let fixture = ReadFixture::new(false);
+    let handler = &fixture.handler;
+    observe_owner(handler, LOCAL, true);
+    seed_list(&fixture, vec![]);
+    let (device, id) = phone(7, Some("Juniper Phone"));
+    offer(&fixture, device);
+    let current = list(handler).await;
+    let (send, mut questions) = hold_answer(&fixture);
+    let confirms = handler.forwarding.operator_confirms();
+    #[cfg(target_os = "linux")]
+    let _caller = record_prompt_program(&confirms);
+    let request = tokio::spawn({
+        let handler = handler.clone();
+        async move { call(&handler, LOCAL, decide(&id, true, &current.revision)).await }
+    });
+    let question = next_question(&mut questions).await;
+    assert!(question.text.contains("Juniper Phone"));
+    #[cfg(target_os = "linux")]
+    assert_eq!(question.program, Some(std::process::id()));
+
+    // Drop the reply waiter before the provider's answer reaches the service.
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    send.send(ProviderAnswer {
+        result: ProviderResult::Approved,
+        interactive: true,
+    })
+    .unwrap();
+    drop(confirms.approver_question_slot().await);
+    assert_eq!(list(handler).await.keys[0].state, "taken");
+}
+
+#[tokio::test]
+async fn approver_client_asks_about_only_one_key_at_a_time() {
+    let fixture = ReadFixture::new(false);
+    let handler = &fixture.handler;
+    observe_owner(handler, LOCAL, true);
+    seed_list(&fixture, vec![]);
+    let (first, first_id) = phone(7, Some("Juniper Phone"));
+    let (second, second_id) = phone(8, Some("Maple Phone"));
+    offer(&fixture, first);
+    offer(&fixture, second);
+    let current = list(handler).await;
+    let (send, mut questions) = hold_answer(&fixture);
+    let confirms = handler.forwarding.operator_confirms();
+    let slot = confirms.approver_question_slot().await;
+    let start = |id: &str| {
+        let request = decide(id, true, &current.revision);
+        let handler = handler.clone();
+        tokio::spawn(async move { call(&handler, LOCAL, request).await.unwrap() })
+    };
+    let first = start(&first_id);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), questions.recv())
+            .await
+            .is_err(),
+        "a prompt opened before its turn"
+    );
+    drop(slot);
+    assert!(shown(&mut questions).await.contains("Juniper Phone"));
+    let second = start(&second_id);
+    let waiting = WaitingKey::new(&fixture.owner.read_approvers().unwrap(), &second_id).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while confirms.approver_question_waiters(&waiting) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the second request is waiting for its turn");
+    assert!(questions.try_recv().is_err(), "two questions at once");
+
+    send.send(ProviderResult::Declined.into()).unwrap();
+    assert!(shown(&mut questions).await.contains("Maple Phone"));
+    assert_eq!(
+        list(handler)
+            .await
+            .keys
+            .iter()
+            .find(|row| row.id == first_id)
+            .unwrap()
+            .state,
+        "removed",
+        "the first answer must be saved before the second question opens",
+    );
+    send.send(ProviderResult::NoPresence.into()).unwrap();
+    first.await.unwrap();
+    second.await.unwrap();
 }
 
 #[tokio::test]
@@ -495,6 +748,62 @@ async fn approver_client_vectors_are_handler_bodies() {
         .await["code"],
         "caller_not_authorized"
     );
+
+    // A second app of this computer has a key of its own, and finds its row by the
+    // key's fingerprint.
+    let (second, second_id) = key(9);
+    offer(&fixture, second);
+    let waiting = list(handler).await;
+    let row = waiting.keys.iter().find(|row| row.id == second_id).unwrap();
+    assert_eq!((row.this_computer, row.state.as_str()), (true, "waiting"));
+    let request = decide(&second_id, true, &waiting.revision);
+    let send = async {
+        shown(&mut questions).await;
+        answer
+            .send(ProviderAnswer {
+                result: ProviderResult::Approved,
+                interactive: true,
+            })
+            .unwrap();
+    };
+    let (allowed, ()) = tokio::join!(
+        record(&mut records, handler, LOCAL, "allow-this-computer", request),
+        send
+    );
+    assert!(allowed["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["id"] == second_id && row["state"] == "taken"));
+
+    record(
+        &mut records,
+        handler,
+        LOCAL,
+        "start-anew-nothing-to-do",
+        start_anew(),
+    )
+    .await;
+    refuse_new_identity(&fixture, &answer, &mut questions).await;
+    for (name, result) in [
+        ("refuse-start-anew-declined", ProviderResult::Declined),
+        ("start-anew", ProviderResult::Approved),
+    ] {
+        let send = async {
+            shown(&mut questions).await;
+            answer
+                .send(ProviderAnswer {
+                    result,
+                    interactive: true,
+                })
+                .unwrap();
+        };
+        tokio::join!(
+            record(&mut records, handler, LOCAL, name, start_anew()),
+            send
+        );
+    }
+
     let no_store = ControlHandler::default();
     observe_owner(&no_store, LOCAL, true);
     assert_eq!(
@@ -542,16 +851,13 @@ fn without_run_values(mut sample: Value) -> Value {
             *revision = json!("opaque revision");
         }
     }
-    // The decision happens at wall-clock time, unlike the seeded offers.
+    // Decisions happen at wall-clock time, unlike the seeded offers. The list
+    // after a decision also shows the ones that were made before it.
     if sample["response"]["op"] == client::DECIDE {
-        let decided = match &sample["request"]["allow"] {
-            Value::Bool(true) => "taken",
-            _ => "removed",
-        };
-        let id = sample["request"]["id"].clone();
         for row in sample["response"]["keys"].as_array_mut().unwrap() {
-            if row["id"] == id && row["state"] == decided {
-                assert!(row["since_ms"].as_u64().unwrap() > 0);
+            let since = row["since_ms"].as_u64().unwrap();
+            if since != OFFERED && row["state"] != "waiting" {
+                assert!(since > 0);
                 row["since_ms"] = json!("decision time");
             }
         }

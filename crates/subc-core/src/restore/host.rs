@@ -269,12 +269,20 @@ pub(super) fn resolve_data_root(path: &Path) -> Result<PathBuf, Refusal> {
     }
 }
 
+/// What a part would lose here that is newer than a backup of this same computer.
+const HERE_SINCE: &str = "restore.here_since";
+
 impl Local {
-    /// Whether the running part says in its manifest that it answers `restore.here`.
-    /// Parts have many ways to refuse a method they don't know, so the refusal of one
+    /// The query that the running part answers about its data here, by its manifest: for a
+    /// backup of this same computer `restore.here_since`, if it offers that, else
+    /// `restore.here`. `Some(None)` if it offers neither. Parts have many ways to refuse a method they don't know, so the refusal of one
     /// that never offered it couldn't be told from a failed answer. None while the
     /// part is starting and nobody can say yet.
-    async fn serves_here(&self, module: &str) -> Result<Option<bool>, Refusal> {
+    async fn query_here(
+        &self,
+        module: &str,
+        since_ms: Option<u64>,
+    ) -> Result<Option<Option<Value>>, Refusal> {
         let catalog = self
             .client
             .catalog_snapshot(Some(module))
@@ -285,10 +293,18 @@ impl Local {
             .into_iter()
             .find(|row| row.module_id == module);
         Ok(row.map(|row| {
-            row.roles.iter().any(|role| {
-                matches!(role, ProviderRole::ManagementSurface { operations, .. }
-                    if operations.iter().any(|operation| operation.name == HereReply::METHOD))
-            })
+            let offers = |method: &str| {
+                row.roles.iter().any(|role| {
+                    matches!(role, ProviderRole::ManagementSurface { operations, .. }
+                        if operations.iter().any(|operation| operation.name == method))
+                })
+            };
+            if let Some(since_ms) = since_ms.filter(|_| offers(HERE_SINCE)) {
+                Some(json!({"method": HERE_SINCE, "params": {"since_ms": since_ms}}))
+            } else {
+                offers(HereReply::METHOD)
+                    .then(|| json!({"method": HereReply::METHOD, "params": {}}))
+            }
         }))
     }
 }
@@ -388,16 +404,15 @@ impl Host for Local {
         module: &str,
         installed: &Installed,
         how: How,
+        since_ms: Option<u64>,
     ) -> Result<HereReply, Refusal> {
-        let serves = if installed.live {
-            self.serves_here(module).await?
+        let query = if installed.live {
+            self.query_here(module, since_ms).await?
         } else {
-            Some(false)
+            Some(None)
         };
-        if serves == Some(true) {
-            let reply = self
-                .call(module, json!({"method": HereReply::METHOD, "params": {}}))
-                .await?;
+        if let Some(Some(query)) = query {
+            let reply = self.call(module, query).await?;
             return match reply.get("error") {
                 Some(error) => Err(here_unreadable(module)
                     .with_causes_from(Some(error))
@@ -407,7 +422,7 @@ impl Host for Local {
         }
         if how == How::Copy {
             // `ck` moves this part's files itself; its program has no restore command.
-            return match serves {
+            return match query {
                 Some(_) => Ok(HereReply::default()),
                 None => Err(here_unreadable(module)),
             };

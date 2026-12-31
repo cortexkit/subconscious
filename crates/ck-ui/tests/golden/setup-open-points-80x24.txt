@@ -1,0 +1,24 @@
+ ◆ CortexKit setup                                                              
+────────────────────────────────────────────────────────────────────────────────
+                                                                                
+  CortexKit is installed. Still open:                                           
+  - Recovery key                                                                
+  - Local AI Engine                                                             
+  Setup also repairs 2 parts.                                                   
+                                                                                
+  - CortexKit                 will configure                                    
+  - Credential Vault          will configure                                    
+  - Message Bus               will configure                                    
+  - Model Runner              already current                                   
+  - Code Tools                will configure                                    
+  - Browser and Computer Use  will configure                                    
+  +15 more                                                                      
+                                                                                
+  ╭─ Continue setup? ────────────────────────────────────────────────────────╮  
+  │                                                                          │  
+  │  ❯ Continue                                                              │  
+  │    Cancel                                                                │  
+  │                                                                          │  
+  ╰──────────────────────────────────────────────────────────────────────────╯  
+────────────────────────────────────────────────────────────────────────────────
+  ↑↓  choose    ⏎  select                                                       

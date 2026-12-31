@@ -623,6 +623,45 @@ fn retained_read_and_replace_refuse_reparse_parent_and_leaf() {
     assert_eq!(io::Error::from(error).kind(), io::ErrorKind::InvalidData);
     assert_eq!(fs::read_dir(target).unwrap().count(), 0);
 }
+/// Shared blocks have the same place on the disk in both files.
+#[cfg(target_os = "macos")]
+#[test]
+#[allow(unsafe_code)]
+fn a_clone_takes_the_first_write_so_the_original_does_not_wait() {
+    use std::os::fd::AsRawFd;
+
+    fn place(path: &Path, offset: i64) -> i64 {
+        let file = File::open(path).unwrap();
+        // SAFETY: log2phys holds only integers, for which zero is a value.
+        let mut place: libc::log2phys = unsafe { std::mem::zeroed() };
+        place.l2p_contigbytes = 1;
+        place.l2p_devoffset = offset;
+        // SAFETY: the descriptor is open and `place` outlives the call.
+        let result = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_LOG2PHYS_EXT, &mut place) };
+        assert_eq!(result, 0, "{}", io::Error::last_os_error());
+        place.l2p_devoffset
+    }
+
+    let root = cortexkit_test_support::ScratchDir::new("separated-clone");
+    let root = root.path().canonicalize().unwrap();
+    let source = root.join("source");
+    let bytes: Vec<u8> = (0..1 << 20).map(|n| (n % 251) as u8).collect();
+    std::fs::write(&source, &bytes).unwrap();
+    File::open(&source).unwrap().sync_all().unwrap();
+    let parent = crate::open_directory_nofollow_all(&root).unwrap();
+    assert!(super::clone_or_copy_private_at(&source, &parent, "copy".as_ref(), false).unwrap());
+    let copy = root.join("copy");
+    File::open(&copy).unwrap().sync_all().unwrap();
+    assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+    assert_ne!(place(&copy, 0), place(&source, 0));
+    assert_eq!(place(&copy, 1 << 19), place(&source, 1 << 19));
+
+    let empty = root.join("empty");
+    std::fs::write(&empty, b"").unwrap();
+    assert!(super::clone_or_copy_private_at(&empty, &parent, "none".as_ref(), false).unwrap());
+    assert_eq!(std::fs::read(root.join("none")).unwrap(), b"");
+}
+
 #[test]
 fn stopped_store_clone_or_copy_refuses_links_and_never_replaces() {
     let root = cortexkit_test_support::ScratchDir::new("private-clone-copy");

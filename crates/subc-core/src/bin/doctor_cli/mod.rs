@@ -727,6 +727,7 @@ fn write_module_fix(out: &mut impl Write, fix: &ModuleFix) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use cortexkit_causes::{Cause, Causes};
     use cortexkit_test_support::ScratchDir;
 
     use super::*;
@@ -1018,6 +1019,63 @@ mod tests {
         )
         .unwrap();
         String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn a_locked_vault_does_not_hide_a_damaged_database() {
+        use subc_core::doctor::{Finding, Layer, Severity};
+        let damaged = || {
+            Causes::new(vec![
+                Cause::new("module_unhealthy", "defect").with_module("ck"),
+                Cause::new("database_damaged", "disk").with_module("cortexkit-store"),
+            ])
+            .unwrap()
+        };
+        let health = serde_json::json!({
+            "health": "failing",
+            "summary": "Your connections can't be read, because the database is damaged",
+        });
+        for with_causes in [true, false] {
+            let mut run = locked_vault_run();
+            let mut unhealthy = Finding::sample_observation(
+                "module.unhealthy",
+                Layer::Module,
+                Severity::Error,
+                "plexus",
+                "Module plexus is unhealthy",
+                health.clone(),
+            );
+            let mut corrupt = Finding::sample_observation(
+                "store.corrupt",
+                Layer::ModuleProgram,
+                Severity::Error,
+                "plexus",
+                "Service Connections' database is damaged. Move it away",
+                serde_json::json!([]),
+            );
+            if with_causes {
+                unhealthy.causes = Some(damaged());
+                corrupt.causes = Some(damaged());
+            }
+            run.document.findings.extend([unhealthy, corrupt]);
+            let text = shown(run, false, false);
+            assert!(
+                text.contains("Service Connections' database is damaged. Move it away"),
+                "{with_causes}: {text}"
+            );
+            assert_eq!(
+                text.contains("because the database is damaged"),
+                with_causes,
+                "{text}"
+            );
+            let count = if with_causes { 5 } else { 4 };
+            assert!(
+                text.contains(&format!("{count} things need attention")),
+                "{text}"
+            );
+            // What only waits for the vault stays out.
+            assert!(!text.contains("Model Runner"), "{text}");
+        }
     }
 
     #[test]

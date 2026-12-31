@@ -367,8 +367,6 @@ impl Fixture {
         operations: Option<Vec<String>>,
         routine_operations: Option<Vec<String>>,
     ) -> Module {
-        let (ctx, mut rx) = ctx(id, 8);
-        self.supervisor.set_spawn_nonce(name, nonce.into());
         let mut manifest = ModuleManifest::builder(name, "0.1.0")
             .protocol_ver(PROTOCOL_VERSION)
             .display_name(display_name.map(str::to_owned))
@@ -397,12 +395,26 @@ impl Fixture {
             manifest.confirm_operations = Some(operations);
             manifest.routine_operations = routine_operations;
         }
+        self.module_from(manifest, id, nonce, None).await
+    }
+
+    /// Register a module with a route that a local program opened.
+    async fn module_from(
+        &self,
+        manifest: ModuleManifest,
+        id: u64,
+        nonce: &str,
+        control_ops: Option<Vec<String>>,
+    ) -> Module {
+        let name = &manifest.module_id.clone();
+        let (ctx, mut rx) = ctx(id, 8);
+        self.supervisor.set_spawn_nonce(name, nonce.into());
         let hello = ModuleHelloBody {
             module_capabilities: None,
             resume_token: None,
             manifest,
             protocol_ver: PROTOCOL_VERSION,
-            control_ops: None,
+            control_ops,
             launch_nonce: Some(nonce.into()),
         };
         assert!(self

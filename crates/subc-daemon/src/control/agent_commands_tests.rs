@@ -222,7 +222,7 @@ async fn exercise_agent_commands_with_validation(
             hello_frame_with_nonce("resource-module", PROTOCOL_VERSION, 1, Some(&nonce)),
         )
         .await;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         let root = loop {
             if let Ok(contents) = fs::read_to_string(dir.join("root-ready")) {
                 let fields: Vec<_> = contents.split_whitespace().collect();

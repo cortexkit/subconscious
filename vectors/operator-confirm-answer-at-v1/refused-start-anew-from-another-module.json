@@ -1,0 +1,17 @@
+{
+  "question": null,
+  "reply": {
+    "body": {
+      "code": "invalid_control_body",
+      "message": "This connection can't ask for approval of a key or pairing."
+    },
+    "type": "ERROR"
+  },
+  "request": {
+    "approver_list": "start_anew",
+    "op": "operator.confirm",
+    "route_channel": 3,
+    "route_epoch": 1,
+    "summary": "Give this computer a new identity in Connected Devices? Every pairing on it ends."
+  }
+}

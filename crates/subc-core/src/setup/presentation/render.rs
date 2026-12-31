@@ -113,6 +113,7 @@ pub struct TerminalRenderer<W: Write> {
     started: bool,
     progress_started: bool,
     opening: Vec<String>,
+    opening_shown: bool,
     parts: Vec<SetupPart>,
     states: BTreeMap<Component, PartState>,
     part_logs: BTreeMap<Component, Vec<String>>,
@@ -145,6 +146,7 @@ impl<W: Write> TerminalRenderer<W> {
             started: false,
             progress_started: false,
             opening: Vec::new(),
+            opening_shown: false,
             parts: Vec::new(),
             states: BTreeMap::new(),
             part_logs: BTreeMap::new(),
@@ -210,6 +212,19 @@ impl<W: Write> TerminalRenderer<W> {
     pub fn freeze(&mut self) {
         self.live = false;
         self.drawn_lines = 0;
+    }
+
+    /// Stop rewriting before a question. One that comes before the plan stands
+    /// under the opening, so that the person sees why Setup asks.
+    pub fn before_question(&mut self) {
+        self.freeze();
+        if self.started || self.opening.is_empty() || self.opening_shown {
+            return;
+        }
+        self.opening_shown = true;
+        let opening = self.opening.join("\n");
+        let result = write!(self.out, "{opening}\n\n").and_then(|()| self.out.flush());
+        self.record(result);
     }
 
     fn try_handle(&mut self, event: SetupEvent) -> io::Result<()> {
@@ -868,7 +883,7 @@ pub fn command_block(line: &str, command: &str) -> String {
 
 pub(super) fn settings_line(settings_path: &Path) -> String {
     format!(
-        "Settings were written to {}.",
+        "Your settings file is at {}.",
         super::super::components::display_home_path(settings_path)
     )
 }
@@ -1041,7 +1056,7 @@ impl TerminalSession {
             renderer
                 .lock()
                 .expect("setup renderer lock poisoned")
-                .freeze();
+                .before_question();
             match ask_password(form, &mut io::stdout().lock()) {
                 Ok(PasswordAnswer::Entered(password)) => Some(password),
                 Ok(PasswordAnswer::Interrupted) => {
@@ -1064,7 +1079,7 @@ impl TerminalSession {
             renderer
                 .lock()
                 .expect("setup renderer lock poisoned")
-                .freeze();
+                .before_question();
             let columns = terminal_size::terminal_size().map_or(80, |(width, _)| width.0);
             ask_paragraph_question(
                 &question,
@@ -1132,6 +1147,13 @@ impl TerminalSession {
             .lock()
             .expect("setup renderer lock poisoned")
             .freeze();
+    }
+
+    pub(super) fn before_question(&self) {
+        self.renderer
+            .lock()
+            .expect("setup renderer lock poisoned")
+            .before_question();
     }
 
     pub fn check(&self) -> Result<(), String> {

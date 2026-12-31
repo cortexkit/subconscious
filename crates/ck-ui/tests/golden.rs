@@ -1335,6 +1335,36 @@ fn setup_rows(name: &str, columns: u16, rows: u16) -> Vec<String> {
     glyph_rows(terminal.backend().buffer())
 }
 
+/// What is still open stands under its heading at every size, or isn't there at all.
+#[test]
+fn no_part_stands_between_the_heading_and_the_open_points() {
+    let name = "setup-open-points-80x24";
+    let view = setup_views::view(name);
+    let header: Vec<&str> = view.header.lines().collect();
+    for rows in 10..=44 {
+        let shown = setup_rows(name, 80, rows);
+        let shown: Vec<&str> = shown.iter().map(|line| line.trim()).collect();
+        assert!(shown.contains(&header[0]) || rows < 20, "{shown:#?}");
+        if let Some(heading) = shown.iter().position(|line| *line == header[0]) {
+            assert_eq!(shown[heading..][..header.len()], header, "{rows} rows");
+            assert_eq!(shown[heading + header.len()], "", "{rows} rows");
+        }
+        let fits = ck_ui::screens::setup::header_fits(
+            &view.header,
+            view.question.as_ref().unwrap(),
+            80,
+            rows,
+        );
+        assert_eq!(fits, shown.contains(&header[0]), "{rows} rows");
+        for needed in ["Continue setup?", "❯ Continue", "Cancel"] {
+            assert!(
+                shown.iter().any(|line| line.contains(needed)),
+                "{needed}, {rows} rows: {shown:#?}"
+            );
+        }
+    }
+}
+
 /// A person can only answer with the choices they see.
 #[test]
 fn a_short_window_keeps_every_choice_of_a_question() {

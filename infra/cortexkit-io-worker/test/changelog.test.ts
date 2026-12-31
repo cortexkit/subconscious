@@ -61,6 +61,16 @@ describe("notes files from the release list", () => {
     ] });
   });
 
+  it("tells the history of a part that is listed as an alpha", () => {
+    const spec = { id: "synapse", repository: "cortexkit/synapse", resolve: "latest-non-draft" } satisfies ComponentSpec;
+    const alpha = (n: number) => release(`v0.1.0-alpha.${n}`, { prerelease: true });
+    const versions = (current: GitHubRelease, list: GitHubRelease[]) =>
+      JSON.parse(new TextDecoder().decode(makeNotes(spec, current, list)!)).versions.map((v: { version: string }) => v.version);
+    const list = [alpha(5), alpha(6), alpha(7), release("v0.0.9")];
+    expect(versions(list[1], list)).toEqual(["0.1.0-alpha.6", "0.1.0-alpha.5", "0.0.9"]);
+    expect(versions(list[3], list)).toEqual(["0.0.9"]);
+  });
+
   it("caps the history at ten and drops oldest versions when escaped JSON would exceed 256 KiB", () => {
     const spec = { id: "core", repository: "cortexkit/subconscious", resolve: "latest-non-draft" } satisfies ComponentSpec;
     const list = (body: string) => Array.from({ length: 12 }, (_, i) => release(`subc-core-v1.0.${12 - i}`, { body }));

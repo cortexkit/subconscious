@@ -3,15 +3,20 @@ use serde_json::Value;
 use subc_protocol::approver::*;
 
 pub(super) async fn question(ctx: &RequestCtx, body: &[u8]) -> HandlerOutcome {
-    let pairing: ApproverPairing = serde_json::from_slice(body).unwrap();
+    let question = if body == b"new identity" {
+        subc_client_rs::OperatorQuestion::new(
+            "Give this computer a new identity in Connected Devices? Every pairing on it ends.",
+        )
+        .start_approver_list_anew()
+    } else {
+        let pairing: ApproverPairing = serde_json::from_slice(body).unwrap();
+        subc_client_rs::OperatorQuestion::new("pair the phone Example Phone")
+            .enrollment()
+            .approver_pairing(pairing)
+    };
     let result = ctx
         .module_handle()
-        .ask_operator(
-            subc_client_rs::OperatorQuestion::new("pair the phone Example Phone")
-                .enrollment()
-                .approver_pairing(pairing),
-            &ctx.route_handle(),
-        )
+        .ask_operator(question, &ctx.route_handle())
         .await;
     HandlerOutcome::Response(serde_json::to_vec(&json!({"confirmed": result.is_ok()})).unwrap())
 }

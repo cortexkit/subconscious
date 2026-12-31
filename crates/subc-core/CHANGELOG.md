@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.25.69
+
+- When an update repairs a part that kept crashing, `ck` says so. It used to call the part failing for up to fifteen minutes more, and asked you to run Setup again for the Message Bus after a repaired Credential Vault.
+- On Linux, restarting the computer gives CortexKit time to finish. On Ubuntu it used to be cut off after 5 seconds.
+- `ck config approvers allow` can ask you in the terminal on a server without a screen. It reports an error if you say no or nobody can be asked.
+- `ck config approvers start-anew` empties the list of devices that may approve here after Connected Devices gave this computer a new identity. It asks whether it's you in the terminal, so it also works on a server without a screen.
+- Connected Devices hears about a changed list of approving devices when it names `approver.changed/v1` in its hello's `control_ops`. The documented way, in the manifest, was refused at every start, so nobody could receive the notice.
+- `ck config approvers` accepts `--json` and is in `ck config --help`. Until now it was refused as an unknown option.
+- `ck upgrade --backup` shows how much of the backup is saved and which part is being copied. It prints the size and time when the backup is ready.
+- On a Mac, a part with a very large database works at once after an update. With 0.25.68 it could stand still for up to a minute after it had started.
+- If somebody changed the CortexKit service definition, `ck upgrade` names the file and stops before asking for approval or downloading update files.
+- If a new `ck` can update an installed part that this one didn't recognize, `ck upgrade` names the part and tells you to run the update again.
+- When you run Setup again in a terminal, it asks once whether to continue. What is still open stands under its heading, above the list of parts.
+- Setup no longer says that settings were written when nobody answered its question. It only names your settings file.
+- `ck doctor` says how many parts have no health report yet. For half a minute after a start it counted a part with a damaged database as fine.
+- Setup waits for a part that is still opening its data. On a new computer it could say that Model Catalog has a problem because it was starting.
+- `ck doctor` also shows a damaged database, a full disk and a wrong setting while your vault is locked. It left them out for every part that needs the vault, and said that all parts are fine.
+- `ck doctor` no longer sends you to `ck doctor` when a part's own message does.
+- When Setup can't fetch the recovery key from your other computer, its next question says why, and you can try again. The full screen used to hide the reason.
+- On a computer that another one replaced, or a copy, `ck health` says why the parts are stopped. It used to say that each was switched off and how to start it, which can't work there.
+- `ck config protect off` says when it couldn't ask you, instead of sending you to Alfonso for "more than one change".
+
 ## 0.25.68
 
 - Setup keeps an optional part installed if it won't start or reports a problem. It goes on with the other parts and names the problem at the end, including when you run Setup again. The service, Credential Vault, and Message Bus still have to work.

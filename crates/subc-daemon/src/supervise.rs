@@ -415,6 +415,11 @@ mod mark_readiness_tests;
 mod slow_retry_tests;
 use crash_budget::{admit_running_child_async, spawn_and_mark_running_async};
 
+#[cfg(not(windows))]
+type ProgramFileIdentity = subc_os::FileIdentity;
+#[cfg(windows)]
+type ProgramFileIdentity = subc_os::WindowsFileIdentity;
+
 struct SupervisedChild {
     registration_spawn: Option<Arc<RegistrationSpawn>>,
     /// Owned daemon endpoint, retained for the per-spawn registration service.
@@ -700,10 +705,15 @@ struct SupervisorSnapshot {
     /// When each crash restart was spent, oldest first. This IS the crash
     /// budget: its in-window length is the count an operator sees and the count
     /// the restart decision is made against, so there is no second counter that
-    /// can disagree with it. Bounded by `max_restarts`, and cleared by the same
-    /// operator actions that used to zero the old lifetime counter.
+    /// can disagree with it. Bounded by `max_restarts`, and cleared by operator
+    /// recovery or by starting a different program file.
     crash_restarts: VecDeque<Instant>,
     lifetime_restarts: u32,
+    /// Keep the last known file across stops and exits, which clear current
+    /// process provenance before the replacement is spawned.
+    last_program_file: Option<ProgramFileIdentity>,
+    /// An automatic restart that crossed program files belongs to the old file.
+    replaced_program_on_spawn: bool,
     /// Successful child spawns in this daemon incarnation.
     ///
     /// `lifetime_restarts` was considered and rejected: it starts at zero
@@ -794,10 +804,8 @@ impl SupervisorSnapshot {
             }
     }
 
-    /// Give the module its full budget back, as an operator restart, reload, or
-    /// re-enable does. `lifetime_restarts` deliberately does not move: it is the
-    /// ledger of what actually happened, and an operator action does not unmake
-    /// replacements that already ran.
+    /// Give the module its full budget back. `lifetime_restarts` deliberately
+    /// does not move: it is the ledger of replacements that already ran.
     fn clear_crash_restarts(&mut self) {
         self.crash_restarts.clear();
     }
@@ -834,6 +842,8 @@ impl SupervisorSnapshot {
             waiting_for_previous_detail: None,
             crash_restarts: VecDeque::new(),
             lifetime_restarts: 0,
+            last_program_file: None,
+            replaced_program_on_spawn: false,
             spawn_generation: 0,
             swap_outcome: None,
             pid: None,

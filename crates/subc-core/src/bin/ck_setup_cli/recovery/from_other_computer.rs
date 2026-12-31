@@ -19,6 +19,11 @@ const MANUAL: &str =
 const DECLINED: &str = "The recovery key request was declined.";
 const EXPIRED: &str = "The recovery key request expired.";
 const CANCELLED: &str = "The recovery key request was cancelled.";
+const NO_APPROVER: &str = "Nobody can allow it on your other computer right now. Open Alfonso there (0.4.0 or newer), then try again.";
+const NOT_REACHED: &str = "Setup couldn't reach your other computer. Switch it on and check that it's online, then try again.";
+const NOT_VERIFIED: &str = "Verification wasn't approved on this computer.";
+/// What the person can change right away, so that a second try makes sense.
+const WORTH_ANOTHER_TRY: [&str; 4] = [NO_APPROVER, NOT_REACHED, NOT_VERIFIED, EXPIRED];
 const POLL: Duration = Duration::from_secs(2);
 const APPROVAL_WAIT: Duration = Duration::from_secs(120);
 const FIND_REQUEST: Duration = Duration::from_secs(10);
@@ -107,12 +112,10 @@ fn command_reply(success: bool, stdout: &[u8]) -> Reply {
         Some("recovery_transfer_unconfirmed") => {
             return Reply::Unconfirmed(result["request_id"].as_str().map(str::to_owned));
         }
-        Some("recovery_no_approver") => {
-            "No device could approve the request; open your other computer or use the 24 words."
-        }
+        Some("recovery_no_approver") => NO_APPROVER,
+        Some("recovery_peer_unreachable") => NOT_REACHED,
         Some(
-            "recovery_peer_unreachable"
-            | "recovery_no_offer"
+            "recovery_no_offer"
             | "recovery_offer_unusable"
             | "recovery_offers_unknown"
             | "recovery_key_not_offered",
@@ -133,7 +136,7 @@ fn command_reply(success: bool, stdout: &[u8]) -> Reply {
         Some("transfer_receiver_busy") => {
             "This computer is already working on a recovery key request."
         }
-        Some("admin_refused") => "Verification wasn't approved on this computer.",
+        Some("admin_refused") => NOT_VERIFIED,
         _ => MANUAL,
     };
     Reply::Refused(line)
@@ -158,18 +161,20 @@ fn transfer_is_offered(supported: bool, may_ask: bool, in_stream: bool) -> bool 
 fn offer_import(
     transfer: bool,
     mut ask: impl FnMut(Question) -> Result<Option<usize>, String>,
-    start: impl FnOnce() -> Option<Summary>,
+    mut start: impl FnMut() -> Result<Summary, &'static str>,
 ) -> Result<Import, String> {
-    let mut answer = ask(import_question(transfer))?;
-    if transfer {
-        answer = match answer {
-            Some(0) => match start() {
-                Some(summary) => return Ok(Import::Done(summary)),
-                None => ask(import_question(false))?,
+    let (mut transfer, mut failed) = (transfer, None);
+    let answer = loop {
+        let answer = ask(import_question(transfer, failed))?;
+        match answer {
+            Some(0) if transfer => match start() {
+                Ok(summary) => return Ok(Import::Done(summary)),
+                Err(line) => (transfer, failed) = (WORTH_ANOTHER_TRY.contains(&line), Some(line)),
             },
-            other => other.map(|index| index - 1),
-        };
-    }
+            other if transfer => break other.map(|index| index - 1),
+            other => break other,
+        }
+    };
     Ok(match answer {
         Some(0) => Import::Words,
         Some(1) => Import::File,
@@ -191,7 +196,7 @@ impl Offer<'_> {
         }
     }
 
-    fn start_transfer(&self, id: &str) -> Option<Summary> {
+    fn start_transfer(&self, id: &str) -> Result<Summary, &'static str> {
         let result = self.session.with_terminal(|| {
             let mut interrupt = listen_for_interrupt().map_err(|_| MANUAL)?;
             tokio::task::block_in_place(|| {
@@ -205,13 +210,9 @@ impl Offer<'_> {
                 ))
             })
         });
-        match result.unwrap_or(Err(MANUAL)) {
-            Ok(summary) => Some(summary),
-            Err(line) => {
-                self.session.important(line);
-                None
-            }
-        }
+        result
+            .unwrap_or(Err(MANUAL))
+            .inspect_err(|line| self.session.important(line))
     }
 }
 

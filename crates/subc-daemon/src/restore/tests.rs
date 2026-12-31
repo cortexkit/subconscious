@@ -1399,6 +1399,40 @@ fn the_question_tells_two_backups_of_one_name_apart() {
 }
 
 #[test]
+fn a_backup_of_this_computer_does_not_call_everything_newer_deleted() {
+    let plan = plan(
+        &[(
+            "example",
+            json!({"how": "copy", "lost_here": [{"what": "chats", "count": 2, "ids": ["chat-1", "chat-2"]}]}),
+        )],
+        json!({"this_computer": true}),
+    );
+    let mut facts = facts_for_presentation(&plan);
+    let heading = |facts: &_| {
+        super::review_sections(&plan, facts)
+            .pop()
+            .unwrap()
+            .heading
+            .to_string()
+    };
+    facts.source.this_computer = false;
+    assert!(super::question(&plan, &facts, None).contains(" This is deleted here: 2 chats. "));
+    assert_eq!(heading(&facts), "Deleted on this computer");
+    facts.source.this_computer = true;
+    let question = super::question(&plan, &facts, None);
+    assert!(
+        question.contains(
+            " This may be newer than the backup, and goes back to how it was or is deleted: 2 chats. "
+        ),
+        "{question}"
+    );
+    assert_eq!(
+        heading(&facts),
+        "May be newer than the backup: back to how it was, or deleted"
+    );
+}
+
+#[test]
 fn restore_words_for_the_question_review_and_audit_use_only_confirmed_computer_facts() {
     use subc_control::restore::RestoreSourceReply;
 

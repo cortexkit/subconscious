@@ -84,7 +84,10 @@ pub use policy_cache::{
     PolicyResolveError, PolicyResolver, PolicyResolverConfig, PolicyResolverFootprint,
     PolicyVerdict, ProjectRef, Subject, DEFAULT_POLICY_RESOLVER_MODULE_ID,
 };
-pub use subc_control::approver::{ApproverDevice, ApproverList, ApproverOp, ApproverRow};
+pub use subc_control::approver::{
+    ApproverDevice, ApproverList, ApproverOp, ApproverRow,
+    StartAnewResult as ApproverStartAnewResult,
+};
 pub use subc_control::machine::{
     MachineBeginReply, MachineDecision, MachineFacts, MachinePending, MachineReplacement,
     MachineState, MachineStatusReply, MachineStep,
@@ -2646,8 +2649,8 @@ pub trait ModuleHandler: Send + Sync + 'static {
     /// the callback runs off the connection reader.
     async fn presence_result(&self, _result: PresenceResult) {}
 
-    /// Observe a change to the approval list. Provide
-    /// [`subc_protocol::approver::CHANGED_V1`] in the manifest to opt in.
+    /// Observe a change to the approval list. List
+    /// [`subc_protocol::approver::CHANGED_V1`] in [`Self::control_ops`] to opt in.
     /// Delivery is best effort, and the callback runs off the connection reader.
     async fn approver_changed(&self, _changed: subc_protocol::approver::ChangedPush) {}
 

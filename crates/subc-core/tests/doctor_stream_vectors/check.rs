@@ -46,7 +46,10 @@ fn fixture_progress<W: Write>(
     }
     check.progress(CheckProgress::Stack(
         report,
-        report.daemon_answered.then_some(modules.len()),
+        report.daemon_answered.then_some(RunningModules {
+            count: modules.len(),
+            unreported: 0,
+        }),
     ))?;
     for Module(id, outcome, findings) in modules {
         let row = ModuleCheck {

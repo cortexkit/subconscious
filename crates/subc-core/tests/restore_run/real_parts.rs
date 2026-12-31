@@ -93,6 +93,7 @@ struct Trial {
     rig: Rig,
     from: PathBuf,
     parts: Vec<String>,
+    unwell: std::cell::Cell<usize>,
 }
 
 impl Drop for Trial {
@@ -163,7 +164,15 @@ impl Trial {
         // Real programs start slower than the stand-ins, and this is one run.
         let mut rig = Rig::install();
         rig.patience = Some(120_000);
-        let trial = Self { rig, from, parts };
+        let words = from.join("claustrum/synthetic-words");
+        rig.recovery_words = words.is_file().then_some(words);
+        let unwell = Default::default();
+        let trial = Self {
+            rig,
+            from,
+            parts,
+            unwell,
+        };
         trial.write_real_parts();
         trial
     }
@@ -179,6 +188,7 @@ impl Trial {
         let mut components = serde_json::Map::new();
         let mut mutations = Vec::new();
         let mut entries = Vec::new();
+        let mut made_at = None;
         for module in &self.parts {
             // Two parts have another name in the release lists.
             let product = match module.as_str() {
@@ -238,7 +248,9 @@ impl Trial {
                 started.as_object_mut().unwrap().extend(own);
             }
             modules.insert(module.clone(), started);
-            if !nothing_here_yet() && part.join("here").is_dir() {
+            // The person signs in before a restore, so the vault has that much.
+            let has_data = !nothing_here_yet() || module == "claustrum";
+            if has_data && part.join("here").is_dir() {
                 copy_private(&part.join("here"), &rig.data(module));
             }
             if part.join("beside").is_dir() {
@@ -263,6 +275,7 @@ impl Trial {
                 document["computer"] = json!({"name": "Study",
                     "machine_id": if same { "HERE_MACHINE_ID" } else { LOST }});
                 assert_eq!(document["this_computer"] == true, same, "{module}");
+                made_at = made_at.max(document["made_at_ms"].as_u64());
                 fs::write(ready.join("restore.json"), document.to_string()).unwrap();
                 for entry in document["entries"].as_array().unwrap() {
                     let bytes = size(&ready.join(entry["path"].as_str().unwrap()));
@@ -280,6 +293,11 @@ impl Trial {
         let backup_path = rig.root.join("fixture/backup");
         let mut backup = read_json(&backup_path);
         backup["inventory"]["entries"] = entries.into();
+        // What a part began after its backup is counted from here on.
+        if let Some(made_at) = made_at.filter(|_| backup_of_this_computer()) {
+            backup["inventory"]["backup"]["made_at_ms"] = made_at.into();
+            backup["source"]["newest"]["made_at_ms"] = made_at.into();
+        }
         let identities: Vec<_> = (self.parts.iter())
             .map(|module| self.from.join(module).join("identity.json"))
             .filter(|path| path.is_file())
@@ -315,33 +333,6 @@ impl Trial {
             self.rig.backup_computer(id, '1');
         }
         self.all_run("after the start").await;
-    }
-
-    /// Hand the recovery key to the real vault, as `ck` does after a person typed it.
-    /// The vault asks the stand-in for Backup and Restore whether it opens the backup.
-    fn enter_recovery_key(&self) {
-        let words = self.from.join("claustrum/synthetic-words");
-        let Ok(words) = fs::File::open(words) else {
-            return;
-        };
-        let mut helper = Command::new(self.rig.program("ck-claustrum"));
-        self.rig.isolate(&mut helper);
-        let said = helper
-            .env(
-                "SUBC_CONNECTION_FILE",
-                self.rig.root.join("run/subc-connection.json"),
-            )
-            .args(["restore-key", "--stdin"])
-            .stdin(words)
-            .output()
-            .unwrap();
-        println!(
-            "$ ck-claustrum restore-key: {:?} {}{}",
-            said.status.code(),
-            String::from_utf8_lossy(&said.stdout),
-            String::from_utf8_lossy(&said.stderr)
-        );
-        assert!(said.status.success(), "the vault didn't take the key");
     }
 
     /// The state after a restore was taken back: the one from before, only the keys
@@ -382,6 +373,35 @@ impl Trial {
         }
     }
 
+    /// A part can run while its start waits for something, and then its files look
+    /// right although nothing has opened them. Only its health says so. The first
+    /// answer comes up to 40 s after a start.
+    async fn all_well(&self, when: &str) {
+        use subc_control::SupervisorHealthStatus::{Failing, Unknown, Unresponsive};
+        let service = self.rig.service().await;
+        let started = Instant::now();
+        loop {
+            let list = service.supervisor_list().await.unwrap().modules;
+            let unwell: Vec<_> = list
+                .iter()
+                .filter(|module| matches!(module.health, Failing | Unknown | Unresponsive))
+                .map(|module| (&module.module_id, module.health))
+                .collect();
+            if unwell.is_empty() {
+                return;
+            }
+            if started.elapsed() > Duration::from_secs(90) {
+                println!("NOT WELL {when}: {unwell:?}");
+                for (module, _) in &unwell {
+                    self.print_logs(module);
+                }
+                self.unwell.set(self.unwell.get() + unwell.len());
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
     /// What each part says about its own data. It may still be starting, so the
     /// answer counts once it is the same twice.
     async fn look(&self, when: &str) -> BTreeMap<String, String> {
@@ -411,16 +431,35 @@ impl Trial {
             }
             states
         };
+        // A part takes the restore's note away when its data is in place. One that then
+        // has to ask another part keeps a note of its own until it has the answer.
+        let open = || {
+            let has_note = |module: &&String| {
+                let files = fs::read_dir(self.rig.data(module));
+                files.into_iter().flatten().flatten().any(|file| {
+                    let name = file.file_name();
+                    let name = name.to_string_lossy();
+                    name.starts_with("pending-") || name == "restored.json"
+                })
+            };
+            self.parts.iter().filter(has_note).collect::<Vec<_>>()
+        };
         let mut last = once();
-        for _ in 0..20 {
+        for _ in 0..90 {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let next = once();
-            if next == last {
+            if next == last && open().is_empty() {
                 break;
             }
             last = next;
         }
         println!("\n######## {when}");
+        for module in open() {
+            println!("STILL OPEN after 90 s: {module}");
+            self.print_logs(module);
+            self.print_logs("prefrontal");
+        }
+        self.all_well(when).await;
         let mut health = Command::new(self.rig.program("ck"));
         self.rig.isolate(&mut health);
         let health = health.arg("health").output().unwrap();
@@ -520,7 +559,10 @@ async fn real_parts() {
         .rig
         .wait_for_fixture_output("fixture/log", r#""at":"one""#)
         .await;
-    trial.enter_recovery_key();
+    assert!(
+        trial.rig.give_recovery_key(),
+        "the vault didn't take the key"
+    );
     let done = trial.rig.ck(&["--backup", BACKUP]);
     trial.say_status().await;
     trial.all_run("after the restore").await;
@@ -544,7 +586,10 @@ async fn real_parts() {
         if only.as_ref().is_some_and(|only| only != module) {
             continue;
         }
-        trial.enter_recovery_key();
+        assert!(
+            trial.rig.give_recovery_key(),
+            "the vault didn't take the key"
+        );
         let begun = trial.rig.show(&["--backup", BACKUP]);
         let run = trial.rig.wait_for_step(module, Phase::Place).await;
         let Some(run) = run else {
@@ -580,5 +625,6 @@ async fn real_parts() {
     {
         println!("{}", line.chars().take(400).collect::<String>());
     }
-    assert_eq!(wrong, 0, "see DIFFERENT above");
+    let wrong = wrong + trial.unwell.get();
+    assert_eq!(wrong, 0, "see DIFFERENT and NOT WELL above");
 }

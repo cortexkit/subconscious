@@ -3921,6 +3921,16 @@ pub(super) fn set_running(
             .map_err(|_| SuperviseError::StatePoisoned {
                 module_id: Some(module_id.to_string()),
             })?;
+    let replaced_program = program_file_identity(child).is_some_and(|program| {
+        state
+            .last_program_file
+            .replace(program)
+            .is_some_and(|previous| previous != program)
+    });
+    state.replaced_program_on_spawn = replaced_program;
+    if replaced_program {
+        state.clear_crash_restarts();
+    }
     state.spawn_generation = runtime.spawn_events.emit_spawned(
         module_id,
         child
@@ -3994,10 +4004,34 @@ pub(super) fn set_running(
     state.spawned_file_identity = child.spawned_file_identity.clone();
     state.process_start_time = child.process_start_time;
     if let Some(handle) = &runtime.supervisor_handle {
-        let transitions =
-            handle.start_observed_process(module_id, state.spawn_generation, child.spawned_at);
+        let transitions = handle.start_observed_process(
+            module_id,
+            state.spawn_generation,
+            child.spawned_at,
+            replaced_program,
+        );
         drop(state);
         handle.publish_observed_transitions(module_id, transitions);
     }
     Ok(())
+}
+
+fn program_file_identity(child: &SupervisedChild) -> Option<ProgramFileIdentity> {
+    let identity = child.spawned_file_identity.as_ref()?;
+    #[cfg(not(windows))]
+    {
+        Some(ProgramFileIdentity {
+            device: identity.device,
+            inode: identity.inode,
+        })
+    }
+    #[cfg(windows)]
+    {
+        // The provenance object also holds a process handle; only the file ID
+        // stays the same when the same program is restarted.
+        identity
+            .windows_image
+            .as_ref()
+            .map(|image| image.identity())
+    }
 }

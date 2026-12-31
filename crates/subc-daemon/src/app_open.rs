@@ -1344,7 +1344,7 @@ mod desktop_screen;
 #[cfg(target_os = "linux")]
 mod linux {
     use std::{
-        ffi::{CString, OsString},
+        ffi::{CStr, CString, OsString},
         fs::File,
         io::{self, Read, Seek, Write},
         os::{
@@ -1588,6 +1588,12 @@ mod linux {
         Ok((image, digest))
     }
 
+    /// Where the system keeps its applications. Without this, `xdg-open` looks only in
+    /// `/usr/share` and finds no browser on Ubuntu, whose Firefox is a snap. The session's
+    /// own value isn't passed on: the person's folders in it could name graphics drivers
+    /// that the app would load.
+    const DATA_DIRS: &CStr = c"XDG_DATA_DIRS=/usr/local/share:/usr/share:/var/lib/snapd/desktop:/var/lib/flatpak/exports/share:/run/current-system/sw/share";
+
     pub(super) fn app_environment(
         vars: impl IntoIterator<Item = (OsString, OsString)>,
     ) -> io::Result<Vec<CString>> {
@@ -1627,7 +1633,10 @@ mod linux {
             // Defense in depth: the app starts Vulkan without the loader's
             // layers, but tell the loader not to load implicit layers from
             // the user's home folder either, whatever any library asks for.
-            .chain([Ok(c"VK_LOADER_LAYERS_DISABLE=~implicit~".to_owned())])
+            .chain([
+                Ok(DATA_DIRS.to_owned()),
+                Ok(c"VK_LOADER_LAYERS_DISABLE=~implicit~".to_owned()),
+            ])
             .collect()
     }
 

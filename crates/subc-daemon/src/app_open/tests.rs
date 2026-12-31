@@ -1016,11 +1016,16 @@ mod linux_tests {
             .iter()
             .map(|assignment| assignment.to_str().unwrap())
             .collect::<Vec<_>>();
-        // The daemon's own Vulkan setting comes last and cannot be inherited.
+        // The daemon's own settings come last and cannot be inherited.
         let expected = keep
             .map(|name| format!("{name}=inherited"))
             .into_iter()
-            .chain(["VK_LOADER_LAYERS_DISABLE=~implicit~".to_owned()])
+            .chain([
+                "XDG_DATA_DIRS=/usr/local/share:/usr/share:/var/lib/snapd/desktop\
+                 :/var/lib/flatpak/exports/share:/run/current-system/sw/share"
+                    .to_owned(),
+                "VK_LOADER_LAYERS_DISABLE=~implicit~".to_owned(),
+            ])
             .collect::<Vec<_>>();
         assert_eq!(got, expected);
     }

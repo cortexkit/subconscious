@@ -685,8 +685,14 @@ async fn launch_inherits_only_the_expected_environment_from_the_daemon() {
             .map(|pair| pair.as_str().unwrap().to_owned())
             .collect::<Vec<_>>();
         env.sort_unstable();
-        // The daemon adds its own Vulkan loader setting to every launch.
+        // The daemon adds its own Vulkan loader setting and the system's application
+        // folders to every launch.
         expected_env.push("VK_LOADER_LAYERS_DISABLE=~implicit~".into());
+        expected_env.push(
+            "XDG_DATA_DIRS=/usr/local/share:/usr/share:/var/lib/snapd/desktop\
+             :/var/lib/flatpak/exports/share:/run/current-system/sw/share"
+                .into(),
+        );
         expected_env.sort_unstable();
         assert_eq!(
             env, expected_env,

@@ -6669,7 +6669,12 @@ fn upgrade_runs_message_maintenance_while_check_only_reports_binary_currency() {
     let left_behind = retired.join("1-1.journal");
     fs::write(
         &left_behind,
-        "{\"record\":\"begin\",\"version\":1,\"id\":\"1-1\"}\n{\"record\":\"close\",\"outcome\":\"committed\"}\n",
+        r#"{"record":"begin","version":1,"id":"1-1"}
+{"record":"undo","phase":"quiesce"}
+{"record":"undo","phase":"restore"}
+{"record":"undo","phase":"reactivate"}
+{"record":"close","outcome":"undone"}
+"#,
     )
     .unwrap();
     #[cfg(unix)]

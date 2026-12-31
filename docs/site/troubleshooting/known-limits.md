@@ -214,4 +214,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A recovery file made on Windows before Credential Vault 0.7.0.** If you typed its password in a terminal, some characters may be missing from it, and then the file doesn't open. An update doesn't repair the file. Make a new one while your vault still opens: `ck auth recovery-key create --to <file>`.
 
+**The first voice message after a pause.** On Windows and Linux with a graphics card, it can take half a minute when the Local AI Engine wasn't used for ten minutes. The next ones are quick. The next version of the Local AI Engine repairs it.
+
 **Transcribing on a slow graphics chip.** On a slow graphics chip, for example the one inside an older AMD laptop processor, the Local AI Engine may not be able to transcribe recordings on the computer itself. Every try then ends with an error. Search isn't affected.

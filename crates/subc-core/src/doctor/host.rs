@@ -771,7 +771,7 @@ impl DoctorDaemon for SystemDaemon {
     }
 
     fn health(&self, deadline: Instant) -> RpcResult<Vec<SupervisorHealthReport>> {
-        self.request(deadline, |consumer| async move {
+        self.request(deadline, move |consumer| async move {
             let cached = consumer.supervisor_health_reports().await?.into_modules();
             // The answers can be half a minute old, and a part that has just started
             // looks fine until it's asked again.

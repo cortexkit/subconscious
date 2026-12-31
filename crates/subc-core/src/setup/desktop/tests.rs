@@ -422,7 +422,7 @@ fn desktop_icon_updates_stock_but_preserves_a_theme_pick() {
         .set_modified(std::time::UNIX_EPOCH)
         .unwrap();
     fs::write(candidate.with_file_name("alfonso.png"), b"new stock icon").unwrap();
-    // Reload the receipt from disk, as the next update would.
+    // Reload the inventory from disk, as the next update would.
     let mut inventory = Inventory::load(inventory.manifest(), "test").unwrap();
     assert!(commit_menu(&place, &mut inventory, &candidate).contains(named));
     assert_eq!(fs::read(&theme).unwrap(), b"new stock icon");
@@ -539,7 +539,7 @@ fn desktop_entry_runs_the_apps_launcher_once_there_is_one() {
     assert_eq!(write(&mut inventory), through_ck);
     fs::create_dir_all(launcher.parent().unwrap()).unwrap();
     fs::write(&launcher, b"launcher").unwrap();
-    // Setup replaces an edited entry when the receipt still owns the path.
+    // Setup replaces an edited entry when its inventory still owns the path.
     fs::write(&place.entry, b"edited owned entry").unwrap();
     assert_eq!(write(&mut inventory), format!("\"{}\"", launcher.display()));
     // Both forms are setup's own, whichever app is there and whoever records it.

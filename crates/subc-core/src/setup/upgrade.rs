@@ -746,9 +746,9 @@ pub(super) fn ownership_outcomes(
             }
         }
         if !unowned.is_empty() {
-            // The installer puts `ck` in one of two folders, and Setup notes it there
-            // near its end. Without that note, Setup was ended before. It never notes
-            // a copy in another folder, so running it again wouldn't help there.
+            // The installer puts `ck` in one of two folders, and Setup records it in the
+            // inventory near its end. Without that record, Setup was ended before. It never
+            // records a copy in another folder, so running it again wouldn't help there.
             let reason = if unowned.iter().any(|path| path != executable) {
                 super::text::upgrade_unowned_binaries_refusal(&unowned)
             } else if installers_place(executable, binary_home) {

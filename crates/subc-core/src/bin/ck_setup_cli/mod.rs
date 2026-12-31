@@ -1144,7 +1144,7 @@ async fn run_setup(
         return declined(session, &vault);
     }
     // A computer that already belongs to others isn't asked whether it is the first.
-    // Only a Connected Devices that was here before this run can know that.
+    // Only a Connected Devices that was here before this run can know about others.
     let joined = federation
         && observed.component_state(setup::Component::Callosum) != setup::ComponentState::Missing
         && may_ask

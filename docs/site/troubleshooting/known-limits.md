@@ -154,8 +154,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 ## Chats, harnesses and models
 
-**Pi with a GPT model and the effort "None".** OpenAI refuses these requests, so the reply stops with an error, a new quick session doesn't start, and a chat that you bring over stays at "Starting it". "None" is what Alfonso offers first for some GPT models. Choose another effort, such as "Low", and press **Send again**. Nothing you wrote is lost. Do this soon for a chat that you brought over: as long as it has never started, CortexKit can delete its own copy after a restart. Your file in Pi stays, so you can bring the chat over again.
-
 **A company's AI gateway works for Claude models only.** You can save a gateway's key for other vendors, but no model uses it yet. For those vendors, use a key of the vendor itself.
 
 **Switching a Fonso to another harness.** A Fonso can change from OpenCode to Claude Code and back, from either of them to Antigravity, and from OpenCode to Model Runner. There's no way back from Antigravity or Model Runner yet. All other changes, such as to or from Pi, aren't possible yet: CortexKit refuses them, and nothing is lost. Choose the harness when you hire the Fonso.
@@ -174,7 +172,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 ## Archiving and retiring a Fonso
 
-**A Fonso whose project has no folder.** This version can't move it to another computer. Leave it where it is until the next version.
+**A Fonso without a project folder.** If it runs on Claude Code, OpenCode or Pi, you can archive it, but you can't bring it back or move it to another computer until the next version of Third-Party Harnesses. Nothing is lost. So leave such a Fonso where it is for now.
 
 ## Automations, plugins and GitHub
 

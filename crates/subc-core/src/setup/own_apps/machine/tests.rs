@@ -73,7 +73,7 @@ impl Actions for Fake {
         self.approved = approved.cloned();
     }
 
-    async fn apply(&mut self, step: Step, _: &Active) -> Result<(), Failure> {
+    async fn apply(&mut self, step: Step, _: &Active, _: &mut Locked) -> Result<(), Failure> {
         if self
             .interrupt
             .as_ref()

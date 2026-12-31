@@ -1,4 +1,9 @@
-use std::{cell::Cell, collections::VecDeque, future::pending, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    future::pending,
+    time::Duration,
+};
 
 use serde_json::{json, Value};
 
@@ -36,6 +41,16 @@ struct Wire {
     settings_asks: Option<usize>,
     include_open_code: bool,
     running_replies: VecDeque<Value>,
+    engine: Option<Engine>,
+    downloads: usize,
+    download_checks: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Engine {
+    Available,
+    Unsupported,
+    FailedDownload,
 }
 
 impl Transport for Wire {
@@ -71,8 +86,29 @@ impl Transport for Wire {
             }
             "personal.check_app" => json!({"ok":true}),
             "app_move.settings" => json!({"report":null}),
-            // No engine for this computer, so the old search stays as it is.
-            "models.catalog" => json!({"models":[]}),
+            "models.catalog" => {
+                assert_eq!(params, json!({"runnable_here":true}));
+                let runnable = !matches!(self.engine, None | Some(Engine::Unsupported));
+                json!({"models":[
+                    {"id":"qwen3-embedding-0.6b","install_state":"not_installed","download_bytes":200,"backends":[{"runnable":runnable}]},
+                    {"id":"qwen3-reranker-0.6b","install_state":"installed","backends":[{"runnable":runnable}]},
+                ]})
+            }
+            "models.download" => {
+                assert_eq!(params, json!({"catalog_id":"qwen3-embedding-0.6b"}));
+                self.downloads += 1;
+                json!({"job_id":"embedding-download"})
+            }
+            "model.status" => {
+                assert_eq!(params, json!({"job_id":"embedding-download"}));
+                assert_eq!(self.downloads, 1);
+                self.download_checks += 1;
+                if self.engine == Some(Engine::FailedDownload) {
+                    json!({"state":"failed","error":{"code":"model_download_failed","message":"The model download failed."}})
+                } else {
+                    json!({"state":"committed"})
+                }
+            }
             "app_move.start" => {
                 self.state = "ready";
                 self.checked = false;
@@ -105,7 +141,27 @@ impl Transport for Wire {
 
     async fn control(&mut self, body: Value, _: Duration) -> Result<Value, WireFailure> {
         if body["op"] == "catalog.list" {
-            return Ok(crate::setup::own_apps::preflight::fixture_reply());
+            let mut catalog = crate::setup::own_apps::preflight::fixture_reply();
+            if self.engine.is_some() {
+                catalog["modules"].as_array_mut().unwrap().push(json!({
+                    "module_id":"synapse", "control_ops":[], "roles":[{
+                        "role":"management_surface", "config_schema":{}, "observability":[], "identity_scope":[],
+                        "operations":[{"name":"models.catalog","kind":"query"},{"name":"models.download","kind":"mutate"},{"name":"model.status","kind":"query"}]
+                    }]
+                }));
+            }
+            return Ok(catalog);
+        }
+        if self.engine.is_some() {
+            return Ok(match body["op"].as_str().unwrap() {
+                "config.status" => {
+                    json!({"op":"config.status", "status":{"approval":{"on":false}}})
+                }
+                "config.modules" => json!({"op":"config.modules", "stamped":true, "modules":[
+                    {"module_id":"aft","gated":false,"status":"active","approved_generation":0,"active_generation":0}
+                ]}),
+                op => panic!("unexpected search settings request {op}"),
+            });
         }
         const DIGEST: &str =
             "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -166,6 +222,9 @@ fn rig() -> (tempfile::TempDir, Wire) {
             settings_asks: None,
             include_open_code: false,
             running_replies: VecDeque::new(),
+            engine: None,
+            downloads: 0,
+            download_checks: 0,
         },
     )
 }
@@ -173,6 +232,115 @@ fn rig() -> (tempfile::TempDir, Wire) {
 /// The settings folder of the test's rig, with AFT's search by meaning off.
 fn settings_folder(root: &Path) -> PathBuf {
     root.with_file_name("config")
+}
+
+#[derive(Default)]
+struct SearchUi(RefCell<Vec<String>>);
+
+impl Presentation for SearchUi {
+    fn terminal(&self) -> bool {
+        false
+    }
+    fn can_ask(&self) -> bool {
+        false
+    }
+    async fn ask(&self, question: Question) -> Option<Vec<usize>> {
+        Ui.ask(question).await
+    }
+    fn event(&self, event: Event) {
+        if let Event::Notice { text } = event {
+            self.0.borrow_mut().push(text);
+        }
+    }
+}
+
+async fn connect_search(
+    engine: Engine,
+    from_setup: bool,
+    semantic: Value,
+) -> (Connect, Value, Vec<String>) {
+    let (_temp, mut wire) = rig();
+    wire.engine = Some(engine);
+    let root = wire.root.clone();
+    let config = settings_folder(&root);
+    let aft = config.join("aft.jsonc");
+    std::fs::write(&aft, json!({"semantic":semantic}).to_string()).unwrap();
+    std::fs::write(
+        wire.app.join("settings.json"),
+        r#"{"packages":["npm:@cortexkit/aft-pi"]}"#,
+    )
+    .unwrap();
+    if from_setup {
+        std::fs::create_dir(root.join("setup")).unwrap();
+        std::fs::write(
+            root.join("setup/use.json"),
+            r#"{"schema":"ck.use/v1","alfonso":false,"own_apps":true,"search_by_meaning":true}"#,
+        )
+        .unwrap();
+    }
+    let ui = SearchUi::default();
+    let outcome = connect_in(
+        &root,
+        &config,
+        ConnectOptions {
+            apps: vec![App::Pi],
+            yes: true,
+            search: Some(crate::setup::own_apps::Search::LocalEngine),
+            wait_minutes: 10,
+            from_setup,
+        },
+        &mut wire,
+        &ui,
+        pending(),
+    )
+    .await
+    .unwrap();
+    let expected = usize::from(engine != Engine::Unsupported);
+    assert_eq!(wire.downloads, expected);
+    assert_eq!(wire.download_checks, expected);
+    let aft = std::fs::read_to_string(aft).unwrap();
+    let doc: Value = serde_json::from_str(&subc_jsonc::jsonc_to_json(&aft).unwrap()).unwrap();
+    (outcome, doc["semantic"].clone(), ui.0.into_inner())
+}
+
+#[tokio::test]
+async fn connect_search_uses_local_engine_after_model_download() {
+    let (outcome, semantic, _) = connect_search(
+        Engine::Available,
+        false,
+        json!({"backend":"fastembed","model":"old-model","preserved":true}),
+    )
+    .await;
+    assert_eq!(outcome.state, "connected", "{}", outcome.sentence);
+    assert_eq!(semantic, json!({"preserved":true}));
+}
+
+#[tokio::test]
+async fn setup_own_apps_search_keeps_small_model_when_engine_cannot_run() {
+    let (outcome, semantic, notices) = connect_search(Engine::Unsupported, true, json!({})).await;
+    assert_eq!(outcome.state, "connected", "{}", outcome.sentence);
+    assert_eq!(semantic["backend"], "fastembed");
+    assert!(notices.iter().any(|text| text == "This computer can't run the Local AI Engine. Search by meaning uses the small model instead."), "{notices:?}");
+}
+
+#[tokio::test]
+async fn setup_own_apps_search_keeps_small_model_when_download_fails() {
+    let (outcome, semantic, notices) =
+        connect_search(Engine::FailedDownload, true, json!({})).await;
+    assert_eq!(outcome.state, "connected", "{}", outcome.sentence);
+    assert_eq!(semantic["backend"], "fastembed");
+    assert!(notices.iter().any(|text| text == "The model for the Local AI Engine couldn't be downloaded. Search by meaning uses the small model for now."), "{notices:?}");
+}
+
+#[tokio::test]
+async fn connect_search_refuses_failed_download_outside_setup() {
+    let original = json!({"model":"old-model"});
+    let (outcome, semantic, notices) =
+        connect_search(Engine::FailedDownload, false, original.clone()).await;
+    assert_eq!(outcome.state, "rolled_back");
+    assert_eq!(outcome.code.as_deref(), Some("model_download_failed"));
+    assert_eq!(semantic, original);
+    assert!(notices.is_empty(), "{notices:?}");
 }
 
 fn options() -> BackOptions {
@@ -283,7 +451,7 @@ async fn a_stale_second_file_refuses_before_changing_first_app_or_marker() {
     connect_both(&mut wire).await;
     let root = wire.root.clone();
     let journal = Journal::read(&root).unwrap();
-    let mut work = look(&root, &journal, &[], &mut Parts { wire: &mut wire }, &Ui)
+    let mut work = look(&root, &journal, &[], &mut Parts::new(&mut wire, false), &Ui)
         .await
         .unwrap();
     prepare(&root, &mut work).unwrap();
@@ -300,7 +468,7 @@ async fn a_stale_second_file_refuses_before_changing_first_app_or_marker() {
     std::fs::write(&second.path, &edited).unwrap();
 
     let id = journal::new_id().unwrap();
-    let error = entries_back(&root, &id, &work, &mut Parts { wire: &mut wire }, &Ui)
+    let error = entries_back(&root, &id, &work, &mut Parts::new(&mut wire, false), &Ui)
         .await
         .unwrap_err();
     assert_eq!(error.code, "app_file_changed");
@@ -410,9 +578,17 @@ async fn every_disconnect_journal_write_can_be_cut_before_and_after() {
         let join = task.spawn_local(async move {
             STOP.with(|count| count.set(point));
             lock.back_write_hook = Some(cut);
-            disconnect_locked(&root, &root, &mut lock, options(), &mut wire, &Ui)
-                .await
-                .unwrap();
+            disconnect_locked(
+                &root,
+                &root,
+                &mut lock,
+                options(),
+                &mut Parts::new(&mut wire, false),
+                &Ui,
+                pages::StopApproval::Yes,
+            )
+            .await
+            .unwrap();
         });
         assert!(
             task.run_until(join).await.unwrap_err().is_panic(),
@@ -441,6 +617,9 @@ async fn every_disconnect_journal_write_can_be_cut_before_and_after() {
             settings_asks: None,
             include_open_code: false,
             running_replies: VecDeque::new(),
+            engine: None,
+            downloads: 0,
+            download_checks: 0,
         };
         assert_eq!(disconnect_pi(&mut wire).await.exit_code, 0);
         assert_eq!(
@@ -496,7 +675,7 @@ async fn a_crash_between_the_marker_and_app_write_leaves_the_loader_working() {
         &root,
         lock.current(),
         &[App::Pi],
-        &mut Parts { wire: &mut wire },
+        &mut Parts::new(&mut wire, false),
         &Ui,
     )
     .await
@@ -536,9 +715,17 @@ async fn declining_the_only_settings_question_keeps_settings_but_not_the_loader(
     })).unwrap();
     wire.settings_asks = Some(0);
     let mut lock = Locked::acquire(&root).ok().unwrap();
-    let back = disconnect_locked(&root, &root, &mut lock, options(), &mut wire, &Ui)
-        .await
-        .unwrap();
+    let back = disconnect_locked(
+        &root,
+        &root,
+        &mut lock,
+        options(),
+        &mut Parts::new(&mut wire, false),
+        &Ui,
+        pages::StopApproval::Yes,
+    )
+    .await
+    .unwrap();
     assert_eq!(back.state, "disconnected");
     assert_eq!(wire.settings_asks, Some(1));
     assert_eq!(std::fs::read_to_string(path).unwrap(), model);

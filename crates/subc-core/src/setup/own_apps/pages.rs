@@ -6,7 +6,7 @@ use super::{
     driver::{Interaction, Search},
     protocol::{self, Refusal},
     record::Claim,
-    work::{app_name, Waiting},
+    work::{app_name, RunningApp, Waiting},
 };
 
 #[derive(Serialize)]
@@ -38,6 +38,8 @@ impl Choice {
 pub enum Event {
     ConnectWaiting {
         apps: Vec<&'static str>,
+        running: Vec<RunningApp>,
+        details: Vec<String>,
     },
     ConnectProgress {
         projects: Option<[u64; 2]>,
@@ -105,10 +107,17 @@ pub(super) struct Survey {
     pub(super) pi_todos: bool,
 }
 
+pub(super) enum StopApproval {
+    Ask,
+    Yes,
+    Unavailable,
+}
+
 pub(super) struct Pages<'a, P> {
     pub(super) ui: &'a P,
     pub(super) yes: bool,
-    pub(super) last_waiting: Vec<&'static str>,
+    pub(super) stop_approval: StopApproval,
+    pub(super) last_waiting: Vec<Waiting>,
 }
 
 impl<P: Presentation> Interaction for Pages<'_, P> {
@@ -199,16 +208,50 @@ impl<P: Presentation> Interaction for Pages<'_, P> {
     }
 
     fn waiting(&mut self, blocked: &[Waiting]) {
-        let apps: Vec<_> = blocked
-            .iter()
-            .map(|waiting| match waiting {
-                Waiting::Open { app, .. } | Waiting::Unknown(app) => app_name(*app),
-            })
-            .collect();
-        if apps != self.last_waiting {
-            self.ui.event(Event::ConnectWaiting { apps: apps.clone() });
-            self.last_waiting = apps;
+        if blocked != self.last_waiting {
+            let mut apps = Vec::new();
+            for name in blocked.iter().map(|row| app_name(row.app())) {
+                if !apps.contains(&name) {
+                    apps.push(name);
+                }
+            }
+            let mut details = Vec::new();
+            for line in blocked.iter().flat_map(Waiting::details) {
+                if !details.contains(&line) {
+                    details.push(line);
+                }
+            }
+            self.ui.event(Event::ConnectWaiting {
+                apps,
+                running: blocked.iter().filter_map(Waiting::running_app).collect(),
+                details,
+            });
+            self.last_waiting = blocked.to_vec();
         }
+    }
+
+    async fn ask_to_stop(&mut self) -> bool {
+        match self.stop_approval {
+            StopApproval::Yes => return true,
+            StopApproval::Unavailable => return false,
+            StopApproval::Ask if !self.ui.can_ask() => return false,
+            StopApproval::Ask => (),
+        }
+        self.ui
+            .ask(Question {
+                kind: "connect_stop_service",
+                title: "OpenCode still runs in the background, without a window. End it now?",
+                body: Vec::new(),
+                choices: vec![Choice::label("End it"), Choice::label("Not now")],
+                select_many: false,
+            })
+            .await
+            .as_deref()
+            == Some(&[0])
+    }
+
+    fn notice(&mut self, sentence: &str) {
+        notice(self.ui, sentence);
     }
 
     fn progress(&mut self, movement: &protocol::Movement) {

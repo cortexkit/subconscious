@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use subc_os::{open_regular_nofollow, OpenRegularError};
 
-use super::{entries::App, settings::Approved};
+use super::{entries::App, service::Restart, settings::Approved};
 use crate::setup::{file_modes, install_lock};
 
 const SCHEMA: &str = "ck.own-apps.journal/v1";
@@ -147,6 +147,8 @@ pub(super) struct Journal {
     pub(super) went_back: Vec<WentBack>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) settings_back: Vec<SettingsBack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) restart_services: Vec<Restart>,
 }
 
 impl Default for Journal {
@@ -159,6 +161,7 @@ impl Default for Journal {
             back: None,
             went_back: Vec::new(),
             settings_back: Vec::new(),
+            restart_services: Vec::new(),
         }
     }
 }
@@ -300,6 +303,10 @@ impl Locked {
             || !self.journal.completed.is_empty()
         {
             return Err(());
+        }
+        if !self.journal.restart_services.is_empty() {
+            // A failed OpenCode restart must not make removal fail, but keep the repair record.
+            return Ok(());
         }
         match std::fs::remove_file(&self.path) {
             Ok(()) => {}

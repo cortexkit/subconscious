@@ -200,13 +200,14 @@ async fn look_and_clean(
     if lock.current().active.is_some() {
         return Err(unknown("a connection is under way"));
     }
-    back::retry_notices(&mut lock, &mut Parts { wire }).await?;
+    let mut parts = Parts::look_in(wire, ui.terminal()).await;
+    back::retry_notices(&mut lock, &mut parts).await?;
     if !lock.current().went_back.is_empty() || lock.current().completed.is_empty() {
         return Err(unknown(
             "no app is connected, or one that went back isn't settled",
         ));
     }
-    let inventory = protocol::personal_apps(&mut Parts { wire }, ui.terminal()).await?;
+    let inventory = protocol::personal_apps(&mut parts, ui.terminal()).await?;
     let home = crate::mcp_apps::user_home().ok_or_else(|| unknown("no home folder"))?;
     let files = "the old search model, runtime and indexes, and the old database.";
     let oc_settings = entries::settings_file(App::OpenCode, &home, |name| std::env::var_os(name))
@@ -327,7 +328,7 @@ async fn look_and_clean(
     let config = subc_daemon::daemon_config::default_config_home().join("cortexkit");
     let mut live = Live {
         setup_search: false,
-        wire: Parts { wire },
+        wire: parts,
         root,
         manifest: &manifest,
         config: &config,

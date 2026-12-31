@@ -40,11 +40,9 @@ const REQUIRED: &[(Component, &[&str])] = &[
 ];
 
 const MODELS: &[&str] = &["models.catalog", "models.download", "model.status"];
+const SERVICE_ENV_MINIMUM: semver::Version = semver::Version::new(0, 1, 9);
 
-pub(super) async fn check(
-    wire: &mut impl Transport,
-    search: Option<Search>,
-) -> Result<(), Refusal> {
+async fn catalog(wire: &mut impl Transport) -> Result<CatalogListReply, Refusal> {
     let reply = wire
         .control(
             json!({"op":"catalog.list"}),
@@ -52,8 +50,32 @@ pub(super) async fn check(
         )
         .await
         .map_err(|error| connection::refusal(error, false))?;
-    let catalog: CatalogListReply =
-        serde_json::from_value(reply).map_err(|_| Refusal::with_code("unreadable_reply"))?;
+    serde_json::from_value(reply).map_err(|_| Refusal::with_code("unreadable_reply"))
+}
+
+fn supports_service_environment(catalog: &CatalogListReply) -> bool {
+    catalog
+        .modules
+        .iter()
+        .find(|row| row.module_id == Component::Thalamus.module_id().expect("catalog part"))
+        .and_then(|row| row.module_version.as_deref())
+        .and_then(|version| semver::Version::parse(version).ok())
+        .is_some_and(|version| version >= SERVICE_ENV_MINIMUM)
+}
+
+pub(super) async fn service_environment(wire: &mut impl Transport, terminal: bool) -> bool {
+    terminal
+        && std::env::var_os("XDG_STATE_HOME").is_some()
+        && catalog(wire)
+            .await
+            .is_ok_and(|catalog| supports_service_environment(&catalog))
+}
+
+pub(super) async fn check(
+    wire: &mut impl Transport,
+    search: Option<Search>,
+) -> Result<bool, Refusal> {
+    let catalog = catalog(wire).await?;
     let mut required = REQUIRED.to_vec();
     // The Local AI Engine is optional; when it isn't running there is no
     // model call to check, and the move can use the small model instead.
@@ -90,7 +112,7 @@ pub(super) async fn check(
         }
     }
     if names.is_empty() {
-        return Ok(());
+        return Ok(supports_service_environment(&catalog));
     }
     let verb = if names.len() == 1 { "is" } else { "are" };
     Err(Refusal::new(
@@ -112,4 +134,35 @@ pub(super) fn fixture_reply() -> serde_json::Value {
         "control_ops": []
     })).collect();
     json!({"op":"catalog.list","generation":1,"modules":rows,"subc_ops":[]})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xdg_state_home_requires_harness_0_1_9_or_later() {
+        for (version, supported) in [
+            (None, false),
+            (Some("0.1.8"), false),
+            (Some("0.1.9-rc.1"), false),
+            (Some("0.1.9"), true),
+            (Some("0.2.0"), true),
+        ] {
+            let mut catalog = fixture_reply();
+            let module = catalog["modules"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row["module_id"] == "thalamus-harness")
+                .unwrap();
+            module["module_version"] = json!(version);
+            let catalog = serde_json::from_value(catalog).unwrap();
+            assert_eq!(
+                supports_service_environment(&catalog),
+                supported,
+                "{version:?}"
+            );
+        }
+    }
 }

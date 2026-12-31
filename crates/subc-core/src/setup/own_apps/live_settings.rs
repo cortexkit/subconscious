@@ -55,6 +55,10 @@ struct Work {
 }
 
 impl<T: Transport, P> OwnAppsParts for Live<'_, T, P> {
+    fn service_environment(&self) -> bool {
+        self.wire.service_environment()
+    }
+
     fn note_failure(&mut self, step: super::journal::Step, error: &Refusal) {
         self.wire.note_failure(step, error);
     }

@@ -387,6 +387,31 @@ fn setup_own_apps_terminal() {
     }
 }
 
+#[test]
+fn setup_own_apps_asks_before_stopping_opencode_service() {
+    let rig = Rig::start("personal.ensure_profile", "setup");
+    open_code_service(&rig);
+    let command = installed(&rig);
+    let (code, shown) = drive(
+        &command,
+        &[
+            ("For OpenCode on this computer.", b"\r"),
+            ("without a window. End it now?", b"\r"),
+            ("Press Enter to close", b"\r"),
+        ],
+    );
+    assert_eq!(code, 0, "{shown}\n{}", setup_log(rig.root.path()));
+    assert!(shown.contains("End it"), "{shown}");
+    assert!(
+        shown.contains("OpenCode uses the new CortexKit plugin now."),
+        "{shown}"
+    );
+    assert_eq!(
+        fs::read_to_string(rig.root.path().join("service-actions")).unwrap(),
+        "stop\nstart\n"
+    );
+}
+
 fn installer_placed_ck(rig: &mut Rig) -> PathBuf {
     let cmd = rig.root.path().join("cortexkit/cmd");
     fs::create_dir_all(&cmd).unwrap();

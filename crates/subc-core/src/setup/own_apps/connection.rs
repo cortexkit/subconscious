@@ -57,9 +57,32 @@ pub(super) fn refusal(error: WireFailure, writes: bool) -> Refusal {
 
 pub(super) struct Parts<'a, T> {
     pub(super) wire: &'a mut T,
+    service_environment: bool,
+}
+
+impl<'a, T: Transport> Parts<'a, T> {
+    pub(super) fn new(wire: &'a mut T, service_environment: bool) -> Self {
+        Self {
+            wire,
+            service_environment,
+        }
+    }
+
+    pub(super) async fn look_in(wire: &'a mut T, terminal: bool) -> Self {
+        let service_environment = super::preflight::service_environment(wire, terminal).await;
+        Self::new(wire, service_environment)
+    }
+
+    pub(super) fn reborrow(&mut self) -> Parts<'_, T> {
+        Parts::new(self.wire, self.service_environment)
+    }
 }
 
 impl<T: Transport> OwnAppsParts for Parts<'_, T> {
+    fn service_environment(&self) -> bool {
+        self.service_environment
+    }
+
     fn note_failure(&mut self, step: super::journal::Step, error: &Refusal) {
         if let Some((module, operation)) = &error.part {
             self.wire.note(

@@ -1350,12 +1350,12 @@ move to continue, the existing stream may include:
 
 | Type | Additional fields |
 |---|---|
-| `question` | `kind: "connect_move"`, `"connect_search"`, or `"connect_project_plugins"`, using a single `choice` index. `"connect_projects"` uses `select: "many"`, `continue: "Continue"`, and a `choices` array of indexes. None are initially selected. Unselected project file model choices are not carried over. |
-| `connect_waiting` | `apps`, containing the names of the apps Setup is waiting for. Setup never closes an app. |
+| `question` | `kind: "connect_move"`, `"connect_search"`, `"connect_project_plugins"`, or `"connect_stop_service"`, using a single `choice` index. `"connect_stop_service"` offers `End it` (0) and `Not now` (1) for the idle OpenCode background service. `"connect_projects"` uses `select: "many"`, `continue: "Continue"`, and a `choices` array of indexes. None are initially selected in that checklist. Unselected project file model choices are not carried over. |
+| `connect_waiting` | `apps`, containing the names of the apps Setup is waiting for, and `details`, lines to show the person. `running` lists the processes Setup found as `{app, pid, folder, kind, busy, stop?, start?}`. `kind` is `window`, `server` (started by the person), `service` (OpenCode's background service), or `unknown`. `busy` is `true`, `false`, or `null` when the service did not say. When available, `stop` and `start` are arrays with the absolute program path followed by its arguments. The reader does not run them. |
 | `connect_progress` | `projects`, `chats`, and `messages`; each is a `[done, total]` array or null when the count isn't available. |
 | `connect_model_download` | `done_bytes` and `total_bytes`, or null if not yet known. |
 | `connect_projects_left` | `projects`, labels of projects whose choices from project settings were not used. |
-| `notice` | Also used for waiting for a Settings approval, a local file that changed, and the result of the switch. |
+| `notice` | Also used for waiting for a Settings approval, a local file that changed, a service command that did not work, and the result of the switch. |
 
 The [connect samples](../vectors/ck-connect-v1/README.md) show these events.
 The stream does not take a search key as input. A project folder shown to a
@@ -1370,11 +1370,16 @@ folder paths. The write command returns `state`, `step`, `sentence`, `code`
 and `exit_code`; `key_left_in` names an old local file when an old copy of a
 key remains, `missing_keys` lists reserved vault IDs, not key values, and
 `projects_left` lists display labels for project-file choices not brought over.
+`notices`, when present, includes warnings such as a failure to start OpenCode
+again. That warning does not change `exit_code`.
 Exit 0 means the switch completed or was declined before changing the apps;
 2 is usage or not offered; 3 is service unavailable; 4 is a refusal, rollback
 or an unconfirmed outcome (check `state` and `code`); 5 means the apps did not
-close within `--wait`; 130 means the person stopped the run. `--yes` never
-answers a Settings protection approval or accepts project file model choices.
+close within `--wait`; 130 means the person stopped the run. `--yes` lets
+`ck connect` and `ck disconnect` end an idle OpenCode background service when
+CortexKit can start it again. It does not end a window, a server the person
+started, or a service that is working or did not say whether it is working.
+It never answers a Settings protection approval or accepts project file model choices.
 
 When Setup offers both `search_models` and `speech_models`, it asks about search
 first and waits for both answers before starting either download. In

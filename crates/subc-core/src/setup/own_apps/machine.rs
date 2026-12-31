@@ -45,7 +45,12 @@ pub(super) trait Actions {
 
     /// Applies a step at its journaled position. Any write must be repeatable
     /// and have its own undo material in place before it becomes visible.
-    async fn apply(&mut self, step: Step, active: &Active) -> Result<(), Failure>;
+    async fn apply(
+        &mut self,
+        step: Step,
+        active: &Active,
+        lock: &mut Locked,
+    ) -> Result<(), Failure>;
 
     /// For an interrupted finish, resolve the irreversible `switched` call
     /// before even considering an undo. Never repeat a previous approval.
@@ -126,10 +131,10 @@ pub(super) async fn run(
                             .await
                             .map_err(Failure::Uncertain)?
                         {
-                            actions.apply(Step::Prove, &active).await?;
+                            actions.apply(Step::Prove, &active, lock).await?;
                         }
                     }
-                    actions.apply(step, &active).await
+                    actions.apply(step, &active, lock).await
                 };
                 let result = if step.number() >= Step::Switch.number() {
                     let mut work = std::pin::pin!(perform);

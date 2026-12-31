@@ -44,7 +44,7 @@ pub async fn status(
     let mut journal = journal::Journal::read(root).map_err(|_| recovery_error())?;
     if !journal.went_back.is_empty() {
         if let Ok(mut lock) = journal::Locked::acquire(root) {
-            super::back::retry_notices(&mut lock, &mut Parts { wire }).await?;
+            super::back::retry_notices(&mut lock, &mut Parts::new(wire, false)).await?;
             journal = lock.current().clone();
         }
     }
@@ -52,7 +52,7 @@ pub async fn status(
         .active
         .as_ref()
         .map(|active| active.position.step().number());
-    let mut parts = Parts { wire };
+    let mut parts = Parts::look_in(wire, terminal).await;
     let inventory = protocol::personal_apps(&mut parts, terminal).await?;
     let mut apps = Vec::new();
     for row in inventory.apps {
@@ -144,7 +144,7 @@ pub async fn report(
     let Some(done) = journal.completed.iter().rev().find(|row| row.moved_data) else {
         return Ok(());
     };
-    let mut parts = Parts { wire };
+    let mut parts = Parts::new(wire, false);
     let mut cursor = None;
     // Keep a finite bound even if a provider keeps producing new cursors.
     for _ in 0..10_000 {

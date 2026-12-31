@@ -18,6 +18,7 @@ mod readout;
 mod record;
 mod run;
 mod selection;
+mod service;
 mod settings;
 mod switch_files;
 mod vault;
@@ -34,10 +35,11 @@ pub use engine::MODEL_PAIR_ESTIMATED_BYTES;
 pub use entries::App;
 pub use live_settings::legacy_small_model;
 pub use pages::{Choice, Event, Presentation, Question, SearchKey};
-pub use protocol::Refusal;
+pub use protocol::{Refusal, RunningKind};
 pub(crate) use readout::{doctor, Diagnostic};
 pub use readout::{report, status, AppStatus, ReportGroup, Status};
 pub use run::{connect, needs_resume, pending_move_notices, Connect, ConnectOptions};
+pub use work::RunningApp;
 
 pub const NOT_OFFERED: &str = "`ck connect` isn't offered yet.";
 

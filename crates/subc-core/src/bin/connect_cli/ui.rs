@@ -322,15 +322,26 @@ fn terminal_question(question: Question) -> Option<Vec<usize>> {
 
 fn event_lines(event: Event) -> Vec<String> {
     match event {
-        Event::ConnectWaiting { apps } => {
+        Event::ConnectWaiting {
+            apps,
+            running,
+            details,
+        } => {
             let mut lines = vec![
                 format!("Close {} to go on", apps.join(" and ")),
                 "Still open:".into(),
             ];
-            for app in apps {
-                lines.push(format!("• {app}"));
+            for line in details {
+                lines.push(format!("• {line}"));
             }
-            lines.push("Setup waits, and goes on by itself when they are closed. It never closes them for you.".into());
+            if running
+                .iter()
+                .any(|row| row.kind == subc_core::setup::own_apps::RunningKind::Service)
+            {
+                lines.push("Setup waits, and goes on by itself when they are closed.".into());
+            } else {
+                lines.push("Setup waits, and goes on by itself when they are closed. It never closes them for you.".into());
+            }
             lines
         }
         Event::ConnectProgress {

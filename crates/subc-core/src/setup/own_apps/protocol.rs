@@ -9,7 +9,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use subc_protocol::error_codes;
 
-use super::entries::App;
+use super::{entries::App, service::CommandLine};
 
 #[cfg(test)]
 mod tests;
@@ -205,17 +205,24 @@ pub(super) struct Entry {
     pub(super) value: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) struct Running {
+    pub(super) pid: Option<u32>,
     pub(super) folder: Option<String>,
     pub(super) kind: RunningKind,
+    pub(super) busy: Option<bool>,
+    pub(super) stop: Option<CommandLine>,
+    pub(super) start: Option<CommandLine>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum RunningKind {
+pub enum RunningKind {
     Window,
     Server,
+    Service,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Deserialize)]
@@ -344,6 +351,10 @@ impl MoveRequest<'_> {
 /// Only this boundary knows how to send a request to another part. The caller
 /// decides which failures can be retried after reading durable state.
 pub(super) trait OwnAppsParts {
+    fn service_environment(&self) -> bool {
+        false
+    }
+
     fn note_failure(&mut self, _step: super::journal::Step, _error: &Refusal) {}
 
     async fn call(
@@ -382,6 +393,11 @@ pub(super) async fn personal_apps(
 ) -> Result<Inventory, Refusal> {
     let mut params = json!({});
     include_environment(&mut params, terminal);
+    if terminal && parts.service_environment() {
+        if let Ok(value) = std::env::var("XDG_STATE_HOME") {
+            params["env"]["XDG_STATE_HOME"] = json!(value);
+        }
+    }
     decode(
         parts
             .call(HARNESSES, "personal.apps", params, REPLY)

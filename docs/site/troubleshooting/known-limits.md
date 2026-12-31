@@ -52,17 +52,13 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 ## Money
 
-**A little too much room under a spending limit while a Fonso works.** When a Fonso's program asks a paid model for a decision, the Spending Tracker can take the price from the money that it set aside for the Fonso's other work. Until the turn ends, and up to two minutes after it, other requests can go over the limit by the cost of those decisions. The total that you spent is always right, and a limit of zero isn't affected.
+**"Ask me first" at a spending limit, in Model Runner.** The card there allows exactly one more step, which is one reply of the model, and the next step asks again. If the Fonso should finish a longer piece of work, raise the limit on the Budgets page instead. In Claude Code, OpenCode and Pi, the card can also allow the whole message, up to the amount that it shows.
 
-**A reply that costs more than expected.** If one reply costs more than the Spending Tracker expected, it can let the next steps start although they go over your limit. That can be more than one step in a row. The Tracker still records what each step really cost.
-
-**"Ask me first" at a spending limit.** "Allow once" lets the Fonso take exactly one more step, which is one reply of the model. For the next step it asks again. If it should finish a longer piece of work, raise the limit on the Budgets page instead.
+**"Don't allow" on a spending card doesn't end the message yet.** The chat pauses, and the message is sent by itself as soon as there is room under the limit again, for example after midnight or when you raise it. If you don't want that, stop the message in the chat.
 
 **A limit for one Fonso or one project doesn't stop everything.** Some work that a Fonso causes doesn't name the Fonso when CortexKit checks your limits: the summaries of its chats, lookups that its coding workers start, comment reviews and Athena's reviews. Nightly tasks and summaries can miss a project's limit, too. Paid work can then go ahead after the limit is reached. In our test, the summary still counted toward the Fonso's spending. The overall limit stopped a new summary while the Spending Tracker was running, but not when it was stopped. So if you set limits, set an overall one, too, and keep the Spending Tracker running.
 
 **When your own spending limit stops the history summary, in Model Runner.** If the model for summaries costs money and your limit is reached, a chat in Model Runner says "Summarizing history" for up to 20 minutes and then pauses, again and again. It doesn't try another model, and doesn't name the limit as the reason. Raising the limit helps. No message is lost.
-
-**Leave "Read local app usage" on if you use spending limits.** That switch in the Spending Tracker's settings doesn't only cover apps such as Claude Code or Codex, but also what CortexKit itself spends. Switched off, your limits count nothing and never stop anything. To leave out one app, add it under "Skip usage sources" instead.
 
 **The part of a plan that you keep for your own chats.** It counts for each account's week, not for its five-hour limit. It holds back new workers only when CortexKit chooses the model. Work that is running already goes on, and work that names its model can use the part that you keep.
 
@@ -70,7 +66,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Automatic sorting needs a key.** Some plugins and automations let a small model sort texts into categories. A plan's sign-in alone doesn't offer such a model. To allow a paid key for this work only, set `automatic_for` to `["broca.classifier"]` for its provider in the settings of AI Model Routing.
 
-**Credit on a ChatGPT or Claude account.** If you bought credit there, or allowed extra usage, CortexKit can go on with it once your plan's quota is used up. The Spending Tracker doesn't count that as money spent yet, and a spending limit is checked only before new work starts on it. If you don't want CortexKit to use that credit, open its file `~/.config/cortexkit/striatum.jsonc` in a text editor (on Windows `%APPDATA%\cortexkit\striatum.jsonc`) and add `"accounts": { "paid_credits": false }`. Then no new run starts on it, but a run that's already under way can still use it. To rule that out as well, switch the credit or extra usage off at the provider.
+**Credit on a ChatGPT or Claude account.** If you bought credit there, or allowed extra usage, CortexKit can go on with it once your plan's quota is used up. CortexKit checks your spending limits before it starts new work on that credit. But the Spending Tracker doesn't reliably count what was used of it yet, so a limit can come too late, or not at all when the provider switches to it by itself in the middle of an answer. If you don't want CortexKit to use that credit, open its file `~/.config/cortexkit/striatum.jsonc` in a text editor (on Windows `%APPDATA%\cortexkit\striatum.jsonc`) and add `"accounts": { "paid_credits": false }`. Then no new run starts on it, but a run that's already under way can still use it. To rule that out as well, switch the credit or extra usage off at the provider.
 
 **Pictures, speech and short voice messages.** If CortexKit restarts or updates at the very moment when a provider sends its answer, the job can fail, and the provider can charge for it all the same. Look at the provider's page before you order it again. Videos and long transcripts go on after a restart.
 

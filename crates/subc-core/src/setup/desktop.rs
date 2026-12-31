@@ -245,6 +245,14 @@ impl Place {
         if let Some(path) = std::env::var_os("CK_TEST_MACOS_APPLICATIONS") {
             return Ok(Self::at_applications(Path::new(&path)));
         }
+        // A test with a home folder of its own must not touch this Mac's apps.
+        #[cfg(feature = "test-support")]
+        {
+            let home = super::user_home()?;
+            if subc_os::real_user_home_dir().is_ok_and(|real| real != home) {
+                return Ok(Self::at_applications(&home.join("Applications")));
+            }
+        }
         Ok(Self::at_applications(Path::new("/Applications")))
     }
 

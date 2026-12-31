@@ -4409,6 +4409,7 @@ pub(super) mod tests {
             .collect(),
             executable: root.join("ck"),
             subc: None,
+            find_connection: Box::new(|| None),
             config_path: root.join("subc.jsonc"),
             assets: ReleaseUpgradeAssetFetcher::from_index(ReleaseIndex {
                 schema: 1,
@@ -4685,6 +4686,7 @@ pub(super) mod tests {
             )]),
             executable: root.join("ck"),
             subc: None,
+            find_connection: Box::new(|| None),
             config_path: root.join("subc.jsonc"),
             assets: ReleaseUpgradeAssetFetcher::from_index(ReleaseIndex {
                 schema: 1,
@@ -5161,6 +5163,7 @@ exit 1
             .collect(),
             executable: ck,
             subc: None,
+            find_connection: Box::new(|| None),
             config_path: root.join("subc.jsonc"),
             assets: ReleaseUpgradeAssetFetcher::from_index(ReleaseIndex {
                 schema: 1,
@@ -5231,6 +5234,7 @@ exit 1
             .collect(),
             executable: root.join("ck"),
             subc: None,
+            find_connection: Box::new(|| None),
             config_path: root.join("subc.jsonc"),
             assets: ReleaseUpgradeAssetFetcher::from_index(ReleaseIndex {
                 schema: 1,

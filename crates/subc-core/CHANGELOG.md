@@ -6,6 +6,7 @@
 - In test builds that offer `ck restore`: the list of backups says which computer was removed from the backup.
 - If `ck upgrade` only refreshes the release list, it no longer records an update. You can still undo the previous update.
 - On a Mac, `ck` shows how to sign a module's unsigned program when Settings protection stops it from starting.
+- When you run Setup again on a computer that is already joined to others, it no longer asks whether this is your first computer.
 - Taking an update back shows its count of files on one line. It used to print a line for each file.
 
 ## 0.25.69

@@ -1143,10 +1143,17 @@ async fn run_setup(
     if !confirmed {
         return declined(session, &vault);
     }
+    // A computer that already belongs to others isn't asked whether it is the first.
+    let joined = federation
+        && may_ask
+        && computer.is_none()
+        && plan.configures_message_bus()
+        && questions.computers
+        && ck_hub_setup::has_joined_others(connection).await;
     // A new computer must join before the vault can see the other computer's key.
     // Ask before applying so a first computer can set up recovery at the vault step.
     if federation && has_vault && plan.configures_message_bus() && questions.computers {
-        computer = computer.or_else(|| ask_computer(session, may_ask));
+        computer = computer.or_else(|| ask_computer(session, may_ask && !joined));
     }
     let back_guard = if let Some(root) = back_root.as_deref() {
         if paused.is_none() {
@@ -1245,7 +1252,7 @@ async fn run_setup(
         if bus_installed {
             session.freeze();
             if !has_vault && questions.computers {
-                computer = computer.or_else(|| ask_computer(session, may_ask));
+                computer = computer.or_else(|| ask_computer(session, may_ask && !joined));
             }
         }
         if let Some(answer) = computer {
@@ -1259,7 +1266,7 @@ async fn run_setup(
                 }
                 join_summary(session, program, may_join).await;
             }
-            None if !may_ask => {
+            None if !may_ask || joined => {
                 well &= !ck_hub_setup::failed(
                     ck_hub_setup::run_automatic(connection, bus_installed, true, false).await,
                 );

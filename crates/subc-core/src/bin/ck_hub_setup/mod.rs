@@ -550,6 +550,25 @@ async fn still_to_join(calls: &mut impl ModuleCalls) -> bool {
         && callosum::has_other_computer(&body) != Ok(true)
 }
 
+/// Whether this computer belongs to others already: another one is its hub, or it is
+/// paired with one. Without an answer it isn't, so Setup asks the person.
+pub(super) async fn has_joined_others(subc: Option<&Path>) -> bool {
+    let look = async { joined_others(&mut connect(subc).await.ok()?).await };
+    let answer = tokio::time::timeout(STATUS_TIMEOUT, look).await;
+    matches!(answer, Ok(Some(true)))
+}
+
+async fn joined_others(calls: &mut impl ModuleCalls) -> Option<bool> {
+    let body = calls
+        .call(callosum::MODULE, callosum::DEVICES_READ, json!({}))
+        .await
+        .ok()?;
+    Some(
+        matches!(callosum::hub(&body), Ok(Hub::Other))
+            || callosum::has_other_computer(&body) == Ok(true),
+    )
+}
+
 /// Whether Connected Devices says that this computer belongs to no account.
 pub(super) async fn nobody_is_signed_in(subc: Option<&Path>) -> bool {
     let look = async {
@@ -1326,13 +1345,15 @@ mod tests {
                 "devices":[{"fingerprint":"other", "device_class":class}]})
         };
         let alone = json!({"self":{"fingerprint":"local"},"devices":[]});
-        for (hub, devices, waits) in [
-            (Value::Null, alone.clone(), true),
+        for (hub, devices, waits, joined) in [
+            (Value::Null, alone.clone(), true, false),
             // A paired phone is no computer to join.
-            (Value::Null, other("phone"), true),
-            (Value::Null, other("computer"), false),
-            (json!({"source":"peer"}), alone.clone(), false),
-            (json!({"source":"self"}), alone, false),
+            (Value::Null, other("phone"), true, false),
+            (Value::Null, other("computer"), false, true),
+            (json!({"source":"peer"}), alone.clone(), false, true),
+            // A hub without other computers can still be a mistake, so Setup asks again.
+            (json!({"source":"self"}), alone, false, false),
+            (json!({"source":"self"}), other("computer"), false, true),
         ] {
             let context = format!("{hub} {devices}");
             let mut calls = FakeModules {
@@ -1342,6 +1363,7 @@ mod tests {
             };
             assert_eq!(still_to_join(&mut calls).await, waits, "{context}");
             assert_eq!(calls.requests, ["callosum/callosum.devices_read"]);
+            assert_eq!(joined_others(&mut calls).await, Some(joined), "{context}");
         }
     }
 }

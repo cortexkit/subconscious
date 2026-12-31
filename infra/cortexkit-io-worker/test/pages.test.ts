@@ -41,3 +41,13 @@ it("leads from www to the same address without it", async () => {
     expect(response.headers.get("location")).toBe(`https://cortexkit.io${address}`);
   }
 });
+
+it("serves the page behind a new computer's code without anything that could read the code", async () => {
+  const response = await SELF.fetch("https://cortexkit.io/add");
+  expect(response.status).toBe(200);
+  expect(response.headers.get("content-security-policy")).toMatch(/^default-src 'none';/);
+  expect(response.headers.get("content-security-policy")).not.toContain("script");
+  const text = await response.text();
+  expect(text).toContain("<h1>Add a computer</h1>");
+  expect(text).not.toMatch(/<script|<img|<link|\son[a-z]+=/i);
+});

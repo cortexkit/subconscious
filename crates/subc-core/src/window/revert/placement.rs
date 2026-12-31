@@ -181,7 +181,7 @@ impl Undo {
             &prior.digest,
             expected != prior
                 && expected.digest.is_some()
-                && (crate::setup::is_module_app(target) || desktop_contents(target))
+                && crate::setup::is_module_app(target)
                 && paths::info(&aside(dir, *index))?.is_none(),
         ) {
             // The program at `bin/` is a link into this app.
@@ -191,7 +191,6 @@ impl Undo {
             durable::ensure_dir(dir, dest.parent().expect("aside parent"))?;
             files::exchange_bundle(&source, target, sha, expected, &dest)?;
             files::require_parent(target, parent)?;
-            touch_desktop(target)?;
             return files::require_reading(*kind, target, prior);
         }
         if expected != prior {
@@ -223,42 +222,8 @@ impl Undo {
         // directory sync. Establish durability here even when no write is needed.
         durable::parent(target)?;
         files::require_parent(target, parent)?;
-        if prior.digest.is_some() {
-            touch_desktop(target)?;
-        }
         files::require_reading(*kind, target, prior)
     }
-}
-
-#[cfg(unix)]
-fn desktop_contents(path: &Path) -> bool {
-    cfg!(target_os = "macos") && path.ends_with("Alfonso.app/Contents")
-}
-
-fn touch_desktop(_path: &Path) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    if desktop_contents(_path) {
-        crate::setup::touch_desktop_folder(_path.parent().expect("Contents has a bundle"))?;
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-pub(super) fn remove_empty_desktop_folders(
-    snapshot: &Snapshot,
-) -> impl Iterator<Item = String> + '_ {
-    snapshot.steps.iter().filter_map(|entry| {
-        let target = &entry.step.target;
-        if desktop_contents(target)
-            && matches!(entry.step.action, Action::Bundle { before: None, .. })
-        {
-            crate::setup::remove_empty_desktop_folder(
-                target.parent().expect("Contents has a bundle"),
-            )
-        } else {
-            None
-        }
-    })
 }
 
 /// The folder of a module's app goes with the last app in it. Before the undo of

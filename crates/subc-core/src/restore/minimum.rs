@@ -20,7 +20,7 @@ const BACKUP: &str = "engram";
 const MINIMUM: [(&str, Option<&str>); 14] = [
     ("entorhinal", Some("0.1.187")),
     ("thalamus-harness", Some("0.1.4")),
-    ("magic-context", Some("1.0.0-alpha4")),
+    ("magic-context", Some("1.0.0-alpha9")),
     (BACKUP, Some("0.2.0")),
     ("cingulate", Some("0.92.0")),
     ("cerebellum", Some("0.4.0")),
@@ -120,8 +120,9 @@ mod tests {
         for (part, version, expected) in [
             ("entorhinal", Some("0.1.186"), false),
             ("entorhinal", Some("0.1.187"), true),
-            ("magic-context", Some("1.0.0-alpha3"), false),
-            ("magic-context", Some("1.0.0-alpha4"), true),
+            ("magic-context", Some("1.0.0-alpha8"), false),
+            ("magic-context", Some("1.0.0-alpha9"), true),
+            ("magic-context", Some("1.0.0-beta.1"), true),
             ("magic-context", Some("1.0.0"), true),
             ("cerebellum", Some("0.3.3"), false),
             ("cerebellum", Some("0.4.0"), true),

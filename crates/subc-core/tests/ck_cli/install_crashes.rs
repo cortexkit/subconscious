@@ -597,11 +597,15 @@ fn setup_says_that_a_part_it_could_not_repair_is_still_there() {
     fs::write(&program, &damaged).unwrap();
 
     let bad = serve_signed_index(|base| {
-        let (mut index, assets) = setup_index(base, Some(&archive));
-        index["components"]["mc"]["assets"][host_target()]["ck-mc"]["sha256"] =
-            json!("0".repeat(64));
+        let (index, mut assets) = setup_index(base, Some(&archive));
+        assets.insert("/ck-mc.zip".into(), vec![0; archive.len()]);
         (index, assets)
     });
+    // Setup would otherwise repair the part from the archive that it kept.
+    let kept = fixture.data_home.join("cortexkit/release-archives");
+    if kept.exists() {
+        fs::remove_dir_all(kept).unwrap();
+    }
     let output = fixture.command(&bad, &["setup", "mc"]).output().unwrap();
     let said = text(&output.stdout);
     assert!(output.status.success(), "{said}");

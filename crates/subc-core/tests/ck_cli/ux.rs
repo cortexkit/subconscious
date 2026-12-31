@@ -120,7 +120,7 @@ fn ck_ux_malformed_options_point_to_the_selected_help() {
         for flag in std::iter::once("--ck-test-unknown").chain(
             spec.options
                 .iter()
-                .filter(|option| option.value.is_some())
+                .filter(|option| option.value.is_some() && !option.value_optional)
                 .map(|option| option.names.split('|').next().unwrap()),
         ) {
             let output = ck_command().args(&command).arg(flag).output().unwrap();

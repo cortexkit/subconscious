@@ -3,6 +3,8 @@
 pub(crate) struct OptionSpec {
     pub(crate) names: &'static str,
     pub(crate) value: Option<&'static str>,
+    /// The option also works alone.
+    pub(crate) value_optional: bool,
     pub(crate) summary: &'static str,
     /// Accepted, but in no help text.
     pub(crate) hidden: bool,
@@ -18,6 +20,7 @@ pub(crate) const fn flag(names: &'static str, summary: &'static str) -> OptionSp
     OptionSpec {
         names,
         value: None,
+        value_optional: false,
         summary,
         hidden: false,
     }
@@ -31,8 +34,20 @@ pub(crate) const fn value(
     OptionSpec {
         names,
         value: Some(argument),
+        value_optional: false,
         summary,
         hidden: false,
+    }
+}
+
+pub(crate) const fn optional_value(
+    names: &'static str,
+    argument: &'static str,
+    summary: &'static str,
+) -> OptionSpec {
+    OptionSpec {
+        value_optional: true,
+        ..value(names, argument, summary)
     }
 }
 
@@ -41,6 +56,7 @@ pub(crate) const fn hidden_flag(names: &'static str) -> OptionSpec {
     OptionSpec {
         names,
         value: None,
+        value_optional: false,
         summary: "",
         hidden: true,
     }
@@ -51,6 +67,7 @@ pub(crate) const fn hidden_value(names: &'static str) -> OptionSpec {
     OptionSpec {
         names,
         value: Some("value"),
+        value_optional: false,
         summary: "",
         hidden: true,
     }

@@ -1,4 +1,4 @@
-use super::{flag, hidden_value, value, CommandSpec, OptionSpec};
+use super::{flag, hidden_value, optional_value, value, CommandSpec, OptionSpec};
 use subc_core::setup::installation_use::OWN_APPS_OFFERED;
 use subc_core::stack::{RESTART_HELP, START_HELP, STOP_HELP};
 
@@ -63,7 +63,7 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
             flag("--list", "list computers with backups"),
             flag("--plan", "show what would come back without changing anything (needs --backup)"),
             flag("--stream", "with --plan: write JSON lines for an app"),
-            value("--status", "run", "show a restore without changing it; leave out the ID for the latest"),
+            optional_value("--status", "run", "show a restore without changing it; leave out the ID for the latest"),
             value("--continue", "run", "go on with a restore that stopped"),
             value("--stop", "run", "stop a restore where it can be continued or undone"),
             value("--undo", "run", "take a restore back"),

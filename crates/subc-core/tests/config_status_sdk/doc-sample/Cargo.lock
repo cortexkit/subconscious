@@ -505,7 +505,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.52.45"
+version = "0.52.51"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -514,7 +514,7 @@ dependencies = [
  "sha2",
  "subc-config",
  "subc-control",
- "subc-os 0.1.101",
+ "subc-os 0.1.105",
  "subc-protocol",
  "subc-transport",
  "tokio",
@@ -524,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "subc-config"
-version = "0.2.19"
+version = "0.2.21"
 dependencies = [
  "regex",
  "ryu",
@@ -536,7 +536,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.52.34"
+version = "0.52.42"
 dependencies = [
  "serde",
  "serde_json",
@@ -546,7 +546,7 @@ dependencies = [
 
 [[package]]
 name = "subc-jsonc"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "serde_json",
 ]
@@ -568,7 +568,7 @@ dependencies = [
 
 [[package]]
 name = "subc-os"
-version = "0.1.101"
+version = "0.1.105"
 dependencies = [
  "libc",
  "plist",
@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.40.27"
+version = "0.40.32"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-causes",
@@ -595,7 +595,7 @@ dependencies = [
 
 [[package]]
 name = "subc-transport"
-version = "0.20.5"
+version = "0.20.8"
 dependencies = [
  "getrandom 0.2.17",
  "hmac",
@@ -603,7 +603,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "subc-os 0.1.101",
+ "subc-os 0.1.105",
  "subc-protocol",
  "subtle",
  "tokio",

@@ -30,6 +30,10 @@ pub(super) struct Source {
     pub machine_id: Option<String>,
     #[serde(default)]
     pub this_computer: bool,
+    /// The computer was taken out of the backup, or was set up anew under another entry.
+    /// Its backups can still be restored; this tells two rows with the same name apart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
     pub newest: BackupHeader,
 }
 

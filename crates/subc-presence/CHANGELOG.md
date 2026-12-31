@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.20
+
+- Windows: after a "Verify it's you" question ran out or was answered on another device, CortexKit can ask the next one. Before, it asked nothing more until somebody closed the old window.
+
 ## 0.2.19
 
 - Linux without a desktop: the question in the terminal says how to say no, with Ctrl-C.

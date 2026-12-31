@@ -27,6 +27,11 @@ fn main() {
         std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
         return;
     }
+    if env::args_os().nth(1).is_some_and(|arg| arg == "--park") {
+        println!("parked");
+        std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
+        return;
+    }
     let home = env::var_os("HOME")
         .or_else(|| env::var_os("USERPROFILE"))
         .map(PathBuf::from);

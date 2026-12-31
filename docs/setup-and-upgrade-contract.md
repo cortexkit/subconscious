@@ -440,9 +440,13 @@ A new version of the app is a normal upgrade target on every system, but the upg
 
 [`ck app place-waiting`](ck-json.md#ckappplacev1) puts that version in place under the install lock. In this order it checks the archive against the release list in its record, asks the current release list whether it still admits the version, and takes the lock that Alfonso holds from its start to its end. If Alfonso has it, the version waits. The lock's file is `Alfonso/<bundle id>.lock` in `~/Library/Application Support` on macOS, `Alfonso\running.lock` in the roaming profile folder on Windows and `~/.config/Alfonso/running.lock` on Linux. If that folder is missing, Alfonso never ran here. If the file can't be used, for example because it is a link, the version waits as well (`app_state_unknown`). Alfonso's helper programs don't hold the lock, so the version also waits while a program runs from the app's folder; a copy in another folder doesn't count. Then it replaces the app in one install transaction and keeps the lock until that is finished or undone, so nobody can open an app that is half replaced. After an interruption at any point, the next `ck` leaves either the old app with its new version still waiting, or the new app, each complete. With `--wait` a process of its own does this for up to two minutes. It survives the end of the program that started it.
 
-`ck setup` and `ck upgrade` try to place a waiting version before they do anything else with the app, and `ck upgrade` tries again at its end. On Windows and Linux [`app.open`](control-plane.md#windows-and-linux-operator-apps) does the same before it starts the app. `setup/app-placement.json` holds the last result. `ck upgrade --undo` deletes a version that the undone update kept and that still waits. If an update brought nothing but the app, undo only deletes that version, and the next undo concerns the update before it. It doesn't put back an app that was already replaced. Removing the app deletes the waiting version and the last result.
+`ck setup` and `ck upgrade` try to place a waiting version before they do anything else with the app, and `ck upgrade` tries again at its end. On Windows and Linux [`app.open`](control-plane.md#windows-and-linux-operator-apps) does the same before it starts the app. Only the exact installed `alfonso-launcher.exe` on Windows or `alfonso-launcher` on Linux may still be running from the app's folder during placement, because it waits for `app.open` to finish. `setup/app-placement.json` holds the last result. `ck upgrade --undo` deletes a version that the undone update kept and that still waits. If an update brought nothing but the app, undo only deletes that version, and the next undo concerns the update before it. It doesn't put back an app that was already replaced. Removing the app deletes the waiting version and the last result.
 
-The Windows and Linux menu entries are named **Alfonso**. When the release ZIP includes `Alfonso.ico` (Windows) or `alfonso.png` (Linux), setup seeds the app's icon at `%LOCALAPPDATA%\Alfonso\app-icon.ico` or `$XDG_DATA_HOME/Alfonso/app-icon.png` (by default `~/.local/share/Alfonso/app-icon.png`). The app can replace that file without changing the entry. Setup and upgrade never overwrite an existing icon; if none is available, the entry works without a custom icon. Removing the entry also removes the icon file, but leaves logs and other app data in place.
+The Windows and Linux menu entries are named **Alfonso**. On Windows, setup seeds `%LOCALAPPDATA%\Alfonso\app-icon.ico` from `Alfonso.ico` in the release ZIP and leaves an existing icon alone.
+
+On Linux, the entry names `io.cortexkit.alfonso-desktop`. Setup seeds `$XDG_DATA_HOME/icons/hicolor/256x256/apps/io.cortexkit.alfonso-desktop.png` from `alfonso.png` in the release ZIP, or from the person's existing icon in `$XDG_DATA_HOME/Alfonso/app-icon.png` the first time. The default data home is `~/.local/share`. An update replaces the theme icon only if it still matches what setup wrote. Setup still seeds the older `Alfonso/app-icon.png` for older app versions and uses its path in the entry if the theme icon can't be used. If no icon is available, the entry works without a custom icon.
+
+Removing the entry also removes Alfonso's icon files, but leaves logs, other app data, and other apps' icons in place.
 
 A first install that placed the app keeps the verified download in `setup/first-app/<index_pair_sha256>/` in the data folder, as `app.zip` with a record `app.json`, both readable only by their owner. When the person presses Continue, [`ck app open alfonso-desktop --after-setup`](ck-json.md#ckappopen_after_setupv1) compares the installed app with it, opens the app and deletes the download. The check finds damage and mix-ups. It can't protect against a program that runs as the same person. Every later `ck setup`, `ck upgrade`, `ck upgrade --undo` and removal also deletes the download. A first install that the small Alfonso continues keeps a download that still fits the release list.
 
@@ -1235,6 +1239,15 @@ command can't know what the new version has done with the data. These rules foll
 A journal without `keep-new`, as an older `ck` wrote it, is recovered as before, and
 so is one of the service, of `ck` itself or of a setup: complete transactions are
 finished, others are undone.
+
+Before `ck upgrade` starts changing the installation, it tries to start a
+detached keeper. Once the update process ends, the keeper uses the same recovery
+rules to put CortexKit in order and get it running again. It does not continue
+the update or ask for approval. If another command still has the install lock
+after a short wait, or recovery needs a person, the keeper leaves recovery to
+that command or the next one. The run record still says the interrupted update
+needs to be started again to finish it. This keeper is for `ck upgrade` only;
+rerun `ck setup` to recover an interrupted Setup.
 
 Before anything changes, `ck` usually makes a checked SQLite backup of each
 database whose format will change. It stops the module before placing its new

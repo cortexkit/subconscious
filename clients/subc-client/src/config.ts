@@ -156,6 +156,11 @@ export interface ConfigLeftOut {
   warning?: boolean;
   /** A finished sentence for a person. */
   message: string;
+  /**
+   * What the person's own file has there, for a setting that this version doesn't
+   * know. Nobody has checked it, so don't log or show it.
+   */
+  value?: unknown;
 }
 
 export interface ConfigDeclaration {

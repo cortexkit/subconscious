@@ -29,7 +29,7 @@ use subc_presence::{LocalAuthenticationFailure, Outcome};
 use crate::machine::Held;
 use crate::setup::{
     self,
-    install_lock::{open_lock_file, read_regular, write_holder, InstallLock},
+    install_lock::{self, open_lock_file, read_regular, write_holder, InstallLock},
     runtime::{
         self, login_start, CommandRunner, RuntimePaths, RuntimePlatform, SystemCommandRunner,
     },
@@ -303,11 +303,14 @@ impl Stack {
 
     /// Revert uses this after confirming its own plan. Standalone mutations
     /// always use the presence-checked entry points instead.
+    ///
+    /// It waits like every other command, because the service's own
+    /// `ck upgrade --clean-up` can hold the install lock for a moment.
     pub fn lock(&self, command: &str) -> Result<LockedStack<'_>, String> {
         let installer = InstallLock::acquire_within(
             &self.root.join("installer-manifest.json"),
             command,
-            Duration::ZERO,
+            install_lock::WAIT,
         )?;
         let path = self.root.join("stack.lock");
         let note = self.root.join("stack.lock.holder");

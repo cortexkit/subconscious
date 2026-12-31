@@ -472,6 +472,36 @@ async fn restore_words_use_readable_sizes_and_singular_counts() {
     assert!(text.contains(", 120 MB\n"), "{text}");
 }
 
+#[test]
+fn the_list_tells_a_computer_that_was_removed_from_the_backup_apart() {
+    let listed = |this: bool, removed: Option<bool>| {
+        let mut value = selection_json();
+        value["name"] = json!("Study");
+        value["this_computer"] = json!(this);
+        if let Some(removed) = removed {
+            value["removed"] = json!(removed);
+        }
+        let source: Source = serde_json::from_value(value).unwrap();
+        let written = serde_json::to_value(&source).unwrap();
+        assert_eq!(written.get("removed").is_some(), removed == Some(true));
+        cli::list_text(&[source])
+    };
+    for (this, removed, name) in [
+        (false, None, "Study — "),
+        (false, Some(false), "Study — "),
+        (false, Some(true), "Study (removed from the backup) — "),
+        (true, None, "Study (this computer) — "),
+        (
+            true,
+            Some(true),
+            "Study (this computer, removed from the backup) — ",
+        ),
+    ] {
+        let text = listed(this, removed);
+        assert!(text.contains(&format!("\n{name}")), "{text}");
+    }
+}
+
 #[tokio::test]
 async fn restore_plan_reports_the_disk_shortfall() {
     let (source, inventory) = inputs();

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.84.3
+
+- When Settings protection refuses an unsigned program on a Mac, the message shows how to sign it and names the file.
+- A module gets the value of a line in the person's own settings file that it doesn't know (`left_out[].value` in its own view), so it can go on with a setting that it renamed.
+- On Windows, a "Verify it's you" question that ran out no longer keeps the service from asking the next one.
+
 ## 0.84.2
 
 - A module that starts with a replacement program no longer inherits the old program's crashes or restart-loop warning.

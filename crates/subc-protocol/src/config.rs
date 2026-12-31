@@ -272,6 +272,22 @@ pub struct ConfigLeftOut {
     pub warning: bool,
     /// A finished sentence for a person.
     pub message: String,
+    /// What the person's own settings file has at `path`, for a setting that
+    /// this version of the module doesn't know. A module that renamed a setting
+    /// can go on with the value of the old name. Missing when it's large.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<LeftOutValue>,
+}
+
+/// A value from a settings file that nobody has checked. It may be something
+/// private that was written into the wrong line, so `Debug` doesn't show it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct LeftOutValue(pub serde_json::Value);
+impl std::fmt::Debug for LeftOutValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LeftOutValue(..)")
+    }
 }
 impl ConfigLeftOut {
     pub fn new(
@@ -286,6 +302,7 @@ impl ConfigLeftOut {
             code: code.into(),
             warning: false,
             message: message.into(),
+            value: None,
         }
     }
 }

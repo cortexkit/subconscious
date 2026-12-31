@@ -312,7 +312,7 @@ fn pick(sources: &[backup::Source]) -> Result<&backup::Source, Refusal> {
         crate::cli_output::println!(
             "  {}. {} — {}",
             index + 1,
-            one_line(&source.name),
+            source_name(source),
             date(source.newest.made_at_ms)
         );
     }
@@ -372,6 +372,17 @@ pub(super) fn date(ms: u64) -> String {
         )
 }
 
+/// The name with what tells this row from another one with the same name.
+fn source_name(source: &backup::Source) -> String {
+    let name = one_line(&source.name);
+    match (source.this_computer, source.removed) {
+        (false, false) => name,
+        (true, false) => format!("{name} (this computer)"),
+        (false, true) => format!("{name} (removed from the backup)"),
+        (true, true) => format!("{name} (this computer, removed from the backup)"),
+    }
+}
+
 pub(super) fn list_text(sources: &[backup::Source]) -> String {
     if sources.is_empty() {
         return "There are no backups in this account.\n".into();
@@ -382,16 +393,10 @@ pub(super) fn list_text(sources: &[backup::Source]) -> String {
             || "size unknown".into(),
             crate::setup::presentation::rough_size,
         );
-        let this = if source.this_computer {
-            " (this computer)"
-        } else {
-            ""
-        };
         let _ = writeln!(
             text,
-            "{}{} — {}, {size}\n  Backup: {}",
-            one_line(&source.name),
-            this,
+            "{} — {}, {size}\n  Backup: {}",
+            source_name(source),
             date(source.newest.made_at_ms),
             one_line(&source.newest.manifest_id)
         );

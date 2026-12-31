@@ -428,6 +428,11 @@ pub fn discover_cli_upgrade(
                 super::first_app::discard_for_run(&root, run)?;
             }
         }
+        // On Windows, an update can't delete the `ck.exe` that runs it. The next
+        // one does. What still can't go is no reason to refuse an update.
+        if let Err(error) = super::install_journal::sweep_retired(&manifest) {
+            super::messages::log_only(error);
+        }
         if super::install_journal::Journal::exists(&manifest)? {
             if let Some(finished) = recover_upgrade_with_control(
                 executable,
@@ -450,13 +455,7 @@ pub fn discover_cli_upgrade(
         use super::install_journal::{retired, Journal, Status};
         let manifest = current_manifest()?;
         match Journal::status(&manifest)? {
-            Some(Status::Retired) => upgrade_line(
-                json,
-                &format!(
-                    "Completed install transactions still have leftovers listed in {}.",
-                    retired::path(&manifest).display()
-                ),
-            ),
+            Some(Status::Retired) => super::messages::log_only(retired::notice(&manifest)),
             Some(Status::Open | Status::NeedsCleanup) => {
                 upgrade_line(json, &unfinished_install(&manifest))
             }
@@ -471,6 +470,17 @@ pub fn discover_cli_upgrade(
         recovered,
         completed,
     })
+}
+
+/// Completed installer work that still awaits automatic cleanup.
+#[doc(hidden)]
+pub fn upgrade_retired_notice() -> Option<String> {
+    use super::install_journal::{retired, Journal, Status};
+    let manifest = current_manifest().ok()?;
+    match Journal::status(&manifest).ok()? {
+        Some(Status::Retired) => Some(retired::notice(&manifest)),
+        _ => None,
+    }
 }
 
 /// Takes the install lock for the current install root, for an applying
@@ -552,7 +562,7 @@ impl Recovered {
     }
 }
 
-fn recover_upgrade_with_control(
+pub(super) fn recover_upgrade_with_control(
     executable: &Path,
     connection: impl FnOnce() -> Option<PathBuf>,
     authorization: Option<(super::protected::Decision, super::ModuleControl)>,
@@ -603,6 +613,17 @@ pub fn current_install() -> Option<PathBuf> {
     load_current_inventory_root()
         .ok()
         .filter(|root| root.join("installer-manifest.json").is_file())
+}
+
+/// Find the install's own `ck`, even if recovery has yet to put it back.
+pub(super) fn installed_ck(root: &Path) -> Result<Option<PathBuf>, String> {
+    let inventory = Inventory::read(
+        root.join("installer-manifest.json"),
+        &super::model::PlatformObservation::current().to_string(),
+    )?;
+    Ok(components::ck_candidates(root)
+        .into_iter()
+        .find(|path| super::ckni::ck_is_owned(path, &inventory)))
 }
 
 pub(super) fn current_manifest() -> Result<PathBuf, String> {
@@ -747,9 +768,17 @@ pub(super) fn ownership_outcomes(
             }
         }
         if !unowned.is_empty() {
-            outcomes.push(super::PlanOutcome::Refusal {
-                reason: super::text::upgrade_unowned_binaries_refusal(&unowned),
-            });
+            // The installer puts `ck` in one of two folders, and Setup records it in the
+            // inventory near its end. Without that record, Setup was ended before. It never
+            // records a copy in another folder, so running it again wouldn't help there.
+            let reason = if unowned.iter().any(|path| path != executable) {
+                super::text::upgrade_unowned_binaries_refusal(&unowned)
+            } else if installers_place(executable, binary_home) {
+                super::text::UPGRADE_BEFORE_SETUP_ENDED.into()
+            } else {
+                super::text::upgrade_without_an_installed_ck(executable)
+            };
+            outcomes.push(super::PlanOutcome::Refusal { reason });
         } else if discovered.is_empty() {
             outcomes.push(super::PlanOutcome::Refusal {
                 reason: super::text::upgrade_nothing_managed_refusal(),
@@ -757,6 +786,12 @@ pub(super) fn ownership_outcomes(
         }
     }
     outcomes
+}
+
+fn installers_place(executable: &Path, binary_home: &Path) -> bool {
+    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let folder = executable.parent().map(real);
+    folder == Some(real(binary_home)) || folder == Some(real(&binary_home.with_file_name("cmd")))
 }
 
 const APP_CHANGED: &str = "Alfonso was changed outside CortexKit, so it isn't updated.";
@@ -2899,6 +2934,10 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             Ok(())
         };
         let result = ready.and_then(|()| self.journal_place(target, &destination, &prepared));
+        #[cfg(feature = "test-support")]
+        if result.is_ok() && target.module_id().is_some() {
+            super::install_journal::crash_hook("upgrade-module-placed");
+        }
         prepared.cleanup();
         result
     }

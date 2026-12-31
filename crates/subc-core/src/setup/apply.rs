@@ -520,10 +520,7 @@ impl SetupBackend {
                     ))
                 }
                 Some(super::install_journal::Status::Retired) => {
-                    super::presentation::important(format!(
-                        "Completed install transactions still have leftovers listed in {}.",
-                        super::install_journal::retired::path(&manifest).display()
-                    ))
+                    super::messages::log_only(super::install_journal::retired::notice(&manifest))
                 }
                 None => {}
             }

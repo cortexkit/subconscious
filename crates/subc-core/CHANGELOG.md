@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.25.70
+
+- On Linux, the color that you pick for Alfonso's icon also shows in the dock, the next time you open Alfonso.
+- In test builds that offer `ck restore`: the list of backups says which computer was removed from the backup.
+- If `ck upgrade` only refreshes the release list, it no longer records an update. You can still undo the previous update.
+- On a Mac, `ck` shows how to sign a module's unsigned program when Settings protection stops it from starting.
+- When you run Setup again on a computer that is already joined to others, it no longer asks whether this is your first computer.
+- `ck doctor` asks every part how it is right now. A part that got into trouble shortly after its start was still counted as fine for up to half a minute.
+- `ck upgrade --undo` and the `ck stack` commands wait when CortexKit is just clearing away old copies. They used to refuse at once, naming a command that nobody had typed.
+- On Windows, `ck upgrade` deletes the old `ck.exe` that the update before had to leave behind. Until now each one stayed, about 50 MB per update, and `ck upgrade --check` spoke of leftovers.
+- If you stopped Setup before it was finished, `ck upgrade` tells you to run Setup. It used to ask you to move `ck` away.
+- If you run a downloaded copy of `ck` and the command itself isn't installed, `ck upgrade` and `ck doctor` show the command that installs it.
+- On Windows, a "Verify it's you" question that ran out, or that you answered on another device, no longer keeps CortexKit from asking the next one.
+- Taking an update back shows its count of files on one line. It used to print a line for each file.
+- If you close the window during `ck upgrade`, CortexKit puts the interrupted change in order and runs again without finishing the update for you.
+- On Windows and Linux, opening Alfonso from the menu installs a waiting version before starting the app, even if the computer shut down with Alfonso open.
+- `ck upgrade --check` and `ck upgrade` say when a new Alfonso is ready and will be installed as soon as you close it.
+
 ## 0.25.69
 
 - When an update repairs a part that kept crashing, `ck` says so. It used to call the part failing for up to fifteen minutes more, and asked you to run Setup again for the Message Bus after a repaired Credential Vault.

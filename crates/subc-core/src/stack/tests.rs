@@ -130,6 +130,24 @@ fn stack_accepts_setup_definition_on_each_platform() {
 }
 
 #[test]
+fn a_command_waits_for_a_clean_up_that_the_service_runs() {
+    let fixture = Fixture::new(PLATFORMS[0]);
+    let clean_up = InstallLock::acquire_within(
+        &fixture.stack.root.join("installer-manifest.json"),
+        "ck upgrade --clean-up",
+        Duration::ZERO,
+    )
+    .unwrap();
+    std::thread::scope(|threads| {
+        threads.spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(clean_up);
+        });
+        fixture.lock("ck upgrade --undo");
+    });
+}
+
+#[test]
 fn stack_accepts_custom_launch_agent_in_xml_and_binary() {
     let fixture = Fixture::new(Macos);
     let paths = &fixture.stack.paths;

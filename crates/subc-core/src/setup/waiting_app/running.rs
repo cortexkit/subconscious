@@ -44,8 +44,8 @@ impl From<Refused> for StillWaiting {
     }
 }
 
-/// Whether a program still runs from the app's folder. If the system can't say,
-/// the answer is yes: files are replaced only when nothing uses them.
+/// Whether a program other than the menu launcher still runs from the app's
+/// folder. If the system can't list processes, assume a helper is still using it.
 fn helper_runs(place: &Place) -> bool {
     match subc_os::running_programs() {
         Ok(programs) => any_runs(&programs, &real(place.folder())),
@@ -63,11 +63,15 @@ fn real(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_owned())
 }
 
-/// A program counts by its path, so a copy in another folder doesn't. Without a
-/// path it counts by its name.
+/// The launcher waits for placement when it asks the service to open Alfonso.
+/// Ignore only its exact installed path; a name alone doesn't prove it's safe.
 pub(super) fn any_runs(programs: &[RunningProgram], folder: &Path) -> bool {
+    let launcher = desktop::LAUNCHER.map(|name| folder.join(name));
     programs.iter().any(|program| match &program.path {
-        Some(path) => real(path).starts_with(folder),
+        Some(path) => {
+            let path = real(path);
+            path.starts_with(folder) && launcher.as_ref() != Some(&path)
+        }
         None => desktop::helper_names().any(|name| program.is_named(name)),
     })
 }

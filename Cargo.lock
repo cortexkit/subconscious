@@ -4238,7 +4238,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.52.49"
+version = "0.52.50"
 dependencies = [
  "async-trait",
  "cortexkit-paths",
@@ -4275,7 +4275,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.52.41"
+version = "0.52.42"
 dependencies = [
  "serde",
  "serde_json",
@@ -4286,7 +4286,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.25.69"
+version = "0.25.70"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4336,7 +4336,7 @@ dependencies = [
  "subc-jobobject",
  "subc-jsonc",
  "subc-os",
- "subc-presence 0.2.19",
+ "subc-presence 0.2.20",
  "subc-protocol",
  "subc-transport",
  "subc-uptime",
@@ -4354,7 +4354,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.84.2"
+version = "0.84.3"
 dependencies = [
  "async-io",
  "async-trait",
@@ -4394,7 +4394,7 @@ dependencies = [
  "subc-jobobject",
  "subc-jsonc",
  "subc-os",
- "subc-presence 0.2.19",
+ "subc-presence 0.2.20",
  "subc-protocol",
  "subc-transport",
  "subc-uptime",
@@ -4500,7 +4500,7 @@ dependencies = [
 
 [[package]]
 name = "subc-presence"
-version = "0.2.19"
+version = "0.2.20"
 dependencies = [
  "block2",
  "objc2",
@@ -4517,7 +4517,7 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.40.31"
+version = "0.40.32"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-causes",

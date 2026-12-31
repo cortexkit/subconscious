@@ -3,7 +3,10 @@
 
 use std::io::{self, IsTerminal as _, Write};
 
-use subc_core::setup::{presentation::rough_size, BackupProgress};
+use subc_core::{
+    setup::{presentation::rough_size, BackupProgress},
+    window::UndoStep,
+};
 
 /// One line that is written over again, or only its first form where stdout
 /// isn't a terminal.
@@ -147,6 +150,47 @@ impl Drop for Backup {
     }
 }
 
+/// The steps of an undo at a terminal. The count of files is one line that is
+/// written over again.
+pub(super) struct Steps<W: Write> {
+    out: W,
+    shown: String,
+}
+
+impl<W: Write> Steps<W> {
+    pub(super) fn new(out: W) -> Self {
+        Self {
+            out,
+            shown: String::new(),
+        }
+    }
+
+    pub(super) fn show(&mut self, step: UndoStep) {
+        let line = match step {
+            UndoStep::Restoring { current, total } => {
+                let text =
+                    format!("Putting the earlier versions and files back ({current} of {total}).");
+                overwrite(&mut self.out, &mut self.shown, text);
+                return;
+            }
+            UndoStep::Stopping => "Stopping CortexKit.",
+            UndoStep::Starting => "Starting CortexKit.",
+            UndoStep::HandingBack => "Handing CortexKit back to the earlier version.",
+            UndoStep::WaitingForHealth => "Waiting for CortexKit's parts to be healthy.",
+            _ => return,
+        };
+        self.end();
+        let _ = writeln!(self.out, "{line}");
+    }
+
+    pub(super) fn end(&mut self) {
+        if !self.shown.is_empty() {
+            let _ = writeln!(self.out);
+            self.shown.clear();
+        }
+    }
+}
+
 fn overwrite(out: &mut impl Write, shown: &mut String, text: String) {
     if text == *shown {
         return;
@@ -222,6 +266,22 @@ mod tests {
         assert!(said(true).ends_with(
             "10 MB of 34 MB.\nThe download stands still. Trying again.\nDownloading: 11 MB of 34 MB.\n"
         ));
+    }
+
+    #[test]
+    fn an_undo_counts_its_files_on_one_line() {
+        let mut out = Vec::new();
+        let mut steps = Steps::new(&mut out);
+        steps.show(UndoStep::Stopping);
+        for current in 1..=3 {
+            steps.show(UndoStep::Restoring { current, total: 3 });
+        }
+        steps.show(UndoStep::Starting);
+        steps.end();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "Stopping CortexKit.\nPutting the earlier versions and files back (1 of 3).\rPutting the earlier versions and files back (2 of 3).\rPutting the earlier versions and files back (3 of 3).\nStarting CortexKit.\n"
+        );
     }
 
     #[test]

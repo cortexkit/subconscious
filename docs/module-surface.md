@@ -102,11 +102,14 @@ unknown; they still refuse other mistakes. The
 [rules](control-plane.md#module-settings) are in the control plane's reference.
 `effective` is then the merged result without them, and the view has:
 
-- `left_out`: one row for each piece, `{path, layer, code, warning?, message}`.
+- `left_out`: one row for each piece, `{path, layer, code, warning?, message, value?}`.
   `path` is a JSON pointer into the file, `code` is `unknown`, `invalid`,
   `not_allowed` or `waiting`, and `message` is a finished sentence. With
   `warning: true` the piece holds a limit that doesn't count here. A reader that
-  doesn't know a code shows the sentence.
+  doesn't know a code shows the sentence. `value` is there for an `unknown` line of
+  the person's own file, up to 4 KiB: a module that renamed a setting can go on with
+  what the old name says. Nobody has checked it, so never write it to a log or show
+  it. People and other programs never get it. Services before 0.25.70 don't send it.
 - `more_left_out`: how many more pieces there are than rows.
 
 When one of the two is present, an affected layer in `layers` isn't the file on

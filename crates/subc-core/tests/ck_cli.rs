@@ -6664,6 +6664,25 @@ fn upgrade_index(
 fn upgrade_runs_message_maintenance_while_check_only_reports_binary_currency() {
     let fixture = UpgradeFixture::new("ck-upgrade-current");
     let data = fixture.home.join(".local/share/cortexkit");
+    let retired = data.join("installer.retired");
+    subc_os::create_private_directory_exclusive(&retired).unwrap();
+    let left_behind = retired.join("1-1.journal");
+    fs::write(
+        &left_behind,
+        r#"{"record":"begin","version":1,"id":"1-1"}
+{"record":"undo","phase":"quiesce"}
+{"record":"undo","phase":"restore"}
+{"record":"undo","phase":"reactivate"}
+{"record":"close","outcome":"undone"}
+"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(
+        &left_behind,
+        std::os::unix::fs::PermissionsExt::from_mode(0o600),
+    )
+    .unwrap();
     let config = fixture.home.join(".config/cortexkit/subc.jsonc");
     fs::remove_file(data.join("nats/server.conf")).unwrap();
     let index = serve_signed_index(current_upgrade_index);
@@ -6711,6 +6730,7 @@ fn upgrade_runs_message_maintenance_while_check_only_reports_binary_currency() {
             data.join("nats/server.conf").exists(),
             !args.contains(&"--check")
         );
+        assert_eq!(left_behind.exists(), args.contains(&"--check"));
     }
     let (_, after) = subc_jsonc::read_document(&config).unwrap();
     assert_eq!(
@@ -7223,8 +7243,8 @@ fn upgrade_leaves_a_reserved_ckbus_placeholder_alone_with_its_fix() {
 }
 
 // These byte pins protect redirected output as the terminal UI evolves. The
-// index offers and installed versions are fixed; timestamps and URLs never
-// enter these outputs, so no clock or path is masked.
+// index offers and installed versions are fixed. Only the test's temporary
+// directory for retired journals is masked.
 #[test]
 #[cfg(target_os = "linux")]
 fn upgrade_check_piped_pins() {
@@ -7241,6 +7261,15 @@ fn upgrade_check_piped_pins() {
         ),
     ] {
         let fixture = UpgradeFixture::new("upgrade-check-pin");
+        // A read-only check lists retired entries without opening them. The
+        // Windows launcher test also exercises cleanup of a real journal.
+        let retired = fixture
+            .home
+            .join(".local/share/cortexkit/installer.retired");
+        if !available {
+            subc_os::create_private_directory_exclusive(&retired).unwrap();
+            fs::write(retired.join("check-only.journal"), []).unwrap();
+        }
         let index = serve_signed_index(|base| {
             upgrade_index(
                 base,
@@ -7256,8 +7285,14 @@ fn upgrade_check_piped_pins() {
             (&["upgrade", "--check"][..], plain),
             (&["upgrade", "--check", "--verbose"][..], verbose),
         ] {
-            let output = fixture.command(&index, args).output().unwrap();
+            let mut output = fixture.command(&index, args).output().unwrap();
+            output.stdout = text(&output.stdout)
+                .replace(&retired.display().to_string(), "<retired>")
+                .into_bytes();
             assert_piped_upgrade_pin(&output, pin);
+        }
+        if !available {
+            assert!(retired.join("check-only.journal").is_file());
         }
         assert_eq!(*index.requests.lock().unwrap(), ["/index.json"; 2]);
     }
@@ -7480,27 +7515,42 @@ fn upgrade_mixed_ownership_refuses_before_checking_or_changing_binaries() {
 
 #[test]
 #[cfg(target_os = "linux")]
-fn upgrade_refuses_an_unowned_running_cli_even_when_other_binaries_are_managed() {
+fn upgrade_tells_a_ck_that_was_never_noted_what_to_do() {
     let fixture = UpgradeFixture::new("upgrade-unowned-running-cli");
-    let inventory = fixture
-        .home
-        .join(".local/share/cortexkit/installer-manifest.json");
+    let root = fixture.home.join(".local/share/cortexkit");
+    let inventory = root.join("installer-manifest.json");
     let mut document: Value = serde_json::from_slice(&fs::read(&inventory).unwrap()).unwrap();
-    let cli = document["mutations"].as_array_mut().unwrap().remove(0)["path"]
+    let copy = document["mutations"].as_array_mut().unwrap().remove(0)["path"]
         .as_str()
         .unwrap()
         .to_string();
     fs::write(&inventory, serde_json::to_vec(&document).unwrap()).unwrap();
     let before = fs::read(&inventory).unwrap();
     let index = serve_signed_index(|base| core_release_index(base, "0.17.9"));
-    let output = fixture
-        .command(&index, &["upgrade", "--check"])
-        .output()
-        .unwrap();
-    assert_exit(&output, 1);
-    assert!(output.stderr.is_empty());
-    assert_eq!(text(&output.stdout), format!("ck upgrade manages only what ck setup installed. ck setup did not install these, so ck upgrade won't replace them:\n  {cli}\nMove them aside and run ck setup again. Nothing was changed.\n"));
-    assert_eq!(fs::read(&inventory).unwrap(), before);
+    fs::create_dir_all(root.join("cmd")).unwrap();
+    let placed = root.join("cmd/ck");
+    fs::copy(&copy, &placed).unwrap();
+    for (program, expected) in [
+        (Path::new(&copy), format!("You started a copy of ck: {copy}. The ck command itself isn't installed on this computer. Install it with:\n  curl -fsSL https://cortexkit.io/install | bash\nNothing was changed.\n")),
+        // Where the installer puts it: Setup was stopped before it noted the program.
+        (placed.as_path(), "Setup isn't finished on this computer. Run ck setup first, then ck upgrade. Nothing was changed.\n".into()),
+    ] {
+        // The same command as the fixture's, from another file.
+        let usual = fixture.command(&index, &["upgrade", "--check"]);
+        let mut command = Command::new(program);
+        command.args(usual.get_args());
+        for (name, value) in usual.get_envs() {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        let output = command.output().unwrap();
+        assert_exit(&output, 1);
+        assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+        assert_eq!(text(&output.stdout), expected);
+        assert_eq!(fs::read(&inventory).unwrap(), before);
+    }
     assert!(index.requests.lock().unwrap().is_empty());
 }
 

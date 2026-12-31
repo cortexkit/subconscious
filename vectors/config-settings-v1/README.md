@@ -406,7 +406,7 @@ UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- \
   project_settings_status_reports_fresh_file_errors_without_owner_lock \
   project_settings_status_attributes_forbidden_workspace_field \
   left_out_lines_are_named_by_show_and_status_with_a_warning_for_a_limit \
-  left_out_an_unknown_user_setting_does_not_stop_delivery_and_is_named_without_its_value \
+  left_out_only_the_module_gets_the_value_of_an_unknown_user_setting \
   left_out_an_unknown_workspace_setting_is_named_once_with_the_workspace_id \
   --test-threads=1
 ```

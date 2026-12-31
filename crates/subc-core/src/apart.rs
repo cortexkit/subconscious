@@ -178,13 +178,33 @@ impl Request {
 
     /// Take the request, if it still waits, and return its note.
     pub(crate) fn take<N: DeserializeOwned>(&self) -> Option<N> {
+        self.claim().map(|asked: Asked<N>| asked.note)
+    }
+
+    /// Take a request made by an installer, but don't return it for work until
+    /// the exact process that made it is gone. If that process removed the
+    /// request before, it ended by itself and there is nothing to do.
+    pub(crate) fn take_after_asker<N: DeserializeOwned>(&self) -> Option<N> {
+        let asked = self.claim::<N>()?;
+        let known = asked.asker.pid != 0 && asked.asker.start.is_some_and(|start| start != 0);
+        if known {
+            while !asked.asker.ended() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        let wanted = self.file(TAKEN).exists();
+        self.remove();
+        (known && wanted).then_some(asked.note)
+    }
+
+    fn claim<N: DeserializeOwned>(&self) -> Option<Asked<N>> {
         fs::rename(self.file(REQUESTED), self.file(TAKEN)).ok()?;
         let asked = self.asked::<N>();
         if asked.is_none() {
             // Whoever asked finds that the work ended before it began.
             self.remove();
         }
-        asked.map(|asked| asked.note)
+        asked
     }
 
     fn asked<N: DeserializeOwned>(&self) -> Option<Asked<N>> {
@@ -220,7 +240,7 @@ impl Request {
         false
     }
 
-    fn remove(&self) {
+    pub(crate) fn remove(&self) {
         for state in [REQUESTED, TAKEN, ANSWER, STEP] {
             let _ = fs::remove_file(self.file(state));
         }

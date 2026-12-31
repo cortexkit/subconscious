@@ -183,7 +183,7 @@ pub(crate) struct Binary {
 
 impl Binary {
     pub(super) fn ck(root: &Path, sign: bool) -> Self {
-        let [path, legacy_path] = ck_candidates(root);
+        let [path, legacy_path] = crate::setup::ck_candidates(root);
         Self {
             name: "ck",
             signature: sign.then(|| path.clone()),
@@ -202,13 +202,6 @@ impl Binary {
         }
         Ok(None)
     }
-}
-
-fn ck_candidates(root: &Path) -> [PathBuf; 2] {
-    // The installer (scripts/install/install.sh and setup/install_journal/bootstrap.rs)
-    // places ck in cmd; setup/apply.rs also recognizes the older bin placement.
-    let name = format!("ck{}", std::env::consts::EXE_SUFFIX);
-    [root.join("cmd").join(&name), root.join("bin").join(&name)]
 }
 
 pub(super) fn install(

@@ -335,6 +335,12 @@ fn hello_outcome(result: UserConsentVerificationResult) -> Outcome {
     }
 }
 
+fn ended(operation: &IAsyncOperation<UserConsentVerificationResult>) -> bool {
+    operation
+        .Status()
+        .is_ok_and(|status| status != AsyncStatus::Started)
+}
+
 #[allow(unsafe_code)]
 fn hello(text: &str, state: &Mutex<State>, before_prompt: BeforePrompt<'_>) -> Outcome {
     let Ok(interop) = factory::<UserConsentVerifier, IUserConsentVerifierInterop>() else {
@@ -374,17 +380,26 @@ fn hello(text: &str, state: &Mutex<State>, before_prompt: BeforePrompt<'_>) -> O
         // A failed callback registration does not prove that the dialog ended.
         // Wait for the actual operation to stop; an unqueryable operation stays
         // stuck rather than releasing the daemon's slot on a guess.
-        while !operation
-            .Status()
-            .is_ok_and(|status| status != AsyncStatus::Started)
-        {
+        while !ended(&operation) {
             thread::sleep(Duration::from_millis(10));
         }
-    } else if receiver.recv().is_err() {
-        return Outcome::ProviderError;
+    } else {
+        // Windows doesn't call back when a question is withdrawn. The operation
+        // itself says that it ended, so look at it, too. Without that, no other
+        // question could be asked until somebody closed the old window.
+        //
+        // That window belongs to a system program and stays open; nothing that runs
+        // as the person can close it. What they still enter there reaches nobody.
+        // The next question opens in front of it.
+        loop {
+            match receiver.recv_timeout(Duration::from_millis(100)) {
+                Ok(()) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) if ended(&operation) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Outcome::ProviderError,
+            }
+        }
     }
-    // Do not return merely because withdraw was called. The daemon's global
-    // prompt slot must stay occupied until Windows actually ends the operation.
     let result = operation
         .GetResults()
         .map(hello_outcome)

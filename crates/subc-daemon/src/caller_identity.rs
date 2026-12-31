@@ -202,7 +202,17 @@ mod tests {
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        let seen = DiagnosticProcess::capture(child.id()).executable();
+        // For a moment, the system can still name the program that started it.
+        let own = std::env::current_exe().unwrap().canonicalize().unwrap();
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let seen = loop {
+            let seen = DiagnosticProcess::capture(child.id()).executable();
+            let started = seen.as_ref().and_then(|path| path.canonicalize().ok());
+            if started.is_some_and(|path| path != own) || std::time::Instant::now() > end {
+                break seen;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
         drop(child.stdin.take());
         child.wait().unwrap();
 

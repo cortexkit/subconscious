@@ -5,7 +5,9 @@
 use serde_json::Value;
 use subc_config::{Layer, Misfit, MisfitKind, ProjectFit, RefusalRule};
 use subc_control::config::{setting_note_codes, ConfigSettingNote};
-use subc_protocol::config::{left_out_codes as codes, ConfigLayer, ConfigLeftOut, ConfigView};
+use subc_protocol::config::{
+    left_out_codes as codes, ConfigLayer, ConfigLeftOut, ConfigView, LeftOutValue,
+};
 
 /// `config.show` names every piece that the check itself names.
 pub(super) const MOST_SHOWN: usize = subc_config::MOST_NAMED_MISFITS;
@@ -57,6 +59,30 @@ pub(super) fn append_live_user_notes(
                     existing.push(note);
                 }
             }
+        }
+    }
+}
+
+/// A longer value isn't an old name of an ordinary setting.
+const LONGEST_VALUE: usize = 4096;
+
+/// Tell the module itself what the person's file has in the lines that it
+/// doesn't know. Only this file, because a project's line isn't the person's
+/// choice; and only the module's own view, never what people or other programs read.
+pub(super) fn add_user_values(view: &mut ConfigView) {
+    let Some(document) = super::fleet::layers::user_layer(view)
+        .and_then(|file| file.bytes.as_deref())
+        .and_then(|bytes| super::capture::parse_layer(bytes).ok())
+    else {
+        return;
+    };
+    for row in &mut view.left_out {
+        if row.layer == ConfigLayer::User && row.code == codes::UNKNOWN {
+            row.value = document
+                .pointer(&row.path)
+                .filter(|value| value.to_string().len() <= LONGEST_VALUE)
+                .cloned()
+                .map(LeftOutValue);
         }
     }
 }

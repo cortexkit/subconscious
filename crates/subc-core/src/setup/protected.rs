@@ -123,6 +123,10 @@ impl Decision {
             && (self.stopped_by_person != Some(false) || self.login_start != login_start::State::On)
     }
 
+    pub(super) fn is_running(self) -> bool {
+        self.running
+    }
+
     pub(super) fn lifecycle(self) -> Lifecycle {
         if self.person_stopped() {
             Lifecycle::LeaveStopped(self.login_start)

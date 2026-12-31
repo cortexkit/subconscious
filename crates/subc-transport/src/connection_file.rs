@@ -630,15 +630,16 @@ fn candidates_and_data_homes(
     #[cfg(not(target_os = "linux"))]
     let usual_runtime: Option<PathBuf> = None;
     let temp_dir = env::temp_dir();
+    let mut temp_dirs = vec![temp_dir.as_path()];
+    if cfg!(windows) {
+        temp_dirs.extend(above_session_temp(&temp_dir));
+    }
     let candidates = ordered_candidates(
         explicit,
         env_named,
         runtime_dir.as_deref(),
         &data_paths,
-        &temp_dir,
-        cfg!(windows)
-            .then(|| above_session_temp(&temp_dir))
-            .flatten(),
+        &temp_dirs,
         user_connection_token,
         usual_runtime.as_deref(),
     );
@@ -673,8 +674,7 @@ fn ordered_candidates(
     env_named: Option<&OsStr>,
     runtime_dir: Option<&OsStr>,
     data_paths: &[PathBuf],
-    temp_dir: &Path,
-    above_temp: Option<&Path>,
+    temp_dirs: &[&Path],
     temp_token: impl FnOnce() -> String,
     usual_runtime: Option<&Path>,
 ) -> Vec<PathBuf> {
@@ -712,7 +712,7 @@ fn ordered_candidates(
         push_unique(&mut candidates, path.clone());
     }
     let temp_name = format!("subc-{}.connection.json", temp_token());
-    for dir in [temp_dir].into_iter().chain(above_temp) {
+    for dir in temp_dirs {
         push_unique(&mut candidates, dir.join(&temp_name));
     }
     if let Some(dir) = usual_runtime.filter(|_| runtime_dir.is_none()) {
@@ -734,8 +734,7 @@ fn discovery_candidates_with_environment(
         env_named,
         runtime_dir,
         data_paths,
-        temp_dir,
-        None,
+        &[temp_dir],
         user_connection_token,
         None,
     )
@@ -1089,15 +1088,16 @@ mod discovery_vectors {
                     case.account.uid.unwrap().to_string()
                 }
             };
+            let mut temp_dirs = vec![case.temp_dir.as_path()];
+            if windows {
+                temp_dirs.extend(above_session_temp(&case.temp_dir));
+            }
             let actual = ordered_candidates(
                 case.explicit_path.as_deref(),
                 value("SUBC_CONNECTION_FILE"),
                 value("XDG_RUNTIME_DIR"),
                 &data_homes.ordered(),
-                &case.temp_dir,
-                windows
-                    .then(|| above_session_temp(&case.temp_dir))
-                    .flatten(),
+                &temp_dirs,
                 token,
                 usual_runtime.as_deref(),
             );

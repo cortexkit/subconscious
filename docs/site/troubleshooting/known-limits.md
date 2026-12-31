@@ -54,8 +54,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A reply that costs more than expected.** If one reply costs more than the Spending Tracker expected, it can let the next steps start although they go over your limit. That can be more than one step in a row. The Tracker still records what each step really cost.
 
-**A question at a spending limit for a model that has just lost its price.** If a chat waits for your answer at a limit, and the model's price disappears from the model list before the chat is opened again, the question can count the step as free. The Fonso then goes on, although the step costs money, and also after a "Don't allow". This needs both things at once, and we haven't seen it cost anybody money. A repaired Model Runner is on its way.
-
 **"Ask me first" at a spending limit.** "Allow once" lets the Fonso take exactly one more step, which is one reply of the model. For the next step it asks again. If it should finish a longer piece of work, raise the limit on the Budgets page instead.
 
 **A limit for one Fonso or one project doesn't stop everything.** Some work that a Fonso causes doesn't name the Fonso when CortexKit checks your limits: the summaries of its chats, lookups that its coding workers start, comment reviews and Athena's reviews. Nightly tasks and summaries can miss a project's limit, too. Paid work can then go ahead after the limit is reached. In our test, the summary still counted toward the Fonso's spending. The overall limit stopped a new summary while the Spending Tracker was running, but not when it was stopped. So if you set limits, set an overall one, too, and keep the Spending Tracker running.
@@ -162,7 +160,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Switching a Fonso to another harness.** A Fonso can change from OpenCode to Claude Code and back, from either of them to Antigravity, and from OpenCode to Model Runner. There's no way back from Antigravity or Model Runner yet. All other changes, such as to or from Pi, aren't possible yet: CortexKit refuses them, and nothing is lost. Choose the harness when you hire the Fonso.
 
-**A Fonso on OpenCode can't be moved to Model Runner.** The move is refused and nothing is changed: the Fonso goes on working in OpenCode, with its whole chat. The other changes aren't affected. The repair comes with a later version of Model Runner.
+**A long chat that can't be moved to Model Runner.** The move can stop with "the chat's package can't be taken in", mostly for a long chat from Antigravity. Nothing is changed: the Fonso goes on working where it was, with its whole chat. Model Runner 0.4.304 repairs it.
 
 **A change to another harness that stops.** The notice says only that it stopped before it finished, not why. The reason stands on the Fonso's page in Alfonso.
 

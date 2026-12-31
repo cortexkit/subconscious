@@ -44,6 +44,24 @@ done
 [ -n "$list" ] || { echo "no release list names core $version"; exit 1; }
 echo "core $version is in $list; the public list has $(core_of "$lists/index.json")"
 
+# A service counts the list that was signed last as today's, and what it doesn't
+# name as withdrawn. After an install from the public list, a next list signed
+# before it can't update anything.
+signed_at() {
+  curl -fsS -m 30 "$1" 2>/dev/null |
+    "$python" -c 'import json,sys; print(json.load(sys.stdin)["generated_at_ms"])' 2>/dev/null || echo 0
+}
+if [ "$kind" = update ] && [ "$list" != "$lists/index.json" ]; then
+  for _ in $(seq 60); do
+    [ "$(signed_at "$list")" -le "$(signed_at "$lists/index.json")" ] || break
+    sleep 30
+  done
+  [ "$(signed_at "$list")" -gt "$(signed_at "$lists/index.json")" ] || {
+    echo "$list was signed before the public list. Rebuild it, then try again."
+    exit 1
+  }
+fi
+
 keep_logs() {
   status=$?
   # What each setup and update did. The last line about Settings protection says why it's off.

@@ -4543,7 +4543,7 @@ dependencies = [
 
 [[package]]
 name = "subc-transport"
-version = "0.20.7"
+version = "0.20.8"
 dependencies = [
  "cortexkit-test-support",
  "getrandom 0.2.17",

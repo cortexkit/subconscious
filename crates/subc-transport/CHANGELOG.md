@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.20.8
+
+- On Windows Server over Remote Desktop, `discover` finds the running service, too. Such a session has a temporary folder of its own, and the service has its file in the one above.
+
 ## 0.20.7
 
 - No change in behaviour: its dependencies are newer.

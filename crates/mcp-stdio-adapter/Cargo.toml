@@ -51,4 +51,4 @@ subc-daemon = { path = "../subc-daemon", version = "0.84.7", features = ["test-s
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 subc-daemon = { path = "../subc-daemon", version = "0.84.7", features = ["dev-desktop-approval", "test-support"] }
-subc-transport = { path = "../subc-transport", version = "0.20.7" }
+subc-transport = { path = "../subc-transport", version = "0.20.8" }

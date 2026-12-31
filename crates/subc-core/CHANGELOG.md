@@ -15,6 +15,8 @@
 - On Windows, a "Verify it's you" question that ran out, or that you answered on another device, no longer keeps CortexKit from asking the next one.
 - Taking an update back shows its count of files on one line. It used to print a line for each file.
 - If you close the window during `ck upgrade`, CortexKit puts the interrupted change in order and runs again without finishing the update for you.
+- On Windows and Linux, opening Alfonso from the menu installs a waiting version before starting the app, even if the computer shut down with Alfonso open.
+- `ck upgrade --check` and `ck upgrade` say when a new Alfonso is ready and will be installed as soon as you close it.
 
 ## 0.25.69
 

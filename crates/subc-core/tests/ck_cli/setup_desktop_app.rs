@@ -82,6 +82,15 @@ fn app_archive_with(main: Option<&[u8]>) -> Vec<u8> {
 /// [`app_archive`] with `main` as the main program, for tests that run it.
 #[cfg(not(target_os = "macos"))]
 pub(super) fn app_archive_of(version: &str, main: Option<&[u8]>) -> Vec<u8> {
+    app_archive_with_launcher(version, main, None)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn app_archive_with_launcher(
+    version: &str,
+    main: Option<&[u8]>,
+    launcher: Option<&[u8]>,
+) -> Vec<u8> {
     let mut files = programs()
         .iter()
         .map(|name| (*name, format!("{name} {version}").into_bytes()))
@@ -90,6 +99,13 @@ pub(super) fn app_archive_of(version: &str, main: Option<&[u8]>) -> Vec<u8> {
         // The PDF helper, always the last one, is a program that can run as well.
         files[0].1 = main.to_vec();
         files.last_mut().unwrap().1 = main.to_vec();
+    }
+    if let Some(launcher) = launcher {
+        if cfg!(windows) {
+            files[1].1 = launcher.to_vec();
+        } else {
+            files.push(("alfonso-launcher", launcher.to_vec()));
+        }
     }
     files.push((
         if cfg!(windows) {

@@ -7238,8 +7238,8 @@ fn upgrade_leaves_a_reserved_ckbus_placeholder_alone_with_its_fix() {
 }
 
 // These byte pins protect redirected output as the terminal UI evolves. The
-// index offers and installed versions are fixed; timestamps and URLs never
-// enter these outputs, so no clock or path is masked.
+// index offers and installed versions are fixed. Only the test's temporary
+// directory for retired journals is masked.
 #[test]
 #[cfg(target_os = "linux")]
 fn upgrade_check_piped_pins() {
@@ -7256,6 +7256,15 @@ fn upgrade_check_piped_pins() {
         ),
     ] {
         let fixture = UpgradeFixture::new("upgrade-check-pin");
+        // A read-only check lists retired entries without opening them. The
+        // Windows launcher test also exercises cleanup of a real journal.
+        let retired = fixture
+            .home
+            .join(".local/share/cortexkit/installer.retired");
+        if !available {
+            subc_os::create_private_directory_exclusive(&retired).unwrap();
+            fs::write(retired.join("check-only.journal"), []).unwrap();
+        }
         let index = serve_signed_index(|base| {
             upgrade_index(
                 base,
@@ -7271,8 +7280,14 @@ fn upgrade_check_piped_pins() {
             (&["upgrade", "--check"][..], plain),
             (&["upgrade", "--check", "--verbose"][..], verbose),
         ] {
-            let output = fixture.command(&index, args).output().unwrap();
+            let mut output = fixture.command(&index, args).output().unwrap();
+            output.stdout = text(&output.stdout)
+                .replace(&retired.display().to_string(), "<retired>")
+                .into_bytes();
             assert_piped_upgrade_pin(&output, pin);
+        }
+        if !available {
+            assert!(retired.join("check-only.journal").is_file());
         }
         assert_eq!(*index.requests.lock().unwrap(), ["/index.json"; 2]);
     }

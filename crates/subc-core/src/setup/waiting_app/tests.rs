@@ -164,3 +164,24 @@ fn waiting_app_counts_helpers_by_path_and_hidden_ones_by_name() {
     }
     assert!(!runs(None, super::super::desktop::PROGRAM));
 }
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn waiting_app_only_ignores_the_installed_launcher_path() {
+    let folder = Path::new("/fixture/app");
+    let name = super::super::desktop::LAUNCHER.unwrap();
+    let launcher = |path| subc_os::RunningProgram {
+        pid: 7,
+        path,
+        names: vec![name.into()],
+    };
+    assert!(!running::any_runs(
+        &[launcher(Some(folder.join(name)))],
+        folder
+    ));
+    assert!(running::any_runs(
+        &[launcher(Some(folder.join("nested").join(name)))],
+        folder
+    ));
+    assert!(running::any_runs(&[launcher(None)], folder));
+}

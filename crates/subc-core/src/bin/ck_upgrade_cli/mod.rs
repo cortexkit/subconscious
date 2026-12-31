@@ -687,7 +687,8 @@ async fn look(
         })
         .collect::<Vec<_>>();
     let mut notes = Default::default();
-    if updates.is_empty() {
+    let app = setup::waiting_app::ready_notice();
+    if updates.is_empty() && app.is_none() {
         out.line(upgrade_current_summary(&discovered));
     } else {
         if !json {
@@ -699,6 +700,9 @@ async fn look(
                 setup::version_transition(update.target, &update.from, &update.to)
             ));
         }
+    }
+    if let Some(app) = app {
+        out.line(app);
     }
     if json {
         // Plexus refreshes its catalog with the programs but only the programs
@@ -792,6 +796,11 @@ fn show_notes_or_refusal(
     verbose: bool,
     out: Out,
 ) -> Result<(), CkError> {
+    if verbose {
+        if let Some(leftovers) = setup::upgrade_retired_notice() {
+            out.line(leftovers);
+        }
+    }
     for outcome in &plan.outcomes {
         if let setup::PlanOutcome::SetupNote { message } = outcome {
             out.line(message);
@@ -1118,10 +1127,14 @@ async fn apply_command(
     if !mutates(&plan) {
         setup::SystemUpgradeBackend::publish_without_upgrade_for_run(&index, run)
             .map_err(CkError::rejected)?;
-        out.line(upgrade_current_summary(&discovered));
-        if let Some(app) = setup::with_upgrade_output(json, || {
+        let app = setup::with_upgrade_output(json, || {
             setup::waiting_app::place_after_upgrade_for_run(run)
-        }) {
+        });
+        let ready = setup::waiting_app::ready_notice();
+        if ready.is_none() {
+            out.line(upgrade_current_summary(&discovered));
+        }
+        if let Some(app) = app.or(ready) {
             out.line(app);
         }
         if let Some(run) = run {

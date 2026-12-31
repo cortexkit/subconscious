@@ -76,9 +76,10 @@ const LINUX_HELPERS: &[Helper] = &[
     },
 ];
 const LINUX_LAUNCHER: &str = "alfonso-launcher";
+const WINDOWS_LAUNCHER: &str = "alfonso-launcher.exe";
 const WINDOWS_HELPERS: &[Helper] = &[
     Helper {
-        name: "alfonso-launcher.exe",
+        name: WINDOWS_LAUNCHER,
         missing_error: Some("the Alfonso Desktop launcher is missing"),
     },
     Helper {
@@ -86,6 +87,14 @@ const WINDOWS_HELPERS: &[Helper] = &[
         missing_error: Some("the Alfonso Desktop PDF helper is missing"),
     },
 ];
+
+pub(super) const LAUNCHER: Option<&str> = if cfg!(windows) {
+    Some(WINDOWS_LAUNCHER)
+} else if cfg!(target_os = "linux") {
+    Some(LINUX_LAUNCHER)
+} else {
+    None
+};
 
 /// The programs beside the main one where they aren't inside a bundle.
 const HELPERS: &[Helper] = if cfg!(windows) {
@@ -800,7 +809,8 @@ fn record(
 }
 
 /// Put a new version in the place of setup's own app, in the inventory's open
-/// transaction. The caller has made sure that nothing uses the app's files.
+/// transaction. The caller has made sure that only the menu launcher can be
+/// running from the app's folder.
 pub(super) fn replace(
     place: &Place,
     source: &mut ReleaseArtifactSource,
@@ -848,13 +858,14 @@ fn place_helper(
     digest: String,
 ) -> Result<(), String> {
     let installed = files::digest(destination)?;
-    if installed.is_some()
-        && installed.as_ref() != Some(&digest)
-        && !owns_binary(inventory, destination)
-    {
-        return Err(super::text::unowned_binary_refusal(destination));
+    if installed.as_ref() != Some(&digest) {
+        if installed.is_some() && !owns_binary(inventory, destination) {
+            return Err(super::text::unowned_binary_refusal(destination));
+        }
+        // The journal renames a mapped Windows executable out of the way and
+        // retains it for cleanup if the launcher is still using it.
+        transaction(inventory)?.replace(destination, source)?;
     }
-    transaction(inventory)?.replace(destination, source)?;
     if inventory.owns_path("managed-binary", destination) {
         return inventory.update_owned_string("managed-binary", destination, "sha256", digest);
     }

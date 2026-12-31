@@ -519,7 +519,10 @@ impl SetupBackend {
                         super::install_journal::Journal::path(&manifest).display()
                     ))
                 }
-                Some(super::install_journal::Status::Retired) | None => {}
+                Some(super::install_journal::Status::Retired) => {
+                    super::messages::log_only(super::install_journal::retired::notice(&manifest))
+                }
+                None => {}
             }
             if choose {
                 Inventory::load_locked(

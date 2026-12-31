@@ -11,6 +11,12 @@ use std::{
 const NEW: &str = "1.3.0";
 const STARTS: &str = "count-app-starts";
 const BOUND: Duration = Duration::from_secs(120);
+#[cfg(any(target_os = "linux", windows))]
+const LAUNCHER: &str = if cfg!(windows) {
+    "alfonso-launcher.exe"
+} else {
+    "alfonso-launcher"
+};
 
 /// Ends the process it holds, so a failed test leaves nothing running.
 struct Process(Child);
@@ -99,14 +105,29 @@ struct Install {
 
 impl Install {
     fn new(name: &str) -> Self {
+        Self::with_archives(name, |version, main| app_archive_of(version, Some(main)))
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    fn with_launcher(name: &str, changes: bool) -> Self {
+        Self::with_archives(name, |version, main| {
+            let mut app = main.to_vec();
+            // These are still runnable with a version label appended. The
+            // app changes even when both releases ship the same launcher.
+            app.extend_from_slice(version.as_bytes());
+            let mut launcher = main.to_vec();
+            launcher.extend_from_slice(if changes { version } else { APP_VERSION }.as_bytes());
+            setup_desktop_app::app_archive_with_launcher(version, Some(&app), Some(&launcher))
+        })
+    }
+
+    fn with_archives(name: &str, archive: impl Fn(&str, &[u8]) -> Vec<u8>) -> Self {
         let (fixture, ck, ck_digest) = // An upgrade looks for its companions in the spelling that the running
             // `ck` sees.
             install_with_ck(name, |ck| fs::canonicalize(ck).unwrap());
         fs::write(fixture.home.join(STARTS), b"").unwrap();
         let main = fs::read(env!("CARGO_BIN_EXE_parked-app-fixture")).unwrap();
-        let index = |version: &str| {
-            index_with_ck(version, &app_archive_of(version, Some(&main)), &ck_digest)
-        };
+        let index = |version: &str| index_with_ck(version, &archive(version, &main), &ck_digest);
         let (old, new) = (index(APP_VERSION), index(NEW));
         record_as_current(&fixture, &old);
         let mut install = Self {
@@ -211,6 +232,18 @@ impl Install {
     }
 
     fn assert_new(&self) {
+        self.assert_placed();
+        let marked = if cfg!(target_os = "macos") {
+            "Contents/Resources/notes.txt"
+        } else {
+            programs()[1]
+        };
+        let bytes = fs::read(app_folder(&self.fixture).join(marked)).unwrap();
+        assert!(bytes.ends_with(NEW.as_bytes()), "{marked} was not replaced");
+        self.assert_no_stage();
+    }
+
+    fn assert_placed(&self) {
         let version = manifest_rows(&self.fixture, "managed-binary")
             .into_iter()
             .find(|row| {
@@ -220,15 +253,11 @@ impl Install {
             .unwrap()["version"]
             .clone();
         assert_eq!(version, NEW);
-        let marked = if cfg!(target_os = "macos") {
-            "Contents/Resources/notes.txt"
-        } else {
-            programs()[1]
-        };
-        let bytes = fs::read(app_folder(&self.fixture).join(marked)).unwrap();
-        assert!(text(&bytes).ends_with(NEW), "{}", text(&bytes));
         assert!(!self.root().join("setup/app-next").exists());
         assert!(!self.root().join("installer.journal").exists());
+    }
+
+    fn assert_no_stage(&self) {
         assert!(!self
             .app()
             .keys()
@@ -241,15 +270,24 @@ impl Install {
 
     /// Run the PDF helper from the app in `folder`.
     fn helper_at(&self, folder: &Path) -> Process {
-        let child = Command::new(folder.join(programs().last().unwrap()))
-            .env("HOME", self.fixture._root.path())
-            .env("USERPROFILE", self.fixture._root.path())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
+        self.park(&folder.join(programs().last().unwrap()))
+    }
+
+    fn park(&self, path: &Path) -> Process {
+        let mut process = Process(
+            self.fixture
+                .command_from(Command::new(path), &self.new, &["--park"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let mut line = String::new();
+        BufReader::new(process.0.stdout.take().unwrap())
+            .read_line(&mut line)
             .unwrap();
-        Process(child)
+        assert_eq!(line.trim(), "parked");
+        process
     }
 
     fn report(&self) -> Value {
@@ -347,6 +385,34 @@ fn waiting_app_is_kept_while_the_app_runs_and_placed_when_it_is_closed() {
     assert_eq!(report["app_placement"]["state"], "placed");
     assert_eq!(outcome(&install.place()), ("nothing", ""));
     assert_eq!(install.starts(), 0);
+}
+
+#[test]
+fn waiting_app_upgrade_check_and_retry_say_which_version_is_ready() {
+    let install = Install::new("wa-upgrade-ready");
+    install.keep();
+    let app = install.open();
+    let pin = include_str!("../golden/piped/upgrade-check.waiting.txt").trim_end();
+    let says_ready = |output: &str| {
+        assert!(
+            output.lines().any(|line| line.trim_end() == pin),
+            "{output}"
+        );
+        assert!(!output.contains("Everything is up to date"), "{output}");
+        assert!(
+            !output.contains("No updates found for the programs that could be checked"),
+            "{output}"
+        );
+    };
+    for args in [["upgrade", "--check"], ["upgrade", "--no-backup"]] {
+        let output = install.command(&args).output().unwrap();
+        assert_exit(&output, 0);
+        says_ready(&text(&output.stdout));
+        let terminal = common::terminal::screen(&install.command(&args));
+        says_ready(&terminal.screen().contents());
+    }
+    assert!(install.waits());
+    app.close();
 }
 
 #[test]
@@ -450,6 +516,122 @@ fn waiting_app_waits_for_a_helper_and_not_for_an_app_that_was_killed() {
     assert_eq!(outcome(&install.place()), ("waiting", "app_running"));
     install.assert_old();
     drop(helper);
+    assert_eq!(outcome(&install.place()), ("placed", ""));
+    install.assert_new();
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn waiting_app_places_with_two_launchers_but_not_with_the_pdf_helper() {
+    let install = Install::with_launcher("wa-launchers", true);
+    install.keep();
+    let folder = app_folder(&install.fixture);
+    let launcher = folder.join(LAUNCHER);
+    let mut launchers = [install.park(&launcher), install.park(&launcher)];
+    let pdf = install.helper_at(&folder);
+    assert_eq!(outcome(&install.place()), ("waiting", "app_running"));
+    install.assert_old();
+    drop(pdf);
+
+    assert_eq!(outcome(&install.place()), ("placed", ""));
+    install.assert_placed();
+    assert!(fs::read(&launcher).unwrap().ends_with(NEW.as_bytes()));
+    for launcher in &mut launchers {
+        assert!(launcher.0.try_wait().unwrap().is_none());
+    }
+    #[cfg(windows)]
+    assert_retired_launcher_reporting(&install);
+
+    drop(launchers);
+    #[cfg(windows)]
+    {
+        // A no-op upgrade after the old processes end must sweep their retired image.
+        let before = downloads(&install.new);
+        let output = install.upgrade();
+        assert_eq!(downloads(&install.new), before);
+        assert!(!text(&output.stdout).contains("installer.retired"));
+        assert!(!text(&output.stderr).contains("installer.retired"));
+        assert_eq!(
+            fs::read_dir(install.root().join("installer.retired"))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+    install.assert_new();
+}
+
+#[cfg(windows)]
+fn assert_retired_launcher_reporting(install: &Install) {
+    let retired = install.root().join("installer.retired");
+    assert_eq!(fs::read_dir(&retired).unwrap().count(), 1);
+    let pin = include_str!("../golden/piped/upgrade-check.retired.verbose.txt").trim_end();
+    for verbose in [false, true] {
+        let mut args = vec!["upgrade", "--check"];
+        if verbose {
+            args.push("--verbose");
+        }
+        let output = install.command(&args).output().unwrap();
+        assert_exit(&output, 0);
+        let stdout = text(&output.stdout).replace(&retired.display().to_string(), "<retired>");
+        assert_eq!(stdout.lines().any(|line| line == pin), verbose, "{stdout}");
+        assert!(!text(&output.stderr).contains("leftovers listed"));
+        let terminal = common::terminal::screen(&install.command(&args));
+        // The Windows pseudo-terminal wraps the path. Check the text before it.
+        let screen = terminal.screen().contents();
+        let notice = pin.trim_end_matches(" <retired>.");
+        assert_eq!(screen.contains(notice), verbose, "{screen}");
+    }
+    // Checks must not sweep, and both old launchers still map the same image.
+    assert_eq!(fs::read_dir(retired).unwrap().count(), 1);
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn waiting_app_does_not_replace_an_identical_running_launcher() {
+    let install = Install::with_launcher("wa-same-launcher", false);
+    install.keep();
+    let path = app_folder(&install.fixture).join(LAUNCHER);
+    let launcher = install.park(&path);
+    #[cfg(target_os = "linux")]
+    use std::os::unix::fs::MetadataExt as _;
+    #[cfg(target_os = "linux")]
+    let inode = fs::metadata(&path).unwrap().ino();
+
+    assert_eq!(outcome(&install.place()), ("placed", ""));
+    install.assert_placed();
+    // Windows would have retained the old mapped image if it had been replaced.
+    install.assert_no_stage();
+    #[cfg(target_os = "linux")]
+    assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+    assert!(fs::read(&path).unwrap().ends_with(APP_VERSION.as_bytes()));
+    drop(launcher);
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn waiting_app_restores_the_running_launcher_after_an_interruption() {
+    let install = Install::with_launcher("wa-crashed-launcher", true);
+    install.keep();
+    let path = app_folder(&install.fixture).join(LAUNCHER);
+    let mut launcher = install.park(&path);
+    install_crashes::kill_at(
+        install.command(&["app", "place-waiting", "--json"]),
+        &install.fixture._root.path().join("app-swapped"),
+        "app-swapped",
+    );
+    assert!(fs::read(&path).unwrap().ends_with(NEW.as_bytes()));
+
+    // Holding the app lock keeps recovery from retrying placement before we can
+    // check that it put back the whole previous app, including the mapped image.
+    let app = install.open();
+    assert_eq!(outcome(&install.place()), ("waiting", "app_running"));
+    install.assert_old();
+    assert!(install.waits());
+    assert!(!install.root().join("installer.journal").exists());
+    assert!(launcher.0.try_wait().unwrap().is_none());
+    app.close();
+    drop(launcher);
     assert_eq!(outcome(&install.place()), ("placed", ""));
     install.assert_new();
 }

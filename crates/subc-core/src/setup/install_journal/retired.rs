@@ -142,6 +142,13 @@ pub(in crate::setup) fn report_busy(file: &Path) {
     crate::setup::messages::log_only(format!("{} is still in use and will be removed automatically once the program exits on the next applying installer run", file.display()));
 }
 
+pub(in crate::setup) fn notice(manifest: &Path) -> String {
+    format!(
+        "Completed install transactions still have leftovers listed in {}.",
+        path(manifest).display()
+    )
+}
+
 /// Delete what earlier transactions had to leave behind. The caller holds the
 /// install lock.
 pub(crate) fn sweep(manifest: &Path) -> Result<(), String> {

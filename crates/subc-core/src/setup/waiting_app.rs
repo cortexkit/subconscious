@@ -434,3 +434,10 @@ pub(super) fn left_alone(version: &str, why: StillWaiting, kept: bool) -> String
 pub fn ready(version: &str) -> String {
     format!("Alfonso {version} is ready. It is installed as soon as you close Alfonso.")
 }
+
+/// What a read-only upgrade check says about a version already kept here.
+#[doc(hidden)]
+pub fn ready_notice() -> Option<String> {
+    let root = super::data_directory().ok()?;
+    find(&root).map(|waiting| ready(&waiting.record.version))
+}

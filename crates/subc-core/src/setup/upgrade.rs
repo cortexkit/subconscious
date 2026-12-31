@@ -452,14 +452,14 @@ pub fn discover_cli_upgrade(
         completed = super::upgrade_backup::finish_stopped_halfway(&root)?;
         super::waiting_app::place_first_for_upgrade(&root, run)?;
     } else {
-        use super::install_journal::{Journal, Status};
+        use super::install_journal::{retired, Journal, Status};
         let manifest = current_manifest()?;
         match Journal::status(&manifest)? {
+            Some(Status::Retired) => super::messages::log_only(retired::notice(&manifest)),
             Some(Status::Open | Status::NeedsCleanup) => {
                 upgrade_line(json, &unfinished_install(&manifest))
             }
-            // The next update deletes what a finished one left behind.
-            Some(Status::Retired) | None => {}
+            None => {}
         }
     }
     let discovered =
@@ -470,6 +470,17 @@ pub fn discover_cli_upgrade(
         recovered,
         completed,
     })
+}
+
+/// Completed installer work that still awaits automatic cleanup.
+#[doc(hidden)]
+pub fn upgrade_retired_notice() -> Option<String> {
+    use super::install_journal::{retired, Journal, Status};
+    let manifest = current_manifest().ok()?;
+    match Journal::status(&manifest).ok()? {
+        Some(Status::Retired) => Some(retired::notice(&manifest)),
+        _ => None,
+    }
 }
 
 /// Takes the install lock for the current install root, for an applying

@@ -238,6 +238,8 @@ pub use upgrade::{
 #[doc(hidden)]
 pub use owner_control::ModuleControl;
 pub(crate) use upgrade::sentence_for_person;
+#[doc(hidden)]
+pub use upgrade::upgrade_retired_notice;
 #[cfg(feature = "test-support")]
 pub use upgrade::upgraded_line;
 pub use upgrade_executor::{

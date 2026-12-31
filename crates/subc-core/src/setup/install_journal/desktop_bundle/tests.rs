@@ -21,7 +21,7 @@ impl CommandRunner for Tools {
                 .status()
                 .unwrap()
                 .success(),
-            ("/usr/bin/codesign", [_, _, _, _, folder]) => {
+            ("/usr/bin/codesign", [.., folder]) => {
                 let folder = PathBuf::from(folder);
                 self.checked.push(folder.clone());
                 self.refuse.as_ref() != Some(&folder) && folder.join("Contents/version").is_file()

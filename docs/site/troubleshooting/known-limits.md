@@ -23,7 +23,7 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **A key in a program's environment, on a Mac.** A Fonso's command can read the environment variables and the command line of your other running programs, also from inside the sandbox. macOS offers no way to forbid that. CortexKit's own programs keep no secret there. So don't start a program with a key in a variable, such as `API_KEY=… npm start`, while a Fonso works that shouldn't have the key, and give a key for a local MCP server as a [saved key](../how-it-works/vault.md) where the server allows it.
 
-**Windows without PowerShell 7 and without Git for Windows.** Your Fonsos' commands run without a sandbox there, with all of your rights, and Setup doesn't offer the missing program in this version. Run `winget install --id Microsoft.PowerShell --source winget` in a terminal, then `ck module restart aft`. `ck doctor` says whether it worked.
+**Windows without PowerShell 7 and without Git Bash.** Your Fonsos' commands run without limits there, with all of your rights, and Setup says that there is nothing to set up. Install PowerShell 7 with `winget install --id Microsoft.PowerShell --source winget`, then run `ck module restart aft`. `ck doctor` says whether it worked. From the Agent Foundational Toolkit 0.87.0 on, Setup offers it itself.
 
 **Linux without bubblewrap.** A Fonso's command can't use PostgreSQL, Docker or an SSH agent through their usual socket files then. A database on `localhost` works. Setup offers to install bubblewrap; see [Limits for commands](../getting-started/install-linux.md#limits-for-commands).
 
@@ -66,11 +66,11 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **The part of a plan that you keep for your own chats.** It counts for each account's week, not for its five-hour limit. It holds back new workers only when CortexKit chooses the model. Work that is running already goes on, and work that names its model can use the part that you keep.
 
-**Model rules in a project's settings file.** They can choose runners, speed and token limits. They can't keep work off people's own accounts: CortexKit leaves such lines out and uses the rest.
+**Model rules in a project's settings file.** They can choose runners, speed and token limits, and with `delegated_providers` which providers the project's delegated work may use. They don't limit the models that you choose for your own chats: CortexKit leaves other lines out and uses the rest.
 
 **Automatic sorting needs a key.** Some plugins and automations let a small model sort texts into categories. A plan's sign-in alone doesn't offer such a model. To allow a paid key for this work only, set `automatic_for` to `["broca.classifier"]` for its provider in the settings of AI Model Routing.
 
-**Credit on a ChatGPT or Claude account.** If you bought credit there, or allowed extra usage, CortexKit can go on with it once your plan's quota is used up. The Spending Tracker doesn't count that as money spent yet, and a spending limit doesn't stop it. If you don't want CortexKit to use that credit, open its file `~/.config/cortexkit/striatum.jsonc` in a text editor (on Windows `%APPDATA%\cortexkit\striatum.jsonc`) and add `"accounts": { "paid_credits": false }`. Then no new run starts on it, but a run that's already under way can still use it. To rule that out as well, switch the credit or extra usage off at the provider.
+**Credit on a ChatGPT or Claude account.** If you bought credit there, or allowed extra usage, CortexKit can go on with it once your plan's quota is used up. The Spending Tracker doesn't count that as money spent yet, and a spending limit is checked only before new work starts on it. If you don't want CortexKit to use that credit, open its file `~/.config/cortexkit/striatum.jsonc` in a text editor (on Windows `%APPDATA%\cortexkit\striatum.jsonc`) and add `"accounts": { "paid_credits": false }`. Then no new run starts on it, but a run that's already under way can still use it. To rule that out as well, switch the credit or extra usage off at the provider.
 
 **Pictures, speech and short voice messages.** If CortexKit restarts or updates at the very moment when a provider sends its answer, the job can fail, and the provider can charge for it all the same. Look at the provider's page before you order it again. Videos and long transcripts go on after a restart.
 

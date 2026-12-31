@@ -175,6 +175,9 @@ pub(super) const REMOVED: &str = "removed";
 pub enum SetupEvent {
     /// What an already installed computer opens Setup for, before the plan rows.
     Opening { lines: Vec<String> },
+    /// The terminal's opening already describes the plan, so its rows can wait until work starts.
+    #[doc(hidden)]
+    TerminalOpening { lines: Vec<String> },
     Started {
         parts: Vec<SetupPart>,
         total_download_bytes: u64,

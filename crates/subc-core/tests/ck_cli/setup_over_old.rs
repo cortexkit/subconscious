@@ -196,7 +196,7 @@ fn assert_unchanged(old: &Old, before: &BTreeMap<PathBuf, Vec<u8>>) {
 }
 
 /// Run a stream and answer each question with what `answer` returns for it. With
-/// a `sample` name, a recording run also saves the lines under that name.
+/// a `sample` name, the test also checks the stream against the published recording.
 fn stream(
     mut command: Command,
     mut answer: impl FnMut(&Value) -> Value,
@@ -239,18 +239,8 @@ fn stream(
     for (kind, most) in [("start", 1), ("plan", 1), ("end", 1)] {
         assert!(kinds(&events, kind).count() <= most, "{events:?}");
     }
-    if let (Some(name), Some(folder)) = (sample, std::env::var_os("CK_RECORD_SETUP_STREAM")) {
-        for event in &events {
-            for (key, example) in [
-                ("log_path", "/example/state/cortexkit/setup/setup.log"),
-                ("settings_path", "/example/config/cortexkit/subc.jsonc"),
-            ] {
-                if let Some(path) = event[key].as_str() {
-                    recorded = recorded.replace(path, example);
-                }
-            }
-        }
-        fs::write(Path::new(&folder).join(format!("{name}.jsonl")), recorded).unwrap();
+    if let Some(name) = sample {
+        crate::setup_stream_recording::check(name, recorded, &events);
     }
     (code, events)
 }

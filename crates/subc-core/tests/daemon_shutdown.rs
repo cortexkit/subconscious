@@ -1319,7 +1319,8 @@ fn second_sigterm_cuts_short_a_stubborn_provider_wait() {
         "second_sigterm_elapsed_ms",
     );
     assert!(
-        elapsed < 800,
+        // Without the second signal the wait lasts ten seconds. A slow runner has taken one.
+        elapsed < 4_000,
         "second SIGTERM did not cut short the daemon's waits: {elapsed} ms\n{}",
         daemon_log(&fixture)
     );

@@ -509,6 +509,13 @@ async fn run_setup(
     };
     let early_page = may_ask && !json && !request.dry_run;
     let installation = opening::installation(request);
+    let compact_opening = stdin_terminal
+        && stdout_terminal
+        && !json
+        && !request.dry_run
+        && stream.is_none()
+        && installation.is_some()
+        && setup::is_bare_setup(request);
     // Let an unattended run refuse a locked vault before looking at other parts.
     let mut resuming = None;
     let mut asked_about_points = false;
@@ -521,11 +528,23 @@ async fn run_setup(
             )
             .await;
             if opening::asks_about_pending(&left) {
-                let page =
-                    opening::page_without_plan(program, connection, request, session, &mut left)
-                        .await;
-                asked_about_points = page.is_some();
-                if let Some(lines) = page {
+                let page = opening::page_without_plan(
+                    program,
+                    connection,
+                    request,
+                    session,
+                    &mut left,
+                    compact_opening,
+                )
+                .await;
+                if compact_opening {
+                    // A password, app choice, or update can come before the plan.
+                    // Put the opening above it instead of asking for a second yes.
+                    presentation::emit(SetupEvent::TerminalOpening {
+                        lines: page.unwrap_or_else(|| opening::points(&left, true)),
+                    });
+                } else if let Some(lines) = page {
+                    asked_about_points = true;
                     if ask_on_terminal(Some(session), &opening::question(&lines)) != Some(0) {
                         presentation::emit(SetupEvent::NothingChanged);
                         return Ok(SetupCompletion::Skipped);
@@ -536,7 +555,7 @@ async fn run_setup(
                     }
                 } else {
                     presentation::emit(SetupEvent::Opening {
-                        lines: opening::points(&left),
+                        lines: opening::points(&left, false),
                     });
                 }
             }
@@ -842,7 +861,7 @@ async fn run_setup(
     let confirmed_before_update = updated.is_some_and(|update| update.confirmed.is_some());
     let opening_page = resuming
         .as_ref()
-        .map(|left| opening::for_plan(left, &started, &plan));
+        .map(|left| opening::plan_page(left, &started, &plan, compact_opening));
     if let Some(update) = updated.filter(|_| confirmed_before_update) {
         // The stream names its plan once. That was before the update.
         if !update.covers(&parts) {
@@ -855,9 +874,15 @@ async fn run_setup(
         update.settle_others(&parts);
     } else {
         if let Some(page) = &opening_page {
-            presentation::emit(SetupEvent::Opening {
-                lines: page.lines.clone(),
+            let lines = page.lines.clone();
+            presentation::emit(if compact_opening {
+                SetupEvent::TerminalOpening { lines }
+            } else {
+                SetupEvent::Opening { lines }
             });
+        } else if compact_opening && updated.is_some() {
+            // The first page described what would happen before the update.
+            presentation::emit(SetupEvent::Opening { lines: Vec::new() });
         }
         backend.show_plan(started);
     }

@@ -189,6 +189,7 @@ async fn unstamped_launch_derives_release_outside_authority_locks() {
     );
 
     let mut previous_sequence = 0;
+    let mut busy = 0;
     for (number, version) in [(1, "1.0.0"), (2, "2.0.0")] {
         let (generation, digest) = publish(
             &index,
@@ -196,13 +197,23 @@ async fn unstamped_launch_derives_release_outside_authority_locks() {
             true,
         );
         let spec = spec(number);
-        let mut child = if number == 1 {
-            let snapshot = Arc::new(Mutex::new(SupervisorSnapshot::starting()));
-            spawn_and_mark_running(&spec, &runtime, &snapshot)
-        } else {
-            spawn_child_in_slot_async(&spec, &runtime, SpawnRole::Plain, false).await
-        }
-        .unwrap();
+        // The launch before may still be publishing settings. The supervisor then tries
+        // again, so this test does, too.
+        let mut child = loop {
+            let launched = if number == 1 {
+                let snapshot = Arc::new(Mutex::new(SupervisorSnapshot::starting()));
+                spawn_and_mark_running(&spec, &runtime, &snapshot)
+            } else {
+                spawn_child_in_slot_async(&spec, &runtime, SpawnRole::Plain, false).await
+            };
+            match launched {
+                Err(SuperviseError::ConfigDeliveryDeferred { .. }) if busy < 100 => {
+                    busy += 1;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                launched => break launched.unwrap(),
+            }
+        };
         #[cfg(target_os = "macos")]
         child.confirm_privacy_exec().await;
         let delivery = child.config_delivery.as_ref().unwrap();

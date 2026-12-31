@@ -573,6 +573,7 @@ fn complete<'a>(
             strip_account_deletion(&mut fix.findings_before);
         }
     }
+    let stdout = &mut UntilClosed(stdout);
     let printed = (|| {
         if output.enabled {
             let document = output.value(&serde_json::to_value(&result.document)?);
@@ -595,6 +596,23 @@ fn complete<'a>(
     }
     printed?;
     Ok(result.exit_code)
+}
+
+/// Drops what comes after a reader has closed early, as `ck doctor | head` does. The exit
+/// code then still says how the computer is, not that printing failed.
+struct UntilClosed<'a, W>(&'a mut W);
+
+impl<W: Write> Write for UntilClosed<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self.0.write(bytes) {
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(bytes.len()),
+            written => written,
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        subc_core::cli_output::stdout_result(self.0.flush())
+    }
 }
 
 fn stdout_error(error: io::Error) -> CkError {
@@ -1191,6 +1209,39 @@ mod tests {
         assert_eq!(document["ok"], false);
         assert_eq!(document["report"], Value::Null);
         assert!(document.get("log_tails").is_none());
+    }
+
+    #[test]
+    fn a_reader_that_closes_early_is_no_failure() {
+        struct Head(usize);
+        impl Write for Head {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                let taken = bytes.len().min(self.0);
+                self.0 -= taken;
+                match taken {
+                    0 => Err(io::ErrorKind::BrokenPipe.into()),
+                    taken => Ok(taken),
+                }
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+        }
+        for json in [false, true] {
+            let command = Command::Doctor(Options::default());
+            let output = JsonOutput::for_command(&command, json, false).unwrap();
+            let mut stderr = Vec::new();
+            let code = complete(
+                diagnostic(1),
+                None,
+                output,
+                &mut Head(20),
+                &mut stderr,
+                |_, _| Ok(()),
+            );
+            assert_eq!(code.unwrap(), 1);
+            assert!(stderr.is_empty());
+        }
     }
 
     #[test]

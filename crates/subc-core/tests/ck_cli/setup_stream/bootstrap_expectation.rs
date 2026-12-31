@@ -444,6 +444,7 @@ fn setup_stream_bootstrap_expectation_names_the_app_it_placed() {
     let events = run.finish(0, Some("first-install-app-alfonso"));
     let (end, before) = events.split_last().unwrap();
     assert_eq!(end["installed_app"]["app"], setup_desktop_app::APP);
+    assert_installed_app_index(end, &index);
     assert_eq!(
         end["installed_app"]["version"],
         setup_desktop_app::APP_VERSION
@@ -525,8 +526,17 @@ fn setup_stream_continued_first_install_records_its_samples() {
         let events = run.finish(code, Some(sample));
         let end = events.last().unwrap();
         assert_eq!(end["installed_app"].is_object(), code == 0, "{sample}");
+        if code == 0 {
+            assert_installed_app_index(end, index);
+        }
         assert!(events[0]["log_path"].is_string(), "{sample}");
     }
+}
+
+fn assert_installed_app_index(end: &Value, index: &SignedIndex) {
+    let pair = cortexkit_release_index::kept::pair_digest(&index.body, index.signature.as_bytes());
+    let digest: String = pair.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(end["installed_app"]["index_pair_sha256"], digest, "{end}");
 }
 
 #[test]

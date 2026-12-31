@@ -961,6 +961,14 @@ pub enum SetupOperation {
 }
 
 impl SetupOperation {
+    pub(super) const NO_DEPLOYMENT_KEYS: &str = "found no active keys;";
+
+    /// What observation already knows, without checking grants or writing a key.
+    #[doc(hidden)]
+    pub fn creates_deployment_key(&self) -> bool {
+        matches!(self, Self::EnsureBrocaKey { observation, .. } if observation.starts_with(Self::NO_DEPLOYMENT_KEYS))
+    }
+
     pub(super) const fn is_module_ensure(&self) -> bool {
         matches!(
             self,

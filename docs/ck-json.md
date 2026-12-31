@@ -544,7 +544,7 @@ person has just confirmed the pairing and Connected Devices provides
 | `devices_unavailable`, `old_hub_unknown`, `status_unread`, `contents_unread`, `report_unreadable` | A part of CortexKit on this computer didn't answer. |
 | `declined`, `asked_too_often`, `cannot_verify`, `app_only` | "Verify it's you" was declined, isn't asked again yet, couldn't be asked, or isn't allowed at this safety level. |
 | `computer_unavailable`, `still_connecting`, `hub_unavailable`, `report_timeout` | The other computer can't be reached or didn't answer in time. |
-| `hub_change_refused`, `hub_change_unconfirmed`, `join_unconfirmed` | The change wasn't accepted, or nobody knows whether it was. |
+| `hub_change_refused`, `hub_change_unconfirmed`, `join_unconfirmed` | The change wasn't accepted, or nobody knows whether it was. Since `ck` 0.25.71, `hub_change_refused` has `refused_with`, the code of Connected Devices, such as `join_archived_agents_present`, and `sentence` and `next` are its own words where it has some. |
 | `lists_parted` | Since `ck` 0.25.48. This computer and the others changed their shared lists of Fonsos and projects separately after a common beginning. Nothing is lost, but this version can't join them again, so `retry` is false. |
 | `pending_writes` | Changes of this computer aren't saved yet with the main computer it used before. |
 | `report_changed`, `report_of_another_hub`, `no_join_pending` | The report isn't valid any more. Start again. |

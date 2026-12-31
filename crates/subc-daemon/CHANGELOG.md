@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.84.4
+
+- On Linux, Alfonso finds the browser when that is a Snap or Flatpak app. On Ubuntu, "Open browser" did nothing, so a sign-in could go on only with "Copy link".
+- When you answer a settings card and the change still can't be applied, the service's log now says why.
+
 ## 0.84.3
 
 - When Settings protection refuses an unsigned program on a Mac, the message shows how to sign it and names the file.

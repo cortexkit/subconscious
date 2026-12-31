@@ -783,7 +783,8 @@ The stamp does not defend against:
   release or test build. That variable covers implicit layers only, and
   loaders older than 1.3.234 ignore it. Driver manifests are not covered; in
   its loader-free mode the app reads only the root-owned system driver
-  manifests. GTK and GStreamer run only in the app's page-view
+  manifests. The daemon sets `XDG_DATA_DIRS` to the system's own folders and
+  doesn't pass on the session's value, which could name more of them. GTK and GStreamer run only in the app's page-view
   helper, which clears its environment to its own allowlist; hardening that
   helper against GTK 3 `settings.ini` modules and GStreamer user plugins is
   the app's job, not the daemon's.

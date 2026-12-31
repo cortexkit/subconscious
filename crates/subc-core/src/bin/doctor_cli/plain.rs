@@ -653,7 +653,10 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
             // A module sends the person here from other places, too. In this report that
             // would lead in a circle.
             let line = health_line(evidence);
-            let line = line.strip_suffix("Run `ck doctor`.").unwrap_or(&line);
+            let line = match line.rfind(". ") {
+                Some(end) if line.trim_end_matches('.').ends_with("un `ck doctor`") => &line[..=end],
+                _ => &line,
+            };
             let row = P::say(format!("{owner}: {}", line.trim_end()));
             let commands = text("summary").map(health_commands).unwrap_or_default();
             if commands.is_empty() && line.len() < health_line(evidence).len() {

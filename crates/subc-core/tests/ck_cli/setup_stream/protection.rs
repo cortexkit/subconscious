@@ -202,8 +202,7 @@ fn run_with_safety(
             _ => {}
         }
     }
-    let compare = cfg!(all(target_os = "linux", target_arch = "x86_64"));
-    let lines = run.finish_recording(0, (!offer_safety).then_some(name), compare);
+    let lines = run.finish(0, (!offer_safety).then_some(name));
     let requests = service.requests.lock().unwrap().clone();
     (lines, requests)
 }

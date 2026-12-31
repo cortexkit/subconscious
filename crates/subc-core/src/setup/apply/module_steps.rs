@@ -16,11 +16,12 @@ use serde_json::Value;
 use std::path::PathBuf;
 
 const EXTENSION_UPGRADE: &str = "run ck upgrade, then ck setup, to refresh the Chrome extension";
+const CHROME_NEVER_OPENED: &str = "A Fonso can't use your own Chrome yet: open Google Chrome once, then run `ck setup cerebellum`.";
 const MAC_CHROME: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 
-/// The sentence for a person when `--register` failed on Linux or Windows. The
-/// host refuses to write through a symbolic link, which tools that manage
-/// settings files often put in the way, so the module works on without it.
+/// The sentence for a person when `--register` failed. The host refuses to write
+/// through a symbolic link, which tools that manage settings files often put in
+/// the way, for example. The module works on without it, and so does Setup.
 pub(super) fn registration_problem(result: &Result<CommandResult, String>) -> Option<String> {
     let line = match result {
         Ok(result) if result.exit_code == Some(0) => return None,
@@ -54,9 +55,28 @@ pub(in crate::setup) fn mac_permissions(macos: bool) -> &'static str {
     }
 }
 
-/// Whether Chrome is installed where the macOS native host registers with it.
-pub(super) fn mac_chrome_installed() -> bool {
-    std::path::Path::new(MAC_CHROME).is_file()
+/// What the macOS native host would meet when it registers.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum MacChrome {
+    Missing,
+    /// Chrome makes its folder in the person's Library when it's opened for the
+    /// first time. macOS lets no other program create it: an attempt fails, and
+    /// tells the person that `ck` was blocked.
+    NeverOpened,
+    Ready,
+}
+
+pub(super) fn mac_chrome(program: &std::path::Path, home: &std::path::Path) -> MacChrome {
+    if !program.is_file() {
+        MacChrome::Missing
+    } else if home
+        .join("Library/Application Support/Google/Chrome")
+        .is_dir()
+    {
+        MacChrome::Ready
+    } else {
+        MacChrome::NeverOpened
+    }
 }
 
 impl SetupBackend {
@@ -379,9 +399,16 @@ impl SetupBackend {
                 // the rest of the module installs normally. Elsewhere the host
                 // registers without looking for Chrome, so a Chrome installed
                 // later finds it.
-                let macos = self.platform == RuntimePlatform::Macos;
-                if macos && !mac_chrome_installed() {
+                let chrome = if self.platform == RuntimePlatform::Macos {
+                    mac_chrome(std::path::Path::new(MAC_CHROME), &super::user_home()?)
+                } else {
+                    MacChrome::Ready
+                };
+                if chrome == MacChrome::Missing {
                     "Chrome native messaging skipped: Google Chrome not found".into()
+                } else if chrome == MacChrome::NeverOpened {
+                    super::super::presentation::important(CHROME_NEVER_OPENED);
+                    return Ok(());
                 } else {
                     let host = components::desired_binary_path(
                         &self.paths.binary_home,
@@ -390,20 +417,9 @@ impl SetupBackend {
                     let result = self
                         .runner
                         .run(&host.to_string_lossy(), &["--register".into()]);
-                    if !macos {
-                        if let Some(sentence) = registration_problem(&result) {
-                            super::super::presentation::important(sentence);
-                            return Ok(());
-                        }
-                    }
-                    let result = result?;
-                    if result.exit_code != Some(0) {
-                        return Err(format!(
-                            "{} --register failed{}: {}",
-                            components::NATIVE_HOST,
-                            vault::exit_description(&result),
-                            result.explanation()
-                        ));
+                    if let Some(sentence) = registration_problem(&result) {
+                        super::super::presentation::important(sentence);
+                        return Ok(());
                     }
                     "Chrome native messaging: ensured".into()
                 }

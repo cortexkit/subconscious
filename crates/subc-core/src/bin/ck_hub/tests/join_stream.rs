@@ -1421,6 +1421,40 @@ async fn join_stream_ends_at_once_when_the_shared_lists_were_changed_separately(
     assert_eq!(failed["changed"], true);
 }
 
+/// Connected Devices explains refusals that this version of `ck` has no words for.
+#[tokio::test(start_paused = true)]
+async fn join_stream_passes_on_what_connected_devices_says() {
+    let yes = &[Answer::Choice(JOIN)];
+    for (code, message, sentence, next) in [
+        (
+            "join_archived_agents_present",
+            "Restore the archived Fonsos on this computer before joining another group.",
+            "Restore the archived Fonsos on this computer before joining another group.",
+            "Then try again.",
+        ),
+        (
+            "hub_leave_pending",
+            "The cancellation has not finished. Try again later.",
+            "The cancellation has not finished.",
+            "Try again later.",
+        ),
+        (
+            "silent_refusal",
+            " ",
+            "Connected Devices didn't let this computer use the other main computer.",
+            "Check that CortexKit is up to date on all your computers, then try again.",
+        ),
+    ] {
+        let run = play(refused_choice(said(code, message)), join(false), yes).await;
+        let failed = run.outcome();
+        assert_eq!(failed["code"], "hub_change_refused");
+        assert_eq!(failed["refused_with"], code);
+        assert_eq!(failed["sentence"], sentence);
+        assert_eq!(failed["next"], next);
+        assert_eq!(failed["changed"], false);
+    }
+}
+
 /// [`play`] checks every text for commands and module names, so each refusal has
 /// to come up once.
 #[tokio::test(start_paused = true)]

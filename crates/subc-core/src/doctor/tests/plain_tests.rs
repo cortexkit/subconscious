@@ -742,6 +742,11 @@ fn doctor_plain_never_sends_the_person_to_ck_doctor_itself() {
         text.contains("  ! Service Connections: Its database is damaged.\n\nFine"),
         "{text}"
     );
+    let text = failing("It can't share now. If this continues, run `ck doctor`");
+    assert!(
+        text.contains("  ! Service Connections: It can't share now.\n\nFine"),
+        "{text}"
+    );
     let text = failing("Its database is damaged. Run `ck setup plexus`.");
     assert!(text.contains("      Run: ck setup plexus\n"), "{text}");
 }

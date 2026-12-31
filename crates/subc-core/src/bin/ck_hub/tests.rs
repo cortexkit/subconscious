@@ -446,6 +446,8 @@ async fn switch_refusals_release_the_admission_hold() {
             None,
             "Not moved: the target is unavailable. Try again when it reconnects.",
         ),
+        // Without words of its own, `ck` passes on what the module says.
+        ("some_future_refusal", None, "Not moved: owner error text"),
     ] {
         let mut calls = Calls::default();
         calls.prepare(self_hub(), bus(Some(OLD), "ok"));

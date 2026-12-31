@@ -80,6 +80,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Commands that run during an update on Linux.** The commands of a Fonso go on during an update, and the Fonso gets their result afterwards. Two cases differ: commands that run outside the sandbox end, and without a systemd user session, as in many containers, every update ends all of them. The Fonso hears that the command was cut off. If it doesn't run it again by itself, ask it in the chat.
 
+**An update on a Mac fails, and a part stays off.** Rarely, the update ends with "completion did not become healthy within 180 seconds" and puts the old versions back, but the part that it named, for example the message bus (`ck-bus`), doesn't come back. Nothing is lost. Run `ck stack restart` in the Terminal; your Fonsos pause for about a minute. Then update again. CortexKit 0.25.72 repairs it.
+
 **An update on Windows takes a quarter of an hour, and the computer is busy.** With Settings protection on, the CortexKit service up to 0.25.61 reads its approved settings far too often, for some minutes also after each start of the computer. The update still goes through, so let it finish. Later versions don't do this any more.
 
 **Updating from Alfonso on Windows, up to CortexKit 0.25.57.** When CortexKit opened Alfonso, the update ends at once with "The list of updates couldn't be downloaded. Check the network connection, then try again." The network is fine: the update doesn't find a program of Windows that it needs. Open a terminal and run `ck upgrade` once. From CortexKit 0.25.59 on, the button in Alfonso works.

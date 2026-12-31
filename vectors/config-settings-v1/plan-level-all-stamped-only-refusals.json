@@ -1,0 +1,378 @@
+{
+  "reply": {
+    "op": "config.plan_level_all",
+    "plans": [
+      {
+        "base_revision": 2,
+        "digest": "sha256:bc7599633969363e1f79de0cee1c86338154479624a7cf3f78a8efed8ea28717",
+        "level_written": "locked",
+        "plan": {
+          "active_generations": {},
+          "base_generation": 2,
+          "base_revision": 2,
+          "changeset": {
+            "affected_projects": [],
+            "apply_plan": {
+              "edit_plan": {
+                "unstamped": false,
+                "write_back": []
+              },
+              "edit_refusals": [
+                {
+                  "code": "module_review_refused",
+                  "message": "the module refused this field",
+                  "module_id": "sample-reports",
+                  "path": "/limit"
+                }
+              ],
+              "level_before": {
+                "matches": null,
+                "nearest": "locked"
+              },
+              "level_plan": "locked",
+              "module_transitions": {},
+              "operation": "change",
+              "previous": {
+                "\"Daemon\"": {
+                  "kind": "value",
+                  "value": {
+                    "state": {
+                      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "state": "present"
+                    },
+                    "value": {
+                      "kind": "value",
+                      "value": {
+                        "modules": {},
+                        "version": 1
+                      }
+                    }
+                  }
+                },
+                "{\"Declaration\":\"sample-reports\"}": {
+                  "kind": "value",
+                  "value": {
+                    "state": {
+                      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "state": "present"
+                    },
+                    "value": {
+                      "kind": "value",
+                      "value": {
+                        "op": "config.declare",
+                        "project_dirs": [],
+                        "schema": {
+                          "$schema": "https://json-schema.org/draft/2020-12/schema",
+                          "properties": {
+                            "confirm": {
+                              "default": false,
+                              "description": "Ask before publishing.",
+                              "type": "boolean",
+                              "x-ck-bound": "raise_only",
+                              "x-ck-ordering": [
+                                false,
+                                true
+                              ],
+                              "x-ck-safety": {
+                                "locked": {
+                                  "line": "Ask before publishing",
+                                  "value": true
+                                }
+                              }
+                            }
+                          },
+                          "type": "object",
+                          "unevaluatedProperties": false,
+                          "x-ck-apply": "live",
+                          "x-ck-layers": [
+                            "user"
+                          ]
+                        },
+                        "user_file": "/config/cortexkit/sample-reports.jsonc"
+                      }
+                    }
+                  }
+                },
+                "{\"Declaration\":\"sample-sync\"}": {
+                  "kind": "value",
+                  "value": {
+                    "state": {
+                      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "state": "present"
+                    },
+                    "value": {
+                      "kind": "value",
+                      "value": {
+                        "op": "config.declare",
+                        "project_dirs": [],
+                        "schema": {
+                          "$schema": "https://json-schema.org/draft/2020-12/schema",
+                          "properties": {
+                            "confirm": {
+                              "default": false,
+                              "description": "Ask before publishing.",
+                              "type": "boolean",
+                              "x-ck-bound": "raise_only",
+                              "x-ck-ordering": [
+                                false,
+                                true
+                              ],
+                              "x-ck-safety": {
+                                "locked": {
+                                  "line": "Ask before publishing",
+                                  "value": true
+                                }
+                              }
+                            }
+                          },
+                          "type": "object",
+                          "unevaluatedProperties": false,
+                          "x-ck-apply": "live",
+                          "x-ck-layers": [
+                            "user"
+                          ]
+                        },
+                        "user_file": "/config/cortexkit/sample-sync.jsonc"
+                      }
+                    }
+                  }
+                },
+                "{\"Layer\":{\"module\":\"daemon\",\"path\":\"/config/cortexkit/daemon.jsonc\"}}": {
+                  "kind": "value",
+                  "value": {
+                    "state": {
+                      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "state": "present"
+                    },
+                    "value": {
+                      "kind": "value",
+                      "value": {
+                        "confirm_module_control": true,
+                        "confirm_update_undo": true,
+                        "dangerous_from_terminal": "refuse",
+                        "routine_actions": "prompt",
+                        "screen_reader_actions": "check_each_action",
+                        "settings_changes": "prompt_always"
+                      }
+                    }
+                  }
+                },
+                "{\"Layer\":{\"module\":\"sample-reports\",\"path\":\"/config/cortexkit/sample-reports.jsonc\"}}": {
+                  "kind": "value",
+                  "value": {
+                    "state": {
+                      "state": "absent"
+                    },
+                    "value": {
+                      "kind": "value",
+                      "value": {}
+                    }
+                  }
+                },
+                "{\"Layer\":{\"module\":\"sample-sync\",\"path\":\"/config/cortexkit/sample-sync.jsonc\"}}": {
+                  "kind": "value",
+                  "value": {
+                    "state": {
+                      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "state": "present"
+                    },
+                    "value": {
+                      "kind": "value",
+                      "value": {
+                        "confirm": true
+                      }
+                    }
+                  }
+                }
+              },
+              "review": null,
+              "reviewed_programs": {
+                "sample-reports": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+                "sample-sync": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+              },
+              "rollback_to": null,
+              "snapshot": {
+                "\"Daemon\"": {
+                  "kind": "value",
+                  "value": {
+                    "state": {
+                      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "state": "present"
+                    },
+                    "value": {
+                      "kind": "value",
+                      "value": {
+                        "modules": {},
+                        "version": 1
+                      }
+                    }
+                  }
+                },
+                "{\"Declaration\":\"sample-reports\"}": {
+                  "kind": "value",
+                  "value": {
+                    "state": {
+                      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "state": "present"
+                    },
+                    "value": {
+                      "kind": "value",
+                      "value": {
+                        "op": "config.declare",
+                        "project_dirs": [],
+                        "schema": {
+                          "$schema": "https://json-schema.org/draft/2020-12/schema",
+                          "properties": {
+                            "confirm": {
+                              "default": false,
+                              "description": "Ask before publishing.",
+                              "type": "boolean",
+                              "x-ck-bound": "raise_only",
+                              "x-ck-ordering": [
+                                false,
+                                true
+                              ],
+                              "x-ck-safety": {
+                                "locked": {
+                                  "line": "Ask before publishing",
+                                  "value": true
+                                }
+                              }
+                            }
+                          },
+                          "type": "object",
+                          "unevaluatedProperties": false,
+                          "x-ck-apply": "live",
+                          "x-ck-layers": [
+                            "user"
+                          ]
+                        },
+                        "user_file": "/config/cortexkit/sample-reports.jsonc"
+                      }
+                    }
+                  }
+                },
+                "{\"Declaration\":\"sample-sync\"}": {
+                  "kind": "value",
+                  "value": {
+                    "state": {
+                      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "state": "present"
+                    },
+                    "value": {
+                      "kind": "value",
+                      "value": {
+                        "op": "config.declare",
+                        "project_dirs": [],
+                        "schema": {
+                          "$schema": "https://json-schema.org/draft/2020-12/schema",
+                          "properties": {
+                            "confirm": {
+                              "default": false,
+                              "description": "Ask before publishing.",
+                              "type": "boolean",
+                              "x-ck-bound": "raise_only",
+                              "x-ck-ordering": [
+                                false,
+                                true
+                              ],
+                              "x-ck-safety": {
+                                "locked": {
+                                  "line": "Ask before publishing",
+                                  "value": true
+                                }
+                              }
+                            }
+                          },
+                          "type": "object",
+                          "unevaluatedProperties": false,
+                          "x-ck-apply": "live",
+                          "x-ck-layers": [
+                            "user"
+                          ]
+                        },
+                        "user_file": "/config/cortexkit/sample-sync.jsonc"
+                      }
+                    }
+                  }
+                },
+                "{\"Layer\":{\"module\":\"daemon\",\"path\":\"/config/cortexkit/daemon.jsonc\"}}": {
+                  "kind": "value",
+                  "value": {
+                    "state": {
+                      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "state": "present"
+                    },
+                    "value": {
+                      "kind": "value",
+                      "value": {
+                        "confirm_module_control": true,
+                        "confirm_update_undo": true,
+                        "dangerous_from_terminal": "refuse",
+                        "routine_actions": "prompt",
+                        "screen_reader_actions": "check_each_action",
+                        "settings_changes": "prompt_always"
+                      }
+                    }
+                  }
+                },
+                "{\"Layer\":{\"module\":\"sample-reports\",\"path\":\"/config/cortexkit/sample-reports.jsonc\"}}": {
+                  "kind": "value",
+                  "value": {
+                    "state": {
+                      "state": "absent"
+                    },
+                    "value": {
+                      "kind": "value",
+                      "value": {}
+                    }
+                  }
+                },
+                "{\"Layer\":{\"module\":\"sample-sync\",\"path\":\"/config/cortexkit/sample-sync.jsonc\"}}": {
+                  "kind": "value",
+                  "value": {
+                    "state": {
+                      "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                      "state": "present"
+                    },
+                    "value": {
+                      "kind": "value",
+                      "value": {
+                        "confirm": true
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "fields": [],
+            "launch_manifests": {},
+            "policy_changes": []
+          },
+          "daemon_incarnation": "vector-daemon",
+          "input_vector": {
+            "inputs": {
+              "subc.jsonc": {
+                "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "state": "present"
+              }
+            }
+          }
+        },
+        "refusals": [
+          {
+            "code": "module_review_refused",
+            "message": "the module refused this field",
+            "module_id": "sample-reports",
+            "path": "/limit"
+          }
+        ],
+        "unstamped": false
+      }
+    ]
+  },
+  "request": {
+    "level": "locked",
+    "op": "config.plan_level_all"
+  }
+}

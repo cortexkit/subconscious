@@ -344,6 +344,7 @@ pub(super) async fn samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
         json!({"request":locked(),"reply":reply}),
     ));
     samples.extend(all_level_samples(ctx).await);
+    samples.extend(refused_level_samples(ctx).await);
     samples
 }
 
@@ -392,6 +393,65 @@ async fn all_level_samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
         ));
     }
     samples
+}
+
+async fn refused_level_samples(ctx: &RouteCtx) -> [(String, Value); 2] {
+    let (rig, handler) = fixture(false);
+    rig.stamp();
+    *handler.config_review_test_refuse.lock().unwrap() = [MODULES[0].to_owned()].into();
+    let request = json!({"op":"config.plan_level_all","level":"locked"});
+    let reply = call(&handler, ctx, request.clone(), FrameType::Response).await;
+    let mut plans = views(&reply);
+    assert_eq!(plans.len(), 2);
+    let applicable = plans.remove(
+        plans
+            .iter()
+            .position(|plan| plan.refusals.is_empty())
+            .unwrap(),
+    );
+    let assert_refused = |view: &ConfigPlanView| {
+        assert!(!view.unstamped);
+        assert!(view.plan.changeset.fields.is_empty());
+        assert_eq!(view.refusals.len(), 1);
+        assert_eq!(view.refusals[0].module_id, MODULES[0]);
+        assert_eq!(view.refusals[0].code, "module_review_refused");
+    };
+    assert_refused(&plans[0]);
+    assert!(applicable
+        .plan
+        .changeset
+        .fields
+        .iter()
+        .any(|field| field.module_id == MODULES[1] && field.old != field.new));
+    let split = sample_reply(reply, &rig);
+
+    rig.approve(&applicable);
+    let status = call(
+        &handler,
+        ctx,
+        json!({"op":"config.safety_levels"}),
+        FrameType::Response,
+    )
+    .await;
+    assert_eq!(status["nearest"], "locked");
+    assert_eq!(
+        status["differs"],
+        json!([{"module_id":MODULES[0],"path":"/confirm"}])
+    );
+
+    let reply = call(&handler, ctx, request.clone(), FrameType::Response).await;
+    let [refused]: [ConfigPlanView; 1] = views(&reply).try_into().unwrap();
+    assert_refused(&refused);
+    [
+        (
+            "plan-level-all-stamped-partial-refusal.json".into(),
+            json!({"request":request,"reply":split}),
+        ),
+        (
+            "plan-level-all-stamped-only-refusals.json".into(),
+            json!({"request":request,"reply":sample_reply(reply, &rig)}),
+        ),
+    ]
 }
 
 #[tokio::test]

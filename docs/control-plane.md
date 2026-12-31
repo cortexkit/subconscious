@@ -2481,9 +2481,13 @@ the complete plan and active settings before applying it.
 do not match it or carry `file_error`. With no edits or refusals,
 `plans` is empty. A stamped store gets one plan for the changes, committed as
 one generation. If a module refuses review or its touched file causes a
-refusal, the service leaves that module out of the changes. It returns a
-separate plan with the refusals and no changed fields. A refusal of the
-`daemon` settings or one not tied to a module still refuses the whole plan.
+refusal, the service leaves that module out of the changes. A stamped batch
+has at most one entry with refusals. Identify the refusal-only entry by its
+`refusals` member and empty `plan.changeset.fields`, not by its position.
+A refusal of the `daemon` settings or one not tied to a module still refuses
+the whole plan. After applying, read `config.safety_levels`. If `nearest` names
+the applied level, `differs` lists what still differs. Otherwise, check
+`matched_levels` on the entries that set the applied level.
 An unstamped store gets one plan per touched file, in entry order.
 
 The batch is registered all at once or not at all. `config_busy` leaves

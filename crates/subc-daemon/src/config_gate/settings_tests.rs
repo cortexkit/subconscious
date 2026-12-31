@@ -381,7 +381,7 @@ impl SettingsRig {
         self.approve(&plan);
     }
 
-    fn approve(&self, plan: &subc_control::config::ConfigPlanView) {
+    pub(crate) fn approve(&self, plan: &subc_control::config::ConfigPlanView) {
         let facts = ApprovalFacts {
             connection: 7,
             owner_uid: true,

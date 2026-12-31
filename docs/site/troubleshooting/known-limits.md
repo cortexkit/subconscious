@@ -174,8 +174,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **An approval that a Claude Code chat waits for.** It ends after about 28 hours, and the chat goes on without it. In the other programs it waits.
 
-**Nightly work on memories waits after a start.** When your computer or Context and Memory Manager has started again, the nightly work of a project doesn't run until one of the project's chats is opened. Open one chat of each project after a restart. A version after 1.0.0-alpha6 repairs this.
-
 ## Archiving and retiring a Fonso
 
 **A Fonso whose project has no folder.** This version can't move it to another computer. Leave it where it is until the next version.

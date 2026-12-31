@@ -402,8 +402,32 @@ trait Presence {
 struct SystemPresence;
 impl Presence for SystemPresence {
     fn prompt(&mut self, text: &str) -> Outcome {
-        subc_presence::prompt(text, Box::new(|_| {}))
+        while_waiting(
+            UNANSWERED_AFTER,
+            |line| eprintln!("{line}"),
+            || subc_presence::prompt(text, Box::new(|_| {})),
+        )
     }
+}
+
+/// The question is a window on this computer's screen. Over a remote login, or with
+/// the screen locked, nobody sees it, and the command seems to hang.
+const WAITS_ON_THE_SCREEN: &str = "Waiting for your answer. This computer asks on its own screen whether it's you. If the screen is locked, unlock it first.";
+const UNANSWERED_AFTER: Duration = Duration::from_secs(5);
+
+/// Runs `ask` and says once that it waits when it takes longer than `after`.
+fn while_waiting<T>(after: Duration, say: impl FnOnce(&str) + Send, ask: impl FnOnce() -> T) -> T {
+    std::thread::scope(|scope| {
+        let (answered, unanswered) = std::sync::mpsc::channel::<()>();
+        scope.spawn(move || {
+            if unanswered.recv_timeout(after) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                say(WAITS_ON_THE_SCREEN);
+            }
+        });
+        let answer = ask();
+        drop(answered);
+        answer
+    })
 }
 
 fn confirm_with(text: &str, presence: &mut impl Presence) -> Result<(), Outcome> {

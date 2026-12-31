@@ -40,9 +40,17 @@ jobs:
           tool: nextest@0.9.152
       - name: Test the daemon with its helper programs
         run: scripts/test-daemon-lib.sh --nextest
+      # Otherwise the tests build these programs themselves, all at once, and one
+      # replaces the file that another one is copying.
+      - name: Build the tests' helper programs
+        run: |
+          bash scripts/ci-nextest.sh fixtures workspace "$RUNNER_TEMP/nextest"
+          tar -xzf "$RUNNER_TEMP/nextest/fixtures.tar.gz" -C target
       - name: Test the program suites and release list library
+        env:
+          SUBC_TEST_FIXTURE_ROOT: ${{ github.workspace }}/target/ci-test-fixtures
         run: >-
-          cargo nextest run --locked --profile ci
+          cargo nextest run --locked --profile ci --no-fail-fast
           -p cortexkit-release-index -p subc-mcp -p ck-bus -p ck-menu -p ck-nats-server -p mcp-stdio-adapter
       # Some Core CLI and recovery fixtures omit required downloads. Intel Setup
       # refuses before they can test recovery, so those fixtures run on other systems.

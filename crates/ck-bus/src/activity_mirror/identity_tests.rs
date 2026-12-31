@@ -214,10 +214,12 @@ async fn supervised_activity_mirror_reads_as_reserved_ckbus() {
         .with_daemon_config_path(&config_path)
         .unwrap();
     #[cfg(target_os = "macos")]
-    let config = config.with_privacy_trampoline(cortexkit_test_support::ckdev_binary(artifact(
-        &["build", "-p", "subc-core", "--bin", "ck-subc"],
-        "ck-subc",
-    )));
+    let config = config.with_privacy_trampoline(cortexkit_test_support::ckdev_binary(
+        std::env::var_os("SUBC_TEST_FIXTURE_ROOT").map_or_else(
+            || artifact(&["build", "-p", "subc-core", "--bin", "ck-subc"], "ck-subc"),
+            |root| PathBuf::from(root).join("default/ck-subc"),
+        ),
+    ));
     let daemon = tokio::spawn(subc_daemon::bootstrap::run_with_config(config));
     until(|| connection.exists()).await;
     let info = subc_transport::read(&connection).unwrap();

@@ -23,6 +23,8 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **A key in a program's environment, on a Mac.** A Fonso's command can read the environment variables and the command line of your other running programs, also from inside the sandbox. macOS offers no way to forbid that. CortexKit's own programs keep no secret there. So don't start a program with a key in a variable, such as `API_KEY=… npm start`, while a Fonso works that shouldn't have the key, and give a key for a local MCP server as a [saved key](../how-it-works/vault.md) where the server allows it.
 
+**Windows without PowerShell 7 and without Git for Windows.** Your Fonsos' commands run without a sandbox there, with all of your rights, and Setup doesn't offer the missing program in this version. Run `winget install --id Microsoft.PowerShell --source winget` in a terminal, then `ck module restart aft`. `ck doctor` says whether it worked.
+
 **Linux without bubblewrap.** A Fonso's command can't use PostgreSQL, Docker or an SSH agent through their usual socket files then. A database on `localhost` works. Setup offers to install bubblewrap; see [Limits for commands](../getting-started/install-linux.md#limits-for-commands).
 
 **A coding worker's setup commands run outside the sandbox.** Before a coding worker starts, CortexKit runs the project's own install and build commands in the worker's copy of the project, with your rights, as if you ran them yourself. That also happens when a Fonso starts a worker from another worker's changes that nobody has read yet. To run nothing there, set *Setup commands* under *Worker checkouts* in the project's settings to an empty list.
@@ -157,8 +159,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **A company's AI gateway works for Claude models only.** You can save a gateway's key for other vendors, but no model uses it yet. For those vendors, use a key of the vendor itself.
 
 **Switching a Fonso to another harness.** A Fonso can change from OpenCode to Claude Code and back, from either of them to Antigravity, and from OpenCode to Model Runner. There's no way back from Antigravity or Model Runner yet. All other changes, such as to or from Pi, aren't possible yet: CortexKit refuses them, and nothing is lost. Choose the harness when you hire the Fonso.
-
-**A long chat that can't be moved to Model Runner.** The move can stop with "the chat's package can't be taken in", mostly for a long chat from Antigravity. Nothing is changed: the Fonso goes on working where it was, with its whole chat. Model Runner 0.4.304 repairs it.
 
 **A change to another harness that stops.** The notice says only that it stopped before it finished, not why. The reason stands on the Fonso's page in Alfonso.
 

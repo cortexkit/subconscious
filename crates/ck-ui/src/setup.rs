@@ -8,16 +8,18 @@
 //! moment setup starts until the person closes the summary.
 
 mod checklist;
+mod page;
 mod password;
 mod run;
 mod safety;
 
 pub use checklist::{Checklist, ChecklistRow};
+pub use page::{AddCode, Page};
 pub use password::{
     ask_password_on_terminal, Password, PasswordAnswer, PasswordForm, PasswordKey, PasswordPage,
     PASSWORDS_DIFFER, PASSWORD_MIN_CHARS, PASSWORD_TOO_SHORT, PASSWORD_WRONG,
 };
-pub use run::{Input, ReleasedTerminal, SetupScreen, TerminalInput};
+pub use run::{Input, PageAnswer, ReleasedTerminal, SetupScreen, TerminalInput};
 pub use safety::{
     ask_safety_on_terminal, SafetyChoice, SafetyHighlight, SafetyStatus, SAFETY_QUESTION,
 };
@@ -168,6 +170,8 @@ pub struct SetupView {
     /// The question for a password waiting for an answer. The typed text is
     /// not here: [`PasswordForm`] keeps it.
     pub password: Option<PasswordPage>,
+    /// The page of a step that goes on while the person looks at it.
+    pub page: Option<Page>,
     /// The panel at the end, once setup has finished.
     pub summary: Option<Vec<(String, Tone)>>,
     /// Ten a second; drives the spinner of a working part.
@@ -271,6 +275,23 @@ impl SetupView {
                 }
             }
             return outcome;
+        }
+        if let Some(page) = self.page.as_mut().filter(|page| !page.choices.is_empty()) {
+            let last = page.choices.len() - 1;
+            return match key.code {
+                _ if ctrl_c => KeyOutcome::Interrupt,
+                KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab | KeyCode::Left => {
+                    page.selected = page.selected.saturating_sub(1);
+                    KeyOutcome::Moved
+                }
+                KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab | KeyCode::Right => {
+                    page.selected = (page.selected + 1).min(last);
+                    KeyOutcome::Moved
+                }
+                KeyCode::Enter => KeyOutcome::Answer(page.selected.min(last)),
+                KeyCode::Esc => KeyOutcome::Dismissed,
+                _ => KeyOutcome::Ignored,
+            };
         }
         if self.summary.is_some() {
             return match key.code {

@@ -365,23 +365,46 @@ fn before_code(flow: &Flow) -> Column {
 /// unless `code` is given.
 fn frame(c: &mut Canvas, l: &pairing::Layout, modules: i32, code: Option<&qrcodegen::QrCode>) {
     c.boxed(l.x, l.y, l.width, l.height, "Add a phone");
-    let symbol = modules + 2 * QUIET;
-    let dark = |x: i32, y: i32| code.is_some_and(|q| q.get_module(x - QUIET, y - QUIET));
+    draw_code(c, l.code_x, l.content_y, modules, QUIET, code);
+}
+
+/// Draws a code with a light border of `quiet` modules, two modules a cell, or
+/// only its light square. `modules` is the size without the border.
+pub(crate) fn draw_code(
+    c: &mut Canvas,
+    x: i32,
+    y: i32,
+    modules: i32,
+    quiet: i32,
+    code: Option<&qrcodegen::QrCode>,
+) {
+    let symbol = modules + 2 * quiet;
     for row in (0..symbol).step_by(2) {
-        for x in 0..symbol {
-            let ch = match (dark(x, row), dark(x, row + 1)) {
-                (true, true) => "█",
-                (true, false) => "▀",
-                (false, true) => "▄",
-                _ => " ",
-            };
+        for column in 0..symbol {
+            let ch = code.map_or(" ", |code| half_block(code, quiet, column, row));
             c.put(
-                l.code_x + x,
-                l.content_y + row / 2,
+                x + column,
+                y + row / 2,
                 ch,
                 St::fg(Fg::QrDark).on(Bg::QrLight),
             );
         }
+    }
+}
+
+/// The character for the modules at `row` and below it.
+pub(crate) fn half_block(
+    code: &qrcodegen::QrCode,
+    quiet: i32,
+    column: i32,
+    row: i32,
+) -> &'static str {
+    let dark = |row: i32| code.get_module(column - quiet, row - quiet);
+    match (dark(row), dark(row + 1)) {
+        (true, true) => "█",
+        (true, false) => "▀",
+        (false, true) => "▄",
+        _ => " ",
     }
 }
 

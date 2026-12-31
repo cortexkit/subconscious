@@ -21,7 +21,9 @@ use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::Terminal;
 use zeroize::Zeroize;
 
-use super::{Checklist, KeyOutcome, Password, PasswordForm, PasswordKey, Question, SetupView};
+use super::{
+    Checklist, KeyOutcome, Page, Password, PasswordForm, PasswordKey, Question, SetupView,
+};
 use crate::app::{
     clear_screen, install_panic_hook, restore_panic_hook, CrosstermRawMode, PanicHook, RawMode,
     TerminalGuard,
@@ -57,10 +59,16 @@ impl Input for TerminalInput {
 /// What runs after Ctrl-C, once the terminal is back to normal.
 pub type Interrupt = Box<dyn FnOnce() + Send + 'static>;
 
+/// Gets the choice that the person made on a [`Page`], or `None` for esc. It is
+/// dropped without a call when another page takes the place of this one.
+pub type PageAnswer = Box<dyn FnOnce(Option<usize>) + Send + 'static>;
+
 enum Command {
     Ask(Question, Reply),
     AskChecklist(Checklist, Reply),
     AskPassword(PasswordForm, Reply),
+    ShowPage(Page, PageAnswer),
+    ClosePage(Sender<()>),
     /// The summary shows; answer once the person closes it.
     Close(Sender<()>),
     /// Clear the terminal and draw every cell again, over anything a child
@@ -74,6 +82,7 @@ enum Reply {
     Choice(Sender<Option<usize>>),
     Checklist(Sender<Option<Vec<usize>>>),
     Password(Sender<Password>),
+    Page(PageAnswer),
 }
 
 /// The setup screen while it is on the terminal.
@@ -235,6 +244,21 @@ impl SetupScreen {
             .send(Command::AskPassword(form, Reply::Password(answer)))
             .ok()?;
         answered.recv().ok()
+    }
+
+    /// Shows `page` in place of the one before and returns at once. `answer` gets
+    /// the person's choice. Returns false when the screen is gone.
+    pub fn show_page(&self, page: Page, answer: PageAnswer) -> bool {
+        self.commands.send(Command::ShowPage(page, answer)).is_ok()
+    }
+
+    /// Takes the page away. A code that was on it is off the terminal when this
+    /// returns.
+    pub fn close_page(&self) {
+        let (closed, waiting) = mpsc::channel();
+        if self.commands.send(Command::ClosePage(closed)).is_ok() {
+            let _ = waiting.recv();
+        }
     }
 
     /// Draws every cell again on the next frame.
@@ -420,7 +444,34 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
             }
             lock(&self.view).tick += 1;
         }
-        let _ = self.guard.restore();
+        let _ = self.leave();
+    }
+
+    /// Gives the terminal back, without a code that is still on it: some terminals
+    /// keep the last picture of a full screen.
+    fn leave(&mut self) -> io::Result<()> {
+        let page = lock(&self.view).page.take();
+        if page.is_some_and(|page| page.code.is_some()) {
+            let _ = clear_screen(&mut self.terminal);
+            let _ = self.terminal.backend_mut().flush();
+        }
+        self.guard.restore()
+    }
+
+    fn show_page(&mut self, mut page: Page, answer: PageAnswer) {
+        let before = lock(&self.view).page.take();
+        match &before {
+            // A new code comes by itself. It must neither move the cursor nor take
+            // the key that the person is pressing.
+            Some(before) if before.choices == page.choices => page.selected = before.selected,
+            _ => self.discard_pending_input(),
+        }
+        let old_code = before.and_then(|before| before.code);
+        if old_code.is_some() && old_code != page.code {
+            let _ = clear_screen(&mut self.terminal);
+        }
+        self.asked = (!page.choices.is_empty()).then_some(Reply::Page(answer));
+        lock(&self.view).page = Some(page);
     }
 
     /// Takes the setup thread's requests. Returns false to stop.
@@ -442,6 +493,16 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
                     lock(&self.view).password = Some(form.page());
                     self.password = Some(form);
                     self.asked = Some(answer);
+                }
+                Ok(Command::ShowPage(page, answer)) => self.show_page(page, answer),
+                Ok(Command::ClosePage(closed)) => {
+                    lock(&self.view).page = None;
+                    if matches!(self.asked, Some(Reply::Page(_))) {
+                        self.asked = None;
+                    }
+                    let _ = clear_screen(&mut self.terminal);
+                    self.draw();
+                    let _ = closed.send(());
                 }
                 Ok(Command::Close(closed)) => {
                     self.discard_pending_input();
@@ -479,7 +540,7 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
     }
 
     fn leave_unreadable_terminal(&mut self) {
-        let _ = self.guard.restore();
+        let _ = self.leave();
         if let Some(closed) = self.closing.take() {
             let _ = closed.send(());
             return;
@@ -540,7 +601,7 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
             KeyOutcome::Interrupt => {
                 // Put the terminal back before whatever the interrupt does,
                 // since it usually ends the process.
-                let _ = self.guard.restore();
+                let _ = self.leave();
                 if let Some(interrupt) = self.interrupt.take() {
                     interrupt();
                 }
@@ -555,6 +616,10 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
         let mut view = lock(&self.view);
         view.question = None;
         let checklist = view.checklist.take();
+        if let Some(page) = &mut view.page {
+            // The page stays until the next one, but it has its answer.
+            page.choices.clear();
+        }
         match self.asked.take() {
             Some(Reply::Choice(answer)) => {
                 let choice = match outcome {
@@ -569,6 +634,10 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
                     .map(|question| question.ticked());
                 let _ = answer.send(ticks);
             }
+            Some(Reply::Page(answer)) => answer(match outcome {
+                KeyOutcome::Answer(index) => Some(index),
+                _ => None,
+            }),
             // Only `password_input` answers a question for a password.
             Some(Reply::Password(_)) | None => {}
         }

@@ -279,6 +279,18 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Swaps ink and background in a rectangle. Terminals do this also where
+    /// `NO_COLOR` keeps the colors away.
+    pub(crate) fn swap_colors(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        for j in y..y + h {
+            for i in x..x + w {
+                if let Some(cell) = self.cell_mut(i, j) {
+                    cell.modifier.insert(Modifier::REVERSED);
+                }
+            }
+        }
+    }
+
     /// Dims everything drawn so far, so an overlay reads as the only live
     /// thing on screen.
     pub fn dim_all(&mut self) {

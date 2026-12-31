@@ -7,6 +7,10 @@
 //! part list shows a window around the part being worked on, ending "+N
 //! more"; messages keep their newest lines in what is left.
 
+mod page;
+
+pub use page::code_as_text;
+
 use ratatui::buffer::Buffer;
 
 use crate::draw::{footer_fit, frame_end, keys, trunc, width, Canvas};
@@ -147,6 +151,10 @@ pub fn draw(c: &mut Canvas, view: &SetupView) {
     c.put(1, 0, "◆", St::A.bold());
     c.put(3, 0, TITLE, St::B);
     c.hline(0, 1, c.w);
+    if let (Some(page), None, None) = (&view.page, &view.question, &view.password) {
+        page::draw(c, page);
+        return;
+    }
     let x = PANEL_X;
     let w = panel_width(c.w);
     let mut room = (c.h - FOOTER_ROWS - LIST_Y).max(0) as usize;

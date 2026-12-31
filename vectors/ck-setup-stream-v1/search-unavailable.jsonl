@@ -1,5 +1,5 @@
 {"dry_run":false,"log_path":"/example/state/cortexkit/setup/setup.log","mode":"install","schema":"ck.setup.event/v1","seq":1,"type":"start","version":"0.17.10"}
-{"parts":[{"action":"install","component":"core","download_bytes":181542115,"from_version":null,"limit":null,"module_id":"subconscious","name":"CortexKit","planned":"would install","version":"0.17.10"},{"action":"install","component":"claustrum","download_bytes":363080906,"from_version":null,"limit":null,"module_id":"claustrum","name":"Credential Vault","planned":"would install","version":"0.8.0"},{"action":"install","component":"account","download_bytes":264,"from_version":null,"limit":null,"module_id":null,"name":"CortexKit account","planned":"would install","version":"0.1.0"},{"action":"install","component":"synapse","download_bytes":796,"from_version":null,"limit":null,"module_id":"synapse","name":"Local AI Engine","planned":"would install","version":"0.1.0"}],"schema":"ck.setup.event/v1","seq":2,"total_download_bytes":544624081,"type":"plan"}
+{"parts":[{"action":"install","component":"core","download_bytes":219791557,"from_version":null,"limit":null,"module_id":"subconscious","name":"CortexKit","planned":"would install","version":"0.17.10"},{"action":"install","component":"claustrum","download_bytes":439579402,"from_version":null,"limit":null,"module_id":"claustrum","name":"Credential Vault","planned":"would install","version":"0.8.0"},{"action":"install","component":"account","download_bytes":264,"from_version":null,"limit":null,"module_id":null,"name":"CortexKit account","planned":"would install","version":"0.1.0"},{"action":"install","component":"synapse","download_bytes":796,"from_version":null,"limit":null,"module_id":"synapse","name":"Local AI Engine","planned":"would install","version":"0.1.0"}],"schema":"ck.setup.event/v1","seq":2,"total_download_bytes":659372019,"type":"plan"}
 {"body":[],"choices":[{"detail":[],"label":"Install","tone":null},{"detail":[],"label":"Cancel","tone":null}],"id":1,"kind":"confirm_plan","leave":"Cancel setup","schema":"ck.setup.event/v1","selected":0,"seq":3,"title":"Install CortexKit?","type":"question"}
 {"body":["Is this your first CortexKit computer, or are you adding one to computers you already have?"],"choices":[{"detail":[],"label":"This is my first CortexKit computer","tone":null},{"detail":[],"label":"Add this computer to my other computers","tone":null}],"id":2,"kind":"computer","leave":"Skip","schema":"ck.setup.event/v1","selected":0,"seq":4,"title":"Your computers","type":"question"}
 {"component":"core","done_bytes":null,"schema":"ck.setup.event/v1","seq":5,"state":"working","text":"downloading","total_bytes":null,"type":"part"}
@@ -7,37 +7,42 @@
 {"component":"core","done_bytes":251,"schema":"ck.setup.event/v1","seq":7,"state":"working","text":"downloading","total_bytes":251,"type":"part"}
 {"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":8,"state":"working","text":"downloading","total_bytes":263,"type":"part"}
 {"component":"core","done_bytes":263,"schema":"ck.setup.event/v1","seq":9,"state":"working","text":"downloading","total_bytes":263,"type":"part"}
-{"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":10,"state":"working","text":"downloading","total_bytes":300,"type":"part"}
-{"component":"core","done_bytes":300,"schema":"ck.setup.event/v1","seq":11,"state":"working","text":"downloading","total_bytes":300,"type":"part"}
-{"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":12,"state":"working","text":"downloading","total_bytes":315,"type":"part"}
-{"component":"core","done_bytes":315,"schema":"ck.setup.event/v1","seq":13,"state":"working","text":"downloading","total_bytes":315,"type":"part"}
+{"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":10,"state":"working","text":"downloading","total_bytes":397,"type":"part"}
+{"component":"core","done_bytes":397,"schema":"ck.setup.event/v1","seq":11,"state":"working","text":"downloading","total_bytes":397,"type":"part"}
+{"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":12,"state":"working","text":"downloading","total_bytes":412,"type":"part"}
+{"component":"core","done_bytes":412,"schema":"ck.setup.event/v1","seq":13,"state":"working","text":"downloading","total_bytes":412,"type":"part"}
 {"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":14,"state":"working","text":"downloading","total_bytes":270,"type":"part"}
 {"component":"core","done_bytes":270,"schema":"ck.setup.event/v1","seq":15,"state":"working","text":"downloading","total_bytes":270,"type":"part"}
 {"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":16,"state":"working","text":"downloading","total_bytes":270,"type":"part"}
 {"component":"core","done_bytes":270,"schema":"ck.setup.event/v1","seq":17,"state":"working","text":"downloading","total_bytes":270,"type":"part"}
-{"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":18,"state":"working","text":"downloading","total_bytes":181540446,"type":"part"}
-{"component":"core","done_bytes":181540446,"schema":"ck.setup.event/v1","seq":19,"state":"working","text":"downloading","total_bytes":181540446,"type":"part"}
-{"component":"core","schema":"ck.setup.event/v1","seq":20,"state":"done","text":"installed, running","type":"part"}
-{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":21,"state":"working","text":"downloading","total_bytes":null,"type":"part"}
-{"component":"claustrum","done_bytes":0,"schema":"ck.setup.event/v1","seq":22,"state":"working","text":"downloading","total_bytes":181540458,"type":"part"}
-{"component":"claustrum","done_bytes":181540458,"schema":"ck.setup.event/v1","seq":23,"state":"working","text":"downloading","total_bytes":181540458,"type":"part"}
-{"component":"claustrum","done_bytes":0,"schema":"ck.setup.event/v1","seq":24,"state":"working","text":"downloading","total_bytes":181540448,"type":"part"}
-{"component":"claustrum","done_bytes":181540448,"schema":"ck.setup.event/v1","seq":25,"state":"working","text":"downloading","total_bytes":181540448,"type":"part"}
-{"component":"claustrum","schema":"ck.setup.event/v1","seq":26,"state":"done","text":"installed","type":"part"}
-{"component":"account","done_bytes":null,"schema":"ck.setup.event/v1","seq":27,"state":"working","text":"downloading","total_bytes":null,"type":"part"}
-{"component":"account","done_bytes":0,"schema":"ck.setup.event/v1","seq":28,"state":"working","text":"downloading","total_bytes":264,"type":"part"}
-{"component":"account","done_bytes":264,"schema":"ck.setup.event/v1","seq":29,"state":"working","text":"downloading","total_bytes":264,"type":"part"}
-{"component":"account","schema":"ck.setup.event/v1","seq":30,"state":"done","text":"installed","type":"part"}
-{"component":"synapse","done_bytes":null,"schema":"ck.setup.event/v1","seq":31,"state":"working","text":"downloading","total_bytes":null,"type":"part"}
-{"component":"synapse","done_bytes":0,"schema":"ck.setup.event/v1","seq":32,"state":"working","text":"downloading","total_bytes":199,"type":"part"}
-{"component":"synapse","done_bytes":199,"schema":"ck.setup.event/v1","seq":33,"state":"working","text":"downloading","total_bytes":199,"type":"part"}
-{"component":"synapse","done_bytes":0,"schema":"ck.setup.event/v1","seq":34,"state":"working","text":"downloading","total_bytes":297,"type":"part"}
-{"component":"synapse","done_bytes":297,"schema":"ck.setup.event/v1","seq":35,"state":"working","text":"downloading","total_bytes":297,"type":"part"}
-{"component":"synapse","done_bytes":0,"schema":"ck.setup.event/v1","seq":36,"state":"working","text":"downloading","total_bytes":300,"type":"part"}
-{"component":"synapse","done_bytes":300,"schema":"ck.setup.event/v1","seq":37,"state":"working","text":"downloading","total_bytes":300,"type":"part"}
-{"causes":[{"code":"setup_part_skipped","group":"other","module":"ck"}],"component":"synapse","schema":"ck.setup.event/v1","seq":38,"state":"skipped","text":"not supported on this computer: no usable GPU","type":"part"}
-{"kind":"join_computers","schema":"ck.setup.event/v1","seq":39,"text":"Join your other computers in the app.","type":"summary_note"}
-{"kind":"recovery_key","schema":"ck.setup.event/v1","seq":40,"text":"Recovery key: not set up yet. In Alfonso, open Sign-ins & keys to make one, or to use the one from your other computer.","type":"summary_note"}
-{"body":["This computer has no graphics hardware Local AI Engine can use, so search works by exact words."],"choices":[{"detail":[],"label":"Continue","tone":null}],"id":3,"kind":"search_unavailable","leave":"Continue","schema":"ck.setup.event/v1","selected":0,"seq":41,"title":"Search by meaning","type":"question"}
-{"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":42,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
-{"exit_code":0,"schema":"ck.setup.event/v1","seq":43,"type":"end"}
+{"component":"core","done_bytes":0,"schema":"ck.setup.event/v1","seq":18,"state":"working","text":"downloading","total_bytes":219789694,"type":"part"}
+{"component":"core","done_bytes":219789694,"schema":"ck.setup.event/v1","seq":19,"state":"working","text":"downloading","total_bytes":219789694,"type":"part"}
+{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":20,"state":"working","text":"downloading","total_bytes":null,"type":"part"}
+{"component":"claustrum","done_bytes":0,"schema":"ck.setup.event/v1","seq":21,"state":"working","text":"downloading","total_bytes":219789706,"type":"part"}
+{"component":"claustrum","done_bytes":210464768,"schema":"ck.setup.event/v1","seq":22,"state":"working","text":"downloading","total_bytes":219789706,"type":"part"}
+{"component":"claustrum","done_bytes":219789706,"schema":"ck.setup.event/v1","seq":23,"state":"working","text":"downloading","total_bytes":219789706,"type":"part"}
+{"component":"claustrum","done_bytes":0,"schema":"ck.setup.event/v1","seq":24,"state":"working","text":"downloading","total_bytes":219789696,"type":"part"}
+{"component":"claustrum","done_bytes":219789696,"schema":"ck.setup.event/v1","seq":25,"state":"working","text":"downloading","total_bytes":219789696,"type":"part"}
+{"component":"account","done_bytes":null,"schema":"ck.setup.event/v1","seq":26,"state":"working","text":"downloading","total_bytes":null,"type":"part"}
+{"component":"account","done_bytes":0,"schema":"ck.setup.event/v1","seq":27,"state":"working","text":"downloading","total_bytes":264,"type":"part"}
+{"component":"account","done_bytes":264,"schema":"ck.setup.event/v1","seq":28,"state":"working","text":"downloading","total_bytes":264,"type":"part"}
+{"component":"synapse","done_bytes":null,"schema":"ck.setup.event/v1","seq":29,"state":"working","text":"downloading","total_bytes":null,"type":"part"}
+{"component":"synapse","done_bytes":0,"schema":"ck.setup.event/v1","seq":30,"state":"working","text":"downloading","total_bytes":199,"type":"part"}
+{"component":"synapse","done_bytes":199,"schema":"ck.setup.event/v1","seq":31,"state":"working","text":"downloading","total_bytes":199,"type":"part"}
+{"component":"synapse","done_bytes":0,"schema":"ck.setup.event/v1","seq":32,"state":"working","text":"downloading","total_bytes":297,"type":"part"}
+{"component":"synapse","done_bytes":297,"schema":"ck.setup.event/v1","seq":33,"state":"working","text":"downloading","total_bytes":297,"type":"part"}
+{"component":"synapse","done_bytes":0,"schema":"ck.setup.event/v1","seq":34,"state":"working","text":"downloading","total_bytes":300,"type":"part"}
+{"component":"synapse","done_bytes":300,"schema":"ck.setup.event/v1","seq":35,"state":"working","text":"downloading","total_bytes":300,"type":"part"}
+{"component":"core","done_bytes":null,"schema":"ck.setup.event/v1","seq":36,"state":"working","text":"starting","total_bytes":null,"type":"part"}
+{"component":"core","schema":"ck.setup.event/v1","seq":37,"state":"done","text":"installed, running","type":"part"}
+{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":38,"state":"working","text":"starting","total_bytes":null,"type":"part"}
+{"component":"claustrum","schema":"ck.setup.event/v1","seq":39,"state":"done","text":"installed","type":"part"}
+{"component":"account","done_bytes":null,"schema":"ck.setup.event/v1","seq":40,"state":"working","text":"starting","total_bytes":null,"type":"part"}
+{"component":"account","schema":"ck.setup.event/v1","seq":41,"state":"done","text":"installed","type":"part"}
+{"component":"synapse","done_bytes":null,"schema":"ck.setup.event/v1","seq":42,"state":"working","text":"starting","total_bytes":null,"type":"part"}
+{"causes":[{"code":"setup_part_skipped","group":"other","module":"ck"}],"component":"synapse","schema":"ck.setup.event/v1","seq":43,"state":"skipped","text":"not supported on this computer: no usable GPU","type":"part"}
+{"kind":"join_computers","schema":"ck.setup.event/v1","seq":44,"text":"Join your other computers in the app.","type":"summary_note"}
+{"kind":"recovery_key","schema":"ck.setup.event/v1","seq":45,"text":"Recovery key: not set up yet. In Alfonso, open Sign-ins & keys to make one, or to use the one from your other computer.","type":"summary_note"}
+{"body":["This computer has no graphics hardware Local AI Engine can use, so search works by exact words."],"choices":[{"detail":[],"label":"Continue","tone":null}],"id":3,"kind":"search_unavailable","leave":"Continue","schema":"ck.setup.event/v1","selected":0,"seq":46,"title":"Search by meaning","type":"question"}
+{"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":47,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
+{"exit_code":0,"schema":"ck.setup.event/v1","seq":48,"type":"end"}

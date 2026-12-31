@@ -139,11 +139,7 @@ impl SetupRun {
         question
     }
 
-    pub(super) fn finish(self, code: i32, sample: Option<&str>) -> Vec<Value> {
-        self.finish_recording(code, sample, false)
-    }
-
-    fn finish_recording(mut self, code: i32, sample: Option<&str>, compare: bool) -> Vec<Value> {
+    pub(super) fn finish(mut self, code: i32, sample: Option<&str>) -> Vec<Value> {
         let end = self.event("end");
         if end["exit_code"] != code {
             panic!(
@@ -163,35 +159,8 @@ impl SetupRun {
             .iter()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect::<Vec<Value>>();
-        let directory = std::env::var_os("CK_RECORD_SETUP_STREAM");
-        if let Some(name) = sample.filter(|_| compare || directory.is_some()) {
-            let mut recorded = self.captured.concat();
-            // Fixture directories and the log's timestamp change each run.
-            // Every other byte is the CLI's actual flushed output.
-            if let Some(log) = values[0]["log_path"].as_str() {
-                recorded = recorded.replace(log, "/example/state/cortexkit/setup/setup.log");
-            }
-            // A command for an administrator names the account.
-            let uid = rustix::process::getuid().as_raw();
-            recorded = recorded
-                .replace(&format!(".elevate.u{uid}"), ".elevate.u1000")
-                .replace(&format!("unix-user:{uid}<"), "unix-user:1000<");
-            for value in &values {
-                if let Some(settings) = value["settings_path"].as_str() {
-                    recorded = recorded.replace(settings, "/example/config/cortexkit/subc.jsonc");
-                }
-            }
-            let filename = format!("{name}.jsonl");
-            if let Some(directory) = directory {
-                fs::write(PathBuf::from(directory).join(filename), recorded).unwrap();
-            } else {
-                let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../vectors/ck-setup-stream-v1")
-                    .join(&filename);
-                let expected = fs::read_to_string(&path)
-                    .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-                assert_eq!(recorded, expected, "{filename}");
-            }
+        if let Some(name) = sample {
+            setup_stream_recording::check(name, self.captured.concat(), &values);
         }
         values
     }
@@ -455,7 +424,7 @@ fn a_fresh_setup_stream_keeps_its_original_confirmation() {
     ));
     let question = run.question("confirm_plan");
     run.answer(&question, Some(1));
-    run.finish_recording(0, Some("fresh-install-declined"), true);
+    run.finish(0, Some("fresh-install-declined"));
 }
 
 #[test]

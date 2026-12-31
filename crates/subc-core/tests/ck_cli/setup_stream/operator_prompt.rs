@@ -36,9 +36,7 @@ fn follow(mut command: Command, choice: Option<usize>, sample: Option<&str>) -> 
             _ => {}
         }
     }
-    // Nothing is downloaded here, so every byte can be compared.
-    let compare = cfg!(all(target_os = "linux", target_arch = "x86_64"));
-    run.finish_recording(0, sample, compare)
+    run.finish(0, sample)
 }
 
 fn last_part(lines: &[Value]) -> Vec<(String, String)> {

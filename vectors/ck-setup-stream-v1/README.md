@@ -5,8 +5,9 @@ These are stdout recordings of `ck setup --stream`, `ck setup --stream --choose`
 `--bootstrap-desktop` downloader's error stream. See the
 [wire contract](../../docs/ck-json.md#cksetupeventv1). The test CLI runs
 ordinary setup against a signed fixture index, scripted daemon responses,
-and a fake recovery import command. Only fixture paths and the time-based
-log filename are replaced. Recovery words appear on stdin only. The
+and a fake recovery import command. Fixture paths, the time-based log filename,
+and the account number in administrator commands are replaced. Recovery words
+appear on stdin only. The
 `bootstrap-*` recordings use fixed diagnostics with the same stream serializer
 as the small downloader.
 
@@ -48,6 +49,7 @@ as the small downloader.
 | `recovery-words.jsonl` | Ask for recovery words, retry after a refused entry, and import the next entry. |
 | `stopped-recovery.jsonl` | Interrupt a recovery-word import and end after the vault restarts. |
 | `update-first.jsonl` | The installed vault is too old for setup. One plan and one yes cover the update and the setup after it. |
+| `update-first-declined.jsonl` | The update is not approved, so Setup stops without adding the requested part. |
 | `update-first-dry-run.jsonl` | The same as a preview: a notice names the update, and nothing changes. |
 | `update-first-failed.jsonl` | The update can't download its release, so setup ends with the update's error and hasn't begun. |
 | `operator-prompt-done.jsonl` | Setup's last part on Linux: let CortexKit ask "Verify it's you". The administrator's password is accepted. |
@@ -94,33 +96,30 @@ as the small downloader.
 
 The failure, limitation, and protection recordings include causes beside their original text.
 
-On x86-64 Linux, compare these first-page, `choose-*`, `operator-prompt-*` and
-`protection-*` recordings byte for byte from the repository root:
+On x86-64 Linux, the tests compare every current recording. `first-install-app.jsonl`
+is the exception: it came from a version before 0.25.20 and is kept for readers.
+Run the comparisons from the repository root:
 
 ```sh
-cargo test -p subc-core --test ck_cli setup_stream::choose::
-cargo test -p subc-core --test ck_cli setup_stream::operator_prompt::
-cargo test -p subc-core --test ck_cli setup_stream::protection::
-cargo test -p subc-core --test ck_cli setup_stream::unfinished::another_run_opens_with_its_administrator_points
-cargo test -p subc-core --test ck_cli setup_stream::unfinished::setup_reports_a_permission_that_its_checks_restore
-cargo test -p subc-core --test ck_cli setup_stream::a_fresh_setup_stream_keeps_its_original_confirmation
+cargo test -p subc-core --test ck_cli -- setup_stream:: setup_over_old::
+cargo test -p subc-core --lib --features test-support setup::bootstrap_error::
 ```
 
-To record those samples again, run the same filter with
-`CK_RECORD_SETUP_STREAM="$PWD/vectors/ck-setup-stream-v1"`, then regenerate `SHA256SUMS`
-as shown below. To record the bootstrap error samples again, run the real stream serializer with:
-
-```sh
-CK_RECORD_SETUP_STREAM="$PWD/vectors/ck-setup-stream-v1" \
-  cargo test -p subc-core --lib --features test-support bootstrap_stream_samples_contain_every_new_code
-```
-
-To record all ordinary setup samples again on x86-64 Linux:
+To record the samples again on x86-64 Linux:
 
 ```sh
 CK_RECORD_SETUP_STREAM="$PWD/vectors/ck-setup-stream-v1" \
   cargo test -p subc-core --test ck_cli -- setup_stream:: setup_over_old::
+CK_RECORD_SETUP_STREAM="$PWD/vectors/ck-setup-stream-v1" \
+  cargo test -p subc-core --lib --features test-support setup::bootstrap_error::
 (cd vectors/ck-setup-stream-v1 && sha256sum README.md *.jsonl > SHA256SUMS)
 ```
 
-In recordings outside `choose-*`, `operator-prompt-*` and `protection-*`, asset byte counts can vary with the build of the fixture executables.
+The comparisons keep the first and last progress event for each download. In
+`full-install`, `newer-parts-available`, `safety-timeout`, and `search-unavailable`,
+the sizes of the Core and Credential Vault fixture executables depend on how
+they were built. The tests compare the rest of the output, check the event sequence,
+and skip intermediate byte counters whose arrival depends on download speed.
+For desktop handoff samples, the tests check the reported digest against the
+signed fixture index, then leave that value out of the comparison because the
+index uses a different local port and timestamp each run.

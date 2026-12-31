@@ -81,6 +81,8 @@ mod setup_proxy;
 #[cfg(unix)]
 #[path = "ck_cli/setup_stream.rs"]
 mod setup_stream;
+#[path = "ck_cli/setup_stream_recording.rs"]
+mod setup_stream_recording;
 #[cfg(target_os = "linux")]
 #[path = "ck_cli/stack_restart.rs"]
 mod stack_restart;

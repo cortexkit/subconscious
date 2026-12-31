@@ -98,8 +98,7 @@ fn setup_stream_on_an_old_macos_ends_with_its_own_code() {
         assert_eq!(said[1]["retry"], false);
         if sample.is_some() {
             let mut command = stream_command(&fixture, &index, args);
-            SetupRun::new(command.env("CK_TEST_MACOS_VERSION", OLD))
-                .finish_recording(2, sample, true);
+            SetupRun::new(command.env("CK_TEST_MACOS_VERSION", OLD)).finish(2, sample);
         }
     }
 }

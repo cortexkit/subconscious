@@ -99,7 +99,7 @@ fn answer(run: &mut SetupRun, question: &Value, choices: Option<Vec<usize>>) {
 }
 
 fn finish(run: SetupRun, code: i32, sample: &str) -> Vec<Value> {
-    run.finish_recording(code, Some(sample), true)
+    run.finish(code, Some(sample))
 }
 
 fn finish_unchanged(run: SetupRun, sample: &str) {

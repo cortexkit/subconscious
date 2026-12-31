@@ -379,9 +379,7 @@ impl Computer {
                 ("secret_needed", _) => {
                     run.send(json!({"type":"secret", "id":event["id"], "words":null}));
                 }
-                ("summary", _) => {
-                    return run.finish_recording(0, sample, cfg!(target_arch = "x86_64"))
-                }
+                ("summary", _) => return run.finish(0, sample),
                 ("end", _) => panic!("ended early: {:?}\n{}", run.captured, run.log()),
                 _ => {}
             }

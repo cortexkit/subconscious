@@ -440,7 +440,7 @@ async fn apply(
     report: &mut Report,
     applying: Applying<'_>,
 ) -> Result<(), CkError> {
-    setup::keeper::start(subc, applying.run, |token| {
+    let keeper = setup::keeper::start(subc, applying.run, |token| {
         ["upgrade", super::stack_cli::apart::DETACHED, token]
             .map(OsString::from)
             .to_vec()
@@ -453,6 +453,7 @@ async fn apply(
         }
     }
     let result = apply_command(executable, subc, options, report, applying).await;
+    keeper.let_go();
     if let Some(run) = applying.run.filter(|run| !run.has_ended()) {
         let detail = result.as_ref().err().map(ToString::to_string);
         run.stop_unfinished(detail.as_deref());

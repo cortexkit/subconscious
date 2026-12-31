@@ -1178,6 +1178,12 @@ fn upgrade_run_that_cannot_recover_fails_and_can_be_tried_again() {
     assert_eq!(error_codes(&said), ["update_failed"]);
     assert_eq!(said.last().unwrap()["upgrade"]["result"], "failed");
     assert_texts_are_for_people(&said);
+    // It ended by itself, so no keeper tries once more and blocks this look.
+    let waiting = fs::read_dir(&install.root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .find(|name| name.starts_with(".keeper-"));
+    assert_eq!(waiting, None);
     let review = install.review(&index);
     assert_eq!(review["error"]["code"], "recovery_needed");
     assert_eq!(review["error"]["plan_digest"], digest.as_str());

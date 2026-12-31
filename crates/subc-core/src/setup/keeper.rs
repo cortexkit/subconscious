@@ -42,23 +42,39 @@ pub fn is_token(token: &str) -> bool {
     apart::is_token(token)
 }
 
+/// The keeper of an update that runs. It acts only if the update's process ends
+/// before [`Self::let_go`].
+#[must_use]
+pub struct Keeper(Option<Request>);
+
+impl Keeper {
+    /// The update has ended by itself, well or not, and has said so. What it left
+    /// open is for the next command: a keeper that still tried then would only be
+    /// in the way of whoever looks next.
+    pub fn let_go(self) {
+        if let Some(request) = self.0 {
+            request.remove();
+        }
+    }
+}
+
 pub fn start(
     connection: Option<&Path>,
     run: Option<&UpdateRun>,
     args: impl FnOnce(&str) -> Vec<OsString>,
-) {
+) -> Keeper {
     #[cfg(feature = "test-support")]
     if std::env::var_os("CK_TEST_NO_KEEPER").is_some() {
-        return;
+        return Keeper(None);
     }
     let Some(root) = upgrade::current_install() else {
-        return;
+        return Keeper(None);
     };
     let Ok(Some(ck)) = upgrade::installed_ck(&root) else {
-        return;
+        return Keeper(None);
     };
     if !ck.is_file() {
-        return;
+        return Keeper(None);
     }
     let work = Work {
         run: run.map(|run| run.id().to_owned()),
@@ -69,11 +85,15 @@ pub fn start(
         // Use the installed name, which the installer can rename even while it
         // runs. If a Windows job won't let the keeper leave and kills it too,
         // the next command still recovers the installation as before.
-        request.start(&ck, args)
+        request.start(&ck, args).map(|_| request)
     });
-    if let Err(error) = started {
-        tracing::debug!(%error, "could not start the install keeper");
-    }
+    Keeper(match started {
+        Ok(request) => Some(request),
+        Err(error) => {
+            tracing::debug!(%error, "could not start the install keeper");
+            None
+        }
+    })
 }
 
 pub fn run(token: &str, vault_locked: impl Fn(Option<&Path>) -> bool) -> Result<(), String> {

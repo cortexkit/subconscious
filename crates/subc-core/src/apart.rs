@@ -182,7 +182,8 @@ impl Request {
     }
 
     /// Take a request made by an installer, but don't return it for work until
-    /// the exact process that made it is gone.
+    /// the exact process that made it is gone. If that process removed the
+    /// request before, it ended by itself and there is nothing to do.
     pub(crate) fn take_after_asker<N: DeserializeOwned>(&self) -> Option<N> {
         let asked = self.claim::<N>()?;
         let known = asked.asker.pid != 0 && asked.asker.start.is_some_and(|start| start != 0);
@@ -191,8 +192,9 @@ impl Request {
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
+        let wanted = self.file(TAKEN).exists();
         self.remove();
-        known.then_some(asked.note)
+        (known && wanted).then_some(asked.note)
     }
 
     fn claim<N: DeserializeOwned>(&self) -> Option<Asked<N>> {
@@ -238,7 +240,7 @@ impl Request {
         false
     }
 
-    fn remove(&self) {
+    pub(crate) fn remove(&self) {
         for state in [REQUESTED, TAKEN, ANSWER, STEP] {
             let _ = fs::remove_file(self.file(state));
         }

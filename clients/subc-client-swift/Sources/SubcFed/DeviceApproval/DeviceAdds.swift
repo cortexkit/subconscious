@@ -272,9 +272,21 @@ public enum DeviceAdds {
 
     package static func decision(_ challenge: DeviceAddChallenge, signature: String) throws -> DeviceAddCall<DeviceAddView> {
         try approvalRequire(DeviceApprovalGrammar.matches(signature, "[0-9a-f]{128}"), "signature", .invalidSignature)
-        let request = challenge.requestID
-        return DeviceAddCall(path(request, "/" + challenge.action.rawValue),
-                             body: approvalRequestBody([("challenge_id", challenge.challengeID.rawValue), ("signature", signature)])) { json in
+        let body = approvalRequestBody([("challenge_id", challenge.challengeID.rawValue), ("signature", signature)])
+        return decision(challenge.action, request: challenge.requestID, body: body)
+    }
+
+    /// An approval that was signed before the app ended, from the `body` that ``sign(_:keyData:check:)`` gave. The service takes the same bytes
+    /// again, also after the request itself has run out.
+    public static func approval(request: DeviceApprovalValue, body: Data) -> DeviceAddCall<DeviceAddView> {
+        decision(.approve, request: request, body: body)
+    }
+
+    /// The id of a request as the app has stored it.
+    public static func request(_ id: String) throws -> DeviceApprovalValue { try DeviceApprovalGrammar.ulid(id, field: "request_id") }
+
+    private static func decision(_ action: DeviceAddChallenge.Action, request: DeviceApprovalValue, body: Data) -> DeviceAddCall<DeviceAddView> {
+        DeviceAddCall(path(request, "/" + action.rawValue), body: body) { json in
             let view = try DeviceAddView(ApprovalJSONObject(json: json).object("add"))
             try approvalRequire(view.requestID == request, "request_id")
             return view

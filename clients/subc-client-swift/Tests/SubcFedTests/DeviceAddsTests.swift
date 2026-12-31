@@ -82,6 +82,16 @@ final class DeviceAddsTests: XCTestCase {
     }
 
     /// Whatever the service changes, the phone signs nothing that the person didn't agree to.
+    func testAnApprovalGoesOutAgainAfterARestart() throws {
+        let body = Data(#"{"challenge_id":"a","signature":"b"}"#.utf8)
+        let again = try DeviceAdds.approval(request: DeviceAdds.request(Self.request), body: body)
+        XCTAssertEqual([again.method, again.path], ["POST", "/v1/device/adds/\(Self.request)/approve"])
+        XCTAssertEqual(again.body, body)
+        guard case let .success(view) = try again.decodeReply(json(["add": add()]), statusCode: 200) else { return XCTFail("refused") }
+        XCTAssertEqual(view.requestID.rawValue, Self.request)
+        XCTAssertThrowsError(try DeviceAdds.request("../cancel"))
+    }
+
     func testAChallengeThatSaysSomethingElseIsNotSigned() throws {
         let call = try DeviceAdds.challenge(approving: newComputer(), network: .same, taken: taken(), account: Self.account)
         let other = String(repeating: "0", count: 63) + "1"

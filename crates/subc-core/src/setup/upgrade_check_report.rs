@@ -14,7 +14,9 @@ use subc_control::{
 };
 
 use super::{
-    components::{component_binaries, desired_binary_path, OWNED_BINARY_KINDS},
+    components::{
+        component_binaries, desired_binary_path, installed_binary_path, OWNED_BINARY_KINDS,
+    },
     index_publication,
     inventory::Inventory,
     local_mcp,
@@ -71,7 +73,7 @@ pub async fn check_upgrade_report(
     report.app = Some(UpgradeCheckApp::observed(
         inventory_string(
             &inventory,
-            &desired_binary_path(&bin, Component::AlfonsoDesktop.label()),
+            &installed_binary_path(&bin, Component::AlfonsoDesktop.label(), &inventory),
             "version",
         ),
         waiting_app::find(root).map(|waiting| waiting.staged()),
@@ -329,7 +331,11 @@ fn unmanaged(inventory: &Inventory, bin: &Path) -> Vec<UpgradeCheckUnmanaged> {
     let mut programs = BTreeMap::new();
     for component in Component::ALL {
         for &label in component_binaries(component) {
-            let path = desired_binary_path(bin, label);
+            let path = if component == Component::AlfonsoDesktop {
+                installed_binary_path(bin, label, inventory)
+            } else {
+                desired_binary_path(bin, label)
+            };
             if fs::symlink_metadata(&path).is_ok()
                 && !OWNED_BINARY_KINDS
                     .iter()

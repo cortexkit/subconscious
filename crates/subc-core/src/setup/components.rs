@@ -1269,10 +1269,14 @@ fn setup_binaries_for_session(
     }
 }
 
-pub fn component_binary_paths(component: Component, binary_home: &Path) -> Vec<std::path::PathBuf> {
+pub fn component_binary_paths(
+    component: Component,
+    binary_home: &Path,
+    inventory: &Inventory,
+) -> Vec<std::path::PathBuf> {
     component_binaries(component)
         .iter()
-        .map(|binary| installed_binary_path(binary_home, binary))
+        .map(|binary| installed_binary_path(binary_home, binary, inventory))
         .collect()
 }
 
@@ -1290,7 +1294,18 @@ pub(super) fn desired_binary_path(binary_home: &Path, binary: &str) -> PathBuf {
     binary_home.join(platform_binary(binary))
 }
 
-pub(super) fn installed_binary_path(binary_home: &Path, binary: &str) -> PathBuf {
+/// Where a program is now. On a Mac, Alfonso stays in the home folder's Applications, where
+/// earlier versions put it, until a new version moves it, so its receipt says where it is.
+pub(super) fn installed_binary_path(
+    binary_home: &Path,
+    binary: &str,
+    inventory: &Inventory,
+) -> PathBuf {
+    if binary == Component::AlfonsoDesktop.label() {
+        if let Ok(place) = super::desktop::Place::installed(inventory) {
+            return place.app;
+        }
+    }
     let desired = desired_binary_path(binary_home, binary);
     if cfg!(target_os = "macos") && binary == "ck-subc" && !desired.is_file() {
         return binary_home.join("ck-subc");
@@ -1345,10 +1360,7 @@ pub(super) fn desired_binary_is_owned(
     inventory: &Inventory,
 ) -> bool {
     let path = if binary == Component::AlfonsoDesktop.label() {
-        let Ok(place) = super::desktop::Place::installed(inventory) else {
-            return false;
-        };
-        place.app
+        installed_binary_path(binary_home, binary, inventory)
     } else {
         desired_binary_path(binary_home, binary)
     };
@@ -1399,7 +1411,13 @@ pub(super) fn removal_binary_paths(
             component,
             host_alpha_target(),
         ))
-        .map(|binary| desired_binary_path(binary_home, binary))
+        .map(|&binary| {
+            if binary == Component::AlfonsoDesktop.label() {
+                installed_binary_path(binary_home, binary, inventory)
+            } else {
+                desired_binary_path(binary_home, binary)
+            }
+        })
         .collect();
     if component == Component::Synapse {
         // Also without the driver: it may have been there when setup ran.
@@ -1442,7 +1460,7 @@ pub(super) fn partial_install(
     }
     let binaries = component_release_binaries_for_target(component, target, index);
     let (program, commands) = binaries.split_first()?;
-    let path = installed_binary_path(binary_home, program);
+    let path = installed_binary_path(binary_home, program, inventory);
     if !path.is_file() {
         return None;
     }
@@ -1454,7 +1472,7 @@ pub(super) fn partial_install(
         .copied()
         .filter(|binary| component != Component::Core || is_later_companion(component, binary))
         .filter(|binary| {
-            let path = installed_binary_path(binary_home, binary);
+            let path = installed_binary_path(binary_home, binary, inventory);
             (matches!(component, Component::Core | Component::Synapse) && !path.is_file())
                 || !OWNED_BINARY_KINDS
                     .iter()
@@ -1468,7 +1486,7 @@ pub(super) fn partial_install(
         .iter()
         .filter(|binary| !binaries.contains(binary))
         .any(|binary| {
-            let path = installed_binary_path(binary_home, binary);
+            let path = installed_binary_path(binary_home, binary, inventory);
             fs::symlink_metadata(&path).is_ok()
                 || OWNED_BINARY_KINDS
                     .iter()
@@ -1559,7 +1577,7 @@ pub(super) fn unowned_binary_paths<'a>(
     binaries
         .iter()
         .filter_map(|&binary| {
-            let path = installed_binary_path(binary_home, binary);
+            let path = installed_binary_path(binary_home, binary, inventory);
             (fs::symlink_metadata(&path).is_ok()
                 && !OWNED_BINARY_KINDS
                     .iter()
@@ -1636,7 +1654,7 @@ pub fn component_is_owned(component: Component, binary_home: &Path, inventory: &
     let paths = component_binaries(component)
         .iter()
         .filter(|binary| !is_later_companion(component, binary))
-        .map(|binary| installed_binary_path(binary_home, binary))
+        .map(|binary| installed_binary_path(binary_home, binary, inventory))
         .collect::<Vec<_>>();
     // A component with no binaries on this target (MC on Windows) has nothing
     // to own, and `all` over nothing is true; it must read as not installed.
@@ -3774,7 +3792,7 @@ mod tests {
                 .filter(|&&binary| binary != "ck-bus")
             {
                 assert_eq!(
-                    fs::read(installed_binary_path(&bin, binary)).unwrap(),
+                    fs::read(installed_binary_path(&bin, binary, &inventory)).unwrap(),
                     binary.as_bytes()
                 );
             }

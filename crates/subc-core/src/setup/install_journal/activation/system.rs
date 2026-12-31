@@ -42,7 +42,11 @@ impl<R: runtime::CommandRunner> SystemControl<'_, R> {
         Ok(match self.build(module, &observed) {
             Ok(build) if Some(&build) == after => SetupStart::Verified,
             Ok(_) => SetupStart::Conflict("the running process reports a different build".into()),
-            Err(error) => SetupStart::Conflict(error),
+            // A program that ends right after its start can be gone before it was looked at.
+            Err(error) => match self.observe(module)? {
+                Some(now) if now.identity == observed.identity => SetupStart::Conflict(error),
+                _ => SetupStart::Absent,
+            },
         })
     }
 

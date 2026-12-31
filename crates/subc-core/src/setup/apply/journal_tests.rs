@@ -413,6 +413,7 @@ fn another_process_that_answered_for_a_part_never_counts_as_a_part_that_is_down(
             Component::Cingulate,
             &mut steps,
             started,
+            None,
             &mut EndedPart(started),
             || {
                 seen += 1;
@@ -425,6 +426,47 @@ fn another_process_that_answered_for_a_part_never_counts_as_a_part_that_is_down(
         );
         assert_eq!(result.is_ok(), kept, "{result:?}");
         assert_eq!(steps.health_problem.is_some(), kept);
+    }
+}
+
+/// A program that ends again and again can end just before Setup asks for its start.
+#[test]
+fn a_part_that_keeps_ending_is_named_with_its_exit_code_even_if_the_start_was_refused() {
+    let started = std::time::Instant::now();
+    for (answer, down) in [
+        (
+            (|| activation::SetupStart::Absent) as fn() -> activation::SetupStart,
+            true,
+        ),
+        (
+            || activation::SetupStart::Conflict("a different build".into()),
+            false,
+        ),
+    ] {
+        let mut steps = ComponentSteps {
+            installed_programs: Some(components::InstalledPrograms::none()),
+            ..Default::default()
+        };
+        let result = wait_for_optional_start(
+            Component::Insula,
+            &mut steps,
+            started,
+            Some("the running process has changed".into()),
+            &mut EndedPart(started),
+            || Ok(answer()),
+        );
+        if down {
+            assert_eq!(result, Ok(()));
+            assert_eq!(
+                steps.health_problem.unwrap().state(Component::Insula),
+                crate::setup::presentation::PartState::InstalledWithProblem {
+                    running: false,
+                    sentence: "Usage Limits isn't running. Its process exited with code 7.".into(),
+                }
+            );
+        } else {
+            assert_eq!(result, Err("the running process has changed".into()));
+        }
     }
 }
 

@@ -925,7 +925,11 @@ impl SetupBackend {
                 else {
                     continue;
                 };
-                let path = components::installed_binary_path(&self.paths.binary_home, binary);
+                let path = components::installed_binary_path(
+                    &self.paths.binary_home,
+                    binary,
+                    &self.inventory,
+                );
                 if path.is_file() {
                     if let Some(version) = components::OWNED_BINARY_KINDS.iter().find_map(|kind| {
                         self.inventory

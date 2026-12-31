@@ -1335,7 +1335,6 @@ async fn apply_command(
         backup_plan
     };
     let mut refreshed = setup::upgrade_chrome::Refreshed::default();
-    let mut placed_app = None;
     let (execution, backend) = match downloads {
         Err(failure) => (
             setup::BackupExecution {
@@ -1381,15 +1380,6 @@ async fn apply_command(
                         };
                         if published.is_ok() {
                             backend.finish_menu_upgrade(&plan, &result);
-                            if cfg!(target_os = "macos") && result.is_ok() {
-                                // The move and the manifest must be part of the
-                                // same undo as the other files in this update.
-                                placed_app =
-                                    Some(setup::waiting_app::place_after_upgrade_with_prompt(
-                                        run,
-                                        may_ask_for_app,
-                                    ));
-                            }
                         }
                         (published.map(|()| result), backend)
                     },
@@ -1485,10 +1475,8 @@ async fn apply_command(
             if let Some(sentence) = report.app_needs_newer_system() {
                 out.line(sentence);
             }
-            if let Some(app) = placed_app.unwrap_or_else(|| {
-                setup::with_upgrade_output(json, || {
-                    setup::waiting_app::place_after_upgrade_with_prompt(None, may_ask_for_app)
-                })
+            if let Some(app) = setup::with_upgrade_output(json, || {
+                setup::waiting_app::place_after_upgrade_with_prompt(None, may_ask_for_app)
             }) {
                 out.line(app);
             }

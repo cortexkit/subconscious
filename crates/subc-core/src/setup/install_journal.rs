@@ -1415,6 +1415,15 @@ impl Journal {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        for step in &self.state.steps {
+            if let Action::File(file) = &step.action {
+                super::desktop::finish_theme_icon(
+                    &step.target,
+                    outcome == Outcome::Undone && file.before.is_none(),
+                );
+            }
+        }
         drop(self.file);
         fs::remove_file(&self.path).map_err(|error| CleanupRefusal::at(&self.path, error))?;
         sync_parent(&self.path).map_err(|error| CleanupRefusal::at(&self.path, error))?;

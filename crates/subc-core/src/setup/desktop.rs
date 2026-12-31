@@ -28,6 +28,8 @@ use super::{
 
 #[cfg(unix)]
 mod bundle;
+#[cfg(target_os = "linux")]
+mod icon;
 #[cfg(test)]
 mod program_tests;
 #[cfg(any(windows, test))]
@@ -242,8 +244,16 @@ impl Place {
     }
 
     #[cfg(target_os = "linux")]
-    fn entry_contents(&self, form: EntryForm, icon: bool) -> Result<Vec<u8>, String> {
-        let icon = icon.then_some(self.icon.as_path());
+    fn entry_contents(&self, form: EntryForm, icon: icon::EntryIcon) -> Result<Vec<u8>, String> {
+        let legacy;
+        let icon = match icon {
+            icon::EntryIcon::None => None,
+            icon::EntryIcon::Legacy => {
+                legacy = icon_string(&self.icon);
+                legacy.as_deref()
+            }
+            icon::EntryIcon::Theme => Some(icon::NAME),
+        };
         let opens_through_ck = format!(" app open {APP_ID}");
         let entry = match form {
             EntryForm::FirstName => {
@@ -275,10 +285,20 @@ impl Place {
         // The icon may have appeared or disappeared since setup wrote the
         // entry. Match the exact bytes of all forms setup has written.
         for form in EntryForm::ALL {
-            for icon in [false, true] {
+            #[cfg(target_os = "linux")]
+            let icons = [icon::EntryIcon::None, icon::EntryIcon::Legacy];
+            #[cfg(windows)]
+            let icons = [false, true];
+            for icon in icons {
                 if self.entry_contents(form, icon)? == bytes {
                     return Ok(true);
                 }
+            }
+            #[cfg(target_os = "linux")]
+            if form != EntryForm::FirstName
+                && self.entry_contents(form, icon::EntryIcon::Theme)? == bytes
+            {
+                return Ok(true);
             }
         }
         Ok(false)
@@ -289,28 +309,22 @@ impl Place {
         &self,
         entry: &Path,
         inventory: &mut Inventory,
-    ) -> Result<Option<PathBuf>, String> {
+    ) -> Result<Vec<PathBuf>, String> {
         if entry != self.entry {
-            return Ok(None);
+            return Ok(Vec::new());
         }
-        let icon = &self.icon;
-        match fs::symlink_metadata(icon) {
-            Ok(info) if info.is_file() => {}
-            Ok(_) => return Ok(None),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                prune_icon_parent(icon);
-                return Ok(None);
+        let mut removed = Vec::new();
+        if remove_icon(&self.icon, inventory)? {
+            removed.push(self.icon.clone());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let theme = self.theme_icon();
+            if remove_icon(&theme, inventory)? {
+                removed.push(theme);
             }
-            Err(error) => return Err(format!("could not inspect {}: {error}", icon.display())),
         }
-        if let Some(transaction) = inventory.transaction() {
-            files::place_local(transaction.journal(), icon, files::Content::Absent)?;
-        } else {
-            fs::remove_file(icon)
-                .map_err(|error| format!("could not remove {}: {error}", icon.display()))?;
-            prune_icon_parent(icon);
-        }
-        Ok(Some(icon.clone()))
+        Ok(removed)
     }
 
     /// Something setup didn't install that is in the way of the app, if any.
@@ -906,7 +920,7 @@ fn desktop_entry(
     name: &str,
     program: &Path,
     arguments: &str,
-    icon: Option<&Path>,
+    icon: Option<&str>,
 ) -> Result<String, String> {
     let path = program
         .to_str()
@@ -928,9 +942,9 @@ fn desktop_entry(
         }
     }
     let mut entry = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=\"{quoted}\"{arguments}\nTerminal=false\n");
-    if let Some(icon) = icon.and_then(icon_string) {
+    if let Some(icon) = icon {
         entry.push_str("Icon=");
-        entry.push_str(&icon);
+        entry.push_str(icon);
         entry.push('\n');
     }
     Ok(entry)
@@ -971,34 +985,46 @@ pub(super) fn place_menu(
             path.display()
         ));
     }
+    #[cfg(target_os = "linux")]
+    let icon = {
+        inventory.record(LAUNCHER_KIND, path, Map::new());
+        icon::place_icons(place, inventory, candidate)?
+    };
+    #[cfg(windows)]
     let icon = match place_icon(place, inventory, candidate)? {
         Ok(icon) => icon,
         Err(error) => {
-            let line = format!(
-                "could not use Alfonso's icon at {}: {error}",
-                place.icon.display()
-            );
-            if super::presentation::is_listening() {
-                super::presentation::log(line);
-            } else {
-                eprintln!("{line}");
-            }
+            icon_notice(&place.icon, &error);
             false
         }
     };
     let entry = place.entry_contents(place.entry_form(), icon)?;
-    // The menu entry and its icon sit outside the CortexKit data folder.
-    // This transaction restores them on failure; later upgrade undo does not.
+    // Applying a waiting app is a separate transaction from the upgrade that
+    // downloaded it. The entry and icons roll back with that placement.
     files::place_local(
         transaction(inventory)?.journal(),
         path,
         files::Content::Bytes(&entry, 0o644),
     )?;
+    #[cfg(windows)]
     inventory.record(LAUNCHER_KIND, path, Map::new());
     Ok(())
 }
 
 #[cfg(not(target_os = "macos"))]
+fn icon_notice(path: &Path, error: &str) {
+    let line = format!(
+        "could not use Alfonso's icon at {}: {error}",
+        path.display()
+    );
+    if super::presentation::is_listening() {
+        super::presentation::log(line);
+    } else {
+        eprintln!("{line}");
+    }
+}
+
+#[cfg(windows)]
 fn place_icon(
     place: &Place,
     inventory: &mut Inventory,
@@ -1026,10 +1052,6 @@ fn place_icon(
         }
     }
     match fs::metadata(target) {
-        #[cfg(target_os = "linux")]
-        Ok(info) if info.is_file() && icon_string(target).is_none() => Ok(Err(
-            "the desktop entry needs an absolute UTF-8 icon path".into(),
-        )),
         Ok(info) => Ok(Ok(info.is_file())),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Ok(false)),
         Err(error) => Ok(Err(error.to_string())),
@@ -1037,14 +1059,62 @@ fn place_icon(
 }
 
 #[cfg(not(target_os = "macos"))]
+fn remove_icon(icon: &Path, inventory: &mut Inventory) -> Result<bool, String> {
+    match fs::symlink_metadata(icon) {
+        Ok(info) if info.is_file() => {}
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            prune_icon_parent(icon);
+            return Ok(false);
+        }
+        #[cfg(target_os = "linux")]
+        Err(error) if error.kind() == io::ErrorKind::NotADirectory && icon::is_theme_icon(icon) => {
+            return Ok(false);
+        }
+        Err(error) => return Err(format!("could not inspect {}: {error}", icon.display())),
+    }
+    if let Some(transaction) = inventory.transaction() {
+        files::place_local(transaction.journal(), icon, files::Content::Absent)?;
+    } else {
+        fs::remove_file(icon)
+            .map_err(|error| format!("could not remove {}: {error}", icon.display()))?;
+        #[cfg(target_os = "linux")]
+        icon::refresh_theme(icon);
+        prune_icon_parent(icon);
+    }
+    Ok(true)
+}
+
+#[cfg(not(target_os = "macos"))]
 pub(super) fn prune_removed_icon_parent(path: &Path) {
-    if Place::from_env().is_ok_and(|place| place.icon == path) {
+    if Place::from_env().is_ok_and(|place| {
+        #[cfg(target_os = "linux")]
+        if place.theme_icon() == path {
+            return true;
+        }
+        place.icon == path
+    }) {
         prune_icon_parent(path);
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn finish_theme_icon(path: &Path, prune: bool) {
+    if icon::is_theme_icon(path) && Place::from_env().is_ok_and(|place| place.theme_icon() == path)
+    {
+        if prune {
+            icon::prune_theme_parents(path);
+        }
+        icon::refresh_theme(path);
     }
 }
 
 #[cfg(not(target_os = "macos"))]
 fn prune_icon_parent(icon: &Path) {
+    #[cfg(target_os = "linux")]
+    if icon::prune_theme_parents(icon) {
+        return;
+    }
     // The app keeps logs and other data here. Never remove the tree.
     let _ = fs::remove_dir(icon.parent().expect("Alfonso icon has a parent"));
 }

@@ -388,32 +388,130 @@ fn menu_fixture(root: &Path) -> (Place, Inventory, PathBuf) {
     )
 }
 
+fn commit_menu(place: &Place, inventory: &mut Inventory, candidate: &Path) -> String {
+    inventory.start_transaction().unwrap();
+    place_menu(place, inventory, Some(candidate)).unwrap();
+    inventory
+        .commit_transaction(&mut super::super::install_journal::bootstrap::FileRecovery)
+        .unwrap();
+    fs::read_to_string(&place.entry).unwrap()
+}
+
+#[test]
+fn desktop_icon_updates_stock_but_preserves_a_theme_pick() {
+    let root = ScratchDir::new("desktop-theme-icon");
+    let (place, mut inventory, candidate) = menu_fixture(root.path());
+    let theme = root.join("icons/hicolor/256x256/apps/io.cortexkit.alfonso-desktop.png");
+    let named = "\nIcon=io.cortexkit.alfonso-desktop\n";
+    assert!(commit_menu(&place, &mut inventory, &candidate).contains(named));
+    assert_eq!(fs::read(&theme).unwrap(), b"default icon");
+    assert_eq!(
+        fs::metadata(&theme).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+    for folder in theme.ancestors().skip(1).take(4) {
+        assert_eq!(
+            fs::metadata(folder).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
+
+    let hicolor = theme.ancestors().nth(3).unwrap();
+    fs::File::open(hicolor)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    fs::write(candidate.with_file_name("alfonso.png"), b"new stock icon").unwrap();
+    // Reload the receipt from disk, as the next update would.
+    let mut inventory = Inventory::load(inventory.manifest(), "test").unwrap();
+    assert!(commit_menu(&place, &mut inventory, &candidate).contains(named));
+    assert_eq!(fs::read(&theme).unwrap(), b"new stock icon");
+    assert!(fs::metadata(hicolor).unwrap().modified().unwrap() > std::time::UNIX_EPOCH);
+    assert_eq!(fs::read(&place.icon).unwrap(), b"default icon");
+
+    fs::write(&theme, b"person's theme icon").unwrap();
+    assert!(commit_menu(&place, &mut inventory, &candidate).contains(named));
+    assert_eq!(fs::read(&theme).unwrap(), b"person's theme icon");
+}
+
+#[test]
+fn desktop_icon_preserves_a_theme_pick_without_a_receipt() {
+    let root = ScratchDir::new("desktop-unrecorded-theme-icon");
+    let (place, mut inventory, candidate) = menu_fixture(root.path());
+    let theme = place.theme_icon();
+    fs::create_dir_all(theme.parent().unwrap()).unwrap();
+    fs::write(&theme, b"person's unrecorded theme icon").unwrap();
+    let entry = commit_menu(&place, &mut inventory, &candidate);
+    assert!(entry.contains("\nIcon=io.cortexkit.alfonso-desktop\n"));
+    assert_eq!(fs::read(&theme).unwrap(), b"person's unrecorded theme icon");
+}
+
+#[test]
+fn desktop_icon_copies_the_legacy_pick_on_first_theme_write() {
+    let root = ScratchDir::new("desktop-legacy-icon-pick");
+    let (place, mut inventory, candidate) = menu_fixture(root.path());
+    fs::create_dir(place.icon.parent().unwrap()).unwrap();
+    fs::write(&place.icon, b"person's legacy pick").unwrap();
+    let entry = commit_menu(&place, &mut inventory, &candidate);
+    assert!(entry.contains("\nIcon=io.cortexkit.alfonso-desktop\n"));
+    assert_eq!(
+        fs::read(place.theme_icon()).unwrap(),
+        b"person's legacy pick"
+    );
+    assert_eq!(fs::read(&place.icon).unwrap(), b"person's legacy pick");
+}
+
+#[test]
+fn desktop_icon_falls_back_to_the_legacy_path_when_the_theme_is_blocked() {
+    let root = ScratchDir::new("desktop-theme-blocked");
+    let (place, mut inventory, candidate) = menu_fixture(root.path());
+    fs::create_dir(root.join("icons")).unwrap();
+    fs::write(root.join("icons/hicolor"), b"not a directory").unwrap();
+    let entry = commit_menu(&place, &mut inventory, &candidate);
+    assert!(entry.contains(&format!("\nIcon={}\n", place.icon.display())));
+    assert_eq!(fs::read(&place.icon).unwrap(), b"default icon");
+    assert_eq!(
+        place
+            .remove_menu_icon(&place.entry, &mut inventory)
+            .unwrap()
+            .as_slice(),
+        std::slice::from_ref(&place.icon)
+    );
+    assert!(!place.icon.exists());
+    assert_eq!(
+        fs::read(root.join("icons/hicolor")).unwrap(),
+        b"not a directory"
+    );
+}
+
 #[test]
 fn desktop_unowned_legacy_entry_is_recognized_but_edit_is_not() {
     let root = ScratchDir::new("desktop-legacy-entry");
     let (place, mut inventory, candidate) = menu_fixture(root.path());
-    let legacy = format!("[Desktop Entry]\nType=Application\nName=Alfonso Desktop\nExec=\"{}\" app open alfonso-desktop\nTerminal=false\n", place.ck.display());
+    let legacy = format!("[Desktop Entry]\nType=Application\nName=Alfonso Desktop\nExec=\"{}\" app open alfonso-desktop\nTerminal=false\nIcon={}\n", place.ck.display(), place.icon.display());
     fs::write(&place.entry, &legacy).unwrap();
     assert_eq!(place.occupied(None).unwrap(), None);
     inventory.start_transaction().unwrap();
     place_menu(&place, &mut inventory, Some(&candidate)).unwrap();
-    assert!(fs::read_to_string(&place.entry)
-        .unwrap()
-        .contains("\nName=Alfonso\n"));
+    let named = fs::read_to_string(&place.entry).unwrap();
+    assert!(named.contains("\nName=Alfonso\n"));
+    assert!(named.contains("\nIcon=io.cortexkit.alfonso-desktop\n"));
     inventory
         .undo_transaction(&mut super::super::install_journal::bootstrap::FileRecovery)
         .unwrap();
     assert_eq!(fs::read_to_string(&place.entry).unwrap(), legacy);
     assert!(!place.icon.exists());
 
-    let edited = legacy.replace("Terminal=false", "Terminal=true");
-    fs::write(&place.entry, &edited).unwrap();
-    assert_eq!(place.occupied(None).unwrap(), Some(place.entry.clone()));
-    assert!(place_menu(&place, &mut inventory, Some(&candidate))
-        .unwrap_err()
-        .contains("without inventory ownership"));
-    assert_eq!(fs::read_to_string(&place.entry).unwrap(), edited);
-    assert!(!place.icon.exists());
+    for template in [legacy, named] {
+        let edited = template.replace("Terminal=false", "Terminal=true");
+        fs::write(&place.entry, &edited).unwrap();
+        assert_eq!(place.occupied(None).unwrap(), Some(place.entry.clone()));
+        assert!(place_menu(&place, &mut inventory, Some(&candidate))
+            .unwrap_err()
+            .contains("without inventory ownership"));
+        assert_eq!(fs::read_to_string(&place.entry).unwrap(), edited);
+        assert!(!place.icon.exists());
+    }
 }
 
 #[test]
@@ -441,6 +539,8 @@ fn desktop_entry_runs_the_apps_launcher_once_there_is_one() {
     assert_eq!(write(&mut inventory), through_ck);
     fs::create_dir_all(launcher.parent().unwrap()).unwrap();
     fs::write(&launcher, b"launcher").unwrap();
+    // Setup replaces an edited entry when the receipt still owns the path.
+    fs::write(&place.entry, b"edited owned entry").unwrap();
     assert_eq!(write(&mut inventory), format!("\"{}\"", launcher.display()));
     // Both forms are setup's own, whichever app is there and whoever records it.
     for present in [true, false] {
@@ -459,6 +559,7 @@ fn desktop_icon_failure_does_not_prevent_writing_the_entry() {
     let root = ScratchDir::new("desktop-icon-write-failure");
     let (place, mut inventory, candidate) = menu_fixture(root.path());
     fs::write(place.icon.parent().unwrap(), b"not a directory").unwrap();
+    fs::write(root.join("icons"), b"not a directory").unwrap();
     inventory.start_transaction().unwrap();
     place_menu(&place, &mut inventory, Some(&candidate)).unwrap();
     assert!(!fs::read_to_string(&place.entry).unwrap().contains("Icon="));
@@ -495,6 +596,7 @@ fn desktop_icon_undo_leaves_preexisting_and_replacement_files() {
             .undo_transaction(&mut super::super::install_journal::bootstrap::FileRecovery)
             .unwrap();
         assert!(!place.entry.exists());
+        assert!(!place.theme_icon().exists());
         assert_eq!(
             fs::read(&place.icon).unwrap(),
             if preexisting {
@@ -508,12 +610,42 @@ fn desktop_icon_undo_leaves_preexisting_and_replacement_files() {
 }
 
 #[test]
+fn desktop_icon_placement_undo_restores_the_entry_and_both_icon_paths() {
+    let root = ScratchDir::new("desktop-theme-placement-undo");
+    let (place, mut inventory, candidate) = menu_fixture(root.path());
+    let theme = place.theme_icon();
+    commit_menu(&place, &mut inventory, &candidate);
+    let old_entry = place
+        .entry_contents(EntryForm::ThroughCk, icon::EntryIcon::Legacy)
+        .unwrap();
+    fs::write(&place.entry, &old_entry).unwrap();
+    fs::remove_file(&place.icon).unwrap();
+    fs::write(candidate.with_file_name("alfonso.png"), b"new stock icon").unwrap();
+
+    inventory.start_transaction().unwrap();
+    place_menu(&place, &mut inventory, Some(&candidate)).unwrap();
+    assert!(fs::read_to_string(&place.entry)
+        .unwrap()
+        .contains("\nIcon=io.cortexkit.alfonso-desktop\n"));
+    assert_eq!(fs::read(&theme).unwrap(), b"new stock icon");
+    assert_eq!(fs::read(&place.icon).unwrap(), b"new stock icon");
+    inventory
+        .undo_transaction(&mut super::super::install_journal::bootstrap::FileRecovery)
+        .unwrap();
+    assert_eq!(fs::read(&place.entry).unwrap(), old_entry);
+    assert_eq!(fs::read(&theme).unwrap(), b"default icon");
+    assert!(!place.icon.exists());
+}
+
+#[test]
 fn desktop_icon_is_a_string_not_an_exec_argument() {
-    let text = desktop_entry(
-        "Alfonso",
-        Path::new("/bin/ck"),
-        "",
-        Some(Path::new("/a b\\c\t\r\n$%\"/icon.png")),
+    let root = ScratchDir::new("desktop-icon-escape");
+    let (mut place, _, _) = menu_fixture(root.path());
+    place.icon = PathBuf::from("/a b\\c\t\r\n$%\"/icon.png");
+    let text = String::from_utf8(
+        place
+            .entry_contents(EntryForm::ThroughCk, icon::EntryIcon::Legacy)
+            .unwrap(),
     )
     .unwrap();
     assert!(text
@@ -556,6 +688,7 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     let data = paths.data_directory();
     let icon_dir = data.with_file_name("Alfonso");
     let icon = icon_dir.join("app-icon.png");
+    let theme = data.with_file_name("icons/hicolor/256x256/apps/io.cortexkit.alfonso-desktop.png");
     fs::create_dir_all(paths.ck_path().parent().unwrap()).unwrap();
     fs::write(paths.ck_path(), b"bootstrapped ck fixture").unwrap();
     let guard = ScratchDir::new("desktop-releases");
@@ -597,6 +730,7 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
         assert!(!app.exists() && !page_view.exists() && !pdf.exists());
         assert!(!paths.launcher_path().exists());
         assert!(!icon.exists(), "{stage} left the new icon behind");
+        assert!(!theme.exists(), "{stage} left the new theme icon behind");
         assert!(!current_path(&root).exists() && !manifest.exists());
     }
     setup(&paths, v1.clone()).unwrap();
@@ -605,6 +739,7 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     assert_helper(&manifest, &pdf, b"PDF helper for 1.0.0");
     let launcher = fs::read_to_string(paths.launcher_path()).unwrap();
     assert_eq!(fs::read(&icon).unwrap(), b"icon for 1.0.0");
+    assert_eq!(fs::read(&theme).unwrap(), b"icon for 1.0.0");
     assert_eq!(
         fs::metadata(&icon).unwrap().permissions().mode() & 0o777,
         0o600
@@ -616,7 +751,7 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     assert!(launcher.lines().any(|line| line == "Name=Alfonso"));
     assert!(launcher
         .lines()
-        .any(|line| line == format!("Icon={}", icon.display().to_string().replace(' ', "\\s"))));
+        .any(|line| line == "Icon=io.cortexkit.alfonso-desktop"));
     println!("{launcher}");
     assert_eq!(
         launcher.lines().find(|line| line.starts_with("Exec=")),
@@ -662,12 +797,13 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     let old_launcher = b"old launcher bytes";
     fs::write(paths.launcher_path(), old_launcher).unwrap();
     fs::remove_file(&icon).unwrap();
-    let assert_restored = || {
+    let assert_restored = |legacy: Option<&[u8]>| {
         assert_eq!(fs::read(&app).unwrap(), test_app(&marker, "1.0.0"));
         assert_helper(&manifest, &page_view, b"helper for 1.0.0");
         assert_helper(&manifest, &pdf, b"PDF helper for 1.0.0");
         assert_eq!(fs::read(paths.launcher_path()).unwrap(), old_launcher);
-        assert!(!icon.exists());
+        assert_eq!(fs::read(&icon).ok().as_deref(), legacy);
+        assert_eq!(fs::read(&theme).unwrap(), b"icon for 1.0.0");
         let inventory = Inventory::load(&manifest, PLATFORM.label()).unwrap();
         assert_eq!(
             inventory.entry_for_path("managed-binary", &app).unwrap(),
@@ -678,7 +814,7 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
         let invalid = release(guard.path(), &marker, "1.5.0", digest, true);
         let error = update_app(&paths, invalid).unwrap_err();
         assert!(error.contains("executable_sha256"), "{error}");
-        assert_restored();
+        assert_restored(None);
         crate::setup::waiting_app::discard(&data);
     }
     for stage in ["placement", "swap", "commit"] {
@@ -693,15 +829,17 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
             error.contains(&format!("injected desktop failure at {stage}")),
             "{error}"
         );
-        assert_restored();
+        assert_restored(None);
     }
 
     // The upgrade itself changes nothing about the app, and undoing it deletes
     // the version that waits.
     setup(&paths, v1.clone()).unwrap();
     fs::write(paths.launcher_path(), old_launcher).unwrap();
+    let legacy_pick = b"person's legacy pick";
+    fs::write(&icon, legacy_pick).unwrap();
     staged_upgrade(&paths, v2.clone(), true).unwrap();
-    assert_restored();
+    assert_restored(Some(legacy_pick));
     let waiting = data.join("setup/app-next");
     assert_eq!(fs::read_dir(&waiting).unwrap().count(), 1);
     assert_eq!(read_kept_pair(&root).unwrap().bytes, v2.bytes);
@@ -711,13 +849,15 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
         undo.human(),
         "Alfonso 2.0.0 won't be installed. Nothing else changed. The next update offers it again."
     );
-    assert_restored();
+    assert_restored(Some(legacy_pick));
+    fs::remove_file(&icon).unwrap();
     assert!(!waiting.exists());
     update_app(&paths, v2.clone()).unwrap();
     assert_pair(&paths, &v2);
     assert_helper(&manifest, &page_view, b"helper for 2.0.0");
     assert_helper(&manifest, &pdf, b"PDF helper for 2.0.0");
     assert_eq!(fs::read(&icon).unwrap(), b"icon for 2.0.0");
+    assert_eq!(fs::read(&theme).unwrap(), b"icon for 2.0.0");
     assert_eq!(fs::read_to_string(paths.launcher_path()).unwrap(), launcher);
     assert!(!waiting.exists());
 
@@ -739,6 +879,12 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
         module_control: None,
     };
     let current = current_generation(&root).unwrap();
+    fs::write(&theme, b"person's theme pick").unwrap();
+    let hicolor = theme.ancestors().nth(3).unwrap();
+    fs::File::open(hicolor)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
     inventory.start_transaction().unwrap();
     super::super::uninstall::remove_desktop(
         &mut inventory,
@@ -750,6 +896,8 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     assert!(!app.exists() && !page_view.exists() && !pdf.exists());
     assert!(!paths.launcher_path().exists());
     assert!(!icon_dir.exists());
+    assert!(!theme.ancestors().nth(2).unwrap().exists());
+    assert!(fs::metadata(hicolor).unwrap().modified().unwrap() > std::time::UNIX_EPOCH);
     assert_eq!(
         current_generation(&root).unwrap(),
         current,
@@ -759,6 +907,8 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     setup(&paths, v2.clone()).unwrap();
     let log = icon_dir.join("app.log");
     fs::write(&log, b"log to retain").unwrap();
+    let foreign = theme.with_file_name("foreign.png");
+    fs::write(&foreign, b"another app's icon").unwrap();
     let mut inventory = Inventory::load(&manifest, PLATFORM.label()).unwrap();
     inventory.start_transaction().unwrap();
     super::super::uninstall::uninstall(
@@ -776,6 +926,8 @@ fn desktop_transactions_keep_signed_bytes_and_never_probe_the_app() {
     assert!(!app.exists() && !page_view.exists() && !pdf.exists());
     assert!(!paths.launcher_path().exists());
     assert!(!icon.exists());
+    assert!(!theme.exists());
+    assert_eq!(fs::read(&foreign).unwrap(), b"another app's icon");
     assert_eq!(fs::read(&log).unwrap(), b"log to retain");
     super::super::index_publication::remove_after_uninstall(&manifest).unwrap();
     assert!(!root.exists());

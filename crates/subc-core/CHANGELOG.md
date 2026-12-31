@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.70
+
+- On Linux, the color that you pick for Alfonso's icon also shows in the dock, the next time you open Alfonso.
+
 ## 0.25.69
 
 - When an update repairs a part that kept crashing, `ck` says so. It used to call the part failing for up to fifteen minutes more, and asked you to run Setup again for the Message Bus after a repaired Credential Vault.

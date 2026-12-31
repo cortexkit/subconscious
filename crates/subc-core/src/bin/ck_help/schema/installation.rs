@@ -94,9 +94,9 @@ pub(super) const COMMANDS: &[CommandSpec] = &[
     ]),
     command!("setup share-keys", "--with <paired-computer>", "exchange deployment keys with a paired computer", false, [COMPUTER],
         detail = "Run this command on both computers after pairing."),
-    command!("setup join", "", "join your other computers", true, [
+    command!("setup join", "", "add this computer to your others", true, [
         flag("--yes|-y", "show how to continue without prompting"),
-    ], detail = "Sign in to your CortexKit account, pair with your other computers, and join their message hub. Steps already finished are skipped. With --yes, --json, or without an interactive terminal, print only a reminder."),
+    ], detail = "Shows a code that you scan with your phone, or type in Alfonso on another computer. Without such a device, sign in instead. An older CortexKit account program asks you to sign in and to pair. Steps already finished are skipped. With --yes, --json, or without an interactive terminal, print only a reminder."),
 
     command!("stack", "<command>", "stop, start, or check the stack", false, []),
     command!("stack stop", "", "stop the stack and wait for it to settle", true, [

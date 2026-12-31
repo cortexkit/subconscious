@@ -5,6 +5,18 @@ description: Joining a hub and using CortexKit across computers.
 
 Your computers share one hub: the computer that holds the shared records for all of them. Usually that's the first computer you set up. A new computer joins in three steps: sign in to your CortexKit account, pair with the hub computer, and join the hub. Setup leads you through all three.
 
+## Add it with a code
+
+When `ck setup` asks about your computers, choose **Add this computer to my other computers**. If your CortexKit account program can do it, Setup then shows a code:
+
+1. Point your phone's camera at the picture. Without a phone, open **Computers** in Alfonso on another computer, choose **Add a computer…**, and type the 12 digits.
+2. Say yes there.
+3. Read on the new computer whose account it is in, and choose **Go on**. Until then it works with none of your other computers.
+
+If the account isn't yours, choose **That's wrong: undo it**. If you have no such device at hand, choose **Sign in instead**. To do it later, run `ck setup join` in a terminal.
+
+If Setup asks you to sign in instead of showing a code, follow the steps below.
+
 ## Join a hub
 
 1. **Install.** On the new computer, install CortexKit for [macOS](./install-macos.md), [Linux](./install-linux.md), or [Windows](./install-windows.md). When `ck setup` asks about your computers, choose **Add this computer to my other computers**.

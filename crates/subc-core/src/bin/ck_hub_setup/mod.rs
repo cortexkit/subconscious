@@ -22,7 +22,9 @@ use super::{
     CkClient, CkError, CONTROL_RESPONSE_TIMEOUT,
 };
 
+mod add_computer;
 mod join;
+pub(super) use add_computer::Adding;
 pub(super) use join::{join_other_computers, JOIN_REMINDER};
 
 const HUB_SKIPPED: &str = "Message-bus hub: not set — run `ck setup --first-computer` on your first computer, or `ck setup join` to join your other computers.";

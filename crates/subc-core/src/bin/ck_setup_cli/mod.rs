@@ -64,7 +64,7 @@ usage:
   Alfonso app. --yes includes it; without a terminal it's left out. After a No,
   bare setup leaves it out; ck setup alfonso-desktop installs it at any time.
   share-keys exchanges Broca deployment keys. Run it on both computers after pairing.
-  join signs in, pairs with your other computers and joins their message hub.
+  join adds this computer to your others: it shows a code for your phone or Alfonso.
   Module settings live in per-module JSONC files. On macOS the Cerebellum
   browser extension is a separate release asset, not a binary.
 
@@ -80,7 +80,7 @@ usage:
   full operation list, settings diffs, diagnostics and child-process output.";
 
 const SHARE_HELP: &str = "usage: ck setup share-keys --with <paired-computer>\n\nExchange Broca deployment keys after pairing two separately set-up computers. Run on both computers, naming the other by its name, fingerprint, or fed-computer member ID.";
-const JOIN_HELP: &str = "usage: ck setup join [--yes|-y]\n\nSign in to your CortexKit account, pair with your other computers, and join their message hub. Steps already finished are skipped. With --yes, or without an interactive terminal, only show how to continue.";
+const JOIN_HELP: &str = "usage: ck setup join [--yes|-y]\n\nAdd this computer to your others. It shows a code: scan it with your phone, or type its digits in Alfonso on another computer, and say yes there. Without such a device, choose \"Sign in instead\". An older CortexKit account program asks you to sign in and to pair instead. Steps already finished are skipped. With --yes, or without an interactive terminal, only show how to continue.";
 
 #[derive(Debug)]
 pub(super) enum Extra {
@@ -1018,6 +1018,23 @@ async fn run_setup(
             if let Some(answer) = computer {
                 setup::remember_computer(answer);
             }
+            let offers_code = may_join && stream.is_none() && federation;
+            let mut adding = None;
+            if offers_code && computer == Some(setup::SetupComputer::Additional) {
+                adding = Some(ck_hub_setup::Adding::begin(program, None));
+            } else if offers_code
+                && computer.is_none()
+                && questions.computers
+                && setup::joins_other_computers()
+                && !ck_hub_setup::has_joined_others(connection).await
+            {
+                // The person said that this computer joins others, and it hasn't. It
+                // can even be in their account already, waiting for their "Go on".
+                if let Some(begun) = ck_hub_setup::Adding::begin(program, None) {
+                    adding = Some(Some(begun));
+                    computer = Some(setup::SetupComputer::Additional);
+                }
+            }
             let joining = computer == Some(setup::SetupComputer::Additional);
             let recovery_result = async {
                 let recovery_done = !has_vault
@@ -1028,7 +1045,7 @@ async fn run_setup(
                         // Pairing needs it: a person confirms it on this computer.
                         operator_prompt::finish(session, operator_prompt.take(), true).await;
                     }
-                    join_summary(session, program, may_join).await;
+                    join_summary(session, program, may_join, adding.take()).await;
                 } else if federation && computer.is_none() && !may_ask {
                     well = !ck_hub_setup::failed(
                         ck_hub_setup::run_automatic(
@@ -1269,6 +1286,18 @@ async fn run_setup(
     if let Some(stream) = stream {
         stream.set_installed_app(backend.installed_app());
     }
+    // Before `ck account` has a code to show, it makes this computer's keys, and that
+    // can take a minute. It does so while setup goes on with its other steps.
+    // Dropping this ends the program, so an early end of setup does, too.
+    let devices = setup::Component::Callosum;
+    let mut adding = (joining
+        && may_join
+        && stream.is_none()
+        && federation
+        && !request.uninstall
+        && !backend.part_install_failed(devices)
+        && !backend.part_has_health_problem(devices))
+    .then(|| ck_hub_setup::Adding::begin(program, None));
     let app_opening_hint = !request.uninstall
         && backend.app_placed()
         && !(stream.is_some() && backend.installed_app().is_some());
@@ -1303,7 +1332,7 @@ async fn run_setup(
                     // Pairing needs it: a person confirms it on this computer.
                     operator_prompt::finish(session, operator_prompt.take(), true).await;
                 }
-                join_summary(session, program, may_join).await;
+                join_summary(session, program, may_join, adding.take()).await;
             }
             None if !may_ask || joined => {
                 well &= !ck_hub_setup::failed(
@@ -1862,6 +1891,7 @@ async fn join_summary(
     session: &setup::presentation::SetupSession,
     program: &Path,
     interactive: bool,
+    adding: Option<Option<ck_hub_setup::Adding>>,
 ) {
     if session.stream().is_some() {
         setup::presentation::emit(setup::presentation::SetupEvent::StreamNote {
@@ -1872,7 +1902,7 @@ async fn join_summary(
         return;
     }
     let line = if interactive {
-        ck_hub_setup::join_other_computers(session, program, None).await
+        ck_hub_setup::join_other_computers(session, program, None, adding).await
     } else {
         ck_hub_setup::JOIN_REMINDER.to_owned()
     };
@@ -2022,7 +2052,7 @@ pub(super) async fn join_command(
         if let Some(line) = operator_prompt::before_pairing(&session) {
             session.important(&line);
         }
-        let line = ck_hub_setup::join_other_computers(&session, program, subc).await;
+        let line = ck_hub_setup::join_other_computers(&session, program, subc, None).await;
         session.important(&line);
     }
     session.finish(None);

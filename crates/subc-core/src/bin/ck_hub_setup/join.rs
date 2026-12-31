@@ -13,10 +13,16 @@ use serde::Deserialize;
 use subc_core::setup::presentation::SetupSession;
 
 use super::super::{ck_hub, terminal_safe_string};
+use super::add_computer::{self, Added, Adding, Outcome};
 use super::{callosum, connect, json, CkClient, ModuleCalls, Value};
 
 pub(in super::super) const JOIN_REMINDER: &str =
     "Join your other computers: run `ck setup join` in a terminal.";
+/// What setup says when the person put off adding this computer with a code.
+const ADD_LATER: &str = "Add this computer to your others: run `ck setup join`.";
+/// The computer is in an account that nobody at it has confirmed.
+const NOT_CONFIRMED: &str =
+    "Run `ck setup join` and press Go on, so that this computer works with your others.";
 const DONE: &str = "Joined your other computers.";
 const NO_BUS: &str =
     "The message bus is not set up on this computer. Run `ck setup` before joining a message hub.";
@@ -384,10 +390,16 @@ fn on_hub_of(name: &str) -> String {
 }
 
 async fn join(flow: &mut impl Join) -> String {
+    join_from(flow, false).await
+}
+
+/// With `signed_in`, the person has just signed in and was approved.
+async fn join_from(flow: &mut impl Join, signed_in: bool) -> String {
     let mut devices = flow.read(callosum::DEVICES_READ).await;
-    if !devices
-        .as_ref()
-        .is_some_and(|reply| Rendezvous::from_devices(reply) == Rendezvous::Connected)
+    if !signed_in
+        && !devices
+            .as_ref()
+            .is_some_and(|reply| Rendezvous::from_devices(reply) == Rendezvous::Connected)
     {
         if flow.ask(sign_in_question()) != Some(0) {
             return summary(true, None, false, None);
@@ -457,19 +469,70 @@ async fn join(flow: &mut impl Join) -> String {
     if paired_now || devices.is_none() {
         devices = flow.read(callosum::DEVICES_READ).await.or(devices);
     }
+    let on_hub = settle_hub(
+        flow,
+        &devices,
+        rows.as_deref(),
+        own_account_name.as_deref(),
+        &mut paired,
+        paired_now.then_some(JustPaired::OneByOne),
+    )
+    .await;
+    let nobody_tried = available && left.is_empty() && paired.is_empty();
+    summary(
+        false,
+        rows.as_ref()
+            .filter(|_| !nobody_tried)
+            .map(|_| left.as_slice()),
+        rows.is_some() && !available && paired.is_empty(),
+        on_hub.as_deref(),
+    )
+}
+
+/// How this run paired the computer, if it did.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JustPaired {
+    /// The person chose each computer.
+    OneByOne,
+    /// One yes on another device was for all of them.
+    AllAtOnce,
+}
+
+/// The connected computers' fingerprints.
+fn connected(devices: &Value) -> impl Iterator<Item = String> + '_ {
+    body(devices)["devices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["tunnel"] == "established")
+        .filter_map(|row| row["fingerprint"].as_str().map(str::to_owned))
+}
+
+/// Puts this computer on the hub of the paired ones, which become those that
+/// Connected Devices names, too. Returns what to say about it, or `None` when it
+/// isn't on a hub.
+async fn settle_hub(
+    flow: &mut impl Join,
+    devices: &Option<Value>,
+    rows: Option<&[Candidate]>,
+    own_account_name: Option<&str>,
+    paired: &mut BTreeMap<String, String>,
+    just_paired: Option<JustPaired>,
+) -> Option<String> {
     let bus_is_configured = flow.bus_is_configured();
-    let hub = match (&devices, bus_is_configured) {
+    let hub = match (devices, bus_is_configured) {
         (Some(devices), true) => flow.hub(devices).await,
         _ => ck_hub::SetupHub::default(),
     };
     paired.extend(hub.paired);
     let names: Vec<String> = paired.values().cloned().collect();
-    for (fingerprint, name) in &mut paired {
+    for (fingerprint, name) in paired.iter_mut() {
         let same = |other: &str| terminal_safe_string(other) == *name;
-        let repeated = own_account_name.as_deref().is_some_and(same)
+        let repeated = own_account_name.is_some_and(same)
             || names.iter().filter(|other| *other == name).count() > 1
             || rows
                 .iter()
+                .copied()
                 .flatten()
                 .any(|row| row.fingerprint != *fingerprint && same(&row.name));
         *name = told_apart(name, fingerprint, repeated);
@@ -478,7 +541,7 @@ async fn join(flow: &mut impl Join) -> String {
         .target
         .as_ref()
         .map(|target| (target.fingerprint.as_str(), target.via.as_str()));
-    let on_hub = if hub.joined {
+    if hub.joined {
         let name = known.and_then(|(id, _)| paired.get(id));
         Some(ck_hub::already_uses_hub(
             name.map_or("another computer", String::as_str),
@@ -486,8 +549,17 @@ async fn join(flow: &mut impl Join) -> String {
     } else if bus_is_configured {
         // The pairing was the person's yes. Where nothing of this computer changes, a
         // question about the hub would only ask for the same once more.
-        let unasked = paired_now && flow.has_nothing().await;
-        let joined = join_hub(flow, &paired, known, unasked);
+        let unasked = just_paired.is_some() && flow.has_nothing().await;
+        // The others came all at once, and none has said yet which hub they use. Any
+        // one that is connected leads to it, so there is nothing to ask.
+        let guess = match (just_paired, devices) {
+            (Some(JustPaired::AllAtOnce), Some(devices)) if unasked && known.is_none() => {
+                connected(devices).find(|id| paired.contains_key(id))
+            }
+            _ => None,
+        };
+        let known = known.or(guess.as_deref().map(|id| (id, id)));
+        let joined = join_hub(flow, paired, known, unasked);
         let stays = joined.is_some()
             && unasked
             && flow
@@ -495,7 +567,9 @@ async fn join(flow: &mut impl Join) -> String {
                 .await
                 .is_some_and(|devices| callosum::hub(&devices) == Ok(callosum::Hub::ThisComputer));
         joined.map(|name| {
-            if stays {
+            if guess.is_some() && !stays {
+                "This computer is on your other computers' message hub.".into()
+            } else if stays {
                 // Two new computers settle between themselves which one is the hub.
                 format!("{name} joins this computer's message hub.")
             } else {
@@ -507,16 +581,57 @@ async fn join(flow: &mut impl Join) -> String {
             flow.notice(NO_BUS);
         }
         None
-    };
-    let nobody_tried = available && left.is_empty() && paired.is_empty();
-    summary(
-        false,
-        rows.as_ref()
-            .filter(|_| !nobody_tried)
-            .map(|_| left.as_slice()),
-        rows.is_some() && !available && paired.is_empty(),
-        on_hub.as_deref(),
+    }
+}
+
+/// What is left once the computer was added by a scan: the hub, which needs the
+/// others to be connected.
+async fn after_adding(flow: &mut impl Join, added: &Added) -> String {
+    let line = add_computer::summary(added);
+    let devices = flow.read(callosum::DEVICES_READ).await;
+    if added.works_with.is_empty() {
+        return line;
+    }
+    if added.waits_until_ms.is_some() {
+        // Nobody can be reached yet.
+        return if flow.bus_is_configured() && !flow.has_nothing().await {
+            format!("{line} After that, run `ck setup join` to use your other computers' message hub here, too.")
+        } else {
+            line
+        };
+    }
+    if !added.works_with.iter().any(|(_, connected)| *connected) {
+        return format!("{line} Then run `ck setup join` to finish.");
+    }
+    let just_paired = Some(JustPaired::AllAtOnce);
+    with_hub(flow, line, devices, just_paired).await
+}
+
+async fn with_hub(
+    flow: &mut impl Join,
+    line: String,
+    devices: Option<Value>,
+    just_paired: Option<JustPaired>,
+) -> String {
+    let own_name = devices
+        .as_ref()
+        .and_then(|reply| body(reply)["self"]["account_name"].as_str())
+        .map(str::to_owned);
+    let mut paired = BTreeMap::new();
+    let hub = settle_hub(
+        flow,
+        &devices,
+        None,
+        own_name.as_deref(),
+        &mut paired,
+        just_paired,
     )
+    .await;
+    match hub {
+        Some(hub) => format!("{line} {hub}"),
+        None if paired.is_empty() => line,
+        None => format!("{line} It isn't on your other computers' message hub yet. Run `ck setup join` to finish."),
+    }
 }
 
 /// Lets the person pair with computers of the account, one after the other, and
@@ -653,19 +768,45 @@ fn join_hub<'a>(
     joined.then_some(name)
 }
 
+/// Adds this computer to the person's others and returns what setup says about it at
+/// its end. `adding` is the start that was made earlier, with `None` in it if
+/// `ck account` can't add a computer with a code.
 pub(in super::super) async fn join_other_computers(
     session: &SetupSession,
     program: &Path,
     subc: Option<&Path>,
+    adding: Option<Option<Adding>>,
 ) -> String {
     session.freeze();
-    join(&mut Session {
+    let mut flow = Session {
         ui: session,
         program,
         subc,
         calls: None,
-    })
-    .await
+    };
+    let adding = adding.unwrap_or_else(|| Adding::begin(program, subc));
+    let outcome = adding.map_or(Outcome::WithoutCode, |adding| {
+        add_computer::run(session, adding)
+    });
+    after(&mut flow, outcome).await
+}
+
+async fn after(flow: &mut impl Join, outcome: Outcome) -> String {
+    match outcome {
+        Outcome::WithoutCode => join(flow).await,
+        Outcome::SignedIn => {
+            flow.notice(login_feedback(Some(0)));
+            join_from(flow, true).await
+        }
+        Outcome::Added(added) => after_adding(flow, &added).await,
+        Outcome::AlreadyAdded(account_name) => {
+            let line = add_computer::already_in(account_name.as_deref());
+            let devices = flow.read(callosum::DEVICES_READ).await;
+            with_hub(flow, line, devices, None).await
+        }
+        Outcome::NotConfirmed => NOT_CONFIRMED.to_owned(),
+        Outcome::Later => ADD_LATER.to_owned(),
+    }
 }
 
 #[cfg(test)]

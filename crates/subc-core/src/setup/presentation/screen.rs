@@ -803,6 +803,18 @@ impl ScreenSession {
         self.shared.screen.try_ask(question)
     }
 
+    /// Shows a page that can change while it is open. See [`SetupScreen::show_page`].
+    #[doc(hidden)]
+    pub fn show_page(&self, page: ck_ui::setup::Page, answer: ck_ui::setup::PageAnswer) -> bool {
+        self.shared.screen.show_page(page, answer)
+    }
+
+    /// Takes that page away.
+    #[doc(hidden)]
+    pub fn close_page(&self) {
+        self.shared.screen.close_page();
+    }
+
     /// Asks a question for which any number of rows may be selected.
     pub fn ask_checklist(&self, checklist: ck_ui::setup::Checklist) -> Option<Vec<usize>> {
         self.shared.screen.ask_checklist(checklist)

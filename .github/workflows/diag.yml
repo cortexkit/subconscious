@@ -4,7 +4,11 @@ on:
     branches: ['train/diag-m15']
 jobs:
   diag:
-    runs-on: macos-15
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-latest]
     timeout-minutes: 40
     permissions:
       contents: read
@@ -19,6 +23,6 @@ jobs:
           mv t/A.app/Contents t/data/previous && echo "contents moved out" && mv t/data/previous t/A.app/Contents && echo "contents moved in"
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.100.1
-      - run: cargo test --locked -p subc-core --all-features --test ck_cli -- --nocapture --test-threads 1 waiting_app::macos_ upgrade_undo_keeps_the_release_list_that_the_installed_app_needs 2>&1 | tail -300
+      - run: cargo test --locked -p subc-core --test ck_cli 2>&1 | tail -150
       - if: always()
         run: find /tmp/cortexkit-tests* -name 'setup-*.log' -o -name 'upgrade-*.log' 2>/dev/null | while read f; do echo "== $f"; tail -60 "$f"; done | tail -400

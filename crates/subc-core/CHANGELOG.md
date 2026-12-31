@@ -8,6 +8,7 @@
 - On a Mac, `ck` shows how to sign a module's unsigned program when Settings protection stops it from starting.
 - When you run Setup again on a computer that is already joined to others, it no longer asks whether this is your first computer.
 - `ck doctor` asks every part how it is right now. A part that got into trouble shortly after its start was still counted as fine for up to half a minute.
+- `ck upgrade --undo` and the `ck stack` commands wait when CortexKit is just clearing away old copies. They used to refuse at once, naming a command that nobody had typed.
 - On Windows, `ck upgrade` deletes the old `ck.exe` that the update before had to leave behind. Until now each one stayed, about 50 MB per update, and `ck upgrade --check` spoke of leftovers.
 - If you stopped Setup before it was finished, `ck upgrade` tells you to run Setup. It used to ask you to move `ck` away.
 - If you run a downloaded copy of `ck` and the command itself isn't installed, `ck upgrade` and `ck doctor` show the command that installs it.

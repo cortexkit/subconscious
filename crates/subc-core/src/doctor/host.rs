@@ -16,7 +16,9 @@ use subc_client_rs::{
     CallOptions, ConfigModulesResponse, ConnectionState, ConsumerOptions, SubcConsumer,
     SupervisorListResponse,
 };
-use subc_control::{CatalogEntry, StderrTail, SupervisorHealthReport, TerminalHistory};
+use subc_control::{
+    CatalogEntry, StderrTail, SupervisorHealthProbeReply, SupervisorHealthReport, TerminalHistory,
+};
 use subc_daemon::daemon_config;
 use subc_os::{host::DiskSpace, ResourceUsage};
 use subc_protocol::{BindIdentity, RouteTarget};
@@ -770,10 +772,15 @@ impl DoctorDaemon for SystemDaemon {
 
     fn health(&self, deadline: Instant) -> RpcResult<Vec<SupervisorHealthReport>> {
         self.request(deadline, |consumer| async move {
-            consumer
-                .supervisor_health_reports()
-                .await
-                .map(subc_control::SupervisorHealthReports::into_modules)
+            let cached = consumer.supervisor_health_reports().await?.into_modules();
+            // The answers can be half a minute old, and a part that has just started
+            // looks fine until it's asked again.
+            let limit = deadline.saturating_duration_since(Instant::now()) / 2;
+            let ask = |id: String| {
+                let consumer = Arc::clone(&consumer);
+                async move { consumer.supervisor_health_probe_reply(id).await.ok() }
+            };
+            Ok::<_, subc_client_rs::CallError>(asked_now(cached, limit, ask).await)
         })
     }
 
@@ -932,6 +939,31 @@ pub(super) fn declares_doctor(entry: &CatalogEntry) -> bool {
     })
 }
 
+/// The reports with what each running part answers within `limit`. One that
+/// doesn't answer in time keeps the report that the service has.
+async fn asked_now<F>(
+    mut reports: Vec<SupervisorHealthReport>,
+    limit: Duration,
+    ask: impl Fn(String) -> F,
+) -> Vec<SupervisorHealthReport>
+where
+    F: Future<Output = Option<SupervisorHealthProbeReply>> + Send + 'static,
+{
+    let mut asked = tokio::task::JoinSet::new();
+    for (index, report) in reports.iter().enumerate() {
+        if report.stopped().is_none() {
+            let answer = tokio::time::timeout(limit, ask(report.entry().module_id.clone()));
+            asked.spawn(async move { (index, answer.await.ok().flatten()) });
+        }
+    }
+    while let Some(done) = asked.join_next().await {
+        if let Ok((index, Some(reply))) = done {
+            reports[index] = reports[index].clone().answered(reply);
+        }
+    }
+    reports
+}
+
 fn receive_rpc<T>(result: mpsc::Receiver<RpcResult<T>>, deadline: Instant) -> RpcResult<T> {
     match result.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         Ok(result) => result,
@@ -939,5 +971,63 @@ fn receive_rpc<T>(result: mpsc::Receiver<RpcResult<T>>, deadline: Instant) -> Rp
         Err(mpsc::RecvTimeoutError::Disconnected) => {
             Err(RpcError::Failed("daemon worker did not finish".into()))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use subc_control::{StoppedReason, SupervisorHealthEntry, SupervisorHealthStatus};
+    use subc_protocol::session::{HealthReport, HealthStatus};
+
+    fn cached(id: &str) -> SupervisorHealthReport {
+        let entry: SupervisorHealthEntry = serde_json::from_value(serde_json::json!({
+            "module_id": id, "status": "ok", "consecutive_failures": 0,
+        }))
+        .unwrap();
+        SupervisorHealthReport::new(entry, None)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn doctor_asks_every_running_part_for_its_health_now() {
+        let stopped: StoppedReason =
+            serde_json::from_value(serde_json::json!({"code": "operator", "message": "off"}))
+                .unwrap();
+        let reports = vec![
+            cached("changed"),
+            cached("silent"),
+            cached("off").with_stopped(Some(stopped)),
+        ];
+        let now = asked_now(reports, Duration::from_secs(1), |id| async move {
+            match id.as_str() {
+                "changed" => Some(SupervisorHealthProbeReply::new(
+                    id,
+                    HealthReport {
+                        status: HealthStatus::Failing,
+                        detail: None,
+                        metrics: None,
+                        summary: Some("The database is damaged.".into()),
+                    },
+                )),
+                "silent" => std::future::pending().await,
+                other => panic!("{other} is stopped, so nobody asks it"),
+            }
+        })
+        .await;
+        let seen: Vec<_> = now
+            .iter()
+            .map(|report| (report.entry().status, report.entry().summary.as_deref()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (
+                    SupervisorHealthStatus::Failing,
+                    Some("The database is damaged.")
+                ),
+                (SupervisorHealthStatus::Ok, None),
+                (SupervisorHealthStatus::Ok, None),
+            ]
+        );
     }
 }

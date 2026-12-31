@@ -7,6 +7,7 @@
 - If `ck upgrade` only refreshes the release list, it no longer records an update. You can still undo the previous update.
 - On a Mac, `ck` shows how to sign a module's unsigned program when Settings protection stops it from starting.
 - When you run Setup again on a computer that is already joined to others, it no longer asks whether this is your first computer.
+- `ck doctor` asks every part how it is right now. A part that got into trouble shortly after its start was still counted as fine for up to half a minute.
 - If you stopped Setup before it was finished, `ck upgrade` tells you to run Setup. It used to ask you to move `ck` away.
 - If you run a downloaded copy of `ck` and the command itself isn't installed, `ck upgrade` and `ck doctor` show the command that installs it.
 - On Windows, a "Verify it's you" question that ran out, or that you answered on another device, no longer keeps CortexKit from asking the next one.

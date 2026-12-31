@@ -172,6 +172,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A Fonso that you brought over from Pi doesn't open.** Alfonso says "This Fonso has no session to read", and automations don't reach it. Nothing is lost: the next version of Agent Coordination opens these chats at its first start, also the ones that you brought over earlier. Fonsos from other programs and Fonsos that you hired on Pi work.
 
+**Pi with a GPT model and the effort "None".** OpenAI refuses these requests, so the reply stops with an error, a new quick session doesn't start, and a chat that you bring over stays at "Starting it". "None" is what Alfonso offers first for some GPT models. Choose another effort, such as "Low", and press **Send again**. Nothing you wrote is lost.
+
 **A company's AI gateway works for Claude models only.** You can save a gateway's key for other vendors, but no model uses it yet. For those vendors, use a key of the vendor itself.
 
 **Switching a Fonso to another harness.** A Fonso can change from OpenCode to Claude Code and back, from either of them to Antigravity, and from OpenCode to Model Runner. There's no way back from Antigravity or Model Runner yet. All other changes, such as to or from Pi, aren't possible yet: CortexKit refuses them, and nothing is lost. Choose the harness when you hire the Fonso.

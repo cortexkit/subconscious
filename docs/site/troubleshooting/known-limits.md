@@ -110,9 +110,11 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 ## Vault, keys and sign-ins
 
+**Setup says that this computer is missing a key for the shared registry.** This happened on new first computers with Credential Vault 0.11.0, which was offered on 30 and 31 December 2026 between 22:44 and 00:46 UTC. Everything else is installed and works. The shared list of your Fonsos and projects stays off, and another computer can't join. Credential Vault 0.11.1 repairs it: run `ck upgrade`, then `ck setup`. Nothing is lost.
+
 **Creating your account with an emailed code.** If you'll use CortexKit on more than one computer, choose GitHub, Google, Apple or a passkey when you create your account. With an emailed code you can add your first computer, but a further one only once your account has another way to sign in. Add one on the first computer: `ck account link --primary email --secondary github`, or `google` or `apple`. If your account already has a device, it takes effect after up to 48 hours.
 
-**Two computers with different recovery keys lose their vault.** This happens only with Credential Vault 0.10.0. When two computers in one account have two different recovery keys, the vault stops on both and can't start again. Without the vault, chats have no sign-ins and no keys. Nothing in it is lost. Credential Vault 0.11.0 repairs it: run `ck upgrade` on both computers. `ck` 0.25.68 may still say afterwards that the vault isn't working properly. Wait 15 minutes, then look with `ck module list`. Until both computers have 0.11.0, don't replace your recovery key, and don't make a separate one on the second computer.
+**Two computers with different recovery keys lose their vault.** This happens only with Credential Vault 0.10.0. When two computers in one account have two different recovery keys, the vault stops on both and can't start again. Without the vault, chats have no sign-ins and no keys. Nothing in it is lost. Credential Vault 0.11.1 repairs it: run `ck upgrade` on both computers. `ck` 0.25.68 may still say afterwards that the vault isn't working properly. Wait 15 minutes, then look with `ck module list`. Until both computers have 0.11.0 or later, don't replace your recovery key, and don't make a separate one on the second computer.
 
 **Your vault on a new computer.** CortexKit's cloud backup can't bring your vault to a new computer yet. If you lose your only computer, sign in and add your keys again on the new one. Keep your recovery key: your backups stay good for the update that brings this. Don't put a copy of the old computer's vault folder in the place of the new computer's vault, because Connected Devices doesn't start with it.
 
@@ -161,6 +163,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **Bringing a project whose database is open.** If a project contains a SQLite database, close the program that uses it before you bring the project's files from another computer. Otherwise you can get the database and its log from two different moments.
 
 ## Chats, harnesses and models
+
+**A Fonso that you brought over from Pi doesn't open.** Alfonso says "This Fonso has no session to read", and automations don't reach it. Nothing is lost: the next version of Agent Coordination opens these chats at its first start, also the ones that you brought over earlier. Fonsos from other programs and Fonsos that you hired on Pi work.
 
 **A company's AI gateway works for Claude models only.** You can save a gateway's key for other vendors, but no model uses it yet. For those vendors, use a key of the vendor itself.
 

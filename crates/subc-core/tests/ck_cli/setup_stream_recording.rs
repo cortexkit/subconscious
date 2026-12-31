@@ -38,7 +38,13 @@ pub(super) fn check(name: &str, mut recorded: String, events: &[Value]) {
     let expected =
         fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     match name {
-        "full-install" | "newer-parts-available" | "safety-timeout" | "search-unavailable" => {
+        "full-install"
+        | "newer-parts-available"
+        | "safety-timeout"
+        | "search-unavailable"
+        | "update-first"
+        | "update-first-dry-run"
+        | "update-first-failed" => {
             let actual = without_build_sizes(&recorded);
             let expected = without_build_sizes(&expected);
             assert_eq!(actual.len(), expected.len(), "{filename}");
@@ -73,8 +79,9 @@ fn without_build_sizes(recording: &str) -> Vec<Value> {
             for part in parts {
                 let bytes = part["download_bytes"].as_u64().unwrap();
                 original_total += bytes;
-                // Core and Vault archives contain compiled fixture programs.
-                // Their byte sizes vary with the build; the other parts' sizes don't.
+                // Core and Vault archives contain compiled fixture programs, or a script
+                // with the test folder's path. Their byte sizes vary with the build and
+                // the computer; the other parts' sizes don't.
                 let bytes = if build_sized(&part["component"]) && bytes > 0 {
                     part["download_bytes"] = json!(1);
                     1

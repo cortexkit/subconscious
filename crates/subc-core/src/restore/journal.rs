@@ -17,6 +17,10 @@ const SCHEMA: &str = "ck.restore.event/v1";
 /// service's own history decides which authorized steps are closed.
 pub(super) struct Journal {
     file: File,
+    /// Held as long as this writer works. It's a file of its own because Windows
+    /// lets nobody read a locked file, and `ck restore` reads the journal while
+    /// another process writes it.
+    lock: File,
     rows: Vec<Value>,
     seq: u64,
     incomplete_at: Option<u64>,
@@ -26,7 +30,7 @@ impl Drop for Journal {
     fn drop(&mut self) {
         // A module spawned on another thread can briefly inherit the file
         // descriptor until exec. Release this writer's lock here regardless.
-        let _ = self.file.unlock();
+        let _ = self.lock.unlock();
     }
 }
 
@@ -466,9 +470,11 @@ impl Journal {
         crate::setup::file_modes::create_private_directory(&directory)
             .map_err(|_| journal_failed())?;
         let file_path = directory.join(format!("{run}.jsonl"));
-        let mut file =
-            crate::setup::install_lock::open_lock_file(&file_path).map_err(|_| journal_failed())?;
-        match file.try_lock() {
+        let open = |path: &Path| {
+            crate::setup::install_lock::open_lock_file(path).map_err(|_| journal_failed())
+        };
+        let lock = open(&directory.join(format!("{run}.lock")))?;
+        match lock.try_lock() {
             Ok(()) => (),
             Err(TryLockError::WouldBlock) => {
                 return Err(Refusal::new(
@@ -478,6 +484,7 @@ impl Journal {
             }
             Err(TryLockError::Error(_)) => return Err(journal_failed()),
         }
+        let mut file = open(&file_path)?;
         // A synced intent is only useful after a power cut if the name of the
         // record, and the directory that holds it, are durable too.
         for parent in [&directory, root] {
@@ -489,6 +496,7 @@ impl Journal {
             .map_err(|_| journal_failed())?;
         Ok(Self {
             file,
+            lock,
             rows,
             seq,
             incomplete_at,
@@ -1384,6 +1392,23 @@ mod tests {
         );
         drop(first);
         Journal::open(&root, RUN).unwrap();
+    }
+
+    #[test]
+    fn restore_reads_a_note_while_the_writer_works() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let mut writer = Journal::open(&root, RUN).unwrap();
+        writer
+            .event(
+                "place_answer",
+                json!({"module": "example", "nothing": true, "sentence": "It can't come back."}),
+            )
+            .unwrap();
+        assert_eq!(
+            place_notes(&root, RUN),
+            BTreeMap::from([("example".into(), Some("It can't come back.".into()))])
+        );
     }
 
     #[cfg(windows)]

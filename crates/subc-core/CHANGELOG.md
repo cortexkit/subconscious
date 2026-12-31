@@ -18,6 +18,7 @@
 - Setup waits for a part that is still opening its data. On a new computer it could say that Model Catalog has a problem because it was starting.
 - `ck doctor` also shows a damaged database, a full disk and a wrong setting while your vault is locked. It left them out for every part that needs the vault, and said that all parts are fine.
 - `ck doctor` no longer sends you to `ck doctor` when a part's own message does.
+- When Setup can't fetch the recovery key from your other computer, its next question says why, and you can try again. The full screen used to hide the reason.
 - On a computer that another one replaced, or a copy, `ck health` says why the parts are stopped. It used to say that each was switched off and how to start it, which can't work there.
 - `ck config protect off` says when it couldn't ask you, instead of sending you to Alfonso for "more than one change".
 

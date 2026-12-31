@@ -385,7 +385,9 @@ fn recovery_question(passkeys: bool, password: bool, own_apps_only: bool) -> Que
     )
 }
 
-fn import_question(transfer: bool) -> Question {
+/// `failed` says why the key couldn't be fetched. It stands in the question itself: the
+/// full screen covers what the vault's own command printed.
+fn import_question(transfer: bool, failed: Option<&str>) -> Question {
     let manual = [
         "Type the 24 words",
         "Use the password-protected file",
@@ -393,12 +395,16 @@ fn import_question(transfer: bool) -> Question {
     ];
     let mut choices = Vec::new();
     if transfer {
-        choices.push("Get it from your other computer");
+        choices.push(match failed {
+            None => "Get it from your other computer",
+            Some(_) => "Try again to get it from your other computer",
+        });
     }
     choices.extend(manual);
     Question::new(
         "Recovery key",
-        &["Your other computer keeps a recovery key. Bring it to this computer now?"],
+        &[failed
+            .unwrap_or("Your other computer keeps a recovery key. Bring it to this computer now?")],
         &choices,
     )
 }

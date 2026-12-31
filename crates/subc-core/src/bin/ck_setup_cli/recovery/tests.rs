@@ -944,7 +944,7 @@ fn import_question_screen_golden() {
 
     let panel = |status: &Status| {
         let view = ck_ui::setup::SetupView {
-            question: Some(import_question(status.recovery_transfer_supported)),
+            question: Some(import_question(status.recovery_transfer_supported, None)),
             ..Default::default()
         };
         let mut frame = Buffer::empty(Rect::new(0, 0, 136, 24));

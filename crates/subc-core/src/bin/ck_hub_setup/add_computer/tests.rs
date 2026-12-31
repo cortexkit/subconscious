@@ -256,8 +256,7 @@ const PRESSED: &str = "continue_pressed";
 const YES: Option<&str> = Some("Go on");
 const UNDO: Option<&str> = Some("That's wrong: undo it");
 
-/// Every recorded run, from the program over the reader to the pages. The new code
-/// after `taken` replaces the used one, without a word.
+/// Every recorded run, from the program over the reader to the pages.
 #[test]
 fn every_recorded_run_becomes_the_right_pages_and_the_right_end() {
     let both = added(&[("mac-studio", true), ("server", true)]);
@@ -292,7 +291,7 @@ fn every_recorded_run_becomes_the_right_pages_and_the_right_end() {
         (&["first_computer_with_a_phone", PRESSED], &[YES], scanned.to_vec(), Outcome::Added(both.clone())),
         (
             &["codes_run_out_and_one_wrong_guess", PRESSED], &[YES],
-            vec![GETTING, FIRST, "9022 1447 6038", ALLOW, "3350 7196 4482", ALLOW, &finishing, &account, CONNECTING],
+            vec![GETTING, FIRST, "9022 1447 6038", "3350 7196 4482", ALLOW, &finishing, &account, CONNECTING],
             Outcome::Added(by_studio),
         ),
         (
@@ -310,7 +309,7 @@ fn every_recorded_run_becomes_the_right_pages_and_the_right_end() {
             [&[GETTING, FIRST, ALLOW, "This computer wasn't added. You can try again."][..], &scanned].concat(),
             Outcome::Added(both.clone()),
         ),
-        (&["too_many_codes"], &[Some("Later")], vec![GETTING, FIRST, ALLOW, too_many], Outcome::Later),
+        (&["too_many_codes"], &[Some("Later")], vec![GETTING, FIRST, too_many], Outcome::Later),
         (&["in_another_account"], &[Some("Leave it as it is")], vec![GETTING, moved], Outcome::Later),
         (&["already_added"], &[], vec![GETTING], Outcome::AlreadyAdded(Some("olga@example.com".into()))),
         (&["in_the_account_but_connected_with_nothing", PRESSED], &[YES], scanned.to_vec(), Outcome::Added(both.clone())),
@@ -412,6 +411,22 @@ fn every_recorded_run_becomes_the_right_pages_and_the_right_end() {
     for name in samples.as_object().unwrap().keys() {
         assert!(known.contains(&name.as_str()), "nobody looks at {name}");
     }
+}
+
+/// The exchange with the device can break off after it has read the code. No recorded
+/// run has that.
+#[test]
+fn a_new_code_after_a_used_one_replaces_it_without_a_word() {
+    let mut run = sample("scan_same_network");
+    let next = sample("codes_run_out_and_one_wrong_guess")[1].clone();
+    run.splice(2..2, [next, json!({"event": "taken"})]);
+    let (_, pages) = go(&StandIn::new(&[run]), &[LEAVES]);
+    let shown: Vec<String> = pages.iter().map(in_short).collect();
+    let second = "9022 1447 6038";
+    assert_eq!(
+        shown,
+        [GETTING, FIRST, ALLOW, second, ALLOW, FINISHING, ACCOUNT]
+    );
 }
 
 #[test]
@@ -737,13 +752,13 @@ fn an_old_code_goes_away_without_a_new_one() {
 #[test]
 fn another_try_after_too_many_codes_is_possible_only_later() {
     let mut run = sample("too_many_codes");
-    run[2]["retry_after_s"] = json!(1);
+    run.last_mut().unwrap()["retry_after_s"] = json!(1);
     let stand_in = StandIn::new(&[run, sample("already_added")]);
     let begin = Instant::now();
     let (_, pages) = go(&stand_in, &[Some("Try again")]);
     assert!(begin.elapsed() >= Duration::from_secs(1));
-    assert_eq!(pages[3].choices, ["Later"]);
-    assert_eq!(pages[4].choices, ["Try again", "Later"]);
+    assert_eq!(pages[2].choices, ["Later"]);
+    assert_eq!(pages[3].choices, ["Try again", "Later"]);
     assert_eq!(stand_in.calls(), [NEW, NEW]);
 }
 

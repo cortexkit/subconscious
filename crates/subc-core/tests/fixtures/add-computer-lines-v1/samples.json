@@ -133,9 +133,6 @@
    "sensitive": true
   },
   {
-   "event": "taken"
-  },
-  {
    "event": "add",
    "digits": "335071964482",
    "qr": "https://cortexkit.io/add#3350.SAMPLE3NOTAREALCODEAAAAAAAAAAAAAAAAAAAAAAAA",
@@ -259,9 +256,6 @@
    "qr": "https://cortexkit.io/add#4711.SAMPLE10NOTAREALCODEAAAAAAAAAAAAAAAAAAAAAAA",
    "expires_at_ms": 1798746000000,
    "sensitive": true
-  },
-  {
-   "event": "taken"
   },
   {
    "event": "refused",

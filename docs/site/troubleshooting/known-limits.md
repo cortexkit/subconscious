@@ -94,6 +94,10 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **CortexKit is slow on Windows.** Windows starts it with a lower priority than your other programs, so starts and commands take longer, above all while the computer is busy. This ends after CortexKit 0.25.63.
 
+**You close the window while `ck upgrade` runs on Windows.** If that happens while CortexKit restarts, the CortexKit service stays off until you sign in to Windows again. Run `ck upgrade` once more: it puts the interrupted part in order, starts the service and finishes the update. This ends after CortexKit 0.25.69.
+
+**Alfonso keeps its old version after an update on Windows or Linux.** If Alfonso is open during an update, its new version waits until you close it. When you shut the computer down with Alfonso open, the old version opens again the next time. Close Alfonso, wait a few seconds and open it again. This ends after CortexKit 0.25.69.
+
 ## Networks
 
 **Antivirus programs and company networks that inspect encrypted connections.** CortexKit works there when the inspecting program's certificate is on your computer's own list, but whoever runs the inspection can read what CortexKit sends to the internet, including your sign-ins. See [Company networks and antivirus programs](./inspected-connections.md).
@@ -115,6 +119,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **Creating your account with an emailed code.** If you'll use CortexKit on more than one computer, choose GitHub, Google, Apple or a passkey when you create your account. With an emailed code you can add your first computer, but a further one only once your account has another way to sign in. Add one on the first computer: `ck account link --primary email --secondary github`, or `google` or `apple`. If your account already has a device, it takes effect after up to 48 hours.
 
 **Two computers with different recovery keys lose their vault.** This happens only with Credential Vault 0.10.0. When two computers in one account have two different recovery keys, the vault stops on both and can't start again. Without the vault, chats have no sign-ins and no keys. Nothing in it is lost. Credential Vault 0.11.1 repairs it: run `ck upgrade` on both computers. `ck` 0.25.68 may still say afterwards that the vault isn't working properly. Wait 15 minutes, then look with `ck module list`. Until both computers have 0.11.0 or later, don't replace your recovery key, and don't make a separate one on the second computer.
+
+**An old "Verify it's you" window on Windows.** When a question runs out after two minutes, or when you answer it on your phone, Windows leaves its window open. A PIN that you enter there does nothing any more. As long as the window is open, CortexKit can't ask you anything new on this computer. Close it with **Cancel**, then try again. After CortexKit 0.25.69 an old window no longer holds up new questions.
 
 **Your vault on a new computer.** CortexKit's cloud backup can't bring your vault to a new computer yet. If you lose your only computer, sign in and add your keys again on the new one. Keep your recovery key: your backups stay good for the update that brings this. Don't put a copy of the old computer's vault folder in the place of the new computer's vault, because Connected Devices doesn't start with it.
 

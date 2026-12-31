@@ -219,8 +219,14 @@ impl<R: runtime::CommandRunner> SystemControl<'_, R> {
 }
 
 impl<R: runtime::CommandRunner> Control for SystemControl<'_, R> {
-    fn daemon_gave_up(&mut self) -> bool {
-        start_failure::gave_up(self.platform, self.runner)
+    fn reason_to_stop_waiting_for_daemon(&mut self) -> Option<&'static str> {
+        if start_failure::exited_repeatedly(self.paths, self.started_after) {
+            Some(start_failure::EXITED_REPEATEDLY)
+        } else if start_failure::gave_up(self.platform, self.runner) {
+            Some("the service manager stopped trying to start the service")
+        } else {
+            None
+        }
     }
     fn explain_failed_start(&mut self, error: String) -> String {
         start_failure::explain(

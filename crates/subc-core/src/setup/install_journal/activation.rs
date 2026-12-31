@@ -86,9 +86,9 @@ pub(in crate::setup) trait Control {
     fn module_supervised(&mut self, _module: &str) -> Result<bool, String> {
         Ok(true)
     }
-    /// Whether the service manager has stopped trying to start the daemon.
-    fn daemon_gave_up(&mut self) -> bool {
-        false
+    /// Why the service is no longer expected to start during this wait.
+    fn reason_to_stop_waiting_for_daemon(&mut self) -> Option<&'static str> {
+        None
     }
     /// Adds the daemon's own words about its failed start to `error`.
     fn explain_failed_start(&mut self, error: String) -> String {
@@ -385,12 +385,14 @@ pub(in crate::setup) fn wait_verified(
             return Ok(());
         }
         display.follow(&mut wait, module, control);
-        let gave_up = starts_daemon && control.daemon_gave_up();
-        if gave_up || wait.expired(std::time::Instant::now()) {
-            let error = match result {
-                _ if gave_up => refusal(step, GAVE_UP),
-                Err(error) => refusal(step, &error),
-                Ok(_) => refusal(
+        let failed_start = starts_daemon
+            .then(|| control.reason_to_stop_waiting_for_daemon())
+            .flatten();
+        if failed_start.is_some() || wait.expired(std::time::Instant::now()) {
+            let error = match (failed_start, result) {
+                (Some(reason), _) => refusal(step, reason),
+                (None, Err(error)) => refusal(step, &error),
+                (None, Ok(_)) => refusal(
                     step,
                     "candidate did not become ready with the expected build and process identity",
                 ),
@@ -406,7 +408,6 @@ pub(in crate::setup) fn wait_verified(
 }
 
 const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(100);
-const GAVE_UP: &str = "the service manager stopped trying to start the service";
 
 fn quiet_wait(module: Option<&str>) -> crate::setup::presentation::Wait {
     crate::setup::presentation::waiting(module.unwrap_or("the CortexKit service"))
@@ -913,12 +914,19 @@ fn wait_for_build(
             return Ok(());
         }
         display.follow(&mut wait, module, control);
-        if starts_daemon && control.daemon_gave_up() {
-            let error = refusal(step, &format!("{GAVE_UP}; {failure}"));
-            return Err(control.explain_failed_start(error));
-        }
-        if wait.expired(std::time::Instant::now()) {
-            return Err(refusal(step, failure));
+        let failed_start = starts_daemon
+            .then(|| control.reason_to_stop_waiting_for_daemon())
+            .flatten();
+        if failed_start.is_some() || wait.expired(std::time::Instant::now()) {
+            let error = match failed_start {
+                Some(reason) => refusal(step, &format!("{reason}; {failure}")),
+                None => refusal(step, failure),
+            };
+            return Err(if starts_daemon {
+                control.explain_failed_start(error)
+            } else {
+                error
+            });
         }
         std::thread::sleep(pause_after_look(began.elapsed(), LOOK_AGAIN));
     }

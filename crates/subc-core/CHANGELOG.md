@@ -2,6 +2,7 @@
 
 ## 0.25.73
 
+- Setup and `ck upgrade` stop waiting when the CortexKit service keeps ending. If the service wrote an error during this start, they show it.
 - `ck upgrade --last` shows when the update started in this computer's time. Use `--verbose` or `--json` to see its run ID.
 - `ck doctor` lists a refused value in your settings file once, even when many projects use it.
 - The Setup preview says why it leaves an installed part as it is. It no longer asks you to install that part again.

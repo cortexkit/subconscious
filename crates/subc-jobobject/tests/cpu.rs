@@ -117,6 +117,9 @@ fn job_membership_is_queried_through_the_pinned_process_handle() {
     let mut second_child = second.child;
     let mut first_output = BufReader::new(first_child.stdout.take().unwrap());
     let mut second_output = BufReader::new(second_child.stdout.take().unwrap());
+    for child in [&mut first_child, &mut second_child] {
+        writeln!(child.stdin.as_mut().unwrap(), "stop").unwrap();
+    }
     until(&mut first_output, "BURNED");
     until(&mut second_output, "BURNED");
     let query = first.job.query().unwrap();

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LocalAuthentication
 
 public enum DeviceApprovalVerifier {
     /// Verifies P1363 only, rejecting DER, zero/out-of-range scalars and high-S twins.
@@ -51,6 +52,23 @@ public struct DeviceApprovalActionKey: Sendable {
     }
 }
 
+/// One look at the device's owner for everything that a person says yes to on one page, also when several keys of the app sign it.
+///
+/// The first signature asks for Face ID, Touch ID or the passcode. A context that has passed it lets the later ones through without asking
+/// again. Make a new one for each page that the person answers, sign nothing under it that the page didn't show, and call `end()` after the
+/// last signature.
+public final class DeviceApprovalCheck: @unchecked Sendable {
+    // Only ever handed to the Secure Enclave, or ended, which is allowed from any thread.
+    let context: LAContext
+
+    /// The app sets `localizedReason` to fixed text of its own, never to a device name or text from a server. An empty reason is refused
+    /// when something is signed. The same context can go to the app's other keys.
+    public init(context: LAContext) { self.context = context }
+
+    /// Closes an open question and lets nothing more be signed.
+    public func end() { context.invalidate() }
+}
+
 public enum DeviceApprovalActionSigner {
     public static func createKey() throws -> DeviceApprovalActionKey {
         try withActionKeyErrors {
@@ -88,6 +106,15 @@ public enum DeviceApprovalActionSigner {
     static func sign(_ transcript: DeviceApprovalTranscript, keyData: Data, reason: String) throws -> String {
         try withActionKeyErrors {
             let signature = try SecureEnclaveP256Signer.sign(transcript.utf8, keyData: keyData, reason: reason) {
+                try checkRegistrationKey(transcript, publicKey: $0)
+            }
+            return approvalHex(signature.raw)
+        }
+    }
+
+    static func sign(_ transcript: DeviceApprovalTranscript, keyData: Data, check: DeviceApprovalCheck) throws -> String {
+        try withActionKeyErrors {
+            let signature = try SecureEnclaveP256Signer.sign(transcript.utf8, keyData: keyData, context: check.context) {
                 try checkRegistrationKey(transcript, publicKey: $0)
             }
             return approvalHex(signature.raw)

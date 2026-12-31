@@ -684,6 +684,13 @@ closed enrollment/removal/merge view, registration, collection or refresh result
 Refusal decoding checks the status/code set for that exact route and returns
 `DeviceApprovalServerRefusal`, including a numeric retry delay when applicable.
 
+When a page's one answer needs several signatures, such as registering the key
+and approving the first request, or a signature by another key of the app, give
+them one `DeviceApprovalCheck` and call
+`DeviceApprovalRequests.sign(_:credentials:check:)`. The person is asked once,
+with the first signature. Use a new check for each page and end it after the last
+signature.
+
 Collect uses `decodeCollectReply(_:trust:)` (or the overload with HTTP status),
 with an explicit `DeviceApprovalCollectTrust` and **no default**:
 

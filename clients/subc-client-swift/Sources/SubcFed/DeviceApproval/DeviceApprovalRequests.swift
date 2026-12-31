@@ -210,6 +210,19 @@ public enum DeviceApprovalRequests {
         })
     }
 
+    /// The same under a check that the app shares with its other signatures for this answer. Registering this device's key and approving a
+    /// first request can go under one check, too.
+    public static func sign(_ decision: DeviceApprovalDecision, credentials: DeviceApprovalSigningCredentials,
+                             check: DeviceApprovalCheck) async throws -> DeviceApprovalDecisionRequest {
+        try await sign(decision, actionSign: { transcript in
+            guard let data = credentials.actionKeyData else { throw DeviceApprovalError(code: .missingMember, field: "action_key") }
+            return try DeviceApprovalActionSigner.sign(transcript, keyData: data, check: check)
+        }, companionSign: { transcript in
+            guard let store = credentials.companionKeyStore else { throw DeviceApprovalError(code: .missingMember, field: "companion_key") }
+            return try await DeviceApprovalCompanionSigner(keyStore: store).sign(transcript)
+        })
+    }
+
     // Package-only injection lets test support use the production body construction
     // without adding a software-key path to the public SubcFed API.
     package static func sign(_ decision: DeviceApprovalDecision,

@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LocalAuthentication
 import XCTest
 @testable import SubcFed
 
@@ -294,6 +295,28 @@ final class DeviceApprovalTests: XCTestCase {
         let challenge = try RegistrationChallenge(json: json(XCTUnwrap(item["challenge"])))
         assertRefusal(.secureEnclaveUnavailable, "secure_enclave") {
             _ = try DeviceApprovalActionSigner.sign(challenge, keyData: Data(), reason: "Approve this device")
+        }
+    }
+
+    /// Whether the later signatures really ask nobody can only be seen on a device with a Secure Enclave.
+    func testASharedCheckRefusesWhatItsOwnCheckWould() async throws {
+        #if !targetEnvironment(simulator)
+        if SecureEnclave.isAvailable { throw XCTSkip("No user-presence prompts in unit tests; requires hardware integration testing") }
+        #endif
+        let item = try XCTUnwrap(cases(phone(), "valid").first)
+        let challenge = try RegistrationChallenge(json: json(XCTUnwrap(item["challenge"])))
+        let context = LAContext()
+        context.localizedReason = "Add this computer"
+        let check = DeviceApprovalCheck(context: context)
+        defer { check.end() }
+        assertRefusal(.secureEnclaveUnavailable, "secure_enclave") {
+            _ = try DeviceApprovalActionSigner.sign(challenge.enclaveTranscript, keyData: Data(), check: check)
+        }
+        do {
+            _ = try await DeviceApprovalRequests.sign(.registration(challenge), credentials: .init(), check: check)
+            XCTFail("There is no key to sign with")
+        } catch let error as DeviceApprovalError {
+            XCTAssertEqual(error.code, .missingMember)
         }
     }
 

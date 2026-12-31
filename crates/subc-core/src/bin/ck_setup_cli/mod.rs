@@ -1060,6 +1060,7 @@ async fn run_setup(
                 true,
                 questions.speech,
                 check,
+                false,
             )
             .await?;
         }
@@ -1339,6 +1340,7 @@ async fn run_setup(
             true,
             questions.speech,
             check,
+            installs_engine(&plan, &observed),
         )
         .await?;
     }
@@ -1665,7 +1667,7 @@ async fn run_choice_setup(
         // A model download may keep running in the daemon, but setup must
         // stop waiting for it once its own changes have committed.
         tokio::select! {
-            result = synapse::offer(session, connection, true, added_synapse, true, check) => result?,
+            result = synapse::offer(session, connection, true, added_synapse, true, check, installs_engine(&plan, &observed)) => result?,
             () = async {
                 while !stopping() {
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -1689,6 +1691,14 @@ async fn run_choice_setup(
     presentation::emit(SetupEvent::Summary { settings_path });
     session.check().map_err(CkError::Message)?;
     Ok((None, SetupCompletion::Completed))
+}
+
+fn installs_engine(plan: &setup::SetupPlan, observed: &setup::SetupObserved) -> bool {
+    let component = setup::Component::Synapse;
+    observed.component_state(component) == setup::ComponentState::Missing
+        && plan
+            .operations
+            .contains(&setup::SetupOperation::InstallComponent { component })
 }
 
 fn setup_plan_refusal(

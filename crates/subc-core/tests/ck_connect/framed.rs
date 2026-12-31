@@ -867,6 +867,19 @@ fn make_reply(
             json!({"report":{"settings":{},"choices":{"apps":[],"projects":[]},"nightly":[]}})
         }
         "app_move.settings" => rules::fixture_report(root, params["move_id"].is_string()),
+        "models.catalog" if root.join("processor-catalog.json").exists() => {
+            assert_eq!(params, &json!({"runnable_here":true}));
+            serde_json::from_slice(&fs::read(root.join("processor-catalog.json")).unwrap()).unwrap()
+        }
+        "models.download" if root.join("processor-catalog.json").exists() => {
+            assert_eq!(params, &json!({"catalog_id":"bekko-embedding-a25m"}));
+            fs::write(root.join("processor-download"), "bekko-embedding-a25m").unwrap();
+            json!({"job_id":"processor-model"})
+        }
+        "model.status" if root.join("processor-download").exists() => {
+            assert_eq!(params, &json!({"job_id":"processor-model"}));
+            json!({"state":"committed"})
+        }
         // No engine for this computer, so the old search stays as it is.
         "models.catalog" => json!({"models":[]}),
         "app_move.report" if root.join("unmoved-chats").exists() => json!({"left":[

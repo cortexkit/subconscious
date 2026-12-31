@@ -102,7 +102,7 @@ pub(super) fn notice(presentation: &impl Presentation, text: impl Into<String>) 
 #[derive(Default)]
 pub(super) struct Survey {
     pub(super) small_model: bool,
-    pub(super) engine_size: Option<String>,
+    pub(super) engine: Option<super::engine::Offer>,
     pub(super) conditional_notes: bool,
     pub(super) pi_todos: bool,
 }
@@ -179,27 +179,13 @@ impl<P: Presentation> Interaction for Pages<'_, P> {
         if !survey.small_model {
             return Ok(Search::Keep);
         }
-        let Some(size) = survey.engine_size else {
+        let Some(offer) = survey.engine else {
             return Ok(Search::SmallModel);
         };
         if self.yes {
             return Ok(Search::LocalEngine);
         }
-        let body = vec![
-            "Until now, AFT and Magic Context searched with a small model of their own, made for English. Now CortexKit's Local AI Engine does it for both, with two better models:".into(),
-            "• One finds code, memories and old chats by what they mean, in any language.".into(),
-            "• One puts the best results first. That's new.".into(),
-            "Your code, memories and old chats are indexed once more for the new model. That runs in the background, one project after the other, when you first open a chat there. It takes a few minutes for a small project, and an hour or more for a large one. Until it's done, search there finds exact words, as always.".into(),
-            format!("It's one download of about {size}. Everything runs on this computer. Your text never leaves it, and it costs nothing."),
-        ];
-        let local = format!("Install both models (about {size})");
-        let answer = self.ui.ask(Question {
-            kind: "connect_search",
-            title: "Better search by meaning",
-            body,
-            choices: vec![Choice::label(&local), Choice::label("Keep the small model for code. Memories and old chats are then found by exact words only.")],
-            select_many: false,
-        }).await;
+        let answer = self.ui.ask(search_question(offer)).await;
         match answer.as_deref() {
             Some([0]) => Ok(Search::LocalEngine),
             Some([1]) => Ok(Search::SmallModel),
@@ -266,6 +252,56 @@ impl<P: Presentation> Interaction for Pages<'_, P> {
     fn changed(&mut self, path: &Path) {
         changed(self.ui, path);
     }
+}
+
+fn search_question(offer: super::engine::Offer) -> Question {
+    let size = crate::setup::presentation::rough_size(offer.bytes);
+    let (mut body, local) = if offer.has_reranker {
+        (vec![
+            "Until now, AFT and Magic Context searched with a small model of their own, made for English. Now CortexKit's Local AI Engine does it for both, with two better models:".into(),
+            "• One finds code, memories and old chats by what they mean, in any language.".into(),
+            "• One puts the best results first. That's new.".into(),
+        ], format!("Install both models (about {size})"))
+    } else {
+        (vec!["CortexKit's Local AI Engine has a model that finds code, memories and old chats by what they mean. There's no second model to reorder results on this computer.".into()],
+         if offer.bytes == 0 { "Use the Local AI Engine".into() } else { format!("Install the model (about {size})") })
+    };
+    body.push("Your code, memories and old chats are indexed once more for the new model. That runs in the background, one project after the other, when you first open a chat there. It takes a few minutes for a small project, and an hour or more for a large one. Until it's done, search there finds exact words, as always.".into());
+    let privacy =
+        "Everything runs on this computer. Your text never leaves it, and it costs nothing.";
+    if offer.has_reranker || offer.bytes != 0 {
+        body.push(format!("It's one download of about {size}. {privacy}"));
+    } else {
+        body.push(privacy.into());
+    }
+    Question {
+        kind: "connect_search",
+        title: "Better search by meaning",
+        body,
+        choices: vec![Choice::label(&local), Choice::label("Keep the small model for code. Memories and old chats are then found by exact words only.")],
+        select_many: false,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn processor_search_question_names_one_download_or_uses_the_installed_model() {
+    let question = search_question(super::engine::Offer {
+        bytes: 170_000_000,
+        has_reranker: false,
+    });
+    assert_eq!(
+        question.choices[0].label,
+        "Install the model (about 170 MB)"
+    );
+    assert!(question.body[0].contains("There's no second model to reorder results"));
+
+    let installed = search_question(super::engine::Offer {
+        bytes: 0,
+        has_reranker: false,
+    });
+    assert_eq!(installed.choices[0].label, "Use the Local AI Engine");
+    assert!(!installed.body.iter().any(|line| line.contains("download")));
 }
 
 pub(super) async fn project_notes(

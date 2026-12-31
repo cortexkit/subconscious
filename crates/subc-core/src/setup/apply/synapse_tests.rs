@@ -121,6 +121,35 @@ fn synapse_backend_supported_keeps_the_install() {
 }
 
 #[test]
+fn synapse_backend_processor_only_keeps_the_engine_and_a_graphics_card_still_works() {
+    use super::super::SynapseBackendCheck::{ProcessorOnly, Usable, UsableExperimental};
+
+    for (graphics, expected) in [("false", ProcessorOnly), ("true", Usable)] {
+        let root = ScratchDir::new("setup-synapse-processor");
+        let stdout = format!(
+            r#"{{"usable":true,"backends":[{{"backend":"cpu","runnable":true}},{{"backend":"metal","runnable":{graphics}}}]}}"#
+        );
+        let mut backend = backend_with_probe(&root, 0, &stdout);
+        apply(&mut backend, false);
+        assert_eq!(backend.synapse_backend_check(), expected);
+        assert!(!backend.synapse_backend_skipped());
+        assert!(backend.paths.binary_home.join("ck-synapse").is_file());
+        assert!(!super::super::synapse::known_unsupported(
+            &backend.inventory,
+            "1.0.0"
+        ));
+    }
+    let root = ScratchDir::new("setup-synapse-processor-and-experimental");
+    let mut backend = backend_with_probe(
+        &root,
+        0,
+        r#"{"usable":true,"backends":[{"backend":"cpu","runnable":true},{"backend":"vulkan","runnable":true,"experimental":true}]}"#,
+    );
+    apply(&mut backend, false);
+    assert_eq!(backend.synapse_backend_check(), UsableExperimental);
+}
+
+#[test]
 fn synapse_backend_notice_requires_all_runnable_backends_to_be_experimental() {
     let unavailable = r#"{"backend":"ane","runnable":false,"reason":"not available"}"#;
     let cuda = r#"{"backend":"cuda","runnable":true,"reason":null,"experimental":true}"#;

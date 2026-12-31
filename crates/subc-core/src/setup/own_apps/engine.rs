@@ -7,6 +7,7 @@ use super::{
     pages::{Event, Presentation},
     protocol::{self, OwnAppsParts, Refusal},
 };
+use crate::setup::marked_search_embedding;
 
 const REPLY: Duration = Duration::from_secs(10);
 const MODEL_LIMIT: Duration = Duration::from_secs(60 * 60);
@@ -15,11 +16,34 @@ const MODEL_LIMIT: Duration = Duration::from_secs(60 * 60);
 /// selection and the actual download size can differ by backend.
 pub const MODEL_PAIR_ESTIMATED_BYTES: u64 = 2_400_000_000;
 
-#[derive(Clone)]
-pub(super) struct Model {
-    id: &'static str,
+struct Model {
+    id: String,
     bytes: Option<u64>,
     job: Option<String>,
+}
+
+pub(super) struct Models {
+    embedding: Model,
+    reranker: Option<Model>,
+}
+
+pub(super) struct Offer {
+    pub(super) bytes: u64,
+    pub(super) has_reranker: bool,
+}
+
+impl Models {
+    pub(super) fn offer(&self) -> Offer {
+        Offer {
+            bytes: self.embedding.bytes.unwrap_or(0).saturating_add(
+                self.reranker
+                    .as_ref()
+                    .and_then(|model| model.bytes)
+                    .unwrap_or(0),
+            ),
+            has_reranker: self.reranker.is_some(),
+        }
+    }
 }
 
 async fn request(
@@ -30,7 +54,7 @@ async fn request(
     protocol::decode(parts.call("synapse", method, body, REPLY).await?)
 }
 
-pub(super) async fn pair(parts: &mut impl OwnAppsParts) -> Result<Option<[Model; 2]>, Refusal> {
+pub(super) async fn models(parts: &mut impl OwnAppsParts) -> Result<Option<Models>, Refusal> {
     let response = match request(parts, "models.catalog", json!({"runnable_here":true})).await {
         Err(error)
             if matches!(
@@ -43,16 +67,30 @@ pub(super) async fn pair(parts: &mut impl OwnAppsParts) -> Result<Option<[Model;
         response => response?,
     };
     let rows = response["models"].as_array().ok_or_else(unreadable)?;
-    let embedding = select(rows, ["qwen3-embedding-0.6b", "gte-modernbert-base"])?;
+    let marked = marked_search_embedding(rows).map(|(id, _)| id);
+    let embeddings = ["qwen3-embedding-0.6b", "gte-modernbert-base"];
+    let embedding = select(
+        rows,
+        marked
+            .into_iter()
+            .chain(embeddings.into_iter().filter(|id| Some(*id) != marked)),
+    )?;
     let rerank = if cfg!(target_os = "macos") {
         ["gte-reranker-modernbert-base", "qwen3-reranker-0.6b"]
     } else {
         ["qwen3-reranker-0.6b", "gte-reranker-modernbert-base"]
     };
-    Ok(embedding.zip(select(rows, rerank)?).map(|(e, r)| [e, r]))
+    let reranker = select(rows, rerank)?;
+    Ok(embedding.map(|embedding| Models {
+        embedding,
+        reranker,
+    }))
 }
 
-fn select(rows: &[Value], ordered: [&'static str; 2]) -> Result<Option<Model>, Refusal> {
+fn select<'a>(
+    rows: &[Value],
+    ordered: impl IntoIterator<Item = &'a str>,
+) -> Result<Option<Model>, Refusal> {
     let mut available = None;
     for id in ordered {
         let Some(row) = rows.iter().find(|row| row["id"] == id) else {
@@ -65,14 +103,14 @@ fn select(rows: &[Value], ordered: [&'static str; 2]) -> Result<Option<Model>, R
         match row["install_state"].as_str() {
             Some("installed") => {
                 return Ok(Some(Model {
-                    id,
+                    id: id.into(),
                     bytes: None,
                     job: None,
                 }))
             }
             Some("not_installed" | "stale") => {
                 available.get_or_insert(Model {
-                    id,
+                    id: id.into(),
                     job: row["download_job_id"]
                         .as_str()
                         .filter(|id| !id.is_empty())
@@ -86,18 +124,15 @@ fn select(rows: &[Value], ordered: [&'static str; 2]) -> Result<Option<Model>, R
     Ok(available)
 }
 
-pub(super) fn bytes(pair: [Model; 2]) -> u64 {
-    pair.iter()
-        .filter_map(|m| m.bytes)
-        .fold(0, u64::saturating_add)
-}
-
 pub(super) async fn download(
     parts: &mut impl OwnAppsParts,
     ui: &impl Presentation,
-    models: [Model; 2],
+    models: Models,
 ) -> Result<(), Refusal> {
-    for model in models.into_iter().filter(|model| model.bytes.is_some()) {
+    for model in std::iter::once(models.embedding)
+        .chain(models.reranker)
+        .filter(|model| model.bytes.is_some())
+    {
         let job = if let Some(job) = model.job {
             job
         } else {

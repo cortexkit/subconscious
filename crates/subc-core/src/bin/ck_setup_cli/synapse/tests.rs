@@ -56,9 +56,87 @@ fn available(catalog: &Value, macos: bool) -> Vec<Offer> {
 
 fn pair(offer: &Offer) -> (&str, Option<&str>) {
     (
-        offer.embedding.id,
-        offer.reranker.as_ref().map(|model| model.id),
+        &offer.embedding.id,
+        offer.reranker.as_ref().map(|model| model.id.as_str()),
     )
+}
+
+const BEKKO: &str = "bekko-embedding-a25m";
+
+fn marked_embedding() -> Value {
+    json!({
+        "id": BEKKO,
+        "task": "embed",
+        "default_for_task": "embed",
+        "name": "Bekko Embedding A25M",
+        "publisher": "Bekko",
+        "languages": ["af", "ar", "az", "be", "bg", "bn", "ca", "cs", "cy", "da", "de",
+            "el", "en", "es", "et", "eu", "fa", "fi", "fr", "ga", "gl", "he", "hi", "hr", "hu",
+            "hy", "id", "is", "it", "ja", "ka", "kk", "ko", "lt", "lv", "mk", "ms", "mt", "nl",
+            "no", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "th", "tr", "zh"],
+        "download_bytes": 170_000_000,
+        "install_state": "not_installed",
+        "backends": [{"backend": "cpu", "runnable": true}]
+    })
+}
+
+#[test]
+fn model_catalog_offers_only_the_marked_embedding_on_a_processor() {
+    let mut marked = marked_embedding();
+    marked["name"] = json!("Bekko\nEmbedding A25M");
+    marked["publisher"] = json!("Bekko\x1b");
+    let catalog =
+        json!({"models": [marked, row(QWEN_RERANKER, 200_000_000, "not_installed", false)]});
+    let offers = available(&catalog, false);
+    assert_eq!(offers.len(), 1);
+    assert_eq!(pair(&offers[0]), (BEKKO, None));
+    let choice = offers[0].choice();
+    assert_eq!(choice.label, "Any language");
+    assert_eq!(choice.bytes, 170_000_000);
+    assert!(choice.models.contains("(50 languages)"));
+    assert!(choice.models.contains("published by Bekko"));
+    assert!(!choice.models.chars().any(char::is_control));
+    assert_eq!(download_question(&offers).choices.len(), 2);
+    assert_eq!(
+        deferred_download_lines(&offers[0]).nth(1).unwrap().0,
+        "ck synapse models download bekko-embedding-a25m"
+    );
+    let mut installed = marked_embedding();
+    installed["install_state"] = json!("installed");
+    let options = models::offers(&json!({"models":[installed]}), false).unwrap();
+    assert!(matches!(options, ModelOptions::Installed));
+    assert!(missing_model(&options).is_none());
+}
+
+#[test]
+fn model_catalog_keeps_installed_embeddings_and_ignores_ineligible_marks() {
+    let mut catalog = catalog("not_installed", true, true);
+    catalog["models"]
+        .as_array_mut()
+        .unwrap()
+        .push(marked_embedding());
+    // The engine can also mark a reranker, but the platform's order still wins.
+    catalog["models"][3]["default_for_task"] = json!("rerank");
+    let recommended = |catalog: &Value| available(catalog, false)[0].embedding.id.clone();
+    let marked = &mut catalog["models"][4];
+    marked.as_object_mut().unwrap().remove("languages");
+    assert_eq!(
+        pair(&available(&catalog, false)[0]),
+        (BEKKO, Some(QWEN_RERANKER))
+    );
+    catalog["models"][0]["install_state"] = json!("installed");
+    assert_eq!(recommended(&catalog), QWEN_EMBEDDING);
+    catalog["models"][0]["install_state"] = json!("not_installed");
+    catalog["models"][4]["install_state"] = json!("installed");
+    assert_eq!(recommended(&catalog), BEKKO);
+    assert!(!available(&catalog, false)[0].needs_embedding());
+    catalog["models"][4]["backends"][0]["runnable"] = json!(false);
+    assert_eq!(recommended(&catalog), QWEN_EMBEDDING);
+    catalog["models"][4]["backends"][0]["runnable"] = json!(true);
+    for bad in ["bekko; echo bad".into(), "BEKKO".into(), "a".repeat(101)] {
+        catalog["models"][4]["id"] = json!(bad);
+        assert_eq!(recommended(&catalog), QWEN_EMBEDDING);
+    }
 }
 
 #[test]
@@ -101,7 +179,7 @@ fn model_catalog_counts_only_missing_downloads_and_skips_a_complete_offer() {
     assert_eq!(
         offers[0]
             .downloads()
-            .map(|model| model.id)
+            .map(|model| model.id.as_str())
             .collect::<Vec<_>>(),
         [QWEN_RERANKER]
     );
@@ -135,7 +213,7 @@ fn model_catalog_only_offers_the_missing_role_and_status_names_it() {
     assert_eq!(
         offers[0]
             .downloads()
-            .map(|model| model.id)
+            .map(|model| model.id.as_str())
             .collect::<Vec<_>>(),
         [QWEN_RERANKER]
     );
@@ -163,7 +241,7 @@ fn model_catalog_only_offers_the_missing_role_and_status_names_it() {
         offers
             .iter()
             .flat_map(Offer::downloads)
-            .map(|model| model.id)
+            .map(|model| model.id.as_str())
             .collect::<Vec<_>>(),
         [QWEN_EMBEDDING, GTE_EMBEDDING]
     );
@@ -222,6 +300,7 @@ fn deferred_model_download_shows_one_plain_command_per_missing_model() {
 fn model_backend_check_distinguishes_unsupported_and_uncertain() {
     assert!(unavailable_reason(&SynapseBackendCheck::Usable).is_none());
     assert!(unavailable_reason(&SynapseBackendCheck::UsableExperimental).is_none());
+    assert!(unavailable_reason(&SynapseBackendCheck::ProcessorOnly).is_none());
     for (check, exact_words, checks_again) in [
         (
             SynapseBackendCheck::Unsupported,
@@ -390,34 +469,76 @@ async fn model_download_reads_runnable_catalog_then_downloads_each_selected_mode
             &offers[0],
             |_, _| {},
             |model, result| {
-                reports.push((model.id, result.is_ok()));
+                reports.push((model.id.clone(), result.is_ok()));
             }
         )
         .await
     );
-    assert_eq!(reports, [(QWEN_EMBEDDING, true), (GTE_RERANKER, true)]);
+    assert_eq!(
+        reports,
+        [
+            (QWEN_EMBEDDING.to_owned(), true),
+            (GTE_RERANKER.to_owned(), true)
+        ]
+    );
     assert!(fake.0.is_empty());
 }
 
-#[tokio::test(start_paused = true)]
-async fn model_download_keeps_the_experimental_notice_on_the_engine_row() {
-    #[derive(Clone, Default)]
-    struct Output(Arc<Mutex<Vec<u8>>>);
+#[derive(Clone, Default)]
+struct Output(Arc<Mutex<Vec<u8>>>);
 
-    impl Write for Output {
-        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().write(data)
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
+impl Write for Output {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().write(data)
     }
 
-    let offers = available(&catalog("not_installed", false, false), false);
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn model_processor_notice_is_visible_in_both_terminals_only_on_first_install() {
+    use presentation::{ScreenRenderer, SetupLog, TerminalRenderer};
+
+    let root = cortexkit_test_support::ScratchDir::new("setup-processor-notice");
+    let notice = || search_hardware_notice(&SynapseBackendCheck::ProcessorOnly, true).unwrap();
+    assert!(search_hardware_notice(&SynapseBackendCheck::ProcessorOnly, false).is_none());
+    assert!(search_hardware_notice(&SynapseBackendCheck::Usable, true).is_none());
+
+    let mut screen = ScreenRenderer::new(SetupLog::at(root.join("screen.log")).unwrap(), false);
+    let mut view = ck_ui::setup::SetupView::default();
+    screen.handle(notice());
+    screen.fill(&mut view);
+    assert_eq!(view.messages, [PROCESSOR_ONLY]);
+
+    let output = Output::default();
+    let mut plain = TerminalRenderer::new(
+        output.clone(),
+        SetupLog::at(root.join("plain.log")).unwrap(),
+        false,
+        false,
+        false,
+    );
+    plain.handle(notice());
+    plain.check().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.0.lock().unwrap()).trim_end(),
+        PROCESSOR_ONLY
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn model_download_preserves_experimental_status_but_processor_notice_is_not_limited() {
     for (check, outcome, expected_state, expected_text) in [
         (
             SynapseBackendCheck::Usable,
+            "committed",
+            "done",
+            "search models ready",
+        ),
+        (
+            SynapseBackendCheck::ProcessorOnly,
             "committed",
             "done",
             "search models ready",
@@ -446,15 +567,24 @@ async fn model_download_keeps_the_experimental_notice_on_the_engine_row() {
         stream.start(None);
         let session = SetupSession::Stream(stream);
         let _events = session.event_scope();
+        let processor_only = check == SynapseBackendCheck::ProcessorOnly;
+        let (offers, mut engine) = if processor_only {
+            presentation::emit(search_hardware_notice(&check, true).unwrap());
+            (
+                available(&json!({"models":[marked_embedding()]}), false),
+                FakeSynapse(job(BEKKO, JOB, [status(outcome)]).collect()),
+            )
+        } else {
+            (
+                available(&catalog("not_installed", false, false), false),
+                fake_synapse([status(outcome)]),
+            )
+        };
 
-        download_selected_offer(
-            &session,
-            &mut fake_synapse([status(outcome)]),
-            &offers[0],
-            check,
-        )
-        .await
-        .unwrap();
+        download_selected_offer(&session, &mut engine, &offers[0], check)
+            .await
+            .unwrap();
+        assert!(engine.0.is_empty());
 
         let output = output.0.lock().unwrap();
         let events: Vec<Value> = String::from_utf8_lossy(&output)
@@ -470,6 +600,19 @@ async fn model_download_keeps_the_experimental_notice_on_the_engine_row() {
         assert_eq!(parts[1]["schema"], "ck.setup.event/v1");
         assert_eq!(parts[1]["state"], expected_state);
         assert_eq!(parts[1]["text"], expected_text);
+        if processor_only {
+            let notices: Vec<_> = events
+                .iter()
+                .filter(|event| event["type"] == "notice")
+                .collect();
+            assert_eq!(notices.len(), 1);
+            assert_eq!(notices[0]["text"], PROCESSOR_ONLY);
+            assert!(notices[0]["causes"].is_null());
+            assert!(
+                events.iter().position(|event| event["type"] == "notice")
+                    < events.iter().position(|event| event["type"] == "part")
+            );
+        }
     }
 }
 

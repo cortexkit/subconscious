@@ -350,7 +350,7 @@ fn parse(tail: &[OsString]) -> Option<Request> {
 }
 
 /// `ck upgrade --last`: the newest run, whoever started it.
-pub(in super::super) fn last(output: JsonOutput) -> Result<(), CkError> {
+pub(in super::super) fn last(output: JsonOutput, verbose: bool) -> Result<(), CkError> {
     let read = |error: String| CkError::Message(format!("could not read the last update: {error}"));
     let install = setup::current_install();
     let (run, app) = match &install {
@@ -392,7 +392,15 @@ pub(in super::super) fn last(output: JsonOutput) -> Result<(), CkError> {
             .as_ref()
             .map_or("It failed.", |error| error.sentence.as_str()),
     };
-    println!("Last update: {}. {words}", run.run_id);
+    if let Some(started) = run.started_at_ms {
+        let when = subc_core::window::local_time(started);
+        println!("Last update: {when}. {words}");
+    } else {
+        println!("Last update: {words}");
+    }
+    if verbose {
+        println!("Run ID: {}", run.run_id);
+    }
     Ok(())
 }
 

@@ -1009,7 +1009,7 @@ fn confirm_forget(prompt: &str) -> Result<(), String> {
     }
 }
 
-pub(super) fn local_time(ms: u64) -> String {
+pub fn local_time(ms: u64) -> String {
     i64::try_from(ms)
         .ok()
         .and_then(DateTime::from_timestamp_millis)

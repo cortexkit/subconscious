@@ -110,11 +110,12 @@ pub(super) async fn show(
     show: Show,
     subc: Option<&Path>,
     json: bool,
+    verbose: bool,
     output: super::ckni::JsonOutput,
 ) -> Result<(), CkError> {
     match show {
         Show::Report => check_report::run(subc, json).await,
-        Show::Last => stream::last(output),
+        Show::Last => stream::last(output, verbose),
     }
 }
 
@@ -139,8 +140,14 @@ pub(super) struct Options {
 }
 
 pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
-    if matches!(tail, [flag] if flag == "--last") {
-        return Ok(Command::UpgradeShow(Show::Last));
+    match tail {
+        [flag] if flag == "--last" => {
+            return Ok(Command::UpgradeShow(Show::Last));
+        }
+        [a, b] if (a == "--last" && b == "--verbose") || (a == "--verbose" && b == "--last") => {
+            return Ok(Command::UpgradeShow(Show::Last));
+        }
+        _ => {}
     }
     if let Some((flag, args)) = tail.split_first() {
         if flag == "--clean-up" || flag.as_encoded_bytes().starts_with(b"--record-") {

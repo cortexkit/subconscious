@@ -2,6 +2,7 @@
 
 ## 0.25.73
 
+- `ck upgrade --last` shows when the update started in this computer's time. Use `--verbose` or `--json` to see its run ID.
 - `ck doctor` lists a refused value in your settings file once, even when many projects use it.
 - The Setup preview says why it leaves an installed part as it is. It no longer asks you to install that part again.
 - On a Mac, Alfonso's page Computer permissions goes on working after somebody has touched Browser and Computer Use in Finder or in System Settings. It said "CortexKit couldn't verify Browser and Computer Use on this Mac" until the part had restarted.

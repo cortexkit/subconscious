@@ -229,7 +229,8 @@ mod terminal {
     async fn earlier_key_is_only_skipped_after_a_yes() {
         let (rig, run) = stopped(WITH_ID).await;
         let mut tty = rig.recovery_tty(&["--continue", &run]);
-        for (count, no) in ["\n", "n\n", "yess\n"].into_iter().enumerate() {
+        // The last one is a recovery word typed at the wrong question: it must not show either.
+        for (count, no) in ["\n", "n\n", "yess\n", "beech\n"].into_iter().enumerate() {
             tty.expect(ASKS, count + 1);
             tty.send("\n");
             tty.expect(CONFIRM, count + 1);
@@ -237,10 +238,10 @@ mod terminal {
             assert_eq!(rig.recovery_log(), ["check:needs_key"]);
             tty.send(no);
         }
-        tty.expect(ASKS, 4);
+        tty.expect(ASKS, 5);
         assert_eq!(rig.recovery_log(), ["check:needs_key"]);
         tty.send("\n");
-        tty.expect(CONFIRM, 4);
+        tty.expect(CONFIRM, 5);
         tty.send("y\n");
         let (stdout, dialogue) = tty.finish(0);
         assert_hidden(&stdout, &dialogue);

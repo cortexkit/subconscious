@@ -152,7 +152,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A company's AI gateway works for Claude models only.** You can save a gateway's key for other vendors, but no model uses it yet. For those vendors, use a key of the vendor itself.
 
-**Switching a Fonso to another harness.** A Fonso can change from OpenCode to Claude Code and back, from either of them to Antigravity, and from OpenCode to Model Runner. There's no way back from Antigravity or Model Runner yet. All other changes, such as to or from Pi, aren't possible yet: CortexKit refuses them, and nothing is lost. Choose the harness when you hire the Fonso.
+**A chat on Antigravity that can't change to another harness.** This happens when one of its tools gave an empty answer beside another one, for example when it read an empty file. Nothing is lost, and the chat goes on where it is. The next version of Third-Party Harnesses repairs it.
 
 **A change to another harness that stops.** The notice says only that it stopped before it finished, not why. The reason stands on the Fonso's page in Alfonso.
 

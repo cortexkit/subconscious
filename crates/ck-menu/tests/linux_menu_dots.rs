@@ -123,6 +123,6 @@ fn linux_desktop_gets_each_module_row_with_its_dot() {
         let frame = reader.next_frame(&mut pixels).unwrap();
         assert_eq!(frame.color_type, png::ColorType::Rgba);
         assert_eq!((frame.width, frame.height), (32, 32));
-        expected.check_picture(&pixels, 2);
+        expected.check_picture(&pixels, 2.0);
     }
 }

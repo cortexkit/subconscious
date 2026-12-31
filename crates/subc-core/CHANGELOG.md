@@ -16,6 +16,7 @@
 - While Setup waits for a pairing, it says to start it on the other computer, too, and that both have two minutes to answer.
 - In test builds that offer `ck restore`, the terminal asks for an earlier recovery key when the sign-ins and keys in the backup open only with that one. If you don't have it, you can go on without them.
 - In test builds that offer `ck connect`, `ck upgrade` and `ck upgrade --undo` tell you which of your connected apps, OpenCode or Pi, is still open and has to be started again to use the other version of the plugin.
+- On Windows, the CortexKit menu, its dots and its questions are sharp on a display with a scale above 100 %. Their letters were blurred.
 
 ## 0.25.73
 

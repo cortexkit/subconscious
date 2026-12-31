@@ -85,14 +85,14 @@ pub fn items() -> Vec<MenuItem> {
 
 impl Row {
     /// Checks the shape and color of a square RGBA picture, top row first.
-    pub fn check_picture(&self, rgba: &[u8], scale: usize) {
+    pub fn check_picture(&self, rgba: &[u8], scale: f64) {
         let (pixels, []) = rgba.as_chunks::<4>() else {
             panic!("incomplete RGBA pixel");
         };
         let side = pixels.len().isqrt();
         // The pixel at a place in points from the center.
         let at = |x: f64, y: f64| {
-            let index = |place: f64| ((place * scale as f64) + side as f64 / 2.0) as usize;
+            let index = |place: f64| (place * scale + side as f64 / 2.0) as usize;
             pixels[index(y) * side + index(x)]
         };
         let name = self.name;

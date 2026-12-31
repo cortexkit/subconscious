@@ -2,7 +2,8 @@
 //!
 //! What a shape leaves out is transparent, so the same picture fits a light menu, a
 //! dark one and a selected row. Every edge that isn't round lies on a whole point,
-//! which keeps it sharp at one pixel per point as well as at two.
+//! which keeps it sharp at one pixel per point as well as at two. At a scale between
+//! them, it is smoothed like a round one.
 
 use crate::model::DotColor;
 
@@ -39,12 +40,12 @@ fn ink(color: DotColor, x: f64, y: f64) -> Option<Rgb> {
     }
 }
 
-/// A square picture as RGBA pixels, `points` wide with `scale` pixels per point.
-pub(super) fn rgba(color: DotColor, points: u32, scale: u32) -> Vec<u8> {
-    let side = points * scale;
+/// A square picture as RGBA pixels: `points` wide, drawn with `side` pixels.
+pub(super) fn rgba(color: DotColor, points: u32, side: u32) -> Vec<u8> {
+    let scale = f64::from(side) / f64::from(points);
     let position = |pixel: u32, sample: u32| {
         let pixels = f64::from(pixel) + (f64::from(sample) + 0.5) / f64::from(SAMPLES);
-        pixels / f64::from(scale) - f64::from(points) / 2.0
+        pixels / scale - f64::from(points) / 2.0
     };
     let mut pixels = Vec::with_capacity((side * side * 4) as usize);
     for y in 0..side {

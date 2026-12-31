@@ -5736,9 +5736,13 @@ mod unix {
             // With the clock paused, the minutes pass as soon as nothing else runs.
             tokio::time::pause();
             let stop = tokio::spawn(async move { stopping.stop().await });
-            tokio::time::sleep(Duration::from_secs(50)).await;
-            assert_eq!(lines(), [""; 0]);
-            tokio::time::sleep(Duration::from_secs(90)).await;
+            // Ending the program takes real time, in which the paused clock can run far ahead. So the test waits for the
+            // two lines and reads from them how long each one had waited.
+            let give_up = std::time::Instant::now() + Duration::from_secs(30);
+            while lines().len() < 2 && std::time::Instant::now() < give_up {
+                std::thread::sleep(Duration::from_millis(1));
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
             let said = lines();
             assert_eq!(said.len(), 2, "{said:?}");
             for (line, waited) in said.iter().zip([60, 120]) {

@@ -83,13 +83,14 @@ fn stack_message(json: &Value) -> Option<String> {
 fn mac_open_error(exit: Option<i32>, stderr: &str) -> String {
     let stderr = stderr.trim();
     let lower = stderr.to_ascii_lowercase();
-    if lower.contains("unable to find application")
+    if lower.contains("does not exist")
+        || lower.contains("unable to find application")
         || lower.contains("klsapplicationnotfounderr")
         || lower.contains("nsosstatuserrordomain code=-10814")
     {
         NOT_INSTALLED.into()
     } else if stderr.is_empty() {
-        exit_message("open", exit)
+        exit_message("ck", exit)
     } else {
         stderr.into()
     }
@@ -260,7 +261,7 @@ mod tests {
             (0, "", None),
             (
                 1,
-                "Unable to find application with bundle identifier io.cortexkit.alfonso.desktop",
+                "The file /Users/sample/Applications/Alfonso.app does not exist.",
                 Some(NOT_INSTALLED),
             ),
             (

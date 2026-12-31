@@ -162,6 +162,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A login that another computer keeps.** While that computer sleeps or is off, Fonsos on your other computers can't use the login. Wake that computer, or sign in on the other one with an account or key of its own. Before you switch that computer off for longer, you can also hand the login over: `ck auth move --id <its id> --to "<the other computer>"`, while both are on and share their logins.
 
+**After `ck callosum start-anew` on your only computer.** The computer then has no message hub, and you can't add projects: "hub_not_ready". Run `ck callosum hub set self` once. Everything you had is still there.
+
 **A plugin that is signed in on another computer.** A plugin's sign-in stays on the computer where you made it. While that computer sleeps or is off, the plugin doesn't work on your other computers. If you remove that computer, sign in again on one of the others.
 
 **Watching GitHub from several computers.** Another computer takes over only while the one that holds the message hub is on; `ck callosum hub show` names it. If that one is off, nothing is lost: the notices come when it's back.

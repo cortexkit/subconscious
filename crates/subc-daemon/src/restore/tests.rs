@@ -781,7 +781,7 @@ fn a_refused_undo_resumes_only_the_remaining_undo_without_asking() {
 }
 
 #[test]
-fn a_part_finds_its_empty_undo_folder_at_the_check_and_at_every_try_to_place() {
+fn a_part_finds_its_empty_undo_folder_from_the_preparing_on() {
     let mut rig = Rig::new(&[copy("example")]);
     let empty = |step: &RestoreOpenStep| {
         let undo = step.step.undo.as_deref().unwrap();
@@ -789,7 +789,10 @@ fn a_part_finds_its_empty_undo_folder_at_the_check_and_at_every_try_to_place() {
     };
     rig.does("example", Here);
     rig.backup_ready();
-    rig.does("example", Prepare);
+    let prepare = rig.step("example", Prepare);
+    assert!(empty(&prepare));
+    rig.prepare("example");
+    rig.close(prepare.opening, RestoreDoneResult::Done).unwrap();
     let check = rig.step("example", Check);
     assert!(empty(&check));
     let first = super::retention::folder_id(check.step.undo.as_deref().unwrap()).unwrap();

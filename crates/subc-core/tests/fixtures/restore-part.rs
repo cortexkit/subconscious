@@ -208,6 +208,16 @@ async fn answer(
         if step.module != module || step.phase.as_str() != phase || !named {
             return unknown(&format!("the reply named a different step: {step:?}"));
         }
+        // A real part looks at the disk that the undo folder is on before it prepares anything.
+        if phase == "prepare" {
+            let undo = step.undo.as_deref().map(fs::read_dir);
+            if !undo.is_some_and(|undo| undo.is_ok_and(|mut undo| undo.next().is_none())) {
+                return Answer::refused(
+                    "folder_unreadable",
+                    "The undo folder isn't there or isn't empty.",
+                );
+            }
+        }
         if matches!(phase, "check" | "place") {
             let plan = reply.plan.unwrap();
             let handoff = Handoff::open(folder, module);

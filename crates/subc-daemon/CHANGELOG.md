@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.84.6
+
+- In a restore, a part finds its empty undo folder already when it prepares its data.
+
 ## 0.84.5
 
 - On a Mac, a part that the service took over in an update without a restart starts again when it has ended. Rarely, the service missed the end of the old program and waited for it forever; the update then failed with "completion did not become healthy" and the part stayed off until CortexKit was restarted.

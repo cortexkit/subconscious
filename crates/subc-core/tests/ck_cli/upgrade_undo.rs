@@ -422,7 +422,7 @@ pub(super) fn release_with_app(app: bool) -> SignedIndex {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn macos_undo_restores_the_app_and_receipt_to_the_place_before_the_upgrade() {
+fn macos_undo_leaves_the_app_where_the_upgrade_put_it() {
     use std::os::unix::fs::MetadataExt;
     for moves in [true, false] {
         let (fixture, root, legacy_main, _) = installation_with_app();
@@ -439,7 +439,7 @@ fn macos_undo_restores_the_app_and_receipt_to_the_place_before_the_upgrade() {
         let manifest = root.join("installer-manifest.json");
         let mut receipt: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
         // A later upgrade starts with both the app and its receipt already at
-        // the system location. Its undo must not send that app back home.
+        // the system location.
         if !moves {
             fs::rename(legacy, &system).unwrap();
             receipt["mutations"]
@@ -469,27 +469,21 @@ fn macos_undo_restores_the_app_and_receipt_to_the_place_before_the_upgrade() {
         assert!(!legacy.exists());
         assert_eq!(fs::metadata(&system).unwrap().ino(), old_inode);
         assert_ne!(fs::read(&system_main).unwrap(), b"the installed app");
+        let updated = fs::read(&system_main).unwrap();
         assert_exit(&run(&["upgrade", "--undo"]), 0);
-        let (restored, absent) = if moves {
-            (&legacy_main, &system_main)
-        } else {
-            (&system_main, &legacy_main)
-        };
-        assert_eq!(fs::read(restored).unwrap(), b"the installed app");
-        assert!(!absent.exists());
-        if moves {
-            assert!(!system.exists());
-        } else {
-            assert_eq!(fs::metadata(&system).unwrap().ino(), old_inode);
-        }
+        // As on every system, an undo leaves the installed app alone.
+        assert_eq!(fs::read(&system_main).unwrap(), updated);
+        assert_eq!(fs::metadata(&system).unwrap().ino(), old_inode);
+        assert!(!legacy_main.exists());
         let document: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
-        let owned = document["mutations"]
+        let owned: Vec<_> = document["mutations"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|row| row["component"] == setup_desktop_app::APP)
-            .unwrap();
-        assert_eq!(owned["path"], json!(restored));
+            .filter(|row| row["component"] == setup_desktop_app::APP)
+            .map(|row| row["path"].clone())
+            .collect();
+        assert_eq!(owned, [json!(system_main)]);
     }
 }
 

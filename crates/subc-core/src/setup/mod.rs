@@ -5,10 +5,6 @@ pub use app_bundle::{damaged_apps, AppDamage, DamagedApp};
 pub(crate) use app_bundle::{is_module_app, launch_path, module_app_program, remove_empty_home};
 #[cfg(unix)]
 pub(crate) use daemon_bundle::exchange;
-#[cfg(target_os = "macos")]
-pub(crate) use install_journal::desktop_bundle::{
-    remove_empty_folder as remove_empty_desktop_folder, touch as touch_desktop_folder,
-};
 mod app_glibc;
 mod app_lock;
 mod apply;

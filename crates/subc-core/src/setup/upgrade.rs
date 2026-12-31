@@ -450,11 +450,7 @@ pub fn discover_cli_upgrade(
             )?;
         }
         completed = super::upgrade_backup::finish_stopped_halfway(&root)?;
-        // On macOS, placement can change the app's recorded path. Leave it
-        // until the update can keep that change with its other undo records.
-        if !cfg!(target_os = "macos") {
-            super::waiting_app::place_first_for_upgrade(&root, run)?;
-        }
+        super::waiting_app::place_first_for_upgrade(&root, run)?;
     } else {
         use super::install_journal::{retired, Journal, Status};
         let manifest = current_manifest()?;

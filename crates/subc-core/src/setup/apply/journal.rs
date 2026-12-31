@@ -1681,10 +1681,16 @@ pub(super) fn check_module_start(
     }
     let started = validator.now();
     steps.start_observed_at = Some(started);
-    if needs_request && !activation::request_activation(step, control)? {
+    let requested = if needs_request {
+        activation::request_activation(step, control)
+    } else {
+        Ok(true)
+    };
+    if requested == Ok(false) {
         return Ok(());
     }
-    wait_for_optional_start(component, steps, started, validator, || {
+    let refused = requested.err();
+    wait_for_optional_start(component, steps, started, refused, validator, || {
         control.observe_setup_start(step)
     })
 }
@@ -1700,10 +1706,14 @@ fn programs_that_may_stay_down(
         .filter(|_| !super::super::conversion::REQUIRED_COMPONENTS.contains(&component))
 }
 
+/// `refused` is why the start request failed. The service starts a program that ends again
+/// and again by itself, so its process can change just before the request, which is refused
+/// then. What the program does next still tells whether the part works.
 fn wait_for_optional_start(
     component: Component,
     steps: &mut ComponentSteps,
     started: std::time::Instant,
+    refused: Option<String>,
     validator: &mut impl Validator,
     mut observe: impl FnMut() -> Result<activation::SetupStart, String>,
 ) -> Result<(), String> {
@@ -1741,12 +1751,15 @@ fn wait_for_optional_start(
             return Ok(());
         }
         if now >= deadline {
-            return Err(conflict.or_else(|| observation.err()).unwrap_or_else(|| {
-                format!(
-                    "{} did not start with the expected program and process identity.",
-                    super::super::presentation::part_plain_name(component)
-                )
-            }));
+            return Err(refused
+                .or(conflict)
+                .or_else(|| observation.err())
+                .unwrap_or_else(|| {
+                    format!(
+                        "{} did not start with the expected program and process identity.",
+                        super::super::presentation::part_plain_name(component)
+                    )
+                }));
         }
         validator.settle_pause(
             std::time::Duration::from_millis(500).min(deadline.saturating_duration_since(now)),

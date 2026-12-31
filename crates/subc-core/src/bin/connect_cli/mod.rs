@@ -261,6 +261,28 @@ pub(super) async fn run(
     }
 }
 
+/// One sentence for each app of the person that still runs the plugin from before
+/// an update or its undo. It stops nothing and asks the person nothing.
+pub(super) async fn still_open(
+    publication: Option<&Path>,
+    plugin: own_apps::NextPlugin,
+    log: impl FnOnce(&str),
+) -> Vec<String> {
+    if !OFFERED {
+        return Vec::new();
+    }
+    let root = match setup::data_directory() {
+        Ok(root) => root,
+        Err(error) => {
+            log(&error);
+            return Vec::new();
+        }
+    };
+    let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let connect = transport::Connection::open(publication);
+    own_apps::still_open(&root, terminal, plugin, connect, log).await
+}
+
 pub(super) async fn before_removal(
     root: &Path,
     confirmed: Option<&own_apps::BackSummary>,

@@ -101,6 +101,9 @@ mod upgrade_contract;
 #[cfg(target_os = "linux")]
 #[path = "ck_cli/upgrade_in_place.rs"]
 mod upgrade_in_place;
+#[cfg(unix)]
+#[path = "ck_cli/upgrade_own_apps.rs"]
+mod upgrade_own_apps;
 #[path = "ck_cli/upgrade_proxy.rs"]
 mod upgrade_proxy;
 #[path = "ck_cli/upgrade_record.rs"]

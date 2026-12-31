@@ -20,6 +20,7 @@ mod run;
 mod selection;
 mod service;
 mod settings;
+mod still_open;
 mod switch_files;
 mod vault;
 mod work;
@@ -39,6 +40,7 @@ pub use protocol::{Refusal, RunningKind};
 pub(crate) use readout::{doctor, Diagnostic};
 pub use readout::{report, status, AppStatus, ReportGroup, Status};
 pub use run::{connect, needs_resume, pending_move_notices, Connect, ConnectOptions};
+pub use still_open::{still_open, NextPlugin};
 pub use work::RunningApp;
 
 pub const NOT_OFFERED: &str = "`ck connect` isn't offered yet.";

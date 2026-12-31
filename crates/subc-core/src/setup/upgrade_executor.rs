@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, time::Duration};
 
 use super::{
     comeback::{StillDown, SEE_WHY},
-    model::{UpgradeOperation, UpgradeTarget},
+    model::{Component, UpgradeOperation, UpgradeTarget},
     needs_approval::{replaced_target, NeedsApproval},
     parts_off::PartsOff,
     planner::UpgradePlan,
@@ -83,6 +83,23 @@ impl UpgradeExecutionReport {
             .iter()
             .find(|step| step.stage == APP_REFUSED_STAGE)
             .map(|step| step.detail.as_str())
+    }
+
+    /// Whether a new version of `component` is in place and passed its check. One
+    /// that was put back again isn't.
+    pub fn replaced(&self, component: Component) -> bool {
+        let passed = |target, stage| {
+            self.evidence.iter().any(|step| {
+                step.target == target && step.stage == stage && !step.detail.starts_with(FAILED)
+            })
+        };
+        self.evidence
+            .iter()
+            .map(|step| step.target)
+            .filter(|target| target.component == component)
+            .any(|target| {
+                passed(target, "destination-replacement") && passed(target, "post-verification")
+            })
     }
 
     pub fn left_stopped(&self) -> impl Iterator<Item = &'static str> + '_ {
@@ -911,6 +928,36 @@ mod tests {
             .iter()
             .any(|evidence| { evidence.target == ck && evidence.stage == "post-verification" }));
         assert!(backend.rollback_offers.is_empty());
+    }
+
+    #[test]
+    fn a_part_counts_as_replaced_only_after_its_new_version_passed() {
+        let apps = upgrade_target("ck-thalamus-harness");
+        let ck = upgrade_target("ck");
+        let replace = |target| {
+            vec![
+                UpgradeOperation::ReplaceDestination { target },
+                UpgradeOperation::PostVerify { target },
+            ]
+        };
+        let replaced = |operations: Vec<UpgradeOperation>, fail_verify| {
+            let mut backend = RecordingBackend {
+                fail_verify,
+                ..Default::default()
+            };
+            let plan = UpgradePlan {
+                operations,
+                outcomes: vec![],
+            };
+            execute_upgrade(&plan, &mut backend)
+                .unwrap_or_else(|failure| failure.report)
+                .replaced(Component::Thalamus)
+        };
+        assert!(replaced(replace(apps), false));
+        assert!(!replaced(replace(ck), false));
+        assert!(!replaced(replace(apps), true));
+        // A check alone, as after a change of its settings.
+        assert!(!replaced(replace(apps).split_off(1), false));
     }
 
     /// The recording backend can't keep an app, so that step fails. The upgrade

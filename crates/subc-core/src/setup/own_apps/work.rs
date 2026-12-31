@@ -166,9 +166,19 @@ async fn waiting(
     must_close: bool,
 ) -> Result<Vec<Waiting>, Refusal> {
     let looked = protocol::personal_apps(parts, terminal).await?;
+    running(&looked, apps, must_close)
+}
+
+/// Which of `apps` are open, or may be, as `looked` found them. An open app counts
+/// only with `must_close`.
+pub(super) fn running(
+    looked: &Inventory,
+    apps: &[App],
+    must_close: bool,
+) -> Result<Vec<Waiting>, Refusal> {
     let mut blocked = Vec::new();
     for &app in apps {
-        let row = app_rows(&looked, app)?;
+        let row = app_rows(looked, app)?;
         let kinds = row.running.as_deref();
         let state = Running::observe(kinds);
         if state.permits(must_close) {

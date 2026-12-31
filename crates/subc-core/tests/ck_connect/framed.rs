@@ -593,6 +593,12 @@ async fn serve(
                 fs::write(root.join("profile-before-kill"), "").unwrap();
                 std::future::pending::<()>().await;
             }
+            if method == "personal.apps" {
+                fs::write(root.join("apps-asked"), "").unwrap();
+                if root.join("apps-silent").exists() {
+                    std::future::pending::<()>().await;
+                }
+            }
             if first_fault && mode == "human_refusal" {
                 (
                     FrameType::Error,
@@ -837,6 +843,12 @@ fn make_reply(
                 "entry":{"file":root.join("opencode/opencode.jsonc"),"key":"plugins","value":root.join("cortexkit/thalamus-harness/personal/app/opencode2")},
                 "running":running,
             }]})
+        }
+        "personal.apps" if root.join("apps-refused").exists() => {
+            return (
+                FrameType::Error,
+                json!({"code":"unknown_method","message":"not known here"}),
+            );
         }
         "personal.apps" => {
             let running = if root.join("hold-app-open").exists() {

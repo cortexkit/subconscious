@@ -272,6 +272,44 @@ fn personal_apps_undo_disconnects_before_incompatible_restore_but_keeps_compatib
     }
 }
 
+/// The app goes on with the plugin of the update that was undone. The sentence
+/// about it is an extra: without it, the undo ends the same way.
+#[test]
+fn an_undo_names_the_open_app_and_never_depends_on_the_answer() {
+    for (state, reason) in [
+        ("hold-app-open", None),
+        ("apps-refused", Some("unknown_method")),
+        ("apps-silent", Some("no answer within 5 seconds")),
+    ] {
+        let installed = Installed::new();
+        installed.stage_undo(true);
+        let home = installed.rig.root.path();
+        fs::remove_file(home.join("apps-asked")).unwrap();
+        fs::write(home.join(state), "").unwrap();
+        let outcome = installed
+            .command()
+            .env("CK_TEST_UPGRADE_PROTECTION", "unstamped")
+            .env("CK_TEST_UPGRADE_UNDO_PRESENCE", "1")
+            .env("CK_TEST_UPGRADE_UNDO_STACK_OK", "1")
+            .args(["upgrade", "--undo"])
+            .output()
+            .unwrap();
+        assert!(outcome.status.success(), "{state}: {outcome:?}");
+        assert_eq!(fs::read(&installed.program).unwrap(), OLD_PROGRAM);
+        assert!(home.join("apps-asked").exists(), "{state}: {outcome:?}");
+        let stdout = String::from_utf8_lossy(&outcome.stdout);
+        let sentence = "\nPi is still open. Start it again to use the version that is back.\n";
+        assert_eq!(stdout.ends_with(sentence), reason.is_none(), "{outcome:?}");
+        assert_eq!(stdout.contains("still open"), reason.is_none(), "{stdout}");
+        let logs: String = fs::read_dir(home.join("state/cortexkit/setup"))
+            .into_iter()
+            .flatten()
+            .map(|log| fs::read_to_string(log.unwrap().path()).unwrap())
+            .collect();
+        assert!(logs.contains(reason.unwrap_or_default()), "{state}: {logs}");
+    }
+}
+
 #[test]
 fn uninstall_keeps_the_installation_when_waiting_for_an_open_app_fails() {
     let installed = Installed::new();

@@ -163,7 +163,7 @@ tempfile = "3"
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.28", default-features = false, features = ["hostname", "process", "user"] }
 # Safe descriptor and readiness operations without unsafe code in ck.
-rustix = { version = "1", default-features = false, features = ["event", "fs", "process"] }
+rustix = { version = "1", default-features = false, features = ["event", "fs", "process", "termios"] }
 
 [target.'cfg(windows)'.dependencies]
 subc-jobobject = { path = "../subc-jobobject", version = "0.2.6" }

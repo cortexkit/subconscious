@@ -113,6 +113,7 @@ fn run(
         (parser, answer.is_none() && visible.is_none())
     });
     let mut child = pair.slave.spawn_command(builder).unwrap();
+    #[cfg(windows)]
     drop(pair.slave);
     // A loaded Windows runner can take several seconds to start the command
     // under ConPTY and draw its prompt; the bound only catches a command that
@@ -134,6 +135,8 @@ fn run(
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     };
+    #[cfg(unix)]
+    close_after_reading(pair.slave, &*pair.master);
     drop(pair.master);
     let (parser, reached_prompt) = read.join().unwrap();
     assert_eq!(status.exit_code(), 0, "{}", parser.screen().contents());
@@ -143,4 +146,21 @@ fn run(
         parser.screen().contents()
     );
     parser
+}
+
+/// Close the terminal of a command that has ended, once its output is read. When
+/// the last one closes it before, macOS throws away what nobody has read yet.
+#[cfg(unix)]
+pub fn close_after_reading(
+    slave: Box<dyn portable_pty::SlavePty + Send>,
+    master: &dyn portable_pty::MasterPty,
+) {
+    use std::os::unix::fs::OpenOptionsExt;
+    let terminal = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(rustix::fs::OFlags::NOCTTY.bits() as i32)
+        .open(master.tty_name().unwrap())
+        .unwrap();
+    rustix::termios::tcdrain(&terminal).unwrap();
+    drop(slave);
 }

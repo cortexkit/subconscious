@@ -407,11 +407,36 @@ Chrome, Cerebellum has a native host, `ck-cerebellum-native-host`, and a browser
 (`ck-cerebellum-extension-<target>.zip`), which is a separate release asset, not
 a binary. macOS releases must have both. On Linux and Windows both are optional:
 a release without them is complete, and setup and upgrade then say nothing about
-them. `ck upgrade` adds a missing native host together with the module; the
-extension comes with the next `ck setup`, which also runs the host's
-`--register`. On macOS setup registers only when Google Chrome is installed, and
-a failed registration stops the module's setup. On Linux and Windows it always
-registers, and a failure is one sentence that doesn't stop setup. Plexus requires `ck-plexus`, `ck-plexus-admin`,
+them. `ck upgrade` adds a missing native host together with the module, and
+downloads the extension with the other files, counting its size and checking
+its digest in the same way. It changes the Chrome folder and registers the
+native host only after the update has succeeded and the installed Cerebellum
+matches the signed release that lists the extension. An already-current
+program can get a missing or outdated extension this way, too. Chrome does
+not load the new files until you reload the extension in `chrome://extensions`
+or restart Chrome.
+
+Setup and upgrade use the same extension swap and native-host `--register`.
+On macOS registration is skipped when Google Chrome is not installed. If
+Chrome needs to be opened first, or if downloading, installing or registering
+fails during upgrade, the update still succeeds, and one sentence tells you
+what to do. Upgrade leaves a manually changed extension alone. If replacing
+the extension is interrupted, the next upgrade finishes the refresh.
+A backed-up update keeps the prior extension with its undo window if
+the tree was owned and matched the prior program. Undo restores that tree
+after the earlier program is back and the undo has succeeded; if it cannot
+restore a matching extension, it says so without failing the undo.
+
+Both JSON check forms, the update stream's `plan`, and `end.upgrade` can name
+optional work in a nonempty `still_to_do` list. A row has `code`, `module_id`,
+`name`, and a complete `sentence` for the person, even if the reader does not
+recognize the code. An entry never changes the exit code or means the update
+failed. These entries are not part of the approval digest, though the download
+size includes the extension archive when needed. `chrome_extension` can be the only entry even when `updates` is empty:
+running `ck upgrade` can repair the extension without offering a new program
+version.
+
+Plexus requires `ck-plexus`, `ck-plexus-admin`,
 and `ck-plexus-catalog` archives. The Windows release is incomplete while those
 assets are withheld. Basal requires `ck-basal` and `ck-basal-worker` archives.
 Setup checks for every required asset before placing any

@@ -182,6 +182,10 @@ impl Rig {
     }
 
     fn end(&self, result: UpdateRunResult, app: Option<AppState>, backup: bool) {
+        self.run.end(&self.outcome(result, app, backup));
+    }
+
+    fn outcome(&self, result: UpdateRunResult, app: Option<AppState>, backup: bool) -> Outcome {
         let code = i32::from(!matches!(
             result,
             UpdateRunResult::Updated | UpdateRunResult::NothingChanged
@@ -191,7 +195,7 @@ impl Rig {
         outcome.app = app;
         outcome.needs_approval = self.recorder.left_out.clone();
         outcome.not_running = self.recorder.not_running.clone();
-        self.run.end(&outcome);
+        outcome
     }
 
     /// The file of the run, without what differs from one computer to another.
@@ -321,6 +325,28 @@ fn streams() -> BTreeMap<&'static str, String> {
     rig.run.phase(Phase::Sharing);
     rig.succeed("placed", false, false);
     samples.insert("updated-app-placed", rig.stream());
+
+    let mut rig = Rig::new();
+    rig.preview
+        .still_to_do
+        .push(crate::setup::upgrade_chrome::StillToDo::chrome(
+            "The next update also gives the extension for your own Chrome its new version.",
+        ));
+    rig.run.start(Some(DIGEST), rig.preview.version.as_deref());
+    rig.run.plan(&rig.preview);
+    rig.all_parts();
+    let app = AppState {
+        version: "0.2.0".into(),
+        state: "waiting",
+    };
+    let result = rig.recorder.succeeded(Some(&app), None);
+    assert_eq!(result, UpdateRunResult::Updated);
+    let mut outcome = rig.outcome(result, Some(app), true);
+    outcome.still_to_do.push(crate::setup::upgrade_chrome::StillToDo::chrome(
+        "A Fonso can't use your own Chrome yet: open Google Chrome once, then run `ck setup cerebellum`.",
+    ));
+    rig.run.end(&outcome);
+    samples.insert("updated-chrome-extension-pending", rig.stream());
 
     let mut rig = Rig::approved();
     rig.recorder.stays_off(["claustrum"]);

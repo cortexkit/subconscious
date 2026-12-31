@@ -44,7 +44,7 @@ pub(super) mod failure;
 pub(super) mod joining;
 mod journal;
 mod kept_parts;
-mod module_steps;
+pub(in crate::setup) mod module_steps;
 pub(super) use module_steps::mac_permissions;
 #[cfg(test)]
 mod module_steps_tests;

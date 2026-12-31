@@ -53,6 +53,45 @@ fn assert_version(paths: &Paths, version: u8) {
 }
 
 #[test]
+fn extension_undo_restores_the_verified_earlier_tree_without_a_download() {
+    let root = ScratchDir::new("extension-window");
+    let paths = Paths::new(root.path());
+    let saved = root.path().join("window");
+    let mut inventory = inventory(root.path());
+    let before = "11".repeat(32);
+    let after = "22".repeat(32);
+    let first = archive_for(1);
+    assert!(install(&paths, &mut inventory, &first).unwrap());
+    bind_program(&paths, &mut inventory, &before).unwrap();
+    save_for_undo(&paths, &inventory, &saved, &before, None).unwrap();
+
+    assert!(install(&paths, &mut inventory, &archive_for(2)).unwrap());
+    bind_program(&paths, &mut inventory, &after).unwrap();
+    assert!(restore_for_undo(&paths, &mut inventory, &saved, &after).is_err());
+    assert_version(&paths, 2);
+
+    assert!(restore_for_undo(&paths, &mut inventory, &saved, &before).unwrap());
+    assert_version(&paths, 1);
+    assert!(matches_program(&paths, &inventory, &before, None).unwrap());
+    assert_eq!(
+        Row::read(&paths, &inventory).unwrap().zip,
+        Some(sha(&first))
+    );
+}
+
+#[test]
+fn extension_upgrade_without_the_prefetched_zip_keeps_the_earlier_tree() {
+    let root = ScratchDir::new("extension-optional-download");
+    let paths = Paths::new(root.path());
+    let mut inventory = inventory(root.path());
+    assert!(install(&paths, &mut inventory, &archive_for(1)).unwrap());
+    let before = Row::read(&paths, &inventory).unwrap();
+    assert!(ensure_prefetched(&paths, &mut inventory, &sha(&archive_for(2))).is_err());
+    assert_version(&paths, 1);
+    assert_eq!(Row::read(&paths, &inventory).unwrap(), before);
+}
+
+#[test]
 fn release_notices_extension_swaps_the_root_notice_with_the_tree() {
     let root = ScratchDir::new("extension-notices");
     let paths = Paths::new(root.path());

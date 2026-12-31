@@ -1732,6 +1732,11 @@ doesn't have the member; treat it as false.
 | `error` | Can have `detail`, as described above. A run from a terminal ends with the code `recovered` when what it put back after a cut-off update was `ck` itself. The `ck` that is there now goes on at once, as a new run. |
 | `end` | New: `at_ms` and `upgrade: {result, app, undo}`. `result` is `updated`, `partly`, `nothing_changed`, `stopped` or `failed`. When stopped, `app` and `undo` are null and the line carries `sentence: "The update was stopped. Nothing was changed."` Otherwise `app` is the new version of the app, `{version, state}` with `waiting` or `placed`, or null. `undo` is `{update_id, available_until_ms}`, or null when there is no backup or when an undo would already be refused, for example because a new version has saved data that the old one can't read. An undo is possible until the new version has run well for a day, so `available_until_ms`, a day after the update, is the earliest end. `upgrade` is null when there was no run or when it was cut off. It can have `settings_protection: {"state": "on"}`, only when this run turned settings protection on. |
 
+The `plan` and `end.upgrade` objects can also carry `still_to_do`, with the
+[rows described below](#ckupgradev1). The plan says what still needs attention
+before the attempt; the end says what is still left. Updating only the Chrome
+extension counts as `updated` even though no program changed.
+
 `at_ms` is wall-clock time, which can jump. Don't compute with it.
 
 Every `text` and `sentence` is one line of at most 300 characters, without
@@ -2194,6 +2199,7 @@ prints one object to stdout once the command has been accepted:
  needs_approval?:[{module_id:string, name:string, code:string,
                    sentence:string}],
  not_running?:[{module_id:string, name:string, sentence:string}],
+ still_to_do?:[{code:string, module_id:string, name:string, sentence:string}],
  error?:{code:string, sentence:string, plan_digest?:string|null,
          installed?:number, of?:number, run_id?:string}}
 ```
@@ -2233,6 +2239,17 @@ The member is absent when there is no such module, and for `--check` and
 an empty `from` indicates a target that is not installed yet. `module_id` is
 `null` for a target without a supervised module. Check the exit status before
 treating an empty list as meaning there are no updates.
+
+`still_to_do` names additional work that is not required for the update to
+succeed. It is absent when there is none. Its `code` is an open set: show the
+complete `sentence` even for codes you don't recognize. An entry does not
+mean that the update failed and never changes the exit code. For example,
+`chrome_extension` means the extension or its native host still needs
+attention. In a check, `ck upgrade` can do that work, and `updates` is empty
+if no program or app version is waiting. The entry does not announce a new
+version on its own. After an attempt, the sentence says what to do next.
+`still_to_do` is not part of what the plan digest approves. The plan's
+download size still includes the extension archive when needed.
 
 `plan` appears only for `--dry-run`. It is the review of an update for the app.
 `digest` is the check report's `plan_digest`; pass it to
@@ -2313,6 +2330,7 @@ of an installation that has none.
                                  truncated?:true}], earlier_missing?:true},
            changelog_in?:"core"}],
  held:[{id:string, name:string, code:string}],
+ still_to_do?:[{code:string, module_id:string, name:string, sentence:string}],
  app:{installed:string|null, staged:{version:string, sha256:string,
                                      verified_at_ms:number}|null,
       restart_needed:boolean}|null,
@@ -2337,6 +2355,8 @@ and unknown `reason.code`, `finish`, and `held[].code` strings.
 
 `updates` lists planned component replacements, Plexus catalog refreshes and a
 new version of the app to download.
+It is empty when there is only [`still_to_do`](#ckupgradev1), such as a Chrome
+extension that needs repair beside an already-current program.
 `id` is the component label; `name` is its name for people.
 `from` is the installed version of the lowest-label program in the
 component that reports a known version, or null if none does. `to` is the
@@ -2389,7 +2409,7 @@ catalog), not companion removals. The rows exclude display names and release
 notes links. The digest also excludes the list as a whole: from core 0.25.64 on, a
 renewed list with the same versions and files for these rows gives the same
 digest. Before, every release of any part changed it. Also excluded are check time, held entries, app observations,
-and unmanaged entries.
+unmanaged entries, and the optional work in `still_to_do`.
 
 `app.installed` comes from the installer manifest or is null if ck has not
 installed Desktop. `app.staged` is a new version that `ck upgrade` downloaded and

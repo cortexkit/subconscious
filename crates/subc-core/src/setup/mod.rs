@@ -137,6 +137,8 @@ pub use after_self_update::updates_left_for_next_ck;
 pub mod upgrade_changelog;
 mod upgrade_check_report;
 #[doc(hidden)]
+pub mod upgrade_chrome;
+#[doc(hidden)]
 pub mod upgrade_service;
 pub use index_publication::{refresh_damaged_release_list, repair_checked_release_list};
 pub(crate) use install_journal::{move_install_image, moves_mapped_image};

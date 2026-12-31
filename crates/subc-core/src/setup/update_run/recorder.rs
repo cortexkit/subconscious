@@ -52,6 +52,7 @@ pub struct Outcome {
     pub needs_approval: Vec<NeedsApproval>,
     /// Modules that don't run after the update, as before it.
     pub not_running: Vec<StillDown>,
+    pub(super) still_to_do: Vec<super::super::upgrade_chrome::StillToDo>,
 }
 
 impl Outcome {
@@ -63,6 +64,7 @@ impl Outcome {
             undo: None,
             needs_approval: Vec::new(),
             not_running: Vec::new(),
+            still_to_do: Vec::new(),
         }
     }
 
@@ -195,6 +197,7 @@ pub struct Recorder {
     cannot_be_used: Vec<String>,
     /// What going back did to permissions.
     pub(super) permissions: Option<String>,
+    chrome: super::super::upgrade_chrome::Refreshed,
 }
 
 impl Recorder {
@@ -243,6 +246,7 @@ impl Recorder {
             not_running: Vec::new(),
             cannot_be_used: Vec::new(),
             permissions: None,
+            chrome: Default::default(),
         }
     }
 
@@ -260,6 +264,11 @@ impl Recorder {
 
     pub fn stays_off(&mut self, modules: impl IntoIterator<Item = &'static str>) {
         self.stay_off.extend(modules);
+    }
+
+    pub fn chrome_refreshed(&mut self, chrome: &super::super::upgrade_chrome::Refreshed) {
+        self.chrome.changed = chrome.changed;
+        self.chrome.note.clone_from(&chrome.note);
     }
 
     pub fn downloading(&mut self, part: usize, done: u64, total: u64) {
@@ -390,7 +399,11 @@ impl Recorder {
         self.not_running = report.still_down().to_vec();
         self.cannot_be_used = report.cannot_be_used_yet().to_vec();
         let result = match result {
-            Ok(report) if report.nothing_changed() && report.app_failure().is_none() => {
+            Ok(report)
+                if report.nothing_changed()
+                    && !self.chrome.changed
+                    && report.app_failure().is_none() =>
+            {
                 self.unchanged()
             }
             Ok(report) => self.succeeded(app.as_ref(), report.app_failure()),
@@ -408,6 +421,7 @@ impl Recorder {
         outcome.app = app;
         outcome.needs_approval = std::mem::take(&mut self.left_out);
         outcome.not_running = std::mem::take(&mut self.not_running);
+        outcome.still_to_do.extend(self.chrome.note.take());
         self.run.end(&outcome);
         code
     }

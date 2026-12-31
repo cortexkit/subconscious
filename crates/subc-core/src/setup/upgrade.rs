@@ -115,7 +115,7 @@ impl ManagedUpgradeTarget {
                 || cuda_bundle::is_worker(self.target.component, self.target.binary))
     }
 
-    /// Whether setup still needs to prepare the installed module's Chrome extension.
+    /// Whether the installed module's Chrome extension still needs attention.
     pub fn chrome_extension_refresh_needed(&self, index: &ReleaseIndex) -> Result<bool, String> {
         if self.target.module_id() != Some("cerebellum") {
             return Ok(false);
@@ -826,7 +826,7 @@ fn upgrade_components(inventory: &Inventory, owned: &[PathBuf]) -> Vec<Component
         .collect()
 }
 
-fn chrome_extension_refresh_needed(
+pub(super) fn chrome_extension_refresh_needed(
     inventory: &Inventory,
     index: &ReleaseIndex,
     target: AlphaTarget,
@@ -844,10 +844,8 @@ fn chrome_extension_refresh_needed(
         .parent()
         .expect("inventory has a parent");
     let paths = extension::Paths::new(data_dir);
-    inventory
-        .entry_for_path(extension::KIND, &paths.live)
-        .and_then(|row| row.get("zip_sha256").and_then(Value::as_str))
-        != Some(asset.sha256.as_str())
+    extension::refresh_pending(&paths, inventory).is_some()
+        || extension::plan(&paths, inventory, &asset.sha256).unwrap_or(true)
 }
 
 /// Reads only inventory evidence for the dashboard. It avoids probing binaries:
@@ -4088,6 +4086,9 @@ pub(super) mod tests {
             assets.insert(target.label().into(), extension);
             assert!(chrome_extension_refresh_needed(&inventory, &listed, target));
         }
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("manifest.json"), "{}").unwrap();
+        let tree = extension::tree_digest(&dir).unwrap().unwrap();
         for (digest, needs_refresh) in [("11", true), ("22", false)] {
             inventory
                 .persist_retained(
@@ -4100,7 +4101,7 @@ pub(super) mod tests {
                         ),
                         (
                             "tree_digest".into(),
-                            serde_json::Value::String("aa".repeat(32)),
+                            serde_json::Value::String(tree.clone()),
                         ),
                     ]),
                 )
@@ -4110,7 +4111,12 @@ pub(super) mod tests {
                 needs_refresh
             );
         }
-        assert!(!dir.exists(), "upgrade must not extract the extension");
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            chrome_extension_refresh_needed(&inventory, &index, mac),
+            "a receipt without a tree is still missing an extension"
+        );
+        assert!(!dir.exists(), "planning must not extract the extension");
     }
 
     #[cfg(unix)]

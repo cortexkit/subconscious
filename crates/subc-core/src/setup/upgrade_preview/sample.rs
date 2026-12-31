@@ -50,6 +50,7 @@ pub(in crate::setup) fn preview() -> UpgradePreview {
         version: Some("0.26.0".into()),
         held: Vec::new(),
         needs_approval: Vec::new(),
+        still_to_do: Vec::new(),
     }
 }
 

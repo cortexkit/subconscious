@@ -276,10 +276,11 @@ pub(super) fn prepare(assets: &[Asset]) -> Prefetched {
     held
 }
 
-/// The app is kept as the archive that was downloaded, and the catalog is no
-/// program.
+/// Auxiliary files and the app stay as archives for the steps that place them.
 fn is_unpacked_ahead(target: UpgradeTarget) -> bool {
-    target.component != Component::AlfonsoDesktop && !target.is_plexus_catalog()
+    target.component != Component::AlfonsoDesktop
+        && !target.is_plexus_catalog()
+        && target != super::upgrade_chrome::TARGET
 }
 
 enum Fetched {

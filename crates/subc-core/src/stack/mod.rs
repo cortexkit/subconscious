@@ -29,7 +29,7 @@ use subc_presence::{LocalAuthenticationFailure, Outcome};
 use crate::machine::Held;
 use crate::setup::{
     self,
-    install_lock::{self, open_lock_file, read_regular, write_holder, InstallLock},
+    install_lock::{self, open_lock_file, read_regular, write_holder, InstallHold, InstallLock},
     runtime::{
         self, login_start, CommandRunner, RuntimePaths, RuntimePlatform, SystemCommandRunner,
     },
@@ -307,11 +307,29 @@ impl Stack {
     /// It waits like every other command, because the service's own
     /// `ck upgrade --clean-up` can hold the install lock for a moment.
     pub fn lock(&self, command: &str) -> Result<LockedStack<'_>, String> {
-        let installer = InstallLock::acquire_within(
+        let lock = InstallLock::acquire_within(
             &self.root.join("installer-manifest.json"),
             command,
             install_lock::WAIT,
         )?;
+        self.lock_stack(command, InstallerGuard::Exclusive { _lock: lock })
+    }
+
+    pub(crate) fn lock_for_upgrade_undo(&self) -> Result<LockedStack<'_>, String> {
+        let command = "ck upgrade --undo";
+        let hold = InstallHold::take(
+            &self.root.join("installer-manifest.json"),
+            command,
+            install_lock::WAIT,
+        )?;
+        self.lock_stack(command, InstallerGuard::SharedWithUndo { _hold: hold })
+    }
+
+    fn lock_stack(
+        &self,
+        command: &str,
+        installer: InstallerGuard,
+    ) -> Result<LockedStack<'_>, String> {
         let path = self.root.join("stack.lock");
         let note = self.root.join("stack.lock.holder");
         let file = open_lock_file(&path)?;
@@ -518,8 +536,14 @@ impl Drop for StackHold {
 pub struct LockedStack<'a> {
     stack: &'a Stack,
     _stack: StackHold,
-    _installer: InstallLock,
+    _installer: InstallerGuard,
     command: String,
+}
+
+enum InstallerGuard {
+    Exclusive { _lock: InstallLock },
+    // Undo writes the Chrome receipt while the install lock is still held.
+    SharedWithUndo { _hold: InstallHold },
 }
 
 impl LockedStack<'_> {

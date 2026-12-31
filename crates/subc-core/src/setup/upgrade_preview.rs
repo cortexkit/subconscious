@@ -21,6 +21,7 @@ use super::{
     update_check::upgrade_target_index_path,
     upgrade_backup::UpgradeBackupPlan,
     upgrade_check_report::{describe_plan, index_failure, Planned},
+    upgrade_chrome::{self, Refresh, StillToDo},
     upgrade_prefetch::Asset,
     IndexReleaseSource, ManagedUpgradeTarget, UpdateCheckError, UpgradePlan,
 };
@@ -48,9 +49,15 @@ impl Part {
     }
 
     fn value(&self) -> Value {
+        // A row without program labels is an extension-only repair.
+        let (action, planned) = if self.labels.is_empty() {
+            ("configure", "would refresh the Chrome extension")
+        } else {
+            ("update", "would update")
+        };
         json!({
             "component": self.component, "name": self.name, "module_id": self.module_id,
-            "action": "update", "planned": "would update", "limit": null,
+            "action": action, "planned": planned, "limit": null,
             "from_version": self.from, "version": self.to,
             "download_bytes": self.download_bytes, "finish": self.finish,
         })
@@ -105,6 +112,7 @@ pub struct UpgradePreview {
     /// Parts that the service won't start in their new version, as far as the
     /// release list can tell.
     pub needs_approval: Vec<NeedsApproval>,
+    pub(super) still_to_do: Vec<StillToDo>,
 }
 
 #[cfg(test)]
@@ -175,11 +183,62 @@ impl UpgradePreview {
                 .and_then(|core| core.version.clone()),
             held,
             needs_approval: Vec::new(),
+            still_to_do: Vec::new(),
         })
     }
 
     pub fn with_needs_approval(mut self, parts: Vec<NeedsApproval>) -> Self {
         self.needs_approval = parts;
+        self
+    }
+
+    pub fn with_chrome(mut self, refresh: Option<&Refresh>) -> Self {
+        let Some(refresh) = refresh else { return self };
+        self.still_to_do.push(refresh.note.clone());
+        let Some(zip) = &refresh.download else {
+            return self;
+        };
+        if self
+            .assets
+            .iter()
+            .any(|asset| asset.sha256.eq_ignore_ascii_case(&zip.sha256))
+        {
+            return self;
+        }
+        let component = Component::Cerebellum;
+        let part = self
+            .parts
+            .iter()
+            .position(|part| part.component == component.label())
+            .unwrap_or_else(|| {
+                self.parts.push(Part {
+                    component: component.label().into(),
+                    name: part_plain_name(component).into(),
+                    module_id: component.module_id().map(str::to_owned),
+                    from: Some(refresh.version.clone()),
+                    to: refresh.version.clone(),
+                    finish: "app_restart".into(),
+                    notes_url: None,
+                    download_bytes: 0,
+                    labels: Vec::new(),
+                });
+                self.parts.len() - 1
+            });
+        self.parts[part].download_bytes += zip.bytes;
+        self.assets.push(Asset {
+            target: upgrade_chrome::TARGET,
+            part,
+            name: format!(
+                "{}-{}.zip",
+                upgrade_chrome::TARGET.label(),
+                super::components::host_alpha_target().label()
+            ),
+            url: zip.url.clone(),
+            source_url: zip.source_url.clone(),
+            sha256: zip.sha256.clone(),
+            bytes: zip.bytes,
+            required: false,
+        });
         self
     }
 
@@ -243,6 +302,7 @@ impl UpgradePreview {
             }
         }
         name_waiting(&mut plan, &self.needs_approval);
+        upgrade_chrome::name_pending(&mut plan, &self.still_to_do);
         plan
     }
 }

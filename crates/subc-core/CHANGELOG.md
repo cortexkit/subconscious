@@ -5,6 +5,7 @@
 - `ck stack stop`, `start` and `restart` say that they wait for your answer on the computer's screen. Over a remote login, or with the screen locked, they seemed to hang.
 - If a part can't be installed, Setup now installs the other parts and tells you which one to try again. It still stops when CortexKit, the Credential Vault, or the Message Bus can't be installed.
 - When Setup was interrupted and you start it again, the size it announces leaves out what is already downloaded.
+- `ck upgrade` now updates the Chrome extension for Browser and Computer Use and registers it with Chrome. It also repairs a missing or outdated extension when the program is already current. If Chrome needs your attention, the rest of the update still finishes.
 
 ## 0.25.72
 

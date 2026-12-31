@@ -2,6 +2,7 @@
 
 ## 0.25.71
 
+- `ck doctor | head` ends quietly. It used to report that it couldn't print its report.
 - When Connected Devices refuses `ck hub join`, `ck` says why, for example that archived Fonsos have to be restored first. Until now it only said that the change was refused.
 - When you run Setup again in a terminal, it lists what's still open and what Setup will change. It counts the parts that are already up to date instead of listing them.
 - `ck doctor` also leaves out "If this continues, run `ck doctor`" from a part's own message.

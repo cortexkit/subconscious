@@ -42,6 +42,11 @@ fn new() -> Vec<u8> {
 /// A release list whose only news are the service and one tool of its release.
 /// Its service program carries `program`.
 fn service_release(program: &[u8]) -> SignedIndex {
+    service_release_with(program, None, None)
+}
+
+/// The same with a new version of the module or of the message bus, if there is one.
+fn service_release_with(program: &[u8], module: Option<&[u8]>, bus: Option<&[u8]>) -> SignedIndex {
     let archive = stored_zip(&[("ck-subc", program)]);
     let digest = sha256_hex(program);
     serve_signed_index(|base| {
@@ -59,19 +64,72 @@ fn service_release(program: &[u8]) -> SignedIndex {
         );
         core["ck-subc"]["executable_sha256"] = json!(digest);
         assets.insert("/daemon.zip".into(), archive);
+        if let Some(bus) = bus {
+            let archive = stored_zip(&[("ck-bus", bus)]);
+            core["ck-bus"] = fixture_asset(
+                format!("{base}/new-bus.zip"),
+                sha256_hex(&archive),
+                archive.len() as u64,
+                None,
+            );
+            core["ck-bus"]["executable_sha256"] = json!(sha256_hex(bus));
+            assets.insert("/new-bus.zip".into(), archive);
+            // `ck` itself comes last, so the release isn't complete without it.
+            let ck = format!(
+                "#!/bin/sh\nexec '{}' \"$@\"\n",
+                env!("CARGO_BIN_EXE_ck-under-test")
+            );
+            let archive = stored_zip(&[("ck", ck.as_bytes())]);
+            core["ck"] = fixture_asset(
+                format!("{base}/new-ck.zip"),
+                sha256_hex(&archive),
+                archive.len() as u64,
+                Some(CORE),
+            );
+            assets.insert("/new-ck.zip".into(), archive);
+        }
+        if let Some(module) = module {
+            let archive = stored_zip(&[("ck-aft", module)]);
+            let mut asset = fixture_asset(
+                format!("{base}/aft.zip"),
+                sha256_hex(&archive),
+                archive.len() as u64,
+                Some("1.0.0"),
+            );
+            asset["executable_sha256"] = json!(sha256_hex(module));
+            document["components"]["aft"] =
+                index_component("v1.0.0", Some("1.0.0"), &host_target(), [("ck-aft", asset)]);
+            // The format stays, so the old version can go on with the data.
+            document["components"]["aft"]["stores"] = json!({"state.sqlite": 1});
+            assets.insert("/aft.zip".into(), archive);
+        }
         (document, assets)
     })
 }
 
 /// Keep the list of the release before, which an earlier update brought.
-fn keep_old_list(service: &Service, program: &[u8]) {
+fn keep_old_list(service: &Service, program: &[u8]) -> PathBuf {
     let bytes = serde_json::to_vec(&json!({
         "schema": 1, "channel": "alpha", "generated_at_ms": 1,
         "components": {"core": {
             "release": "core-old", "version": OLD, "min_version": OLD,
-            "assets": {host_target(): {"ck-subc": {
-                "url": "https://example.invalid/old.zip", "sha256": "11".repeat(32),
-                "executable_sha256": sha256_hex(program),
+            "assets": {host_target(): {
+                "ck-subc": {
+                    "url": "https://example.invalid/old.zip", "sha256": "11".repeat(32),
+                    "executable_sha256": sha256_hex(program),
+                },
+                "ck-bus": {
+                    "url": "https://example.invalid/old-bus.zip", "sha256": "33".repeat(32),
+                    "executable_sha256":
+                        sha256_hex(&fs::read(service.install.root.join("bin/ck-bus")).unwrap()),
+                },
+            }},
+        }, "aft": {
+            "release": "aft-old", "version": "0.1.0", "min_version": "0.1.0",
+            "assets": {host_target(): {"ck-aft": {
+                "url": "https://example.invalid/old-aft.zip", "sha256": "22".repeat(32),
+                "executable_sha256":
+                    sha256_hex(&fs::read(service.install.root.join("bin/ck-aft")).unwrap()),
             }}},
         }},
     }))
@@ -79,7 +137,7 @@ fn keep_old_list(service: &Service, program: &[u8]) {
     let signature = base64::engine::general_purpose::STANDARD
         .encode(SigningKey::from_bytes(&[0x42; 32]).sign(&bytes).to_bytes());
     let lists = service.install.root.join("release-index");
-    cortexkit_release_index::kept::stage_generation(&lists, &bytes, &signature).unwrap();
+    cortexkit_release_index::kept::stage_generation(&lists, &bytes, &signature).unwrap()
 }
 
 fn start(program: &[u8], module: &str) -> Service {
@@ -87,6 +145,7 @@ fn start(program: &[u8], module: &str) -> Service {
         program,
         module,
         trusts_lists: true,
+        bus: false,
     };
     Service::launch("", "", Some(installed))
 }
@@ -231,6 +290,113 @@ fn an_update_and_its_undo_replace_the_running_service_and_a_running_request_goes
     call.join().unwrap();
 }
 
+/// The service recognises its own companions by the list of their release. They
+/// stay new when a later part gets its old version back, so that list stays, too.
+/// The service still recognises the part that went back, by the older list.
+#[test]
+fn the_new_release_list_stays_when_a_part_goes_back_and_the_new_service_stays() {
+    use cortexkit_release_index::kept;
+
+    let (before, after) = (old(), new());
+    let service = start(&before, "carry");
+    let old_module = fs::read(service.install.root.join("bin/ck-aft")).unwrap();
+    let broken =
+        b"#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'ck-aft 1.0.0'; exit 0; fi\nexit 1\n";
+    let index = service_release_with(&after, Some(broken), None);
+    let lists = service.install.root.join("release-index");
+    let older = keep_old_list(&service, &before);
+    kept::swap_current(&lists, &older).unwrap();
+
+    let digest = service.plan(&index);
+    let said = stream(&service, &index, &digest, "--no-backup");
+    let all = || service.story(&said);
+    assert_eq!(
+        said.last().unwrap()["upgrade"]["result"],
+        "partly",
+        "{}",
+        all()
+    );
+    assert_eq!(service.running(&index), sha256_hex(&after), "{}", all());
+    let program = fs::read(service.install.root.join("bin/ck-aft")).unwrap();
+    assert_eq!(program, old_module, "{}", all());
+
+    let (current, pair) = kept::read_current_with_next(&lists).unwrap();
+    assert_ne!(current, older, "{}", all());
+    let list: Value = serde_json::from_slice(&pair.primary.bytes).unwrap();
+    assert_eq!(list["components"]["core"]["version"], CORE);
+    // The older list wasn't cleaned up with the part that needs it.
+    kept::read_generation_with_next(&lists, &older).unwrap();
+    service.until_module_runs();
+    let catalog = service.json(&index, &["--json", "catalog"]);
+    let module = catalog
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["module_id"] == "aft")
+        .unwrap();
+    assert_eq!(module["origin"], "release", "{catalog}");
+}
+
+/// The same when the part that goes back belongs to the release of the service.
+#[test]
+fn the_new_release_list_stays_when_a_module_of_the_services_own_release_goes_back() {
+    use cortexkit_release_index::kept;
+
+    let (before, after) = (old(), new());
+    let service = Service::launch(
+        "",
+        "",
+        Some(Installed {
+            program: &before,
+            module: "carry",
+            trusts_lists: true,
+            bus: true,
+        }),
+    );
+    let bus = service.install.root.join("bin/ck-bus");
+    let registered = service.folder.join("ckbus.registered");
+    until("the message bus runs", || registered.exists());
+    let old_bus = fs::read(&bus).unwrap();
+    let broken =
+        b"#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'ck-bus 0.3.0'; exit 0; fi\nexit 1\n";
+    let index = service_release_with(&after, None, Some(broken));
+    let lists = service.install.root.join("release-index");
+    let older = keep_old_list(&service, &before);
+    kept::swap_current(&lists, &older).unwrap();
+
+    let digest = service.plan(&index);
+    let said = stream(&service, &index, &digest, "--backup");
+    let all = || service.story(&said);
+    assert_eq!(
+        said.last().unwrap()["upgrade"]["result"],
+        "partly",
+        "{}",
+        all()
+    );
+    let core = said
+        .iter()
+        .find(|line| line["component"] == "core" && line["state"] == "failed")
+        .unwrap_or_else(|| panic!("{}", all()));
+    assert_eq!(core["causes"][0]["code"], "core_update_incomplete");
+    assert_eq!(service.running(&index), sha256_hex(&after), "{}", all());
+    assert_eq!(service.restarts(), 0, "{}", all());
+    assert_eq!(fs::read(&bus).unwrap(), old_bus, "{}", all());
+
+    let (current, pair) = kept::read_current_with_next(&lists).unwrap();
+    assert_ne!(current, older, "{}", all());
+    let list: Value = serde_json::from_slice(&pair.primary.bytes).unwrap();
+    assert_eq!(list["components"]["core"]["version"], CORE);
+    kept::read_generation_with_next(&lists, &older).unwrap();
+    let catalog = service.json(&index, &["--json", "catalog"]);
+    let bus = catalog
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["module_id"] == "ckbus")
+        .unwrap();
+    assert_eq!(bus["origin"], "release", "{catalog}");
+}
+
 /// The new program can't read what the old one hands over. The service refuses
 /// before anything happens, and is restarted once instead.
 #[test]
@@ -264,6 +430,7 @@ fn an_update_the_service_does_not_know_restarts_it() {
         program: &before,
         module: "carry",
         trusts_lists: false,
+        bus: false,
     };
     let service = Service::launch("", "", Some(installed));
     let index = service_release(&after);

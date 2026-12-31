@@ -26,6 +26,8 @@ pub(super) struct Installed<'a> {
     pub(super) module: &'a str,
     /// Whether it accepts the signature of the release lists that `ck` keeps.
     pub(super) trusts_lists: bool,
+    /// Whether it also runs the message bus, a module of its own release.
+    pub(super) bus: bool,
 }
 
 /// The version that the new service reports. `ck` and `ck-subc-mcp` belong to
@@ -92,6 +94,13 @@ impl Service {
                     installed.as_ref().map_or("plain", |installed| installed.module),
             },
         });
+        if installed.as_ref().is_some_and(|installed| installed.bus) {
+            let program = install.root.join("bin/ck-bus");
+            write_program(&program, &module(b"\nck-test-release:old-bus"));
+            let mut bus = settings["modules"]["aft"].clone();
+            bus["program"] = json!(program);
+            settings["modules"]["ckbus"] = bus;
+        }
         fs::write(config.join("subc.jsonc"), settings.to_string()).unwrap();
         fs::write(
             config.join("daemon.jsonc"),

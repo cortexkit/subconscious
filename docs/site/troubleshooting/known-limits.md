@@ -150,7 +150,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A company's AI gateway works for Claude models only.** You can save a gateway's key for other vendors, but no model uses it yet. For those vendors, use a key of the vendor itself.
 
-**A chat on Antigravity that can't change to another harness.** This happens when one of its tools gave an empty answer beside another one, for example when it read an empty file. Nothing is lost, and the chat goes on where it is. The next version of Third-Party Harnesses repairs it.
+**Switching a Fonso to another harness.** A Fonso can change between Model Runner, Claude Code, OpenCode and Pi in every direction. The first change of a very long chat can take several minutes, because its older messages are packed once; later changes are quick. Changes to and from Antigravity are newer and less tried, and a chat in which one of its tools gave an empty answer can't leave Antigravity yet. If a program can't take a chat, the change stops, says why, and the Fonso goes on where it was.
 
 **Chats from OpenCode.** You can bring in chats that you had with the Magic Context plugin in OpenCode, with their summaries, memories and notes. The old chat stays as it was. Chats from Pi and Oh My Pi can't be brought in yet.
 

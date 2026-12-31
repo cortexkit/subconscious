@@ -277,6 +277,34 @@ pub(super) fn recovery_manages_runtime(journal: &Journal) -> bool {
         })
 }
 
+pub(in crate::setup) enum KeeperRecovery {
+    NoJournal,
+    Bootstrap,
+    Journal { controls_modules: bool },
+}
+
+pub(in crate::setup) fn keeper_recovery(manifest: &Path) -> Result<KeeperRecovery, String> {
+    // Opening a journal to recover it can truncate a torn last record. Look
+    // without writing until we know the keeper can do the work.
+    let Some(state) = Journal::read_only_state(manifest)? else {
+        return Ok(KeeperRecovery::NoJournal);
+    };
+    if state.end == super::End::Handover && state.undo.is_none() {
+        return Ok(KeeperRecovery::Bootstrap);
+    }
+    let controls_modules = state.outcome.is_none()
+        && state.steps.iter().any(|step| {
+            matches!(
+                step.action,
+                Action::Activation {
+                    module: Some(_),
+                    ..
+                }
+            )
+        });
+    Ok(KeeperRecovery::Journal { controls_modules })
+}
+
 /// Finish or undo an interrupted transaction that only moved files. Returns
 /// false and changes nothing if recovery would have to stop or start a service:
 /// that is left to `ck setup` and `ck upgrade`.

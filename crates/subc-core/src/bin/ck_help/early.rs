@@ -394,6 +394,9 @@ fn operator_request(argv: &[OsString]) -> Early {
 }
 
 pub(in super::super) async fn dispatch_early(argv: &[OsString], ckni: bool) {
+    if let Some(code) = ck_upgrade_cli::keeper_invocation(argv).await {
+        process::exit(code);
+    }
     if let Some(invocation) = staged::invocation(argv) {
         ck_terminal_confirm::prepare_for_request();
         let code = staged::run(invocation).await;

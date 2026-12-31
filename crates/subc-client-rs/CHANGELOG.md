@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.50
+
+- `supervisor_health_probe_reply` asks a module for its health now and returns the causes in its answer, too.
+
 ## 0.52.49
 
 - `OperatorQuestion::start_approver_list_anew`: one yes gives this computer a new identity in Connected Devices and starts its list of approval keys anew. `ModuleHandle::supports_approver_list_start_anew` says whether the service can do that; another one isn't sent the member.

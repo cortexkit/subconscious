@@ -440,6 +440,11 @@ async fn apply(
     report: &mut Report,
     applying: Applying<'_>,
 ) -> Result<(), CkError> {
+    let keeper = setup::keeper::start(subc, applying.run, |token| {
+        ["upgrade", super::stack_cli::apart::DETACHED, token]
+            .map(OsString::from)
+            .to_vec()
+    });
     // Every window shows that an update runs, also one from a terminal.
     if let Some(run) = applying.run {
         let _ = while_planning(Some(run), super::app_cli::tell_service(subc)).await;
@@ -448,6 +453,7 @@ async fn apply(
         }
     }
     let result = apply_command(executable, subc, options, report, applying).await;
+    keeper.let_go();
     if let Some(run) = applying.run.filter(|run| !run.has_ended()) {
         let detail = result.as_ref().err().map(ToString::to_string);
         run.stop_unfinished(detail.as_deref());
@@ -478,6 +484,33 @@ async fn apply(
     }
     super::app_cli::tell_service(subc).await;
     result
+}
+
+pub(super) async fn keeper_invocation(argv: &[OsString]) -> Option<i32> {
+    let [_, upgrade, detached, token] = argv else {
+        return None;
+    };
+    if upgrade != "upgrade" || detached != super::stack_cli::apart::DETACHED {
+        return None;
+    }
+    let token = token
+        .to_str()
+        .filter(|token| setup::keeper::is_token(token))?
+        .to_owned();
+    let runtime = tokio::runtime::Handle::current();
+    let outcome = tokio::task::spawn_blocking(move || {
+        setup::keeper::run(&token, |connection| {
+            runtime.block_on(vault_lock::look(connection)).is_closed()
+        })
+    })
+    .await;
+    if let Err(error) = outcome
+        .map_err(|error| error.to_string())
+        .and_then(|result| result)
+    {
+        tracing::debug!(%error, "install recovery was left to the next command");
+    }
+    Some(0)
 }
 
 /// A read-only planning request may wait on the network or on the service.
@@ -655,7 +688,8 @@ async fn look(
         })
         .collect::<Vec<_>>();
     let mut notes = Default::default();
-    if updates.is_empty() {
+    let app = setup::waiting_app::ready_notice();
+    if updates.is_empty() && app.is_none() {
         out.line(upgrade_current_summary(&discovered));
     } else {
         if !json {
@@ -667,6 +701,9 @@ async fn look(
                 setup::version_transition(update.target, &update.from, &update.to)
             ));
         }
+    }
+    if let Some(app) = app {
+        out.line(app);
     }
     if json {
         // Plexus refreshes its catalog with the programs but only the programs
@@ -760,6 +797,11 @@ fn show_notes_or_refusal(
     verbose: bool,
     out: Out,
 ) -> Result<(), CkError> {
+    if verbose {
+        if let Some(leftovers) = setup::upgrade_retired_notice() {
+            out.line(leftovers);
+        }
+    }
     for outcome in &plan.outcomes {
         if let setup::PlanOutcome::SetupNote { message } = outcome {
             out.line(message);
@@ -1086,10 +1128,14 @@ async fn apply_command(
     if !mutates(&plan) {
         setup::SystemUpgradeBackend::publish_without_upgrade_for_run(&index, run)
             .map_err(CkError::rejected)?;
-        out.line(upgrade_current_summary(&discovered));
-        if let Some(app) = setup::with_upgrade_output(json, || {
+        let app = setup::with_upgrade_output(json, || {
             setup::waiting_app::place_after_upgrade_for_run(run)
-        }) {
+        });
+        let ready = setup::waiting_app::ready_notice();
+        if ready.is_none() {
+            out.line(upgrade_current_summary(&discovered));
+        }
+        if let Some(app) = app.or(ready) {
             out.line(app);
         }
         if let Some(run) = run {

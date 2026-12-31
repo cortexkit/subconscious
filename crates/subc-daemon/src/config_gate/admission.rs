@@ -1,5 +1,7 @@
 //! Spawn-time authority is a verified in-memory view, never a store read under a module gate.
 
+use std::path::Path;
+
 use super::*;
 use crate::config_gate::{program, CapturedInput, GateSnapshot, InputKey};
 use crate::proxy_setting::ProxySetting;
@@ -528,9 +530,17 @@ fn program_changed(module: &str) -> StoppedReason {
     )
 }
 
-fn unusable_program(detail: &str) -> StoppedReason {
+fn unusable_program(detail: &str, program: &Path) -> StoppedReason {
     let why = match detail {
-        program::NOT_SIGNED => "macOS can't tell who made this program, because it isn't signed",
+        program::NOT_SIGNED => {
+            let path = program.to_string_lossy().replace('\'', "'\\''");
+            return StoppedReason::new(
+                codes::PROGRAM_NOT_USABLE,
+                format!(
+                    "Settings protection is on, and macOS can't tell who made this program, because it isn't signed. Run `codesign --force --sign - '{path}'`."
+                ),
+            );
+        }
         program::IS_SCRIPT => {
             "this program is a script, and CortexKit can't make sure that it stays the approved one"
         }
@@ -934,9 +944,10 @@ impl RuntimeOwner {
         module: &str,
         checked_base: &Digest,
         detail: &str,
+        program: &Path,
     ) -> Result<bool> {
         let reason = if detail == program::NOT_SIGNED {
-            unusable_program(detail)
+            unusable_program(detail, program)
         } else {
             program_changed(module)
         };
@@ -1100,7 +1111,7 @@ impl RuntimeOwner {
                 Ok(launch) => launch,
                 Err(error) => {
                     if program::definite_program_change(&approved) {
-                        let reason = unusable_program(&error.detail);
+                        let reason = unusable_program(&error.detail, &command.program);
                         if starts
                             && !self.record_refusal(
                                 &spec.module_id,

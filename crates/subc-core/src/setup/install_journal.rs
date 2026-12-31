@@ -720,23 +720,30 @@ impl Journal {
     }
 
     pub(super) fn status(manifest: &Path) -> Result<Option<Status>, String> {
+        let Some(state) = Self::read_only_state(manifest)? else {
+            return Ok((!retired::entries(manifest)?.is_empty()).then_some(Status::Retired));
+        };
+        Ok(Some(if state.outcome.is_some() {
+            Status::NeedsCleanup
+        } else {
+            Status::Open
+        }))
+    }
+
+    fn read_only_state(manifest: &Path) -> Result<Option<State>, String> {
         let path = Self::path(manifest);
         let mut file = match subc_os::open_regular_nofollow(&path) {
             Ok(file) => file,
             Err(subc_os::OpenRegularError::Io(error))
                 if error.kind() == io::ErrorKind::NotFound =>
             {
-                return Ok((!retired::entries(manifest)?.is_empty()).then_some(Status::Retired))
+                return Ok(None)
             }
             Err(error) => return Err(journal_error(&path, error)),
         };
         verify_journal_owner(&file).map_err(|error| journal_error(&path, error))?;
         let (state, _) = read_state(&mut file, &path)?;
-        Ok(Some(if state.outcome.is_some() {
-            Status::NeedsCleanup
-        } else {
-            Status::Open
-        }))
+        Ok(Some(state))
     }
 
     #[cfg(windows)]
@@ -1382,7 +1389,11 @@ impl Journal {
                 recording.complete_transaction(
                     id,
                     outcome == Outcome::Committed,
-                    !self.state.steps.is_empty(),
+                    // Refreshing the release list alone must not replace an older undo.
+                    self.state
+                        .steps
+                        .iter()
+                        .any(|step| !matches!(step.action, Action::ReleaseIndex { .. })),
                 )
             })
             .map_err(|error| CleanupRefusal::at(&self.path, error))?;
@@ -1413,6 +1424,15 @@ impl Journal {
                     // Only now can the icon's folder be empty.
                     super::desktop::prune_removed_icon_parent(&step.target);
                 }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        for step in &self.state.steps {
+            if let Action::File(file) = &step.action {
+                super::desktop::finish_theme_icon(
+                    &step.target,
+                    outcome == Outcome::Undone && file.before.is_none(),
+                );
             }
         }
         drop(self.file);

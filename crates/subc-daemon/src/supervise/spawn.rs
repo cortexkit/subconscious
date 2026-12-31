@@ -1511,13 +1511,14 @@ pub(super) fn spawn_child_in_slot(
         .as_ref()
         .and_then(|admission| admission.approved_base())
         .cloned();
+    let program = prepared.launch_spec.program.clone();
     let mut result = launch_child_in_slot(spec, ring, roster, prepared, register_timeout);
     drop(_gate);
     if let (Some(delivery), Err(SuperviseError::ConfigHeld { code, detail, .. })) =
         (config_delivery, &result)
     {
         if let Some(base) = checked_base.as_ref().filter(|_| code == "program_refused") {
-            if !delivery.record_refusal(spec, base, detail)? {
+            if !delivery.record_refusal(spec, base, detail, &program)? {
                 result = Err(spawn_plan_stale(spec));
             }
         }
@@ -1920,6 +1921,7 @@ async fn try_spawn_child_in_slot(
         .as_ref()
         .and_then(|admission| admission.approved_base())
         .cloned();
+    let program = prepared.launch_spec.program.clone();
     let mut result = launch_child_in_slot(
         spec,
         &runtime.stderr_ring,
@@ -1936,7 +1938,9 @@ async fn try_spawn_child_in_slot(
             let detail = detail.clone();
             let recorded = delivery
                 .0
-                .on_blocking(move |owner| owner.record_start_refusal(&module, &base, &detail))
+                .on_blocking(move |owner| {
+                    owner.record_start_refusal(&module, &base, &detail, &program)
+                })
                 .await;
             match recorded {
                 Ok(true) => {}
@@ -1967,7 +1971,12 @@ fn validate_spawn_program(
                 // the operator as a changed or unapprovable program.
                 if let (Some(context), Some(base)) = (delivery, admission.approved_base()) {
                     if error.code == "program_refused"
-                        && !context.record_refusal(spec, base, &error.detail)?
+                        && !context.record_refusal(
+                            spec,
+                            base,
+                            &error.detail,
+                            &program.spec.program,
+                        )?
                     {
                         return Err(spawn_plan_stale(spec));
                     }

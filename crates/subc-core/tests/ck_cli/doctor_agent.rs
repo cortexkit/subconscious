@@ -131,6 +131,7 @@ fn run_terminal(command: &Command) -> (u32, String) {
     #[cfg(windows)]
     let mut writer = pair.master.take_writer().unwrap();
     let mut child = pair.slave.spawn_command(builder).unwrap();
+    #[cfg(windows)]
     drop(pair.slave);
     let read = thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -174,6 +175,8 @@ fn run_terminal(command: &Command) -> (u32, String) {
         }
         thread::sleep(Duration::from_millis(10));
     };
+    #[cfg(unix)]
+    common::terminal::close_after_reading(pair.slave, &*pair.master);
     drop(pair.master);
     (
         status.exit_code(),

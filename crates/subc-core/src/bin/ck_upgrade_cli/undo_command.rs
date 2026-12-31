@@ -3,18 +3,18 @@
 
 use std::{
     ffi::OsString,
-    io::{self, IsTerminal as _, Write as _},
+    io::{self, IsTerminal as _},
     path::{Path, PathBuf},
 };
 
-use subc_core::window::{UndoAction, UndoAnswer, UndoProgress, UndoReport, UndoRequest, UndoStep};
+use subc_core::window::{UndoAction, UndoAnswer, UndoProgress, UndoReport, UndoRequest};
 
 use super::{
     super::{
         app_cli, running_executable,
         stack_cli::apart::{self, DETACHED},
     },
-    in_place, CkError, Undo,
+    in_place, progress, CkError, Undo,
 };
 
 /// The token in the arguments of the process that does the work. Only `ck` itself
@@ -111,6 +111,7 @@ async fn undo(subc: Option<&Path>, json: bool) -> Result<UndoAnswer, CkError> {
         None
     };
     let mut last_step = None;
+    let mut steps = progress::Steps::new(io::stdout());
     let answer = apart::answer(
         || {
             let ck = running_executable()
@@ -121,7 +122,7 @@ async fn undo(subc: Option<&Path>, json: bool) -> Result<UndoAnswer, CkError> {
             UndoProgress::Working(step) => {
                 if show_steps && step != last_step {
                     if let Some(step) = step {
-                        show_step(step);
+                        steps.show(step);
                         last_step = Some(step);
                     }
                 }
@@ -130,7 +131,10 @@ async fn undo(subc: Option<&Path>, json: bool) -> Result<UndoAnswer, CkError> {
             UndoProgress::Done(answer) => Some(answer),
         },
     );
-    answer.await.ok_or_else(|| {
+    let answer = answer.await;
+    // Whatever comes next starts on a line of its own.
+    steps.end();
+    answer.ok_or_else(|| {
         eprintln!(
             "{}",
             if request.let_go() {
@@ -143,25 +147,6 @@ async fn undo(subc: Option<&Path>, json: bool) -> Result<UndoAnswer, CkError> {
             exit_code: apart::INTERRUPTED,
         }
     })
-}
-
-fn show_step(step: UndoStep) {
-    let mut out = io::stdout().lock();
-    let line = match step {
-        UndoStep::Stopping => "Stopping CortexKit.",
-        UndoStep::Restoring { current, total } => {
-            let _ = writeln!(
-                out,
-                "Putting the earlier versions and files back ({current} of {total})."
-            );
-            return;
-        }
-        UndoStep::Starting => "Starting CortexKit.",
-        UndoStep::HandingBack => "Handing CortexKit back to the earlier version.",
-        UndoStep::WaitingForHealth => "Waiting for CortexKit's parts to be healthy.",
-        _ => return,
-    };
-    let _ = writeln!(out, "{line}");
 }
 
 /// The process that does the work. Nobody reads its output; the answer goes into

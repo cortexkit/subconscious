@@ -1,6 +1,6 @@
 use super::{Deserialize, Serialize, StoppedReason, SupervisorHealthEntry, SupervisorHealthStatus};
 use serde_json::Value;
-use subc_protocol::session::{Causes, HealthReport};
+use subc_protocol::session::{Causes, HealthReport, HealthStatus};
 
 open_string_enum! {
     /// What the daemon has observed, independently of the module's health probe.
@@ -153,6 +153,27 @@ impl SupervisorHealthReport {
     /// is stopped for an update.
     pub fn update_hold_until_ms(&self) -> Option<u64> {
         self.update_hold_until_ms
+    }
+
+    /// This report with what the module answers now instead of its last cached
+    /// answer. What the daemon observed itself still counts.
+    #[must_use]
+    pub fn answered(mut self, reply: SupervisorHealthProbeReply) -> Self {
+        let SupervisorHealthProbeReply { report, causes, .. } = reply;
+        let status = match report.status {
+            HealthStatus::Ok => SupervisorHealthStatus::Ok,
+            HealthStatus::Degraded => SupervisorHealthStatus::Degraded,
+            HealthStatus::Failing => SupervisorHealthStatus::Failing,
+        };
+        self.entry.status = match &mut self.observed {
+            Some(observed) => observed.effective_status(status),
+            None => status,
+        };
+        self.entry.detail = report.detail;
+        self.entry.summary = report.summary;
+        self.entry.metrics = report.metrics;
+        self.causes = causes;
+        self
     }
 
     pub fn entry(&self) -> &SupervisorHealthEntry {

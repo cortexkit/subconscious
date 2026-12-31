@@ -794,6 +794,48 @@ impl State {
     }
 }
 
+/// Add recovery evidence without turning the interrupted run into a completed
+/// update. The original process has exited, and the keeper owns the install lock.
+pub(super) fn record_keeper_recovery(
+    root: &Path,
+    id: &str,
+    recovered: Option<Recovered>,
+) -> Result<(), String> {
+    if !records::is_run_id(id) {
+        return Ok(());
+    }
+    let _starting = lock_starts(&records::folder(root))?;
+    if !records::read(root, id)?.is_some_and(|seen| seen.run.state == UpdateRunState::Interrupted) {
+        return Ok(());
+    }
+    let path = records::file(root, id);
+    let mut bytes = fs::read(&path).map_err(|error| at(&path, error))?;
+    let Some(last) = bytes.iter().rposition(|byte| *byte == b'\n') else {
+        return Ok(());
+    };
+    bytes.truncate(last + 1);
+    let seq = bytes
+        .rsplit(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .find_map(|line| line["seq"].as_u64());
+    let Some(seq) = seq.and_then(|seq| seq.checked_add(1)) else {
+        return Ok(());
+    };
+    let text = match recovered {
+        Some(Recovered::PutBack) => {
+            "The interrupted change was put back. Start the update again to finish it."
+        }
+        Some(Recovered::Finished) => {
+            "The interrupted change was completed. Start the update again to finish it."
+        }
+        None => "CortexKit recovered the interrupted change. Start the update again to finish it.",
+    };
+    let mut fields = json!({"text": text});
+    envelope(&mut fields, "notice", seq);
+    bytes.extend(line(fields));
+    file_modes::write_atomic(&path, &bytes, 0o600, 0o600)
+}
+
 fn envelope(fields: &mut Value, kind: &str, seq: u64) {
     fields["schema"] = json!("ck.setup.event/v1");
     fields["seq"] = json!(seq);

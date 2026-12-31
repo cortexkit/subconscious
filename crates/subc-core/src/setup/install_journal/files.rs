@@ -24,6 +24,8 @@ type Look = fn(&Path) -> Result<Option<String>, String>;
 
 pub(in crate::setup) enum Content<'a> {
     Bytes(&'a [u8], u32),
+    #[cfg(target_os = "linux")]
+    ThemeIcon(&'a [u8]),
     File(&'a Path),
     Absent,
 }
@@ -139,6 +141,55 @@ pub(in crate::setup) fn place_local(
     finish_place(journal, index, content)
 }
 
+/// A theme icon is optional. Refuse publication failures only after making
+/// sure the journal no longer expects a file that was not written.
+#[cfg(target_os = "linux")]
+pub(in crate::setup) fn place_local_icon(
+    journal: &mut Journal,
+    target: &Path,
+    expected: Option<&str>,
+    bytes: &[u8],
+) -> Result<Result<Option<String>, String>, String> {
+    let Some(expected) = expected else {
+        return create_only_local_with_mode(journal, target, bytes, 0o644, true).map(|result| {
+            result.map(|created| created.then(|| format!("{:x}", Sha256::digest(bytes))))
+        });
+    };
+    let content = Content::ThemeIcon(bytes);
+    let file = match describe(journal, target, &content, digest) {
+        Ok(file) => file,
+        Err(error) => return Ok(Err(error.to_string())),
+    };
+    if file.before.as_deref() != Some(expected) || file.before == file.after {
+        return Ok(Ok(None));
+    }
+    let offset = journal
+        .file
+        .seek(io::SeekFrom::End(0))
+        .map_err(|error| error.to_string())?;
+    let after = file.after.clone();
+    let index = journal.prepare_local(Step {
+        target: target.to_owned(),
+        action: Action::File(file),
+    })?;
+    if let Err(error) = finish_place(journal, index, content) {
+        if journal.poisoned {
+            return Err(error);
+        }
+        if digest(target).is_ok_and(|current| current == after) {
+            return Err(error);
+        }
+        let step = journal.step(index);
+        if let Some(identity) = prepare_discard(journal.id(), step)? {
+            let stage = &step.action.file().expect("file step").staging_directory;
+            discard(journal.id(), step, stage, &identity).map_err(|error| error.detail)?;
+        }
+        journal.drop_optional_step(index, offset)?;
+        return Ok(Err(error));
+    }
+    Ok(Ok(after))
+}
+
 fn finish_place(journal: &mut Journal, index: usize, content: Content<'_>) -> Result<(), String> {
     #[cfg(feature = "test-support")]
     super::crash_hook("file-write-ahead");
@@ -181,7 +232,7 @@ fn create_only_with(
     let index = journal.prepare(step)?;
     let parent = target.parent().expect("described a target with a parent");
     super::super::file_modes::ensure_private_parents(parent)?;
-    let created = publish_create_only(journal, index, bytes, mode, before_link)?;
+    let created = publish_create_only(journal, index, bytes, mode, false, before_link)?;
     journal.done(index)?;
     Ok(created)
 }
@@ -195,9 +246,20 @@ pub(in crate::setup) fn create_only_local(
     target: &Path,
     bytes: &[u8],
     mode: u32,
-) -> Result<Result<(), String>, String> {
+) -> Result<Result<bool, String>, String> {
+    create_only_local_with_mode(journal, target, bytes, mode, false)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn create_only_local_with_mode(
+    journal: &mut Journal,
+    target: &Path,
+    bytes: &[u8],
+    mode: u32,
+    exact_mode: bool,
+) -> Result<Result<bool, String>, String> {
     match metadata(target) {
-        Ok(Some(_)) => return Ok(Ok(())),
+        Ok(Some(_)) => return Ok(Ok(false)),
         Ok(None) => {}
         Err(error) => return Ok(Err(error)),
     }
@@ -207,11 +269,11 @@ pub(in crate::setup) fn create_only_local(
         return Ok(Err(error));
     }
     let index = journal.prepare_local(step)?;
-    let published = publish_create_only(journal, index, bytes, mode, || ());
+    let published = publish_create_only(journal, index, bytes, mode, exact_mode, || ());
     // Recovery can keep going even if nothing was written: a create-only
     // step never replays over a destination and undoes only its own link.
     journal.done(index)?;
-    Ok(published.map(|_| ()))
+    Ok(published)
 }
 
 fn describe_create_only(journal: &Journal, target: &Path, bytes: &[u8]) -> Result<Step, String> {
@@ -241,6 +303,7 @@ fn publish_create_only(
     index: usize,
     bytes: &[u8],
     mode: u32,
+    exact_mode: bool,
     before_link: impl FnOnce(),
 ) -> Result<bool, String> {
     let step = journal.step(index);
@@ -249,7 +312,7 @@ fn publish_create_only(
     let stage = &file.staging_directory;
     let witness = file.staged.as_ref().expect("prepared a staged witness");
     create_stage(journal.id(), stage)?;
-    create_bytes(witness, bytes, mode, true)?;
+    create_bytes(witness, bytes, mode, true, exact_mode)?;
     sync_parent(witness)?;
     before_link();
     match fs::hard_link(witness, target) {
@@ -354,6 +417,8 @@ fn describe(
     let before = look(target).map_err(BootstrapError::local)?;
     let after = match content {
         Content::Bytes(bytes, _) => Some(format!("{:x}", Sha256::digest(bytes))),
+        #[cfg(target_os = "linux")]
+        Content::ThemeIcon(bytes) => Some(format!("{:x}", Sha256::digest(bytes))),
         Content::File(path) => Some(
             look(path)
                 .map_err(BootstrapError::local)?
@@ -476,7 +541,9 @@ fn perform(
         if digest(staged).map_err(BootstrapError::local)? != file.after {
             remove_partial(staged)?;
             match content {
-                Content::Bytes(bytes, mode) => create_bytes(staged, bytes, mode, true)?,
+                Content::Bytes(bytes, mode) => create_bytes(staged, bytes, mode, true, false)?,
+                #[cfg(target_os = "linux")]
+                Content::ThemeIcon(bytes) => create_bytes(staged, bytes, 0o644, true, true)?,
                 Content::File(source) => copy(source, staged)?,
                 Content::Absent => return Err(refusal(target, "missing journal candidate")),
             }
@@ -880,7 +947,7 @@ fn open_staging_directory(path: &Path) -> io::Result<fs::File> {
 pub(super) fn create_stage(id: &str, dir: &Path) -> Result<(), String> {
     subc_os::create_private_directory_exclusive(dir).map_err(|error| refusal(dir, error))?;
     let marker = dir.join(MARKER);
-    create_bytes(&marker, id.as_bytes(), 0o600, false)?;
+    create_bytes(&marker, id.as_bytes(), 0o600, false, false)?;
     sync_parent(&marker)?;
     sync_parent(dir)
 }
@@ -1092,6 +1159,7 @@ fn create_bytes(
     bytes: &[u8],
     mode: u32,
     retry_open: bool,
+    exact_mode: bool,
 ) -> Result<(), BootstrapError> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -1109,6 +1177,14 @@ fn create_bytes(
             .open(path)
             .map_err(|error| refusal_error(path, error))?
     };
+    #[cfg(unix)]
+    if exact_mode {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(mode))
+            .map_err(|error| refusal_error(path, error))?;
+    }
+    #[cfg(not(unix))]
+    let _ = exact_mode;
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(|error| refusal_error(path, error))

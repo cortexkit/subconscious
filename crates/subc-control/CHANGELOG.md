@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.42
+
+- `SupervisorHealthReport::answered` puts a fresh `supervisor.health_probe` answer in the place of the cached one.
+
 ## 0.52.41
 
 - Client wire types for `approver.start_anew`.

@@ -1539,6 +1539,14 @@ fn is_real_file(path: &Path) -> bool {
 /// owned set counted both.
 pub const OWNED_BINARY_KINDS: [&str; 2] = ["managed-binary", "binary-placement"];
 
+/// The current location of `ck`, followed by the older location Setup accepts.
+pub(crate) fn ck_candidates(root: &Path) -> [PathBuf; 2] {
+    [
+        super::install_journal::bootstrap::destination(root),
+        root.join("bin").join(platform_binary("ck")),
+    ]
+}
+
 /// Every binary path the inventory owns under either kind.
 pub fn owned_binary_paths(inventory: &Inventory) -> Vec<PathBuf> {
     OWNED_BINARY_KINDS

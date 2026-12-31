@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.32
+
+- `ConfigLeftOut::value` (`LeftOutValue`): what the person's own settings file has in a line that this version of the module doesn't know, so that a module that renamed a setting can go on with the old name's value. Its `Debug` doesn't show the value.
+
 ## 0.40.31
 
 - `OperatorConfirmRequest::approver_list` with `ApproverListChange::StartAnew`: the yes to a new identity of this computer also starts its list of approval keys anew. A service that understands it advertises `approver-list-start-anew/v1` (`approver::LIST_START_ANEW_V1`).

@@ -3771,9 +3771,17 @@ async fn config_recovery_hello_accepts_only_a_preexisting_bound_launch() {
 #[tokio::test]
 async fn config_admission_unsigned_macos_program_is_held_before_any_spawn() {
     let rig = rig();
+    let directory = std::fs::canonicalize(&rig.path).unwrap();
+    let program = directory.join("owner's program");
+    std::fs::rename(rig.path.join("program"), &program).unwrap();
+    let config = rig.path.join("subc.jsonc");
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    document["modules"]["a"]["program"] = json!(program);
+    std::fs::write(config, document.to_string()).unwrap();
     assert!(std::process::Command::new("/usr/bin/codesign")
         .arg("--remove-signature")
-        .arg(rig.path.join("program"))
+        .arg(&program)
         .status()
         .unwrap()
         .success());
@@ -3789,6 +3797,16 @@ async fn config_admission_unsigned_macos_program_is_held_before_any_spawn() {
     module.stop().await.unwrap();
     assert_eq!(status.state, ModuleState::Stopped);
     assert_eq!(status.spawn_generation, 0);
+    let reason = owner.published.read().unwrap().stopped_reason("a").unwrap();
+    assert_eq!(reason.code, subc_control::stopped_codes::PROGRAM_NOT_USABLE);
+    assert!(
+        reason.message.ends_with(&format!(
+            "Run `codesign --force --sign - '{}/owner'\\''s program'`.",
+            directory.display()
+        )),
+        "{}",
+        reason.message
+    );
     assert_eq!(
         owner
             .take_activities()

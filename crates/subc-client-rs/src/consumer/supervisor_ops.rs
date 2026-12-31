@@ -21,9 +21,9 @@ use subc_control::{
     ClientControlRequest, ClientControlResponse, RescanExpect,
     SupervisorAuthorizeModuleControlReply, SupervisorAuthorizeModuleControlRequest,
     SupervisorDaemonProvenance, SupervisorDrainNowReply, SupervisorDrainNowRequest,
-    SupervisorHealthEntry, SupervisorHealthReports, SupervisorLogEvent, SupervisorLogOptions,
-    SupervisorLogPage, SupervisorLogPush, SupervisorModuleProvenance, SupervisorProcess,
-    SupervisorRescanResult, SupervisorRouteModule,
+    SupervisorHealthEntry, SupervisorHealthProbeReply, SupervisorHealthReports, SupervisorLogEvent,
+    SupervisorLogOptions, SupervisorLogPage, SupervisorLogPush, SupervisorModuleProvenance,
+    SupervisorProcess, SupervisorRescanResult, SupervisorRouteModule,
 };
 use tokio::{sync::Semaphore, time::Instant};
 
@@ -483,6 +483,22 @@ impl SubcConsumer {
                 Err(err) => return Err(err),
             }
         }
+    }
+
+    /// The same question as [`Self::supervisor_health_probe`], with the causes in
+    /// the module's answer.
+    pub async fn supervisor_health_probe_reply(
+        &self,
+        module_id: impl Into<String>,
+    ) -> Result<SupervisorHealthProbeReply, CallError> {
+        self.control_request(
+            &ClientControlRequest::SupervisorHealthProbe {
+                module_id: module_id.into(),
+            },
+            "supervisor.health_probe",
+            true,
+        )
+        .await
     }
 
     /// Asks one module for its health now (`supervisor.health_probe`), the

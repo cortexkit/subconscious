@@ -39,7 +39,11 @@ fn programs<'a>(
             component, target,
         ))
         .map(|&binary| {
-            let path = components::desired_binary_path(binary_home, binary);
+            let path = if component == Component::AlfonsoDesktop {
+                components::installed_binary_path(binary_home, binary, inventory)
+            } else {
+                components::desired_binary_path(binary_home, binary)
+            };
             let receipt = OWNED_BINARY_KINDS
                 .iter()
                 .find_map(|kind| inventory.entry_for_path(kind, &path));

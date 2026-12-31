@@ -146,8 +146,8 @@ pub(super) fn print_probe_metrics(metrics: Option<&mut Value>, verbose: bool) {
 }
 
 /// The human-readable health line for a health-list entry or a probe reply:
-/// the module's `summary` when it sent one, otherwise the fixed line for its
-/// status. Never the module's operator `detail`.
+/// the module's `summary` when it sent one, then its cause in words, otherwise
+/// the fixed line for its status. Never the module's operator `detail`.
 pub(super) fn health_readable_line(entry: &Value) -> String {
     // A module stopped for an update has no health to report; say why it is
     // down and when it is due back, in the words `ck module list` uses.
@@ -166,6 +166,18 @@ pub(super) fn health_readable_line(entry: &Value) -> String {
         .filter(|summary| !summary.trim().is_empty())
     {
         return terminal_safe_string(summary);
+    }
+    if let Some(line) = entry
+        .get("causes")
+        .and_then(|causes| {
+            serde_json::from_value::<Vec<cortexkit_causes::Cause>>(causes.clone()).ok()
+        })
+        .and_then(|causes| {
+            let module = entry.get("module_id").and_then(Value::as_str).unwrap_or("");
+            subc_core::prompt_words::cause_line(module, &causes)
+        })
+    {
+        return terminal_safe_string(&line);
     }
     serde_json::from_value::<subc_control::SupervisorHealthStatus>(
         entry

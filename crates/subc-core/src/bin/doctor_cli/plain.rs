@@ -351,15 +351,26 @@ fn operator_detail(finding: &Finding) -> Option<&str> {
 }
 
 /// The readable health line for a module health finding: the module's
-/// `summary` when it sent one, otherwise the fixed line for its status.
-fn health_line(evidence: &serde_json::Value) -> String {
-    evidence["summary"]
+/// `summary` when it sent one, then its cause in words, otherwise the fixed
+/// line for its status.
+fn health_line(finding: &Finding) -> String {
+    finding.evidence["summary"]
         .as_str()
         .filter(|summary| !summary.trim().is_empty())
         .map(str::to_owned)
+        .or_else(|| {
+            // The finding's own code comes first and has no sentence for a person.
+            let causes = finding.causes.as_ref()?;
+            let theirs: Vec<_> = causes
+                .iter()
+                .filter(|cause| cause.module.as_deref() == Some(&finding.owner))
+                .cloned()
+                .collect();
+            subc_core::prompt_words::cause_line(&finding.owner, &theirs)
+        })
         .unwrap_or_else(|| {
             serde_json::from_value::<subc_control::SupervisorHealthStatus>(
-                evidence["health"].clone(),
+                finding.evidence["health"].clone(),
             )
             .unwrap_or(subc_control::SupervisorHealthStatus::Unknown)
             .plain_line()
@@ -652,14 +663,14 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
             // --verbose and in --json.
             // A module sends the person here from other places, too. In this report that
             // would lead in a circle.
-            let line = health_line(evidence);
+            let line = health_line(finding);
             let line = match line.rfind(". ") {
                 Some(end) if line.trim_end_matches('.').ends_with("un `ck doctor`") => &line[..=end],
                 _ => &line,
             };
             let row = P::say(format!("{owner}: {}", line.trim_end()));
             let commands = text("summary").map(health_commands).unwrap_or_default();
-            if commands.is_empty() && line.len() < health_line(evidence).len() {
+            if commands.is_empty() && line.len() < health_line(finding).len() {
                 row
             } else if commands.is_empty() {
                 row.run(module_status())

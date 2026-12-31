@@ -2,6 +2,7 @@
 
 ## 0.25.73
 
+- When a part has a problem and names it only by its code, `ck health` and `ck doctor` say in words what is wrong. They showed only “Working, with a problem”.
 - With Settings protection on, `ck safety set` and Setup can set the level for the other modules when one refuses it or has a broken settings file. They say which module is left out.
 - `ck stack stop`, `start` and `restart` say that they wait for your answer on the computer's screen. Over a remote login, or with the screen locked, they seemed to hang.
 - If a part can't be installed, Setup now installs the other parts and tells you which one to try again. It still stops when CortexKit, the Credential Vault, or the Message Bus can't be installed.

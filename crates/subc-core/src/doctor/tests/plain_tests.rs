@@ -220,6 +220,48 @@ fn doctor_plain_health_without_summary_shows_the_fixed_line_and_keeps_detail_for
 }
 
 #[test]
+fn doctor_plain_health_says_the_cause_when_the_module_sends_no_line() {
+    let cause = |module: &str, code: &str| {
+        serde_json::from_value::<cortexkit_causes::Cause>(json!({
+            "code": code, "group": "connection", "module": module, "values": {"for": 3_600_000}
+        }))
+        .unwrap()
+    };
+    let mut finding = Finding::new(
+        "module.degraded",
+        Layer::Module,
+        Severity::Warning,
+        "Module degraded",
+        json!({"health":"degraded", "detail":"consumer gone"}),
+    )
+    .for_module("plexus");
+    finding.causes = Some(
+        cortexkit_causes::Causes::new(vec![
+            cause("ck", "module_degraded"),
+            cause("plexus", "hub_unreachable"),
+        ])
+        .unwrap(),
+    );
+    let text = String::from_utf8(render(
+        &report(true, vec![finding.clone()], &[]),
+        Some(1),
+        false,
+    ))
+    .unwrap();
+    assert!(
+        text.contains("plexus: Notices from GitHub haven’t been able to reach this computer for ")
+            && text.contains("\n      Run: ck module status plexus\n"),
+        "{text}"
+    );
+
+    // The module's own line wins.
+    finding.evidence["summary"] = json!("GitHub is quiet.");
+    let text =
+        String::from_utf8(render(&report(true, vec![finding], &[]), Some(1), false)).unwrap();
+    assert!(text.contains("plexus: GitHub is quiet."), "{text}");
+}
+
+#[test]
 fn doctor_plain_health_fixed_lines_follow_status() {
     for (id, health, line) in [
         ("module.degraded", "degraded", "Working, with a problem"),

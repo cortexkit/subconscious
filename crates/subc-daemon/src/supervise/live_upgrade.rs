@@ -5498,7 +5498,10 @@ mod unix {
             let scratch = ScratchDir::new("upgrade-held-child");
             let id = "sample";
             let spec = spec(id, &scratch);
-            let mut command = if sample.is_some() {
+            // A program that already ended by TERM can't be killed any more, so where the
+            // kill matters, it has to live through TERM.
+            let outlives_term = sample.is_some() || matches!(wait_test, TestWait::Held(_));
+            let mut command = if outlives_term {
                 let mut command = std::process::Command::new("/bin/sh");
                 // Stay alive through TERM and notify the test after installing
                 // the trap. Closing stdin then gives the test control of exit.
@@ -5519,7 +5522,7 @@ mod unix {
                     .spawn()
                     .unwrap(),
             );
-            if sample.is_some() {
+            if outlives_term {
                 let mut ready = [0];
                 old.0.stdout.take().unwrap().read_exact(&mut ready).unwrap();
                 assert_eq!(ready, *b"r");
@@ -5736,10 +5739,11 @@ mod unix {
             // With the clock paused, the minutes pass as soon as nothing else runs.
             tokio::time::pause();
             let stop = tokio::spawn(async move { stopping.stop().await });
-            // Ending the program takes real time, in which the paused clock can run far ahead. So the test waits for the
-            // two lines and reads from them how long each one had waited.
+            // Stopping takes real time, in which the paused clock can run far ahead. So the test waits for the two
+            // lines and reads from them how long each one had waited.
             let give_up = std::time::Instant::now() + Duration::from_secs(30);
             while lines().len() < 2 && std::time::Instant::now() < give_up {
+                assert!(!stop.is_finished(), "the stop ended: {:?}", stop.await);
                 std::thread::sleep(Duration::from_millis(1));
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }

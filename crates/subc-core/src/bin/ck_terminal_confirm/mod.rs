@@ -177,6 +177,27 @@ pub(super) fn asks_here_first() -> bool {
         .is_some_and(TerminalConfirm::asks_here_first)
 }
 
+/// Whether the question of a program that this command starts will appear in this
+/// terminal for certain. Then a full screen has to leave the terminal for it. When
+/// it won't, a full screen doesn't leave room for one at all.
+pub(super) fn a_child_asks_here(full_screen: bool) -> bool {
+    ensure_ready();
+    let here = asks_here_first();
+    if full_screen && !here {
+        finish();
+    }
+    here
+}
+
+/// The question of a program that this command started is over. Shows typing again
+/// if that program ended while its question still hid it.
+pub(super) fn after_a_childs_question() {
+    if is_asking() {
+        finish();
+        prepare_for_request();
+    }
+}
+
 /// See [`TerminalConfirm::is_asking`].
 pub(super) fn is_asking() -> bool {
     active().as_ref().is_some_and(TerminalConfirm::is_asking)

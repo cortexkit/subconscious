@@ -23,6 +23,11 @@ case "$*" in
   'login --methods') cat "$STAND_IN/methods"; exit "$(cat "$STAND_IN/exit")" ;;
   'login --pair --json --new')
     echo $$ > "$STAND_IN/pid"
+    if [ -f "$STAND_IN/asks" ]; then
+      # As the real one does: Connected Devices asks, for a step in a program of its own.
+      echo '{"event":"confirm"}'
+      echo '{}' | "$CK_BIN" callosum join new-start > /dev/null 2>&1 || exit 3
+    fi
     cat "$STAND_IN/lines"
     cat > /dev/null
     echo closed >> "$STAND_IN/calls" ;;
@@ -294,4 +299,72 @@ fn a_setup_that_joins_others_shows_the_code_and_ends_the_program() {
         assert!(Instant::now() < end, "it still runs");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Answers for `ck callosum` once somebody has typed the password.
+#[cfg(target_os = "linux")]
+const DEVICES: &str = r#"#!/bin/sh
+case "$1" in
+  --version) echo 'ck-callosum 0.1.0'; exit 0 ;;
+  --ck-domain) echo 'Pairs devices'; exit 0 ;;
+esac
+echo $$ > "$STAND_IN/asked"
+while [ ! -f "$STAND_IN/answer" ]; do sleep 0.02; done
+"#;
+
+/// Stands in for polkit's agent: it asks in the terminal of the program it belongs to.
+#[cfg(target_os = "linux")]
+const AGENT: &str = r#"#!/bin/bash
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --process) program=${2%%,*} ;;
+    --notify-fd) eval "exec $2>&-" ;;
+  esac
+  shift
+done
+while [ "$(cat "$STAND_IN/asked" 2>/dev/null)" != "$program" ]; do sleep 0.02; done
+printf 'Password: ' > /dev/tty
+IFS= read -rs typed < /dev/tty
+printf '\n' > /dev/tty
+printf '%s' "$typed" > "$STAND_IN/typed"
+mv "$STAND_IN/typed" "$STAND_IN/answer"
+while :; do sleep 0.1; done
+"#;
+
+/// On a server without a desktop, the password is typed into this terminal. Setup's
+/// page is away meanwhile, reads none of it, and comes back with the code.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_password_for_verify_its_you_is_typed_where_setup_was() {
+    let stand_in = StandIn::new("join-code-asks", r#"{"new_computer":1}"#, 0);
+    let bin = stand_in.fixture.data_home.join("cortexkit/bin");
+    write_executable(&fixture_binary_path(&bin, "ck-callosum"), DEVICES);
+    write_executable(&stand_in.files.join("agent"), AGENT);
+    fs::write(stand_in.files.join("asks"), "").unwrap();
+    let mut command = stand_in.command();
+    let program = command.get_program().to_owned();
+    command
+        .env("CK_BIN", program)
+        .env("CK_TEST_PKTTYAGENT", stand_in.files.join("agent"))
+        .env("SSH_TTY", "/dev/pts/0");
+    let mut terminal = Terminal::start(&command);
+    terminal.wait_for("Password:");
+    let shown = terminal.screen.screen().contents();
+    assert!(
+        shown.contains("Verify it's you to show the code."),
+        "{shown}"
+    );
+    assert!(!shown.contains("CortexKit setup"), "{shown}");
+    terminal.press("open sesame\r");
+    terminal.wait_for("4711 8302 5519");
+    let shown = terminal.screen.screen().contents();
+    assert!(shown.contains("CortexKit setup"), "{shown}");
+    assert!(!shown.contains("sesame"), "{shown}");
+    let typed = fs::read_to_string(stand_in.files.join("answer")).unwrap();
+    assert_eq!(typed, "open sesame");
+    // The keys are Setup's again.
+    terminal.press("\x1b[B\r");
+    terminal.wait_for("Press Enter to close");
+    terminal.press("\r");
+    terminal.end("later");
 }

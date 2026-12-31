@@ -410,6 +410,20 @@ fn an_enter_from_before_does_not_go_on_with_the_account() {
     assert!(answer.recv_timeout(Duration::from_millis(300)).is_err());
 }
 
+/// Another program asks for a password in the terminal, so neither the code nor the page may
+/// be left, and nobody gets an answer of the page any more.
+#[test]
+fn leaving_the_terminal_closes_the_page() {
+    let (screen, keys) = screen(|| panic!("nobody pressed Ctrl-C"));
+    let answer = show(&screen, code_page());
+    let released = screen.release_terminal().unwrap();
+    assert_eq!(screen.view().page, None);
+    assert!(answer.recv().is_err());
+    press(&keys, KeyCode::Enter);
+    released.take_back().unwrap();
+    assert_eq!(screen.view().page, None);
+}
+
 #[test]
 fn ctrl_c_takes_the_code_off_the_terminal() {
     let left = Left::default();

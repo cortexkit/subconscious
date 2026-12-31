@@ -809,6 +809,12 @@ impl ScreenSession {
         self.shared.screen.show_page(page, answer)
     }
 
+    /// Leaves the terminal until the returned value is given back or dropped.
+    #[doc(hidden)]
+    pub fn release_terminal(&self) -> io::Result<ck_ui::setup::ReleasedTerminal> {
+        self.shared.screen.release_terminal()
+    }
+
     /// Takes that page away.
     #[doc(hidden)]
     pub fn close_page(&self) {

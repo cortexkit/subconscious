@@ -21,6 +21,7 @@
 ## 0.25.73
 
 - Adding a computer to the ones you have is a scan. Setup, and `ck setup join`, show a code: point your phone's camera at it, or type its 12 digits in Alfonso on another computer, say yes there, and press "Go on" on the new computer once you've read whose account it is in. There's no browser, no list of computers and no second code, and "That's wrong: undo it" takes it back. "Sign in instead" is there if you have no device at hand. It needs a version of CortexKit account that can do it; until then everything is as before.
+- If a computer that you add with a code is the first one in your account, Setup also sets up its message hub, as on every first computer. On a Linux server without a desktop, the password for "Verify it's you" is typed in the terminal in which Setup runs; if the server can't ask for it yet, Setup says which command helps.
 - On a Mac, Alfonso's page Computer permissions goes on working after somebody has touched Browser and Computer Use in Finder or in System Settings. It said "CortexKit couldn't verify Browser and Computer Use on this Mac" until the part had restarted.
 - On Ubuntu and other Linux systems with GNOME, the CortexKit menu's icon is white. It was black on the black top bar.
 - `ck setup` counts every part in the plan, so the number above the list agrees with the rows below it.

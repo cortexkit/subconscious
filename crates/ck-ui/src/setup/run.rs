@@ -275,7 +275,8 @@ impl SetupScreen {
     }
 
     /// Releases the terminal and stops reading keys until the returned value is
-    /// given back or dropped.
+    /// given back or dropped. A [`Page`] that is open closes for good, so that its
+    /// code doesn't stay behind.
     pub fn release_terminal(&self) -> io::Result<ReleasedTerminal> {
         let (ready, released) = mpsc::channel();
         let (resume, suspended) = mpsc::channel();
@@ -512,7 +513,10 @@ impl<B: Backend, W: Write, R: RawMode, I: Input> Loop<B, W, R, I> {
                     let _ = clear_screen(&mut self.terminal);
                 }
                 Ok(Command::Suspend(ready, suspended)) => {
-                    let restored = self.guard.restore();
+                    if matches!(self.asked, Some(Reply::Page(_))) {
+                        self.asked = None;
+                    }
+                    let restored = self.leave();
                     let ok = restored.is_ok();
                     if ready.send(restored).is_err() || !ok {
                         return false;

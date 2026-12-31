@@ -17,7 +17,10 @@ use std::{
 };
 
 use ck_ui::setup::Page;
+use subc_control::operator_prompt::OperatorPromptState;
 use subc_core::setup::presentation::SetupSession;
+
+use super::super::ck_terminal_confirm;
 
 use front::{AsLines, Front, OnScreen};
 pub(super) use lines::Added;
@@ -72,15 +75,21 @@ pub(in super::super) struct Adding {
 }
 
 impl Adding {
-    /// Starts to make the code, which can take a minute on a new computer. `None` if
-    /// `ck account` on this computer can't do that.
-    pub(in super::super) fn begin(program: &Path, subc: Option<&Path>) -> Option<Self> {
+    /// `None` if `ck account` on this computer can't add a computer with a code.
+    pub(super) fn find(program: &Path, subc: Option<&Path>) -> Option<Self> {
         let caller = Caller::new(program, subc);
-        caller.knows_the_code().then(|| {
-            let mut adding = Self::new(caller);
+        caller.knows_the_code().then(|| Self::new(caller))
+    }
+
+    /// The same, and starts to make the code, which can take a minute on a new
+    /// computer. Not where "Verify it's you" would ask in this terminal: that can
+    /// come first, and setup still uses the terminal for other things.
+    pub(in super::super) fn begin(program: &Path, subc: Option<&Path>) -> Option<Self> {
+        let mut adding = Self::find(program, subc)?;
+        if !ck_terminal_confirm::asks_here_first() {
             adding.start(Way::Code);
-            adding
-        })
+        }
+        Some(adding)
     }
 
     fn new(caller: Caller) -> Self {
@@ -156,14 +165,24 @@ enum End {
     Refused(Refusal),
     /// Without `done` or `refused`.
     Broken,
+    /// Nobody can be asked "Verify it's you" on this computer. The text says what helps.
+    CannotAsk(String),
     Chose(Option<usize>),
+}
+
+/// What the flow needs to know of the computer around it.
+struct Around {
+    now_ms: fn() -> u64,
+    open: fn(&str) -> bool,
+    /// "Verify it's you" asks in this terminal, so the page has to leave it.
+    asks_here: bool,
+    cannot_ask: fn() -> Option<String>,
 }
 
 struct Flow<'a, F> {
     adding: Adding,
     front: &'a mut F,
-    now_ms: fn() -> u64,
-    open: fn(&str) -> bool,
+    around: Around,
     page: u64,
     connect_only: bool,
     /// The computer isn't fresh: CortexKit wanted to know that it's the person.
@@ -175,14 +194,26 @@ struct Flow<'a, F> {
 }
 
 pub(super) fn run(session: &SetupSession, adding: Adding) -> Outcome {
-    match session.screen() {
-        Some(screen) => run_on(&mut OnScreen(screen), adding),
-        None => run_on(&mut AsLines::on_terminal(), adding),
+    let screen = session.screen();
+    let around = Around {
+        now_ms,
+        open: browser::open,
+        asks_here: ck_terminal_confirm::a_child_asks_here(screen.is_some()),
+        cannot_ask,
+    };
+    match screen {
+        Some(screen) => Flow::new(&mut OnScreen::new(screen), adding, around).run(),
+        None => Flow::new(&mut AsLines::on_terminal(), adding, around).run(),
     }
 }
 
-fn run_on(front: &mut impl Front, adding: Adding) -> Outcome {
-    Flow::new(front, adding, now_ms, browser::open).run()
+/// What a person has to do first, with the command, if this computer can't check
+/// whether it's them. This can take up to three seconds.
+fn cannot_ask() -> Option<String> {
+    subc_core::setup::operator_prompt::missing()
+        .map(|missing| missing.prompt)
+        .filter(|prompt| prompt.state != OperatorPromptState::Ready)
+        .map(|prompt| prompt.message)
 }
 
 fn now_ms() -> u64 {
@@ -192,12 +223,11 @@ fn now_ms() -> u64 {
 }
 
 impl<'a, F: Front> Flow<'a, F> {
-    fn new(front: &'a mut F, adding: Adding, now_ms: fn() -> u64, open: fn(&str) -> bool) -> Self {
+    fn new(front: &'a mut F, adding: Adding, around: Around) -> Self {
         Self {
             adding,
             front,
-            now_ms,
-            open,
+            around,
             page: 0,
             connect_only: false,
             was_verified: false,
@@ -251,6 +281,7 @@ impl<'a, F: Front> Flow<'a, F> {
                         _ => self.try_again(&refusal.message, refusal.retry_after_s),
                     }
                 }
+                End::CannotAsk(help) => self.try_again(&help, None),
                 End::Broken if again_unasked => true,
                 End::Broken => self.try_again(pages::NOT_FINISHED, None),
                 End::Chose(choice) => {
@@ -284,8 +315,15 @@ impl<'a, F: Front> Flow<'a, F> {
         let mut shows = Shows::Starting;
         let mut drawn = None;
         let mut accepted_at = None;
+        let mut lent = false;
+        let mut looked = false;
+        // Where "Verify it's you" asks in this terminal, it can come right behind the
+        // line that announces it. The page would still be there then, and would take
+        // the first letters of the password. So it stays away from the start.
+        let may_ask = self.around.asks_here && matches!(way, Way::Code | Way::Leave);
+        let mut heard = false;
         let end = loop {
-            if matches!(&shows, Shows::Code { expires_at_ms, .. } if (self.now_ms)() >= *expires_at_ms)
+            if matches!(&shows, Shows::Code { expires_at_ms, .. } if (self.around.now_ms)() >= *expires_at_ms)
             {
                 shows = Shows::Starting;
             }
@@ -299,7 +337,20 @@ impl<'a, F: Front> Flow<'a, F> {
                     }
                     if drawn.as_ref() != Some(&page) {
                         drawn = Some(page.clone());
-                        self.show(page);
+                        if may_ask && (!heard || shows == Shows::Confirm) {
+                            lent = true;
+                            self.front.lend(&page.lines.join("\n"));
+                        } else {
+                            if std::mem::take(&mut lent) {
+                                self.front.take_back();
+                            }
+                            self.show(page);
+                        }
+                    }
+                    if shows == Shows::Confirm && !std::mem::replace(&mut looked, true) {
+                        if let Some(help) = (self.around.cannot_ask)() {
+                            break End::CannotAsk(help);
+                        }
                     }
                     match self.adding.happened.recv_timeout(LOOK_AGAIN) {
                         Ok(happened) => happened,
@@ -320,6 +371,7 @@ impl<'a, F: Front> Flow<'a, F> {
                 Happened::Chose(page, choice) if page == self.page => break End::Chose(choice),
                 _ => continue,
             };
+            heard = true;
             match event {
                 Event::Add {
                     code,
@@ -352,7 +404,7 @@ impl<'a, F: Front> Flow<'a, F> {
                 Event::Done(added) => break End::Done(added),
                 Event::Refused(refusal) => break End::Refused(refusal),
                 Event::Link { url, open, phrase } => {
-                    let opened = (self.open)(&open.0);
+                    let opened = (self.around.open)(&open.0);
                     shows = Shows::Link {
                         address: if opened { url } else { open },
                         opened,
@@ -365,6 +417,9 @@ impl<'a, F: Front> Flow<'a, F> {
         };
         if !matches!(end, End::Chose(_)) {
             self.adding.stop();
+        }
+        if lent {
+            self.front.take_back();
         }
         end
     }
@@ -435,6 +490,7 @@ impl<'a, F: Front> Flow<'a, F> {
                 End::Done(_) => return true,
                 End::Refused(refusal) if refusal.code == "not_in_account" => return true,
                 End::Refused(refusal) => refusal.message,
+                End::CannotAsk(help) => help,
                 _ => pages::NOT_TAKEN_OUT.to_owned(),
             };
             let page = Page::new(pages::ADD, &[&message], &["Try again", back]);

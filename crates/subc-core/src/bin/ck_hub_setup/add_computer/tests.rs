@@ -107,6 +107,42 @@ struct Pages<'a> {
     pages: Vec<Page>,
     answers: Vec<Option<&'static str>>,
     closed: bool,
+    /// How often something changed on the terminal.
+    changes: usize,
+    /// What was said when the terminal was left to a question, and after how many pages.
+    lent: Vec<(String, usize)>,
+    is_lent: bool,
+}
+
+impl<'a> Pages<'a> {
+    fn new(stand_in: &'a StandIn, answers: &[Option<&'static str>]) -> Self {
+        Self {
+            stand_in,
+            pages: Vec::new(),
+            answers: answers.to_vec(),
+            closed: false,
+            changes: 0,
+            lent: Vec::new(),
+            is_lent: false,
+        }
+    }
+
+    fn changed(&mut self) {
+        self.changes += 1;
+        // Written in one step, so that the stand-in never reads half of it.
+        let next = self.stand_in.path("drawn-next");
+        fs::write(&next, self.changes.to_string()).unwrap();
+        fs::rename(next, self.stand_in.path("drawn")).unwrap();
+    }
+}
+
+fn around(asks_here: bool, cannot_ask: fn() -> Option<String>) -> Around {
+    Around {
+        now_ms: before_every_end,
+        open: opens,
+        asks_here,
+        cannot_ask,
+    }
 }
 
 /// An answer that stands for leaving the page about the account.
@@ -114,7 +150,7 @@ const LEAVES: Option<&str> = None;
 
 impl Front for Pages<'_> {
     fn show(&mut self, page: Page, answer: PageAnswer) -> bool {
-        assert!(!self.closed);
+        assert!(!self.closed && !self.is_lent);
         self.pages.push(page.clone());
         let choice = match self.answers.first() {
             // While the program runs, "Later" is there all the time. The answers mean
@@ -131,15 +167,23 @@ impl Front for Pages<'_> {
             self.answers.remove(0);
             answer(choice);
         }
-        // Written in one step, so that the stand-in never reads half of it.
-        let next = self.stand_in.path("drawn-next");
-        fs::write(&next, self.pages.len().to_string()).unwrap();
-        fs::rename(next, self.stand_in.path("drawn")).unwrap();
+        self.changed();
         true
     }
 
     fn close(&mut self) {
+        assert!(!self.is_lent);
         self.closed = true;
+    }
+
+    fn lend(&mut self, line: &str) {
+        self.is_lent = true;
+        self.lent.push((line.to_owned(), self.pages.len()));
+        self.changed();
+    }
+
+    fn take_back(&mut self) {
+        assert!(std::mem::take(&mut self.is_lent));
     }
 }
 
@@ -163,14 +207,17 @@ fn go_at(
     answers: &[Option<&'static str>],
     now_ms: fn() -> u64,
 ) -> (Outcome, Vec<Page>) {
-    let mut front = Pages {
-        stand_in,
-        pages: Vec::new(),
-        answers: answers.to_vec(),
-        closed: false,
-    };
+    let mut front = Pages::new(stand_in, answers);
     let adding = Adding::new(stand_in.caller());
-    let outcome = Flow::new(&mut front, adding, now_ms, opens).run();
+    let outcome = Flow::new(
+        &mut front,
+        adding,
+        Around {
+            now_ms,
+            ..around(false, || None)
+        },
+    )
+    .run();
     assert!(front.closed);
     assert!(front.answers.is_empty(), "left: {:?}", front.answers);
     (outcome, front.pages)
@@ -487,6 +534,66 @@ fn an_accepted_account_stays_accepted_without_the_last_line() {
     );
 }
 
+/// The question is typed into this terminal, so the page has to be gone while it is
+/// open, and nothing here may read the keys.
+#[test]
+fn the_page_leaves_the_terminal_while_the_question_is_open_there() {
+    let runs = [
+        sample("not_a_fresh_computer"),
+        sample("undo"),
+        sample("not_confirmed"),
+    ];
+    let stand_in = StandIn::new(&runs);
+    let answers = [
+        Some("That's wrong: undo it"),
+        Some("Undo it"),
+        Some("Show a new code"),
+        Some("Later"),
+    ];
+    let mut front = Pages::new(&stand_in, &answers);
+    let adding = Adding::new(stand_in.caller());
+    let end = Flow::new(&mut front, adding, around(true, || None)).run();
+    assert_eq!(end, Outcome::Later);
+    let shown: Vec<String> = front.pages.iter().map(in_short).collect();
+    let next: Vec<_> = front
+        .lent
+        .iter()
+        .map(|(line, after)| (line.as_str(), shown[*after].as_str()))
+        .collect();
+    let nobody =
+        "No code was shown, because nobody confirmed on this computer. Nothing was changed.";
+    // Not even the first page is there: the question can be quicker than its line.
+    let expected = [
+        (GETTING, FIRST),
+        (VERIFY, FIRST),
+        ("Taking this computer out of the account…", pages::OUT),
+        (pages::VERIFY_TO_UNDO, pages::OUT),
+        (GETTING, nobody),
+        (VERIFY, nobody),
+    ];
+    assert_eq!(next, expected);
+}
+
+/// Without this, the page would wait for a question that can't come.
+#[test]
+fn a_computer_that_cannot_ask_says_what_helps() {
+    fn help() -> Option<String> {
+        Some("Set it up with `ck setup operator-prompt`.".into())
+    }
+    for asks_here in [false, true] {
+        // The program would wait for its answer for minutes.
+        let stand_in = StandIn::new(&[vec![json!({"event": "confirm"})]]);
+        let mut front = Pages::new(&stand_in, &[Some("Later")]);
+        let adding = Adding::new(stand_in.caller());
+        let end = Flow::new(&mut front, adding, around(asks_here, help)).run();
+        assert_eq!(end, Outcome::Later);
+        let last = front.pages.last().unwrap();
+        assert_eq!(last.lines, [help().unwrap()]);
+        assert_eq!(last.choices, ["Try again", "Later"]);
+        assert_eq!(stand_in.calls(), [NEW, "ended 1"]);
+    }
+}
+
 #[test]
 fn a_computer_leaves_its_account_only_after_the_yes() {
     let runs = || {
@@ -581,13 +688,8 @@ fn a_program_that_broke_before_its_page_starts_again_unasked() {
     let stand_in = StandIn::saying(&[String::new(), sample_text("already_added")]).ends_at_once(1);
     let mut adding = Adding::new(stand_in.caller());
     adding.start(Way::Code);
-    let mut front = Pages {
-        stand_in: &stand_in,
-        pages: Vec::new(),
-        answers: Vec::new(),
-        closed: false,
-    };
-    let end = Flow::new(&mut front, adding, before_every_end, opens).run();
+    let mut front = Pages::new(&stand_in, &[]);
+    let end = Flow::new(&mut front, adding, around(false, || None)).run();
     assert!(matches!(end, Outcome::AlreadyAdded(_)));
     assert_eq!(stand_in.calls(), [NEW, NEW]);
 }
@@ -610,17 +712,22 @@ fn an_old_code_goes_away_without_a_new_one() {
         fn close(&mut self) {
             self.0.close();
         }
+        fn lend(&mut self, _: &str) {}
+        fn take_back(&mut self) {}
     }
-    let mut front = Ages(Pages {
-        stand_in: &stand_in,
-        pages: Vec::new(),
-        answers: Vec::new(),
-        closed: false,
-    });
+    let mut front = Ages(Pages::new(&stand_in, &[]));
     let adding = Adding::new(stand_in.caller());
     let now = || NOW.load(Ordering::Relaxed);
     assert_eq!(
-        Flow::new(&mut front, adding, now, opens).run(),
+        Flow::new(
+            &mut front,
+            adding,
+            Around {
+                now_ms: now,
+                ..around(false, || None)
+            }
+        )
+        .run(),
         Outcome::Later
     );
     let shown: Vec<String> = front.0.pages.iter().map(in_short).collect();

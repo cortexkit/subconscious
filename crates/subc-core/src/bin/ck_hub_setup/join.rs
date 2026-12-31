@@ -791,7 +791,7 @@ fn join_hub<'a>(
 }
 
 /// Adds this computer to the person's others and returns what setup says about it at
-/// its end, and whether nothing went wrong with a hub of its own. `adding` is the start that was made earlier, with `None` in it if
+/// its end, and whether nothing went wrong with a hub of its own. `adding` is what setup found out earlier, with `None` in it if
 /// `ck account` can't add a computer with a code.
 pub(in super::super) async fn join_other_computers(
     session: &SetupSession,
@@ -807,7 +807,7 @@ pub(in super::super) async fn join_other_computers(
         calls: None,
         hub_failed: false,
     };
-    let adding = adding.unwrap_or_else(|| Adding::begin(program, subc));
+    let adding = adding.unwrap_or_else(|| Adding::find(program, subc));
     let outcome = adding.map_or(Outcome::WithoutCode, |adding| {
         add_computer::run(session, adding)
     });

@@ -6,29 +6,61 @@ use std::{
     thread,
 };
 
-use ck_ui::setup::{Page, PageAnswer};
+use ck_ui::setup::{Page, PageAnswer, ReleasedTerminal};
 use subc_core::setup::presentation::ScreenSession;
+
+use super::super::super::ck_terminal_confirm;
 
 pub(super) trait Front {
     /// Shows `page` in place of the one before. `answer` gets the choice. Returns
     /// false when nobody can read it any more.
     fn show(&mut self, page: Page, answer: PageAnswer) -> bool;
     fn close(&mut self);
+    /// Takes the page away, says `line`, and leaves the terminal to another program,
+    /// which may ask a question in it. Until [`Front::take_back`], only this may be
+    /// called again, with what to say next.
+    fn lend(&mut self, line: &str);
+    fn take_back(&mut self);
     /// Whether a page may have choices before it's known that this way works here.
     fn may_ask_early(&self) -> bool {
         true
     }
 }
 
-pub(super) struct OnScreen<'a>(pub(super) &'a ScreenSession);
+pub(super) struct OnScreen<'a> {
+    screen: &'a ScreenSession,
+    lent: Option<ReleasedTerminal>,
+}
+
+impl<'a> OnScreen<'a> {
+    pub(super) fn new(screen: &'a ScreenSession) -> Self {
+        Self { screen, lent: None }
+    }
+}
 
 impl Front for OnScreen<'_> {
     fn show(&mut self, page: Page, answer: PageAnswer) -> bool {
-        self.0.show_page(page, answer)
+        self.screen.show_page(page, answer)
     }
 
     fn close(&mut self) {
-        self.0.close_page();
+        self.screen.close_page();
+    }
+
+    fn lend(&mut self, line: &str) {
+        if self.lent.is_none() {
+            self.lent = self.screen.release_terminal().ok();
+        }
+        let mut out = io::stdout().lock();
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
+    }
+
+    fn take_back(&mut self) {
+        ck_terminal_confirm::after_a_childs_question();
+        if let Some(released) = self.lent.take() {
+            let _ = released.take_back();
+        }
     }
 }
 
@@ -169,6 +201,26 @@ impl AsLines {
             state.asked = None;
         }
     }
+
+    /// Whatever asks next reads the terminal, too, so the line that is still
+    /// awaited has to come first.
+    fn finish_reading(&self) {
+        let mut state = lock(&self.reading.0);
+        state.asked = None;
+        if state.waits {
+            let mut out = self.output.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = write!(out, "\nPress Enter to go on. ");
+            let _ = out.flush();
+            drop(out);
+            while state.waits {
+                state = self
+                    .reading
+                    .1
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+        }
+    }
 }
 
 fn discard_typed() {
@@ -222,26 +274,24 @@ impl Front for AsLines {
         printed
     }
 
-    /// Whatever asks next reads the terminal, too, so the line that is still
-    /// awaited has to come first.
     fn close(&mut self) {
         self.shown = None;
         self.had_code = false;
-        let mut state = lock(&self.reading.0);
-        state.asked = None;
-        if state.waits {
-            let mut out = self.output.lock().unwrap_or_else(PoisonError::into_inner);
-            let _ = write!(out, "\nPress Enter to go on. ");
-            let _ = out.flush();
-            drop(out);
-            while state.waits {
-                state = self
-                    .reading
-                    .1
-                    .wait(state)
-                    .unwrap_or_else(PoisonError::into_inner);
-            }
-        }
+        self.finish_reading();
+    }
+
+    fn lend(&mut self, line: &str) {
+        // The question reads the terminal itself, so a line that is still awaited
+        // here has to come first.
+        self.finish_reading();
+        self.shown = None;
+        let mut out = self.output.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
+    }
+
+    fn take_back(&mut self) {
+        ck_terminal_confirm::after_a_childs_question();
     }
 
     fn may_ask_early(&self) -> bool {

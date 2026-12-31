@@ -173,11 +173,16 @@ fn user_file(rig: &CaptureRig, text: &str) {
 }
 
 #[tokio::test]
-async fn left_out_an_unknown_user_setting_does_not_stop_delivery_and_is_named_without_its_value() {
+async fn left_out_only_the_module_gets_the_value_of_an_unknown_user_setting() {
     let rig = CaptureRig::with_state(true, RootIoPool::new().unwrap(), false);
     user_file(&rig, r#"{"limit":8,"future":"never-display-this"}"#);
     let view = user_get(&rig, 10).unwrap().active.unwrap();
     assert_eq!(view.effective, json!({"limit":8}));
+    assert_eq!(
+        serde_json::to_value(&view.left_out).unwrap()[0]["value"],
+        "never-display-this"
+    );
+    assert!(!format!("{:?}", view.left_out).contains("never-display-this"));
     let layer = crate::config_gate::fleet::layers::user_layer(&view).unwrap();
     assert_eq!(layer.bytes.as_deref(), Some(br#"{"limit":8}"#.as_slice()));
     assert_eq!(
@@ -200,6 +205,24 @@ async fn left_out_an_unknown_user_setting_does_not_stop_delivery_and_is_named_wi
     project_vectors::assert_local_left_out_samples("user", shown, status, &rig);
 }
 
+#[test]
+fn left_out_a_large_unknown_user_value_is_only_named() {
+    let rig = CaptureRig::with_state(true, RootIoPool::new().unwrap(), false);
+    let text = json!({"limit":8,"old":false,"future":"x".repeat(5000)}).to_string();
+    user_file(&rig, &text);
+    let view = user_get(&rig, 10).unwrap().active.unwrap();
+    let mut rows: Vec<_> = view
+        .left_out
+        .iter()
+        .map(|row| {
+            let value = row.value.as_ref().map(|value| value.0.clone());
+            (row.path.as_str(), value)
+        })
+        .collect();
+    rows.sort_by_key(|row| row.0);
+    assert_eq!(rows, [("/future", None), ("/old", Some(json!(false)))]);
+}
+
 #[tokio::test]
 async fn left_out_an_unknown_workspace_setting_is_named_once_with_the_workspace_id() {
     let rig = CaptureRig::with_state(true, RootIoPool::new().unwrap(), false);
@@ -213,6 +236,10 @@ async fn left_out_an_unknown_workspace_setting_is_named_once_with_the_workspace_
     std::fs::write(file, br#"{"limit":6,"future":"never-display-this"}"#).unwrap();
     let view = get(&rig).await.unwrap();
     assert_eq!(view.effective["limit"], 6);
+    assert_eq!(
+        view.left_out[0].value, None,
+        "a workspace's line isn't the person's own"
+    );
     let shown = show(&rig, "P", None).await.unwrap();
     let status = config_status(&status_handler(&rig)).await;
     let notes = shown["notes"].as_array().unwrap();

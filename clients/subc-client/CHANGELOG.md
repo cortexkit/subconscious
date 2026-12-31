@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.32.5
+
+- `ConfigLeftOut.value`: what the person's own settings file has in a line that this version of the module doesn't know. Services from 0.25.70 on send it.
+
 ## 0.32.4
 
 - On Windows, `discoverConnectionFile` finds the local service also when `%TEMP%` has a short name in it, as Windows sets it for a user folder that is longer than eight characters or has a space.

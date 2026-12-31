@@ -212,6 +212,9 @@ impl ProjectLayerSchema {
                 _ => continue,
             };
             left_out::record(&mut view, layer.clone(), &fit);
+            if layer == ConfigLayer::User {
+                left_out::add_user_values(&mut view);
+            }
             left_out::replace_file(&mut view, &layer, &fit.document);
         }
         view

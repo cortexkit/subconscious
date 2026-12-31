@@ -4517,7 +4517,7 @@ dependencies = [
 
 [[package]]
 name = "subc-protocol"
-version = "0.40.31"
+version = "0.40.32"
 dependencies = [
  "base64 0.22.1",
  "cortexkit-causes",

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.51
+
+- On Windows Server, a program that runs in a remote session finds the service, although such a session has a temporary folder of its own.
+
 ## 0.52.50
 
 - `supervisor_health_probe_reply` asks a module for its health now and returns the causes in its answer, too.

@@ -74,7 +74,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Pictures, speech and short voice messages.** If CortexKit restarts or updates at the very moment when a provider sends its answer, the job can fail, and the provider can charge for it all the same. Look at the provider's page before you order it again. Videos and long transcripts go on after a restart.
 
-**Voice messages in another language.** With a speech model installed, a voice message in a language that the model doesn't know can fail, and **Try again** can pick the same model. Choose **Online first** in the settings of Voice and Media, under **Voice messages**.
+**Voice messages in another language.** With a speech model installed, a voice message in a language that the model doesn't know can fail, and **Try again** can pick the same model. Choose an online model in the settings of Voice and Media, under **Voice message model**.
 
 ## Updates
 

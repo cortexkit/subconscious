@@ -2,6 +2,7 @@
 
 ## 0.25.74
 
+- On Linux, `ck upgrade` updates everything, Alfonso too, when the desktop logs in by itself and its keyring is closed. It stopped halfway at "Allow the message bus to use its keys". Now it goes on and says how to open the keyring and finish.
 - When this computer is paired with another one but the two don't use one message hub yet, Setup and `ck upgrade` point to `ck setup join`. They pointed to a command that makes this computer a hub of its own.
 - On Windows Server, `ck` works over Remote Desktop. It said that the CortexKit service isn't answering, because such a session has a temporary folder of its own.
 - On Windows without PowerShell 7, Setup says that CortexKit can't keep your Fonsos' commands within their limits. It said that they can't run commands at all, which is no longer so.

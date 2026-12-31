@@ -812,6 +812,8 @@ fn a_part_finds_its_empty_undo_folder_from_the_preparing_on() {
 fn an_undo_folder_is_known_without_the_number_of_its_disk() {
     use std::os::unix::fs::MetadataExt as _;
     let scratch = cortexkit_test_support::ScratchDir::new("undo-folder-identity");
+    // The folder is opened without following a link, and macOS's /tmp is one.
+    let scratch = scratch.canonicalize().unwrap();
     let folder = scratch.join("example");
     std::fs::create_dir(&folder).unwrap();
     let facts = std::fs::metadata(&folder).unwrap();

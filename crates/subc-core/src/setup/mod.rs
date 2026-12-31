@@ -110,6 +110,8 @@ mod release_zip;
 pub mod restart_wait;
 mod retained_binary;
 pub(crate) mod runtime;
+#[doc(hidden)]
+pub use runtime::user_manager::find_runtime_folder;
 pub(crate) mod start_failure;
 #[allow(dead_code, reason = "backed upgrade execution is not wired yet")]
 mod store_snapshot;

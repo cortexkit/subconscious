@@ -1,18 +1,16 @@
-//! Asking the service manager of an account that nobody is logged in to here.
+//! Working for an account that nobody is logged in to here.
 //!
-//! `systemctl --user` finds the account's systemd through XDG_RUNTIME_DIR. cron,
-//! `su - name` and `sudo -u name` don't set it, although the account's service
-//! runs. `ck` reaches that service all the same, so without this the same command
-//! would find it and be told by systemd that it can't be asked about.
+//! `systemctl --user` and the vault's `ck-auth` find the account's systemd and
+//! our service through XDG_RUNTIME_DIR. cron, `su - name` and `sudo -u name`
+//! don't set it, although the service runs. `ck` finds the service all the
+//! same, so without this a program that it starts would say there is none.
 
-use std::process::Command;
-#[cfg(unix)]
-use std::{
-    env,
-    path::{Path, PathBuf},
-};
+#[cfg(target_os = "linux")]
+use std::env;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+use std::path::{Path, PathBuf};
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 const RUNTIME_DIR: &str = "XDG_RUNTIME_DIR";
 
 /// What a person can do when the service manager gives no answer.
@@ -36,33 +34,35 @@ pub(crate) fn unanswered(cause: &str) -> String {
     )
 }
 
-/// Let `command` find the account's systemd, if this process doesn't know where
-/// it is.
-#[cfg(unix)]
-pub(in crate::setup) fn find_for(command: &mut Command) {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
-    let set = |name| env::var_os(name).filter(|value| !value.is_empty());
-    if set(RUNTIME_DIR).is_some() {
-        return;
-    }
-    let home = set("HOME").map(PathBuf::from);
-    let real_home = subc_os::real_user_home_dir().ok();
-    let usual = PathBuf::from(format!("/run/user/{}", super::current_uid()));
-    if let Some(folder) = usable(usual, home.as_deref(), real_home.as_deref()) {
-        command.env(RUNTIME_DIR, folder);
+/// Set XDG_RUNTIME_DIR for this process and what it starts, if it isn't set and
+/// the account has its usual folder.
+///
+/// Call it before the first thread starts: other threads may read the variables.
+pub fn find_runtime_folder() {
+    #[cfg(target_os = "linux")]
+    {
+        let set = |name| env::var_os(name).filter(|value| !value.is_empty());
+        if set(RUNTIME_DIR).is_some() {
+            return;
+        }
+        let home = set("HOME").map(PathBuf::from);
+        let real_home = subc_os::real_user_home_dir().ok();
+        let usual = PathBuf::from(format!("/run/user/{}", super::current_uid()));
+        #[cfg(feature = "test-support")]
+        let (usual, real_home) = match set("CK_TEST_RUNTIME_FOLDER") {
+            Some(folder) => (folder.into(), home.clone()),
+            None => (usual, real_home),
+        };
+        if let Some(folder) = usable(usual, home.as_deref(), real_home.as_deref()) {
+            env::set_var(RUNTIME_DIR, folder);
+        }
     }
 }
-
-/// Windows has no systemd.
-#[cfg(not(unix))]
-pub(super) fn find_for(_: &mut Command) {}
 
 /// `usual`, if it is this account's own folder. A run with a HOME of its own is
 /// apart on purpose and must not reach the account's real service: finding the
 /// connection file (`subc_transport::connection_file`) follows the same rule.
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn usable(usual: PathBuf, home: Option<&Path>, real_home: Option<&Path>) -> Option<PathBuf> {
     if home.is_none() || home != real_home {
         return None;

@@ -325,9 +325,6 @@ fn system_command(program: &str) -> Command {
     if matches!(program, "systemctl" | "loginctl" | "launchctl") {
         command.env("LC_ALL", "C");
     }
-    if matches!(program, "systemctl" | "loginctl") {
-        user_manager::find_for(&mut command);
-    }
     command
 }
 

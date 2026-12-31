@@ -8548,6 +8548,40 @@ fn path_only_domain_is_discovered_and_dispatched() {
     assert_eq!(text(&dispatched.stdout).trim(), "dispatched-from-PATH");
 }
 
+/// `su - name` and `sudo -u name` don't set XDG_RUNTIME_DIR. `ck` finds the service
+/// without it, but `ck-auth` told Setup that the running vault couldn't be reached.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_that_ck_starts_finds_the_accounts_runtime_folder() {
+    let temp = TempDir::new("ck-runtime-folder");
+    let (home, folder) = (temp.path().join("home"), temp.path().join("run"));
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    write_domain_program(
+        &temp.path().join("data/cortexkit/bin"),
+        "ck-where",
+        "if [ \"$1\" = \"--ck-domain\" ]; then echo where; exit 0; fi\necho \"at:$XDG_RUNTIME_DIR\"",
+    );
+    let asked = |set: Option<&str>| {
+        let mut command = ck_command();
+        command
+            .args(["where", "now"])
+            .env("HOME", &home)
+            .env("XDG_DATA_HOME", temp.path().join("data"))
+            .env("CK_TEST_RUNTIME_FOLDER", &folder)
+            .env_remove("XDG_RUNTIME_DIR");
+        if let Some(set) = set {
+            command.env("XDG_RUNTIME_DIR", set);
+        }
+        let output = command.output().unwrap();
+        assert_exit(&output, 0);
+        text(&output.stdout).trim().to_owned()
+    };
+    assert_eq!(asked(None), format!("at:{}", folder.display()));
+    assert_eq!(asked(Some("")), format!("at:{}", folder.display()));
+    assert_eq!(asked(Some("/set/by/login")), "at:/set/by/login");
+}
+
 #[cfg(unix)]
 #[test]
 fn mcp_gateway_domain_is_listed_and_invoked_through_ck() {

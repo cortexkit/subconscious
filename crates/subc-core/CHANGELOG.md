@@ -2,6 +2,7 @@
 
 ## 0.25.73
 
+- On Linux, Setup and `ck auth` work when you became the user with `su` or `sudo`. Setup installed some parts and then said that the Credential Vault couldn't be reached.
 - On a Mac, Alfonso is in the Applications folder, where every other app is. An update moves an Alfonso that is in the Applications folder of your home folder, and your Dock icon stays. If macOS needs an administrator's password for that and you don't have one, Alfonso stays in your home folder.
 - After Setup or an update has installed Alfonso, `ck` says how to open it.
 - When a part has a problem and names it only by its code, `ck health` and `ck doctor` say in words what is wrong. They showed only “Working, with a problem”.

@@ -2,6 +2,7 @@
 
 ## 0.25.71
 
+- When you run Setup again in a terminal, it lists what's still open and what Setup will change. It counts the parts that are already up to date instead of listing them.
 - `ck doctor` also leaves out "If this continues, run `ck doctor`" from a part's own message.
 
 ## 0.25.70

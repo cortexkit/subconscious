@@ -1,6 +1,6 @@
 use super::{
     vault::{exit_description, Auth, Credential},
-    Component, Inventory,
+    Component, Inventory, SetupOperation,
 };
 use serde_json::{Map, Value};
 use std::{
@@ -155,9 +155,14 @@ pub(super) fn observe(
     match records.values().filter(|&&active| active).count() {
         0 => {
             check_pending(intent, &records)?;
+            let missing = SetupOperation::NO_DEPLOYMENT_KEYS;
             Ok(match intent {
-                Some(key) => format!("found no active keys; creates the pending key {key} and ensures Broca's read grant"),
-                None => "found no active keys; creates a deployment key and ensures Broca's read grant".into(),
+                Some(key) => format!(
+                    "{missing} creates the pending key {key} and ensures Broca's read grant"
+                ),
+                None => {
+                    format!("{missing} creates a deployment key and ensures Broca's read grant")
+                }
             })
         }
         count => {

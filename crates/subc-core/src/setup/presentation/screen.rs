@@ -191,6 +191,7 @@ pub struct ScreenRenderer {
     choosing: bool,
     started: bool,
     opening: Vec<String>,
+    compact_opening: bool,
     /// A part has changed state, so the confirmation is behind us: rows
     /// not yet started read "waiting" rather than what the plan says they will do.
     live: bool,
@@ -226,6 +227,7 @@ impl ScreenRenderer {
             choosing: false,
             started: false,
             opening: Vec::new(),
+            compact_opening: false,
             live: false,
             parts: Vec::new(),
             states: BTreeMap::new(),
@@ -280,6 +282,12 @@ impl ScreenRenderer {
         match event {
             SetupEvent::Opening { lines } => {
                 self.opening = lines;
+                self.compact_opening = false;
+                Ok(())
+            }
+            SetupEvent::TerminalOpening { lines } => {
+                self.opening = lines;
+                self.compact_opening = true;
                 Ok(())
             }
             SetupEvent::Started {
@@ -447,7 +455,11 @@ impl ScreenRenderer {
         } else {
             String::new()
         };
-        view.rows = self.parts.iter().map(|part| self.row(part)).collect();
+        view.rows = if self.compact_opening && !self.live && !self.dry_run {
+            Vec::new()
+        } else {
+            self.parts.iter().map(|part| self.row(part)).collect()
+        };
         view.messages = self
             .messages
             .iter()

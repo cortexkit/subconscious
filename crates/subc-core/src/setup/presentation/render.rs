@@ -114,6 +114,7 @@ pub struct TerminalRenderer<W: Write> {
     progress_started: bool,
     opening: Vec<String>,
     opening_shown: bool,
+    compact_opening: bool,
     parts: Vec<SetupPart>,
     states: BTreeMap<Component, PartState>,
     part_logs: BTreeMap<Component, Vec<String>>,
@@ -147,6 +148,7 @@ impl<W: Write> TerminalRenderer<W> {
             progress_started: false,
             opening: Vec::new(),
             opening_shown: false,
+            compact_opening: false,
             parts: Vec::new(),
             states: BTreeMap::new(),
             part_logs: BTreeMap::new(),
@@ -231,6 +233,12 @@ impl<W: Write> TerminalRenderer<W> {
         match event {
             SetupEvent::Opening { lines } => {
                 self.opening = lines;
+                self.compact_opening = false;
+                Ok(())
+            }
+            SetupEvent::TerminalOpening { lines } => {
+                self.opening = lines;
+                self.compact_opening = true;
                 Ok(())
             }
             SetupEvent::Started {
@@ -538,6 +546,9 @@ impl<W: Write> TerminalRenderer<W> {
     }
 
     fn draw_parts(&mut self) -> io::Result<()> {
+        if self.compact_opening && !self.progress_started && !self.dry_run {
+            return Ok(());
+        }
         for part in &self.parts {
             writeln!(self.out, "{}", self.part_line(part.component))?;
             self.drawn_lines += 1;

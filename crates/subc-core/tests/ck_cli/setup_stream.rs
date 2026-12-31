@@ -459,6 +459,26 @@ fn a_fresh_setup_stream_keeps_its_original_confirmation() {
 }
 
 #[test]
+fn a_fresh_terminal_setup_keeps_its_original_confirmation() {
+    use super::vault_password::in_terminal;
+
+    let fixture = SetupFixture::fresh("setup-terminal-fresh-declined");
+    let index = serve_signed_index(|base| fresh_setup_index(base, &fixture));
+    let command = stream_command(&fixture, &index, &["setup"]);
+    let (code, shown) = in_terminal(&command, &[("Continue? [y/N]", "n\n")]);
+    assert_eq!(code, 0, "{shown}");
+    let (page, _) = shown.split_once("Continue? [y/N]").unwrap();
+    assert!(
+        page.contains("This installs CortexKit Stack") && page.contains("will install"),
+        "{page}"
+    );
+    assert!(
+        !page.contains("Still open:") && !page.contains("up to date."),
+        "{page}"
+    );
+}
+
+#[test]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn setup_use_stream_saves_the_small_choice_and_uses_it_on_the_next_bare_plan() {
     let fixture = SetupFixture::fresh("setup-use-stream");

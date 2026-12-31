@@ -454,18 +454,28 @@ async fn the_terminal_opens_with_the_administrator_points_before_asking_anything
     let command = computer.command("rule", Some(&service), &["setup", "--first-computer"]);
     let (code, shown) = in_terminal(&command, &[("Continue? [y/N]", "n\n")]);
     assert_eq!(code, 0, "{shown}");
-    let (first_page, _) = shown.split_once("Continue? [y/N]").unwrap();
     assert_eq!(
-        open_points(first_page),
-        ["- Verify it's you", "- Saved keys"]
+        confirmation_text(&shown),
+        [
+            STILL_OPEN,
+            "- Verify it's you",
+            "- Saved keys",
+            "The other 5 parts are up to date.",
+        ]
     );
-    for other in ["This installs", "Setup also"] {
-        assert!(!first_page.contains(other), "{first_page}");
-    }
     assert!(shown.contains("Nothing was changed."), "{shown}");
 }
 
 const STILL_OPEN: &str = "CortexKit is installed. Still open:";
+
+fn confirmation_text(shown: &str) -> Vec<&str> {
+    let (_, page) = shown.split_once("CortexKit setup").unwrap();
+    let (page, _) = page.split_once("Continue? [y/N]").unwrap();
+    page.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect()
+}
 
 /// The points that stand directly under the heading, before anything else.
 fn open_points(page: &str) -> Vec<&str> {
@@ -519,7 +529,15 @@ async fn another_run_in_a_terminal_asks_once_under_the_open_points() {
     assert_eq!(code, 0, "{shown}");
     assert_eq!(shown.matches("Continue").count(), 1, "{shown}");
     assert_eq!(shown.matches(STILL_OPEN).count(), 1, "{shown}");
-    assert_eq!(open_points(&shown), points, "{shown}");
+    let opening = [
+        STILL_OPEN,
+        points[0],
+        points[1],
+        "Setup will also change:",
+        "- CortexKit: will repair",
+        "The other 4 parts are up to date.",
+    ];
+    assert_eq!(confirmation_text(&shown), opening);
 
     let computer = with_open_points("setup-once-screen");
     let mut command = computer.command("rule", Some(&service), &["setup", "--first-computer"]);
@@ -539,8 +557,13 @@ async fn another_run_in_a_terminal_asks_once_under_the_open_points() {
     assert!(!asks.is_empty(), "{shown}");
     for page in &asks {
         assert!(page.contains("Continue setup?"), "{page}");
-        assert!(page.contains("Setup also repairs"), "{page}");
-        assert!(page.contains("will configure"), "{page}");
+        for line in opening {
+            assert!(page.contains(line), "{page}");
+        }
+        assert!(
+            !page.contains("already current") && !page.contains("will configure"),
+            "{page}"
+        );
     }
     for page in pages.iter().filter(|page| page.contains(STILL_OPEN)) {
         assert_eq!(open_points(page), points, "{page}");
@@ -617,9 +640,9 @@ fn the_app_question_stands_under_the_open_points() {
     assert_eq!(code, 0, "{shown}");
     let (before, after) = shown.split_once("Install the Alfonso app, too?").unwrap();
     let points = [
+        "- Alfonso isn't installed.",
         "- Verify it's you",
         "- Saved keys",
-        "- Alfonso isn't installed.",
     ];
     assert_eq!(open_points(before), points, "{shown}");
     assert!(!before.contains("Continue"), "{shown}");
@@ -628,6 +651,8 @@ fn the_app_question_stands_under_the_open_points() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_up_to_date_setup_opens_without_an_install_or_a_confirmation() {
+    use super::super::vault_password::in_terminal;
+
     let computer = Computer::with_index("setup-open-current", |_| {
         serve_signed_index(|base| setup_index(base, None))
     });
@@ -645,6 +670,15 @@ async fn an_up_to_date_setup_opens_without_an_install_or_a_confirmation() {
             .unwrap_or_default(),
     );
     assert!(events.iter().all(|line| line["kind"] != "confirm_plan"));
+    let command = computer.command("ready", Some(&service), &["setup", "--first-computer"]);
+    let (code, shown) = in_terminal(&command, &[]);
+    assert_eq!(code, 0, "{shown}");
+    assert!(
+        shown.contains("Everything is installed and up to date. Setup only checks it.")
+            && !shown.contains("Continue?")
+            && !shown.contains("The other "),
+        "{shown}"
+    );
     let output = computer
         .command(
             "ready",

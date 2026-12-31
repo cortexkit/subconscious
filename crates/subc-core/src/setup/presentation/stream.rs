@@ -975,6 +975,7 @@ impl State {
         }
         match display.unwrap_or(event) {
             SetupEvent::Opening { lines } => self.opening = lines,
+            SetupEvent::TerminalOpening { .. } => {}
             SetupEvent::Started {
                 parts,
                 total_download_bytes,

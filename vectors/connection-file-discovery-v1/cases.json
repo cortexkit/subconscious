@@ -97,7 +97,7 @@
   {
     "name": "Linux: a numbered temp folder is an ordinary one",
     "platform": "linux",
-    "env": {},
+    "env": {"TMPDIR": "/tmp/2"},
     "account": {"uid": 1000},
     "tempDir": "/tmp/2",
     "paths": ["/tmp/2/subc-1000.connection.json"]

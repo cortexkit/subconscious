@@ -67,14 +67,12 @@ pub(super) async fn models(parts: &mut impl OwnAppsParts) -> Result<Option<Model
         response => response?,
     };
     let rows = response["models"].as_array().ok_or_else(unreadable)?;
-    let marked = marked_search_embedding(rows).map(|(id, _)| id);
     let embeddings = ["qwen3-embedding-0.6b", "gte-modernbert-base"];
-    let embedding = select(
-        rows,
-        marked
-            .into_iter()
-            .chain(embeddings.into_iter().filter(|id| Some(*id) != marked)),
-    )?;
+    // Between these two, this order stands, whichever of them the engine marks.
+    let marked = marked_search_embedding(rows)
+        .map(|(id, _)| id)
+        .filter(|id| !embeddings.contains(id));
+    let embedding = select(rows, marked.into_iter().chain(embeddings))?;
     let rerank = if cfg!(target_os = "macos") {
         ["gte-reranker-modernbert-base", "qwen3-reranker-0.6b"]
     } else {

@@ -97,7 +97,7 @@ fn cpu_only_connect_downloads_just_the_embedding_and_uses_local_search() {
     write_json(
         &root.join("processor-catalog.json"),
         &json!({"models":[{
-            "id":"bekko-embedding-a25m", "default_for_task":"embed", "task":"embed",
+            "id":"bekko-embedding-a25m", "default_for_task":true, "task":"embed",
             "download_bytes":170_000_000, "install_state":"not_installed",
             "backends":[{"backend":"cpu", "runnable":true}]
         }]}),

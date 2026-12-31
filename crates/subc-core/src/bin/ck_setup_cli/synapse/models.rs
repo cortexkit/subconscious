@@ -160,7 +160,10 @@ pub(super) fn offers(catalog: &Value, macos: bool) -> Result<ModelOptions, CkErr
     let rows = catalog["models"]
         .as_array()
         .ok_or_else(|| CkError::Message("missing model catalog".into()))?;
-    let marked = marked_search_embedding(rows);
+    // For the models that this table knows, its order and its facts stand. An
+    // older engine marks one of them, too, and doesn't say who published it.
+    let marked = marked_search_embedding(rows)
+        .filter(|(id, _)| MODEL_INFO.iter().all(|info| info.id != *id));
     let mut embeddings = marked
         .map(marked_model)
         .transpose()?
@@ -168,9 +171,6 @@ pub(super) fn offers(catalog: &Value, macos: bool) -> Result<ModelOptions, CkErr
         .collect::<Vec<_>>();
     let mut rerankers = Vec::new();
     for info in MODEL_INFO {
-        if marked.is_some_and(|(id, _)| id == info.id) {
-            continue;
-        }
         if let Some(model) = runnable_model(rows, info)? {
             if [QWEN_EMBEDDING, GTE_EMBEDDING].contains(&model.id.as_str()) {
                 embeddings.push(model);

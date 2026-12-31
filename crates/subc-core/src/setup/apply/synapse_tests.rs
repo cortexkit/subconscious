@@ -139,6 +139,15 @@ fn synapse_backend_processor_only_keeps_the_engine_and_a_graphics_card_still_wor
             "1.0.0"
         ));
     }
+    // What the engine really answers on a server without a graphics card.
+    let root = ScratchDir::new("setup-synapse-processor-recorded");
+    let mut backend = backend_with_probe(
+        &root,
+        0,
+        include_str!("../../../tests/fixtures/processor-search-v1/check-backend.json"),
+    );
+    apply(&mut backend, false);
+    assert_eq!(backend.synapse_backend_check(), ProcessorOnly);
     let root = ScratchDir::new("setup-synapse-processor-and-experimental");
     let mut backend = backend_with_probe(
         &root,

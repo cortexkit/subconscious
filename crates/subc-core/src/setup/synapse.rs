@@ -5,11 +5,13 @@ use super::{components, inventory::Inventory, presentation};
 pub(super) mod cuda_bundle;
 pub(super) mod nvidia_driver;
 
-/// A runnable embedding explicitly recommended by the engine's model catalog.
+/// The runnable embedding that the engine's `models.catalog` marks as its own
+/// choice for this computer. (`models.list` has the task's name in the same field.)
 #[doc(hidden)]
 pub fn marked_search_embedding(rows: &[serde_json::Value]) -> Option<(&str, &serde_json::Value)> {
     rows.iter().find_map(|row| {
-        if row["default_for_task"] != "embed"
+        if row["default_for_task"] != true
+            || row["task"] != "embed"
             || !row["backends"]
                 .as_array()?
                 .iter()

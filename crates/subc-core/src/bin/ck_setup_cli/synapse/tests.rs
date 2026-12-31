@@ -67,7 +67,7 @@ fn marked_embedding() -> Value {
     json!({
         "id": BEKKO,
         "task": "embed",
-        "default_for_task": "embed",
+        "default_for_task": true,
         "name": "Bekko Embedding A25M",
         "publisher": "Bekko",
         "languages": ["af", "ar", "az", "be", "bg", "bn", "ca", "cs", "cy", "da", "de",
@@ -108,16 +108,49 @@ fn model_catalog_offers_only_the_marked_embedding_on_a_processor() {
     assert!(missing_model(&options).is_none());
 }
 
+/// What Local AI Engine 0.1.0-alpha.10 answers on a server without a graphics card.
+#[test]
+fn model_catalog_of_a_computer_without_a_card_offers_the_engines_own_choice() {
+    let recorded: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/processor-search-v1/models-catalog.json"
+    ))
+    .unwrap();
+    let mut catalog = recorded["response"]["result"].clone();
+    // It was recorded after the download.
+    assert!(matches!(
+        models::offers(&catalog, false).unwrap(),
+        ModelOptions::Installed
+    ));
+    catalog["models"][0]["install_state"] = json!("not_installed");
+    let offers = available(&catalog, false);
+    assert_eq!(offers.len(), 1);
+    assert_eq!(pair(&offers[0]), (BEKKO, None));
+    let choice = offers[0].choice();
+    assert_eq!(choice.bytes, 171_363_826);
+    assert!(
+        choice
+            .models
+            .contains("Bekko Embedding A25M (50 languages)")
+            && choice.models.contains("published by hotchpotch"),
+        "{}",
+        choice.models
+    );
+}
+
 #[test]
 fn model_catalog_keeps_installed_embeddings_and_ignores_ineligible_marks() {
     let mut catalog = catalog("not_installed", true, true);
+    let recommended = |catalog: &Value| available(catalog, false)[0].embedding.id.clone();
+    // Among the models that Setup knows, its own order wins, and a mark needs no publisher.
+    catalog["models"][2]["default_for_task"] = json!(true);
+    catalog["models"][3]["default_for_task"] = json!(true);
+    assert_eq!(recommended(&catalog), QWEN_EMBEDDING);
+    // The engine marks one model per task.
+    catalog["models"][2]["default_for_task"] = json!(false);
     catalog["models"]
         .as_array_mut()
         .unwrap()
         .push(marked_embedding());
-    // The engine can also mark a reranker, but the platform's order still wins.
-    catalog["models"][3]["default_for_task"] = json!("rerank");
-    let recommended = |catalog: &Value| available(catalog, false)[0].embedding.id.clone();
     let marked = &mut catalog["models"][4];
     marked.as_object_mut().unwrap().remove("languages");
     assert_eq!(
@@ -133,6 +166,9 @@ fn model_catalog_keeps_installed_embeddings_and_ignores_ineligible_marks() {
     catalog["models"][4]["backends"][0]["runnable"] = json!(false);
     assert_eq!(recommended(&catalog), QWEN_EMBEDDING);
     catalog["models"][4]["backends"][0]["runnable"] = json!(true);
+    catalog["models"][4]["task"] = json!("rerank");
+    assert_eq!(recommended(&catalog), QWEN_EMBEDDING);
+    catalog["models"][4]["task"] = json!("embed");
     for bad in ["bekko; echo bad".into(), "BEKKO".into(), "a".repeat(101)] {
         catalog["models"][4]["id"] = json!(bad);
         assert_eq!(recommended(&catalog), QWEN_EMBEDDING);

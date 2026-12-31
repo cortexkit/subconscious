@@ -1209,6 +1209,10 @@ async fn run_setup(
     let mut recovered_before_join = false;
     let replaced = backend.vault_replaced();
     let data_existed = backend.vault_data_existed();
+    backend.allow_desktop_placement_prompt(
+        !ckni && (stream.is_some() || (stdin_terminal && stdout_terminal)),
+        request.optional_components == [setup::Component::AlfonsoDesktop] && !request.choose,
+    );
     if let Err(error) = backend.apply_plan_with_vault_ready(&plan, request, || {
         if !questions.recovery_key {
             return Ok(());
@@ -1262,6 +1266,9 @@ async fn run_setup(
     if let Some(stream) = stream {
         stream.set_installed_app(backend.installed_app());
     }
+    let app_opening_hint = !request.uninstall
+        && backend.app_placed()
+        && !(stream.is_some() && backend.installed_app().is_some());
     app.note_answer(&mut backend);
     let synapse = (has_synapse
         && !backend.part_install_failed(setup::Component::Synapse)
@@ -1345,6 +1352,15 @@ async fn run_setup(
         sign_in: computer == Some(setup::SetupComputer::Additional),
     };
     app_offer::say_what_is_missing(session, connection, request, &app, told).await;
+    if app_opening_hint {
+        presentation::notice(if cfg!(target_os = "macos") {
+            "Alfonso is in your Applications folder. Open it there, or run ck app open alfonso-desktop."
+        } else if cfg!(windows) {
+            "Open Alfonso from the Start menu."
+        } else {
+            "Open Alfonso from your applications menu."
+        });
+    }
     setup::report_engine_omission(&observed, request);
     newer_parts::say_if_newer(release_recheck).await;
     if well && !ckni {

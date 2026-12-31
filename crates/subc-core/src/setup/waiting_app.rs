@@ -33,7 +33,10 @@ mod running;
 mod tests;
 
 pub use helper::{start_helper, wait_and_place};
-pub use place::{place_after_upgrade, place_after_upgrade_for_run, place_now, tell_service_after};
+pub use place::{
+    place_after_upgrade, place_after_upgrade_for_run, place_after_upgrade_with_prompt, place_now,
+    place_now_with_prompt, tell_service_after,
+};
 pub(super) use place::{place_first, place_first_for_upgrade};
 pub(crate) use remove::{kept_after, remove_alone, undo_update, waiting_version, Removal, UndoApp};
 pub use running::app_is_running;
@@ -219,7 +222,7 @@ pub fn current_result(root: &Path) -> Option<serde_json::Value> {
     let why = match InstallHold::held_by_another(&root.join("installer-manifest.json")) {
         Some(true) => Some(StillWaiting::Placing),
         Some(false) => Some(StillWaiting::Busy),
-        None => super::desktop::Place::from_env()
+        None => super::desktop::Place::installed_at(&root.join("installer-manifest.json"))
             .ok()
             .and_then(|place| running::in_the_way(&place)),
     };

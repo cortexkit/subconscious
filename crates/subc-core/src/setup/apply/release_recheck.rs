@@ -29,7 +29,7 @@ impl SetupBackend {
                 }
                 let entry = index.components.get(component.label())?;
                 let (program, path) = if component == Component::AlfonsoDesktop {
-                    let place = crate::setup::desktop::Place::from_env().ok()?;
+                    let place = crate::setup::desktop::Place::installed(&self.inventory).ok()?;
                     (component.label(), place.app)
                 } else {
                     let program = *components::component_release_binaries_for_target(

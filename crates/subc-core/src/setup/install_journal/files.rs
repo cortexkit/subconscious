@@ -857,7 +857,7 @@ pub(super) fn discard_with(
                     }
                 }
                 Some("previous" | "next" | "undone")
-                    if matches!(step.action, Action::Bundle(_) | Action::Directory(_))
+                    if step.action.stages_directory()
                         && kind.is_dir()
                         && metadata(&path)
                             .map_err(|error| CleanupRefusal::at(&path, error))?

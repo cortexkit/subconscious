@@ -57,13 +57,14 @@ pub(super) async fn run(
         args.push("--reopen".into());
     }
     args.push(HELPER.into());
+    let may_ask = std::io::IsTerminal::is_terminal(&std::io::stdin());
     let outcome = blocking(move || {
         // The answer is one line, so what the installer says on its way goes to
         // stderr.
         setup::with_upgrade_output(true, || match helper {
             Some(token) => waiting_app::wait_and_place(&token),
             None if wait => waiting_app::start_helper(&ck, &args),
-            None => waiting_app::place_now(),
+            None => waiting_app::place_now_with_prompt(may_ask),
         })
     })
     .await?;

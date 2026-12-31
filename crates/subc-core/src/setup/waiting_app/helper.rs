@@ -103,8 +103,10 @@ fn wait_within(limit: Duration) -> Outcome {
         let last = Instant::now() >= deadline;
         // Look before taking the install lock, so that the waiting blocks
         // nobody.
-        let blocked =
-            !last && Place::from_env().is_ok_and(|place| running::in_the_way(&place).is_some());
+        let blocked = !last
+            && crate::setup::data_directory()
+                .and_then(|root| Place::installed_at(&root.join("installer-manifest.json")))
+                .is_ok_and(|place| running::in_the_way(&place).is_some());
         if !blocked {
             let outcome = place::place_now();
             if last || !matches!(outcome, Outcome::Waiting(..)) {

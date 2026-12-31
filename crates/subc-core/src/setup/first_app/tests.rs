@@ -387,7 +387,7 @@ impl Installed {
     /// An install as a first setup leaves it, in the folders this process uses.
     fn new() -> Self {
         let root = crate::setup::data_directory().unwrap();
-        let place = Place::from_env().unwrap();
+        let place = Place::placement_default().unwrap();
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(place.folder());
         file_modes::ensure_private_parents(root.parent().unwrap()).unwrap();
@@ -476,6 +476,7 @@ fn first_app_continue_checks_everything_before_it_opens() {
             ])
             .env(CHILD, "1")
             .env("HOME", home.join("home"))
+            .env("CK_TEST_MACOS_APPLICATIONS", home.join("home/Applications"))
             .env("USERPROFILE", home.join("home"))
             .env("LOCALAPPDATA", home.join("local"))
             .env("APPDATA", home.join("roaming"))

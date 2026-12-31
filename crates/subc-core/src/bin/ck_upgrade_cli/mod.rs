@@ -972,6 +972,7 @@ async fn apply_command(
         approved,
         look_before_vault,
     } = applying;
+    let may_ask_for_app = approved.is_none() && std::io::IsTerminal::is_terminal(&std::io::stdin());
     let out = out(options);
     if let (Some(run), Some(approved)) = (run, approved) {
         // Nobody is there to enter the password.
@@ -1136,7 +1137,7 @@ async fn apply_command(
         setup::SystemUpgradeBackend::publish_without_upgrade_for_run(&index, run)
             .map_err(CkError::rejected)?;
         let app = setup::with_upgrade_output(json, || {
-            setup::waiting_app::place_after_upgrade_for_run(run)
+            setup::waiting_app::place_after_upgrade_with_prompt(run, may_ask_for_app)
         });
         let ready = setup::waiting_app::ready_notice();
         if ready.is_none() {
@@ -1327,6 +1328,7 @@ async fn apply_command(
         backup_plan
     };
     let mut refreshed = setup::upgrade_chrome::Refreshed::default();
+    let mut placed_app = None;
     let (execution, backend) = match downloads {
         Err(failure) => (
             setup::BackupExecution {
@@ -1372,6 +1374,15 @@ async fn apply_command(
                         };
                         if published.is_ok() {
                             backend.finish_menu_upgrade(&plan, &result);
+                            if cfg!(target_os = "macos") && result.is_ok() {
+                                // The move and the manifest must be part of the
+                                // same undo as the other files in this update.
+                                placed_app =
+                                    Some(setup::waiting_app::place_after_upgrade_with_prompt(
+                                        run,
+                                        may_ask_for_app,
+                                    ));
+                            }
                         }
                         (published.map(|()| result), backend)
                     },
@@ -1467,9 +1478,11 @@ async fn apply_command(
             if let Some(sentence) = report.app_needs_newer_system() {
                 out.line(sentence);
             }
-            if let Some(app) =
-                setup::with_upgrade_output(json, setup::waiting_app::place_after_upgrade)
-            {
+            if let Some(app) = placed_app.unwrap_or_else(|| {
+                setup::with_upgrade_output(json, || {
+                    setup::waiting_app::place_after_upgrade_with_prompt(None, may_ask_for_app)
+                })
+            }) {
                 out.line(app);
             }
             if let Some(waits) = backend.approve_settings_lines() {

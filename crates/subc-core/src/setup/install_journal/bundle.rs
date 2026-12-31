@@ -281,7 +281,7 @@ pub(in crate::setup) fn undo(
     exchange(retained, &step.target)
 }
 
-fn exchange(from: &Path, to: &Path) -> Result<(), String> {
+pub(super) fn exchange(from: &Path, to: &Path) -> Result<(), String> {
     daemon_bundle::exchange(from, to).map_err(|detail| error(to, detail))?;
     sync_parent(to)?;
     sync_parent(from)
@@ -361,7 +361,7 @@ fn hash_tree(root: &Path, path: &Path, digest: &mut Sha256) -> Result<(), String
     Ok(())
 }
 
-fn sync_tree(path: &Path) -> Result<(), String> {
+pub(super) fn sync_tree(path: &Path) -> Result<(), String> {
     let info = fs::symlink_metadata(path).map_err(|detail| error(path, detail))?;
     if info.file_type().is_symlink() {
         return Ok(());

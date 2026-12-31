@@ -616,6 +616,10 @@ impl Windows {
             }
             message.push_str(line);
         };
+        #[cfg(target_os = "macos")]
+        for notice in placement::remove_empty_desktop_folders(&current) {
+            append_message(&notice);
+        }
         #[cfg(target_os = "linux")]
         if let Some((path, before)) = menu {
             if let Some(notice) = crate::setup::menu_lifecycle::restart_after_quit(&path, before) {

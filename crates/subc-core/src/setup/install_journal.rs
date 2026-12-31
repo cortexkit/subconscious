@@ -29,6 +29,12 @@ pub(super) struct Step {
 pub(super) enum Action {
     File(FileStep),
     Bundle(FileStep),
+    #[cfg(target_os = "macos")]
+    DesktopBundle {
+        file: FileStep,
+        moved_from: Option<PathBuf>,
+        new_folder: bool,
+    },
     Directory(FileStep),
     Symlink(FileStep),
     /// The program of a module at `bin/<program>`, where a plain file and the
@@ -558,6 +564,8 @@ impl Step {
 impl Action {
     pub fn file(&self) -> Option<&FileStep> {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::DesktopBundle { file, .. } => Some(file),
             Self::File(file)
             | Self::Bundle(file)
             | Self::Directory(file)
@@ -567,6 +575,14 @@ impl Action {
             | Self::Bootstrap { file, .. } => Some(file),
             _ => None,
         }
+    }
+
+    fn stages_directory(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if matches!(self, Self::DesktopBundle { .. }) {
+            return true;
+        }
+        matches!(self, Self::Bundle(_) | Self::Directory(_))
     }
 }
 
@@ -772,6 +788,25 @@ impl Journal {
 
     pub(super) fn prepare_bootstrap(&mut self, step: Step) -> Result<usize, BootstrapError> {
         crate::window::upgrade_recording::record(|recording| match &step.action {
+            #[cfg(target_os = "macos")]
+            Action::DesktopBundle {
+                file, moved_from, ..
+            } => {
+                if let Some(old) = moved_from {
+                    let digest = bundle::tree_digest(old)?;
+                    recording.prepare_file(self.id(), old, digest.as_deref(), None, true)?;
+                }
+                recording.prepare_file(
+                    self.id(),
+                    &step.target,
+                    moved_from
+                        .is_none()
+                        .then_some(file.before.as_deref())
+                        .flatten(),
+                    file.after.as_deref(),
+                    true,
+                )
+            }
             Action::File(file) | Action::Bundle(file) => recording.prepare_file(
                 self.id(),
                 &step.target,
@@ -847,10 +882,19 @@ impl Journal {
 
     /// Whether a step changes something in `folder`.
     pub(super) fn touches(&self, folder: &Path) -> bool {
-        self.state
-            .steps
-            .iter()
-            .any(|step| step.target.starts_with(folder))
+        self.state.steps.iter().any(|step| {
+            #[cfg(target_os = "macos")]
+            if let Action::DesktopBundle {
+                moved_from: Some(from),
+                ..
+            } = &step.action
+            {
+                if from.starts_with(folder) {
+                    return true;
+                }
+            }
+            step.target.starts_with(folder)
+        })
     }
 
     pub fn next_index(&self) -> usize {
@@ -1381,6 +1425,8 @@ impl Journal {
                     identity,
                 )?);
             }
+            #[cfg(target_os = "macos")]
+            desktop_bundle::cleanup_folder(&self.state.steps[index], outcome);
         }
         let mut recording_update = false;
         if let Some(id) = self.state.id.as_deref() {
@@ -1674,6 +1720,8 @@ pub(super) mod activation;
 pub(super) mod bootstrap;
 #[cfg(unix)]
 pub(crate) mod bundle;
+#[cfg(target_os = "macos")]
+pub(in crate::setup) mod desktop_bundle;
 pub(super) mod directory;
 pub(super) mod files;
 pub(crate) use files::{move_install_image, moves_mapped_image};

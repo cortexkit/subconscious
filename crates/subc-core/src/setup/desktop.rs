@@ -1,6 +1,6 @@
 //! Journaled placement of the Alfonso app, the programs beside it and its menu entry.
 //!
-//! macOS keeps one signed bundle, `~/Applications/Alfonso.app`. Windows keeps
+//! macOS keeps one signed bundle, normally in `/Applications`. Windows keeps
 //! three programs in `%LOCALAPPDATA%\Programs\Alfonso` and a Start menu entry.
 //! Linux keeps the app and its helpers in the data folder and a desktop entry.
 
@@ -28,6 +28,10 @@ use super::{
 
 #[cfg(unix)]
 mod bundle;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(super) use macos::forget_decline;
 #[cfg(target_os = "linux")]
 mod icon;
 #[cfg(test)]
@@ -149,6 +153,7 @@ impl EntryForm {
 }
 
 /// The fixed places setup uses for the app on this computer.
+#[derive(Clone)]
 pub(super) struct Place {
     /// The main program. The install manifest records the app under this path.
     pub(super) app: PathBuf,
@@ -180,8 +185,47 @@ pub(super) fn is_program(target: AlphaTarget, name: &str) -> bool {
 }
 
 impl Place {
+    /// Where this account's receipt says the app is, even if the app is missing.
+    pub(super) fn installed(_inventory: &Inventory) -> Result<Self, String> {
+        let place = Self::placement_default()?;
+        #[cfg(target_os = "macos")]
+        return Ok(Self::installed_between(
+            _inventory,
+            place,
+            Self::home_placement,
+        ));
+        #[cfg(not(target_os = "macos"))]
+        Ok(place)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn installed_between(
+        inventory: &Inventory,
+        system: Self,
+        home: impl FnOnce() -> Result<Self, String>,
+    ) -> Self {
+        if owns_binary(inventory, &system.app) {
+            return system;
+        }
+        match home() {
+            Ok(home) if owns_binary(inventory, &home.app) => home,
+            _ => system,
+        }
+    }
+
+    /// Find the installed path without disturbing an install lock.
+    pub(super) fn installed_at(_manifest: &Path) -> Result<Self, String> {
+        #[cfg(target_os = "macos")]
+        return Self::installed(&Inventory::load_snapshot(
+            _manifest,
+            &super::model::PlatformObservation::current().to_string(),
+        )?);
+        #[cfg(not(target_os = "macos"))]
+        Self::placement_default()
+    }
+
     #[cfg(target_os = "linux")]
-    pub(super) fn from_env() -> Result<Self, String> {
+    pub(super) fn placement_default() -> Result<Self, String> {
         let paths = cortexkit_release_index::linux::LinuxPaths::from_env()
             .map_err(|error| error.to_string())?;
         Ok(Self {
@@ -196,15 +240,30 @@ impl Place {
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) fn from_env() -> Result<Self, String> {
-        let applications = super::user_home()?.join("Applications");
-        Ok(Self {
-            app: super::app_bundle::AppBundle::Desktop.archive_executable(&applications),
-        })
+    pub(super) fn placement_default() -> Result<Self, String> {
+        #[cfg(feature = "test-support")]
+        if let Some(path) = std::env::var_os("CK_TEST_MACOS_APPLICATIONS") {
+            return Ok(Self::at_applications(Path::new(&path)));
+        }
+        Ok(Self::at_applications(Path::new("/Applications")))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn home_placement() -> Result<Self, String> {
+        Ok(Self::at_applications(
+            &super::user_home()?.join("Applications"),
+        ))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn at_applications(path: &Path) -> Self {
+        Self {
+            app: super::app_bundle::AppBundle::Desktop.archive_executable(path),
+        }
     }
 
     #[cfg(windows)]
-    pub(super) fn from_env() -> Result<Self, String> {
+    pub(super) fn placement_default() -> Result<Self, String> {
         let folder = |name: &str| {
             std::env::var_os(name)
                 .map(PathBuf::from)
@@ -280,7 +339,7 @@ impl Place {
     #[cfg(windows)]
     fn entry_contents(&self, form: EntryForm, icon: bool) -> Result<Vec<u8>, String> {
         // The variable keeps the shortcut plain ASCII whatever the person's
-        // user name is. It names the same folder as `from_env`.
+        // user name is. It names the same folder as `placement_default`.
         Ok(shortcut::to_program(
             r"%LOCALAPPDATA%\Programs\Alfonso",
             HELPERS[0].name,
@@ -342,9 +401,15 @@ impl Place {
         &self,
         inventory: Option<&Inventory>,
     ) -> Result<Option<PathBuf>, String> {
+        #[cfg(target_os = "macos")]
+        return macos::occupied(self, inventory);
+        #[cfg(not(target_os = "macos"))]
+        self.occupied_programs(inventory)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn occupied_programs(&self, inventory: Option<&Inventory>) -> Result<Option<PathBuf>, String> {
         if !inventory.is_some_and(|inventory| owns_binary(inventory, &self.app)) {
-            #[cfg(target_os = "macos")]
-            let paths = [self.bundle().to_owned()];
             #[cfg(windows)]
             let paths = [self.folder().to_owned()];
             #[cfg(target_os = "linux")]
@@ -355,7 +420,6 @@ impl Place {
                 }
             }
         }
-        #[cfg(not(target_os = "macos"))]
         if !inventory.is_some_and(|inventory| inventory.owns_path(LAUNCHER_KIND, &self.entry))
             && in_the_way(&self.entry)?
         {
@@ -419,17 +483,31 @@ impl Place {
         source: &mut ReleaseArtifactSource,
         inventory: &mut Inventory,
         fetched: &FetchedCandidate,
-    ) -> Result<(), String> {
+        may_ask: bool,
+        retry: bool,
+    ) -> Result<Self, String> {
         let staged = super::app_bundle::AppBundle::Desktop
             .containing_bundle(&fetched.candidate)
             .ok_or("the download did not contain Alfonso.app")?;
         bundle::check_layout(staged)?;
-        super::install_journal::bundle::place(
-            transaction(inventory)?.journal(),
-            self.bundle(),
+        let placement = macos::destination(self, inventory, &mut source.runner, may_ask, retry)?;
+        let journal = transaction(inventory)?.journal();
+        if placement.retire_home {
+            // The old folder cannot be renamed on top of the one made by the
+            // administrator. Keep the old app in the journal until commit.
+            super::install_journal::bundle::remove(journal, self.bundle(), &mut source.runner)?;
+        }
+        super::install_journal::desktop_bundle::place(
+            journal,
+            placement.place.bundle(),
+            placement.move_folder.then(|| self.bundle()),
             staged,
             &mut source.runner,
-        )
+        )?;
+        if placement.place.app == Self::placement_default()?.app {
+            macos::forget_decline(inventory);
+        }
+        Ok(placement.place)
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -438,7 +516,9 @@ impl Place {
         _source: &mut ReleaseArtifactSource,
         inventory: &mut Inventory,
         fetched: &FetchedCandidate,
-    ) -> Result<(), String> {
+        _may_ask: bool,
+        _retry: bool,
+    ) -> Result<Self, String> {
         let app = &self.app;
         let adopts = files::digest(app)?.is_some() && !owns_binary(inventory, app);
         if !adopts {
@@ -446,7 +526,8 @@ impl Place {
         } else if files::digest(&fetched.candidate)? != files::digest(app)? {
             return Err(super::text::unowned_binary_refusal(app));
         }
-        place_helpers(inventory, app, &fetched.candidate)
+        place_helpers(inventory, app, &fetched.candidate)?;
+        Ok(self.clone())
     }
 }
 
@@ -480,7 +561,7 @@ fn in_the_way(path: &Path) -> Result<bool, String> {
 /// The sentence that stops a first install when an Alfonso from elsewhere is
 /// where setup would put the app, read before anything on the computer changes.
 pub(super) fn first_install_refusal() -> Result<Option<String>, String> {
-    Ok(Place::from_env()?
+    Ok(Place::placement_default()?
         .occupied(None)?
         .map(|path| super::text::unowned_binary_refusal_with_text(&path, true)))
 }
@@ -559,6 +640,22 @@ pub(super) fn managed(place: &Place, inventory: &Inventory) -> Result<Managed, S
     })
 }
 
+/// A genuine system copy owned by this account can be adopted even if an old
+/// receipt no longer points at it. `installed` itself reads only the receipt.
+pub(super) fn update_place(inventory: &Inventory) -> Result<(Place, Managed), String> {
+    #[cfg(target_os = "macos")]
+    let (place, adopt) =
+        macos::current_for_install(inventory, &mut super::runtime::SystemCommandRunner)?;
+    #[cfg(not(target_os = "macos"))]
+    let (place, adopt) = (Place::installed(inventory)?, false);
+    let state = if adopt {
+        Managed::Yes
+    } else {
+        managed(&place, inventory)?
+    };
+    Ok((place, state))
+}
+
 fn owns_binary(inventory: &Inventory, path: &Path) -> bool {
     OWNED_BINARY_KINDS
         .iter()
@@ -582,7 +679,10 @@ pub(super) enum Installed {
     Kept(Option<&'static str>),
     /// The app is good enough or was just placed. The download is there if the
     /// app was placed from it, or if `want` asks for it.
-    InPlace(Option<FetchedCandidate>),
+    InPlace {
+        download: Option<FetchedCandidate>,
+        changed: bool,
+    },
     /// An intact app of another release stays, because it may be open. The
     /// download of the listed version is there unless that version already
     /// waits.
@@ -597,12 +697,21 @@ pub(super) fn install(
     source: &mut ReleaseArtifactSource,
     inventory: &mut Inventory,
     want: Want,
+    may_ask: bool,
+    retry: bool,
 ) -> Result<Installed, String> {
-    let place = Place::from_env()?;
+    #[cfg(target_os = "macos")]
+    let (mut place, adopt) = macos::current_for_install(inventory, &mut source.runner)?;
+    #[cfg(not(target_os = "macos"))]
+    let (mut place, adopt) = (Place::installed(inventory)?, false);
     let component = Component::AlfonsoDesktop;
     let platform = source.target();
     let intact = place.is_intact(inventory)?;
     let mut kept = intact;
+    #[cfg(target_os = "macos")]
+    let move_home = retry && place.app != Place::placement_default()?.app;
+    #[cfg(not(target_os = "macos"))]
+    let move_home = false;
     #[cfg(any(windows, target_os = "linux"))]
     let mut companion_limit = None;
     #[cfg(not(any(windows, target_os = "linux")))]
@@ -673,7 +782,7 @@ pub(super) fn install(
         }
     }
     let mut placed = None;
-    if !kept {
+    if !kept || move_home {
         listed_program(source.loaded_index()?, platform)?;
         // Linux adopts an app whose bytes are the release's.
         if !cfg!(target_os = "linux") {
@@ -706,6 +815,8 @@ pub(super) fn install(
             return Ok(Installed::NeedsNewerSystem(sentence, cause));
         }
         let lock = if intact
+            || adopt
+            || move_home
             || (cfg!(any(windows, target_os = "linux"))
                 && want == Want::Intact
                 && place.app.is_file())
@@ -723,9 +834,10 @@ pub(super) fn install(
         if let Some(lock) = lock {
             transaction(inventory)?.hold_app(lock);
         }
-        place.put(source, inventory, &fetched)?;
+        place = place.put(source, inventory, &fetched, may_ask, retry)?;
         record(&place, source, inventory, &fetched)?;
         placed = Some(fetched);
+        kept = false;
     } else if want == Want::ListedAndDownload {
         placed = Some(source.take_candidate(component, APP_ID)?);
     }
@@ -748,7 +860,10 @@ pub(super) fn install(
     Ok(if kept && want == Want::Intact {
         Installed::Kept(companion_limit)
     } else {
-        Installed::InPlace(placed)
+        Installed::InPlace {
+            download: placed,
+            changed: !kept,
+        }
     })
 }
 
@@ -783,6 +898,12 @@ fn record(
     // receipt with the digests of the image that was actually restored.
     for kind in OWNED_BINARY_KINDS {
         inventory.remove_owned_path(kind, app);
+        #[cfg(target_os = "macos")]
+        for old in [Place::home_placement()?, Place::placement_default()?] {
+            if old.app != *app {
+                inventory.remove_owned_path(kind, &old.app);
+            }
+        }
     }
     components::record_placement(
         component,
@@ -816,16 +937,17 @@ pub(super) fn replace(
     source: &mut ReleaseArtifactSource,
     inventory: &mut Inventory,
     fetched: &FetchedCandidate,
+    may_ask: bool,
 ) -> Result<(), String> {
     let platform = source.target();
     listed_program(source.loaded_index()?, platform)?;
-    place.put(source, inventory, fetched)?;
+    let place = place.put(source, inventory, fetched, may_ask, false)?;
     #[cfg(feature = "test-support")]
     super::install_journal::crash_hook("app-swapped");
-    record(place, source, inventory, fetched)?;
+    record(&place, source, inventory, fetched)?;
     verify_digest(&place.app, source.loaded_index()?, platform)?;
     #[cfg(not(target_os = "macos"))]
-    place_menu(place, inventory, Some(&fetched.candidate))?;
+    place_menu(&place, inventory, Some(&fetched.candidate))?;
     transaction(inventory)?.finish_desktop();
     Ok(())
 }
@@ -1098,7 +1220,7 @@ fn remove_icon(icon: &Path, inventory: &mut Inventory) -> Result<bool, String> {
 
 #[cfg(not(target_os = "macos"))]
 pub(super) fn prune_removed_icon_parent(path: &Path) {
-    if Place::from_env().is_ok_and(|place| {
+    if Place::placement_default().is_ok_and(|place| {
         #[cfg(target_os = "linux")]
         if place.theme_icon() == path {
             return true;
@@ -1111,7 +1233,8 @@ pub(super) fn prune_removed_icon_parent(path: &Path) {
 
 #[cfg(target_os = "linux")]
 pub(super) fn finish_theme_icon(path: &Path, prune: bool) {
-    if icon::is_theme_icon(path) && Place::from_env().is_ok_and(|place| place.theme_icon() == path)
+    if icon::is_theme_icon(path)
+        && Place::placement_default().is_ok_and(|place| place.theme_icon() == path)
     {
         if prune {
             icon::prune_theme_parents(path);

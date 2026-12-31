@@ -80,6 +80,8 @@ pub struct SetupBackend {
     /// The download of an app placed in a first install, until its own
     /// transaction has committed.
     placed_app: Option<components::FetchedCandidate>,
+    app_placed: bool,
+    desktop_placement: (bool, bool),
     installed_app: Option<super::first_app::InstalledApp>,
     /// Why an app of another release was left as it is, and the download of the
     /// listed version, until a transaction of its own has kept that.
@@ -506,6 +508,7 @@ impl SetupBackend {
         };
         // Loads during recovery share this process's lock instead of waiting
         // on it. The inventory then keeps it held through planning.
+        let mut app_placed = false;
         let inventory = if preview {
             match super::install_journal::Journal::status(&manifest)? {
                 Some(super::install_journal::Status::Open)
@@ -568,7 +571,7 @@ impl SetupBackend {
                 super::first_app::discard(root);
             }
             if !checking_installed {
-                super::waiting_app::place_first(root);
+                app_placed = super::waiting_app::place_first(root);
             }
             let current = Inventory::read(manifest.clone(), &platform_label)?;
             super::install_journal::bootstrap::refuse_legacy(&manifest, &current)?;
@@ -614,6 +617,8 @@ impl SetupBackend {
             kept_vault_key_notice: None,
             active_part: None,
             placed_app: None,
+            app_placed,
+            desktop_placement: (false, false),
             installed_app: None,
             left_app: None,
             app_needs_newer_system: None,
@@ -665,6 +670,16 @@ impl SetupBackend {
     #[doc(hidden)]
     pub fn installed_app(&self) -> Option<&super::first_app::InstalledApp> {
         self.installed_app.as_ref()
+    }
+
+    #[doc(hidden)]
+    pub fn allow_desktop_placement_prompt(&mut self, may_ask: bool, retry: bool) {
+        self.desktop_placement = (may_ask, retry);
+    }
+
+    #[doc(hidden)]
+    pub fn app_placed(&self) -> bool {
+        self.app_placed && !self.part_install_failed(Component::AlfonsoDesktop)
     }
 
     /// Use the caller's authenticated client for previews, without spawning a
@@ -2693,7 +2708,14 @@ impl SetupBackend {
             (true, Some(_)) => Want::Listed,
             (true, None) => Want::ListedAndDownload,
         };
-        match desktop::install(&mut self.artifacts, &mut self.inventory, want)? {
+        let (may_ask, retry) = self.desktop_placement;
+        match desktop::install(
+            &mut self.artifacts,
+            &mut self.inventory,
+            want,
+            may_ask,
+            retry,
+        )? {
             Installed::Kept(damaged_companion) => {
                 self.component_steps
                     .entry(Component::AlfonsoDesktop)
@@ -2706,10 +2728,14 @@ impl SetupBackend {
                     ));
                 }
             }
-            Installed::InPlace(None) => self.installed_app = kept,
-            Installed::InPlace(placed) => {
-                if want != Want::Intact || self.artifacts.expected_bootstrap_archive().is_some() {
-                    self.placed_app = placed;
+            Installed::InPlace { download, changed } => {
+                self.app_placed |= changed;
+                if download.is_none() {
+                    self.installed_app = kept;
+                } else if want != Want::Intact
+                    || self.artifacts.expected_bootstrap_archive().is_some()
+                {
+                    self.placed_app = download;
                 }
             }
             Installed::Left(download, why) => self.left_app = Some((download, why)),
@@ -4483,6 +4509,8 @@ mod tests {
             kept_vault_key_notice: None,
             active_part: None,
             placed_app: None,
+            app_placed: false,
+            desktop_placement: (false, false),
             installed_app: None,
             left_app: None,
             app_needs_newer_system: None,
@@ -4614,6 +4642,8 @@ mod adoption_tests {
             kept_vault_key_notice: None,
             active_part: None,
             placed_app: None,
+            app_placed: false,
+            desktop_placement: (false, false),
             installed_app: None,
             left_app: None,
             app_needs_newer_system: None,
@@ -4702,6 +4732,8 @@ mod adoption_tests {
             kept_vault_key_notice: None,
             active_part: None,
             placed_app: None,
+            app_placed: false,
+            desktop_placement: (false, false),
             installed_app: None,
             left_app: None,
             app_needs_newer_system: None,

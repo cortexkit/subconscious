@@ -1278,7 +1278,7 @@ pub fn component_binary_paths(component: Component, binary_home: &Path) -> Vec<s
 
 pub(super) fn desired_binary_path(binary_home: &Path, binary: &str) -> PathBuf {
     if binary == Component::AlfonsoDesktop.label() {
-        if let Ok(place) = super::desktop::Place::from_env() {
+        if let Ok(place) = super::desktop::Place::placement_default() {
             return place.app;
         }
     }
@@ -1344,7 +1344,14 @@ pub(super) fn desired_binary_is_owned(
     binary: &str,
     inventory: &Inventory,
 ) -> bool {
-    let path = desired_binary_path(binary_home, binary);
+    let path = if binary == Component::AlfonsoDesktop.label() {
+        let Ok(place) = super::desktop::Place::installed(inventory) else {
+            return false;
+        };
+        place.app
+    } else {
+        desired_binary_path(binary_home, binary)
+    };
     path.is_file()
         && OWNED_BINARY_KINDS
             .iter()
@@ -1493,7 +1500,7 @@ pub(super) fn observe_unowned_binaries(
     if component == Component::AlfonsoDesktop {
         // The app is more than its main program: look at everything setup
         // would place, and never run any of it for a version.
-        let occupied = super::desktop::Place::from_env()
+        let occupied = super::desktop::Place::placement_default()
             .and_then(|place| place.occupied(Some(inventory)))
             .ok()
             .flatten();

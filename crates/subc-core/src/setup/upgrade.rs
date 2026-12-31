@@ -450,7 +450,11 @@ pub fn discover_cli_upgrade(
             )?;
         }
         completed = super::upgrade_backup::finish_stopped_halfway(&root)?;
-        super::waiting_app::place_first_for_upgrade(&root, run)?;
+        // On macOS, placement can change the app's recorded path. Leave it
+        // until the update can keep that change with its other undo records.
+        if !cfg!(target_os = "macos") {
+            super::waiting_app::place_first_for_upgrade(&root, run)?;
+        }
     } else {
         use super::install_journal::{retired, Journal, Status};
         let manifest = current_manifest()?;
@@ -797,8 +801,9 @@ fn installers_place(executable: &Path, binary_home: &Path) -> bool {
 const APP_CHANGED: &str = "Alfonso was changed outside CortexKit, so it isn't updated.";
 
 pub(super) fn app_state(inventory: &Inventory) -> Option<super::desktop::Managed> {
-    let place = super::desktop::Place::from_env().ok()?;
-    super::desktop::managed(&place, inventory).ok()
+    super::desktop::update_place(inventory)
+        .ok()
+        .map(|(_, state)| state)
 }
 
 fn owned_program<'a>(owned: &'a [PathBuf], binary: &str) -> Option<&'a Path> {
@@ -1019,8 +1024,8 @@ fn discover_with_catalog(
                 .cloned()
         } else if target.component == Component::AlfonsoDesktop {
             // A missing or changed app is left alone and holds nothing up.
-            let path = super::desktop::Place::from_env()?.app;
-            (app_state(inventory) == Some(super::desktop::Managed::Yes)).then_some(path)
+            let (place, state) = super::desktop::update_place(inventory)?;
+            (state == super::desktop::Managed::Yes).then_some(place.app)
         } else {
             owned_program(&owned, target.binary).map(Path::to_path_buf)
         };
@@ -2591,7 +2596,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
     #[cfg(target_os = "linux")]
     fn repair_desktop(&mut self, target: UpgradeTarget) -> Result<String, String> {
         self.target(target)?;
-        let place = super::desktop::Place::from_env()?;
+        let place = super::desktop::Place::installed(&self.inventory)?;
         self.inventory.start_transaction()?;
         self.publish_index_once()?;
         super::desktop::repair_menu(&place, &mut self.inventory)?;

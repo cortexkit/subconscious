@@ -85,6 +85,13 @@ pub(in crate::setup) fn remove_bundle(
         let transaction = inventory
             .transaction()
             .ok_or("removing the Alfonso app requires an install transaction")?;
+        #[cfg(target_os = "macos")]
+        crate::setup::install_journal::desktop_bundle::remove(
+            transaction.journal(),
+            bundle,
+            runner,
+        )?;
+        #[cfg(not(target_os = "macos"))]
         bundle::remove(transaction.journal(), bundle, runner)?;
         report.removed.push(bundle.to_owned());
     }

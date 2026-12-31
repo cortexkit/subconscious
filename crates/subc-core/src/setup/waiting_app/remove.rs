@@ -52,7 +52,7 @@ pub(crate) fn remove_alone(root: &Path, version: &str, wait: Duration) -> Result
     }
     let inventory =
         Inventory::load_snapshot(&manifest, &PlatformObservation::current().to_string())?;
-    let app = Place::from_env()?.app;
+    let app = Place::installed(&inventory)?.app;
     let installed = |key: &str| upgrade::inventory_string(&inventory, &app, key);
     let Some(waiting) = find(root) else {
         return Ok(if installed("version").as_deref() == Some(version) {
@@ -108,7 +108,7 @@ pub(crate) fn undo_update(root: &Path, began_ms: u64, kept: Option<&KeptApp>) ->
             &PlatformObservation::current().to_string(),
         )
         .ok()?;
-        let app = Place::from_env().ok()?.app;
+        let app = Place::installed(&inventory).ok()?.app;
         let archive = upgrade::inventory_string(&inventory, &app, "archive_sha256")?;
         (archive == kept.archive_sha256)
             .then(|| upgrade::inventory_string(&inventory, &app, "version"))
@@ -139,7 +139,7 @@ mod tests {
     }
 
     fn installed(root: &Path, version: &str, archive: &str) {
-        let app = Place::from_env().unwrap().app;
+        let app = Place::placement_default().unwrap().app;
         let manifest = json!({"schema_version": 1,
             "platform": PlatformObservation::current().to_string(),
             "mutations": [{"kind": "managed-binary", "path": app, "version": version,

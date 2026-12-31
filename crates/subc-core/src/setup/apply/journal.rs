@@ -1655,7 +1655,7 @@ impl SetupBackend {
         component: Component,
         module: &str,
     ) -> Result<PathBuf, String> {
-        components::component_binary_paths(component, &self.paths.binary_home)
+        components::component_binary_paths(component, &self.paths.binary_home, &self.inventory)
             .into_iter()
             .next()
             .ok_or_else(|| format!("no installed program for {module}"))

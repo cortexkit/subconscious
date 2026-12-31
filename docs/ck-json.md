@@ -1478,7 +1478,8 @@ says how to do it later.
 **PowerShell 7 on Windows** (since `ck` 0.25.42). Windows' sandbox can't start the
 PowerShell that comes with Windows. When Agent Foundational Toolkit finds neither PowerShell 7 nor Git
 Bash, its doctor asks for the step `aft.powershell`, and setup installs PowerShell 7 with
-winget. The component, the action, the question's kind, `headings` and the states are
+winget. Until then, the commands of its Fonsos run without limits, or not at all where a
+person has chosen a sandbox for them. The component, the action, the question's kind, `headings` and the states are
 those from above. Without winget, setup offers nothing, and the module's finding only
 informs. These things differ:
 
@@ -2150,7 +2151,7 @@ the member is `null`. Each entry is
 | `operator_prompt` | false | It can't be asked because the account has no password, or because polkit isn't there. |
 | `operator_prompt` | true | Programs may look into each other: commands get no saved keys, and Alfonso's window stays empty where it is installed. |
 | `operator_prompt` | true | Agent Foundational Toolkit misses bubblewrap, and setup can install it on this system. |
-| `operator_prompt` | true | Agent Foundational Toolkit misses PowerShell 7 on this Windows, and setup can install it with winget. Until then, Fonsos can't run commands there. |
+| `operator_prompt` | true | Agent Foundational Toolkit misses PowerShell 7 on this Windows, and setup can install it with winget. Until then, CortexKit can't keep the commands of its Fonsos within their limits there. |
 | `safety_level` | true | No safety level is in force, and nobody was asked for one. |
 | `settings_protection` | true | Settings protection has never been on, and setup can turn it on. The cause code is `unfinished_settings_protection`. |
 | `recovery_key` | false | This computer has no recovery key, a change of it isn't finished, or the person's computers keep different ones. The app makes the key. |

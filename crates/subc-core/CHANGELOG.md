@@ -2,6 +2,7 @@
 
 ## 0.25.74
 
+- On Windows without PowerShell 7, Setup says that CortexKit can't keep your Fonsos' commands within their limits. It said that they can't run commands at all, which is no longer so.
 - On Windows, a script that reads the output of `ck upgrade` goes on when the update is done. It used to wait until somebody quit the CortexKit menu, if the update had started the menu again.
 - On a Windows account without a password, turning Settings protection on or off says that the account needs a password. It said that another question had perhaps taken its place.
 - Setup and `ck connect` can use the Local AI Engine for search by meaning on a computer without a usable graphics card. They download just the search model and run it on the processor.

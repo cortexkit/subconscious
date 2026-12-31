@@ -1360,7 +1360,7 @@ printf '{{\"schema\":\"ck.doctor-check/v1\",\"findings\":[%s]}}\\n' \"$finding\"
 touch \"$LOCALAPPDATA/Microsoft/WindowsApps/pwsh.exe\"
 echo 'Successfully installed'";
         const COMMAND: &str = "install --id Microsoft.PowerShell --exact --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity";
-        const PROBLEM: &str = "Fonsos can't run commands on this computer.";
+        const PROBLEM: &str = "CortexKit can't keep your Fonsos' commands within their limits on this computer.";
 
         struct Windows(Computer);
 
@@ -1603,7 +1603,7 @@ echo 'Successfully installed'";
             assert_eq!(code, 0, "{text}");
             assert!(text.contains("Installing PowerShell 7."), "{text}");
             assert!(
-                text.contains("PowerShell 7: Fonsos can run commands on this computer."),
+                text.contains("PowerShell 7: CortexKit can keep your Fonsos' commands within their limits on this computer."),
                 "{text}"
             );
         }

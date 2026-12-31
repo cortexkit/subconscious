@@ -39,7 +39,8 @@ const NOW: &str = "Do it now";
 const NOT_NOW: &str = "Not now";
 const INSTALLING: &str = "Installing bubblewrap. This can take a few minutes.";
 const INSTALLING_POWERSHELL: &str = "Installing PowerShell 7. This can take a few minutes.";
-const POWERSHELL_WORKS: &str = "Fonsos can run commands on this computer.";
+const POWERSHELL_WORKS: &str =
+    "CortexKit can keep your Fonsos' commands within their limits on this computer.";
 const WAITING: &str = "Another program is installing something. Setup waits until it's done.";
 
 /// For a run that does only this part and finds nothing to do.
@@ -217,7 +218,7 @@ fn items(planned: &Planned, terminal: bool) -> Vec<Item> {
     if planned.powershell().is_some() {
         items.push(Item {
             title: "PowerShell 7",
-            text: vec!["Fonsos run their commands in Microsoft's PowerShell 7. The older PowerShell that comes with Windows can't keep a command within its limits. Setup gets it from Microsoft with winget, the installer that is part of Windows. It's free. Without it, Fonsos can't run commands on this computer.".into()],
+            text: vec!["Fonsos run their commands in Microsoft's PowerShell 7. The older PowerShell that comes with Windows can't keep a command within its limits. Setup gets it from Microsoft with winget, the installer that is part of Windows. It's free. Without it, CortexKit can't keep your Fonsos' commands within their limits on this computer.".into()],
         });
     } else if let Some(needed) = &planned.needed {
         let from = needed.system_name.unwrap_or("your Linux system");
@@ -711,13 +712,13 @@ fn powershell_problem(proof: Proof, end: WingetEnd, terminal: bool) -> Option<St
     };
     Some(match end {
         WingetEnd::Complete if proof == Proof::Unknown => format!(
-            "Setup installed PowerShell 7, but couldn't check whether Fonsos can run commands now. {doctor}"
+            "Setup installed PowerShell 7, but couldn't check whether CortexKit can keep your Fonsos' commands within their limits now. {doctor}"
         ),
         WingetEnd::Complete => format!(
-            "Setup installed PowerShell 7, but Fonsos still can't run commands on this computer. {doctor}"
+            "Setup installed PowerShell 7, but CortexKit still can't keep your Fonsos' commands within their limits. {doctor}"
         ),
         WingetEnd::AlreadyThere => format!(
-            "PowerShell 7 is on this computer already, but Fonsos still can't run commands. {doctor}"
+            "PowerShell 7 is on this computer already, but CortexKit still can't keep your Fonsos' commands within their limits. {doctor}"
         ),
         WingetEnd::Refused => "The installation of PowerShell 7 was stopped.".into(),
         WingetEnd::Offline => format!(
@@ -1241,7 +1242,7 @@ mod tests {
             [
                 "It takes about a minute, and Windows asks nothing.",
                 "PowerShell 7",
-                "Fonsos run their commands in Microsoft's PowerShell 7. The older PowerShell that comes with Windows can't keep a command within its limits. Setup gets it from Microsoft with winget, the installer that is part of Windows. It's free. Without it, Fonsos can't run commands on this computer.",
+                "Fonsos run their commands in Microsoft's PowerShell 7. The older PowerShell that comes with Windows can't keep a command within its limits. Setup gets it from Microsoft with winget, the installer that is part of Windows. It's free. Without it, CortexKit can't keep your Fonsos' commands within their limits on this computer.",
             ]
         );
         let terminal = question(&planned, Some(80));
@@ -1260,7 +1261,7 @@ mod tests {
         for (end, starts) in [
             (
                 Complete,
-                "Setup installed PowerShell 7, but Fonsos still can't",
+                "Setup installed PowerShell 7, but CortexKit still can't",
             ),
             (AlreadyThere, "PowerShell 7 is on this computer already"),
             (

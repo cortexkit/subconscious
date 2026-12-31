@@ -271,7 +271,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(5));
         fs::set_permissions(&path, touched).unwrap();
         let now = check(None).unwrap();
-        assert_ne!(started.stamp, now.stamp, "the change time moved");
+        assert!(started.stamp != now.stamp, "the change time moved");
         assert!(check(Some(SetupMainImage {
             stamp: started.stamp,
             sha256: started.observed.sha256,

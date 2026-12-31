@@ -70,8 +70,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Pictures, speech and short voice messages.** If CortexKit restarts or updates at the very moment when a provider sends its answer, the job can fail, and the provider can charge for it all the same. Look at the provider's page before you order it again. Videos and long transcripts go on after a restart.
 
-**Voice messages in another language.** With a speech model installed, a voice message in a language that the model doesn't know can fail, and **Try again** can pick the same model. Choose an online model in the settings of Voice and Media, under **Voice message model**.
-
 ## Updates
 
 **Commands that run during an update on Linux.** The commands of a Fonso go on during an update, and the Fonso gets their result afterwards. Two cases differ: commands that run outside the sandbox end, and without a systemd user session, as in many containers, every update ends all of them. The Fonso hears that the command was cut off. If it doesn't run it again by itself, ask it in the chat.

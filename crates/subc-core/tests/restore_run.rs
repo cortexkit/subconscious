@@ -1308,27 +1308,30 @@ async fn a_truncated_journal_stays_lost_when_the_next_worker_is_cut() {
     assert_eq!(status.state, RestoreStatusState::Done, "{status:?}");
     let run = status.run;
     let journal = rig.install_folder().join(format!("restores/{run}.jsonl"));
-    let locked = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&journal)
-        .unwrap();
+    let open = |path: &Path| {
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap()
+    };
+    let lock = open(&journal.with_extension("lock"));
     tokio::time::timeout(LIMIT, async {
-        while locked.try_lock().is_err() {
+        while lock.try_lock().is_err() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
     .expect("the finished worker releases its journal");
-    let mut bytes = Vec::new();
-    std::io::Read::read_to_end(&mut &locked, &mut bytes).unwrap();
+    let bytes = fs::read(&journal).unwrap();
     let first = bytes
         .iter()
         .position(|byte| *byte == b'\n')
         .expect("complete first row");
-    locked.set_len((first + 1) as u64).unwrap();
-    locked.sync_all().unwrap();
-    drop(locked);
+    let record = open(&journal);
+    record.set_len((first + 1) as u64).unwrap();
+    record.sync_all().unwrap();
+    drop((record, lock));
     // The first worker is cut after writing its start, but before asking for
     // an opening. A later worker must not mistake that start for recovery.
     #[cfg(target_os = "linux")]

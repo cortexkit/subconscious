@@ -9,6 +9,7 @@ use std::{
 
 use serde_json::{json, Value};
 use subc_control::{
+    ChildResourceUnavailableReason, ChildResourceUsage, ObservedHealth, ObservedHealthReason,
     StderrCaptureState, StderrTail, StderrTailEntry, SupervisorEntry, SupervisorHealthReport,
     SupervisorHealthStatus, TerminalDisposition, TerminalEntry, TerminalExitKind, TerminalHistory,
 };
@@ -16,6 +17,7 @@ use subc_control::{
 use crate::machine::Held;
 use crate::setup::{
     callosum::{self, Hub},
+    restart_wait::AFTER_DRAIN,
     Component,
 };
 
@@ -553,6 +555,52 @@ pub(super) fn bus_port_in_use(port: u16, program: Option<String>) -> Finding {
     .for_module(crate::setup::NATS_SERVER_MODULE)
 }
 
+/// What helps against a part that is stuck. The service owns the old process and
+/// waits for its end, so `ck module restart` would wait behind it.
+pub(super) const RESTART_ALL: &str = "ck stack restart";
+
+/// How long the service has seen a part not ready before it calls that a
+/// problem, which is when `since_ms` begins.
+const NOT_READY_BEFORE_REPORT_MS: u64 = 120_000;
+
+/// Whether the service waits for a part that won't come back by itself: its stop
+/// takes longer than it may, or it isn't ready and has no process.
+fn is_stuck(module: &SupervisorEntry, observed: Option<&ObservedHealth>, now_ms: u64) -> bool {
+    // It still works and may take minutes.
+    if module.accepting_drain == Some(true) {
+        return false;
+    }
+    let not_ready_ms = observed
+        .filter(|observed| observed.reason == Some(ObservedHealthReason::NotReady))
+        .map(|observed| {
+            now_ms
+                .saturating_sub(observed.since_ms)
+                .saturating_add(NOT_READY_BEFORE_REPORT_MS)
+        });
+    let no_process = matches!(
+        module.resources,
+        Some(ChildResourceUsage::Unavailable {
+            reason: ChildResourceUnavailableReason::NotRunning
+        })
+    );
+    let stop_ms = module
+        .drain_timeout_ms
+        .unwrap_or(subc_daemon::DEFAULT_DRAIN_TIMEOUT.as_millis() as u64)
+        .saturating_add(AFTER_DRAIN.as_millis() as u64);
+    match module.state.as_str() {
+        "draining" => not_ready_ms.is_some_and(|ms| ms > stop_ms),
+        "restarting" => {
+            // Between two starts, the service waits for this long at most.
+            let start_ms = stop_ms.max(module.restart_max_backoff_ms.unwrap_or(0));
+            not_ready_ms.is_some_and(|ms| ms > start_ms)
+                || module
+                    .last_exit_ms
+                    .is_some_and(|at| now_ms.saturating_sub(at) > start_ms)
+        }
+        _ => not_ready_ms.is_some() && no_process,
+    }
+}
+
 pub(super) fn classify(
     module: &SupervisorEntry,
     health: Option<&SupervisorHealthReport>,
@@ -561,6 +609,7 @@ pub(super) fn classify(
     now_ms: u64,
 ) -> Vec<Finding> {
     let id = module.module_id.as_str();
+    let name = Component::module_name(None, id);
     let origin = health
         .filter(|report| report.entry().status != SupervisorHealthStatus::Ok)
         .and_then(SupervisorHealthReport::causes);
@@ -592,9 +641,7 @@ pub(super) fn classify(
             vec![finding(
                 "module.stopped_by_operator",
                 Severity::Info,
-                format!(
-                    "Module {id} was stopped by an operator; a service restart undoes the stop"
-                ),
+                format!("{name} was stopped by an operator; a service restart undoes the stop"),
                 json!({"state": module.state, "enabled": false, "configured_enabled": true}),
             )]
         } else {
@@ -603,21 +650,27 @@ pub(super) fn classify(
     }
 
     let mut findings = Vec::new();
-    if let Some(observed) = health
+    let observed = health
         .and_then(SupervisorHealthReport::observed)
         .or(module.observed.as_ref())
-        .filter(|entry| entry.state == subc_control::ObservedHealthState::Unhealthy)
-    {
+        .filter(|entry| entry.state == subc_control::ObservedHealthState::Unhealthy);
+    let stuck = is_stuck(module, observed, now_ms);
+    if let Some(observed) = observed {
         let detail = observed
             .detail
             .as_deref()
             .unwrap_or("the CortexKit service observed calls not working");
+        let mut evidence =
+            json!({"state": module.state, "health": module.health, "observed": observed});
+        if stuck {
+            evidence["remedy"] = json!(RESTART_ALL);
+        }
         findings.push(
             finding(
                 "module.observed_unhealthy",
                 Severity::Error,
-                format!("Module {id}: {detail}"),
-                json!({"state": module.state, "health": module.health, "observed": observed}),
+                format!("{name}: {}", without_zero(detail)),
+                evidence,
             )
             .with_origin(origin, id),
         );
@@ -642,7 +695,7 @@ pub(super) fn classify(
             findings.push(finding(
                 "module.crash_loop",
                 Severity::Error,
-                format!("Module {id} crashed at least three times in ten minutes"),
+                format!("{name} crashed at least three times in ten minutes"),
                 json!({
                     "restart_count": count, "max_restarts": module.max_restarts, "restart_window_secs": window,
                     "exits": exits, "lifetime_restarts": module.lifetime_restarts,
@@ -660,7 +713,7 @@ pub(super) fn classify(
         findings.push(finding(
             "module.refused",
             Severity::Error,
-            format!("Module {id} is stopped. {}", stopped.message),
+            format!("{name} is stopped. {}", stopped.message),
             json!({"code": stopped.code, "message": stopped.message}),
         ));
     }
@@ -673,7 +726,7 @@ pub(super) fn classify(
         findings.push(finding(
             "module.admission_refused",
             Severity::Error,
-            format!("CortexKit service refused to admit module {id}: {reason}{explanation}"),
+            format!("CortexKit service refused to admit {name}: {reason}{explanation}"),
             json!({"reason": reason}),
         ));
     }
@@ -689,13 +742,19 @@ pub(super) fn classify(
         "draining" => Some(("module.draining", Severity::Info)),
         _ => Some(("module.unknown_state", Severity::Warning)),
     };
-    if let Some((code, severity)) = state_finding {
+    if let Some((code, mut severity)) = state_finding {
         let summary = if code == "module.unknown_state" {
-            format!("Module {id} reported an unknown state {state:?}")
+            format!("{name} reported an unknown state {state:?}")
         } else {
-            format!("Module {id} is {state}")
+            format!("{name} is {state}")
         };
-        findings.push(finding(code, severity, summary, json!({"state": state})));
+        let mut evidence = json!({"state": state});
+        // The service's own observation is an error already and names the way out.
+        if stuck && observed.is_none() {
+            severity = Severity::Warning;
+            evidence["remedy"] = json!(RESTART_ALL);
+        }
+        findings.push(finding(code, severity, summary, evidence));
     }
 
     if state == "running" && module.last_probe_ms.is_some() {
@@ -727,13 +786,8 @@ pub(super) fn classify(
                 evidence["summary"] = json!(summary);
             }
             findings.push(
-                finding(
-                    code,
-                    severity,
-                    format!("Module {id} is {description}"),
-                    evidence,
-                )
-                .with_origin(origin, id),
+                finding(code, severity, format!("{name} is {description}"), evidence)
+                    .with_origin(origin, id),
             );
         }
     }
@@ -748,11 +802,17 @@ pub(super) fn classify(
         findings.push(finding(
             "module.not_serving",
             Severity::Warning,
-            format!("Module {id} is not serving"),
+            format!("{name} is not serving"),
             json!({"state": state, "last_exit": last_exit}),
         ));
     }
     findings
+}
+
+/// The service counts the calls that a part refused. Nobody has to read that
+/// there were none.
+pub(super) fn without_zero(detail: &str) -> &str {
+    detail.strip_suffix("; 0 calls refused").unwrap_or(detail)
 }
 
 fn snake_case_value(value: impl serde::Serialize) -> Value {

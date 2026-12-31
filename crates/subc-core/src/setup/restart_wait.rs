@@ -27,7 +27,7 @@ const SAY_AFTER: Duration = Duration::from_secs(5);
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// What the daemon can add after an accepting drain reaches its limit: 5 s for
 /// requests in flight and 30 s for the process to exit.
-const AFTER_DRAIN: Duration = Duration::from_secs(35);
+pub(crate) const AFTER_DRAIN: Duration = Duration::from_secs(35);
 
 /// A module's row in the daemon's module list while its old process drains.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -39,6 +39,11 @@ pub(super) struct Draining {
 }
 
 impl Draining {
+    /// How long its old process has for the stop.
+    pub(super) fn limit(&self) -> Duration {
+        self.limit
+    }
+
     pub(super) fn detail(&self) -> Option<&SupervisorDrain> {
         self.detail.as_ref()
     }

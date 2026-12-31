@@ -594,6 +594,11 @@ impl SetupUpgradeService {
                 super::messages::notice(line);
             }
         }
+        if let Err(failure) = &result {
+            if let Some(off) = failure.report.parts_off() {
+                super::messages::notice(off.sentence());
+            }
+        }
         let outcome = UpgradeOutcome {
             error,
             warnings: backend.take_warnings(),
@@ -956,6 +961,10 @@ impl<B: UpgradeExecutionBackend> UpgradeExecutionBackend for Reporting<'_, B> {
 
     fn cannot_be_used_yet(&mut self) -> Vec<String> {
         self.inner.cannot_be_used_yet()
+    }
+
+    fn parts_off(&mut self) -> Option<super::PartsOff> {
+        self.inner.parts_off()
     }
 
     fn abort_before_activation(&mut self) -> Result<bool, String> {

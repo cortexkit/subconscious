@@ -8,6 +8,9 @@
 - After Setup or an update has installed Alfonso, `ck` says how to open it.
 - When a part has a problem and names it only by its code, `ck health` and `ck doctor` say in words what is wrong. They showed only “Working, with a problem”.
 - With Settings protection on, `ck safety set` and Setup can set the level for the other modules when one refuses it or has a broken settings file. They say which module is left out.
+- When an update fails and a part is still off afterwards, `ck upgrade` and Alfonso now name that part and say what helps, in most cases a restart of CortexKit. Until now you only read that the update failed.
+- `ck doctor` tells you to run `ck stack restart` when a part is stuck and can't start again by itself. For a part that runs but doesn't work, it suggests `ck module restart`. It used to suggest a command that only shows a table.
+- `ck doctor` names every part as you know it, for example Message Bus. The internal name stands in `ck doctor --verbose`.
 - `ck stack stop`, `start` and `restart` say that they wait for your answer on the computer's screen. Over a remote login, or with the screen locked, they seemed to hang.
 - If a part can't be installed, Setup now installs the other parts and tells you which one to try again. It still stops when CortexKit, the Credential Vault, or the Message Bus can't be installed.
 - When Setup was interrupted and you start it again, the size it announces leaves out what is already downloaded.

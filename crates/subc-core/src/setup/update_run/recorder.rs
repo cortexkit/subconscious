@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ck_ui::upgrade::{StageEvent, StageStatus, UpgradeEvent};
-use cortexkit_causes::{Cause, Causes, Value as CauseValue, MAX_NAMES};
+use cortexkit_causes::{Cause, Causes, Value as CauseValue, MAX_CAUSES, MAX_NAMES};
 use serde::Serialize;
 use subc_control::UpdateRunResult;
 
@@ -17,8 +17,8 @@ use crate::setup::{
     proxy,
     upgrade_executor::{KEEP_APP_STAGE, LOCAL_MCP_STAGE},
     upgrade_preview::{part_of, UpgradePreview},
-    waiting_app, SystemUpgradeBackend, UpgradeExecutionBackend as _, UpgradeExecutionFailure,
-    UpgradeExecutionReport, UpgradePlan,
+    waiting_app, PartsOff, SystemUpgradeBackend, UpgradeExecutionBackend as _,
+    UpgradeExecutionFailure, UpgradeExecutionReport, UpgradePlan,
 };
 use crate::window::sweep::DAY_MS;
 
@@ -195,6 +195,8 @@ pub struct Recorder {
     pub(super) not_running: Vec<StillDown>,
     /// A sentence for each updated module that waits for another part.
     cannot_be_used: Vec<String>,
+    /// What ran before an update that didn't work and is off now.
+    pub(super) parts_off: Option<PartsOff>,
     /// What going back did to permissions.
     pub(super) permissions: Option<String>,
     chrome: super::super::upgrade_chrome::Refreshed,
@@ -245,6 +247,7 @@ impl Recorder {
             left_out: Vec::new(),
             not_running: Vec::new(),
             cannot_be_used: Vec::new(),
+            parts_off: None,
             permissions: None,
             chrome: Default::default(),
         }
@@ -398,6 +401,7 @@ impl Recorder {
         self.left_out = report.needs_approval().to_vec();
         self.not_running = report.still_down().to_vec();
         self.cannot_be_used = report.cannot_be_used_yet().to_vec();
+        self.parts_off = report.parts_off().cloned();
         let result = match result {
             Ok(report)
                 if report.nothing_changed()
@@ -496,6 +500,14 @@ impl Recorder {
                 sentence,
                 &causes::one(causes::new(words::PART_CANNOT_BE_USED)),
             );
+        }
+        // The sentence of the error can already be as long as a line may be, so
+        // this isn't added to it.
+        if let Some(off) = &self.parts_off {
+            let causes = Causes::new(off.causes().take(MAX_CAUSES).collect())
+                .expect("at least one part is off");
+            self.run
+                .notice_with_causes(&off.sentence_for_app(), &causes);
         }
     }
 
@@ -667,8 +679,10 @@ impl Recorder {
             let all = std::iter::once(primary)
                 .chain(row_cause.clone())
                 .chain(permissions)
+                .chain(self.parts_off.iter().flat_map(PartsOff::causes))
+                .take(MAX_CAUSES)
                 .collect();
-            Causes::new(all).expect("an unfinished run has one to three causes")
+            Causes::new(all).expect("an unfinished run has a cause of its own")
         };
         let permissions = self
             .permissions

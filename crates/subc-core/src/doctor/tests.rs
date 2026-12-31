@@ -3004,7 +3004,7 @@ fn observed_failure_is_an_error_with_evidence_even_without_a_probe() {
     assert_eq!(found.severity, Severity::Error);
     assert_eq!(
         found.summary,
-        "Module sample: no replies for 1 minute; 5 calls waiting"
+        "sample: no replies for 1 minute; 5 calls waiting"
     );
     assert_eq!(found.evidence["observed"], observed);
     assert!(!ids(&result).contains(&"module.unhealthy"));

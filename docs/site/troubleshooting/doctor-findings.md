@@ -48,7 +48,8 @@ Findings you are likely to see:
 | A module is stopped, and a sentence says why. For example, settings protection is on, and the module's program isn't the approved one. | Do what the sentence says. `ck config status` shows what waits for your approval. |
 | A module has crashed at least three times in ten minutes, or stopped after a failure. | Read its recent error output with `ck module stderr <id>`, and its logs (see [Where logs are](./logs.md)). The service tries it again later by itself, first after ten minutes. To start it at once, run `ck module start <id>`. |
 | An operator stopped a module. | Run `ck module start <id>` if you want it running. |
-| A module isn't responding, or isn't accepting requests. | Run `ck module status <id>`. |
+| A module isn't responding, isn't accepting requests, or isn't ready. | Run the command shown: `ck module restart` with the module's id. |
+| A module is off and can't start again by itself. | Run `ck stack restart`. It starts CortexKit again, and your Fonsos pause for about a minute. |
 | CortexKit couldn't tell whether its background service is running. | Follow the sentence. On a Linux server, this happens after `su` or `sudo -u`, or in a scheduled job, when that user isn't logged in. Log in as that user, or type `loginctl enable-linger` once as that user. |
 | An update left something unhealthy. | First look whether a login needs signing in again or the vault waits for its password: then the update is fine. Otherwise run `ck doctor --fix`. See [Updates](../how-it-works/updates.md). |
 | The database of a part lies in another folder, so it wasn't checked. | The part's folder holds a link, and the part works with it. But `ck doctor` can't check the database, and an update can stop because it can't save a copy of it. [Move it back](#move-a-database-back-into-its-parts-folder). |
@@ -59,9 +60,9 @@ Findings you are likely to see:
 | The Message Bus Server is missing something it needs to start. | Run `ck setup` to put it back. If doctor says its engine isn't marked as a program, follow the steps it shows instead. |
 | Two sets of MCP Gateway settings are keeping apps from connecting. | Keep the settings you want to use and remove the other set. |
 
-A module's "starting", "restarting" or "finishing work before it stops" is a passing state. Run `ck doctor` again in a minute.
+A module's "starting", "restarting" or "finishing work before it stops" is a passing state. Run `ck doctor` again in a minute. If the module is still off after a few minutes, `ck doctor` says so and names the command that helps.
 
-For more detail on each finding, run `ck doctor --verbose`. For the whole report in a form scripts can read, run `ck doctor --json`.
+For more detail on each finding, and for the id of its module, run `ck doctor --verbose`. For the whole report in a form scripts can read, run `ck doctor --json`.
 
 For a serious problem, a module can add a longer explanation and up to four commands. They stand below the problem, further to the right, under a line such as "Credential Vault suggests:". `ck` doesn't run these commands. Read them, and type them yourself if you agree. For smaller problems and notes, `ck doctor --verbose` shows them.
 

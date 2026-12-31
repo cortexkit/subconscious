@@ -24,6 +24,7 @@ use super::{
         bus_monitoring::{CKBUS_MODULE, NATS_SERVER_MODULE},
         comeback::{Before, Comeback, NotReady, StillDown, Verdict, SETTLED},
         local_mcp,
+        parts_off::{PartsOff, Patience, Watch},
         upgrade_executor::RESTART_COMPLETION_TIMEOUT,
         Component, UpgradeTarget,
     },
@@ -67,6 +68,8 @@ pub(super) struct HealthBefore {
     /// replaced it.
     pub(super) held: Option<crate::machine::Held>,
     down: BTreeSet<String>,
+    /// The modules that served calls.
+    ran: BTreeSet<String>,
     /// The modules that ran and weren't ready, and why.
     not_ready: BTreeMap<String, NotReady>,
     still_down: BTreeMap<String, StillDown>,
@@ -80,6 +83,7 @@ pub(super) struct HealthBefore {
     damage_reported: BTreeSet<String>,
     pub(super) settle: Duration,
     pub(super) report_stays: Duration,
+    pub(super) patience: Patience,
 }
 
 impl Default for HealthBefore {
@@ -88,6 +92,7 @@ impl Default for HealthBefore {
             degraded: None,
             held: None,
             down: BTreeSet::new(),
+            ran: BTreeSet::new(),
             not_ready: BTreeMap::new(),
             alone: BTreeSet::new(),
             still_down: BTreeMap::new(),
@@ -96,6 +101,7 @@ impl Default for HealthBefore {
             damage_reported: BTreeSet::new(),
             settle: SETTLED,
             report_stays: NEW_REPORT_STAYS,
+            patience: Patience::default(),
         }
     }
 }
@@ -220,6 +226,7 @@ impl SystemUpgradeBackend {
             .as_array()
             .and_then(|modules| crate::machine::Held::in_list(modules));
         self.health_before.degraded = Some(modules(&list, |row| row["health"] == "degraded"));
+        self.health_before.ran = modules(&list, |row| row["live"] == true);
         self.health_before.down = modules(&list, |row| Before::read(row) != Before::Other);
         // Also when every module was well: without the note, that isn't known.
         if answered {
@@ -245,6 +252,30 @@ impl SystemUpgradeBackend {
             return;
         }
         self.note_health_before();
+    }
+
+    /// The parts that ran before the update and are off at its end. Each one
+    /// that is still stopping or starting gets its time first.
+    pub(super) fn wait_for_parts(&mut self) -> Option<PartsOff> {
+        let mut ran = self.health_before.ran.clone();
+        // A sentence of their own says that these are as they were.
+        ran.retain(|module| !self.health_before.still_down.contains_key(module));
+        if ran.is_empty() {
+            return None;
+        }
+        let mut watch = Watch::new(ran, self.health_before.patience, Instant::now());
+        let mut told = false;
+        loop {
+            let list = self.module_list();
+            if let Some(off) = watch.look(list.as_ref(), Instant::now()) {
+                return PartsOff::new(off);
+            }
+            if !std::mem::replace(&mut told, true) {
+                self.lines
+                    .completed("Waiting for CortexKit's parts to be healthy.".into());
+            }
+            std::thread::sleep(LOOK_AGAIN);
+        }
     }
 
     fn module_list(&mut self) -> Option<Value> {

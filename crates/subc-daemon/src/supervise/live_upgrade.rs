@@ -5689,6 +5689,74 @@ mod unix {
             drop(attempt);
         }
 
+        /// The kill works, but the service doesn't see the process end.
+        #[tokio::test]
+        async fn a_long_wait_after_the_kill_is_logged_once_a_minute() {
+            #[derive(Clone, Default)]
+            struct Log(Arc<Mutex<Vec<u8>>>);
+            impl std::io::Write for Log {
+                fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                    self.0.lock().unwrap().extend_from_slice(bytes);
+                    Ok(bytes.len())
+                }
+                fn flush(&mut self) -> io::Result<()> {
+                    Ok(())
+                }
+            }
+            let log = Log::default();
+            let writer = log.clone();
+            // The test's runtime has one thread, so every task logs here.
+            let _capture = tracing::subscriber::set_default(
+                tracing_subscriber::fmt()
+                    .with_writer(move || writer.clone())
+                    .with_ansi(false)
+                    .finish(),
+            );
+            let lines = || {
+                String::from_utf8_lossy(&log.0.lock().unwrap())
+                    .lines()
+                    .filter(|line| line.contains("still waiting"))
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            };
+            let (release, held) = tokio::sync::watch::channel(false);
+            let (_scratch, old, handle, _supervisor) =
+                install_test_adoptee(TestWait::Held(held), false, None).await;
+            let id = "sample";
+            handle
+                .pending_adoptions
+                .remove_pending(id, [1; 16])
+                .unwrap()
+                .accepted
+                .send(Ok(None))
+                .unwrap();
+            wait_until(|| handle.upgrade_state.disposition(id) == Some(Disposition::Resumed)).await;
+            let module = handle.get(id).unwrap();
+            let stopping = module.clone();
+            // With the clock paused, the minutes pass as soon as nothing else runs.
+            tokio::time::pause();
+            let stop = tokio::spawn(async move { stopping.stop().await });
+            tokio::time::sleep(Duration::from_secs(50)).await;
+            assert_eq!(lines(), [""; 0]);
+            tokio::time::sleep(Duration::from_secs(90)).await;
+            let said = lines();
+            assert_eq!(said.len(), 2, "{said:?}");
+            for (line, waited) in said.iter().zip([60, 120]) {
+                assert!(line.contains("WARN"), "{line}");
+                for part in [
+                    format!("module_id=\"{id}\""),
+                    format!("pid={}", old.0.id()),
+                    format!("waited_secs={waited}"),
+                ] {
+                    assert!(line.contains(&part), "{part} is missing in {line}");
+                }
+            }
+            assert_eq!(module.state().unwrap(), ModuleState::Draining);
+            tokio::time::resume();
+            release.send(true).unwrap();
+            stop.await.unwrap().unwrap();
+        }
+
         #[tokio::test]
         async fn wake_pair_emfile_keeps_ordinary_pipes_capturing_without_park() {
             let scratch = ScratchDir::new("capture-emfile");

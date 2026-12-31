@@ -5,6 +5,7 @@
 - In a restore, a part finds its empty undo folder already when it prepares its data.
 - The way back of a restore still works after the computer was restarted with another disk attached.
 - With Settings protection on, a module that refuses a safety level or has a broken settings file is left out. The other modules can take the level with one approval.
+- When a part was told to stop and killed, and the service still doesn't see its process end, the log says so once a minute, with the part, its process ID and how long the service has waited. It used to wait in silence, and the log didn't show why a part stayed off.
 
 ## 0.84.5
 

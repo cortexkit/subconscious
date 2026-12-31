@@ -30,6 +30,7 @@ mod cli_faces;
 mod comeback;
 #[doc(hidden)]
 pub use comeback::StillDown;
+pub use parts_off::PartsOff;
 mod components;
 pub(crate) use components::ck_candidates;
 pub(crate) use components::display_home_path;
@@ -92,6 +93,7 @@ pub(crate) mod owner_control;
 mod path_entries;
 #[doc(hidden)]
 pub use owner_control::protection as settings_protection;
+mod parts_off;
 mod planner;
 mod plexus_catalog;
 pub mod presentation;

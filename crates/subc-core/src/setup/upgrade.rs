@@ -2454,6 +2454,10 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         self.all_alone()
     }
 
+    fn parts_off(&mut self) -> Option<super::PartsOff> {
+        self.wait_for_parts()
+    }
+
     fn needs_approval(
         &mut self,
         target: UpgradeTarget,

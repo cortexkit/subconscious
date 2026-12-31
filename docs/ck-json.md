@@ -881,7 +881,7 @@ uses the following fields (`?` here denotes an optional key):
 | `module.stopped_by_operator` | `state:string`, `enabled:false`, `configured_enabled:true`, `tail:Tail` |
 | `module.crash_loop` | `restart_count:number`, `max_restarts:number\|null`, `restart_window_secs:number`, `lifetime_restarts:number\|null`, `exits:[ExitRecord]`, `tail:Tail` |
 | `module.admission_refused` | `reason:string`, `tail:Tail` |
-| `module.failed`, `module.unresponsive`, `module.starting`, `module.restarting`, `module.draining`, `module.unknown_state` | `state:string`, `tail:Tail` |
+| `module.failed`, `module.unresponsive`, `module.starting`, `module.restarting`, `module.draining`, `module.unknown_state` | `state:string`, `tail:Tail`; `module.restarting` and `module.draining` also have `remedy:string` (the command that helps) and are a `warning` when the module is stuck and nothing else reports it |
 | `module.unhealthy`, `module.degraded` | `state:string`, `health:string`, `last_probe_ms:number`, `detail:string\|null`, `consecutive_failures:number\|null`, `last_action:JSON`, `tail:Tail` |
 | `module.not_serving` | `state:string`, `last_exit:ExitRecord\|null`, `tail:Tail` |
 | `module.not_recognized` | `remedy:string\|null` (the `ck setup` command that installs the module again, null on a computer with development builds), `module_version:string\|null`, `program:string\|null` (the configured program), `program_sha256:string\|null` (that file's hash when the doctor ran), `recorded_sha256:string\|null` (the hash in its placement record) |
@@ -928,6 +928,11 @@ are refused.
 A daemon-observed module failure yields an error finding with ID
 `module.observed_unhealthy`. The summary gives the reason in plain words and
 `evidence.observed` carries the observation, including its reason code and counts.
+`evidence.remedy` is there when the module is stuck and only `ck stack restart`
+helps: it isn't ready and has no process, or its stop takes longer than its own
+limit plus 35 seconds.
+
+Summaries of module findings use the name that people know. The id is in `owner`.
 
 - Stderr tail statuses: `captured`, `incomplete`, `not_captured`, `unknown`,
   `request_failed`, `request_timed_out`. The reason carries the daemon's capture
@@ -1725,7 +1730,7 @@ doesn't have the member; treat it as false.
 | `can_stop` | The run is about to make its first change. This line has `can_stop: false`; it is written before the change itself. |
 | `waiting` | A module still accepts work and is finishing steps before restart. `part` identifies the part in the plan; `module_id` identifies the supervised module. `waiting` lists anonymous `{kind, phase?, since_ms}` steps oldest first, `more` counts entries not shown, and `ends_in_ms` is the maximum time left. An empty list means no work can be named. Emitted when the work changes and at least every ten seconds while the wait is observed. |
 | `waiting_over` | The accepting wait for `module_id` ended. Later events show what happens to the part. |
-| `notice` | A sentence to keep visible. One comes when the run first completes an update that stopped between two parts, one after the plan when it first finished or undid the part at which an update was cut off, and one when an earlier run has found that the app's new version can't run on this computer. That version isn't in the plan then. |
+| `notice` | A sentence to keep visible. One comes when the run first completes an update that stopped between two parts, one after the plan when it first finished or undid the part at which an update was cut off, and one when an earlier run has found that the app's new version can't run on this computer. That version isn't in the plan then. After an update that failed or ended `partly`, one names the parts that ran before and are off now, and what helps: a restart of CortexKit, or its check. Its `causes` have a `part_not_running` for each of them, and the `error` that follows has them too, after its own. |
 | `plan`, `end` | Can have `needs_approval` with the rows of [`ck.upgrade/v1`](#ckupgradev1): in `plan` what will be left out, as far as the release list tells, and in `upgrade` of `end` what was. `upgrade` of `end` can also have `not_running`, with the rows described there: modules that didn't run before the update and don't after it. The run is no failure, so `result` stays `updated`. |
 | `part` | `done`, `failed` and `skipped` are final. The `text` of a failed part says which version runs now. The app is `skipped` with `reason: "app_needs_newer_system"` when its new version can't run on this computer. The installed version stays, and the run is no failure. The same is true for `reason: "needs_approval"`: the service wouldn't have started the new version, and `text` says why. If only some programs of a part stay out, the part is `done` and a `notice` names the module. A part whose module doesn't run after the update, as before it, is `done`, too: its new version is installed, `text` says that it isn't running, and a `notice` near the end names it once more. A part that is updated and can't be used yet, because another part that it needs doesn't run, is `done` as well, and a `notice` near the end names both. |
 | `nothing_changed` | New: `reason`, which is `up_to_date`, `not_approved`, `needs_approval` when the service wouldn't have started any of the new files, or `app_needs_newer_system` when the only thing to update was a version of the app that can't run on this computer. A "no" from the person is no error, so there is no `error` line. |

@@ -1905,6 +1905,32 @@ pub(super) async fn drain_child_to_state(
     .await
 }
 
+/// How often the log names a killed module that hasn't ended yet.
+const KILLED_BUT_NOT_ENDED: Duration = Duration::from_secs(60);
+
+/// Waits for the end of a killed module, however long that takes: the service
+/// owns the process and must not start another one beside it. The module is off
+/// all that time and its state is `draining`, so the log has to say why.
+async fn wait_after_kill<T>(
+    module_id: &str,
+    pid: u32,
+    end: impl std::future::Future<Output = T>,
+) -> T {
+    let started = Instant::now();
+    tokio::pin!(end);
+    loop {
+        if let Ok(ended) = timeout(KILLED_BUT_NOT_ENDED, end.as_mut()).await {
+            return ended;
+        }
+        warn!(
+            module_id,
+            pid,
+            waited_secs = started.elapsed().as_secs(),
+            "the module was killed, but the service hasn't seen its process end; still waiting"
+        );
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) const UPGRADE_KILL_GRACE: Duration = Duration::from_secs(2);
 
@@ -2097,7 +2123,10 @@ async fn drain_child_to_state_inner(
                 Some(grace) => timeout(grace, child.wait()).await.unwrap_or_else(|_| {
                     Err(io::Error::new(io::ErrorKind::TimedOut, "upgrade stop did not reap the child within the kill grace; child remains owned"))
                 }),
-                None => child.wait().await,
+                None => {
+                    let pid = child.pid;
+                    wait_after_kill(module_id, pid, child.wait()).await
+                }
             };
             let status = waited.map_err(|source| {
                 fail_after_wait_error(

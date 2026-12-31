@@ -1482,6 +1482,17 @@ Restart semantics are target-specific:
   A module that didn't run before the update never fails it. If it says `ok` and
   isn't ready when the time is over, it is reported as not working properly, as
   before.
+- A failed or partly finished `ck upgrade` looks at every part that ran before
+  it. That happens after the old versions are back. A part gets time to come up:
+  its own stop limit plus 35 seconds while it is `draining` or `restarting`, 60
+  seconds for a start, and 20 seconds when it has ended, but all parts together
+  no more than two minutes. The update then names the parts that are still off
+  and what helps: `ck stack restart`, or `ck doctor` if their programs ended by
+  themselves, because they would do so again. In the stream this is a `notice`
+  that names no command, because apps show it. A part that was off before the update isn't named here, nor is one
+  that waits for a decision about this computer. If the service doesn't answer,
+  no part is named. `ck upgrade` never restarts CortexKit for this by itself,
+  because a restart ends running turns.
 - `ck` self-update has no runtime restart. It is always the final selected
   target, after the daemon and all modules have completed, so its failure
   cannot undo or strand their completed sequence.

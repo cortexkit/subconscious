@@ -1029,3 +1029,47 @@ fn update_run_samples_match_what_ck_writes() {
         );
     }
 }
+
+/// The app shows the line and reads the cause. Its text names no command.
+#[test]
+fn a_failed_update_names_the_parts_that_are_off_after_it() {
+    for off in [true, false] {
+        let mut rig = Rig::approved();
+        rig.service();
+        rig.recorder.parts_off = crate::setup::PartsOff::new(
+            off.then(|| ("ckbus".to_owned(), true))
+                .into_iter()
+                .collect(),
+        );
+        let detail = "refusal: ck-bus restart-completion failed: completion did not become healthy within 180 seconds";
+        let result = rig.recorder.failed("ck-mc", Failure::PutBack, detail);
+        rig.end(result, None, false);
+        let stream = rig.stream();
+        let lines: Vec<serde_json::Value> = stream
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let notice = lines.iter().find(|line| line["type"] == "notice");
+        let error = lines.iter().find(|line| line["type"] == "error").unwrap();
+        let causes = error["causes"].as_array().unwrap();
+        let named = causes
+            .iter()
+            .find(|cause| cause["code"] == "part_not_running");
+        if !off {
+            assert_eq!((notice, named), (None, None));
+            continue;
+        }
+        let notice = notice.expect("a line for the part that is off");
+        assert_eq!(
+            notice["text"],
+            "Message Bus is still off. Restart CortexKit to start it again; your Fonsos pause for about a minute."
+        );
+        for cause in [&notice["causes"][0], named.unwrap()] {
+            assert_eq!(cause["code"], "part_not_running");
+            assert_eq!(
+                cause["values"]["module"],
+                json!({"id": "ckbus", "name": "Message Bus"})
+            );
+        }
+    }
+}

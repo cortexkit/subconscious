@@ -829,6 +829,11 @@ older daemons omit it, as do rows for modules without a configured entry.
 | Draining for stop, disable, or shutdown | `running` while registered, then `stopped` or `disabled`. |
 | Stopped, Disabled, Failed | `running` if a registration is still published (for example, from a manually launched module); otherwise `stopped`, `disabled`, or `failed`, respectively. |
 
+When a module doesn't end within its drain limit, the daemon kills it and waits
+until its process has ended, without a limit, because it owns that process. The
+module stays `draining` all that time. The daemon logs a warning once a minute
+with `module_id`, `pid` and `waited_secs`.
+
 During a restart the installed entry stays in the catalog; it is not removed
 and re-added. An overlapping swap reads `restarting` while the replacement is
 warming and `running` after promotion, even though routes may still go to the

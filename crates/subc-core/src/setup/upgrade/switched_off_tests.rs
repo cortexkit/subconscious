@@ -219,6 +219,7 @@ echo 'module_disabled is not evidence in the error message' >&2
 exit 1
 "#,
         );
+        backend.health_before.patience = still_down_tests::PATIENCE;
         Self {
             root,
             backend,

@@ -3978,7 +3978,10 @@ fn setup_left_out_line_is_shared_by_verbose_dry_run_and_apply() {
             .collect::<Vec<_>>();
         assert_eq!(
             insula_notes,
-            ["  outcome: insula: left out — user-owned configuration conflicts at key 'modules.insula'"]
+            [format!(
+                "  outcome: insula: left out — user-owned configuration conflicts at key 'modules.insula' in {}. Setup writes this entry itself: remove yours from the file, then run ck setup again",
+                path.display()
+            )]
         );
         assert!(!lines.contains("Optional modules:"));
     }

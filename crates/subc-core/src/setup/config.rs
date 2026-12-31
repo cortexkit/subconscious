@@ -170,6 +170,7 @@ pub fn plan_component_with_key(
         binary_home,
         claustrum_key_path,
         None,
+        false,
     )
     .map(|plan| plan.change)
 }
@@ -186,9 +187,16 @@ pub(super) fn plan_component_config(
     binary_home: &Path,
     claustrum_key_path: Option<&Path>,
     data_dir: Option<&Path>,
+    installed: bool,
 ) -> Result<ComponentConfigPlan, ConfigConflict> {
     let (before, mut document) = read_component_config(path)?;
-    let pending = pending_values_against(&document, component, binary_home, claustrum_key_path)?;
+    let pending = pending_values_against(
+        &document,
+        component,
+        binary_home,
+        claustrum_key_path,
+        installed,
+    )?;
     let mut after = before.clone();
     let mut removed_key_notice = None;
     if let Some(SavedVaultKey::Missing { saved, member }) =
@@ -352,13 +360,19 @@ pub(super) fn inspect_component_config(
     binary_home: &Path,
     claustrum_key_path: Option<&Path>,
     data_dir: Option<&Path>,
+    installed: bool,
 ) -> Result<ConfigStatus, ConfigConflict> {
     let (_, document) = read_component_config(path)?;
-    let mut pending_keys =
-        pending_values_against(&document, component, binary_home, claustrum_key_path)?
-            .into_iter()
-            .map(|(key, _)| key)
-            .collect::<Vec<_>>();
+    let mut pending_keys = pending_values_against(
+        &document,
+        component,
+        binary_home,
+        claustrum_key_path,
+        installed,
+    )?
+    .into_iter()
+    .map(|(key, _)| key)
+    .collect::<Vec<_>>();
     let mut kept_key_notice = None;
     match saved_vault_key(&document, component, claustrum_key_path, data_dir) {
         Some(SavedVaultKey::Missing { member, .. }) => pending_keys.push(member.into()),
@@ -482,11 +496,24 @@ fn is_inside(path: &Path, directory: &Path, windows: bool) -> bool {
         .is_some_and(|suffix| !suffix.is_empty())
 }
 
+/// Whether an entry starts the program that setup placed. The rest of it, such
+/// as arguments or an environment of the person's own, is theirs.
+fn starts_our_program(entry: &Map<String, Value>, ours: &Value) -> bool {
+    let path = |entry: Option<&Value>| entry.and_then(Value::as_str).map(PathBuf::from);
+    path(entry.get("program")).is_some_and(|program| Some(program) == path(ours.get("program")))
+        && entry.get("enabled") != Some(&Value::Bool(false))
+}
+
+/// With `installed`, setup has placed this component before. An entry that
+/// starts its program then stays as it is, whatever else it says: it may be
+/// older than setup, and refusing it would keep every other part from being
+/// installed.
 fn pending_values_against(
     document: &Value,
     component: Component,
     binary_home: &Path,
     claustrum_key_path: Option<&Path>,
+    installed: bool,
 ) -> Result<Vec<(String, Value)>, ConfigConflict> {
     let mut pending = Vec::new();
     for (key, mut desired) in desired_values_with_key(component, binary_home, claustrum_key_path) {
@@ -523,7 +550,10 @@ fn pending_values_against(
                         .filter_map(|name| Some((*name, entry.remove(*name)?)))
                         .collect()
                 });
-                if Value::Object(managed) != desired {
+                let kept = installed
+                    && claustrum_key_path.is_none()
+                    && starts_our_program(actual, &desired);
+                if !kept && Value::Object(managed) != desired {
                     return Err(ConfigConflict { key });
                 }
                 if needs_channel_declaration(actual) {
@@ -950,6 +980,73 @@ mod tests {
         assert_eq!(fs::read_to_string(&config).unwrap(), original);
     }
 
+    /// Entries that people wrote before setup existed name every member, also
+    /// those that say what holds anyway.
+    #[test]
+    fn an_installed_part_keeps_an_entry_that_starts_its_program() {
+        let bin = Path::new("/data/cortexkit/bin");
+        let pending = |id: &str, component, entry: &Value, key: Option<&Path>, installed| {
+            let mut document = serde_json::json!({"version": 1, "storage": {"backend": "sqlite"}});
+            document["modules"][id] = entry.clone();
+            pending_values_against(&document, component, bin, key, installed)
+                .map(|pending| pending.into_iter().map(|(key, _)| key).collect::<Vec<_>>())
+                .map_err(|conflict| conflict.key)
+        };
+        let gateway = serde_json::json!({
+            "registration_channel": true,
+            "reserved": true,
+            "program": bin.join(platform_binary("ck-subc-mcp")),
+            "args": ["module", "--connection-file", "/data/cortexkit/run/subc-mcp-connection.json"],
+            "env": {},
+            "enabled": true,
+        });
+        let vault = serde_json::json!({
+            "program": bin.join(platform_binary("ck-claustrum")),
+            "args": [],
+            "env": {},
+            "enabled": true,
+        });
+        for (id, component, entry, missing) in [
+            ("subc-mcp", Component::Core, &gateway, vec![]),
+            (
+                "claustrum",
+                Component::Claustrum,
+                &vault,
+                vec![
+                    "modules.claustrum.registration_channel",
+                    "modules.claustrum.reserved",
+                ],
+            ),
+        ] {
+            let conflict = Err(format!("modules.{id}"));
+            let missing = missing.into_iter().map(String::from).collect();
+            assert_eq!(pending(id, component, entry, None, true), Ok(missing));
+            assert_eq!(pending(id, component, entry, None, false), conflict);
+            for (member, value) in [
+                ("program", serde_json::json!("/elsewhere/program")),
+                ("enabled", serde_json::json!(false)),
+            ] {
+                let mut other = entry.clone();
+                other[member] = value;
+                assert_eq!(
+                    pending(id, component, &other, None, true),
+                    conflict,
+                    "{member}"
+                );
+            }
+        }
+        assert_eq!(
+            pending(
+                "claustrum",
+                Component::Claustrum,
+                &vault,
+                Some(Path::new("/keys/vault.key")),
+                true
+            ),
+            Err("modules.claustrum".into())
+        );
+    }
+
     #[test]
     fn component_plan_leaves_protocol_none_and_existing_declarations_untouched() {
         let root = fixture_path("setup-existing-registration-channel");
@@ -1281,9 +1378,15 @@ mod tests {
                 .unwrap();
             }
             fs::write(&config, &before).unwrap();
-            let status =
-                inspect_component_config(&config, Component::Claustrum, &root, None, Some(&root))
-                    .unwrap();
+            let status = inspect_component_config(
+                &config,
+                Component::Claustrum,
+                &root,
+                None,
+                Some(&root),
+                false,
+            )
+            .unwrap();
             let removed_member = if keep_sibling {
                 VAULT_KEY_PATH
             } else {
@@ -1292,9 +1395,15 @@ mod tests {
             assert_eq!(status.pending_keys, [removed_member]);
             assert!(status.kept_key_notice.is_none());
 
-            let plan =
-                plan_component_config(&config, Component::Claustrum, &root, None, Some(&root))
-                    .unwrap();
+            let plan = plan_component_config(
+                &config,
+                Component::Claustrum,
+                &root,
+                None,
+                Some(&root),
+                false,
+            )
+            .unwrap();
             assert_eq!(
                 plan.removed_key_notice.as_deref(),
                 Some(expected_notice.as_str())
@@ -1370,9 +1479,15 @@ mod tests {
             .unwrap();
         apply(&initial).unwrap();
 
-        let status =
-            inspect_component_config(&config, Component::Claustrum, &root, None, Some(&root))
-                .unwrap();
+        let status = inspect_component_config(
+            &config,
+            Component::Claustrum,
+            &root,
+            None,
+            Some(&root),
+            false,
+        )
+        .unwrap();
         assert!(
             status.pending_keys.is_empty(),
             "a saved key with a file must not be a pending removal"
@@ -1384,8 +1499,15 @@ mod tests {
                 key.display()
             )
         );
-        let plan =
-            plan_component_config(&config, Component::Claustrum, &root, None, Some(&root)).unwrap();
+        let plan = plan_component_config(
+            &config,
+            Component::Claustrum,
+            &root,
+            None,
+            Some(&root),
+            false,
+        )
+        .unwrap();
         assert!(plan.change.is_none());
         assert!(plan.removed_key_notice.is_none());
         assert_eq!(fs::read_to_string(&config).unwrap(), initial.after);
@@ -1402,6 +1524,7 @@ mod tests {
             &root,
             Some(&key),
             Some(&root),
+            false,
         )
         .unwrap()
         .change
@@ -1413,6 +1536,7 @@ mod tests {
             &root,
             Some(&key),
             Some(&root),
+            false,
         )
         .unwrap();
         assert!(plan.change.is_none());
@@ -1422,7 +1546,8 @@ mod tests {
             Component::Claustrum,
             &root,
             Some(&root.join("different.key")),
-            Some(&root)
+            Some(&root),
+            false
         )
         .is_err());
     }
@@ -1467,9 +1592,15 @@ mod tests {
             .unwrap()
             .unwrap();
             fs::write(&config, initial.after).unwrap();
-            let status =
-                inspect_component_config(&config, Component::Claustrum, &root, None, Some(&root))
-                    .unwrap();
+            let status = inspect_component_config(
+                &config,
+                Component::Claustrum,
+                &root,
+                None,
+                Some(&root),
+                false,
+            )
+            .unwrap();
             assert_eq!(
                 status.pending_keys.contains(&VAULT_ENV.to_owned()),
                 pending,
@@ -1503,9 +1634,15 @@ mod tests {
             .unwrap()
             .unwrap();
             fs::write(&config, initial.after).unwrap();
-            let status =
-                inspect_component_config(&config, Component::Claustrum, &root, None, Some(&root))
-                    .unwrap();
+            let status = inspect_component_config(
+                &config,
+                Component::Claustrum,
+                &root,
+                None,
+                Some(&root),
+                false,
+            )
+            .unwrap();
             assert!(status.pending_keys.is_empty());
             assert_eq!(status.kept_key_notice.is_some(), kept_notice, "{key:?}");
         }
@@ -1522,13 +1659,26 @@ mod tests {
         apply(&initial).unwrap();
         let before = fs::read_to_string(&config).unwrap();
 
-        let status =
-            inspect_component_config(&config, Component::Claustrum, &root, None, Some(&root))
-                .unwrap();
+        let status = inspect_component_config(
+            &config,
+            Component::Claustrum,
+            &root,
+            None,
+            Some(&root),
+            false,
+        )
+        .unwrap();
         assert!(status.pending_keys.is_empty());
         assert!(status.kept_key_notice.is_none());
-        let plan =
-            plan_component_config(&config, Component::Claustrum, &root, None, Some(&root)).unwrap();
+        let plan = plan_component_config(
+            &config,
+            Component::Claustrum,
+            &root,
+            None,
+            Some(&root),
+            false,
+        )
+        .unwrap();
         assert!(plan.change.is_none());
         assert!(plan.removed_key_notice.is_none());
         assert_eq!(fs::read_to_string(&config).unwrap(), before);
@@ -1664,9 +1814,10 @@ mod tests {
         let root = fixture_path("pending-storage-restart");
         let config = root.join("subc.jsonc");
         fs::write(&config, r#"{"version":1}"#).expect("write");
-        let keys = inspect_component_config(&config, Component::Core, root.path(), None, None)
-            .expect("pending")
-            .pending_keys;
+        let keys =
+            inspect_component_config(&config, Component::Core, root.path(), None, None, false)
+                .expect("pending")
+                .pending_keys;
         assert!(
             keys.iter().any(|key| key == "storage.backend"),
             "core would write storage.backend: {keys:?}"
@@ -1683,9 +1834,10 @@ mod tests {
         let root = fixture_path("has-storage-restart");
         let config = root.join("subc.jsonc");
         fs::write(&config, r#"{"version":1,"storage":{"backend":"sqlite"}}"#).expect("write");
-        let keys = inspect_component_config(&config, Component::Core, root.path(), None, None)
-            .expect("pending")
-            .pending_keys;
+        let keys =
+            inspect_component_config(&config, Component::Core, root.path(), None, None, false)
+                .expect("pending")
+                .pending_keys;
         assert_eq!(keys, ["modules.subc-mcp"]);
         assert!(restart_required_from_pending_keys(true, &keys).is_empty());
     }
@@ -1834,6 +1986,7 @@ mod tests {
                 Component::Engram,
                 bin,
                 None,
+                false,
             )
             .map_err(|conflict| conflict.key)
         };

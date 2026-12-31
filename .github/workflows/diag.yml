@@ -1,0 +1,24 @@
+name: Diagnosis
+on:
+  push:
+    branches: ['train/diag-m15']
+jobs:
+  diag:
+    runs-on: macos-15
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - run: sw_vers
+      - name: Rename Contents of a signed and an unsigned bundle by hand
+        run: |
+          mkdir -p t/A.app/Contents/MacOS t/data t/B.app/Contents/MacOS; cp /bin/ls t/A.app/Contents/MacOS/a; cp /bin/ls t/B.app/Contents/MacOS/a
+          mv t/A.app/Contents t/data/previous && echo "contents moved out" && mv t/data/previous t/A.app/Contents && echo "contents moved in"
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - run: cargo test --locked -p subc-core --all-features --test ck_cli -- --nocapture --test-threads 1 waiting_app::macos_ upgrade_undo_keeps_the_release_list_that_the_installed_app_needs 2>&1 | tail -300
+      - if: always()
+        run: find /tmp/cortexkit-tests* -name 'setup-*.log' -o -name 'upgrade-*.log' 2>/dev/null | while read f; do echo "== $f"; tail -60 "$f"; done | tail -400

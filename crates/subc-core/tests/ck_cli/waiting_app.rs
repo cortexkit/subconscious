@@ -357,6 +357,7 @@ fn macos_app_upgrade_moves_the_bundle_only_when_it_places_a_new_version() {
             .command_with(index, &["upgrade", "--no-backup"])
             .env("CK_TEST_MACOS_APPLICATIONS", &system)
             .output()
+            .inspect(|o| eprintln!("--- out\n{}\n--- err\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
             .unwrap()
     };
     assert_exit(&run(&install.old), 0);
@@ -379,6 +380,7 @@ fn macos_place_waiting_moves_the_bundle_after_alfonso_closes() {
             .command(&["upgrade", "--no-backup"])
             .env("CK_TEST_MACOS_APPLICATIONS", &system)
             .output()
+            .inspect(|o| eprintln!("--- out\n{}\n--- err\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
             .unwrap(),
         0,
     );
@@ -390,6 +392,7 @@ fn macos_place_waiting_moves_the_bundle_after_alfonso_closes() {
             .command(&["app", "place-waiting", "--json"])
             .env("CK_TEST_MACOS_APPLICATIONS", &system)
             .output()
+            .inspect(|o| eprintln!("--- out\n{}\n--- err\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
             .unwrap(),
     );
     assert_eq!(placed["state"], "placed", "{placed}");
@@ -420,6 +423,7 @@ fn macos_explicit_setup_moves_the_bundle_and_uninstall_uses_its_receipt() {
             .command(&["setup", "--uninstall", APP, "--yes"])
             .env("CK_TEST_MACOS_APPLICATIONS", &system)
             .output()
+            .inspect(|o| eprintln!("--- out\n{}\n--- err\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
             .unwrap(),
         0,
     );

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.71
+
+- `ck doctor` also leaves out "If this continues, run `ck doctor`" from a part's own message.
+
 ## 0.25.70
 
 - On Linux, the color that you pick for Alfonso's icon also shows in the dock, the next time you open Alfonso.

@@ -149,7 +149,14 @@ if [ "$kind" = update ] && [ "$before" != "ck $version" ] && [ -z "$protected_be
   cat "$logs/undo.txt"
   healthy
 elif [ "$kind" = update ] && [ "$before" != "ck $version" ]; then
-  "$ck" upgrade --undo
+  if ! "$ck" upgrade --undo > "$logs/undo.txt" 2>&1; then
+    cat "$logs/undo.txt"
+    # A part whose data has moved on refuses the way back, and nothing changes.
+    grep -q "update can't be undone" "$logs/undo.txt" || { echo "the undo failed"; exit 1; }
+    before="ck $version"
+  else
+    cat "$logs/undo.txt"
+  fi
   healthy
   [ "$("$ck" --version | tr -d '\r')" = "$before" ] || { "$ck" --version; echo "the undo didn't bring $before back"; exit 1; }
   "$ck" config status

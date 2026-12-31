@@ -1355,13 +1355,19 @@ async fn run_setup(
     };
     app_offer::say_what_is_missing(session, connection, request, &app, told).await;
     if app_opening_hint {
-        presentation::notice(if cfg!(target_os = "macos") {
+        let place = if cfg!(target_os = "macos") {
             "Alfonso is in your Applications folder. Open it there, or run ck app open alfonso-desktop."
         } else if cfg!(windows) {
             "Open Alfonso from the Start menu."
         } else {
             "Open Alfonso from your applications menu."
-        });
+        };
+        // An app that shows Setup says this with its own pages.
+        if stream.is_some() {
+            presentation::notice(place);
+        } else {
+            presentation::important(place);
+        }
     }
     if !installation_use::small(request) {
         setup::report_engine_omission(&observed, request);

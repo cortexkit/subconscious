@@ -330,6 +330,13 @@ fn admit_failure(error: CallFailure) -> CkError {
     message(reason)
 }
 
+/// What Connected Devices says itself about a refusal that `ck` has no words for. All of
+/// these are whole sentences for a person.
+fn said_by(refusal: &ErrorBody) -> Option<String> {
+    let said = subc_core::terminal_text::one_line(refusal.message.trim());
+    (!said.is_empty()).then_some(said)
+}
+
 fn switch_failure(action: &str, error: &CallFailure) -> CkError {
     let reason = match error {
         CallFailure::Refused(refusal) => match refusal.code.as_str() {
@@ -353,7 +360,10 @@ fn switch_failure(action: &str, error: &CallFailure) -> CkError {
             "fed_not_authorized" => "Connected Devices did not authorize this computer.",
             "fed_not_paired" => "the target is not a verified paired computer.",
             "fed_target_unavailable" => "the target is unavailable. Try again when it reconnects.",
-            _ => "Connected Devices refused the hub change.",
+            _ => match said_by(refusal) {
+                Some(said) => return message(format!("{action}: {said}")),
+                None => "Connected Devices refused the hub change.",
+            },
         },
         CallFailure::RouteRefused(_) => "the Connected Devices route is unavailable.",
         CallFailure::NoReply => {

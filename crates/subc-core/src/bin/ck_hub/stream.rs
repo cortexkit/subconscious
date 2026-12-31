@@ -164,14 +164,15 @@ fn start(computer: Option<&str>) -> Value {
 /// `changed` is false only when it is certain that this computer still uses the
 /// hub it used before.
 fn failed(stream: &SetupStream, refusal: &Refusal, changed: bool, started: &str) {
-    stream.send(
-        "failed",
-        json!({
-            "code": refusal.code, "sentence": plain(&refusal.sentence, TEXT),
-            "next": plain(&refusal.next, TEXT), "retry": refusal.retry, "changed": changed,
-            "causes": refusal.causes(started),
-        }),
-    );
+    let mut failed = json!({
+        "code": refusal.code, "sentence": plain(&refusal.sentence, TEXT),
+        "next": plain(&refusal.next, TEXT), "retry": refusal.retry, "changed": changed,
+        "causes": refusal.causes(started),
+    });
+    if let Some(code) = &refusal.refused_with {
+        failed["refused_with"] = json!(plain(code, TEXT));
+    }
+    stream.send("failed", failed);
 }
 
 /// The whole stream but its last line. Returns the exit code for that.

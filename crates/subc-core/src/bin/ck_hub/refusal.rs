@@ -10,7 +10,7 @@ use subc_core::causes::{self, hub};
 
 use super::super::ck_terminal_confirm::{reason_here, why_not_asked};
 use super::join::{Name, Stop};
-use super::{callosum, message, CallFailure, CkError, ErrorBody, Value, REGISTRY};
+use super::{callosum, message, said_by, CallFailure, CkError, ErrorBody, Value, REGISTRY};
 
 /// A refusal for the app.
 #[derive(Debug)]
@@ -21,6 +21,8 @@ pub(super) struct Refusal {
     pub(super) next: String,
     /// Whether the same command can succeed later.
     pub(super) retry: bool,
+    /// The refusing module's own code, where `code` stands for more than one.
+    pub(super) refused_with: Option<String>,
     cause: Cause,
     origin: Vec<Value>,
     use_origin: bool,
@@ -70,6 +72,7 @@ fn later(code: &'static str, sentence: impl Into<String>, next: impl Into<String
         sentence: sentence.into(),
         next: next.into(),
         retry: true,
+        refused_with: None,
         cause: causes::new(*definition),
         origin: Vec::new(),
         use_origin: false,
@@ -243,11 +246,24 @@ pub(super) fn hub_change(error: &CallFailure, name: &Name) -> Refusal {
             "Check that it's on and connected, then try again.",
         )
         .with_computer(name),
-        _ => later(
-            "hub_change_refused",
-            "Connected Devices didn't let this computer use the other main computer.",
-            UP_TO_DATE,
-        ),
+        code => {
+            let said = said_by(refusal).filter(|_| !code.starts_with("fed_"));
+            let mut app = match said.as_deref().map(|said| said.split_once(". ")) {
+                None => later(
+                    "hub_change_refused",
+                    "Connected Devices didn't let this computer use the other main computer.",
+                    UP_TO_DATE,
+                ),
+                Some(Some((said, next))) => later("hub_change_refused", format!("{said}."), next),
+                Some(None) => later(
+                    "hub_change_refused",
+                    said.unwrap_or_default(),
+                    "Then try again.",
+                ),
+            };
+            app.refused_with = Some(code.to_owned());
+            app
+        }
     };
     if app.code == "asked_too_often" {
         app.cause = hub::with_number(

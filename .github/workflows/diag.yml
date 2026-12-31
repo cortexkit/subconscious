@@ -23,6 +23,7 @@ jobs:
           mv t/A.app/Contents t/data/previous && echo "contents moved out" && mv t/data/previous t/A.app/Contents && echo "contents moved in"
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.100.1
-      - run: cargo test --locked -p subc-core --test ck_cli -- waiting_app:: upgrade_undo macos_ 2>&1 | tail -150
+      - run: |
+          cargo test --locked -p subc-core --test ck_cli -- waiting_app upgrade_undo macos_ 2>&1 | tail -150
       - if: always()
         run: find /tmp/cortexkit-tests* -name 'setup-*.log' -o -name 'upgrade-*.log' 2>/dev/null | while read f; do echo "== $f"; tail -60 "$f"; done | tail -400

@@ -592,9 +592,8 @@ fn setup_says_that_a_part_it_could_not_repair_is_still_there() {
     let output = fixture.command(&good, &["setup", "mc"]).output().unwrap();
     assert!(output.status.success(), "{}", text(&output.stdout));
     let program = fixture.data_home.join("cortexkit/bin/ck-mc");
-    let mut damaged = fs::read(&program).unwrap();
-    damaged.extend_from_slice(b"# damaged\n");
-    fs::write(&program, &damaged).unwrap();
+    let damaged = b"damaged";
+    fs::write(&program, damaged).unwrap();
 
     let bad = serve_signed_index(|base| {
         let (index, mut assets) = setup_index(base, Some(&archive));

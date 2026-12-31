@@ -80,8 +80,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Commands that run during an update on Linux.** The commands of a Fonso go on during an update, and the Fonso gets their result afterwards. Two cases differ: commands that run outside the sandbox end, and without a systemd user session, as in many containers, every update ends all of them. The Fonso hears that the command was cut off. If it doesn't run it again by itself, ask it in the chat.
 
-**An update on a Mac fails, and a part stays off.** Rarely, the update ends with "completion did not become healthy within 180 seconds" and puts the old versions back, but the part that it named, for example the message bus (`ck-bus`), doesn't come back. Nothing is lost. Run `ck stack restart` in the Terminal; your Fonsos pause for about a minute. Then update again. CortexKit 0.25.72 repairs it.
-
 **An update on Windows takes a quarter of an hour, and the computer is busy.** With Settings protection on, the CortexKit service up to 0.25.61 reads its approved settings far too often, for some minutes also after each start of the computer. The update still goes through, so let it finish. Later versions don't do this any more.
 
 **Updating from Alfonso on Windows, up to CortexKit 0.25.57.** When CortexKit opened Alfonso, the update ends at once with "The list of updates couldn't be downloaded. Check the network connection, then try again." The network is fine: the update doesn't find a program of Windows that it needs. Open a terminal and run `ck upgrade` once. From CortexKit 0.25.59 on, the button in Alfonso works.
@@ -91,14 +89,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **Linux before 6.5.** When the CortexKit service updates itself there, its modules start again instead of going on without a pause. On newer kernels they keep running.
 
 **Large updates on Linux with 4 GB of memory.** Where `/tmp` is in memory, as on Ubuntu 26.04 and Fedora, a large update from core 0.25.53 or older can stop with "The download failed, so nothing was changed". Your network is fine. Run `TMPDIR=/var/tmp ck upgrade --backup` instead. Later versions keep their downloads on the disk.
-
-**Alfonso says "There is a newer version now", but shows the same versions.** Any part that is published while you look at the update renews the list, and then CortexKit refuses your press. Nothing was changed. Press **Update** again. This ends after CortexKit 0.25.63.
-
-**CortexKit is slow on Windows.** Windows starts it with a lower priority than your other programs, so starts and commands take longer, above all while the computer is busy. This ends after CortexKit 0.25.63.
-
-**You close the window while `ck upgrade` runs on Windows.** If that happens while CortexKit restarts, the CortexKit service stays off until you sign in to Windows again. Run `ck upgrade` once more: it puts the interrupted part in order, starts the service and finishes the update. This ends after CortexKit 0.25.69.
-
-**Alfonso keeps its old version after an update on Windows or Linux.** If Alfonso is open during an update, its new version waits until you close it. When you shut the computer down with Alfonso open, the old version opens again the next time. Close Alfonso, wait a few seconds and open it again. This ends after CortexKit 0.25.69.
 
 ## Networks
 
@@ -122,7 +112,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Two computers with different recovery keys lose their vault.** This happens only with Credential Vault 0.10.0. When two computers in one account have two different recovery keys, the vault stops on both and can't start again. Without the vault, chats have no sign-ins and no keys. Nothing in it is lost. Credential Vault 0.11.1 repairs it: run `ck upgrade` on both computers. `ck` 0.25.68 may still say afterwards that the vault isn't working properly. Wait 15 minutes, then look with `ck module list`. Until both computers have 0.11.0 or later, don't replace your recovery key, and don't make a separate one on the second computer.
 
-**An old "Verify it's you" window on Windows.** When a question runs out after two minutes, or when you answer it on your phone, Windows leaves its window open. A PIN that you enter there does nothing any more. As long as the window is open, CortexKit can't ask you anything new on this computer. Close it with **Cancel**, then try again. After CortexKit 0.25.69 an old window no longer holds up new questions.
+**An old "Verify it's you" window on Windows.** When a question runs out after two minutes, or when you answer it on your phone, Windows leaves its window open. A PIN that you enter there does nothing any more. Close it with **Cancel**.
 
 **Your vault on a new computer.** CortexKit's cloud backup can't bring your vault to a new computer yet. If you lose your only computer, sign in and add your keys again on the new one. Keep your recovery key: your backups stay good for the update that brings this. Don't put a copy of the old computer's vault folder in the place of the new computer's vault, because Connected Devices doesn't start with it.
 
@@ -146,8 +136,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Bringing back a computer that you removed.** If you took a computer out under Connected Devices and want it back, run `ck account login --pair` on that computer and follow what it says. Then pair the computer with your other computers again. Your other computers may show the Fonsos that live there as "Another computer", and can't open their chats: run `ck agents take <Fonso>` for each of them on the computer that came back.
 
-**Opening Alfonso from the Start menu on Windows while it's open.** Its window doesn't come to the front. Instead, a small window says that Alfonso is already open. Click Alfonso in the taskbar. This holds up to Alfonso 0.3.0.
-
 **A permission for a saved key that you gave from another computer.** It can be missing from the list on the computer where you look, also when both are up to date. To take it away, open *Permissions* in Alfonso on the computer whose Fonso uses it.
 
 **Permissions on a computer that comes back.** A permission for a key or a sign-in that you took away on another computer meanwhile can count again on it for a while, until your computers have caught up with each other. So turn your other computers on first. Then open *Permissions* in Alfonso on the computer that came back, and take away what you had taken away before. Let its Fonsos and automations work only after that.
@@ -156,17 +144,11 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Computers in different time zones.** A spending limit for all computers adds them up only while their days start at the same moment. If yours are in different time zones, each one counts only what it spends itself, so together they can spend more than the limit. Give all of them the same time zone: add `"time_zone": "Europe/Madrid"` under `spend_limits` in `cortexkit/astrocyte.jsonc` in the config folder of each computer. Computers in Madrid and Paris, for example, need nothing.
 
-**Moving the message hub back to a computer that had it before.** The hub doesn't start there, and every computer stays on "waiting for the new hub". If that happens, delete the folder `ocsp` on that computer. It's empty, and it lies in `~/.local/share/cortexkit/nats-hub/js` on a Mac and on Linux, and in `%LOCALAPPDATA%\cortexkit\nats-hub\js` on Windows. The move then goes on by itself within five minutes. This ends with CortexKit 0.25.64.
-
 **When a computer that already has Fonsos joins another computer's message hub.** Fonsos with a role of their own, such as the Assistant, can get the Software Head's instructions and tools on the joining computer. Chats, memory and permissions stay as they are. Look at each Fonso's page in Alfonso after the join: under **About**, press **Change…**, choose the role again, and press **Change now**. If you had changed ticks on the Tools page or added skills, do that again, too. Agent Coordination repairs this after 0.1.9; what was changed before has to be chosen again. New computers without Fonsos aren't affected.
 
 **Boards aren't shared between your computers.** Rooms are. A computer without a message hub can't make rooms yet.
 
 **A login that another computer keeps.** While that computer sleeps or is off, Fonsos on your other computers can't use the login. Wake that computer, or sign in on the other one with an account or key of its own. Before you switch that computer off for longer, you can also hand the login over: `ck auth move --id <its id> --to "<the other computer>"`, while both are on and share their logins.
-
-**After `ck callosum start-anew` on your only computer.** The computer then has no message hub, and you can't add projects: "hub_not_ready". Run `ck callosum hub set self` once. Everything you had is still there.
-
-**After `ck callosum start-anew` on a computer that was joined to others.** When you pair it again, the permissions and Fonsos that you share between your computers don't come back there. The next version of Credential Vault repairs that, also on a computer that you have already set up again.
 
 **A plugin that is signed in on another computer.** A plugin's sign-in stays on the computer where you made it. While that computer sleeps or is off, the plugin doesn't work on your other computers. If you remove that computer, sign in again on one of the others.
 
@@ -245,8 +227,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **The recording sign on a Mac says "Subconscious".** While a Fonso looks at an app's window, macOS shows its purple sign in the menu bar. Control Center names "Subconscious" there, not "Browser and Computer Use". Both are CortexKit: Subconscious is the service that starts the parts, and macOS names the program that started another one. The permission itself still belongs to Browser and Computer Use.
 
 ## Installing and the terminal
-
-**On a Mac, Setup stops when Google Chrome was never opened.** If Chrome is installed but you haven't opened it yet with your account, Setup ends early with "Not finished: 3 of 22 parts are installed and healthy", and macOS says that it blocked "ck". Open Chrome once, then run Setup again: it goes on where it stopped. This ends after CortexKit 0.25.70.
 
 **On a new Mac, Settings protection can stay off.** Setup should turn it on, so that no program changes CortexKit's settings without your approval. On some Macs that were set up with CortexKit 0.25.60 to 0.25.67, it stays off without a message. `ck config status` shows it in its first line. To turn it on, run `ck config protect on`. From 0.25.68 on, the next update turns it on, unless you turned it off yourself.
 

@@ -470,6 +470,14 @@ impl OneCard {
             }
             Ok(_) => self.end_covered(&card, Decision::Settled),
             Err(error) => {
+                if card.answered && error.code != "settings_card_declined" {
+                    // The person sees the same card again. Only this line says why.
+                    tracing::warn!(
+                        code = %error.code,
+                        detail = %error.detail,
+                        "an answered settings card changed nothing and goes on waiting"
+                    );
+                }
                 // Only a person's "no" is an answer. Everything else leaves the
                 // files as they are, and the change goes on waiting.
                 self.standing = if card.refused {

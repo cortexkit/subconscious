@@ -3,6 +3,7 @@
 ## 0.25.70
 
 - On Linux, the color that you pick for Alfonso's icon also shows in the dock, the next time you open Alfonso.
+- In test builds that offer `ck restore`: the list of backups says which computer was removed from the backup.
 
 ## 0.25.69
 

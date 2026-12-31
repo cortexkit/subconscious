@@ -947,8 +947,11 @@ impl SetupSession {
                     detail: if row.installed {
                         "installed".into()
                     } else {
-                        download_bytes(row.component)
-                            .map_or_else(|| "size unknown".into(), rough_size)
+                        match download_bytes(row.component) {
+                            None => "size unknown".into(),
+                            Some(0) => "already downloaded".into(),
+                            Some(bytes) => rough_size(bytes),
+                        }
                     },
                     ticked: row.ticked,
                     locked: row.locked,

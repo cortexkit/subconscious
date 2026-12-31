@@ -1377,7 +1377,8 @@ The `components` question is a checklist. Each choice has `component` (the part
 identifier), `installed` (whether the part is installed), `ticked` (the starting
 checkbox state), `locked` (whether the part must stay ticked), `requires` (the
 zero-based indexes of its offered direct dependencies), and `download_bytes`
-(null if installed or the size is unknown). The starting ticks include all
+(null if installed or the size is unknown, 0 if an interrupted run has already
+fetched it). The starting ticks include all
 installed parts and every offered dependency they need, directly or indirectly.
 `selected` is where the cursor starts: the first unlocked row, or 0 when all
 rows are locked. It does not indicate which rows are ticked.

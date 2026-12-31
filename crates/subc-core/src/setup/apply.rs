@@ -1108,7 +1108,15 @@ impl SetupBackend {
                     let kept = component != Component::AlfonsoDesktop
                         && destination.is_file()
                         && owns_binary(&self.inventory, &destination);
-                    (!kept).then_some(bytes)
+                    // A run that was interrupted has fetched it already.
+                    let mut fetched = || {
+                        let root = self.inventory.manifest().parent();
+                        let digest = self.artifacts.archive_digest(component, binary);
+                        root.zip(digest).is_some_and(|(root, digest)| {
+                            super::archive_cache::holds(root, &digest, bytes)
+                        })
+                    };
+                    (!kept && !fetched()).then_some(bytes)
                 })
                 .sum(),
         )

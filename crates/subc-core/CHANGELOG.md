@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.72
+
+- When Setup was interrupted and you start it again, the size it announces leaves out what is already downloaded.
+
 ## 0.25.71
 
 - On Ubuntu, "Open browser" and links in Alfonso open your browser. They did nothing, or opened the page in the text editor, because the service that starts Alfonso didn't tell it where Snap and Flatpak apps are.

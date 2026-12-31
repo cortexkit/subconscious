@@ -327,6 +327,24 @@ impl ReleaseArtifactSource {
         })
     }
 
+    /// The digest of the release archive that holds one of a component's programs.
+    pub(super) fn archive_digest(&mut self, component: Component, binary: &str) -> Option<String> {
+        let target = self.target;
+        let entry = self
+            .loaded_index()
+            .ok()?
+            .components
+            .get(component.label())?;
+        Some(
+            entry
+                .assets
+                .get(target.label())?
+                .get(binary)?
+                .sha256
+                .clone(),
+        )
+    }
+
     /// Return the signed size of an auxiliary asset already named by a plan step.
     pub(super) fn asset_bytes(
         &mut self,

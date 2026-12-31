@@ -259,6 +259,24 @@ fn synapse_setup_fetches_the_nvidia_part_only_with_the_driver_and_adds_it_later(
     );
     assert_eq!(backend.install_download_bytes(component), Some(all - part));
 
+    // What an interrupted run has fetched isn't fetched again, so it isn't announced.
+    let engine = &assets["ck-synapse"];
+    let folder = backend
+        .inventory
+        .manifest()
+        .with_file_name("release-archives");
+    let kept = folder.join(&engine.sha256);
+    fs::create_dir_all(&folder).unwrap();
+    let archive = fs::File::create(&kept).unwrap();
+    archive.set_len(engine.bytes - 1).unwrap();
+    assert_eq!(backend.install_download_bytes(component), Some(all - part));
+    archive.set_len(engine.bytes).unwrap();
+    assert_eq!(
+        backend.install_download_bytes(component),
+        Some(all - part - engine.bytes)
+    );
+    fs::remove_dir_all(&folder).unwrap();
+
     apply(&mut backend, false);
     let home = backend.paths.binary_home.clone();
     assert!(home.join("ck-synapse").is_file());

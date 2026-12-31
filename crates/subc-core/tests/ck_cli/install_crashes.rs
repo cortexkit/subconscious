@@ -574,6 +574,7 @@ fn release_notices_invalid_archives_refuse_before_placement() {
 }
 
 /// What every run of Setup wrote into its log.
+#[cfg(unix)]
 fn setup_log(fixture: &SetupFixture) -> String {
     fs::read_dir(fixture.home.join(".local/state/cortexkit/setup"))
         .unwrap()

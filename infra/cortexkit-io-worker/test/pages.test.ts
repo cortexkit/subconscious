@@ -1,5 +1,6 @@
 import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import extensionDemo from "../src/pages/extension-demo.html";
 
 const PAGES = { "/privacy": "Privacy policy", "/terms": "Terms of service", "/support": "Support" };
 
@@ -50,4 +51,28 @@ it("serves the page behind a new computer's code without anything that could rea
   const text = await response.text();
   expect(text).toContain("<h1>Add a computer</h1>");
   expect(text).not.toMatch(/<script|<img|<link|\son[a-z]+=/i);
+});
+
+describe("the practice page of the Chrome extension", () => {
+  it("is served as it is at exactly its address, and only its own script may run", async () => {
+    const response = await SELF.fetch("https://cortexkit.io/extension-demo", { redirect: "manual" });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-robots-tag")).toBe("noindex");
+    const text = await response.text();
+    expect(text).toBe(extensionDemo);
+    const scripts = [...text.matchAll(/<script>(.*?)<\/script>/gs)];
+    expect(scripts).toHaveLength(1);
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(scripts[0][1]));
+    const hash = btoa(String.fromCharCode(...new Uint8Array(digest)));
+    const policy = response.headers.get("content-security-policy") ?? "";
+    expect(policy).toContain(`script-src 'sha256-${hash}'`);
+    expect(policy).toContain("default-src 'none'");
+    // Nothing on it leads or asks anywhere else.
+    expect(text).not.toMatch(/https?:|src=|href=|action=/);
+  });
+
+  it("changes nothing for the other pages: they run no script", async () => {
+    const policy = (await SELF.fetch("https://cortexkit.io/privacy")).headers.get("content-security-policy");
+    expect(policy).not.toContain("script-src");
+  });
 });

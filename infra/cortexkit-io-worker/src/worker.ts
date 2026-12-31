@@ -7,6 +7,7 @@ import { DOWNLOAD_PATH, FILES_PATH, serveDownload, serveFile } from "./files";
 import { serveKeyList } from "./key-list";
 import { isListHeld, KV_BUNDLE, KV_NEXT_BUNDLE, KV_REFUSALS, loadIndexBundle } from "./rebuild";
 import add from "./pages/add.html";
+import extensionDemo from "./pages/extension-demo.html";
 import privacy from "./pages/privacy.html";
 import support from "./pages/support.html";
 import terms from "./pages/terms.html";
@@ -38,6 +39,11 @@ const PAGES: Record<string, string> = {
   // comes here only without the app, and the page has no script that could read it.
   "/add": add,
 };
+
+// The demo of the Chrome extension works on this page. The extension accepts it only at
+// exactly this address and unchanged. The hash stands for the page's one script.
+const EXTENSION_DEMO = "/extension-demo";
+export const EXTENSION_DEMO_SCRIPT = "sha256-RVun1ppr9MXyQ73VNHkISwNPMvo72XSFwicolqZRVJw=";
 
 const RELEASE_ACTIONS = new Set(["published", "edited", "deleted"]);
 
@@ -103,6 +109,12 @@ export default {
     if (path === "/.well-known/cortexkit-keys.json" && request.method === "GET") {
       return serveKeyList(request);
     }
+    if (path === EXTENSION_DEMO) {
+      return servePage(request.method, extensionDemo, {
+        "content-security-policy": `default-src 'none'; style-src 'unsafe-inline'; script-src '${EXTENSION_DEMO_SCRIPT}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        "x-robots-tag": "noindex",
+      });
+    }
     const page = PAGES[path];
     if (page) return servePage(request.method, page);
 
@@ -114,7 +126,7 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-function servePage(method: string, html: string): Response {
+function servePage(method: string, html: string, more: Record<string, string> = {}): Response {
   if (method !== "GET" && method !== "HEAD") {
     return new Response("method not allowed\n", { status: 405, headers: { allow: "GET, HEAD" } });
   }
@@ -125,6 +137,7 @@ function servePage(method: string, html: string): Response {
       // The pages load nothing and run nothing.
       "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
       "x-content-type-options": "nosniff",
+      ...more,
     },
   });
 }

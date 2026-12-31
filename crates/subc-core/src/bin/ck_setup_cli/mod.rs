@@ -1045,7 +1045,7 @@ async fn run_setup(
                         // Pairing needs it: a person confirms it on this computer.
                         operator_prompt::finish(session, operator_prompt.take(), true).await;
                     }
-                    join_summary(session, program, may_join, adding.take()).await;
+                    well &= join_summary(session, program, may_join, adding.take()).await;
                 } else if federation && computer.is_none() && !may_ask {
                     well = !ck_hub_setup::failed(
                         ck_hub_setup::run_automatic(
@@ -1332,7 +1332,7 @@ async fn run_setup(
                     // Pairing needs it: a person confirms it on this computer.
                     operator_prompt::finish(session, operator_prompt.take(), true).await;
                 }
-                join_summary(session, program, may_join, adding.take()).await;
+                well &= join_summary(session, program, may_join, adding.take()).await;
             }
             None if !may_ask || joined => {
                 well &= !ck_hub_setup::failed(
@@ -1887,26 +1887,29 @@ fn recovery_error(offer: &recovery::Offer<'_>, error: String) -> CkError {
     }
 }
 
+/// Returns false when this computer was to be its own hub and that failed, as for a
+/// first computer.
 async fn join_summary(
     session: &setup::presentation::SetupSession,
     program: &Path,
     interactive: bool,
     adding: Option<Option<ck_hub_setup::Adding>>,
-) {
+) -> bool {
     if session.stream().is_some() {
         setup::presentation::emit(setup::presentation::SetupEvent::StreamNote {
             kind: "join_computers",
             line: "Join your other computers in the app.".into(),
             lines: Vec::new(),
         });
-        return;
+        return true;
     }
-    let line = if interactive {
+    let (line, well) = if interactive {
         ck_hub_setup::join_other_computers(session, program, None, adding).await
     } else {
-        ck_hub_setup::JOIN_REMINDER.to_owned()
+        (ck_hub_setup::JOIN_REMINDER.to_owned(), true)
     };
     setup::presentation::emit(setup::presentation::SetupEvent::SummaryNote { line });
+    well
 }
 
 fn log_setup_outcomes(plan: &setup::SetupPlan) {
@@ -2052,7 +2055,7 @@ pub(super) async fn join_command(
         if let Some(line) = operator_prompt::before_pairing(&session) {
             session.important(&line);
         }
-        let line = ck_hub_setup::join_other_computers(&session, program, subc, None).await;
+        let (line, _) = ck_hub_setup::join_other_computers(&session, program, subc, None).await;
         session.important(&line);
     }
     session.finish(None);

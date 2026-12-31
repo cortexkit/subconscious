@@ -14,7 +14,7 @@ use subc_core::setup::presentation::SetupSession;
 
 use super::super::{ck_hub, terminal_safe_string};
 use super::add_computer::{self, Added, Adding, Outcome};
-use super::{callosum, connect, json, CkClient, ModuleCalls, Value};
+use super::{callosum, connect, json, CkClient, HubStep, ModuleCalls, Value};
 
 pub(in super::super) const JOIN_REMINDER: &str =
     "Join your other computers: run `ck setup join` in a terminal.";
@@ -23,6 +23,7 @@ const ADD_LATER: &str = "Add this computer to your others: run `ck setup join`."
 /// The computer is in an account that nobody at it has confirmed.
 const NOT_CONFIRMED: &str =
     "Run `ck setup join` and press Go on, so that this computer works with your others.";
+const SETTING_UP_HUB: &str = "Setting up the message hub. This can take some minutes…";
 const DONE: &str = "Joined your other computers.";
 const NO_BUS: &str =
     "The message bus is not set up on this computer. Run `ck setup` before joining a message hub.";
@@ -72,6 +73,8 @@ trait Join {
     fn ask(&mut self, question: Question) -> Option<usize>;
     fn run(&mut self, lead_in: &str, args: &[&str]) -> Option<i32>;
     fn notice(&mut self, line: &str);
+    /// Does for this computer what setup does for a person's first one.
+    async fn become_first(&mut self) -> Option<HubStep>;
     /// Why nobody can confirm a pairing on this computer, if that is so.
     fn cannot_confirm(&mut self) -> Option<String>;
 }
@@ -81,6 +84,7 @@ struct Session<'a> {
     program: &'a Path,
     subc: Option<&'a Path>,
     calls: Option<CkClient>,
+    hub_failed: bool,
 }
 
 impl Join for Session<'_> {
@@ -155,6 +159,14 @@ impl Join for Session<'_> {
 
     fn notice(&mut self, line: &str) {
         self.ui.important(line);
+    }
+
+    async fn become_first(&mut self) -> Option<HubStep> {
+        let ui = self.ui;
+        let starting = || ui.important(SETTING_UP_HUB);
+        let step = super::run_alone(self.subc, self.bus_is_configured(), starting).await;
+        self.hub_failed = matches!(step, Some(HubStep::Failed { .. }));
+        step
     }
 
     fn cannot_confirm(&mut self) -> Option<String> {
@@ -588,6 +600,16 @@ async fn settle_hub(
 /// others to be connected.
 async fn after_adding(flow: &mut impl Join, added: &Added) -> String {
     let line = add_computer::summary(added);
+    if added.works_with.is_empty() && added.waits_until_ms.is_none() {
+        // Nobody else can hold the shared records, so this computer does.
+        return match flow.become_first().await {
+            Some(HubStep::Completed { message } | HubStep::Skipped { message }) => {
+                format!("{line} {message}")
+            }
+            Some(HubStep::Failed { message }) => format!("{line} {message}"),
+            None => line,
+        };
+    }
     let devices = flow.read(callosum::DEVICES_READ).await;
     if added.works_with.is_empty() {
         return line;
@@ -769,26 +791,28 @@ fn join_hub<'a>(
 }
 
 /// Adds this computer to the person's others and returns what setup says about it at
-/// its end. `adding` is the start that was made earlier, with `None` in it if
+/// its end, and whether nothing went wrong with a hub of its own. `adding` is the start that was made earlier, with `None` in it if
 /// `ck account` can't add a computer with a code.
 pub(in super::super) async fn join_other_computers(
     session: &SetupSession,
     program: &Path,
     subc: Option<&Path>,
     adding: Option<Option<Adding>>,
-) -> String {
+) -> (String, bool) {
     session.freeze();
     let mut flow = Session {
         ui: session,
         program,
         subc,
         calls: None,
+        hub_failed: false,
     };
     let adding = adding.unwrap_or_else(|| Adding::begin(program, subc));
     let outcome = adding.map_or(Outcome::WithoutCode, |adding| {
         add_computer::run(session, adding)
     });
-    after(&mut flow, outcome).await
+    let line = after(&mut flow, outcome).await;
+    (line, !flow.hub_failed)
 }
 
 async fn after(flow: &mut impl Join, outcome: Outcome) -> String {

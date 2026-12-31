@@ -34,6 +34,8 @@ struct Fake<'a> {
     /// Where the hub is after the join.
     hub_source: Value,
     devices: Value,
+    own_hub: Option<HubStep>,
+    became_first: usize,
 }
 
 impl<'a> Fake<'a> {
@@ -60,6 +62,8 @@ impl<'a> Fake<'a> {
             bus_is_configured: true,
             hub_source: json!("peer"),
             devices: json!([]),
+            own_hub: None,
+            became_first: 0,
         }
     }
 }
@@ -103,6 +107,11 @@ impl Join for Fake<'_> {
 
     fn notice(&mut self, line: &str) {
         self.notices.push(line.to_owned());
+    }
+
+    async fn become_first(&mut self) -> Option<HubStep> {
+        self.became_first += 1;
+        self.own_hub.take()
     }
 
     fn cannot_confirm(&mut self) -> Option<String> {
@@ -283,6 +292,8 @@ async fn join_after_a_scan_asks_nothing_more_on_a_computer_that_has_nothing() {
 async fn join_after_a_scan_leaves_the_hub_while_nobody_can_be_reached() {
     let mut waits = added(&[("Build box", false)]);
     waits.waits_until_ms = Some(1_798_740_900_000);
+    let mut waits_alone = waits.clone();
+    waits_alone.works_with.clear();
     let off = format!(
         "{IN_ACCOUNT} Build box connects when it's on. Then run `ck setup join` to finish."
     );
@@ -294,13 +305,41 @@ async fn join_after_a_scan_leaves_the_hub_while_nobody_can_be_reached() {
             "After that, run `ck setup join` to use your other computers' message hub here, too.",
         ),
         (true, added(&[("Build box", false)]), &off),
-        (true, added(&[]), IN_ACCOUNT),
+        (true, waits_alone, "It goes on by itself then."),
     ] {
         let mut flow = Fake::new("connected", 1, &[], &[]);
         flow.has_nothing = has_nothing;
         let line = after(&mut flow, Outcome::Added(added)).await;
         assert!(line.ends_with(end), "{line}");
         assert!(flow.questions.is_empty() && flow.commands.is_empty() && flow.notices.is_empty());
+        // The others are only out of reach, so this computer doesn't become the hub.
+        assert_eq!(flow.became_first, 0);
+    }
+}
+
+/// Somebody who began with the phone has no other computer that could be the hub.
+#[tokio::test]
+async fn join_after_a_scan_makes_a_computer_that_is_alone_its_own_hub() {
+    let done = super::super::HUB_COMPLETED;
+    let not_done = "Message-bus hub: not done — the message bus did not answer.";
+    for (step, end) in [
+        (
+            Some(HubStep::Completed { message: done }),
+            format!("{IN_ACCOUNT} {done}"),
+        ),
+        (
+            Some(HubStep::Failed {
+                message: not_done.into(),
+            }),
+            format!("{IN_ACCOUNT} {not_done}"),
+        ),
+        (None, IN_ACCOUNT.to_owned()),
+    ] {
+        let mut flow = Fake::new("connected", 0, &[], &[]);
+        flow.own_hub = step;
+        assert_eq!(after(&mut flow, Outcome::Added(added(&[]))).await, end);
+        assert_eq!(flow.became_first, 1);
+        assert!(flow.questions.is_empty() && flow.commands.is_empty());
     }
 }
 

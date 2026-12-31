@@ -65,6 +65,8 @@ pub struct Question {
     /// The question's text above the choices, with empty lines between paragraphs.
     pub body: Vec<String>,
     pub choices: Vec<String>,
+    /// Optional lines under each choice, in choice order.
+    pub(crate) choice_details: Vec<Vec<String>>,
     /// The choice the cursor is on.
     pub selected: usize,
     pub(crate) safety: Option<SafetyQuestion>,
@@ -77,10 +79,21 @@ impl Question {
             title: title.to_string(),
             body: body.iter().map(|line| line.to_string()).collect(),
             choices: choices.iter().map(|choice| choice.to_string()).collect(),
+            choice_details: Vec::new(),
             selected: 0,
             safety: None,
             paragraph_layout: false,
         }
+    }
+
+    /// Adds explanatory lines below the choices without making them selectable.
+    pub fn with_choice_details(mut self, details: Vec<Vec<String>>) -> Self {
+        self.choice_details = details;
+        self
+    }
+
+    pub fn choice_detail(&self, index: usize) -> &[String] {
+        self.choice_details.get(index).map_or(&[], Vec::as_slice)
     }
 
     /// Builds a question with a heading and prose separated by blank lines.
@@ -107,6 +120,7 @@ impl Question {
             title: "Safety level".into(),
             body: Vec::new(),
             choices: choices.iter().map(|choice| choice.label.clone()).collect(),
+            choice_details: Vec::new(),
             selected: selected.min(choices.len().saturating_sub(1)),
             paragraph_layout: false,
             safety: Some(SafetyQuestion {
@@ -137,7 +151,7 @@ pub enum Tone {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SetupView {
     /// What setup does, under the title and above the parts, such as
-    /// "This installs CortexKit Stack (3 modules, download about 24 MB).".
+    /// "This installs CortexKit: 3 parts, about 24 MB to download.".
     /// Its first line can be a heading for the lines after it.
     /// Empty while setup is still looking at this computer.
     pub header: String,

@@ -1,0 +1,36 @@
+ ◆ CortexKit setup                                                                                                      
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+  This installs CortexKit: 10 parts, about 80 MB to download.                                                           
+                                                                                                                        
+  ✓ CortexKit                   installed                                                                               
+  ✓ Credential Vault            installed                                                                               
+  ✓ CortexKit account           installed                                                                               
+  ✓ Code Tools                  installed                                                                               
+  ✓ Context and Memory Manager  installed                                                                               
+  ✓ Third-Party Harnesses       installed                                                                               
+  ✓ AI Model Routing            installed                                                                               
+  ✓ Fonsos and Projects         installed                                                                               
+  ✓ Service Connections         installed                                                                               
+  ✓ Model Catalog               installed                                                                               
+                                                                                                                        
+  ╭─ Your Credential Vault ──────────────────────────────────────────────────────────────────────────────────────────╮  
+  │                                                                                                                  │  
+  │  CortexKit keeps keys in one encrypted vault on this computer, for example the key of a search service.          │  
+  │                                                                                                                  │  
+  │  OpenCode and Pi keep their own sign-ins, as before.                                                             │  
+  │                                                                                                                  │  
+  │  If you use Alfonso one day, your AI subscriptions and website logins go here, too.                              │  
+  │                                                                                                                  │  
+  │  ❯ Continue                                                                                                      │  
+  │                                                                                                                  │  
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  choose    ⏎  select                                                                                               

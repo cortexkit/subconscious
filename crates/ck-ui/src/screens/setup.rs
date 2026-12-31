@@ -566,7 +566,18 @@ fn panel(view: &SetupView, inner: usize, room: usize) -> Option<Panel> {
         } else {
             room
         };
-        let window = list_window(rows.len(), checklist.selected(), keep);
+        let visible = checklist.selected().min(rows.len().saturating_sub(1));
+        let mut window = list_window(rows.len(), visible, keep);
+        let details = |index| choice_details(checklist.detail_lines(index), inner);
+        let extra =
+            |window: std::ops::Range<usize>| window.map(|i| details(i).len()).sum::<usize>();
+        while window.len() > 1 && window.len() + extra(window.clone()) > keep {
+            if visible - window.start > window.end - 1 - visible {
+                window.start += 1;
+            } else {
+                window.end -= 1;
+            }
+        }
         let mut choices: Vec<_> = window
             .clone()
             .map(|index| {
@@ -574,13 +585,26 @@ fn panel(view: &SetupView, inner: usize, room: usize) -> Option<Panel> {
                 let tick = if row.ticked { 'x' } else { ' ' };
                 let lock = if row.locked { " 🔒" } else { "" };
                 PanelChoice {
-                    lines: vec![format!("[{tick}] {} — {}{lock}", row.name, row.detail)],
+                    lines: [if row.detail.is_empty() {
+                        format!("[{tick}] {}{lock}", row.name)
+                    } else {
+                        format!("[{tick}] {} — {}{lock}", row.name, row.detail)
+                    }]
+                    .into_iter()
+                    .chain(details(index).into_iter().take(keep.saturating_sub(1)))
+                    .collect(),
                     note: checklist.needed_by(index),
                 }
             })
             .collect();
         let hidden = rows.len() - window.len();
-        if hidden > 0 && window.len() < room {
+        if hidden > 0
+            && choices
+                .iter()
+                .map(|choice| choice.lines.len())
+                .sum::<usize>()
+                < room
+        {
             choices.push(PanelChoice {
                 lines: vec![String::new()],
                 note: Some(format!("+{hidden} more")),
@@ -635,8 +659,16 @@ fn question_panel(question: &Question, inner: usize) -> Panel {
             question
                 .choices
                 .iter()
-                .map(|choice| PanelChoice {
-                    lines: vec![choice.clone()],
+                .enumerate()
+                .map(|(index, choice)| PanelChoice {
+                    lines: (if question.choice_details.is_empty() {
+                        vec![choice.clone()]
+                    } else {
+                        wrap_verbatim(choice, inner.saturating_sub(2).max(1))
+                    })
+                    .into_iter()
+                    .chain(choice_details(question.choice_detail(index), inner))
+                    .collect(),
                     note: None,
                 })
                 .collect(),
@@ -644,6 +676,14 @@ fn question_panel(question: &Question, inner: usize) -> Panel {
         )),
         status: None,
     }
+}
+
+fn choice_details(lines: &[String], inner: usize) -> Vec<String> {
+    lines
+        .iter()
+        .flat_map(|line| wrap_verbatim(line, inner.saturating_sub(4).max(1)))
+        .map(|line| format!("  {line}"))
+        .collect()
 }
 
 fn password_panel(page: &PasswordPage, inner: usize) -> Panel {
@@ -787,7 +827,13 @@ fn draw_choice_line(
         x + 5,
         row,
         &trunc(line.trim_end(), (w - 8).max(0) as usize),
-        if selected { St::B } else { St::NONE },
+        if !first {
+            St::D
+        } else if selected {
+            St::B
+        } else {
+            St::NONE
+        },
     );
     if selected {
         c.paint(x + 1, row, w - 2, St::bg(Bg::Sel));

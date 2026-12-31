@@ -702,6 +702,9 @@ fn ask_numbered_answer(
 ) -> io::Result<Option<usize>> {
     for (index, choice) in question.choices.iter().enumerate() {
         writeln!(output, "  {}. {choice}", index + 1)?;
+        for line in question.choice_detail(index) {
+            writeln!(output, "     {line}")?;
+        }
     }
     loop {
         write!(output, "Choose an answer [{}]: ", question.selected + 1)?;
@@ -824,11 +827,8 @@ pub(super) fn header_line(
     if choosing {
         return choice_header(parts, dry_run, total_download_bytes);
     }
-    let modules = parts
-        .iter()
-        .filter(|part| !matches!(part.component, Component::Core | Component::Account))
-        .count();
-    let module_word = if modules == 1 { "module" } else { "modules" };
+    let count = parts.len();
+    let word = part_word(count);
     let action = match (removing, dry_run) {
         (true, true) => "This would remove",
         (true, false) => "This removes",
@@ -836,12 +836,20 @@ pub(super) fn header_line(
         (false, false) => "This installs",
     };
     if removing {
-        format!("{action} CortexKit Stack ({modules} {module_word}).")
+        format!("{action} CortexKit: {count} {word}.")
     } else {
         format!(
-            "{action} CortexKit Stack ({modules} {module_word}, download about {} MB).",
+            "{action} CortexKit: {count} {word}, about {} MB to download.",
             megabytes(total_download_bytes)
         )
+    }
+}
+
+fn part_word(count: usize) -> &'static str {
+    if count == 1 {
+        "part"
+    } else {
+        "parts"
     }
 }
 
@@ -853,14 +861,13 @@ fn choice_header(parts: &[SetupPart], dry_run: bool, download_bytes: u64) -> Str
     } else {
         ("adds", "removes", "changes")
     };
-    let modules = |count| if count == 1 { "module" } else { "modules" };
     let action = match (added, removed) {
-        (0, 0) => format!("{change} CortexKit modules"),
-        (0, removed) => format!("{remove} {removed} {}", modules(removed)),
-        (added, 0) => format!("{add} {added} {}", modules(added)),
+        (0, 0) => format!("{change} CortexKit parts"),
+        (0, removed) => format!("{remove} {removed} {}", part_word(removed)),
+        (added, 0) => format!("{add} {added} {}", part_word(added)),
         (added, removed) => format!(
             "{add} {added} {} and {} {removed}",
-            modules(added),
+            part_word(added),
             if dry_run { "remove" } else { "removes" },
         ),
     };
@@ -868,7 +875,7 @@ fn choice_header(parts: &[SetupPart], dry_run: bool, download_bytes: u64) -> Str
         format!("This {action}.")
     } else {
         format!(
-            "This {action} (download about {} MB).",
+            "This {action}, about {} MB to download.",
             megabytes(download_bytes)
         )
     }

@@ -1,0 +1,24 @@
+ ◆ CortexKit setup                                                              
+────────────────────────────────────────────────────────────────────────────────
+  ╭─ Search by meaning ──────────────────────────────────────────────────────╮  
+  │  Finds code by what it does, not only by its exact words. Everything     │  
+  │  runs on this computer.                                                  │  
+  │                                                                          │  
+  │  Your plugin has this already.                                           │  
+  │                                                                          │  
+  │  ❯ Keep it as it is                                                      │  
+  │      A small model, best with English text. No download.                 │  
+  │    Install the Local AI Engine (2480 MB)                                 │  
+  │      Better results, and other languages than English.                   │  
+  ╰──────────────────────────────────────────────────────────────────────────╯  
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+────────────────────────────────────────────────────────────────────────────────
+  ↑↓  choose    ⏎  select                                                       

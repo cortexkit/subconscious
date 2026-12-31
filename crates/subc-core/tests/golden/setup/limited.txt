@@ -1,5 +1,5 @@
 CortexKit setup
-This installs CortexKit Stack (1 module, download about 20 MB).
+This installs CortexKit: 2 parts, about 20 MB to download.
 
   ✓  CortexKit (subconscious)               installed, running
   !  Browser and Computer Use (cerebellum)  installed; run ck upgrade, then ck setup, to refresh the Chrome extension.

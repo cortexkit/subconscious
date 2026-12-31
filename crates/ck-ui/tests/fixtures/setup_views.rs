@@ -5,7 +5,7 @@ use ck_ui::setup::{Checklist, ChecklistRow, Mark, PasswordForm, Question, Row, S
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// Every setup frame, by golden name.
-pub const FRAMES: [&str; 33] = [
+pub const FRAMES: [&str; 47] = [
     "setup-confirm-120x36",
     "setup-open-points-120x40",
     "setup-open-points-80x24",
@@ -39,6 +39,20 @@ pub const FRAMES: [&str; 33] = [
     "setup-checklist-tick-160x40",
     "setup-checklist-untick-160x40",
     "setup-checklist-locked-160x40",
+    "setup-own-apps-small-search-80x24",
+    "setup-own-apps-small-search-120x36",
+    "setup-own-apps-new-search-80x24",
+    "setup-own-apps-new-search-120x36",
+    "setup-own-apps-vault-80x24",
+    "setup-own-apps-vault-120x36",
+    "setup-own-apps-move-80x24",
+    "setup-own-apps-move-120x36",
+    "setup-own-apps-better-search-80x24",
+    "setup-own-apps-better-search-120x36",
+    "setup-own-apps-project-plugins-80x24",
+    "setup-own-apps-project-plugins-120x36",
+    "setup-own-apps-project-models-80x24",
+    "setup-own-apps-project-models-120x36",
 ];
 
 const NAMES: [&str; 6] = [
@@ -95,7 +109,7 @@ fn rows(states: [(Mark, &str); 6]) -> Vec<Row> {
 
 fn base() -> SetupView {
     SetupView {
-        header: "This installs CortexKit Stack (5 modules, download about 64 MB).".into(),
+        header: "This installs CortexKit: 6 parts, about 64 MB to download.".into(),
         tick: 3,
         ..SetupView::default()
     }
@@ -114,6 +128,75 @@ const SETTINGS: &str = "Your settings file is at ~/.config/cortexkit/subc.jsonc.
 const DETAILS: &str = "Details: ~/.local/state/cortexkit/setup/setup-20261204T171500Z.log";
 const KEPT: &str = "Your chats, settings and vault stay on this computer.";
 
+fn own_apps_view(scenario: &str) -> SetupView {
+    let mut view = SetupView {
+        header: "This installs CortexKit: 10 parts, about 80 MB to download.".into(),
+        rows: [
+            "CortexKit",
+            "Credential Vault",
+            "CortexKit account",
+            "Code Tools",
+            "Context and Memory Manager",
+            "Third-Party Harnesses",
+            "AI Model Routing",
+            "Fonsos and Projects",
+            "Service Connections",
+            "Model Catalog",
+        ]
+        .into_iter()
+        .map(|name| Row {
+            name: name.into(),
+            mark: Mark::Done,
+            text: "installed".into(),
+        })
+        .collect(),
+        ..SetupView::default()
+    };
+    let engine = "Install the Local AI Engine (2480 MB)";
+    let better = vec!["Better results, and other languages than English.".into()];
+    let search = "Finds code by what it does, not only by its exact words. Everything runs on this computer.";
+    view.question = Some(match scenario {
+        "small-search" => Question::paragraphs("Search by meaning", &[search, "Your plugin has this already."], &["Keep it as it is", engine])
+            .with_choice_details(vec![vec!["A small model, best with English text. No download.".into()], better]),
+        "new-search" => Question::paragraphs("Search by meaning", &[search], &[engine, "Use a small model"])
+            .with_choice_details(vec![better, vec!["Best with English text. About 110 MB, loaded with the first search.".into()]]),
+        "vault" => Question::paragraphs("Your Credential Vault", &[
+            "CortexKit keeps keys in one encrypted vault on this computer, for example the key of a search service.",
+            "OpenCode and Pi keep their own sign-ins, as before.",
+            "If you use Alfonso one day, your AI subscriptions and website logins go here, too.",
+        ], &["Continue"]),
+        "move" => Question::paragraphs("Move to the new plugin", &[
+            "For OpenCode and Pi on this computer.",
+            "One CortexKit plugin replaces the plugins for AFT and Magic Context. Your summaries, memories and notes move over. Your old database stays as it is, so you can go back.",
+            "If you go back later, memories written after the move don't come along.",
+        ], &["Continue", "Not now"]).with_choice_details(vec![vec![], vec![]]),
+        "better-search" => {
+            let mut question = Question::paragraphs("Better search by meaning", &[
+            "Until now, AFT and Magic Context searched with a small model of their own, made for English. Now CortexKit's Local AI Engine does it for both, with two better models:",
+            "• One finds code, memories and old chats by what they mean, in any language.",
+            "• One puts the best results first. That's new.",
+            "Your code, memories and old chats are indexed once more for the new model. That runs in the background, one project after the other, when you first open a chat there. It takes a few minutes for a small project, and an hour or more for a large one. Until it's done, search there finds exact words, as always.",
+            "It's one download of about 2.4 GB. Everything runs on this computer. Your text never leaves it, and it costs nothing.",
+            ], &["Install both models (about 2.4 GB)", "Keep the small model for code. Memories and old chats are then found by exact words only."]).with_choice_details(vec![vec![], vec![]]);
+            question.body.retain(|line| !line.is_empty());
+            question
+        }
+        "project-plugins" => Question::paragraphs("Move to the new plugin", &[
+            "/home/lee/code/.pi/settings.json, line 6, also loads an old CortexKit plugin. `ck` doesn't change files in a project. Remove the line, or chats in this project have both.",
+        ], &["Continue"]).with_choice_details(vec![vec![]]),
+        "project-models" => {
+            view.checklist = Some(Checklist::new("Use the models that these projects name?", vec![
+                "These projects have a settings file of their own that names models. Such a file can come from somebody else. Tick the projects whose models you want to use.".into(),
+            ], ["/home/lee/code/first", "/home/lee/code/second"].into_iter().enumerate().map(|(index, name)| ChecklistRow {
+                name: name.into(), detail: String::new(), ticked: index == 1, locked: false, requires: Vec::new(),
+            }).collect()).with_detail_lines(vec![vec!["Summaries: example/first".into()], vec!["Summaries: example/second".into()]]));
+            return view;
+        }
+        _ => panic!("unknown own-apps Setup frame {scenario}"),
+    });
+    view
+}
+
 pub fn view(name: &str) -> SetupView {
     use Mark::*;
     let done = (Done, "installed");
@@ -121,6 +204,9 @@ pub fn view(name: &str) -> SetupView {
     let mut view = base();
     if let Some(scenario) = name.strip_prefix("setup-checklist-") {
         return checklist_view(scenario.split_once('-').unwrap().0);
+    }
+    if let Some(scenario) = name.strip_prefix("setup-own-apps-") {
+        return own_apps_view(scenario.rsplit_once('-').unwrap().0);
     }
     match name {
         "setup-confirm-120x36" => {
@@ -161,7 +247,7 @@ pub fn view(name: &str) -> SetupView {
             ));
         }
         "setup-uninstall-confirm-80x24" => {
-            view.header = "This removes CortexKit Stack (5 modules).".into();
+            view.header = "This removes CortexKit: 6 parts.".into();
             view.rows = rows([(Planned, "will remove"); 6]);
             view.question = Some(Question::new(
                 "Remove CortexKit?",
@@ -170,7 +256,7 @@ pub fn view(name: &str) -> SetupView {
             ));
         }
         "setup-uninstall-summary-80x24" => {
-            view.header = "This removes CortexKit Stack (5 modules).".into();
+            view.header = "This removes CortexKit: 6 parts.".into();
             view.rows = rows([(Done, "removed"); 6]);
             view.rows.push(Row {
                 name: "Alfonso".into(),
@@ -282,7 +368,7 @@ pub fn view(name: &str) -> SetupView {
         }
         "setup-model-question-80x24" | "setup-model-progress-80x24" => {
             let asking = name == "setup-model-question-80x24";
-            view.header = "This installs CortexKit Stack (1 module, download about 24 MB).".into();
+            view.header = "This installs CortexKit: 1 part, about 24 MB to download.".into();
             view.rows = vec![Row {
                 name: "Local AI Engine (synapse)".into(),
                 mark: if asking { Done } else { Working },

@@ -1,6 +1,6 @@
-This adds 2 modules and removes 1 (download about 8 MB).
-This would add 2 modules and remove 1 (download about 8 MB).
-This removes 1 module.
-This would remove 1 module.
-This adds 2 modules (download about 8 MB).
-This would add 2 modules (download about 8 MB).
+This adds 2 parts and removes 1, about 8 MB to download.
+This would add 2 parts and remove 1, about 8 MB to download.
+This removes 1 part.
+This would remove 1 part.
+This adds 2 parts, about 8 MB to download.
+This would add 2 parts, about 8 MB to download.

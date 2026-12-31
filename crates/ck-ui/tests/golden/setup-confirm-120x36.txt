@@ -1,7 +1,7 @@
  ◆ CortexKit setup                                                                                                      
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                                         
-  This installs CortexKit Stack (5 modules, download about 64 MB).                                                      
+  This installs CortexKit: 6 parts, about 64 MB to download.                                                            
                                                                                                                         
   - CortexKit (subconscious)               will update 0.24.78 → 0.24.80                                                
   - Credential Vault (claustrum)           will install                                                                 

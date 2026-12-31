@@ -1,7 +1,7 @@
  ◆ CortexKit setup                                                              
 ────────────────────────────────────────────────────────────────────────────────
                                                                                 
-  This removes CortexKit Stack (5 modules).                                     
+  This removes CortexKit: 6 parts.                                              
                                                                                 
   - CortexKit (subconscious)               will remove                          
   - Credential Vault (claustrum)           will remove                          

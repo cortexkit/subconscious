@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.17
+
+- Settings names are clearer: "Folders it may write to", "Stop when idle for (milliseconds)" and "Time limit for a request (milliseconds)".
+
 ## 0.12.16
 
 - On macOS, a local MCP server with limited Access can no longer receive pipes of CortexKit or of another server that starts at the same moment.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.75
+
+- Settings names are clearer: "Offer to apps", "What happens when it is used" and "App tools that CortexKit replaces".
+
 ## 0.2.74
 
 - Built with the newest `subc-control`.

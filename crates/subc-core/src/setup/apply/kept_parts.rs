@@ -2,7 +2,7 @@ use std::path::Path;
 
 use super::SetupBackend;
 use crate::setup::{
-    is_bare_setup,
+    components, is_bare_setup,
     presentation::{self, part_plain_name},
     Component, PlanOutcome, SetupObserved, SetupPlan, SetupRequest,
 };
@@ -15,7 +15,9 @@ impl SetupBackend {
         observed: &SetupObserved,
         plan: &SetupPlan,
     ) {
-        for line in notices(&self.paths.data_dir, request, observed, plan) {
+        for line in notices(&self.paths.data_dir, request, observed, plan, |part| {
+            components::is_installed(part, &self.paths.binary_home, &self.inventory)
+        }) {
             presentation::important(line);
         }
     }
@@ -26,6 +28,7 @@ fn notices(
     request: &SetupRequest,
     observed: &SetupObserved,
     plan: &SetupPlan,
+    installed: impl Fn(Component) -> bool,
 ) -> Vec<String> {
     if !is_bare_setup(request) || request.choose || !plan.is_authorized() {
         return Vec::new();
@@ -36,6 +39,9 @@ fn notices(
         .map(|part| {
             let reason = omission_reason(part, request, observed, plan).replace(char::is_control, " ");
             let reason = reason.trim().trim_end_matches('.');
+            if installed(part) {
+                return format!("Setup left {} as it is: {reason}.", part_plain_name(part));
+            }
             format!(
                 "Data for {} is still on this computer. Run `ck setup {}` to install it. Setup left it out: {reason}.",
                 part_plain_name(part),
@@ -107,12 +113,36 @@ mod tests {
         };
         let observed = SetupObserved::unconfigured_current_host();
         let bare = SetupRequest::install(Vec::new());
-        let lines = notices(&root, &bare, &observed, &plan);
+        let lines = notices(&root, &bare, &observed, &plan, |_| false);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0], "Data for Service Connections is still on this computer. Run `ck setup plexus` to install it. Setup left it out: its settings need review.");
         assert!(lines[1].contains("`ck setup thalamus`"));
         assert!(lines[1].ends_with("no published release."));
         let named = SetupRequest::install(vec![Component::Plexus]);
-        assert!(notices(&root, &named, &observed, &plan).is_empty());
+        assert!(notices(&root, &named, &observed, &plan, |_| false).is_empty());
+    }
+
+    #[test]
+    fn setup_preview_gives_the_reason_for_leaving_an_installed_part_as_it_is() {
+        let scratch = ScratchDir::new("kept-installed-part");
+        let root = scratch.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("cerebellum")).unwrap();
+        let observed = SetupObserved::unconfigured_current_host();
+        let plan = SetupPlan {
+            operations: Vec::new(),
+            outcomes: vec![PlanOutcome::LeftOut {
+                component: Component::Cerebellum,
+                reason: "refusal: Setup did not make the Chrome extension folder.".into(),
+            }],
+            validation: Vec::new(),
+            permission_repair: false,
+        };
+        let mut request = SetupRequest::install(Vec::new());
+        request.dry_run = true;
+
+        assert_eq!(
+            notices(&root, &request, &observed, &plan, |part| part == Component::Cerebellum),
+            ["Setup left Browser and Computer Use as it is: Setup did not make the Chrome extension folder."]
+        );
     }
 }

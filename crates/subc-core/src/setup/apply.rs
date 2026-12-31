@@ -519,13 +519,7 @@ impl SetupBackend {
                         super::install_journal::Journal::path(&manifest).display()
                     ))
                 }
-                Some(super::install_journal::Status::Retired) => {
-                    super::presentation::important(format!(
-                        "Completed install transactions still have leftovers listed in {}.",
-                        super::install_journal::retired::path(&manifest).display()
-                    ))
-                }
-                None => {}
+                Some(super::install_journal::Status::Retired) | None => {}
             }
             if choose {
                 Inventory::load_locked(

@@ -428,6 +428,11 @@ pub fn discover_cli_upgrade(
                 super::first_app::discard_for_run(&root, run)?;
             }
         }
+        // On Windows, an update can't delete the `ck.exe` that runs it. The next
+        // one does. What still can't go is no reason to refuse an update.
+        if let Err(error) = super::install_journal::sweep_retired(&manifest) {
+            super::messages::log_only(error);
+        }
         if super::install_journal::Journal::exists(&manifest)? {
             if let Some(finished) = recover_upgrade_with_control(
                 executable,
@@ -447,20 +452,14 @@ pub fn discover_cli_upgrade(
         completed = super::upgrade_backup::finish_stopped_halfway(&root)?;
         super::waiting_app::place_first_for_upgrade(&root, run)?;
     } else {
-        use super::install_journal::{retired, Journal, Status};
+        use super::install_journal::{Journal, Status};
         let manifest = current_manifest()?;
         match Journal::status(&manifest)? {
-            Some(Status::Retired) => upgrade_line(
-                json,
-                &format!(
-                    "Completed install transactions still have leftovers listed in {}.",
-                    retired::path(&manifest).display()
-                ),
-            ),
             Some(Status::Open | Status::NeedsCleanup) => {
                 upgrade_line(json, &unfinished_install(&manifest))
             }
-            None => {}
+            // The next update deletes what a finished one left behind.
+            Some(Status::Retired) | None => {}
         }
     }
     let discovered =

@@ -6664,6 +6664,20 @@ fn upgrade_index(
 fn upgrade_runs_message_maintenance_while_check_only_reports_binary_currency() {
     let fixture = UpgradeFixture::new("ck-upgrade-current");
     let data = fixture.home.join(".local/share/cortexkit");
+    let retired = data.join("installer.retired");
+    subc_os::create_private_directory_exclusive(&retired).unwrap();
+    let left_behind = retired.join("1-1.journal");
+    fs::write(
+        &left_behind,
+        "{\"record\":\"begin\",\"version\":1,\"id\":\"1-1\"}\n{\"record\":\"close\",\"outcome\":\"committed\"}\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(
+        &left_behind,
+        std::os::unix::fs::PermissionsExt::from_mode(0o600),
+    )
+    .unwrap();
     let config = fixture.home.join(".config/cortexkit/subc.jsonc");
     fs::remove_file(data.join("nats/server.conf")).unwrap();
     let index = serve_signed_index(current_upgrade_index);
@@ -6711,6 +6725,7 @@ fn upgrade_runs_message_maintenance_while_check_only_reports_binary_currency() {
             data.join("nats/server.conf").exists(),
             !args.contains(&"--check")
         );
+        assert_eq!(left_behind.exists(), args.contains(&"--check"));
     }
     let (_, after) = subc_jsonc::read_document(&config).unwrap();
     assert_eq!(

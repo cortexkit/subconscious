@@ -2,6 +2,7 @@
 
 ## 0.25.74
 
+- Setup and `ck connect` can use the Local AI Engine for search by meaning on a computer without a usable graphics card. They download just the search model and run it on the processor.
 - Setup and `ck upgrade` stop waiting when the CortexKit service keeps ending. If the service wrote an error during this start, they show it.
 - `ck upgrade --last` shows when the update started in this computer's time. Use `--verbose` or `--json` to see its run ID.
 - `ck doctor` lists a refused value in your settings file once, even when many projects use it.
@@ -10,7 +11,6 @@
 
 ## 0.25.73
 
-- Setup and `ck connect` can use the Local AI Engine for search by meaning on a computer without a usable graphics card. They download just the search model and run it on the processor.
 - On a Mac, Alfonso's page Computer permissions goes on working after somebody has touched Browser and Computer Use in Finder or in System Settings. It said "CortexKit couldn't verify Browser and Computer Use on this Mac" until the part had restarted.
 - On Ubuntu and other Linux systems with GNOME, the CortexKit menu's icon is white. It was black on the black top bar.
 - `ck setup` counts every part in the plan, so the number above the list agrees with the rows below it.

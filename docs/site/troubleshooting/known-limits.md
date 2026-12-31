@@ -94,6 +94,10 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **CortexKit is slow on Windows.** Windows starts it with a lower priority than your other programs, so starts and commands take longer, above all while the computer is busy. This ends after CortexKit 0.25.63.
 
+**You close the window while `ck upgrade` runs on Windows.** If that happens while CortexKit restarts, the CortexKit service stays off until you sign in to Windows again. Run `ck upgrade` once more: it puts the interrupted part in order, starts the service and finishes the update. This ends after CortexKit 0.25.69.
+
+**Alfonso keeps its old version after an update on Windows or Linux.** If Alfonso is open during an update, its new version waits until you close it. When you shut the computer down with Alfonso open, the old version opens again the next time. Close Alfonso, wait a few seconds and open it again. This ends after CortexKit 0.25.69.
+
 ## Networks
 
 **Antivirus programs and company networks that inspect encrypted connections.** CortexKit works there when the inspecting program's certificate is on your computer's own list, but whoever runs the inspection can read what CortexKit sends to the internet, including your sign-ins. See [Company networks and antivirus programs](./inspected-connections.md).
@@ -110,9 +114,13 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 ## Vault, keys and sign-ins
 
+**Setup says that this computer is missing a key for the shared registry.** This happened on new first computers with Credential Vault 0.11.0, which was offered on 30 and 31 December 2026 between 22:44 and 00:46 UTC. Everything else is installed and works. The shared list of your Fonsos and projects stays off, and another computer can't join. Credential Vault 0.11.1 repairs it: run `ck upgrade`, then `ck setup`. Nothing is lost.
+
 **Creating your account with an emailed code.** If you'll use CortexKit on more than one computer, choose GitHub, Google, Apple or a passkey when you create your account. With an emailed code you can add your first computer, but a further one only once your account has another way to sign in. Add one on the first computer: `ck account link --primary email --secondary github`, or `google` or `apple`. If your account already has a device, it takes effect after up to 48 hours.
 
-**Two computers with different recovery keys lose their vault.** This happens only with Credential Vault 0.10.0. When two computers in one account have two different recovery keys, the vault stops on both and can't start again. Without the vault, chats have no sign-ins and no keys. Nothing in it is lost. Credential Vault 0.11.0 repairs it: run `ck upgrade` on both computers. `ck` 0.25.68 may still say afterwards that the vault isn't working properly. Wait 15 minutes, then look with `ck module list`. Until both computers have 0.11.0, don't replace your recovery key, and don't make a separate one on the second computer.
+**Two computers with different recovery keys lose their vault.** This happens only with Credential Vault 0.10.0. When two computers in one account have two different recovery keys, the vault stops on both and can't start again. Without the vault, chats have no sign-ins and no keys. Nothing in it is lost. Credential Vault 0.11.1 repairs it: run `ck upgrade` on both computers. `ck` 0.25.68 may still say afterwards that the vault isn't working properly. Wait 15 minutes, then look with `ck module list`. Until both computers have 0.11.0 or later, don't replace your recovery key, and don't make a separate one on the second computer.
+
+**An old "Verify it's you" window on Windows.** When a question runs out after two minutes, or when you answer it on your phone, Windows leaves its window open. A PIN that you enter there does nothing any more. As long as the window is open, CortexKit can't ask you anything new on this computer. Close it with **Cancel**, then try again. After CortexKit 0.25.69 an old window no longer holds up new questions.
 
 **Your vault on a new computer.** CortexKit's cloud backup can't bring your vault to a new computer yet. If you lose your only computer, sign in and add your keys again on the new one. Keep your recovery key: your backups stay good for the update that brings this. Don't put a copy of the old computer's vault folder in the place of the new computer's vault, because Connected Devices doesn't start with it.
 
@@ -154,6 +162,10 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A login that another computer keeps.** While that computer sleeps or is off, Fonsos on your other computers can't use the login. Wake that computer, or sign in on the other one with an account or key of its own. Before you switch that computer off for longer, you can also hand the login over: `ck auth move --id <its id> --to "<the other computer>"`, while both are on and share their logins.
 
+**After `ck callosum start-anew` on your only computer.** The computer then has no message hub, and you can't add projects: "hub_not_ready". Run `ck callosum hub set self` once. Everything you had is still there.
+
+**After `ck callosum start-anew` on a computer that was joined to others.** When you pair it again, the permissions and Fonsos that you share between your computers don't come back there. The next version of Credential Vault repairs that, also on a computer that you have already set up again.
+
 **A plugin that is signed in on another computer.** A plugin's sign-in stays on the computer where you made it. While that computer sleeps or is off, the plugin doesn't work on your other computers. If you remove that computer, sign in again on one of the others.
 
 **Watching GitHub from several computers.** Another computer takes over only while the one that holds the message hub is on; `ck callosum hub show` names it. If that one is off, nothing is lost: the notices come when it's back.
@@ -161,6 +173,10 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **Bringing a project whose database is open.** If a project contains a SQLite database, close the program that uses it before you bring the project's files from another computer. Otherwise you can get the database and its log from two different moments.
 
 ## Chats, harnesses and models
+
+**A Fonso that you brought over from Pi doesn't open.** Alfonso says "This Fonso has no session to read", and automations don't reach it. Nothing is lost: the next version of Agent Coordination opens these chats at its first start, also the ones that you brought over earlier. Fonsos from other programs and Fonsos that you hired on Pi work.
+
+**Pi with a GPT model and the effort "None".** OpenAI refuses these requests, so the reply stops with an error, a new quick session doesn't start, and a chat that you bring over stays at "Starting it". "None" is what Alfonso offers first for some GPT models. Choose another effort, such as "Low", and press **Send again**. Nothing you wrote is lost. Do this soon for a chat that you brought over: as long as it has never started, CortexKit can delete its own copy after a restart. Your file in Pi stays, so you can bring the chat over again.
 
 **A company's AI gateway works for Claude models only.** You can save a gateway's key for other vendors, but no model uses it yet. For those vendors, use a key of the vendor itself.
 

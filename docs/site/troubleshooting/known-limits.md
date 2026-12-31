@@ -112,8 +112,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Two computers with different recovery keys lose their vault.** This happens only with Credential Vault 0.10.0. When two computers in one account have two different recovery keys, the vault stops on both and can't start again. Without the vault, chats have no sign-ins and no keys. Nothing in it is lost. Credential Vault 0.11.1 repairs it: run `ck upgrade` on both computers. `ck` 0.25.68 may still say afterwards that the vault isn't working properly. Wait 15 minutes, then look with `ck module list`. Until both computers have 0.11.0 or later, don't replace your recovery key, and don't make a separate one on the second computer.
 
-**An old "Verify it's you" window on Windows.** When a question runs out after two minutes, or when you answer it on your phone, Windows leaves its window open. A PIN that you enter there does nothing any more. Close it with **Cancel**.
-
 **Your vault on a new computer.** CortexKit's cloud backup can't bring your vault to a new computer yet. If you lose your only computer, sign in and add your keys again on the new one. Keep your recovery key: your backups stay good for the update that brings this. Don't put a copy of the old computer's vault folder in the place of the new computer's vault, because Connected Devices doesn't start with it.
 
 **Moving your home folder on a Linux server.** The vault's key opens only while CortexKit's folder keeps its path. In another place, it doesn't open, although the password is right. Before you move your home folder, make a recovery key, or mount the new disk at the old path. If you've moved it already, put the folder back under its old path. Your vault is still there.
@@ -157,8 +155,6 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **Bringing a project whose database is open.** If a project contains a SQLite database, close the program that uses it before you bring the project's files from another computer. Otherwise you can get the database and its log from two different moments.
 
 ## Chats, harnesses and models
-
-**A Fonso that you brought over from Pi doesn't open.** Alfonso says "This Fonso has no session to read", and automations don't reach it. Nothing is lost: the next version of Agent Coordination opens these chats at its first start, also the ones that you brought over earlier. Fonsos from other programs and Fonsos that you hired on Pi work.
 
 **Pi with a GPT model and the effort "None".** OpenAI refuses these requests, so the reply stops with an error, a new quick session doesn't start, and a chat that you bring over stays at "Starting it". "None" is what Alfonso offers first for some GPT models. Choose another effort, such as "Low", and press **Send again**. Nothing you wrote is lost. Do this soon for a chat that you brought over: as long as it has never started, CortexKit can delete its own copy after a restart. Your file in Pi stays, so you can bring the chat over again.
 

@@ -747,12 +747,15 @@ pub(super) fn ownership_outcomes(
             }
         }
         if !unowned.is_empty() {
-            // Setup notes the `ck` that runs it only near its end. So a missing note
-            // for this very program means that Setup was ended before that.
-            let reason = if unowned.iter().all(|path| path == executable) {
+            // The installer puts `ck` in one of two folders, and Setup notes it there
+            // near its end. Without that note, Setup was ended before. It never notes
+            // a copy in another folder, so running it again wouldn't help there.
+            let reason = if unowned.iter().any(|path| path != executable) {
+                super::text::upgrade_unowned_binaries_refusal(&unowned)
+            } else if installers_place(executable, binary_home) {
                 super::text::UPGRADE_BEFORE_SETUP_ENDED.into()
             } else {
-                super::text::upgrade_unowned_binaries_refusal(&unowned)
+                super::text::upgrade_without_an_installed_ck(executable)
             };
             outcomes.push(super::PlanOutcome::Refusal { reason });
         } else if discovered.is_empty() {
@@ -762,6 +765,12 @@ pub(super) fn ownership_outcomes(
         }
     }
     outcomes
+}
+
+fn installers_place(executable: &Path, binary_home: &Path) -> bool {
+    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let folder = executable.parent().map(real);
+    folder == Some(real(binary_home)) || folder == Some(real(&binary_home.with_file_name("cmd")))
 }
 
 const APP_CHANGED: &str = "Alfonso was changed outside CortexKit, so it isn't updated.";

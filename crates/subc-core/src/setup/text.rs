@@ -56,6 +56,20 @@ pub(super) const PENDING_MODULE_CHANGES: &str =
 pub(super) const UPGRADE_BEFORE_SETUP_ENDED: &str =
     "Setup isn't finished on this computer. Run ck setup first, then ck upgrade. Nothing was changed.";
 
+/// The command from the help pages that puts `ck` in its place.
+pub const INSTALL_COMMAND: &str = if cfg!(windows) {
+    "irm https://cortexkit.io/install/win | iex"
+} else {
+    "curl -fsSL https://cortexkit.io/install | bash"
+};
+
+pub(super) fn upgrade_without_an_installed_ck(copy: &std::path::Path) -> String {
+    format!(
+        "You started a copy of ck: {}. The ck command itself isn't installed on this computer. Install it with:\n  {INSTALL_COMMAND}\nNothing was changed.",
+        super::components::display_home_path(copy)
+    )
+}
+
 /// Group paths so the explanation and next step appear only once.
 pub fn upgrade_unowned_binaries_refusal(paths: &[std::path::PathBuf]) -> String {
     let paths = paths

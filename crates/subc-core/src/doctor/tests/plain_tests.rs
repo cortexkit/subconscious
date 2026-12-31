@@ -473,6 +473,27 @@ fn doctor_plain_puts_back_local_mcp_programs_with_the_setup_command_of_their_par
 }
 
 #[test]
+fn doctor_plain_sends_a_missing_ck_to_the_installer_and_not_to_setup() {
+    let missing = Finding::new(
+        "install.binary_missing",
+        Layer::Install,
+        Severity::Error,
+        "missing ck",
+        json!({"binary": "ck"}),
+    );
+    let output =
+        String::from_utf8(render(&report(true, vec![missing], &[]), Some(1), false)).unwrap();
+    let command = subc_core::setup::text::INSTALL_COMMAND;
+    assert!(
+        output.contains(&format!(
+            "The ck command isn't installed on this computer.\n      Run: {command}"
+        )),
+        "{output}"
+    );
+    assert!(!output.contains("ck setup"), "{output}");
+}
+
+#[test]
 fn doctor_plain_unrecognized_module_says_what_to_do_for_each_reader() {
     let row = |summary: &str, remedy: Option<&str>| {
         Finding::new(

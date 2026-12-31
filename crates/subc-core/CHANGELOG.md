@@ -8,6 +8,7 @@
 - On a Mac, `ck` shows how to sign a module's unsigned program when Settings protection stops it from starting.
 - When you run Setup again on a computer that is already joined to others, it no longer asks whether this is your first computer.
 - If you stopped Setup before it was finished, `ck upgrade` tells you to run Setup. It used to ask you to move `ck` away.
+- If you run a downloaded copy of `ck` and the command itself isn't installed, `ck upgrade` and `ck doctor` show the command that installs it.
 - On Windows, a "Verify it's you" question that ran out, or that you answered on another device, no longer keeps CortexKit from asking the next one.
 - Taking an update back shows its count of files on one line. It used to print a line for each file.
 

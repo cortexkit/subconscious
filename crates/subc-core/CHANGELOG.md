@@ -2,6 +2,7 @@
 
 ## 0.25.74
 
+- When this computer is paired with another one but the two don't use one message hub yet, Setup and `ck upgrade` point to `ck setup join`. They pointed to a command that makes this computer a hub of its own.
 - On Windows Server, `ck` works over Remote Desktop. It said that the CortexKit service isn't answering, because such a session has a temporary folder of its own.
 - On Windows without PowerShell 7, Setup says that CortexKit can't keep your Fonsos' commands within their limits. It said that they can't run commands at all, which is no longer so.
 - On Windows, a script that reads the output of `ck upgrade` goes on when the update is done. It used to wait until somebody quit the CortexKit menu, if the update had started the menu again.

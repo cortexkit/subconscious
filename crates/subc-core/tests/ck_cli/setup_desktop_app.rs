@@ -471,6 +471,8 @@ fn setup_says_that_an_app_it_could_not_repair_is_still_there() {
         "{said}"
     );
     assert_eq!(fs::read(&program).unwrap(), b"damaged");
+}
+
 /// Before Setup existed, people wrote the entries of `subc.jsonc` by hand, with
 /// members that say what holds anyway and arguments of their own.
 #[test]

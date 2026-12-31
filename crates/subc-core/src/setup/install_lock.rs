@@ -98,7 +98,7 @@ enum RootAccess {
 impl InstallHold {
     /// Takes the install lock for the root holding `manifest`, waiting up
     /// to `wait`, and keeps it until the hold is dropped.
-    pub(super) fn take(manifest: &Path, command: &str, wait: Duration) -> Result<Self, String> {
+    pub(crate) fn take(manifest: &Path, command: &str, wait: Duration) -> Result<Self, String> {
         Ok(Self::register(InstallLock::acquire_within(
             manifest, command, wait,
         )?))

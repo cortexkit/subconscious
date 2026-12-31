@@ -104,6 +104,9 @@ impl Transport for Wire {
     }
 
     async fn control(&mut self, body: Value, _: Duration) -> Result<Value, WireFailure> {
+        if body["op"] == "catalog.list" {
+            return Ok(crate::setup::own_apps::preflight::fixture_reply());
+        }
         const DIGEST: &str =
             "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let asks = self

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.69
+
+- Setup choice lists and checklists can show a short explanation under each row.
+
 ## 0.9.68
 
 - The setup screen can show several lines above the list of parts: a heading and what it stands for.

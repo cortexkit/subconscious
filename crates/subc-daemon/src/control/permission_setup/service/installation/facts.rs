@@ -57,8 +57,9 @@ impl Installation {
             id.update(&identity.inode.to_be_bytes());
             id.update(&identity.mtime_sec.to_be_bytes());
             id.update(&identity.mtime_nsec.to_be_bytes());
-            id.update(&identity.ctime_sec.to_be_bytes());
-            id.update(&identity.ctime_nsec.to_be_bytes());
+            // Without the change time: macOS moves it when the person picks the
+            // app in a file window, which is what this setup asks for. The
+            // content is in the id.
             id.update(&observed.sha256);
         }
         id.update(&self.proof);
@@ -179,6 +180,15 @@ mod tests {
             baseline.install_id,
             resolve(fixture, fixture, 3, 10).unwrap().install_id
         );
+        let touched = PermissionSetupFileIdentity {
+            ctime_sec: -3,
+            ctime_nsec: 0,
+            ..fixture
+        };
+        assert_eq!(
+            baseline.install_id,
+            resolve(touched, touched, 3, 10).unwrap().install_id
+        );
         for changed in [
             PermissionSetupFileIdentity {
                 device: 13,
@@ -194,14 +204,6 @@ mod tests {
             },
             PermissionSetupFileIdentity {
                 mtime_nsec: 1,
-                ..fixture
-            },
-            PermissionSetupFileIdentity {
-                ctime_sec: -3,
-                ..fixture
-            },
-            PermissionSetupFileIdentity {
-                ctime_nsec: 0,
                 ..fixture
             },
         ] {

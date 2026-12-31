@@ -9,7 +9,7 @@ use crate::setup::planner::{execute_setup_with_prepare, ExecutionMode, SetupChec
 /// undo. A transaction already committing finishes, then the run stops.
 pub(super) fn check_stop(stopping: &dyn Fn() -> bool) -> Result<(), String> {
     if stopping() {
-        Err("setup was stopped".into())
+        Err(failure::STOPPED.into())
     } else {
         Ok(())
     }
@@ -42,45 +42,21 @@ impl SetupExecutor for StoppableExecutor<'_> {
     }
 }
 
-/// Whether an operation waits until the vault's transaction is committed
-/// instead of running inside its own part's transaction. The message-plane
-/// steps need the live vault; so do the grants of parts placed before the
-/// vault (AFT, Magic Context), because grants run `ck auth`, which the vault
-/// installs.
-fn runs_after_vault(operation: &SetupOperation, uninstall: bool) -> bool {
-    match operation {
+/// Shared messaging needs the live vault and is not part of an optional install.
+fn runs_after_vault(operation: &SetupOperation) -> bool {
+    matches!(
+        operation,
         SetupOperation::GrantMessageKeys
-        | SetupOperation::ConfigureMessageHub
-        | SetupOperation::ConfigureMessageBus => true,
-        SetupOperation::GrantComponentVault { component } => {
-            !uninstall && *component < Component::Claustrum
-        }
-        _ => false,
-    }
+            | SetupOperation::ConfigureMessageHub
+            | SetupOperation::ConfigureMessageBus
+    )
 }
 
-#[cfg(test)]
-#[test]
-fn grants_of_parts_placed_before_the_vault_run_after_its_transaction() {
-    for component in [Component::Aft, Component::Mc] {
-        let grant = SetupOperation::GrantComponentVault { component };
-        assert!(runs_after_vault(&grant, false), "{component}");
-        assert!(!runs_after_vault(&grant, true), "{component} on uninstall");
-    }
-    // Parts placed after the vault grant inside their own transaction.
-    assert!(!runs_after_vault(
-        &SetupOperation::GrantComponentVault {
-            component: Component::Thalamus
-        },
-        false
-    ));
-    assert!(runs_after_vault(&SetupOperation::GrantMessageKeys, false));
-    assert!(!runs_after_vault(
-        &SetupOperation::InstallComponent {
-            component: Component::Aft
-        },
-        false
-    ));
+pub(super) fn uses_vault(operation: &SetupOperation) -> bool {
+    matches!(
+        operation,
+        SetupOperation::EnsureBrocaKey { .. } | SetupOperation::GrantComponentVault { .. }
+    )
 }
 
 impl SetupBackend {
@@ -333,7 +309,7 @@ impl SetupBackend {
                 removals.insert(*component);
                 continue;
             }
-            if runs_after_vault(operation, uninstall) {
+            if runs_after_vault(operation) {
                 message_plane.push(operation);
                 continue;
             }
@@ -351,6 +327,18 @@ impl SetupBackend {
                 operation.component().unwrap_or(Component::Core)
             };
             groups.entry(component).or_default().push(operation.clone());
+        }
+        for operations in groups.values_mut() {
+            // The vault owns grants and keys, not the install journal. Do
+            // them after the other writes, but before starting the module.
+            operations.sort_by_key(|operation| match operation {
+                SetupOperation::RescanComponent { .. } | SetupOperation::EnableComponent { .. } => {
+                    3
+                }
+                operation if uses_vault(operation) => 2,
+                SetupOperation::EnsureCerebellumExtension { .. } => 1,
+                _ => 0,
+            });
         }
         let mut proxy = (!uninstall).then(|| self.plan_proxy_setting()).flatten();
         if !uninstall && self.protection_is_on() {
@@ -374,14 +362,14 @@ impl SetupBackend {
             self.prepare_apply(plan)?;
             if !uninstall {
                 downloaded_ahead = self.prefetch_install_transactions(
-                    &groups,
+                    &mut groups,
                     stopping,
                     components::PrefetchInstall::IfParallel,
                 )?;
             }
         } else {
             self.prefetch_install_transactions(
-                &groups,
+                &mut groups,
                 stopping,
                 components::PrefetchInstall::Required,
             )?;
@@ -418,9 +406,26 @@ impl SetupBackend {
         let ran_before = self.runtime_status.live;
         let mut unchanged = Vec::new();
         let mut offer_recovery = !uninstall && plan.validation.contains(&Component::Claustrum);
-        for component in Component::ALL {
+        // A part with a vault step waits for the vault without splitting up
+        // its install. A failed grant then undoes the part's files as well.
+        let vault_changes = groups.contains_key(&Component::Claustrum);
+        let order = |component: Component| {
+            if vault_changes
+                && component < Component::Claustrum
+                && groups
+                    .get(&component)
+                    .is_some_and(|ops| ops.iter().any(uses_vault))
+            {
+                (true, component)
+            } else {
+                (component > Component::Claustrum, component)
+            }
+        };
+        let mut parts = Component::ALL.map(order);
+        parts.sort_unstable();
+        for (after_vault, component) in parts {
             check_stop(stopping)?;
-            if component > Component::Claustrum {
+            if after_vault {
                 if std::mem::take(&mut offer_recovery) {
                     // The vault owns recovery key changes; its install journal must already be closed.
                     if let Err(error) = vault_ready() {
@@ -435,14 +440,11 @@ impl SetupBackend {
                 }
                 for operation in std::mem::take(&mut message_plane) {
                     check_stop(stopping)?;
-                    if let SetupOperation::GrantComponentVault { component } = operation {
-                        self.active_part = Some(*component);
-                    }
                     self.apply_message_plane_step(operation, stopping)?;
                 }
             }
             let Some(operations) = groups.remove(&component) else {
-                if plan.validation.contains(&component) {
+                if plan.validation.contains(&component) && !self.part_install_failed(component) {
                     unchanged.push(component);
                 }
                 continue;
@@ -450,19 +452,26 @@ impl SetupBackend {
             let installs_program = operations
                 .iter()
                 .any(|operation| matches!(operation, SetupOperation::InstallComponent { .. }));
+            // These grants used to run with the shared message-plane steps.
+            // A successful grant alone is still a check of an installed part.
+            let checks_early_grants = component < Component::Claustrum
+                && operations.iter().all(|operation| {
+                    matches!(operation, SetupOperation::GrantComponentVault { .. })
+                });
             self.active_part = Some(component);
-            let phrase = if downloaded_ahead && installs_program {
-                "starting".into()
-            } else {
-                super::super::presentation::working_phrase(&operations)
-            };
-            super::super::presentation::working(component, phrase);
+            if !checks_early_grants {
+                let phrase = if downloaded_ahead && installs_program {
+                    "starting".into()
+                } else {
+                    super::super::presentation::working_phrase(&operations)
+                };
+                super::super::presentation::working(component, phrase);
+            }
             if let Some(choice) = &choice {
                 if installs_program && !choice.installed.contains(&component) {
-                    if let Some(need) = components::component_needs(component)
-                        .iter()
-                        .find(|need| !choice.installed.contains(need))
-                    {
+                    if let Some(need) = components::component_needs(component).iter().find(|need| {
+                        !choice.installed.contains(need) && !self.part_install_failed(**need)
+                    }) {
                         use super::super::presentation::part_name;
                         return Err(format!(
                             "{} cannot be installed without {}.",
@@ -513,6 +522,7 @@ impl SetupBackend {
                 self.publish_observed_index()?;
             }
             self.inventory.start_transaction()?;
+            let index_was_pending = pending_index;
             // Vault credential initialization is idempotent vault-owned data.
             // A fresh vault must initialize before it can start; the journal
             // never stores a key or rolls back successfully created vault data.
@@ -569,12 +579,14 @@ impl SetupBackend {
                     false,
                 )?;
                 check_stop(stopping)?;
-                self.verify_transaction(
-                    component,
-                    uninstall,
-                    plan.validation.contains(&component),
-                    fusiform_is_starting,
-                )?;
+                if !checks_early_grants {
+                    self.verify_transaction(
+                        component,
+                        uninstall,
+                        plan.validation.contains(&component),
+                        fusiform_is_starting,
+                    )?;
+                }
                 check_stop(stopping)?;
                 Ok::<_, String>(None)
             })();
@@ -607,13 +619,20 @@ impl SetupBackend {
                 if let Err(undo) = self.inventory.undo_transaction(&mut recovery) {
                     return Err(format!("{error}; install recovery stopped: {undo}"));
                 }
-                if choice.is_some() {
+                let can_continue =
+                    !uninstall && !stopping() && !failure::stops_setup(component, &error);
+                if can_continue || choice.is_some() {
                     self.retire_rolled_back_module(component)
                         .map_err(|undo| format!("{error}; install recovery stopped: {undo}"))?;
                 }
                 let steps = self.component_steps.entry(component).or_default();
                 if let Some(directory) = steps.failed_bootstrap_directory.take() {
                     crate::cli_output::println!("{}", directory.rollback()?);
+                }
+                if can_continue {
+                    pending_index = index_was_pending;
+                    self.note_failed_install(component, &error);
+                    continue;
                 }
                 if std::mem::take(&mut steps.module_step_failed) {
                     return Err(super::module_steps::refusal_remedy(plan, component, &error));
@@ -624,13 +643,29 @@ impl SetupBackend {
             if let Some(proxy) = proxy.take() {
                 proxy.announce(ran_before);
             }
+            if checks_early_grants {
+                self.active_part = None;
+                if plan.validation.contains(&component) {
+                    unchanged.push(component);
+                }
+                continue;
+            }
             let kept = self.finish_part(component, &subplan.operations);
             if let Some(choice) = choice.as_mut().filter(|_| kept && installs_program) {
                 choice.installed.insert(component);
             }
         }
         check_stop(stopping)?;
-        if pending_index {
+        // A release list for an install that was entirely taken back should
+        // not become the service's current list. Shared work may still need it.
+        if pending_index
+            && (monitor.is_some()
+                || local_mcp
+                || !self
+                    .component_steps
+                    .values()
+                    .any(|steps| steps.install_failed))
+        {
             self.publish_observed_index()?;
         }
         // No part was changed after all, so no transaction has saved the proxy yet.
@@ -643,6 +678,7 @@ impl SetupBackend {
             super::super::install_journal::crash_hook("before-bus-monitoring");
             self.monitor_nats_after_commit(target, &mut bus_monitoring::CkBusCommand)?;
         }
+        unchanged.sort_unstable();
         self.finish_unchanged_parts(unchanged)?;
         if local_mcp {
             check_stop(stopping)?;
@@ -926,7 +962,7 @@ impl SetupBackend {
 
     pub(super) fn prefetch_install_transactions(
         &mut self,
-        groups: &BTreeMap<Component, Vec<SetupOperation>>,
+        groups: &mut BTreeMap<Component, Vec<SetupOperation>>,
         stopping: &dyn Fn() -> bool,
         mode: components::PrefetchInstall,
     ) -> Result<bool, String> {
@@ -950,7 +986,14 @@ impl SetupBackend {
         )?;
         self.active_part = None;
         check_stop(stopping)?;
-        Ok(downloaded_ahead)
+        let Some(failures) = downloaded_ahead else {
+            return Ok(false);
+        };
+        for (component, error) in failures {
+            groups.remove(&component);
+            self.note_failed_install(component, &error);
+        }
+        Ok(true)
     }
 
     fn execute_component_removals(
@@ -1359,7 +1402,8 @@ impl SetupBackend {
             connection: None,
         };
         if validate_health {
-            validation::check_service(&mut validator)?;
+            validation::check_service(&mut validator)
+                .map_err(|error| format!("ck daemon triage: {error}"))?;
             let steps = self.component_steps.entry(component).or_default();
             if steps.health_problem.is_none() {
                 steps.health_problem = validation::part_health(
@@ -1611,7 +1655,7 @@ impl SetupBackend {
         component: Component,
         module: &str,
     ) -> Result<PathBuf, String> {
-        components::component_binary_paths(component, &self.paths.binary_home)
+        components::component_binary_paths(component, &self.paths.binary_home, &self.inventory)
             .into_iter()
             .next()
             .ok_or_else(|| format!("no installed program for {module}"))
@@ -1637,10 +1681,16 @@ pub(super) fn check_module_start(
     }
     let started = validator.now();
     steps.start_observed_at = Some(started);
-    if needs_request && !activation::request_activation(step, control)? {
+    let requested = if needs_request {
+        activation::request_activation(step, control)
+    } else {
+        Ok(true)
+    };
+    if requested == Ok(false) {
         return Ok(());
     }
-    wait_for_optional_start(component, steps, started, validator, || {
+    let refused = requested.err();
+    wait_for_optional_start(component, steps, started, refused, validator, || {
         control.observe_setup_start(step)
     })
 }
@@ -1656,10 +1706,14 @@ fn programs_that_may_stay_down(
         .filter(|_| !super::super::conversion::REQUIRED_COMPONENTS.contains(&component))
 }
 
+/// `refused` is why the start request failed. The service starts a program that ends again
+/// and again by itself, so its process can change just before the request, which is refused
+/// then. What the program does next still tells whether the part works.
 fn wait_for_optional_start(
     component: Component,
     steps: &mut ComponentSteps,
     started: std::time::Instant,
+    refused: Option<String>,
     validator: &mut impl Validator,
     mut observe: impl FnMut() -> Result<activation::SetupStart, String>,
 ) -> Result<(), String> {
@@ -1697,12 +1751,15 @@ fn wait_for_optional_start(
             return Ok(());
         }
         if now >= deadline {
-            return Err(conflict.or_else(|| observation.err()).unwrap_or_else(|| {
-                format!(
-                    "{} did not start with the expected program and process identity.",
-                    super::super::presentation::part_plain_name(component)
-                )
-            }));
+            return Err(refused
+                .or(conflict)
+                .or_else(|| observation.err())
+                .unwrap_or_else(|| {
+                    format!(
+                        "{} did not start with the expected program and process identity.",
+                        super::super::presentation::part_plain_name(component)
+                    )
+                }));
         }
         validator.settle_pause(
             std::time::Duration::from_millis(500).min(deadline.saturating_duration_since(now)),

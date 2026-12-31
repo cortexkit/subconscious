@@ -407,11 +407,36 @@ Chrome, Cerebellum has a native host, `ck-cerebellum-native-host`, and a browser
 (`ck-cerebellum-extension-<target>.zip`), which is a separate release asset, not
 a binary. macOS releases must have both. On Linux and Windows both are optional:
 a release without them is complete, and setup and upgrade then say nothing about
-them. `ck upgrade` adds a missing native host together with the module; the
-extension comes with the next `ck setup`, which also runs the host's
-`--register`. On macOS setup registers only when Google Chrome is installed, and
-a failed registration stops the module's setup. On Linux and Windows it always
-registers, and a failure is one sentence that doesn't stop setup. Plexus requires `ck-plexus`, `ck-plexus-admin`,
+them. `ck upgrade` adds a missing native host together with the module, and
+downloads the extension with the other files, counting its size and checking
+its digest in the same way. It changes the Chrome folder and registers the
+native host only after the update has succeeded and the installed Cerebellum
+matches the signed release that lists the extension. An already-current
+program can get a missing or outdated extension this way, too. Chrome does
+not load the new files until you reload the extension in `chrome://extensions`
+or restart Chrome.
+
+Setup and upgrade use the same extension swap and native-host `--register`.
+On macOS registration is skipped when Google Chrome is not installed. If
+Chrome needs to be opened first, or if downloading, installing or registering
+fails during upgrade, the update still succeeds, and one sentence tells you
+what to do. Upgrade leaves a manually changed extension alone. If replacing
+the extension is interrupted, the next upgrade finishes the refresh.
+A backed-up update keeps the prior extension with its undo window if
+the tree was owned and matched the prior program. Undo restores that tree
+after the earlier program is back and the undo has succeeded; if it cannot
+restore a matching extension, it says so without failing the undo.
+
+Both JSON check forms, the update stream's `plan`, and `end.upgrade` can name
+optional work in a nonempty `still_to_do` list. A row has `code`, `module_id`,
+`name`, and a complete `sentence` for the person, even if the reader does not
+recognize the code. An entry never changes the exit code or means the update
+failed. These entries are not part of the approval digest, though the download
+size includes the extension archive when needed. `chrome_extension` can be the only entry even when `updates` is empty:
+running `ck upgrade` can repair the extension without offering a new program
+version.
+
+Plexus requires `ck-plexus`, `ck-plexus-admin`,
 and `ck-plexus-catalog` archives. The Windows release is incomplete while those
 assets are withheld. Basal requires `ck-basal` and `ck-basal-worker` archives.
 Setup checks for every required asset before placing any
@@ -432,7 +457,9 @@ On macOS a module's main program can come in an app, `<Name>.app`, because macOS
 
 The app lies at `<data home>/cortexkit/apps/<module id>/<Name>.app`, and `bin/<program>` is the relative link `../apps/<module id>/<Name>.app/Contents/MacOS/<program>`. The settings and the inventory go on naming the path in `bin/`. The new app is complete before the link leads to it, and the old one goes only when nothing leads to it any more. A new version under the same name takes the old one's place in one step. So `bin/<program>` leads to a whole program at every moment. After an interruption, the install journal brings the app and the link back together or forward together. `ck upgrade --undo` puts back what was there before, a plain program or an app, and removes what the update brought. Wherever `ck` reads, compares, saves or removes a module's program, it accepts a link only if it says exactly the text above and no folder on the way is a link; any other link is refused. `ck doctor` reports an app that is missing or changed and a link that leads nowhere, and `ck setup` repairs them.
 
-The Alfonso app is `~/Applications/Alfonso.app` on macOS, `%LOCALAPPDATA%\Programs\Alfonso` with a Start menu entry on Windows, and `apps/alfonso-desktop` in the data folder with a desktop entry on Linux. Setup installs it for `ck setup alfonso-desktop` and in a first install that the small downloaded Alfonso started, never in a plain `ck setup`. An Alfonso that setup didn't install at one of those places stops setup before any change. So does a release list without a checksum for the app's main program: the service recognises the app by that checksum on Windows and Linux. `ck upgrade` never changes the app's files itself.
+Setup puts Alfonso at `/Applications/Alfonso.app` on macOS, `%LOCALAPPDATA%\Programs\Alfonso` with a Start menu entry on Windows, and `apps/alfonso-desktop` in the data folder with a desktop entry on Linux. Setup installs it for `ck setup alfonso-desktop` and in a first install that the small downloaded Alfonso started, never in a plain `ck setup`. An app that Setup didn't install at the destination stops Setup before any change. On macOS, a genuine signed Alfonso owned by this account can be adopted; if it belongs to another account, Setup uses `~/Applications/Alfonso.app` instead. A release list without a checksum for the app's main program also stops Setup: the service recognises the app by that checksum on Windows and Linux.
+
+On macOS the install manifest names the installed app, including a copy still in `~/Applications`. The next version placed moves that copy to `/Applications`; `ck setup alfonso-desktop` can also move it when Alfonso is closed. If the account can't write to `/Applications`, macOS asks for an administrator's password once to create an empty app folder owned by the account. With no window, or if permission is declined, the app goes into `~/Applications` instead and `ck` says so; only `ck setup alfonso-desktop` asks again. The app also stays in `~/Applications` when the data folder is on another volume than `/Applications`, and an installed copy stays there beside an app of the same name that isn't ours. Ordinary updates exchange the app's `Contents` with a tree staged on the same volume in CortexKit's data folder. The app folder keeps its identity; Setup checks the full signature after replacement and updates the folder's modification time.
 
 On Linux, setup reads from the downloaded app's programs which glibc they need, before it puts them in place: the newest `GLIBC_` version they ask for, whether or not it is marked as weak. If this computer's glibc is older, or if it has none, a first install leaves the app out, says so and finishes everything else successfully; there is no app folder and no menu entry. An update leaves the installed version, says so and finishes everything else. The version is noted with the reason `app_needs_newer_system` and isn't downloaded again until this computer has the glibc it needs; another version is looked at again. If a program or the computer's version can't be read, setup goes on and writes that to its log.
 
@@ -440,7 +467,7 @@ A new version of the app is a normal upgrade target on every system, but the upg
 
 [`ck app place-waiting`](ck-json.md#ckappplacev1) puts that version in place under the install lock. In this order it checks the archive against the release list in its record, asks the current release list whether it still admits the version, and takes the lock that Alfonso holds from its start to its end. If Alfonso has it, the version waits. The lock's file is `Alfonso/<bundle id>.lock` in `~/Library/Application Support` on macOS, `Alfonso\running.lock` in the roaming profile folder on Windows and `~/.config/Alfonso/running.lock` on Linux. If that folder is missing, Alfonso never ran here. If the file can't be used, for example because it is a link, the version waits as well (`app_state_unknown`). Alfonso's helper programs don't hold the lock, so the version also waits while a program runs from the app's folder; a copy in another folder doesn't count. Then it replaces the app in one install transaction and keeps the lock until that is finished or undone, so nobody can open an app that is half replaced. After an interruption at any point, the next `ck` leaves either the old app with its new version still waiting, or the new app, each complete. With `--wait` a process of its own does this for up to two minutes. It survives the end of the program that started it.
 
-`ck setup` and `ck upgrade` try to place a waiting version before they do anything else with the app, and `ck upgrade` tries again at its end. On Windows and Linux [`app.open`](control-plane.md#windows-and-linux-operator-apps) does the same before it starts the app. Only the exact installed `alfonso-launcher.exe` on Windows or `alfonso-launcher` on Linux may still be running from the app's folder during placement, because it waits for `app.open` to finish. `setup/app-placement.json` holds the last result. `ck upgrade --undo` deletes a version that the undone update kept and that still waits. If an update brought nothing but the app, undo only deletes that version, and the next undo concerns the update before it. It doesn't put back an app that was already replaced. Removing the app deletes the waiting version and the last result.
+`ck setup` tries to place a waiting version before it does anything else with the app. `ck upgrade` tries before it does anything else with the app and once more at its end; on Windows and Linux [`app.open`](control-plane.md#windows-and-linux-operator-apps) tries before it starts the app. Only the exact installed `alfonso-launcher.exe` on Windows or `alfonso-launcher` on Linux may still be running from the app's folder during placement, because it waits for `app.open` to finish. `setup/app-placement.json` holds the last result. `ck upgrade --undo` deletes a version that the undone update kept and that still waits. It never changes the installed app: neither its version nor, on macOS, its place. Uninstall deletes the copy named by the manifest, the waiting version and the last result. When undo or uninstall can't delete the empty system app folder, it says that the folder can be deleted; Setup can also reuse it without a password.
 
 The Windows and Linux menu entries are named **Alfonso**. On Windows, setup seeds `%LOCALAPPDATA%\Alfonso\app-icon.ico` from `Alfonso.ico` in the release ZIP and leaves an existing icon alone.
 
@@ -883,6 +910,31 @@ projects or Fonsos, the registry stays off and the output names
 The hub step is reported separately: its failure does not roll back the upgrade
 or change its exit status, and `ck upgrade --undo` does not undo the hub choice.
 
+### When a part cannot be installed
+
+Setup takes back the failed part's journaled changes and continues with the
+other parts, even ones that need it. A repair that fails leaves the part as
+it was. For each missing part, the summary gives its name, says why it isn't
+installed, and asks the person to run Setup again. Setup counts only the
+parts that are installed and healthy as such. If the rest of Setup completes,
+it exits successfully, including when a part is missing. The next Setup
+tries the missing part again and does not reinstall the ones that succeeded.
+
+Setup still stops for a failure in CortexKit, the Credential Vault, or the
+Message Bus, or if the person stops or declines the work, the service is
+unreachable or refuses the command, the install lock is lost, the disk is
+full, the network can't be reached, or a rollback fails. An individual file
+that can't be fetched or doesn't match the release list isn't enough to stop
+the whole run. Setup still finishes configuring the message bus and hub,
+the shared registry, Settings protection and recovery, and still offers
+Alfonso if selected and installed.
+
+The vault owns its keys and grants, so a grant may remain after the part's
+files and settings are taken back. That grant names the part that isn't
+installed. A Chrome extension folder may also remain after its program is
+taken back. The next Setup puts the matching program in place. Setup puts
+these steps after the writes it can take back and before module startup.
+
 ### Settings protection
 
 Settings protection (on the wire: a stamped configuration store) makes the
@@ -894,17 +946,20 @@ While it is on, setup works in this order:
 
 1. Fetch and check all programs. Set up what isn't in a settings file, such as
    vault grants, if the vault runs already.
-2. In one journaled transaction, place the programs and write every entry.
+2. In one journaled transaction, place the programs and write every entry. If
+   a part's step fails recoverably, undo the staged changes and stage only
+   the surviving parts again, reusing their checked downloads.
 3. Plan the files. If the plan has no changes of Setup's own, leave it for
    separate approval and say in the summary how many changes wait. Otherwise,
    apply the whole plan in one question. When the same approval also covers
    somebody else's changes, list them before asking. On a refusal or timeout,
    undo the transaction without undoing somebody else's edits. No module has
    been stopped or started by then.
-4. Start one module after the other, each in a transaction of its own. A module
-   that doesn't become healthy keeps its entry and program and is switched off.
-   The others go on. The run ends with exit 1 and "Not finished", and the next
-   one needs no question for that module.
+4. Start one module after the other, each in a transaction of its own. If an
+   optional part's remaining steps fail, undo only that transaction. The part
+   keeps its approved entry and program without starting, and the summary says
+   it isn't running. The others go on. The next Setup tries the unfinished steps
+   and needs no question for them if the approved settings didn't change.
 
 If a process of one of the daemon's modules started setup, the daemon asks
 nobody and answers that the change waits. The person gets a card in Alfonso that
@@ -1427,6 +1482,17 @@ Restart semantics are target-specific:
   A module that didn't run before the update never fails it. If it says `ok` and
   isn't ready when the time is over, it is reported as not working properly, as
   before.
+- A failed or partly finished `ck upgrade` looks at every part that ran before
+  it. That happens after the old versions are back. A part gets time to come up:
+  its own stop limit plus 35 seconds while it is `draining` or `restarting`, 60
+  seconds for a start, and 20 seconds when it has ended, but all parts together
+  no more than two minutes. The update then names the parts that are still off
+  and what helps: `ck stack restart`, or `ck doctor` if their programs ended by
+  themselves, because they would do so again. In the stream this is a `notice`
+  that names no command, because apps show it. A part that was off before the update isn't named here, nor is one
+  that waits for a decision about this computer. If the service doesn't answer,
+  no part is named. `ck upgrade` never restarts CortexKit for this by itself,
+  because a restart ends running turns.
 - `ck` self-update has no runtime restart. It is always the final selected
   target, after the daemon and all modules have completed, so its failure
   cannot undo or strand their completed sequence.

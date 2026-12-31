@@ -82,7 +82,7 @@ pub(super) fn keep(
         target: target.label().into(),
         archive_sha256: fetched.archive_sha256.clone(),
         index_pair_sha256: app.index_pair_sha256.clone(),
-        app_path: Some(Place::from_env()?.app),
+        app_path: Some(Place::installed(inventory)?.app),
         verified_at_ms: None,
         opened: false,
     };
@@ -178,7 +178,9 @@ impl Refusal {
     /// The sentence for the person, on the system named as in `std::env::consts::OS`.
     fn sentence_on(&self, system: &str) -> String {
         let by_hand = match system {
-            "macos" => "Open Alfonso from the Applications folder in your home folder.",
+            "macos" => {
+                "Open Alfonso from its Applications folder, or run ck app open alfonso-desktop."
+            }
             "windows" => "Open Alfonso from the Start menu.",
             _ => "Open Alfonso from your applications menu.",
         };
@@ -352,7 +354,8 @@ fn check(
         return Err(other("this computer has no supported release"));
     };
     let main = desktop::main_program(target);
-    let place = Place::from_env().map_err(|error| other(&error))?;
+    let place = Place::installed_at(&root.join("installer-manifest.json"))
+        .map_err(|error| other(&error))?;
     let list = kept_app::current_list_named(root, pair).map_err(|error| other(&error))?;
     let component = list.components.get(APP);
     let asset = component

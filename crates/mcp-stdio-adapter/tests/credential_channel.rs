@@ -81,13 +81,13 @@ async fn vault_consumer_succeeds_after_registration_channel_adoption() {
         .unwrap();
     #[cfg(target_os = "macos")]
     let bootstrap = bootstrap.with_privacy_trampoline(cortexkit_test_support::ckdev_binary(
+        // Cargo versions put a test program at different depths below the profile's folder.
         std::env::current_exe()
             .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("ck-subc"),
+            .ancestors()
+            .map(|folder| folder.join("ck-subc"))
+            .find(|program| program.is_file())
+            .expect("build ck-subc before these tests"),
     ));
     let daemon = tokio::spawn(subc_daemon::bootstrap::run_with_config(bootstrap));
     let client = timeout(BUDGET, async {

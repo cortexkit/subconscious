@@ -1,5 +1,5 @@
 CortexKit setup
-This installs CortexKit Stack (2 modules, download about 25 MB).
+This installs CortexKit: 4 parts, about 25 MB to download.
 
 
 macOS will now ask for your password so Credential Vault can protect the vault key.

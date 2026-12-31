@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use subc_core::setup::{
     self,
     update_run::{self, UpdateRun},
+    upgrade_chrome::Refresh,
     upgrade_preview::{list_failure, plan_error_sentence, OffModules, UpgradePreview},
     upgrade_service::{replacement_refusal, UNMANAGED_SERVICE},
 };
@@ -82,9 +83,7 @@ pub(super) struct Planned {
     pub off: OffModules,
     /// Parts that the update will leave out, as far as the release list tells.
     pub waiting: Vec<setup::needs_approval::NeedsApproval>,
-    /// The update brings a new Browser and Computer Use, and the Chrome extension
-    /// in CortexKit's folder is older than the one in the list.
-    pub old_extension: bool,
+    pub chrome: Option<Refresh>,
     pub has_vault: bool,
     pub backup: setup::UpgradeBackupPlan,
     /// The same plan in the words of a review, or why there is none.
@@ -365,6 +364,7 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
             detail,
         });
     }
+    let chrome = Refresh::plan(preflight, &discovered, &index.index);
     let describe = |plan: &setup::UpgradePlan, observed: &setup::UpgradeObserved| {
         let preview = UpgradePreview::new(plan, observed, &discovered, &metadata, &index);
         let waiting = if check || preview.is_err() {
@@ -381,27 +381,17 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
     } else {
         describe(&plan, &observed)
     };
-    let preview = preview.map(|preview| preview.with_needs_approval(waiting.clone()));
+    let preview = preview.map(|preview| {
+        preview
+            .with_needs_approval(waiting.clone())
+            .with_chrome(chrome.as_ref())
+    });
     let (stay_off, start_again) = roster
         .as_ref()
         .ok()
         .filter(|_| plan.is_authorized())
         .map(|roster| planned_module_stops(&plan, roster))
         .unwrap_or_default();
-    let cerebellum = discovered
-        .iter()
-        .find(|item| item.target.module_id() == Some("cerebellum"));
-    let updates_cerebellum = plan.is_authorized()
-        && plan.operations.iter().any(|operation| {
-            matches!(operation, setup::UpgradeOperation::ReplaceDestination { target }
-                if target.module_id() == Some("cerebellum"))
-        });
-    let old_extension = match cerebellum.filter(|_| updates_cerebellum) {
-        Some(module) => module
-            .chrome_extension_refresh_needed(&index)
-            .map_err(Stopped::installation)?,
-        None => false,
-    };
     let backup = setup::plan_backup(&plan, &discovered, &index, connection.as_deref(), check)
         .map_err(Stopped::installation)?;
     Ok(Planning::Planned(Box::new(Planned {
@@ -417,7 +407,7 @@ pub(super) async fn plan(request: &Request<'_>) -> Result<Planning, Stopped> {
             start_again,
         },
         waiting,
-        old_extension,
+        chrome,
         has_vault,
         backup,
         preview,

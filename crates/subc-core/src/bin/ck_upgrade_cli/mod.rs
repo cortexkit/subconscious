@@ -235,6 +235,7 @@ struct Report {
     left_stopped: BTreeSet<String>,
     needs_approval: Vec<setup::needs_approval::NeedsApproval>,
     not_running: Vec<setup::StillDown>,
+    still_to_do: Vec<setup::upgrade_chrome::StillToDo>,
     /// The review of a dry run (`plan` or `error`), or an error from checking.
     review: Option<Result<Value, Value>>,
     /// The `ck` on the disk isn't the running one any more, and has to go on.
@@ -369,6 +370,9 @@ pub(super) async fn upgrade_command(
         }
         if !report.not_running.is_empty() {
             output["not_running"] = serde_json::json!(report.not_running);
+        }
+        if !report.still_to_do.is_empty() {
+            output["still_to_do"] = serde_json::json!(report.still_to_do);
         }
         if let Some(old) = &report.unsupported {
             output["error"] = old.update_error();
@@ -638,6 +642,7 @@ async fn look(
         observed,
         discovered,
         waiting,
+        chrome,
         backup,
         connection,
         ..
@@ -669,6 +674,11 @@ async fn look(
         };
     }
     show_notes_or_refusal(&plan, &observed, verbose, out)?;
+    if let Some(chrome) = chrome {
+        let note = chrome.check_note();
+        out.line(&note.sentence);
+        summary.still_to_do.push(note);
+    }
     let mut updates = plan
         .outcomes
         .iter()
@@ -729,9 +739,6 @@ async fn look(
     }
     Ok(())
 }
-
-/// The update itself doesn't touch the extension's folder; `ck setup` does.
-const OLD_EXTENSION: &str = "If you use Browser and Computer Use in your own Chrome, run `ck setup` to give its extension the new version, too.";
 
 /// Whether the running service hands over to its new version and doesn't stop.
 fn goes_in_place(planned: &Planned) -> bool {
@@ -918,7 +925,7 @@ fn settle(
         return Err(CkError::RenderedExit { exit_code: 2 });
     }
     run.plan(preview);
-    if !mutates(&planned.plan) {
+    if !mutates(&planned.plan) && planned.chrome.is_none() {
         if let Some(hold) = &planned.hold {
             hold.discard_first_app_for_run(run)
                 .map_err(CkError::rejected)?;
@@ -930,7 +937,7 @@ fn settle(
         return Err(CkError::RenderedExit { exit_code: 0 });
     }
     note_app(run, planned);
-    if backup == Some(true) {
+    if backup == Some(true) && mutates(&planned.plan) {
         let connection = planned.connection.as_deref();
         let review = tokio::task::block_in_place(|| planned.backup.review(connection));
         if let Some((sentence, detail)) = &review.refusal {
@@ -965,6 +972,7 @@ async fn apply_command(
         approved,
         look_before_vault,
     } = applying;
+    let may_ask_for_app = approved.is_none() && std::io::IsTerminal::is_terminal(&std::io::stdin());
     let out = out(options);
     if let (Some(run), Some(approved)) = (run, approved) {
         // Nobody is there to enter the password.
@@ -1103,7 +1111,7 @@ async fn apply_command(
         plan,
         off: _,
         waiting,
-        old_extension,
+        chrome,
         has_vault,
         backup: backup_plan,
         preview,
@@ -1125,11 +1133,11 @@ async fn apply_command(
             return Err(CkError::RenderedExit { exit_code: 2 });
         }
     }
-    if !mutates(&plan) {
+    if !mutates(&plan) && chrome.is_none() {
         setup::SystemUpgradeBackend::publish_without_upgrade_for_run(&index, run)
             .map_err(CkError::rejected)?;
         let app = setup::with_upgrade_output(json, || {
-            setup::waiting_app::place_after_upgrade_for_run(run)
+            setup::waiting_app::place_after_upgrade_with_prompt(run, may_ask_for_app)
         });
         let ready = setup::waiting_app::ready_notice();
         if ready.is_none() {
@@ -1319,6 +1327,7 @@ async fn apply_command(
     } else {
         backup_plan
     };
+    let mut refreshed = setup::upgrade_chrome::Refreshed::default();
     let (execution, backend) = match downloads {
         Err(failure) => (
             setup::BackupExecution {
@@ -1370,16 +1379,25 @@ async fn apply_command(
                 )
             })
             .map_err(CkError::rejected)?;
-            drop(downloads);
             let setup::BackupExecution {
                 result: (result, backend),
                 recorded,
                 finished_ms,
                 update_id,
             } = execution;
+            let result = result.map_err(CkError::rejected)?;
+            if let Some(chrome) = &chrome {
+                if result
+                    .as_ref()
+                    .is_ok_and(|report| !report.nothing_changed() || report.app_failure().is_none())
+                {
+                    refreshed = tokio::task::block_in_place(|| chrome.after_commit());
+                }
+            }
+            drop(downloads);
             (
                 setup::BackupExecution {
-                    result: result.map_err(CkError::rejected)?,
+                    result,
                     recorded,
                     finished_ms,
                     update_id,
@@ -1407,6 +1425,7 @@ async fn apply_command(
          recorder: Option<Recorder>,
          undo_refused: bool| {
             if let Some(mut recorder) = recorder {
+                recorder.chrome_refreshed(&refreshed);
                 let own = execution
                     .update_id
                     .clone()
@@ -1425,6 +1444,7 @@ async fn apply_command(
         };
     match &result {
         Ok(report) => {
+            let nothing_changed = report.nothing_changed() && !refreshed.changed;
             summary
                 .left_stopped
                 .extend(report.left_stopped().map(str::to_owned));
@@ -1432,7 +1452,7 @@ async fn apply_command(
             for left in report.needs_approval() {
                 out.line(&left.sentence);
             }
-            out.line(if report.nothing_changed() {
+            out.line(if nothing_changed {
                 "Nothing changed."
             } else {
                 "Done."
@@ -1448,15 +1468,17 @@ async fn apply_command(
             if let Some(sentence) = report.app_needs_newer_system() {
                 out.line(sentence);
             }
-            if let Some(app) =
-                setup::with_upgrade_output(json, setup::waiting_app::place_after_upgrade)
-            {
+            if let Some(app) = setup::with_upgrade_output(json, || {
+                setup::waiting_app::place_after_upgrade_with_prompt(None, may_ask_for_app)
+            }) {
                 out.line(app);
             }
             if let Some(waits) = backend.approve_settings_lines() {
                 out.line(waits);
             }
-            backend.finish_downloads(report);
+            if refreshed.note.is_none() {
+                backend.finish_downloads(report);
+            }
             drop(install_hold);
             if person_stopped && !report.nothing_changed() {
                 out.line(setup::protected::NEXT_START);
@@ -1472,17 +1494,34 @@ async fn apply_command(
                 protect(subc, summary, run, out);
             }
             name_not_running(report, summary, out);
-            if old_extension {
-                out.line(OLD_EXTENSION);
+            if refreshed.changed {
+                out.line(setup::upgrade_chrome::RELOAD);
+                if let Some(run) = run {
+                    run.notice(setup::upgrade_chrome::RELOAD);
+                }
+            }
+            if let Some(note) = &refreshed.note {
+                out.line(&note.sentence);
+                summary.still_to_do.push(note.clone());
             }
             let undo_refused = undo_refusal().is_some();
-            if report.nothing_changed() {
+            if nothing_changed {
                 out.line(format_args!("Backup size: {} bytes.", backup_plan.bytes));
             }
             for sentence in setup::updates_left_for_next_ck(report, &index) {
                 out.line(&sentence);
                 if let Some(run) = run {
                     run.notice(&sentence);
+                }
+            }
+            if !nothing_changed {
+                if let Some(install) = setup::current_install() {
+                    for sentence in setup::own_apps::pending_move_notices(&install) {
+                        out.line(sentence);
+                        if let Some(run) = run {
+                            run.notice(sentence);
+                        }
+                    }
                 }
             }
             finish_run(&result, recorder, undo_refused);

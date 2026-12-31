@@ -951,6 +951,21 @@ impl State {
         if !problems.is_empty() {
             end["installed_with_problems"] = json!(problems);
         }
+        let failed: Vec<_> = self
+            .states
+            .iter()
+            .filter_map(|(component, state)| match state {
+                PartState::InstallFailed { kept, sentence } => Some(json!({
+                    "component": component.label(),
+                    "kept": kept,
+                    "sentence": plain(sentence, 500),
+                })),
+                _ => None,
+            })
+            .collect();
+        if !failed.is_empty() {
+            end["failed_parts"] = json!(failed);
+        }
         self.write("end", end);
         self.ended = true;
     }
@@ -1075,9 +1090,10 @@ impl State {
                         .filter_map(|part| {
                             let state = self.states.get(&part.component);
                             match state {
-                                Some(PartState::InstalledWithProblem { sentence, .. }) => {
-                                    Some(sentence.clone())
-                                }
+                                Some(
+                                    PartState::InstalledWithProblem { sentence, .. }
+                                    | PartState::InstallFailed { sentence, .. },
+                                ) => Some(sentence.clone()),
                                 _ => unsettled_part(part, state, self.choosing),
                             }
                         })
@@ -1127,7 +1143,9 @@ impl State {
         let (code, default) = match &state {
             PartState::Skipped { code, .. } => (*code, Some(words::SETUP_PART_SKIPPED)),
             PartState::Limited { .. } => (None, Some(words::SETUP_PART_LIMITED)),
-            PartState::Failed { .. } => (None, Some(words::SETUP_PART_FAILED)),
+            PartState::Failed { .. } | PartState::InstallFailed { .. } => {
+                (None, Some(words::SETUP_PART_FAILED))
+            }
             PartState::Waiting
             | PartState::Working { .. }
             | PartState::ModelDownload { .. }
@@ -1193,6 +1211,7 @@ fn part_text(state: &PartState) -> (&'static str, &str) {
         PartState::ModelDownload { phrase } => ("model_download", phrase),
         PartState::Done { result } => ("done", result),
         PartState::InstalledWithProblem { .. } => ("done", "installed"),
+        PartState::InstallFailed { sentence, .. } => ("failed", sentence),
         PartState::Skipped { reason, .. } => ("skipped", reason),
         PartState::Limited { reason } => ("limited", reason),
         PartState::Failed { reason } => ("failed", reason),

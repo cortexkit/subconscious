@@ -16,6 +16,9 @@ use tokio::net::UnixListener;
 mod removal;
 #[path = "rules.rs"]
 mod rules;
+#[cfg(target_os = "linux")]
+#[path = "setup_terminal.rs"]
+mod setup_terminal;
 
 const FIXTURE: &str = "CK_CONNECT_TEST_SERVICE";
 const BEFORE: &str = r#"{"packages":["npm:@cortexkit/pi-magic-context"],"preserved":true}"#;
@@ -50,6 +53,13 @@ impl Rig {
         .unwrap();
         let service = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "framed::stand_in_service", "--nocapture"])
+            .env_clear()
+            .env("HOME", root.path())
+            .env("XDG_DATA_HOME", root.path())
+            .env("XDG_CONFIG_HOME", root.path())
+            .env("XDG_STATE_HOME", root.path().join("state"))
+            .env("XDG_CACHE_HOME", root.path().join("cache"))
+            .env("XDG_RUNTIME_DIR", root.path().join("runtime"))
             .env(FIXTURE, root.path())
             .env("CK_CONNECT_TEST_FAIL", method)
             .env("CK_CONNECT_TEST_MODE", mode)
@@ -62,7 +72,10 @@ impl Rig {
             ck_program: PathBuf::from(env!("CARGO_BIN_EXE_ck-under-test")),
         };
         let started = Instant::now();
-        while !rig.connection().exists() {
+        while !rig.connection().exists()
+            || (matches!(mode, "removal" | "setup")
+                && !rig.root.path().join("release-index-key").exists())
+        {
             assert!(
                 started.elapsed() < Duration::from_secs(10),
                 "stand-in did not publish its connection"
@@ -100,6 +113,9 @@ impl Rig {
             .env("HOME", home)
             .env("XDG_DATA_HOME", home)
             .env("XDG_CONFIG_HOME", home)
+            .env("XDG_STATE_HOME", home.join("state"))
+            .env("XDG_CACHE_HOME", home.join("cache"))
+            .env("XDG_RUNTIME_DIR", home.join("runtime"))
             .arg("--subc")
             .arg(self.connection());
         command
@@ -237,7 +253,7 @@ fn an_old_plugin_without_a_data_store_still_connects() {
     // up. The person reads one sentence, and the log says what was in the way.
     let output = rig.ck(&["--clean-up", "--yes"]);
     assert_eq!(json_reply(&output)["code"], "clean_up_unavailable");
-    let logs = rig.root.path().join(".local/state/cortexkit/setup");
+    let logs = rig.root.path().join("state/cortexkit/setup");
     let logs: String = fs::read_dir(&logs)
         .unwrap()
         .map(|log| fs::read_to_string(log.unwrap().path()).unwrap())
@@ -254,9 +270,81 @@ fn app_check_returns_the_ready_message_even_for_an_unknown_reason_then_undoes() 
     let output = rig.ck(&["pi", "--yes"]);
     let reply = json_reply(&output);
     assert_eq!(reply["code"], "new_reason");
-    assert_eq!(reply["sentence"], CHECK_MESSAGE);
+    let sentence = reply["sentence"].as_str().unwrap();
+    assert!(sentence.contains(CHECK_MESSAGE), "{sentence}");
+    assert!(sentence.starts_with("Third-Party Harnesses:"), "{sentence}");
     assert_eq!(rig.settings(), BEFORE);
     assert!(rig.journal()["active"].is_null());
+}
+
+#[test]
+fn connect_preflight_refuses_before_creating_move_work() {
+    let rig = Rig::start("", "");
+    fs::write(rig.root.path().join("old-projects-part"), "").unwrap();
+    let out = rig.ck(&["pi", "--yes"]);
+    let reply = json_reply(&out);
+    assert_eq!(reply["code"], "connect_parts_too_old");
+    assert_eq!(
+        reply["message"],
+        "Fonsos and Projects is too old for this. Run ck upgrade, then try again."
+    );
+    assert_eq!(rig.settings(), BEFORE);
+    assert!(!rig
+        .root
+        .path()
+        .join("cortexkit/setup/own-apps/journal.json")
+        .exists());
+}
+
+#[test]
+fn finished_move_names_only_chats_really_left_behind() {
+    let rig = Rig::start("", "");
+    fs::write(rig.root.path().join("unmoved-chats"), "").unwrap();
+    let out = rig.ck_with_output(&["pi", "--yes"], false);
+    assert!(out.status.success(), "{out:?}");
+    let lines = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        lines.contains("2 chats of Pi couldn't be moved."),
+        "{lines}"
+    );
+    assert!(
+        lines.contains(
+            "Where the logs went (/synthetic/first-project): The chat wasn't found in the app."
+        ),
+        "{lines}"
+    );
+    assert!(
+        lines.contains(
+            "Another old chat (/synthetic/second-project): The old chat couldn't be read."
+        ),
+        "{lines}"
+    );
+    assert!(!lines.contains("Ignored"), "{lines}");
+}
+
+#[test]
+fn move_refusal_names_the_part_and_links_its_step_in_the_log() {
+    let rig = Rig::start("app_move.start", "human_refusal");
+    let out = rig.ck(&["pi", "--yes"]);
+    let reply = json_reply(&out);
+    let sentence = reply["sentence"].as_str().unwrap();
+    assert!(
+        sentence.starts_with("Context and Memory Manager: The old notes database is locked."),
+        "{sentence}"
+    );
+    assert!(
+        sentence.contains("Your apps still use their old plugins. Nothing was lost."),
+        "{sentence}"
+    );
+    let Some((_, path)) = sentence.split_once(" Details: ") else {
+        panic!("{sentence}")
+    };
+    let log = fs::read_to_string(path).unwrap();
+    assert!(
+        log.contains("step 5 (Move), magic-context app_move.start: move_refused"),
+        "{log}"
+    );
+    assert_eq!(rig.settings(), BEFORE);
 }
 
 #[test]
@@ -303,8 +391,8 @@ async fn stand_in_service() {
     let method = std::env::var("CK_CONNECT_TEST_FAIL").unwrap();
     let mode = std::env::var("CK_CONNECT_TEST_MODE").unwrap();
     #[cfg(target_os = "linux")]
-    if mode == "removal" {
-        removal::start_release_index(&root).await;
+    if matches!(mode.as_str(), "removal" | "setup") {
+        removal::start_release_index(&root, mode == "setup").await;
     }
     let state = std::rc::Rc::new(std::cell::RefCell::new(State::default()));
     tokio::task::LocalSet::new()
@@ -406,7 +494,12 @@ async fn serve(
             };
             let first_fault =
                 method == fail_method && !std::mem::replace(&mut state.borrow_mut().fired, true);
-            if first_fault && mode == "refuse" {
+            if first_fault && mode == "human_refusal" {
+                (
+                    FrameType::Error,
+                    json!({"code":"move_refused","message":"The old notes database is locked."}),
+                )
+            } else if first_fault && mode == "refuse" {
                 (
                     FrameType::Error,
                     json!({"code":"move_refused","message":PRIVATE}),
@@ -491,6 +584,50 @@ fn make_control_reply(
     body: &Value,
 ) -> (FrameType, Value) {
     let cfg = root.join("cortexkit");
+    let setup = root.join("setup-session").exists();
+    if setup {
+        let response = match op {
+            "supervisor.authorize_module_control" => Some(json!({"op":op,"required":false})),
+            "supervisor.list" => Some(json!({"op":op,"generation":1,"modules":[]})),
+            "supervisor.health_probe" => {
+                Some(json!({"op":op,"module_id":body["module_id"],"status":"ok"}))
+            }
+            "restore.status" => Some(json!({"op":op,"recent":[]})),
+            "server.describe" => {
+                Some(json!({"op":op,"subc_ops":["config.safety_question","config.safety_asked"]}))
+            }
+            "config.safety_levels" => Some(
+                json!({"op":op,"stamped":true,"matches":"balanced","nearest":"balanced","differs":[],"entries":[]}),
+            ),
+            "config.safety_question" => Some(json!({"op":op,"asked":true,"texts":{}})),
+            "config.status" => Some(
+                json!({"op":op,"status":{"state":"unstamped","approval":{"on":false,"since_ms":1},"declaration_pending":{"magic-context":{}}}}),
+            ),
+            _ => None,
+        };
+        if let Some(response) = response {
+            return (FrameType::Response, response);
+        }
+    }
+    if op == "catalog.list" {
+        let rows: Vec<_> = [
+            ("entorhinal", &["project.ensure_unmanaged", "project.remove_unmanaged", "project.unmanaged_root"][..]),
+            ("magic-context", &["app_move.start", "app_move.status", "app_move.look_again", "app_move.report", "app_move.settings", "app_move.switched", "app_move.went_back", "app_move.give_up"]),
+            ("thalamus-harness", &["personal.apps", "personal.ensure_profile", "personal.check_app"]),
+        ].into_iter().map(|(id, methods)| json!({
+            "module_id": id,
+            "roles": [{"role":"management_surface", "config_schema":{}, "observability":[], "identity_scope":[],
+                "operations": methods.iter().filter(|method| {
+                    **method != "project.ensure_unmanaged" || !root.join("old-projects-part").exists()
+                }).map(|name| json!({"name":name,"kind":"query"})).collect::<Vec<_>>()
+            }],
+            "control_ops": []
+        })).collect();
+        return (
+            FrameType::Response,
+            json!({"op":op,"generation":1,"modules":rows,"subc_ops":[],"catalog_complete":true}),
+        );
+    }
     if let Some(modules) = rules::fixture_modules(root) {
         let response = match op {
             "config.status" => {
@@ -501,6 +638,7 @@ fn make_control_reply(
                 "module_id":module_id, "gated":false, "status":"active", "approved_generation":0,"active_generation":0,
             })).collect::<Vec<_>>()})
             }
+            _ if setup => return unsupported_control(),
             _ => panic!("unexpected settings control request {op}"),
         };
         return (FrameType::Response, response);
@@ -533,15 +671,18 @@ fn make_control_reply(
             {"module_id":"striatum","gated":true,"status":"active","approved_generation":3,"active_generation":3},
             {"module_id":"magic-context","gated":true,"status":"active","approved_generation":3,"active_generation":3},
         ]}),
-        "restore.status" | "config.show" => {
-            return (
-                FrameType::Error,
-                json!({"code":"unknown_control_op","message":"not implemented"}),
-            )
-        }
+        "restore.status" | "config.show" => return unsupported_control(),
+        _ if setup => return unsupported_control(),
         _ => panic!("unexpected control request {op}"),
     };
     (FrameType::Response, response)
+}
+
+fn unsupported_control() -> (FrameType, Value) {
+    (
+        FrameType::Error,
+        json!({"code":"unknown_control_op","message":"not implemented"}),
+    )
 }
 
 fn make_reply(
@@ -599,6 +740,12 @@ fn make_reply(
         "app_move.settings" => rules::fixture_report(root, params["move_id"].is_string()),
         // No engine for this computer, so the old search stays as it is.
         "models.catalog" => json!({"models":[]}),
+        "app_move.report" if root.join("unmoved-chats").exists() => json!({"left":[
+            {"kind":"chat","reason":"not_in_app","name":"Where the logs went","folder":"/synthetic/first-project","count":1},
+            {"kind":"chat","reason":"cannot_read","name":"Another old chat","folder":"/synthetic/second-project","count":1},
+            {"kind":"chat","reason":"other_app","name":"Ignored chat in another app","count":1},
+            {"kind":"chat","reason":"subagent","name":"Ignored subagent chat","count":1},
+        ]}),
         "app_move.report" => {
             json!({"left":[{"kind":"chat","reason":"not_in_app","name":PRIVATE,"folder":PRIVATE,"count":1}]})
         }
@@ -642,7 +789,11 @@ fn make_reply(
                 "app_move.give_up" => state.move_state = "given_up",
                 _ => (),
             }
-            json!({"move":{"move_id":id,"state":state.move_state,"checked_at_ms":state.checked.then_some(42)}})
+            let mut reply = json!({"move":{"move_id":id,"state":state.move_state,"checked_at_ms":state.checked.then_some(42)}});
+            if state.move_state == "switched" && root.join("unmoved-chats").exists() {
+                reply["move"]["account"] = json!([{"kind":"chat","old":17,"brought":13,"left":4}]);
+            }
+            reply
         }
         _ => panic!("unexpected method {method}"),
     };

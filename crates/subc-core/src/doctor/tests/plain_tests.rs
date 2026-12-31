@@ -1,3 +1,6 @@
+use super::{
+    module, module_checks, Health, LogTailRecord, SupervisorEntry, TailSource, TailStatus,
+};
 use crate::doctor::{DoctorReport, Finding, Layer, ModuleCheck, ModuleOutcome, Offer, Severity};
 use crate::{doctor, setup};
 use serde_json::json;
@@ -220,6 +223,51 @@ fn doctor_plain_health_without_summary_shows_the_fixed_line_and_keeps_detail_for
 }
 
 #[test]
+fn doctor_plain_health_says_the_cause_when_the_module_sends_no_line() {
+    let cause = |module: &str, code: &str| {
+        serde_json::from_value::<cortexkit_causes::Cause>(json!({
+            "code": code, "group": "connection", "module": module, "values": {"for": 3_600_000}
+        }))
+        .unwrap()
+    };
+    let mut finding = Finding::new(
+        "module.degraded",
+        Layer::Module,
+        Severity::Warning,
+        "Module degraded",
+        json!({"health":"degraded", "detail":"consumer gone"}),
+    )
+    .for_module("plexus");
+    finding.causes = Some(
+        cortexkit_causes::Causes::new(vec![
+            cause("ck", "module_degraded"),
+            cause("plexus", "hub_unreachable"),
+        ])
+        .unwrap(),
+    );
+    let text = String::from_utf8(render(
+        &report(true, vec![finding.clone()], &[]),
+        Some(1),
+        false,
+    ))
+    .unwrap();
+    assert!(
+        text.contains("  ! Service Connections: Notices from GitHub haven’t been able to reach this computer for 1 hour. They come later.")
+            && text.contains("\n      Run: ck module status plexus\n"),
+        "{text}"
+    );
+
+    // The module's own line wins.
+    finding.evidence["summary"] = json!("GitHub is quiet.");
+    let text =
+        String::from_utf8(render(&report(true, vec![finding], &[]), Some(1), false)).unwrap();
+    assert!(
+        text.contains("Service Connections: GitHub is quiet."),
+        "{text}"
+    );
+}
+
+#[test]
 fn doctor_plain_health_fixed_lines_follow_status() {
     for (id, health, line) in [
         ("module.degraded", "degraded", "Working, with a problem"),
@@ -242,9 +290,14 @@ fn doctor_plain_health_fixed_lines_follow_status() {
             format!("Credential Vault: {line}"),
             "{health}"
         );
+        let verb = if id == "module.degraded" {
+            "status"
+        } else {
+            "restart"
+        };
         assert_eq!(
             shown.commands,
-            [("Run", "ck module status claustrum".to_owned())]
+            [("Run", format!("ck module {verb} claustrum"))]
         );
     }
 }
@@ -519,7 +572,7 @@ fn doctor_plain_unrecognized_module_says_what_to_do_for_each_reader() {
     let output = String::from_utf8(render(&report, None, true)).unwrap();
     assert!(
         output.contains(
-            "  ! Usage Limits isn't running the version that CortexKit installed. Some of its functions may be refused.\n      Run: ck setup insula\n  ! Usage Limits runs a build without a matching placement record. Write one with scripts/fleet/write-dev-origin-record.sh before the next start.\n\n"
+            "  ! Usage Limits isn't running the version that CortexKit installed. Some of its functions may be refused.\n      Run: ck setup insula\n      Module: insula\n  ! Usage Limits runs a build without a matching placement record. Write one with scripts/fleet/write-dev-origin-record.sh before the next start.\n      Module: insula\n\n"
         ),
         "{output}"
     );
@@ -749,4 +802,132 @@ fn doctor_plain_never_sends_the_person_to_ck_doctor_itself() {
     );
     let text = failing("Its database is damaged. Run `ck setup plexus`.");
     assert!(text.contains("      Run: ck setup plexus\n"), "{text}");
+}
+
+const NOW_MS: u64 = 1_797_955_200_000;
+
+/// The message bus in `state`, not ready for that many minutes if it is so.
+fn message_bus(state: &str, not_ready_minutes: Option<u64>) -> SupervisorEntry {
+    let mut bus = module("ckbus", state);
+    bus.live = state == "running";
+    bus.observed = not_ready_minutes.map(|minutes| {
+        serde_json::from_value(json!({
+            "state": "unhealthy", "reason": "not_ready",
+            // The service watches for two minutes before it says so.
+            "since_ms": NOW_MS - (minutes - 2) * 60_000,
+            "detail": format!("not ready for {minutes} minutes; 0 calls refused"),
+            "counts": subc_control::ObservedReplyCounts::default(),
+        }))
+        .unwrap()
+    });
+    bus
+}
+
+/// What `ck doctor` says about one module, in the short and the verbose view.
+fn said_about(module: &SupervisorEntry) -> (Vec<Finding>, String, String) {
+    let id = module.module_id.as_str();
+    let tail = LogTailRecord::empty(id, TailSource::StderrTail, TailStatus::Captured);
+    let findings = module_checks::classify(module, None, None, &tail, NOW_MS);
+    let report = report(true, findings.clone(), &[]);
+    let [short, verbose] =
+        [false, true].map(|verbose| String::from_utf8(render(&report, Some(1), verbose)).unwrap());
+    (findings, short, verbose)
+}
+
+#[test]
+fn doctor_plain_a_part_that_is_stuck_needs_a_restart_of_everything() {
+    let mut no_process = message_bus("running", Some(15));
+    no_process.live = false;
+    no_process.resources = Some(
+        serde_json::from_value(json!({"status": "unavailable", "reason": "not_running"})).unwrap(),
+    );
+    for stuck in [
+        message_bus("draining", Some(15)),
+        message_bus("restarting", Some(15)),
+        no_process,
+    ] {
+        let (_, short, verbose) = said_about(&stuck);
+        assert!(
+            short.contains("  ! Message Bus: not ready for 15 minutes.\n      Start CortexKit again. Your Fonsos pause for about a minute.\n      Run: ck stack restart\n"),
+            "{short}"
+        );
+        for unwanted in ["ckbus", "ck module status", "calls refused"] {
+            assert!(!short.contains(unwanted), "{unwanted}: {short}");
+        }
+        assert!(verbose.contains("Module: ckbus\n"), "{verbose}");
+    }
+    // Nothing has watched it, but its old process ended long ago.
+    let mut gone = message_bus("restarting", None);
+    gone.last_exit_ms = Some(NOW_MS - 15 * 60_000);
+    let (_, short, _) = said_about(&gone);
+    assert!(
+        short.contains("  ! Message Bus is off and doesn't start again by itself.\n"),
+        "{short}"
+    );
+    assert!(short.contains("Run: ck stack restart\n"), "{short}");
+}
+
+#[test]
+fn doctor_plain_a_part_that_may_still_come_back_needs_no_restart_of_everything() {
+    let mut long_stop = message_bus("draining", Some(15));
+    long_stop.drain_timeout_ms = Some(3_600_000);
+    let mut works_on = message_bus("draining", Some(15));
+    works_on.accepting_drain = Some(true);
+    let mut just_ended = message_bus("restarting", None);
+    just_ended.last_exit_ms = Some(NOW_MS - 5_000);
+    for part in [
+        message_bus("draining", None),
+        long_stop,
+        works_on,
+        just_ended,
+        message_bus("running", Some(15)),
+    ] {
+        let (_, short, _) = said_about(&part);
+        assert!(!short.contains("ck stack restart"), "{short}");
+        assert!(!short.contains("ck module status"), "{short}");
+    }
+}
+
+/// Commands name the id, because they need it. Sentences don't.
+#[test]
+fn doctor_plain_names_a_part_as_the_person_knows_it() {
+    let mut modules: Vec<_> = [
+        "failed",
+        "unresponsive",
+        "starting",
+        "restarting",
+        "draining",
+        "a-future-state",
+    ]
+    .into_iter()
+    .flat_map(|state| [message_bus(state, None), message_bus(state, Some(3))])
+    .collect();
+    let mut not_live = message_bus("running", None);
+    not_live.live = false;
+    let mut stopped = message_bus("stopped", None);
+    (stopped.enabled, stopped.configured_enabled) = (false, Some(true));
+    let mut refused = message_bus("failed", None);
+    refused.admission_refused = Some("a_reason".into());
+    let mut failing = message_bus("running", None);
+    (failing.health, failing.last_probe_ms) = (Health::Failing, Some(1));
+    modules.extend([not_live, stopped, refused, failing]);
+    for module in modules {
+        let (findings, short, _) = said_about(&module);
+        assert!(!findings.is_empty(), "{module:?}");
+        for finding in findings {
+            assert_eq!(finding.owner, "ckbus");
+            assert!(
+                finding.summary.contains("Message Bus"),
+                "{}",
+                finding.summary
+            );
+            assert!(!finding.summary.contains("ckbus"), "{}", finding.summary);
+        }
+        for line in short
+            .lines()
+            .filter(|line| !line.contains("Run: ck module "))
+        {
+            assert!(!line.contains("ckbus"), "{short}");
+        }
+    }
 }

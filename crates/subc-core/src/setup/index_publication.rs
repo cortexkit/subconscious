@@ -474,7 +474,7 @@ fn app_needs_current_list(install: &Path, older: &ReleaseIndex) -> bool {
         let manifest = install.join("installer-manifest.json");
         let platform = PlatformObservation::current().to_string();
         let inventory = Inventory::load_snapshot(&manifest, &platform).ok()?;
-        let place = Place::from_env().ok()?;
+        let place = Place::installed(&inventory).ok()?;
         inventory_string(&inventory, &place.app, "version")
     };
     let Some(version) = installed() else {

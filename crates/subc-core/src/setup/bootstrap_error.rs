@@ -436,7 +436,7 @@ mod tests {
             ),
             (
                 BootstrapErrorClass::OtherApp,
-                "Setup did not install ~/Applications/Alfonso.app, so it won't replace it. Move it aside, then try again. Nothing was changed.",
+                "Setup did not install /Applications/Alfonso.app, so it won't replace it. Move it aside, then try again. Nothing was changed.",
             ),
             (
                 BootstrapErrorClass::SetupRunning,

@@ -17,6 +17,7 @@ Each `.jsonl` file is what `ck upgrade --stream` prints.
 | --- | --- |
 | `updated.jsonl` | Everything is updated, and the app's new version waits until the app is closed. |
 | `updated-app-placed.jsonl` | Without a prompt and without a backup. The app was closed, so its new version is installed. Sharing between computers is set up at the end. |
+| `updated-chrome-extension-pending.jsonl` | The update succeeds, but `still_to_do` in `plan` and `end.upgrade` names the Chrome extension work that is left. |
 | `partly-app-download-failed.jsonl` | Only the app couldn't be downloaded. One part was off and stays off. |
 | `failed-service-replacement.jsonl` | The new service could not replace the old one. Every part still has its old version. |
 | `partly-service-only.jsonl` | The new service runs, but the ck command and the remaining parts still have their old versions. |

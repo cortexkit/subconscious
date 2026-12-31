@@ -27,6 +27,15 @@ pub(super) struct ArchiveCache<'a> {
     free: fn(&Path) -> Option<u64>,
 }
 
+/// Whether an interrupted run left this archive in the install root. For announcing a
+/// download's size only: the digest is checked when the archive is used.
+pub(super) fn holds(root: &Path, digest: &str, bytes: u64) -> bool {
+    digest.len() == 64
+        && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && fs::symlink_metadata(root.join(FOLDER).join(digest.to_ascii_lowercase()))
+            .is_ok_and(|file| file.is_file() && file.len() == bytes)
+}
+
 impl<'a> ArchiveCache<'a> {
     pub(super) fn sources(&self) -> &super::archive_source::Run {
         self._lock.sources()

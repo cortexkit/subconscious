@@ -56,6 +56,13 @@ impl Connection {
         self
     }
 
+    pub(super) fn log_path(&self) -> Option<&std::path::Path> {
+        match &self.log {
+            Log::Open(log) => Some(log.path()),
+            _ => None,
+        }
+    }
+
     // Keep ownership of the socket in each request future. Cancelling a read
     // can leave part of a frame behind; don't try to read another one from it.
     async fn take_client(&mut self, deadline: Instant) -> Result<CkClient, WireFailure> {
@@ -88,8 +95,8 @@ impl From<CkError> for RouteFailure {
     }
 }
 
-/// Magic Context moves an app's data on a service of its own, which only a
-/// local installer may open. Its management surface doesn't know these calls.
+/// Move requests use the installer-only route. The management surface lists
+/// their names for compatibility checks, but Setup doesn't send them there.
 fn target(module: &str, method: &str) -> RouteTarget {
     let module_id = module.to_owned();
     if method.starts_with("app_move.") {
@@ -104,7 +111,10 @@ fn target(module: &str, method: &str) -> RouteTarget {
 
 fn refusal(body: &[u8]) -> WireFailure {
     serde_json::from_slice::<ErrorBody>(body).map_or(WireFailure::NoReply, |error| {
-        WireFailure::Refused(error.code)
+        WireFailure::Reported {
+            code: error.code,
+            message: error.message,
+        }
     })
 }
 
@@ -209,6 +219,9 @@ impl Transport for Connection {
     ) -> Result<Value, WireFailure> {
         let reply = self.request(module, method, params, budget).await;
         let failure = match &reply {
+            Err(WireFailure::Refused(code) | WireFailure::Reported { code, .. }) => {
+                Some(code.clone())
+            }
             Err(failure) => Some(format!("{failure:?}")),
             // A part can also refuse inside an ordinary reply.
             Ok(reply) => reply["error"]["code"].as_str().map(str::to_owned),
@@ -222,8 +235,12 @@ impl Transport for Connection {
     async fn control(&mut self, body: Value, budget: Duration) -> Result<Value, WireFailure> {
         let operation = body["op"].as_str().unwrap_or("control").to_owned();
         let reply = self.control_request(body, budget).await;
-        if let Err(failure) = &reply {
-            self.log.note(&operation, &format!("{failure:?}"));
+        match &reply {
+            Err(WireFailure::Refused(code) | WireFailure::Reported { code, .. }) => {
+                self.log.note(&operation, code)
+            }
+            Err(failure) => self.log.note(&operation, &format!("{failure:?}")),
+            Ok(_) => (),
         }
         reply
     }

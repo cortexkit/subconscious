@@ -17,6 +17,7 @@ pub struct Checklist {
     pub body: Vec<String>,
     pub status: String,
     rows: Vec<ChecklistRow>,
+    detail_lines: Vec<Vec<String>>,
     pub(super) selected: usize,
 }
 
@@ -28,8 +29,19 @@ impl Checklist {
             body,
             status: String::new(),
             rows,
+            detail_lines: Vec::new(),
             selected,
         }
+    }
+
+    /// Shows explanations beneath their rows rather than on the same line.
+    pub fn with_detail_lines(mut self, details: Vec<Vec<String>>) -> Self {
+        self.detail_lines = details;
+        self
+    }
+
+    pub(crate) fn detail_lines(&self, index: usize) -> &[String] {
+        self.detail_lines.get(index).map_or(&[], Vec::as_slice)
     }
 
     pub fn rows(&self) -> &[ChecklistRow] {

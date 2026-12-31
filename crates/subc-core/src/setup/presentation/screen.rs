@@ -209,6 +209,7 @@ pub struct ScreenRenderer {
     /// Lines only the screen shows, such as an error the caller prints
     /// itself once the screen is gone.
     screen_only: Vec<String>,
+    follow_up_progress: Vec<String>,
     prompt: Option<String>,
     /// Detailed lines kept for `--verbose`, printed after the screen closes.
     details: Vec<String>,
@@ -239,6 +240,7 @@ impl ScreenRenderer {
             unfinished: false,
             health_unknown: false,
             screen_only: Vec::new(),
+            follow_up_progress: Vec::new(),
             prompt: None,
             details: Vec::new(),
             finished: None,
@@ -464,6 +466,7 @@ impl ScreenRenderer {
             .messages
             .iter()
             .chain(&self.screen_only)
+            .chain(&self.follow_up_progress)
             .cloned()
             .collect();
         view.prompt = self.prompt.clone();
@@ -488,6 +491,15 @@ impl ScreenRenderer {
             }
             PartState::Done { result } => (Mark::Done, result.clone()),
             PartState::InstalledWithProblem { .. } => (Mark::Limited, "installed".into()),
+            PartState::InstallFailed { kept, .. } => (
+                Mark::Failed,
+                if *kept {
+                    "repair failed"
+                } else {
+                    "not installed"
+                }
+                .into(),
+            ),
             PartState::Skipped { reason, .. } => (Mark::Skipped, reason.clone()),
             PartState::Limited { reason } => (Mark::Limited, reason.clone()),
             PartState::Failed { reason } => (Mark::Failed, reason.clone()),
@@ -548,7 +560,10 @@ impl ScreenRenderer {
                         Some(PartState::Limited { reason }) => {
                             lines.push((format!("{}: {reason}", part.name), Tone::Warn))
                         }
-                        Some(PartState::InstalledWithProblem { sentence, .. }) => {
+                        Some(
+                            PartState::InstalledWithProblem { sentence, .. }
+                            | PartState::InstallFailed { sentence, .. },
+                        ) => {
                             lines.push((sentence.clone(), Tone::Warn));
                         }
                         Some(PartState::Failed { reason }) => {
@@ -605,7 +620,11 @@ impl ScreenRenderer {
                 }
                 for part in &self.parts {
                     let state = self.states.get(&part.component);
-                    if let Some(PartState::InstalledWithProblem { sentence, .. }) = state {
+                    if let Some(
+                        PartState::InstalledWithProblem { sentence, .. }
+                        | PartState::InstallFailed { sentence, .. },
+                    ) = state
+                    {
                         summary.push(sentence.clone());
                     } else if let Some(line) = unsettled_part(part, state, self.choosing) {
                         summary.push(line);
@@ -784,6 +803,17 @@ impl ScreenSession {
         self.shared.screen.try_ask(question)
     }
 
+    /// Asks a question for which any number of rows may be selected.
+    pub fn ask_checklist(&self, checklist: ck_ui::setup::Checklist) -> Option<Vec<usize>> {
+        self.shared.screen.ask_checklist(checklist)
+    }
+
+    /// Shows progress without filling the log with each progress update.
+    pub fn follow_up_progress(&self, lines: Vec<String>) {
+        self.shared
+            .show(|renderer| renderer.follow_up_progress = lines);
+    }
+
     pub fn check(&self) -> Result<(), String> {
         lock(&self.shared.renderer).check()
     }
@@ -947,8 +977,11 @@ impl SetupSession {
                     detail: if row.installed {
                         "installed".into()
                     } else {
-                        download_bytes(row.component)
-                            .map_or_else(|| "size unknown".into(), rough_size)
+                        match download_bytes(row.component) {
+                            None => "size unknown".into(),
+                            Some(0) => "already downloaded".into(),
+                            Some(bytes) => rough_size(bytes),
+                        }
                     },
                     ticked: row.ticked,
                     locked: row.locked,

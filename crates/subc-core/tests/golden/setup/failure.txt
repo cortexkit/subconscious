@@ -1,5 +1,5 @@
 CortexKit setup
-This installs CortexKit Stack (2 modules, download about 25 MB).
+This installs CortexKit: 4 parts, about 25 MB to download.
 
   ✓  CortexKit (subconscious)      installed, running
   ✗  Model Runner (broca)          The download failed. Check the network connection, then run ck setup again.

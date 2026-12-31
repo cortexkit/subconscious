@@ -1,0 +1,24 @@
+ ◆ CortexKit setup                                                              
+────────────────────────────────────────────────────────────────────────────────
+  ╭─ Your Credential Vault ──────────────────────────────────────────────────╮  
+  │  CortexKit keeps keys in one encrypted vault on this computer, for       │  
+  │  example the key of a search service.                                    │  
+  │                                                                          │  
+  │  OpenCode and Pi keep their own sign-ins, as before.                     │  
+  │                                                                          │  
+  │  If you use Alfonso one day, your AI subscriptions and website logins    │  
+  │  go here, too.                                                           │  
+  │                                                                          │  
+  │  ❯ Continue                                                              │  
+  ╰──────────────────────────────────────────────────────────────────────────╯  
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+────────────────────────────────────────────────────────────────────────────────
+  ↑↓  choose    ⏎  select                                                       

@@ -21,6 +21,8 @@ const TREE: &str = "tree_digest";
 const PENDING_ZIP: &str = "pending_zip_sha256";
 const PENDING_TREE: &str = "pending_tree_digest";
 const PENDING_BEFORE: &str = "pending_before_digest";
+const PROGRAM: &str = "program_archive_sha256";
+const REFRESH: &str = "refresh_pending";
 
 #[cfg(test)]
 #[path = "extension_tests.rs"]
@@ -49,6 +51,8 @@ struct Row {
     pending_zip: Option<String>,
     pending_tree: Option<String>,
     pending_before: Option<String>,
+    program: Option<String>,
+    refresh: Option<String>,
 }
 
 impl Row {
@@ -60,12 +64,7 @@ impl Row {
             None => Ok(None),
             Some(value) => value
                 .as_str()
-                .filter(|value| {
-                    value.len() == 64
-                        && value
-                            .bytes()
-                            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-                })
+                .filter(|value| is_digest(value))
                 .map(|value| Some(value.to_owned()))
                 .ok_or_else(|| refusal(&paths.live, format!("invalid inventory field {name}"))),
         };
@@ -75,6 +74,8 @@ impl Row {
             pending_zip: get(PENDING_ZIP)?,
             pending_tree: get(PENDING_TREE)?,
             pending_before: get(PENDING_BEFORE)?,
+            program: get(PROGRAM)?,
+            refresh: row.get(REFRESH).and_then(Value::as_str).map(str::to_owned),
         };
         if row.zip.is_some() != row.tree.is_some()
             || ((row.pending_tree.is_some() || row.pending_before.is_some())
@@ -92,6 +93,8 @@ impl Row {
             (PENDING_ZIP, &self.pending_zip),
             (PENDING_TREE, &self.pending_tree),
             (PENDING_BEFORE, &self.pending_before),
+            (PROGRAM, &self.program),
+            (REFRESH, &self.refresh),
         ]
         .into_iter()
         .filter_map(|(field, value)| {
@@ -106,6 +109,13 @@ impl Row {
             inventory.persist_retained(KIND, &paths.live, fields)
         }
     }
+}
+
+fn is_digest(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
 fn refusal(path: &Path, detail: impl std::fmt::Display) -> String {
@@ -240,10 +250,58 @@ pub(super) fn plan_repair(paths: &Paths, inventory: &Inventory, zip: &str) -> Re
         || row.zip.as_deref() != Some(zip))
 }
 
-pub(super) fn plan(paths: &Paths, inventory: &Inventory, zip: &str) -> Result<bool, String> {
+pub(in crate::setup) fn plan(
+    paths: &Paths,
+    inventory: &Inventory,
+    zip: &str,
+) -> Result<bool, String> {
     let row = Row::read(paths, inventory)?;
     let state = observe(paths, &row)?;
     Ok(row.pending_zip.is_some() || state.live.is_none() || row.zip.as_deref() != Some(zip))
+}
+
+pub(in crate::setup) fn program_digest<'a>(
+    inventory: &'a Inventory,
+    program: &Path,
+) -> Option<&'a str> {
+    if !program.is_file() {
+        return None;
+    }
+    super::components::OWNED_BINARY_KINDS
+        .iter()
+        .find_map(|kind| inventory.entry_for_path(kind, program))?
+        .get("archive_sha256")?
+        .as_str()
+}
+
+pub(in crate::setup) fn bind_program(
+    paths: &Paths,
+    inventory: &mut Inventory,
+    digest: &str,
+) -> Result<(), String> {
+    let mut row = Row::read(paths, inventory)?;
+    if row.tree.is_some() && row.program.as_deref() != Some(digest) {
+        row.program = Some(digest.into());
+        row.save(paths, inventory)?;
+    }
+    Ok(())
+}
+
+pub(in crate::setup) fn refresh_pending(paths: &Paths, inventory: &Inventory) -> Option<String> {
+    Row::read(paths, inventory).ok()?.refresh
+}
+
+pub(in crate::setup) fn record_refresh(
+    paths: &Paths,
+    inventory: &mut Inventory,
+    sentence: Option<&str>,
+) -> Result<(), String> {
+    let mut row = Row::read(paths, inventory)?;
+    if row.refresh.as_deref() != sentence {
+        row.refresh = sentence.map(str::to_owned);
+        row.save(paths, inventory)?;
+    }
+    Ok(())
 }
 
 pub(super) fn check_ownership(paths: &Paths, inventory: &Inventory) -> Result<(), String> {
@@ -291,6 +349,9 @@ pub(in crate::setup) fn recover(paths: &Paths, inventory: &mut Inventory) -> Res
         if state.old {
             remove(&paths.old)?;
         }
+        if row.zip != row.pending_zip {
+            row.program = None;
+        }
         row.zip = row.pending_zip.take();
         row.tree = row.pending_tree.take();
     } else if state.live.is_none() && state.old {
@@ -324,6 +385,22 @@ pub(super) fn ensure(
                 error => error.reason(),
             }
         })
+    })
+}
+
+pub(in crate::setup) fn ensure_prefetched(
+    paths: &Paths,
+    inventory: &mut Inventory,
+    zip: &str,
+) -> Result<bool, String> {
+    ensure_with_mode(paths, inventory, zip, false, |to| {
+        // The archive was offered in the optional download batch. Don't start
+        // a second network request after the program update has finished.
+        if super::super::upgrade_prefetch::take(&zip.to_ascii_lowercase(), to) {
+            Ok(())
+        } else {
+            Err("the Chrome extension archive was not downloaded".into())
+        }
     })
 }
 
@@ -379,6 +456,20 @@ fn ensure_with_mode(
     // The open file is sufficient for extraction. A process crash during the
     // swap must not leave a second staging directory beside the extension.
     fs::remove_dir_all(&workspace.0).map_err(|error| refusal(&workspace.0, error))?;
+    place(paths, inventory, zip, previous, state, repair, |staging| {
+        extract(archive_file, staging)
+    })
+}
+
+fn place(
+    paths: &Paths,
+    inventory: &mut Inventory,
+    zip: &str,
+    previous: Row,
+    state: State,
+    repair: bool,
+    populate: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<bool, String> {
     let mut pending = previous.clone();
     pending.pending_zip = Some(zip.into());
     if repair && state.live != previous.tree {
@@ -394,7 +485,7 @@ fn ensure_with_mode(
         install_journal::crash_hook("extension-zip-pending");
         file_modes::create_private_directory(&paths.new)?;
         owns_new = true;
-        extract(archive_file, &paths.new)?;
+        populate(&paths.new)?;
         pending.pending_tree = tree_digest(&paths.new)?;
         if pending.pending_tree.is_none() {
             return Err(refusal(&paths.new, "staging tree disappeared"));
@@ -437,6 +528,138 @@ fn ensure_with_mode(
         }
         result => result,
     }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    zip: String,
+    tree: String,
+    program: String,
+}
+
+fn owned_for_program(row: &Row, program: &str, listed_zip: Option<&str>) -> bool {
+    row.program.as_deref() == Some(program)
+        || listed_zip.is_some_and(|zip| row.zip.as_deref() == Some(zip))
+}
+
+pub(in crate::setup) fn matches_program(
+    paths: &Paths,
+    inventory: &Inventory,
+    program: &str,
+    listed_zip: Option<&str>,
+) -> Result<bool, String> {
+    let row = Row::read(paths, inventory)?;
+    let state = observe(paths, &row)?;
+    Ok(row.pending_zip.is_none()
+        && state.live.is_some()
+        && state.live == row.tree
+        && owned_for_program(&row, program, listed_zip))
+}
+
+pub(in crate::setup) fn save_for_undo(
+    paths: &Paths,
+    inventory: &Inventory,
+    folder: &Path,
+    program: &str,
+    listed_zip: Option<&str>,
+) -> Result<(), String> {
+    if !matches_program(paths, inventory, program, listed_zip)? {
+        return Ok(());
+    }
+    let row = Row::read(paths, inventory)?;
+    let saved = Saved {
+        zip: row.zip.expect("checked ZIP receipt"),
+        tree: row.tree.expect("checked tree receipt"),
+        program: program.into(),
+    };
+    file_modes::create_private_directory(folder)?;
+    let result = (|| {
+        let tree = folder.join("tree");
+        file_modes::create_private_directory(&tree)?;
+        copy_tree(&paths.live, &tree)?;
+        if tree_digest(&tree)?.as_deref() != Some(&saved.tree) {
+            return Err(refusal(&tree, "the tree changed while it was saved"));
+        }
+        let receipt = folder.join("receipt.json");
+        let file = fs::File::create_new(&receipt).map_err(|error| refusal(&receipt, error))?;
+        serde_json::to_writer(&file, &saved).map_err(|error| refusal(&receipt, error))?;
+        file.sync_all().map_err(|error| refusal(&receipt, error))?;
+        install_journal::sync_parent(&receipt)?;
+        install_journal::sync_parent(folder)
+    })();
+    if result.is_err() {
+        let _ = remove(folder);
+    }
+    result
+}
+
+pub(in crate::setup) fn restore_for_undo(
+    paths: &Paths,
+    inventory: &mut Inventory,
+    folder: &Path,
+    program: &str,
+) -> Result<bool, String> {
+    if !metadata(folder)?
+        .is_some_and(|info| info.is_dir() && !install_journal::is_reparse_point(&info))
+    {
+        return Ok(false);
+    }
+    let receipt = folder.join("receipt.json");
+    let file =
+        subc_os::open_regular_nofollow(&receipt).map_err(|error| refusal(&receipt, error))?;
+    let saved: Saved = serde_json::from_reader(file).map_err(|error| refusal(&receipt, error))?;
+    let tree = folder.join("tree");
+    if saved.program != program
+        || !is_digest(&saved.zip)
+        || tree_digest(&tree)?.as_deref() != Some(&saved.tree)
+    {
+        return Err(refusal(
+            &tree,
+            "the saved extension does not match the undo receipt",
+        ));
+    }
+    recover(paths, inventory)?;
+    let row = Row::read(paths, inventory)?;
+    let state = observe(paths, &row)?;
+    if state.live.as_deref() != Some(&saved.tree) || row.zip.as_deref() != Some(&saved.zip) {
+        place(paths, inventory, &saved.zip, row, state, false, |staging| {
+            copy_tree(&tree, staging)?;
+            if tree_digest(staging)?.as_deref() != Some(&saved.tree) {
+                return Err(refusal(
+                    staging,
+                    "the saved tree changed while it was restored",
+                ));
+            }
+            Ok(())
+        })?;
+    }
+    bind_program(paths, inventory, program)?;
+    Ok(true)
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+    for entry in fs::read_dir(from).map_err(|error| refusal(from, error))? {
+        let entry = entry.map_err(|error| refusal(from, error))?;
+        let source = entry.path();
+        let dest = to.join(entry.file_name());
+        let info = entry.metadata().map_err(|error| refusal(&source, error))?;
+        if install_journal::is_reparse_point(&info) || info.file_type().is_symlink() {
+            return Err(refusal(&source, "links are not allowed"));
+        }
+        if info.is_dir() {
+            fs::create_dir(&dest).map_err(|error| refusal(&dest, error))?;
+            copy_tree(&source, &dest)?;
+        } else {
+            let mut input =
+                subc_os::open_regular_nofollow(&source).map_err(|error| refusal(&source, error))?;
+            let mut output = fs::File::create_new(&dest).map_err(|error| refusal(&dest, error))?;
+            io::copy(&mut input, &mut output)
+                .and_then(|_| output.sync_all())
+                .map_err(|error| refusal(&dest, error))?;
+        }
+        install_journal::sync_parent(&dest)?;
+    }
+    Ok(())
 }
 
 struct Download(PathBuf);

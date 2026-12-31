@@ -7,12 +7,12 @@
 //!
 //! - Without an approval, every file goes back to what it was. Nothing has been
 //!   stopped or started by then.
-//! - A module that doesn't work after its approval keeps its entry and its
-//!   program and is switched off, so the next run can try it again without
-//!   asking.
+//! - Before approval, a part's failed step takes its changes back and leaves
+//!   it out of the question. After approval, a part that doesn't start keeps
+//!   its approved entry and program for the next run.
 
 use super::{
-    journal::{check_stop, module_image_build},
+    journal::{check_stop, module_image_build, uses_vault},
     *,
 };
 use crate::setup::{
@@ -42,6 +42,89 @@ struct StagedAdapter {
     new_entry: bool,
 }
 
+#[cfg(all(test, unix))]
+#[test]
+fn setup_protected_staging_stops_when_a_locked_part_fails() {
+    let root = cortexkit_test_support::ScratchDir::new("setup-protected-required-part");
+    let mut backend = super::tests::backend_without_user_manager(&root);
+    for component in [Component::Claustrum, Component::Account] {
+        let mut work = Work {
+            groups: BTreeMap::from([(
+                component,
+                vec![SetupOperation::WriteModuleSettings {
+                    component,
+                    path: root.join("unused.jsonc"),
+                }],
+            )]),
+            ..Default::default()
+        };
+        let core = CoreWaits {
+            settings: Vec::new(),
+            restart: false,
+            verify: false,
+        };
+        let Err(error) =
+            backend.stage_for_approval(&core, &mut work, true, &mut None, &mut None, &|| false)
+        else {
+            panic!("a required part's failure was ignored: {component}");
+        };
+        assert!(error.contains("no module settings writer"), "{error}");
+        assert!(!backend.inventory.transaction_is_open());
+        assert!(!backend.part_install_failed(component));
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn setup_protected_staging_removes_the_failed_part_from_the_approval() {
+    let root = cortexkit_test_support::ScratchDir::new("setup-protected-part-refusal");
+    let mut backend = super::tests::backend_without_user_manager(&root);
+    let failed = Component::Occipital;
+    let kept = Component::Engram;
+    let mut work = Work {
+        groups: BTreeMap::from([
+            (
+                failed,
+                vec![
+                    SetupOperation::ConfigureComponent { component: failed },
+                    SetupOperation::WriteModuleSettings {
+                        component: failed,
+                        path: root.join("occipital.jsonc"),
+                    },
+                ],
+            ),
+            (
+                kept,
+                vec![SetupOperation::ConfigureComponent { component: kept }],
+            ),
+        ]),
+        ..Default::default()
+    };
+    let core = CoreWaits {
+        settings: Vec::new(),
+        restart: false,
+        verify: false,
+    };
+    let starts = backend
+        .stage_for_approval(&core, &mut work, true, &mut None, &mut None, &|| false)
+        .unwrap();
+    assert_eq!(
+        starts
+            .iter()
+            .filter_map(|start| start.component)
+            .collect::<Vec<_>>(),
+        [kept]
+    );
+    assert!(backend.part_install_failed(failed));
+    let settings = std::fs::read_to_string(&backend.paths.config_path).unwrap();
+    assert!(!settings.contains("ck-occipital"), "{settings}");
+    assert!(settings.contains("ck-engram"), "{settings}");
+    backend
+        .inventory
+        .undo_transaction(&mut crate::setup::install_journal::bootstrap::FileRecovery)
+        .unwrap();
+}
+
 /// What a module needs after its approval.
 #[derive(Default)]
 struct Start {
@@ -53,6 +136,18 @@ struct Start {
     enable: bool,
     prior: Option<activation::Prior>,
     operations: Vec<SetupOperation>,
+}
+
+enum StageError {
+    Shared(String),
+    Part(Component, String),
+    UnsupportedEngine(crate::setup::SynapseBackendCheck, String),
+}
+
+impl From<String> for StageError {
+    fn from(error: String) -> Self {
+        Self::Shared(error)
+    }
 }
 
 macro_rules! recovery {
@@ -67,14 +162,6 @@ macro_rules! recovery {
             runner: &mut $backend.runner,
         }
     };
-}
-
-/// A step that needs the running vault. The others only write files.
-fn needs_vault(operation: &SetupOperation) -> bool {
-    matches!(
-        operation,
-        SetupOperation::EnsureBrocaKey { .. } | SetupOperation::GrantComponentVault { .. }
-    )
 }
 
 fn names(components: &[Component]) -> String {
@@ -190,9 +277,9 @@ impl SetupBackend {
             }
         }
 
-        // Everything is downloaded and checked before a file changes.
+        // Check the downloads before staging anything for approval.
         self.prefetch_install_transactions(
-            &work.groups,
+            &mut work.groups,
             stopping,
             components::PrefetchInstall::Required,
         )?;
@@ -204,26 +291,18 @@ impl SetupBackend {
                 None
             }
         };
-        self.try_local_ai_engine(&mut work.groups, stopping)?;
-
-        let mut starts = self.capture_starts(&work.groups);
-        if !self.inventory.transaction_is_open() {
-            self.inventory.start_transaction()?;
-        }
         let before = changes::Files::read(&self.paths.config_path);
-        let staged = self
-            .stage(
-                &core_waits,
-                &work,
-                &mut starts,
-                vault_ran,
-                &mut bus,
-                &mut mcp,
-            )
-            .and_then(|()| check_stop(stopping));
-        if let Err(error) = staged {
-            return self.put_back(plan, error);
-        }
+        self.artifacts.keep_prefetched_for_restage(true);
+        let staged = self.stage_for_approval(
+            &core_waits,
+            &mut work,
+            vault_ran,
+            &mut bus,
+            &mut mcp,
+            stopping,
+        );
+        self.artifacts.keep_prefetched_for_restage(false);
+        let mut starts = staged?;
 
         // A module that runs already has only lost its entry.
         let added = starts
@@ -324,22 +403,18 @@ impl SetupBackend {
             }
         }
 
-        // From here on a failure concerns one module only. The others go on.
-        let mut unfinished = Vec::new();
+        // Only the start steps are still reversible; the entries are approved.
         if core_waits.verify {
             self.active_part = Some(Component::Core);
-            let checked = self.in_transaction(|backend| {
+            self.in_transaction(|backend| {
                 backend.verify_transaction(
                     Component::Core,
                     false,
                     plan.validation.contains(&Component::Core),
                     false,
                 )
-            });
-            match checked {
-                Ok(()) => self.complete_part(Component::Core, &core),
-                Err(error) => self.not_finished(Component::Core, &error, &mut unfinished),
-            }
+            })?;
+            self.complete_part(Component::Core, &core);
         }
         if !vault_ran {
             let vault = starts
@@ -347,24 +422,27 @@ impl SetupBackend {
                 .position(|start| start.component == Some(Component::Claustrum))
                 .map(|index| starts.remove(index));
             if let Some(vault) = vault {
-                self.start_approved(vault, plan, &mut choice, &mut unfinished);
+                self.start_approved(vault, plan, &mut choice, stopping)?;
             }
             if std::mem::take(&mut offer_recovery) {
                 self.vault_ready(vault_ready)?;
             }
             for operation in &work.message_plane {
-                self.apply_message_plane_step(operation, &|| false)?;
+                check_stop(stopping)?;
+                self.apply_message_plane_step(operation, stopping)?;
             }
         } else if let Some(bus) = bus {
             self.activate_bus(bus)
                 .inspect_err(|error| self.message_bus_failed(error))?;
         }
         for start in starts {
-            self.start_approved(start, plan, &mut choice, &mut unfinished);
+            self.start_approved(start, plan, &mut choice, stopping)?;
         }
         self.start_local_mcp(work.local_mcp, mcp);
         if let Some(operations) = app {
-            self.install_approved_app(&operations)?;
+            if !self.part_install_failed(Component::AlfonsoDesktop) {
+                self.install_approved_app(&operations, stopping)?;
+            }
         }
         if let Some(target) = &work.monitor {
             // This entry isn't one of CortexKit's own, so it waits for a card
@@ -372,29 +450,33 @@ impl SetupBackend {
             check_monitor_ownership(&self.inventory, target)?;
             self.monitor_nats_after_commit(target, &mut bus_monitoring::CkBusCommand)?;
         }
-        self.finish_unchanged_parts(unchanged)?;
-        if unfinished.is_empty() {
-            return Ok(());
-        }
-        self.unfinished = true;
-        self.active_part = None;
-        self.told = true;
-        Err(format!(
-            "Not finished: {}.",
-            names(&unfinished.iter().map(|(part, _)| *part).collect::<Vec<_>>())
-        ))
+        self.finish_unchanged_parts(unchanged)
     }
 
-    fn install_approved_app(&mut self, operations: &[SetupOperation]) -> Result<(), String> {
+    fn install_approved_app(
+        &mut self,
+        operations: &[SetupOperation],
+        stopping: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
         let component = Component::AlfonsoDesktop;
         self.active_part = Some(component);
         presentation::working(component, presentation::working_phrase(operations));
-        self.in_transaction(|backend| {
-            operations
-                .iter()
-                .try_for_each(|operation| backend.apply(operation))
+        let result = self.try_transaction(|backend| {
+            operations.iter().try_for_each(|operation| {
+                check_stop(stopping)?;
+                backend.apply(operation)
+            })?;
+            check_stop(stopping)
         })?;
-        self.finish_part(component, operations);
+        match result {
+            Ok(()) => {
+                self.finish_part(component, operations);
+            }
+            Err(error) if !stopping() && !failure::stops_setup(component, &error) => {
+                self.note_failed_install(component, &error);
+            }
+            Err(error) => return Err(error),
+        }
         Ok(())
     }
 
@@ -410,14 +492,26 @@ impl SetupBackend {
         &mut self,
         step: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
+        self.try_transaction(step)?
+    }
+
+    /// The inner error is safe to handle as a part failure; the outer error
+    /// means the transaction itself could not be opened or closed safely.
+    fn try_transaction(
+        &mut self,
+        step: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<Result<(), String>, String> {
         self.inventory.start_transaction()?;
         match step(self) {
-            Ok(()) => self.inventory.commit_transaction(&mut recovery!(self)),
+            Ok(()) => {
+                self.inventory.commit_transaction(&mut recovery!(self))?;
+                Ok(Ok(()))
+            }
             Err(error) => {
                 self.inventory
                     .undo_transaction(&mut recovery!(self))
                     .map_err(|undo| format!("{error}; install recovery stopped: {undo}"))?;
-                Err(error)
+                Ok(Err(error))
             }
         }
     }
@@ -468,56 +562,6 @@ impl SetupBackend {
         Ok(waits)
     }
 
-    /// The engine is kept only if it works on this computer, and nobody knows
-    /// before its programs are here. A kept one stays in the open transaction.
-    fn try_local_ai_engine(
-        &mut self,
-        groups: &mut BTreeMap<Component, Vec<SetupOperation>>,
-        stopping: &dyn Fn() -> bool,
-    ) -> Result<(), String> {
-        let component = Component::Synapse;
-        let install = SetupOperation::InstallComponent { component };
-        let Some(operations) = groups
-            .get_mut(&component)
-            .filter(|operations| operations.first() == Some(&install))
-        else {
-            return Ok(());
-        };
-        operations.remove(0);
-        // The list has to stay when the engine's files don't.
-        self.publish_observed_index()?;
-        self.active_part = Some(component);
-        self.inventory.start_transaction()?;
-        let tried = self
-            .apply(&install)
-            .and_then(|()| check_stop(stopping))
-            .map(|()| crate::setup::synapse::check_backend(&self.paths.binary_home));
-        let reason = match &tried {
-            Ok(check) => check.skip_reason().map(str::to_owned),
-            Err(_) => None,
-        };
-        if tried.is_err() || reason.is_some() {
-            self.inventory.undo_transaction(&mut recovery!(self))?;
-        }
-        let check = tried?;
-        if reason.is_some() {
-            self.remember_skipped_synapse(&check)?;
-        } else {
-            crate::setup::synapse::forget_unsupported(&mut self.inventory);
-        }
-        self.component_steps
-            .entry(component)
-            .or_default()
-            .synapse_backend = Some(check);
-        self.active_part = None;
-        if let Some(reason) = reason {
-            groups.remove(&component);
-            presentation::log(format!("Local AI Engine: {reason}"));
-            presentation::skipped(component, reason);
-        }
-        Ok(())
-    }
-
     /// How each module runs before its files change. Afterwards its process
     /// can't be matched to its program any more.
     fn capture_starts(&mut self, groups: &BTreeMap<Component, Vec<SetupOperation>>) -> Vec<Start> {
@@ -547,6 +591,58 @@ impl SetupBackend {
             .collect()
     }
 
+    fn stage_for_approval(
+        &mut self,
+        core: &CoreWaits,
+        work: &mut Work,
+        vault_ran: bool,
+        bus: &mut Option<bus::Staged>,
+        mcp: &mut Option<StagedAdapter>,
+        stopping: &dyn Fn() -> bool,
+    ) -> Result<Vec<Start>, String> {
+        loop {
+            check_stop(stopping)?;
+            let mut starts = self.capture_starts(&work.groups);
+            self.inventory.start_transaction()?;
+            let result = self
+                .stage(core, work, &mut starts, vault_ran, bus, mcp)
+                .and_then(|()| check_stop(stopping).map_err(StageError::Shared));
+            let (component, error, unsupported) = match result {
+                Ok(()) => return Ok(starts),
+                Err(StageError::Shared(error)) => return Err(self.put_back(error)?),
+                Err(StageError::Part(component, error)) => (component, error, None),
+                Err(StageError::UnsupportedEngine(check, reason)) => {
+                    (Component::Synapse, reason, Some(check))
+                }
+            };
+            let error = self.put_back(error)?;
+            check_stop(stopping)?;
+            if failure::stops_setup(component, &error) {
+                return Err(error);
+            }
+            // Nothing has been approved or started. Undo the whole journal
+            // and stage the survivors once more without the failed part.
+            for part in work.groups.keys().chain(work.removals.iter()) {
+                self.component_steps.remove(part);
+            }
+            work.groups
+                .remove(&component)
+                .expect("failed part was staged");
+            if let Some(check) = unsupported {
+                self.remember_skipped_synapse(&check)?;
+                self.component_steps
+                    .entry(component)
+                    .or_default()
+                    .synapse_backend = Some(check);
+                self.active_part = None;
+                presentation::log(format!("Local AI Engine: {error}"));
+                presentation::skipped(component, error);
+            } else {
+                self.note_failed_install(component, &error);
+            }
+        }
+    }
+
     /// Write all files. Nothing the service runs is touched.
     fn stage(
         &mut self,
@@ -556,8 +652,9 @@ impl SetupBackend {
         vault_ran: bool,
         bus: &mut Option<bus::Staged>,
         mcp: &mut Option<StagedAdapter>,
-    ) -> Result<(), String> {
+    ) -> Result<(), StageError> {
         // The service recognises a genuine release by the list kept here.
+        self.active_part = Some(Component::Core);
         self.publish_observed_index()?;
         for operation in &core.settings {
             if matches!(operation, SetupOperation::ConfigureComponent { .. }) {
@@ -586,10 +683,33 @@ impl SetupBackend {
                     SetupOperation::RescanComponent { .. }
                     | SetupOperation::EnableComponent { .. } => {}
                     SetupOperation::RegisterCerebellumNativeHost => start.registers_host = true,
-                    operation if needs_vault(operation) && !vault_ran => {
+                    operation if uses_vault(operation) && !vault_ran => {
                         start.vault_steps.push(operation.clone());
                     }
-                    operation => self.apply(operation)?,
+                    operation => {
+                        self.apply(operation)
+                            .map_err(|error| StageError::Part(component, error))?;
+                        if matches!(
+                            operation,
+                            SetupOperation::InstallComponent {
+                                component: Component::Synapse
+                            }
+                        ) {
+                            // The probe needs the installed worker programs,
+                            // but must happen before any settings are approved.
+                            let check =
+                                crate::setup::synapse::check_backend(&self.paths.binary_home);
+                            if let Some(reason) = check.skip_reason() {
+                                let reason = reason.to_owned();
+                                return Err(StageError::UnsupportedEngine(check, reason));
+                            }
+                            crate::setup::synapse::forget_unsupported(&mut self.inventory);
+                            self.component_steps
+                                .entry(component)
+                                .or_default()
+                                .synapse_backend = Some(check);
+                        }
+                    }
                 }
             }
         }
@@ -624,21 +744,18 @@ impl SetupBackend {
         Ok(())
     }
 
-    fn put_back(&mut self, plan: &SetupPlan, error: String) -> Result<(), String> {
+    fn put_back(&mut self, error: String) -> Result<String, String> {
         self.inventory
             .undo_transaction(&mut recovery!(self))
             .map_err(|undo| format!("{error}; install recovery stopped: {undo}"))?;
         let Some(component) = self.active_part else {
-            return Err(error);
+            return Ok(error);
         };
         let steps = self.component_steps.entry(component).or_default();
         if let Some(directory) = steps.failed_bootstrap_directory.take() {
             crate::cli_output::println!("{}", directory.rollback()?);
         }
-        if std::mem::take(&mut steps.module_step_failed) {
-            return Err(module_steps::refusal_remedy(plan, component, &error));
-        }
-        Err(error)
+        Ok(error)
     }
 
     fn not_approved(&mut self, reason: &str, action: Option<&str>) -> Result<(), String> {
@@ -705,16 +822,18 @@ impl SetupBackend {
         mut start: Start,
         plan: &SetupPlan,
         choice: &mut Option<&mut ChoiceApply<'_>>,
-        unfinished: &mut Vec<(Component, String)>,
-    ) {
+        stopping: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
+        check_stop(stopping)?;
         let component = start.component.expect("every start has its part");
         self.active_part = Some(component);
         if start.enable {
             presentation::working(component, "starting");
         }
         let prior = start.prior.take();
-        let result = self.in_transaction(|backend| {
+        let result = self.try_transaction(|backend| {
             for operation in &start.vault_steps {
+                check_stop(stopping)?;
                 backend.apply(operation)?;
             }
             if start.registers_host {
@@ -728,8 +847,9 @@ impl SetupBackend {
                 false,
                 plan.validation.contains(&component),
                 component == Component::Fusiform,
-            )
-        });
+            )?;
+            check_stop(stopping)
+        })?;
         match result {
             Ok(()) => {
                 if let Some(choice) = choice {
@@ -737,8 +857,20 @@ impl SetupBackend {
                 }
                 self.complete_part(component, &start.operations);
             }
-            Err(error) => self.not_finished(component, &error, unfinished),
+            Err(error) if !stopping() && !failure::stops_setup(component, &error) => {
+                if let Some(choice) = choice {
+                    choice.installed.insert(component);
+                }
+                self.component_steps
+                    .entry(component)
+                    .or_default()
+                    .start_failed = true;
+                presentation::start_failed(component, &error);
+                self.active_part = None;
+            }
+            Err(error) => return Err(error),
         }
+        Ok(())
     }
 
     fn enable_approved(
@@ -786,30 +918,6 @@ impl SetupBackend {
             None
         };
         journal.done_with_build(index, reported)
-    }
-
-    fn not_finished(
-        &mut self,
-        component: Component,
-        error: &str,
-        unfinished: &mut Vec<(Component, String)>,
-    ) {
-        presentation::log(error);
-        let sentence = |next: &str| {
-            format!(
-                "Installed and approved, but it doesn't work yet, so it's switched off for now. {next}"
-            )
-        };
-        let event = |reason| presentation::SetupEvent::Part {
-            component,
-            state: presentation::PartState::Failed { reason },
-        };
-        presentation::emit_with_stream(
-            event(sentence("See the log, then run ck setup again.")),
-            event(sentence("See the log, then try again.")),
-        );
-        self.active_part = None;
-        unfinished.push((component, error.to_owned()));
     }
 
     fn with_bus<T>(

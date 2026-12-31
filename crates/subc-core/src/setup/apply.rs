@@ -40,10 +40,11 @@ mod approved;
 mod bootstrap_expectation;
 pub(super) mod broca;
 pub(in crate::setup) mod extension;
+pub(super) mod failure;
 pub(super) mod joining;
 mod journal;
 mod kept_parts;
-mod module_steps;
+pub(in crate::setup) mod module_steps;
 pub(super) use module_steps::mac_permissions;
 #[cfg(test)]
 mod module_steps_tests;
@@ -79,6 +80,8 @@ pub struct SetupBackend {
     /// The download of an app placed in a first install, until its own
     /// transaction has committed.
     placed_app: Option<components::FetchedCandidate>,
+    app_placed: bool,
+    desktop_placement: (bool, bool),
     installed_app: Option<super::first_app::InstalledApp>,
     /// Why an app of another release was left as it is, and the download of the
     /// listed version, until a transaction of its own has kept that.
@@ -154,6 +157,8 @@ impl ChoiceApply<'_> {
 #[derive(Default)]
 struct ComponentSteps {
     app_kept: bool,
+    install_failed: bool,
+    start_failed: bool,
     message_hub_change: Option<config::ConfigChange>,
     message_grants_changed: bool,
     component_grants_changed: bool,
@@ -503,6 +508,7 @@ impl SetupBackend {
         };
         // Loads during recovery share this process's lock instead of waiting
         // on it. The inventory then keeps it held through planning.
+        let mut app_placed = false;
         let inventory = if preview {
             match super::install_journal::Journal::status(&manifest)? {
                 Some(super::install_journal::Status::Open)
@@ -565,7 +571,7 @@ impl SetupBackend {
                 super::first_app::discard(root);
             }
             if !checking_installed {
-                super::waiting_app::place_first(root);
+                app_placed = super::waiting_app::place_first(root);
             }
             let current = Inventory::read(manifest.clone(), &platform_label)?;
             super::install_journal::bootstrap::refuse_legacy(&manifest, &current)?;
@@ -611,6 +617,8 @@ impl SetupBackend {
             kept_vault_key_notice: None,
             active_part: None,
             placed_app: None,
+            app_placed,
+            desktop_placement: (false, false),
             installed_app: None,
             left_app: None,
             app_needs_newer_system: None,
@@ -662,6 +670,16 @@ impl SetupBackend {
     #[doc(hidden)]
     pub fn installed_app(&self) -> Option<&super::first_app::InstalledApp> {
         self.installed_app.as_ref()
+    }
+
+    #[doc(hidden)]
+    pub fn allow_desktop_placement_prompt(&mut self, may_ask: bool, retry: bool) {
+        self.desktop_placement = (may_ask, retry);
+    }
+
+    #[doc(hidden)]
+    pub fn app_placed(&self) -> bool {
+        self.app_placed && !self.part_install_failed(Component::AlfonsoDesktop)
     }
 
     /// Use the caller's authenticated client for previews, without spawning a
@@ -907,7 +925,11 @@ impl SetupBackend {
                 else {
                     continue;
                 };
-                let path = components::installed_binary_path(&self.paths.binary_home, binary);
+                let path = components::installed_binary_path(
+                    &self.paths.binary_home,
+                    binary,
+                    &self.inventory,
+                );
                 if path.is_file() {
                     if let Some(version) = components::OWNED_BINARY_KINDS.iter().find_map(|kind| {
                         self.inventory
@@ -1112,7 +1134,15 @@ impl SetupBackend {
                     let kept = component != Component::AlfonsoDesktop
                         && destination.is_file()
                         && owns_binary(&self.inventory, &destination);
-                    (!kept).then_some(bytes)
+                    // A run that was interrupted has fetched it already.
+                    let mut fetched = || {
+                        let root = self.inventory.manifest().parent();
+                        let digest = self.artifacts.archive_digest(component, binary);
+                        root.zip(digest).is_some_and(|(root, digest)| {
+                            super::archive_cache::holds(root, &digest, bytes)
+                        })
+                    };
+                    (!kept && !fetched()).then_some(bytes)
                 })
                 .sum(),
         )
@@ -1214,7 +1244,7 @@ impl SetupBackend {
     pub fn part_has_health_problem(&self, component: Component) -> bool {
         self.component_steps
             .get(&component)
-            .is_some_and(|steps| steps.health_problem.is_some())
+            .is_some_and(|steps| steps.health_problem.is_some() || steps.start_failed)
     }
 
     pub fn unmanaged_uninstall_notes(&self) -> Vec<String> {
@@ -1749,7 +1779,10 @@ impl SetupBackend {
         });
         for operation in &plan.operations {
             if let SetupOperation::EnableComponent { component } = operation {
-                if *component == Component::Synapse && self.synapse_backend_skipped() {
+                if self.part_install_failed(*component)
+                    || self.part_has_health_problem(*component)
+                    || *component == Component::Synapse && self.synapse_backend_skipped()
+                {
                     continue;
                 }
                 let module_id = component
@@ -1841,6 +1874,29 @@ impl SetupBackend {
     pub fn synapse_backend_check(&self) -> super::SynapseBackendCheck {
         self.observed_synapse_backend()
             .unwrap_or_else(|| super::synapse::check_backend(&self.paths.binary_home))
+    }
+
+    /// Before downloads, use an installed engine's own probe or a definite
+    /// result retained for this release. A missing probe says nothing.
+    #[doc(hidden)]
+    pub fn engine_known_unusable(&mut self) -> bool {
+        use super::SynapseBackendCheck::{Blocked, Unsupported};
+        if components::is_installed(Component::Synapse, &self.paths.binary_home, &self.inventory) {
+            return matches!(self.synapse_backend_check(), Unsupported | Blocked(_));
+        }
+        self.artifacts
+            .loaded_index()
+            .ok()
+            .and_then(|index| index.components.get(Component::Synapse.label()))
+            .and_then(|entry| entry.version.as_deref())
+            .is_some_and(|version| super::synapse::known_unsupported(&self.inventory, version))
+    }
+
+    #[doc(hidden)]
+    pub fn part_install_failed(&self, component: Component) -> bool {
+        self.component_steps
+            .get(&component)
+            .is_some_and(|steps| steps.install_failed)
     }
 
     fn apply_rescan(&self) -> Result<(), String> {
@@ -2672,7 +2728,14 @@ impl SetupBackend {
             (true, Some(_)) => Want::Listed,
             (true, None) => Want::ListedAndDownload,
         };
-        match desktop::install(&mut self.artifacts, &mut self.inventory, want)? {
+        let (may_ask, retry) = self.desktop_placement;
+        match desktop::install(
+            &mut self.artifacts,
+            &mut self.inventory,
+            want,
+            may_ask,
+            retry,
+        )? {
             Installed::Kept(damaged_companion) => {
                 self.component_steps
                     .entry(Component::AlfonsoDesktop)
@@ -2685,10 +2748,14 @@ impl SetupBackend {
                     ));
                 }
             }
-            Installed::InPlace(None) => self.installed_app = kept,
-            Installed::InPlace(placed) => {
-                if want != Want::Intact || self.artifacts.expected_bootstrap_archive().is_some() {
-                    self.placed_app = placed;
+            Installed::InPlace { download, changed } => {
+                self.app_placed |= changed;
+                if download.is_none() {
+                    self.installed_app = kept;
+                } else if want != Want::Intact
+                    || self.artifacts.expected_bootstrap_archive().is_some()
+                {
+                    self.placed_app = download;
                 }
             }
             Installed::Left(download, why) => self.left_app = Some((download, why)),
@@ -4462,6 +4529,8 @@ mod tests {
             kept_vault_key_notice: None,
             active_part: None,
             placed_app: None,
+            app_placed: false,
+            desktop_placement: (false, false),
             installed_app: None,
             left_app: None,
             app_needs_newer_system: None,
@@ -4593,6 +4662,8 @@ mod adoption_tests {
             kept_vault_key_notice: None,
             active_part: None,
             placed_app: None,
+            app_placed: false,
+            desktop_placement: (false, false),
             installed_app: None,
             left_app: None,
             app_needs_newer_system: None,
@@ -4681,6 +4752,8 @@ mod adoption_tests {
             kept_vault_key_notice: None,
             active_part: None,
             placed_app: None,
+            app_placed: false,
+            desktop_placement: (false, false),
             installed_app: None,
             left_app: None,
             app_needs_newer_system: None,

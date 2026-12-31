@@ -339,6 +339,10 @@ impl<P: SettingsParts, I: Interaction> Driver<'_, P, I> {
 }
 
 impl<P: SettingsParts, I: Interaction> Actions for Driver<'_, P, I> {
+    fn note_failure(&mut self, step: Step, error: &Refusal) {
+        self.parts.note_failure(step, error);
+    }
+
     fn previous_settings(&mut self, approved: Option<&Approved>) {
         self.approved = approved.cloned();
     }

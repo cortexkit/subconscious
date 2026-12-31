@@ -56,6 +56,7 @@ impl EntryFixture {
 fn configure(command: &mut Command, root: &Path, index: &SignedIndex) {
     command
         .env("HOME", root.join("home"))
+        .env("CK_TEST_MACOS_APPLICATIONS", root.join("home/Applications"))
         .env("USERPROFILE", root.join("home"))
         .env("SHELL", "/bin/bash")
         .env("ZDOTDIR", root.join("zdotdir"))

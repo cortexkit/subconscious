@@ -73,6 +73,9 @@ fn index_bytes(generated_at_ms: u64) -> Vec<u8> {
             "basal": release("basal-v2.0.0", "2.0.0", &[
                 ("ck-basal", "55", Some("2.0.0")), ("ck-basal-worker", "66", Some("2.0.0")),
             ]),
+            "cerebellum": release("cerebellum-v1.0.0", "1.0.0", &[
+                ("ck-cerebellum", "88", Some("1.0.0")), ("ck-cerebellum-extension", "99", None),
+            ]),
             app: desktop,
             "plexus": release("plexus-v2.0.0", "2.0.0", &[
                 ("ck-plexus", "aa", Some("2.0.0")), ("ck-plexus-admin", "bb", None),
@@ -255,7 +258,10 @@ impl Install {
             .env("CK_TEST_RELEASE_INDEX_PUBKEY", public_key)
             .env("CK_TEST_UPGRADE_NOW_MS", NOW.to_string())
             .env("CK_TEST_NO_DESKTOP_SESSION", "1")
-            .env("CK_TEST_SETUP_MODULES", "aft,basal,claustrum,plexus")
+            .env(
+                "CK_TEST_SETUP_MODULES",
+                "aft,basal,cerebellum,claustrum,plexus",
+            )
             .kill_on_drop(true);
         if held {
             ck.env("CK_TEST_AUTH_VERSION", "version unknown")
@@ -339,6 +345,17 @@ async fn record(root: &Path) -> BTreeMap<&'static str, Vec<u8>> {
         requests.clone(),
     ));
     let mut vectors = BTreeMap::new();
+
+    let mut chrome = Install::new(root, "chrome-extension-pending", false);
+    chrome.place("bin/ck-cerebellum", "1.0.0", "88");
+    let (report, bytes) = chrome.report(&url, &public_key, false).await;
+    assert!(report.updates.is_empty());
+    assert_eq!(report.extra["still_to_do"][0]["code"], "chrome_extension");
+    assert!(report.extra["still_to_do"][0]["sentence"]
+        .as_str()
+        .unwrap()
+        .contains("ck upgrade"));
+    vectors.insert("ck-chrome-extension-pending.json", bytes);
 
     let expected_rows = [
         (
@@ -515,6 +532,7 @@ async fn record(root: &Path) -> BTreeMap<&'static str, Vec<u8>> {
     assert_eq!(
         *requests.lock().unwrap(),
         [
+            "/index.json", // Current program beside a missing extension.
             "/index.json",
             "/index.json",
             "/index.json", // Hand-built service, with only a module to replace.

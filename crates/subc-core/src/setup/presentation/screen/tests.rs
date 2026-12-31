@@ -215,7 +215,7 @@ fn the_first_install_page_keeps_its_text_and_choices() {
 
     assert_eq!(
         view(&renderer).header,
-        "This installs CortexKit Stack (2 modules, download about 24 MB)."
+        "This installs CortexKit: 3 parts, about 24 MB to download."
     );
     assert_eq!(question.title, "Install CortexKit?");
     assert!(question.body.is_empty());
@@ -234,7 +234,7 @@ fn the_rows_show_the_plan_until_a_part_starts_then_change_in_place() {
     let confirm = view(&renderer);
     assert_eq!(
         confirm.header,
-        "This installs CortexKit Stack (2 modules, download about 24 MB)."
+        "This installs CortexKit: 3 parts, about 24 MB to download."
     );
     assert_eq!(confirm.rows[1].name, "Model Runner (broca)");
     assert_eq!(
@@ -563,6 +563,44 @@ fn a_command_to_copy_stands_whole_in_the_terminal_and_not_on_the_page() {
 }
 
 #[test]
+fn setup_summary_counts_healthy_parts_after_a_rolled_back_install() {
+    let scratch = ScratchDir::new("setup-screen-part-not-installed");
+    let mut renderer = renderer(&scratch, false);
+    started(&mut renderer, false);
+    let sentence = "Browser and Computer Use isn't installed. Run `ck setup` to try again.";
+    for (component, state) in [
+        (
+            Component::Core,
+            PartState::Done {
+                result: "installed".into(),
+            },
+        ),
+        (
+            Component::Broca,
+            PartState::Done {
+                result: "installed".into(),
+            },
+        ),
+        (
+            Component::Cerebellum,
+            PartState::InstallFailed {
+                kept: false,
+                sentence: sentence.into(),
+            },
+        ),
+    ] {
+        renderer.handle(SetupEvent::Part { component, state });
+    }
+    renderer.handle(SetupEvent::Summary {
+        settings_path: PathBuf::from("/settings/subc.jsonc"),
+    });
+    assert!(!renderer.summary_incomplete());
+    let lines = renderer.closing_lines(true);
+    assert_eq!(lines[0], "Done. 2 of 3 parts are installed and healthy.");
+    assert!(lines.iter().any(|line| line == sentence));
+}
+
+#[test]
 fn the_summary_names_each_limited_and_failed_part_and_stays_in_the_terminal() {
     let scratch = ScratchDir::new("setup-screen-summary");
     let mut renderer = renderer(&scratch, false);
@@ -644,7 +682,7 @@ fn a_dry_run_shows_the_plan_and_changes_nothing() {
     let shown = view(&renderer);
     assert_eq!(
         shown.header,
-        "This would install CortexKit Stack (2 modules, download about 24 MB)."
+        "This would install CortexKit: 3 parts, about 24 MB to download."
     );
     assert_eq!(rows(&shown), [(Mark::Planned, "would install"); 3]);
     let details = details(&renderer);

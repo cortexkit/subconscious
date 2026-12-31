@@ -1780,6 +1780,36 @@ describe("rebuild", () => {
     expect(capture.downloads?.filter((d) => d.url.endsWith(".zip"))).toEqual([]);
   });
 
+  it("keeps what the next list names while a newer release is still being checked", async () => {
+    const storage = new MemoryStorage();
+    const repository = "cortexkit/aft";
+    const zips = ["ck-aft-darwin-arm64.zip", "ck-aft-linux-x64.zip"];
+    const body = new TextEncoder().encode(ABC);
+    const release = (tag: string, zips: string[]) =>
+      ({ repository, tag, zips, zipBodies: Object.fromEntries(zips.map((zip) => [zip, body])) });
+    const holding: Env = { ...testEnv(), HOLD_LIST: "1" };
+    const named = async () => {
+      const listed = await worker.fetch(new Request("https://cortexkit.io/releases/v1/next/index.json"), holding);
+      return JSON.parse(await listed.text()).components.aft.release;
+    };
+    await rebuildFixtures([release("v0.9.0", [])], { storage });
+    await rebuildFixtures([release("v1.0.0", [])], { storage, held: true });
+    expect(await named()).toBe("v1.0.0");
+
+    const seen: string[] = [];
+    for (const continuation of [true, undefined]) {
+      const run = await rebuildFixtures([release("v1.1.0", zips)], { storage, held: true, maxNewArchiveBytes: ABC.length });
+      expect(run.result).toEqual(continuation ? { ok: true, continuation } : { ok: true });
+      seen.push(await named());
+    }
+    expect(seen).toEqual(["v1.0.0", "v1.1.0"]);
+
+    // A next list from before the last public one doesn't bring its older versions back.
+    await rebuildFixtures([release("v1.2.0", [])], { storage });
+    await rebuildFixtures([release("v1.3.0", zips)], { storage, held: true, maxNewArchiveBytes: ABC.length });
+    expect(await named()).toBe("v1.2.0");
+  });
+
   it("names a release that waits only in the next list, and stops at a list of them that it can't read", async () => {
     const repository = "cortexkit/aft";
     const releases = [

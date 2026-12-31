@@ -123,7 +123,8 @@ export async function rebuild(
 
   for (const spec of specs) {
     const loggedTags = new Set<string>();
-    const previousEntry = previousDoc?.components[spec.id];
+    // The next list keeps a version that it already names while a newer one is still being checked.
+    const previousEntry = newerEntry(previousDoc?.components[spec.id], listedNow?.components[spec.id]);
     // An explicitly withheld release cannot serve as last-known-good fallback.
     const previous = previousEntry && !isWithheldRelease(spec, previousEntry.release, loggedTags)
       ? previousEntry
@@ -273,6 +274,12 @@ function withoutNextOnly(specs: readonly ComponentSpec[], env: Env): readonly Co
   }
   if (isListHeld(env)) return specs;
   return specs.map((spec) => ({ ...spec, withheldReleases: { ...spec.withheldReleases, ...waiting.get(spec.id) } }));
+}
+
+/** The entry with the higher version. A next list can be older than the public one; then the public entry counts. */
+function newerEntry(listed: ComponentEntry | undefined, next: ComponentEntry | undefined): ComponentEntry | undefined {
+  const [published, waiting] = [listed, next].map((entry) => entry?.version == null ? null : parseSemVer(entry.version));
+  return !listed || (published && waiting && compareSemVer(waiting, published) > 0) ? next : listed;
 }
 
 function isWithheldRelease(spec: ComponentSpec, tag: string, loggedTags: Set<string>): boolean {

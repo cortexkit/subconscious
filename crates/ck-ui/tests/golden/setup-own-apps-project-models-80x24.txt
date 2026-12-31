@@ -1,0 +1,24 @@
+ ◆ CortexKit setup                                                              
+────────────────────────────────────────────────────────────────────────────────
+                                                                                
+                                                                                
+                                                                                
+  ✓ CortexKit                   installed                                       
+  ✓ Credential Vault            installed                                       
+  ✓ CortexKit account           installed                                       
+  +7 more                                                                       
+                                                                                
+  ╭─ Use the models that these projects name? ───────────────────────────────╮  
+  │                                                                          │  
+  │  These projects have a settings file of their own that names models.     │  
+  │  Such a file can come from somebody else. Tick the projects whose        │  
+  │  models you want to use.                                                 │  
+  │                                                                          │  
+  │  ❯ [ ] /home/lee/code/first                                              │  
+  │      Summaries: example/first                                            │  
+  │    [x] /home/lee/code/second                                             │  
+  │      Summaries: example/second                                           │  
+  │                                                                          │  
+  ╰──────────────────────────────────────────────────────────────────────────╯  
+────────────────────────────────────────────────────────────────────────────────
+  ↑↓  move    space  toggle    ⏎  continue    esc  leave                        

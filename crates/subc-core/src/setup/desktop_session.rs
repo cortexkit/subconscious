@@ -36,8 +36,6 @@ mod linux {
 
     use tokio::process::Command;
 
-    use crate::setup::runtime::user_manager;
-
     use super::DesktopSession;
 
     const GTK: &str = "libgtk-3.so.0";
@@ -76,7 +74,6 @@ mod linux {
         for key in DISPLAY_SESSION {
             command.env_remove(key);
         }
-        user_manager::find_for(command);
         command.envs(values);
         Ok(())
     }
@@ -86,9 +83,8 @@ mod linux {
         if let Ok(value) = env::var("CK_TEST_MENU_MANAGER_ENVIRONMENT") {
             return Ok(value.into_bytes());
         }
-        let mut command = subc_os::user_scope::manager_environment_command()
+        let command = subc_os::user_scope::manager_environment_command()
             .ok_or_else(|| io::Error::other("the graphical session has no service manager bus"))?;
-        user_manager::find_for(&mut command);
         let result = output(Command::from(command))?;
         if result.status.success() {
             Ok(result.stdout)

@@ -52,7 +52,7 @@ fn refusal(status: &RestoreStatusNow, uninstall: bool) -> Option<String> {
         return None;
     }
     if !uninstall {
-        return Some("A restore isn't finished. Run `ck restore` to go on with it or to take it back, then update.".into());
+        return Some("A restore isn't finished. Run `ck restore --status` to see how to go on or take it back, then update.".into());
     }
     if let Some(run) = &status.status.run {
         let id = super::one_line(&run.run);
@@ -68,7 +68,7 @@ fn refusal(status: &RestoreStatusNow, uninstall: bool) -> Option<String> {
         }
     }
     Some(
-        "A restore isn't finished. Run `ck restore` to see how to take it back, then uninstall."
+        "A restore isn't finished. Run `ck restore --status` to see how to take it back, then uninstall."
             .into(),
     )
 }
@@ -86,8 +86,12 @@ fn restore_update_gate_respects_the_service_bit_even_without_a_run() {
         },
         ..Default::default()
     };
-    assert!(refusal(&status, false).unwrap().ends_with("then update."));
-    assert!(refusal(&status, true).unwrap().ends_with("then uninstall."));
+    let update = refusal(&status, false).unwrap();
+    let uninstall = refusal(&status, true).unwrap();
+    assert!(update.ends_with("then update."));
+    assert!(uninstall.ends_with("then uninstall."));
+    assert!(update.contains("`ck restore --status`"));
+    assert!(uninstall.contains("`ck restore --status`"));
 }
 
 #[cfg(test)]

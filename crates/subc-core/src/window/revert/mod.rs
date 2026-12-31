@@ -623,6 +623,17 @@ impl Windows {
             }
         }
         if update.is_some() {
+            let chrome_program = crate::setup::upgrade_chrome::program_path(&self.root);
+            if restored.iter().any(|entry| entry.target == chrome_program)
+                || metadata
+                    .is_some_and(|metadata| metadata.parts.iter().any(|part| part == "cerebellum"))
+            {
+                if let Some(note) =
+                    crate::setup::upgrade_chrome::restore_after_undo(&self.root, &dir)
+                {
+                    append_message(&note);
+                }
+            }
             if let Some(kept) = super::undo::kept::tidy(&dir, &current, metadata) {
                 append_message(&kept);
             }
@@ -1088,11 +1099,11 @@ impl Environment for System<'_> {
         if !paths::same_path(&paths::canonical(stack.root())?, self.windows.root()) {
             return Err("the stack install home does not match the window install home".into());
         }
-        let locked = stack.lock(if upgrade {
-            "ck upgrade --undo"
+        let locked = if upgrade {
+            stack.lock_for_upgrade_undo()
         } else {
-            "ck window revert"
-        })?;
+            stack.lock("ck window revert")
+        }?;
         if upgrade {
             crate::setup::first_app::discard(self.windows.root());
         }

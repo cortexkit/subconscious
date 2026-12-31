@@ -273,6 +273,17 @@ impl FileStamp {
         Self::read(file) == Some(self)
     }
 
+    /// Whether both stamps are of the same file, for a caller that compares its
+    /// content, too. macOS moves the change time when somebody only touches an
+    /// app in Finder or in a permission window, so it proves no other content.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn same_file(self, other: Self) -> bool {
+        Self {
+            changed: other.changed,
+            ..self
+        } == other
+    }
+
     #[cfg(target_os = "macos")]
     pub(crate) fn setup_identity(self) -> Option<subc_control::PermissionSetupFileIdentity> {
         Some(subc_control::PermissionSetupFileIdentity {

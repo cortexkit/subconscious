@@ -24,6 +24,7 @@ pub(super) fn before_runtime() {
     setup::proxy::answer_if_asked();
     // Before the runtime: only a single thread may change environment variables.
     subc_transport::ServiceHomes::take_over();
+    setup::find_runtime_folder();
     setup::proxy::take_over_setting();
 }
 

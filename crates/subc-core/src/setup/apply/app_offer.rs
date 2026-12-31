@@ -46,7 +46,7 @@ fn declined(inventory: &Inventory, app: &Path) -> bool {
 
 /// Would an automatic setup include the app if a download were listed?
 pub(in crate::setup) fn would_offer(inventory: &Inventory) -> Result<bool, String> {
-    let place = Place::from_env()?;
+    let place = Place::placement_default()?;
     Ok(!declined(inventory, &place.app) && place.occupied(Some(inventory))?.is_none())
 }
 
@@ -137,7 +137,7 @@ impl SetupBackend {
         if self.artifacts.release_availability(app)? != ReleaseAvailability::Available {
             return Ok(AppOffer::default());
         }
-        let place = Place::from_env()?;
+        let place = Place::placement_default()?;
         if components::is_setup_installed(app, &self.paths.binary_home, &self.inventory)
             || place.occupied(Some(&self.inventory))?.is_some()
         {
@@ -192,7 +192,7 @@ impl SetupBackend {
     #[doc(hidden)]
     pub fn note_app_declined(&mut self) {
         let mut note = || {
-            let app = Place::from_env()?.app;
+            let app = Place::placement_default()?.app;
             let fields = Map::from_iter([(DECLINED.to_owned(), Value::Bool(true))]);
             self.inventory.persist_retained(KIND, &app, fields)
         };

@@ -438,7 +438,7 @@ fn a_fresh_terminal_setup_keeps_its_original_confirmation() {
     assert_eq!(code, 0, "{shown}");
     let (page, _) = shown.split_once("Continue? [y/N]").unwrap();
     assert!(
-        page.contains("This installs CortexKit Stack") && page.contains("will install"),
+        page.contains("This installs CortexKit:") && page.contains("will install"),
         "{page}"
     );
     assert!(
@@ -467,11 +467,12 @@ fn setup_use_stream_saves_the_small_choice_and_uses_it_on_the_next_bare_plan() {
             assert!(!question.to_string().contains("OpenCode"));
             run.answer(&question, Some(1));
             let search = run.question("search_by_meaning");
-            assert_eq!(search["selected"], 1);
+            assert_eq!(search["selected"], 0);
             assert!(search["choices"][0]["label"]
                 .as_str()
                 .unwrap()
                 .starts_with("Install the Local AI Engine ("));
+            assert_eq!(search["choices"][1]["label"], "Use a small model");
             run.answer(&search, Some(1));
         }
         let plan = run.event("plan");
@@ -669,12 +670,19 @@ fn setup_stream_failed_part_keeps_the_exact_cause_in_the_log() {
     run.answer(&question, Some(0));
     let failed = run.until(|value| value["type"] == "part" && value["state"] == "failed");
     assert_eq!(failed["component"], "mc");
+    let sentence = "Context and Memory Manager isn't installed. The download didn't match the release list. Run Setup again to try again.";
+    assert_eq!(failed["text"], sentence);
+    let events = run.finish(0, Some("failed-part"));
+    assert!(events
+        .iter()
+        .any(|event| event["type"] == "summary_note" && event["text"] == sentence));
     assert_eq!(
-        failed["text"],
-        "This part could not be installed. See the log, then try again."
+        events.last().unwrap()["failed_parts"],
+        json!([
+            {"component": "mc", "kept": false, "sentence": sentence}
+        ])
     );
-    assert!(run
-        .finish(1, Some("failed-part"))
+    assert!(events
         .iter()
         .all(|value| !value.to_string().contains("digest mismatch")));
     assert!(fs::read_to_string(start["log_path"].as_str().unwrap())
@@ -714,6 +722,52 @@ fn setup_stream_downloads_a_damaged_archive_once_more() {
     assert_eq!(log.matches("digest mismatch").count(), 1, "{log}");
     assert!(log.contains("Downloading it again."), "{log}");
     assert!(log.contains("downloaded and verified ck-mc"), "{log}");
+}
+
+#[test]
+fn setup_stream_stops_the_download_batch_when_the_network_is_unreachable() {
+    let fixture = installed("setup-stream-offline-assets");
+    let index = serve_signed_index(setup_stack_index);
+    let curl = ["/usr/bin/curl", "/bin/curl"]
+        .into_iter()
+        .find(|path| Path::new(path).is_file())
+        .unwrap();
+    let attempts = fixture._root.path().join("attempts");
+    write_executable(
+        &fixture.tools.join("curl"),
+        &format!(
+            r#"#!/bin/sh
+for arg do
+    case "$arg" in
+        */ck-mc.zip|*/ck-engram.zip|*/ck-occipital.zip|*/ck-cingulate.zip|*/ck-fusiform.zip|*/ck-models.zip|*/ck-prefrontal.zip)
+            printf '%s\n' "${{arg##*/}}" >> "$CK_TEST_ATTEMPTS"
+            echo 'curl: (7) Failed to connect: Network is unreachable' >&2
+            exit 7 ;;
+    esac
+done
+exec {curl} "$@"
+"#
+        ),
+    );
+    let mut command = stream_command(
+        &fixture,
+        &index,
+        &[
+            "setup",
+            "--with",
+            "mc,engram,occipital,cingulate,fusiform,prefrontal",
+            "--stream",
+            "--first-computer",
+        ],
+    );
+    command.env("CK_TEST_ATTEMPTS", &attempts);
+    let mut run = SetupRun::new(&mut command);
+    let question = run.question("confirm_plan");
+    run.answer(&question, Some(0));
+    let events = run.finish(1, None);
+    let attempts = fs::read_to_string(attempts).unwrap();
+    assert!((1..=4).contains(&attempts.lines().count()), "{attempts}");
+    assert!(events.last().unwrap()["failed_parts"].is_null());
 }
 
 #[test]
@@ -778,7 +832,8 @@ exec {curl} "$@"
     }
     run.send(json!({"type":"stop"}));
     run.event("stopping");
-    run.finish(130, Some("stopped"));
+    let events = run.finish(130, Some("stopped"));
+    assert!(events.last().unwrap()["failed_parts"].is_null());
     assert!(!marker.exists(), "stop signalled the launcher's group");
 }
 

@@ -344,6 +344,7 @@ pub(super) async fn samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
         json!({"request":locked(),"reply":reply}),
     ));
     samples.extend(all_level_samples(ctx).await);
+    samples.extend(refused_level_samples(ctx).await);
     samples
 }
 
@@ -392,6 +393,65 @@ async fn all_level_samples(ctx: &RouteCtx) -> Vec<(String, Value)> {
         ));
     }
     samples
+}
+
+async fn refused_level_samples(ctx: &RouteCtx) -> [(String, Value); 2] {
+    let (rig, handler) = fixture(false);
+    rig.stamp();
+    *handler.config_review_test_refuse.lock().unwrap() = [MODULES[0].to_owned()].into();
+    let request = json!({"op":"config.plan_level_all","level":"locked"});
+    let reply = call(&handler, ctx, request.clone(), FrameType::Response).await;
+    let mut plans = views(&reply);
+    assert_eq!(plans.len(), 2);
+    let applicable = plans.remove(
+        plans
+            .iter()
+            .position(|plan| plan.refusals.is_empty())
+            .unwrap(),
+    );
+    let assert_refused = |view: &ConfigPlanView| {
+        assert!(!view.unstamped);
+        assert!(view.plan.changeset.fields.is_empty());
+        assert_eq!(view.refusals.len(), 1);
+        assert_eq!(view.refusals[0].module_id, MODULES[0]);
+        assert_eq!(view.refusals[0].code, "module_review_refused");
+    };
+    assert_refused(&plans[0]);
+    assert!(applicable
+        .plan
+        .changeset
+        .fields
+        .iter()
+        .any(|field| field.module_id == MODULES[1] && field.old != field.new));
+    let split = sample_reply(reply, &rig);
+
+    rig.approve(&applicable);
+    let status = call(
+        &handler,
+        ctx,
+        json!({"op":"config.safety_levels"}),
+        FrameType::Response,
+    )
+    .await;
+    assert_eq!(status["nearest"], "locked");
+    assert_eq!(
+        status["differs"],
+        json!([{"module_id":MODULES[0],"path":"/confirm"}])
+    );
+
+    let reply = call(&handler, ctx, request.clone(), FrameType::Response).await;
+    let [refused]: [ConfigPlanView; 1] = views(&reply).try_into().unwrap();
+    assert_refused(&refused);
+    [
+        (
+            "plan-level-all-stamped-partial-refusal.json".into(),
+            json!({"request":request,"reply":split}),
+        ),
+        (
+            "plan-level-all-stamped-only-refusals.json".into(),
+            json!({"request":request,"reply":sample_reply(reply, &rig)}),
+        ),
+    ]
 }
 
 #[tokio::test]
@@ -495,10 +555,24 @@ async fn config_plan_level_refuses_dirty_stamped_and_invalid_unstamped_files() {
     let pending = br#"{"confirm":false}"#;
     std::fs::write(&path, pending).unwrap();
     let reply = call(&stamped, &ctx, locked(), FrameType::Response).await;
-    let [plan]: [ConfigPlanView; 1] = views(&reply).try_into().unwrap();
-    assert_eq!(plan.refusals.len(), 1);
-    assert_eq!(plan.refusals[0].module_id, MODULES[0]);
-    assert_eq!(plan.refusals[0].code, "file_has_unapplied_edits");
+    let [applicable, refused]: [ConfigPlanView; 2] = views(&reply).try_into().unwrap();
+    assert!(applicable.refusals.is_empty());
+    assert!(applicable
+        .plan
+        .changeset
+        .fields
+        .iter()
+        .any(|field| field.module_id == MODULES[1]));
+    assert!(applicable
+        .plan
+        .changeset
+        .fields
+        .iter()
+        .all(|field| field.module_id != MODULES[0]));
+    assert!(refused.plan.changeset.fields.is_empty());
+    assert_eq!(refused.refusals.len(), 1);
+    assert_eq!(refused.refusals[0].module_id, MODULES[0]);
+    assert_eq!(refused.refusals[0].code, "file_has_unapplied_edits");
     assert_eq!(std::fs::read(path).unwrap(), pending);
 
     let (rig, unstamped) = fixture(true);
@@ -582,6 +656,28 @@ async fn config_plan_level_desktop_review_identifies_the_stamped_view() {
                 stamped.then_some(view)
             );
         }
+    }
+
+    *handler.config_review_test_refuse.lock().unwrap() = [MODULES[0].to_owned()].into();
+    for op in ["config.plan_level", "config.plan_level_all"] {
+        let frame = request(json!({"op":op,"level":"locked"}));
+        let replies = Box::pin(handler.handle_control_frame(&ctx, frame))
+            .await
+            .unwrap();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].header.ty, FrameType::Response);
+        let [applicable, refused]: [ConfigPlanView; 2] =
+            views(&serde_json::from_slice(&replies[0].body).unwrap())
+                .try_into()
+                .unwrap();
+        assert!(applicable.refusals.is_empty());
+        assert_eq!(refused.refusals[0].code, "module_review_refused");
+        assert_eq!(
+            handler
+                .config_desktop_review_response(ctx.connection_id, &replies[0])
+                .await,
+            Some(applicable)
+        );
     }
 }
 

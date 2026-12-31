@@ -4,6 +4,7 @@ use super::{
     comeback::{StillDown, SEE_WHY},
     model::{UpgradeOperation, UpgradeTarget},
     needs_approval::{replaced_target, NeedsApproval},
+    parts_off::PartsOff,
     planner::UpgradePlan,
 };
 
@@ -58,6 +59,7 @@ struct LeftAlone {
     needs_approval: Vec<NeedsApproval>,
     still_down: Vec<StillDown>,
     cannot_be_used: Vec<String>,
+    parts_off: Option<PartsOff>,
 }
 
 impl UpgradeExecutionReport {
@@ -113,13 +115,19 @@ impl UpgradeExecutionReport {
             .map_or(&[], |modules| &modules.cannot_be_used)
     }
 
+    /// The parts that ran before an update that didn't work and are off now.
+    pub fn parts_off(&self) -> Option<&PartsOff> {
+        self.left_alone.as_ref()?.parts_off.as_ref()
+    }
+
     /// The last lines of an update in a terminal: every module that isn't well
-    /// without this update being at fault, and what the person can do.
+    /// now, and what the person can do.
     pub fn advice(&self) -> Vec<String> {
         let still_down = self.still_down().iter().map(StillDown::advice);
         let waiting = self.cannot_be_used_yet().iter();
         still_down
             .chain(waiting.map(|line| format!("{line} {SEE_WHY}")))
+            .chain(self.parts_off().map(PartsOff::sentence))
             .collect()
     }
 
@@ -171,6 +179,12 @@ pub trait UpgradeExecutionBackend {
     /// an earlier one was waiting for.
     fn cannot_be_used_yet(&mut self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// The parts that ran before the update and are off after it. Asked when the
+    /// update didn't work, and after a wait for parts that are still starting.
+    fn parts_off(&mut self) -> Option<PartsOff> {
+        None
     }
 
     fn module_control_stopped(&self) -> bool {
@@ -322,6 +336,17 @@ pub fn execute_upgrade<B: UpgradeExecutionBackend>(
             .left_alone
             .get_or_insert_with(Box::default)
             .cannot_be_used = sentences;
+    }
+    let unfinished = match &result {
+        Ok(report) => report.app_failure().is_some(),
+        Err(_) => true,
+    };
+    if let Some(off) = unfinished.then(|| backend.parts_off()).flatten() {
+        let report = match &mut result {
+            Ok(report) => report,
+            Err(failure) => &mut failure.report,
+        };
+        report.left_alone.get_or_insert_with(Box::default).parts_off = Some(off);
     }
     result
 }

@@ -11,13 +11,14 @@ use super::{
     settings::transaction::Control,
 };
 
-const CONTROL_BUDGET: Duration = Duration::from_secs(30);
+pub(super) const CONTROL_BUDGET: Duration = Duration::from_secs(30);
 
 /// A terminal rejection is distinct from losing the reply to a sent request.
-/// The transport never passes frame text or other request contents to the UI.
+/// A part's message is separate from the machine-readable refusal code.
 #[derive(Debug)]
 pub enum WireFailure {
     Refused(String),
+    Reported { code: String, message: String },
     NotSent,
     NoReply,
 }
@@ -45,6 +46,9 @@ pub trait Transport {
 pub(super) fn refusal(error: WireFailure, writes: bool) -> Refusal {
     match error {
         WireFailure::Refused(code) => Refusal::with_code(&code),
+        WireFailure::Reported { code, message } => {
+            Refusal::with_code(&code).with_reported_sentence(Some(&message))
+        }
         WireFailure::NotSent => Refusal::with_code("connect_request_not_sent"),
         WireFailure::NoReply if writes => Refusal::unconfirmed(),
         WireFailure::NoReply => Refusal::with_code("connect_reply_missing"),
@@ -56,6 +60,15 @@ pub(super) struct Parts<'a, T> {
 }
 
 impl<T: Transport> OwnAppsParts for Parts<'_, T> {
+    fn note_failure(&mut self, step: super::journal::Step, error: &Refusal) {
+        if let Some((module, operation)) = &error.part {
+            self.wire.note(
+                &format!("step {} ({step:?}), {module} {operation}", step.number()),
+                &error.code,
+            );
+        }
+    }
+
     async fn call(
         &mut self,
         module: &str,
@@ -72,10 +85,21 @@ impl<T: Transport> OwnAppsParts for Parts<'_, T> {
                 | "app_move.switched"
                 | "models.download"
         );
-        self.wire
+        let reply = self
+            .wire
             .module(module, method, params, timeout)
             .await
-            .map_err(|error| refusal(error, writes))
+            .map_err(|error| refusal(error, writes).with_part(module, method))?;
+        if let Some(error) = reply.get("error") {
+            let error = Refusal::from_wire(error);
+            let error = if error.code == "unreadable_reply" && writes {
+                Refusal::unconfirmed()
+            } else {
+                error
+            };
+            return Err(error.with_part(module, method));
+        }
+        Ok(reply)
     }
 }
 
@@ -117,7 +141,7 @@ where
         self.wire
             .restart(module)
             .await
-            .map_err(|error| refusal(error, true))
+            .map_err(|error| refusal(error, true).with_part(module, "supervisor.restart"))
     }
 
     async fn wait_applied(&mut self, module: &str, generation: u64) -> Result<(), Refusal> {
@@ -144,7 +168,10 @@ where
             }
         })
         .await
-        .map_err(|_| Refusal::with_code("settings_not_applied"))?
+        .map_err(|_| {
+            Refusal::with_code("settings_not_applied").with_part(module, "config.modules")
+        })?
+        .map_err(|error| error.with_part(module, "config.modules"))
     }
 
     fn approval_waiting(&mut self, message: &str) {

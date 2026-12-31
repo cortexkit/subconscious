@@ -129,6 +129,8 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
 
     fn is_applied_with_mark(&mut self, step: &Step, done: bool) -> Result<bool, String> {
         match step.action {
+            #[cfg(target_os = "macos")]
+            Action::DesktopBundle { .. } => super::desktop_bundle::is_applied(step, self.runner),
             Action::Directory(_) => super::directory::is_applied(step),
             Action::Activation { .. } if self.lifecycle.person_stopped() => Ok(false),
             Action::Activation { .. } => activation::verify(step, &mut self.step_control(step)),
@@ -145,6 +147,8 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
 
     fn can_replay(&mut self, id: &str, step: &Step) -> Result<bool, String> {
         match step.action {
+            #[cfg(target_os = "macos")]
+            Action::DesktopBundle { .. } => super::desktop_bundle::can_replay(id, step),
             Action::Directory(_) => super::directory::can_replay(id, step),
             Action::Activation { .. } if self.lifecycle.person_stopped() => Ok(false),
             Action::Activation { .. } => activation::can_replay(step, &mut self.step_control(step)),
@@ -161,6 +165,8 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
 
     fn replay(&mut self, id: &str, step: &Step) -> Result<(), String> {
         match step.action {
+            #[cfg(target_os = "macos")]
+            Action::DesktopBundle { .. } => super::desktop_bundle::replay(id, step, self.runner),
             Action::Directory(_) => super::directory::replay(id, step),
             Action::Activation { .. } => activation::replay(step, &mut self.step_control(step)),
             Action::Registration { .. } => self.service().replay(step),
@@ -183,6 +189,10 @@ impl<R: CommandRunner> Recovery for SystemRecovery<'_, R> {
 
     fn undo(&mut self, id: &str, phase: Undo, step: &Step) -> Result<(), String> {
         match (&step.action, phase) {
+            #[cfg(target_os = "macos")]
+            (Action::DesktopBundle { .. }, Undo::Restore) => super::desktop_bundle::undo(id, step),
+            #[cfg(target_os = "macos")]
+            (Action::DesktopBundle { .. }, _) => Ok(()),
             (Action::Directory(_), Undo::Restore) => super::directory::undo(id, step),
             (Action::Directory(_), _) => Ok(()),
             (Action::Activation { before_intent, .. }, _) if self.lifecycle.person_stopped() => {
@@ -337,8 +347,11 @@ pub(in crate::setup) fn recover_with_module_control(
     if let Some(journal) = Journal::open(manifest)? {
         // An interrupted replacement of the app has to end complete, also when
         // somebody has opened the app since.
-        let _app = crate::setup::desktop::Place::from_env()
-            .is_ok_and(|place| journal.touches(place.folder()))
+        use crate::setup::desktop::Place;
+        let _app = [Place::installed_at(manifest), Place::placement_default()]
+            .into_iter()
+            .flatten()
+            .any(|place| journal.touches(place.folder()))
             .then(crate::setup::app_lock::AppLock::take_if_free);
         let platform = RuntimePlatform::current();
         let lifecycle = if recovery_manages_runtime(&journal) {

@@ -11,14 +11,15 @@ use crate::setup::desktop::Place;
 
 const OPEN_LIMIT: Duration = Duration::from_secs(30);
 
-/// The bundle at the one place setup uses.
+/// This account's bundle, as recorded by Setup.
 pub struct MacApp {
     bundle: PathBuf,
 }
 
 impl MacApp {
     pub fn installed() -> Result<Self, String> {
-        let place = Place::from_env()?;
+        let root = crate::setup::data_directory()?;
+        let place = Place::installed_at(&root.join("installer-manifest.json"))?;
         Ok(Self {
             bundle: place.folder().to_owned(),
         })

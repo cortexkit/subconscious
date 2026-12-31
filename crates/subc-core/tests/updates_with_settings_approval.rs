@@ -65,6 +65,9 @@ use subc_transport::{
 };
 use tokio::net::UnixStream;
 
+#[cfg(target_os = "linux")]
+#[path = "updates_with_settings_approval/chrome_extension.rs"]
+mod chrome_extension;
 #[cfg(target_os = "macos")]
 #[path = "updates_with_settings_approval/macos.rs"]
 mod macos;
@@ -1082,7 +1085,11 @@ fn serve_index(
     let base = format!("http://{}", listener.local_addr().unwrap());
     let mut files = BTreeMap::new();
     let mut components = serde_json::Map::new();
-    for (component, binary) in PROGRAMS {
+    let chrome_program = installed
+        .contains_key("ck-cerebellum")
+        .then_some(("cerebellum", "ck-cerebellum"));
+    let programs = PROGRAMS.into_iter().chain(chrome_program);
+    for (component, binary) in programs.clone() {
         let asset = if let Some(update) = updates.iter().find(|update| update.binary == binary) {
             let bytes = archive(root, binary, &update.program);
             let asset = json!({"url": format!("{base}/{binary}.zip"), "sha256": sha256(&bytes),
@@ -1102,9 +1109,9 @@ fn serve_index(
             _ => updates
                 .iter()
                 .find(|update| {
-                    PROGRAMS
-                        .iter()
-                        .any(|(owner, name)| *owner == component && *name == update.binary)
+                    programs
+                        .clone()
+                        .any(|(owner, name)| owner == component && name == update.binary)
                 })
                 .map_or("1.0.0", |update| &update.version),
         };
@@ -1112,6 +1119,19 @@ fn serve_index(
             .entry(component)
             .or_insert_with(|| json!({"release": format!("v{version}"), "version": version, "assets": {target(): {}}}));
         entry["assets"][target()][binary] = asset;
+    }
+    if let Some(extension) = updates
+        .iter()
+        .find(|update| update.binary == "ck-cerebellum-extension")
+    {
+        let bytes = archive(root, "manifest.json", &extension.program);
+        let url = "/ck-cerebellum-extension.zip";
+        components
+            .get_mut("cerebellum")
+            .expect("installed test module")["assets"][target()][extension.binary] = json!({
+            "url": format!("{base}{url}"), "sha256": sha256(&bytes), "bytes": bytes.len(), "reports": null,
+        });
+        files.insert(url.into(), bytes);
     }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

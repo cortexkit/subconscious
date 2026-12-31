@@ -444,6 +444,35 @@ fn setup_desktop_app_is_placed_repaired_left_by_upgrade_and_removed() {
     assert!(!icon_path(&fixture).parent().unwrap().exists());
 }
 
+#[test]
+fn setup_says_that_an_app_it_could_not_repair_is_still_there() {
+    let fixture = SetupFixture::installed("desktop-app-failed-repair");
+    assert_exit(&run(&fixture, &app_index(), &["setup", APP]), 0);
+    let program = app_folder(&fixture).join(programs()[0]);
+    fs::write(&program, b"damaged").unwrap();
+
+    let archive = app_archive();
+    let bad = serve_signed_index(|base| {
+        let (mut document, mut assets) = setup_index(base, None);
+        add_app(&mut document, &mut assets, base, &archive);
+        assets.insert("/alfonso.zip".into(), vec![0; archive.len()]);
+        (document, assets)
+    });
+    // Setup would otherwise repair the app from the archive that it kept.
+    let kept = fixture.data_home.join("cortexkit/release-archives");
+    if kept.exists() {
+        fs::remove_dir_all(kept).unwrap();
+    }
+    let output = run(&fixture, &bad, &["setup", APP]);
+    let said = text(&output.stdout);
+    assert_exit(&output, 0);
+    assert!(
+        said.contains("Alfonso couldn't be repaired and was left as it was."),
+        "{said}"
+    );
+    assert_eq!(fs::read(&program).unwrap(), b"damaged");
+}
+
 /// Before Setup existed, people wrote the entries of `subc.jsonc` by hand, with
 /// members that say what holds anyway and arguments of their own.
 #[test]

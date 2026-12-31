@@ -12,6 +12,7 @@ mod journal;
 mod live_settings;
 mod machine;
 mod pages;
+mod preflight;
 mod protocol;
 mod readout;
 mod record;
@@ -29,12 +30,14 @@ pub use back::{
 pub use cleanup::clean_up;
 pub use connection::{Transport, WireFailure};
 pub use driver::Search;
+pub use engine::MODEL_PAIR_ESTIMATED_BYTES;
 pub use entries::App;
+pub use live_settings::legacy_small_model;
 pub use pages::{Choice, Event, Presentation, Question, SearchKey};
 pub use protocol::Refusal;
 pub(crate) use readout::{doctor, Diagnostic};
 pub use readout::{report, status, AppStatus, ReportGroup, Status};
-pub use run::{connect, needs_resume, Connect, ConnectOptions};
+pub use run::{connect, needs_resume, pending_move_notices, Connect, ConnectOptions};
 
 pub const NOT_OFFERED: &str = "`ck connect` isn't offered yet.";
 

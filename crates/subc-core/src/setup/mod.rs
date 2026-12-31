@@ -26,6 +26,7 @@ mod cli_faces;
 mod comeback;
 #[doc(hidden)]
 pub use comeback::StillDown;
+pub use parts_off::PartsOff;
 mod components;
 pub(crate) use components::ck_candidates;
 pub(crate) use components::display_home_path;
@@ -88,6 +89,7 @@ pub(crate) mod owner_control;
 mod path_entries;
 #[doc(hidden)]
 pub use owner_control::protection as settings_protection;
+mod parts_off;
 mod planner;
 mod plexus_catalog;
 pub mod presentation;
@@ -106,6 +108,8 @@ mod release_zip;
 pub mod restart_wait;
 mod retained_binary;
 pub(crate) mod runtime;
+#[doc(hidden)]
+pub use runtime::user_manager::find_runtime_folder;
 pub(crate) mod start_failure;
 #[allow(dead_code, reason = "backed upgrade execution is not wired yet")]
 mod store_snapshot;
@@ -136,6 +140,8 @@ mod upgrade;
 pub use after_self_update::updates_left_for_next_ck;
 pub mod upgrade_changelog;
 mod upgrade_check_report;
+#[doc(hidden)]
+pub mod upgrade_chrome;
 #[doc(hidden)]
 pub mod upgrade_service;
 pub use index_publication::{refresh_damaged_release_list, repair_checked_release_list};

@@ -1,7 +1,7 @@
  ◆ CortexKit setup                                                              
 ────────────────────────────────────────────────────────────────────────────────
                                                                                 
-  This installs CortexKit Stack (1 module, download about 24 MB).               
+  This installs CortexKit: 1 part, about 24 MB to download.                     
                                                                                 
                                                                                 
   ╭─ Search by meaning ──────────────────────────────────────────────────────╮  

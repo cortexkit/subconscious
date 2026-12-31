@@ -1,0 +1,36 @@
+ ◆ CortexKit setup                                                                                                      
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+  This installs CortexKit: 10 parts, about 80 MB to download.                                                           
+                                                                                                                        
+  ✓ CortexKit                   installed                                                                               
+  ✓ Credential Vault            installed                                                                               
+  ✓ CortexKit account           installed                                                                               
+  ✓ Code Tools                  installed                                                                               
+  ✓ Context and Memory Manager  installed                                                                               
+  ✓ Third-Party Harnesses       installed                                                                               
+  ✓ AI Model Routing            installed                                                                               
+  ✓ Fonsos and Projects         installed                                                                               
+  ✓ Service Connections         installed                                                                               
+  ✓ Model Catalog               installed                                                                               
+                                                                                                                        
+  ╭─ Better search by meaning ───────────────────────────────────────────────────────────────────────────────────────╮  
+  │                                                                                                                  │  
+  │  Until now, AFT and Magic Context searched with a small model of their own, made for English. Now CortexKit's    │  
+  │  Local AI Engine does it for both, with two better models:                                                       │  
+  │  • One finds code, memories and old chats by what they mean, in any language.                                    │  
+  │  • One puts the best results first. That's new.                                                                  │  
+  │  Your code, memories and old chats are indexed once more for the new model. That runs in the background, one     │  
+  │  project after the other, when you first open a chat there. It takes a few minutes for a small project, and an   │  
+  │  hour or more for a large one. Until it's done, search there finds exact words, as always.                       │  
+  │  It's one download of about 2.4 GB. Everything runs on this computer. Your text never leaves it, and it costs    │  
+  │  nothing.                                                                                                        │  
+  │                                                                                                                  │  
+  │  ❯ Install both models (about 2.4 GB)                                                                            │  
+  │    Keep the small model for code. Memories and old chats are then found by exact words only.                     │  
+  │                                                                                                                  │  
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  
+                                                                                                                        
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  choose    ⏎  select                                                                                               

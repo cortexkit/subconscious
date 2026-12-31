@@ -174,21 +174,26 @@ fn sha(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-pub(super) async fn start_release_index(root: &Path) {
+pub(super) async fn start_release_index(root: &Path, setup: bool) {
     use tokio::{
         io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
         net::TcpListener,
     };
 
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let url = format!("http://{}/index.json", listener.local_addr().unwrap());
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let url = format!("{base}/index.json");
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis();
-    let body = json!({"schema":1,"channel":"alpha","generated_at_ms":now,
-        "components":{"core":{"release":"fixture-core","version":env!("CARGO_PKG_VERSION")}}})
-    .to_string();
+    let components = if setup {
+        super::setup_terminal::release_components(&base)
+    } else {
+        json!({"core":{"release":"fixture-core","version":env!("CARGO_PKG_VERSION")}})
+    };
+    let body = json!({"schema":1,"channel":"alpha","generated_at_ms":now,"components":components})
+        .to_string();
     let signing = SigningKey::from_bytes(&[0x42; 32]);
     let signature = STANDARD.encode(signing.sign(body.as_bytes()).to_bytes());
     fs::write(root.join("release-index-url"), url).unwrap();

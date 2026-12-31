@@ -1,0 +1,36 @@
+ ◆ CortexKit setup                                                                                                      
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+  This installs CortexKit: 10 parts, about 80 MB to download.                                                           
+                                                                                                                        
+  ✓ CortexKit                   installed                                                                               
+  ✓ Credential Vault            installed                                                                               
+  ✓ CortexKit account           installed                                                                               
+  ✓ Code Tools                  installed                                                                               
+  ✓ Context and Memory Manager  installed                                                                               
+  ✓ Third-Party Harnesses       installed                                                                               
+  ✓ AI Model Routing            installed                                                                               
+  ✓ Fonsos and Projects         installed                                                                               
+  ✓ Service Connections         installed                                                                               
+  ✓ Model Catalog               installed                                                                               
+                                                                                                                        
+  ╭─ Search by meaning ──────────────────────────────────────────────────────────────────────────────────────────────╮  
+  │                                                                                                                  │  
+  │  Finds code by what it does, not only by its exact words. Everything runs on this computer.                      │  
+  │                                                                                                                  │  
+  │  ❯ Install the Local AI Engine (2480 MB)                                                                         │  
+  │      Better results, and other languages than English.                                                           │  
+  │    Use a small model                                                                                             │  
+  │      Best with English text. About 110 MB, loaded with the first search.                                         │  
+  │                                                                                                                  │  
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  choose    ⏎  select                                                                                               

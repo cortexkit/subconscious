@@ -558,17 +558,28 @@ fn release_notices_invalid_archives_refuse_before_placement() {
         let archive = zip.finish().unwrap().into_inner();
         let index = serve_signed_index(|base| setup_index(base, Some(&archive)));
         let output = fixture.command(&index, &["setup", "mc"]).output().unwrap();
-        assert!(!output.status.success());
+        // The part stays out, and Setup goes on without it.
+        assert!(output.status.success());
+        let said = text(&output.stdout);
         assert!(
-            text(&output.stdout).contains(error) || text(&output.stderr).contains(error),
-            "{}\n{}",
-            text(&output.stdout),
-            text(&output.stderr)
+            said.contains("Context and Memory Manager isn't installed."),
+            "{said}"
         );
+        let log = setup_log(&fixture);
+        assert!(log.contains(error), "{log}");
         let root = fixture.data_home.join("cortexkit");
         assert!(!root.join("bin/ck-mc").exists());
         assert!(!root.join("licenses/mc/ck-mc.md").exists());
     }
+}
+
+/// What every run of Setup wrote into its log.
+#[cfg(unix)]
+fn setup_log(fixture: &SetupFixture) -> String {
+    fs::read_dir(fixture.home.join(".local/state/cortexkit/setup"))
+        .unwrap()
+        .map(|log| fs::read_to_string(log.unwrap().path()).unwrap())
+        .collect()
 }
 
 pub(super) fn kill_at(mut command: Command, marker: &Path, point: &str) {

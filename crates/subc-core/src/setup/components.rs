@@ -129,6 +129,7 @@ pub struct ReleaseArtifactSource {
     bootstrap_test_source: Option<bool>,
     cache_manifest: Option<PathBuf>,
     prefetched: BTreeMap<Component, BTreeMap<&'static str, FetchedCandidate>>,
+    keep_prefetched: bool,
     retry_component: Component,
     verbose: bool,
 }
@@ -151,6 +152,7 @@ impl ReleaseArtifactSource {
             bootstrap_test_source: None,
             cache_manifest: None,
             prefetched: BTreeMap::new(),
+            keep_prefetched: false,
             retry_component: Component::Core,
             verbose: false,
         }
@@ -172,6 +174,7 @@ impl ReleaseArtifactSource {
             bootstrap_test_source: None,
             cache_manifest: None,
             prefetched: BTreeMap::new(),
+            keep_prefetched: false,
             retry_component: Component::Core,
             verbose: false,
         }
@@ -325,6 +328,24 @@ impl ReleaseArtifactSource {
             target,
             assets,
         })
+    }
+
+    /// The digest of the release archive that holds one of a component's programs.
+    pub(super) fn archive_digest(&mut self, component: Component, binary: &str) -> Option<String> {
+        let target = self.target;
+        let entry = self
+            .loaded_index()
+            .ok()?
+            .components
+            .get(component.label())?;
+        Some(
+            entry
+                .assets
+                .get(target.label())?
+                .get(binary)?
+                .sha256
+                .clone(),
+        )
     }
 
     /// Return the signed size of an auxiliary asset already named by a plan step.
@@ -575,6 +596,12 @@ impl ReleaseArtifactSource {
         }
     }
 
+    /// Settings approval stages all parts in one transaction. If a part fails,
+    /// the surviving parts can be staged again without fetching another copy.
+    pub(super) fn keep_prefetched_for_restage(&mut self, keep: bool) {
+        self.keep_prefetched = keep;
+    }
+
     pub(super) fn fetch_candidate(
         &mut self,
         component: Component,
@@ -764,7 +791,18 @@ impl ArtifactSource for ReleaseArtifactSource {
         binary: &str,
         destination: &Path,
     ) -> Result<Option<PlacementDigests>, String> {
-        let fetched = self.take_candidate(component, binary)?;
+        let owned;
+        let fetched = if self.keep_prefetched
+            && self
+                .prefetched
+                .get(&component)
+                .is_some_and(|programs| programs.contains_key(binary))
+        {
+            &self.prefetched[&component][binary]
+        } else {
+            owned = self.take_candidate(component, binary)?;
+            &owned
+        };
         // Matching the worker alone does not establish ownership of its bundle.
         if fetched
             .cuda_bundle
@@ -834,7 +872,18 @@ impl ReleaseArtifactSource {
             binary,
         )?;
         if inventory.transaction_is_open() {
-            let fetched = self.take_candidate(component, binary)?;
+            let owned;
+            let fetched = if self.keep_prefetched
+                && self
+                    .prefetched
+                    .get(&component)
+                    .is_some_and(|programs| programs.contains_key(binary))
+            {
+                &self.prefetched[&component][binary]
+            } else {
+                owned = self.take_candidate(component, binary)?;
+                &owned
+            };
             let binary_sha256 = digest_file(&fetched.candidate)?;
             super::app_bundle::check_place(destination, &fetched.candidate, binary, inventory)?;
             let transaction = inventory
@@ -1220,16 +1269,20 @@ fn setup_binaries_for_session(
     }
 }
 
-pub fn component_binary_paths(component: Component, binary_home: &Path) -> Vec<std::path::PathBuf> {
+pub fn component_binary_paths(
+    component: Component,
+    binary_home: &Path,
+    inventory: &Inventory,
+) -> Vec<std::path::PathBuf> {
     component_binaries(component)
         .iter()
-        .map(|binary| installed_binary_path(binary_home, binary))
+        .map(|binary| installed_binary_path(binary_home, binary, inventory))
         .collect()
 }
 
 pub(super) fn desired_binary_path(binary_home: &Path, binary: &str) -> PathBuf {
     if binary == Component::AlfonsoDesktop.label() {
-        if let Ok(place) = super::desktop::Place::from_env() {
+        if let Ok(place) = super::desktop::Place::placement_default() {
             return place.app;
         }
     }
@@ -1241,7 +1294,18 @@ pub(super) fn desired_binary_path(binary_home: &Path, binary: &str) -> PathBuf {
     binary_home.join(platform_binary(binary))
 }
 
-pub(super) fn installed_binary_path(binary_home: &Path, binary: &str) -> PathBuf {
+/// Where a program is now. On a Mac, Alfonso stays in the home folder's Applications, where
+/// earlier versions put it, until a new version moves it, so its receipt says where it is.
+pub(super) fn installed_binary_path(
+    binary_home: &Path,
+    binary: &str,
+    inventory: &Inventory,
+) -> PathBuf {
+    if binary == Component::AlfonsoDesktop.label() {
+        if let Ok(place) = super::desktop::Place::installed(inventory) {
+            return place.app;
+        }
+    }
     let desired = desired_binary_path(binary_home, binary);
     if cfg!(target_os = "macos") && binary == "ck-subc" && !desired.is_file() {
         return binary_home.join("ck-subc");
@@ -1295,7 +1359,11 @@ pub(super) fn desired_binary_is_owned(
     binary: &str,
     inventory: &Inventory,
 ) -> bool {
-    let path = desired_binary_path(binary_home, binary);
+    let path = if binary == Component::AlfonsoDesktop.label() {
+        installed_binary_path(binary_home, binary, inventory)
+    } else {
+        desired_binary_path(binary_home, binary)
+    };
     path.is_file()
         && OWNED_BINARY_KINDS
             .iter()
@@ -1343,7 +1411,13 @@ pub(super) fn removal_binary_paths(
             component,
             host_alpha_target(),
         ))
-        .map(|binary| desired_binary_path(binary_home, binary))
+        .map(|&binary| {
+            if binary == Component::AlfonsoDesktop.label() {
+                installed_binary_path(binary_home, binary, inventory)
+            } else {
+                desired_binary_path(binary_home, binary)
+            }
+        })
         .collect();
     if component == Component::Synapse {
         // Also without the driver: it may have been there when setup ran.
@@ -1386,7 +1460,7 @@ pub(super) fn partial_install(
     }
     let binaries = component_release_binaries_for_target(component, target, index);
     let (program, commands) = binaries.split_first()?;
-    let path = installed_binary_path(binary_home, program);
+    let path = installed_binary_path(binary_home, program, inventory);
     if !path.is_file() {
         return None;
     }
@@ -1398,7 +1472,7 @@ pub(super) fn partial_install(
         .copied()
         .filter(|binary| component != Component::Core || is_later_companion(component, binary))
         .filter(|binary| {
-            let path = installed_binary_path(binary_home, binary);
+            let path = installed_binary_path(binary_home, binary, inventory);
             (matches!(component, Component::Core | Component::Synapse) && !path.is_file())
                 || !OWNED_BINARY_KINDS
                     .iter()
@@ -1412,7 +1486,7 @@ pub(super) fn partial_install(
         .iter()
         .filter(|binary| !binaries.contains(binary))
         .any(|binary| {
-            let path = installed_binary_path(binary_home, binary);
+            let path = installed_binary_path(binary_home, binary, inventory);
             fs::symlink_metadata(&path).is_ok()
                 || OWNED_BINARY_KINDS
                     .iter()
@@ -1444,7 +1518,7 @@ pub(super) fn observe_unowned_binaries(
     if component == Component::AlfonsoDesktop {
         // The app is more than its main program: look at everything setup
         // would place, and never run any of it for a version.
-        let occupied = super::desktop::Place::from_env()
+        let occupied = super::desktop::Place::placement_default()
             .and_then(|place| place.occupied(Some(inventory)))
             .ok()
             .flatten();
@@ -1503,7 +1577,7 @@ pub(super) fn unowned_binary_paths<'a>(
     binaries
         .iter()
         .filter_map(|&binary| {
-            let path = installed_binary_path(binary_home, binary);
+            let path = installed_binary_path(binary_home, binary, inventory);
             (fs::symlink_metadata(&path).is_ok()
                 && !OWNED_BINARY_KINDS
                     .iter()
@@ -1580,7 +1654,7 @@ pub fn component_is_owned(component: Component, binary_home: &Path, inventory: &
     let paths = component_binaries(component)
         .iter()
         .filter(|binary| !is_later_companion(component, binary))
-        .map(|binary| installed_binary_path(binary_home, binary))
+        .map(|binary| installed_binary_path(binary_home, binary, inventory))
         .collect::<Vec<_>>();
     // A component with no binaries on this target (MC on Windows) has nothing
     // to own, and `all` over nothing is true; it must read as not installed.
@@ -3718,7 +3792,7 @@ mod tests {
                 .filter(|&&binary| binary != "ck-bus")
             {
                 assert_eq!(
-                    fs::read(installed_binary_path(&bin, binary)).unwrap(),
+                    fs::read(installed_binary_path(&bin, binary, &inventory)).unwrap(),
                     binary.as_bytes()
                 );
             }

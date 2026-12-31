@@ -429,7 +429,7 @@ fn continued_setup_names_the_log_of_a_failed_part_and_works_afterwards() {
         .env("CK_RELEASE_INDEX_URL", &failing.url)
         .env("CK_TEST_RELEASE_INDEX_PUBKEY", &failing.public_key);
     let (code, events) = stream(command);
-    assert_eq!(code, 1, "{events:?}");
+    assert_eq!(code, 0, "{events:?}");
     let failed = events
         .iter()
         .find(|event| event["state"] == "failed")

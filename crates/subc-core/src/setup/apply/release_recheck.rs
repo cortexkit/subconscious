@@ -28,17 +28,14 @@ impl SetupBackend {
                     return None;
                 }
                 let entry = index.components.get(component.label())?;
-                let (program, path) = if component == Component::AlfonsoDesktop {
-                    let place = crate::setup::desktop::Place::from_env().ok()?;
-                    (component.label(), place.app)
-                } else {
-                    let program = *components::component_release_binaries_for_target(
-                        component, target, index,
-                    )
-                    .first()?;
-                    let path = components::installed_binary_path(&self.paths.binary_home, program);
-                    (program, path)
-                };
+                let program =
+                    *components::component_release_binaries_for_target(component, target, index)
+                        .first()?;
+                let path = components::installed_binary_path(
+                    &self.paths.binary_home,
+                    program,
+                    &self.inventory,
+                );
                 let asset = entry.assets.get(target.label())?.get(program)?;
                 let installed = path.exists()
                     && components::OWNED_BINARY_KINDS.iter().any(|kind| {

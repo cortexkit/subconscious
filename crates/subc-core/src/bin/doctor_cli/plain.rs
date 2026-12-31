@@ -326,6 +326,11 @@ fn write_finding(
     // The module's operator text stays out of the readable line and is shown
     // only on request.
     if options.verbose {
+        if finding.layer == Layer::Module
+            && report_module_name(report, &finding.owner) != finding.owner
+        {
+            writeln!(out, "      Module: {}", finding.owner)?;
+        }
         if let Some(detail) = operator_detail(finding) {
             writeln!(
                 out,
@@ -351,15 +356,26 @@ fn operator_detail(finding: &Finding) -> Option<&str> {
 }
 
 /// The readable health line for a module health finding: the module's
-/// `summary` when it sent one, otherwise the fixed line for its status.
-fn health_line(evidence: &serde_json::Value) -> String {
-    evidence["summary"]
+/// `summary` when it sent one, then its cause in words, otherwise the fixed
+/// line for its status.
+fn health_line(finding: &Finding) -> String {
+    finding.evidence["summary"]
         .as_str()
         .filter(|summary| !summary.trim().is_empty())
         .map(str::to_owned)
+        .or_else(|| {
+            // The finding's own code comes first and has no sentence for a person.
+            let causes = finding.causes.as_ref()?;
+            let theirs: Vec<_> = causes
+                .iter()
+                .filter(|cause| cause.module.as_deref() == Some(&finding.owner))
+                .cloned()
+                .collect();
+            subc_core::prompt_words::cause_line(&finding.owner, &theirs)
+        })
         .unwrap_or_else(|| {
             serde_json::from_value::<subc_control::SupervisorHealthStatus>(
-                evidence["health"].clone(),
+                finding.evidence["health"].clone(),
             )
             .unwrap_or(subc_control::SupervisorHealthStatus::Unknown)
             .plain_line()
@@ -499,6 +515,16 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
     };
     let module_status = || format!("ck module status {id}");
     let module_logs = || format!("ck module stderr {id}");
+    let module_restart = || format!("ck module restart {id}");
+    // Only a start of everything brings back a part whose old process the service
+    // waits for. That is no advice for another computer's service.
+    let restart_all = || text("remedy").filter(|_| local);
+    let with_restart_all = |row: Presentation, command: &str| {
+        row.hint(Some(
+            "Start CortexKit again. Your Fonsos pause for about a minute",
+        ))
+        .run(command)
+    };
     let undo = |message: &str| {
         let row = P::say(message);
         match &report.offer {
@@ -642,8 +668,15 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
         (Layer::Module, "module.admission_refused") => P::say(format!("The CortexKit service refused to admit {owner}")).run(module_status()),
         (Layer::Module, "module.refused") => P::say(format!("{owner} is stopped. {}", text("message").unwrap_or_default())),
         (Layer::Module, "module.failed") => P::say(format!("{owner} stopped after a failure")).run(module_logs()),
-        (Layer::Module, "module.unresponsive") => P::say(format!("{owner} isn't responding")).run(module_status()),
+        (Layer::Module, "module.unresponsive") => P::say(format!("{owner} isn't responding")).run(module_restart()),
         (Layer::Module, "module.starting") => P::say(format!("{owner} is starting")),
+        (Layer::Module, "module.restarting" | "module.draining") if text("remedy").is_some() => {
+            let row = P::say(format!("{owner} is off and doesn't start again by itself"));
+            match restart_all() {
+                Some(command) => with_restart_all(row, command),
+                None => row,
+            }
+        }
         (Layer::Module, "module.restarting") => P::say(format!("{owner} is restarting")),
         (Layer::Module, "module.draining") => P::say(format!("{owner} is finishing work before it stops")),
         (Layer::Module, "module.unknown_state") => P::say(format!("{owner} reported a state this version of ck doesn't recognize")).run(module_status()),
@@ -652,27 +685,42 @@ fn present_base(report: &DoctorReport, finding: &Finding) -> Presentation {
             // --verbose and in --json.
             // A module sends the person here from other places, too. In this report that
             // would lead in a circle.
-            let line = health_line(evidence);
+            let line = health_line(finding);
             let line = match line.rfind(". ") {
                 Some(end) if line.trim_end_matches('.').ends_with("un `ck doctor`") => &line[..=end],
                 _ => &line,
             };
             let row = P::say(format!("{owner}: {}", line.trim_end()));
             let commands = text("summary").map(health_commands).unwrap_or_default();
-            if commands.is_empty() && line.len() < health_line(evidence).len() {
+            if commands.is_empty() && line.len() < health_line(finding).len() {
                 row
+            } else if commands.is_empty() && finding.id == "module.unhealthy" && text("summary").is_none() {
+                row.run(module_restart())
             } else if commands.is_empty() {
+                // What it says about itself, or that it works, speaks against a restart.
                 row.run(module_status())
             } else {
                 commands.into_iter().fold(row, |row, command| row.run(command))
             }
         }
-        (Layer::Module, "module.not_serving") => P::say(format!("{owner} isn't accepting requests")).run(module_status()),
+        (Layer::Module, "module.not_serving") => P::say(format!("{owner} isn't accepting requests")).run(module_restart()),
         (Layer::Module, "module.not_recognized") => match text("remedy") {
             Some(command) => P::say(format!("{owner} isn't running the version that CortexKit installed. Some of its functions may be refused")).run(command),
             None => P::say(&finding.summary),
         },
-        (Layer::Module, "module.observed_unhealthy") => P::say(&finding.summary).run(module_status()),
+        (Layer::Module, "module.observed_unhealthy") => {
+            let observed = &evidence["observed"];
+            let row = match observed["detail"].as_str() {
+                Some(detail) => P::say(format!("{owner}: {}", detail.trim_end_matches("; 0 calls refused"))),
+                None => P::say(&finding.summary),
+            };
+            match restart_all() {
+                Some(command) => with_restart_all(row, command),
+                // It was restarted several times already.
+                None if observed["reason"] == "restart_loop" => row.run(module_logs()),
+                None => row.run(module_restart()),
+            }
+        }
         (Layer::Module, "module.daemon_unavailable") => P::say("Module status isn't available because the CortexKit service didn't answer"),
         (Layer::ModuleProgram, "module_program.connection_override") => P::say("Local module checks were skipped because you selected a different connection"),
         (Layer::ModuleProgram, "module_program.config_unreadable") => P::say("Couldn't read the module settings needed to run local checks").run("ck daemon lint"),

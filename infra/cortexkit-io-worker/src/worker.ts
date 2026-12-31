@@ -6,6 +6,7 @@ import { indexResponse } from "./index-response";
 import { DOWNLOAD_PATH, FILES_PATH, serveDownload, serveFile } from "./files";
 import { serveKeyList } from "./key-list";
 import { isListHeld, KV_BUNDLE, KV_NEXT_BUNDLE, KV_REFUSALS, loadIndexBundle } from "./rebuild";
+import add from "./pages/add.html";
 import privacy from "./pages/privacy.html";
 import support from "./pages/support.html";
 import terms from "./pages/terms.html";
@@ -29,19 +30,27 @@ const PATHS: Record<string, { file: string; type: string; copy: string }> = {
 };
 
 // Apple, Google and our own apps link to these addresses, so they stay as they are.
-const PAGES: Record<string, string> = { "/privacy": privacy, "/terms": terms, "/support": support };
+const PAGES: Record<string, string> = {
+  "/privacy": privacy,
+  "/terms": terms,
+  "/support": support,
+  // The address in the code that a new computer shows. What stands behind its `#` is a secret for the apps. A browser
+  // comes here only without the app, and the page has no script that could read it.
+  "/add": add,
+};
 
 const RELEASE_ACTIONS = new Set(["published", "edited", "deleted"]);
 
 // Apple reads this file to let the Alfonso phone app use passkeys for
-// cortexkit.io accounts. It must be served directly (no redirect) as JSON.
+// cortexkit.io accounts and open the address in a new computer's code. It must be served directly (no redirect) as JSON.
 // The bytes are pinned: a change here changes which apps may sign in.
 export const APPLE_APP_SITE_ASSOCIATION =
-  '{"webcredentials":{"apps":["5R5846NBPW.io.cortexkit.alfonso"]}}';
-// Android's counterpart: the signed Alfonso app may use passkeys of cortexkit.io.
+  '{"applinks":{"details":[{"appIDs":["5R5846NBPW.io.cortexkit.alfonso"],"components":[{"/":"/add"}]}]},"webcredentials":{"apps":["5R5846NBPW.io.cortexkit.alfonso"]}}';
+// Android's counterpart: the signed Alfonso app may use passkeys of cortexkit.io and open its addresses. Which of them
+// it takes stands in the app.
 // The fingerprint is that of the app's signing certificate, which is public.
 const ANDROID_ASSET_LINKS =
-  '[{"relation":["delegate_permission/common.get_login_creds"],"target":{"namespace":"android_app","package_name":"io.cortexkit.alfonso","sha256_cert_fingerprints":["34:2C:61:27:5F:6B:FA:E5:3C:85:72:01:4B:22:59:BE:EB:FF:B1:35:00:3C:EC:E9:F2:74:AC:6A:1C:67:3C:0D"]}}]';
+  '[{"relation":["delegate_permission/common.get_login_creds","delegate_permission/common.handle_all_urls"],"target":{"namespace":"android_app","package_name":"io.cortexkit.alfonso","sha256_cert_fingerprints":["34:2C:61:27:5F:6B:FA:E5:3C:85:72:01:4B:22:59:BE:EB:FF:B1:35:00:3C:EC:E9:F2:74:AC:6A:1C:67:3C:0D"]}}]';
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {

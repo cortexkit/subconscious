@@ -28,6 +28,12 @@ pub fn bootstrap_config(connection_file: &Path) -> BootstrapConfig {
 pub(super) fn ckdev_subc() -> &'static Path {
     static TRAMPOLINE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     TRAMPOLINE.get_or_init(|| {
+        // A run that builds its helper programs beforehand names their folder.
+        if let Some(root) = std::env::var_os("SUBC_TEST_FIXTURE_ROOT") {
+            return cortexkit_test_support::ckdev_binary(
+                PathBuf::from(root).join("default/ck-subc"),
+            );
+        }
         // Cargo only supplies CARGO_BIN_EXE for the package being tested. Build
         // the workspace's ck-subc explicitly and read its artifact path from
         // Cargo so custom target directories work too. Its main handles the

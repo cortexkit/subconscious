@@ -881,7 +881,7 @@ uses the following fields (`?` here denotes an optional key):
 | `module.stopped_by_operator` | `state:string`, `enabled:false`, `configured_enabled:true`, `tail:Tail` |
 | `module.crash_loop` | `restart_count:number`, `max_restarts:number\|null`, `restart_window_secs:number`, `lifetime_restarts:number\|null`, `exits:[ExitRecord]`, `tail:Tail` |
 | `module.admission_refused` | `reason:string`, `tail:Tail` |
-| `module.failed`, `module.unresponsive`, `module.starting`, `module.restarting`, `module.draining`, `module.unknown_state` | `state:string`, `tail:Tail` |
+| `module.failed`, `module.unresponsive`, `module.starting`, `module.restarting`, `module.draining`, `module.unknown_state` | `state:string`, `tail:Tail`; `module.restarting` and `module.draining` also have `remedy:string` (the command that helps) and are a `warning` when the module is stuck and nothing else reports it |
 | `module.unhealthy`, `module.degraded` | `state:string`, `health:string`, `last_probe_ms:number`, `detail:string\|null`, `consecutive_failures:number\|null`, `last_action:JSON`, `tail:Tail` |
 | `module.not_serving` | `state:string`, `last_exit:ExitRecord\|null`, `tail:Tail` |
 | `module.not_recognized` | `remedy:string\|null` (the `ck setup` command that installs the module again, null on a computer with development builds), `module_version:string\|null`, `program:string\|null` (the configured program), `program_sha256:string\|null` (that file's hash when the doctor ran), `recorded_sha256:string\|null` (the hash in its placement record) |
@@ -928,6 +928,11 @@ are refused.
 A daemon-observed module failure yields an error finding with ID
 `module.observed_unhealthy`. The summary gives the reason in plain words and
 `evidence.observed` carries the observation, including its reason code and counts.
+`evidence.remedy` is there when the module is stuck and only `ck stack restart`
+helps: it isn't ready and has no process, or its stop takes longer than its own
+limit plus 35 seconds.
+
+Summaries of module findings use the name that people know. The id is in `owner`.
 
 - Stderr tail statuses: `captured`, `incomplete`, `not_captured`, `unknown`,
   `request_failed`, `request_timed_out`. The reason carries the daemon's capture
@@ -1268,6 +1273,15 @@ there are any such parts, `end` also has `installed_with_problems`, an array
 of objects with `component`, `running`, and `sentence`. These parts don't
 change the exit code.
 
+When a part's installation fails and Setup takes its changes back, the part
+ends with `state: "failed"` and the plain sentence in `text`. Setup repeats it
+in a `summary_note`. `end.failed_parts` is present when there are such failures,
+with `component`, `kept` (whether an existing installation of the part was kept),
+and `sentence` for each one. These part failures don't change the exit code.
+If the part was already approved and only its remaining steps fail, it keeps
+its approved program and entry and is reported in `installed_with_problems`
+instead. The log still gives the exact technical cause.
+
 A `summary` can include `unlock_after_restart: true` when the kept Credential
 Vault says it needs its password after the computer restarts. An absent member
 doesn't establish whether the vault will ask. See `resume-open-points` in the
@@ -1377,7 +1391,8 @@ The `components` question is a checklist. Each choice has `component` (the part
 identifier), `installed` (whether the part is installed), `ticked` (the starting
 checkbox state), `locked` (whether the part must stay ticked), `requires` (the
 zero-based indexes of its offered direct dependencies), and `download_bytes`
-(null if installed or the size is unknown). The starting ticks include all
+(null if installed or the size is unknown, 0 if an interrupted run has already
+fetched it). The starting ticks include all
 installed parts and every offered dependency they need, directly or indirectly.
 `selected` is where the cursor starts: the first unlocked row, or 0 when all
 rows are locked. It does not indicate which rows are ticked.
@@ -1715,12 +1730,17 @@ doesn't have the member; treat it as false.
 | `can_stop` | The run is about to make its first change. This line has `can_stop: false`; it is written before the change itself. |
 | `waiting` | A module still accepts work and is finishing steps before restart. `part` identifies the part in the plan; `module_id` identifies the supervised module. `waiting` lists anonymous `{kind, phase?, since_ms}` steps oldest first, `more` counts entries not shown, and `ends_in_ms` is the maximum time left. An empty list means no work can be named. Emitted when the work changes and at least every ten seconds while the wait is observed. |
 | `waiting_over` | The accepting wait for `module_id` ended. Later events show what happens to the part. |
-| `notice` | A sentence to keep visible. One comes when the run first completes an update that stopped between two parts, one after the plan when it first finished or undid the part at which an update was cut off, and one when an earlier run has found that the app's new version can't run on this computer. That version isn't in the plan then. |
+| `notice` | A sentence to keep visible. One comes when the run first completes an update that stopped between two parts, one after the plan when it first finished or undid the part at which an update was cut off, and one when an earlier run has found that the app's new version can't run on this computer. That version isn't in the plan then. After an update that failed or ended `partly`, one names the parts that ran before and are off now, and what helps: a restart of CortexKit, or its check. Its `causes` have a `part_not_running` for each of them, and the `error` that follows has them too, after its own. |
 | `plan`, `end` | Can have `needs_approval` with the rows of [`ck.upgrade/v1`](#ckupgradev1): in `plan` what will be left out, as far as the release list tells, and in `upgrade` of `end` what was. `upgrade` of `end` can also have `not_running`, with the rows described there: modules that didn't run before the update and don't after it. The run is no failure, so `result` stays `updated`. |
 | `part` | `done`, `failed` and `skipped` are final. The `text` of a failed part says which version runs now. The app is `skipped` with `reason: "app_needs_newer_system"` when its new version can't run on this computer. The installed version stays, and the run is no failure. The same is true for `reason: "needs_approval"`: the service wouldn't have started the new version, and `text` says why. If only some programs of a part stay out, the part is `done` and a `notice` names the module. A part whose module doesn't run after the update, as before it, is `done`, too: its new version is installed, `text` says that it isn't running, and a `notice` near the end names it once more. A part that is updated and can't be used yet, because another part that it needs doesn't run, is `done` as well, and a `notice` near the end names both. |
 | `nothing_changed` | New: `reason`, which is `up_to_date`, `not_approved`, `needs_approval` when the service wouldn't have started any of the new files, or `app_needs_newer_system` when the only thing to update was a version of the app that can't run on this computer. A "no" from the person is no error, so there is no `error` line. |
 | `error` | Can have `detail`, as described above. A run from a terminal ends with the code `recovered` when what it put back after a cut-off update was `ck` itself. The `ck` that is there now goes on at once, as a new run. |
 | `end` | New: `at_ms` and `upgrade: {result, app, undo}`. `result` is `updated`, `partly`, `nothing_changed`, `stopped` or `failed`. When stopped, `app` and `undo` are null and the line carries `sentence: "The update was stopped. Nothing was changed."` Otherwise `app` is the new version of the app, `{version, state}` with `waiting` or `placed`, or null. `undo` is `{update_id, available_until_ms}`, or null when there is no backup or when an undo would already be refused, for example because a new version has saved data that the old one can't read. An undo is possible until the new version has run well for a day, so `available_until_ms`, a day after the update, is the earliest end. `upgrade` is null when there was no run or when it was cut off. It can have `settings_protection: {"state": "on"}`, only when this run turned settings protection on. |
+
+The `plan` and `end.upgrade` objects can also carry `still_to_do`, with the
+[rows described below](#ckupgradev1). The plan says what still needs attention
+before the attempt; the end says what is still left. Updating only the Chrome
+extension counts as `updated` even though no program changed.
 
 `at_ms` is wall-clock time, which can jump. Don't compute with it.
 
@@ -2184,6 +2204,7 @@ prints one object to stdout once the command has been accepted:
  needs_approval?:[{module_id:string, name:string, code:string,
                    sentence:string}],
  not_running?:[{module_id:string, name:string, sentence:string}],
+ still_to_do?:[{code:string, module_id:string, name:string, sentence:string}],
  error?:{code:string, sentence:string, plan_digest?:string|null,
          installed?:number, of?:number, run_id?:string}}
 ```
@@ -2223,6 +2244,17 @@ The member is absent when there is no such module, and for `--check` and
 an empty `from` indicates a target that is not installed yet. `module_id` is
 `null` for a target without a supervised module. Check the exit status before
 treating an empty list as meaning there are no updates.
+
+`still_to_do` names additional work that is not required for the update to
+succeed. It is absent when there is none. Its `code` is an open set: show the
+complete `sentence` even for codes you don't recognize. An entry does not
+mean that the update failed and never changes the exit code. For example,
+`chrome_extension` means the extension or its native host still needs
+attention. In a check, `ck upgrade` can do that work, and `updates` is empty
+if no program or app version is waiting. The entry does not announce a new
+version on its own. After an attempt, the sentence says what to do next.
+`still_to_do` is not part of what the plan digest approves. The plan's
+download size still includes the extension archive when needed.
 
 `plan` appears only for `--dry-run`. It is the review of an update for the app.
 `digest` is the check report's `plan_digest`; pass it to
@@ -2303,6 +2335,7 @@ of an installation that has none.
                                  truncated?:true}], earlier_missing?:true},
            changelog_in?:"core"}],
  held:[{id:string, name:string, code:string}],
+ still_to_do?:[{code:string, module_id:string, name:string, sentence:string}],
  app:{installed:string|null, staged:{version:string, sha256:string,
                                      verified_at_ms:number}|null,
       restart_needed:boolean}|null,
@@ -2327,6 +2360,8 @@ and unknown `reason.code`, `finish`, and `held[].code` strings.
 
 `updates` lists planned component replacements, Plexus catalog refreshes and a
 new version of the app to download.
+It is empty when there is only [`still_to_do`](#ckupgradev1), such as a Chrome
+extension that needs repair beside an already-current program.
 `id` is the component label; `name` is its name for people.
 `from` is the installed version of the lowest-label program in the
 component that reports a known version, or null if none does. `to` is the
@@ -2379,7 +2414,7 @@ catalog), not companion removals. The rows exclude display names and release
 notes links. The digest also excludes the list as a whole: from core 0.25.64 on, a
 renewed list with the same versions and files for these rows gives the same
 digest. Before, every release of any part changed it. Also excluded are check time, held entries, app observations,
-and unmanaged entries.
+unmanaged entries, and the optional work in `still_to_do`.
 
 `app.installed` comes from the installer manifest or is null if ck has not
 installed Desktop. `app.staged` is a new version that `ck upgrade` downloaded and
@@ -2506,6 +2541,14 @@ instead of a plan. The preview does not open or confirm a restore. If the lost
 computer is still in the account, the plan has its entry in `lost`, and only
 starting the restore is refused.
 
+The Credential Vault's row in `plan.modules` has an optional
+`warning: {code: "no_recovery_key", sentence: string}`. It appears when the
+backup contains the vault's store but has no recovery entry for it. The
+sentence is the same as in the terminal preview: "This backup has no recovery
+key, so your saved sign-ins and keys can't be brought back, nor chats that ran
+on Model Runner. You sign in again afterwards. Everything else comes back."
+This does not say whether Backup and Restore itself needs a key to open the backup.
+
 Neither `--json` nor `--stream` prompts for a recovery key. If the backup needs
 one, the planning stream stops with the `needs_recovery_key` or
 `recovery_key_wrong` cause and `changed: false`. `--list --json` reports the
@@ -2513,7 +2556,12 @@ refusal on stderr and exits with status 1. Run `ck restore` in a terminal to
 enter the recovery key; it never appears in JSON or stream output.
 
 A running restore has no stream of its own. Whoever shows one reads
-[`restore.watch`](control-plane.md#restore-runs). `ck` keeps a private journal of
+[`restore.watch`](control-plane.md#restore-runs). `ck restore --status [<run>] --json`
+prints one [`restore.status`](control-plane.md#restore-runs) object without `op`.
+Its `run` is the current restore, a summary from `recent` when that is the
+selected restore, or `null` when there is no restore. Giving an unknown restore
+ID reports an error. This command never starts, resumes, or confirms a restore.
+`ck` keeps a private journal of
 its file moves in `restores/<run>.jsonl` under the installation root. It is no
 interface, and no line in it authorizes a step.
 

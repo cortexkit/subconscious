@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.25.73
+
+- On a Mac, Alfonso's page Computer permissions goes on working after somebody has touched Browser and Computer Use in Finder or in System Settings. It said "CortexKit couldn't verify Browser and Computer Use on this Mac" until the part had restarted.
+- On Ubuntu and other Linux systems with GNOME, the CortexKit menu's icon is white. It was black on the black top bar.
+- `ck setup` counts every part in the plan, so the number above the list agrees with the rows below it.
+- On Linux, Setup and `ck auth` work when you became the user with `su` or `sudo`. Setup installed some parts and then said that the Credential Vault couldn't be reached.
+- On a Mac, Alfonso is in the Applications folder, where every other app is. An update moves an Alfonso that is in the Applications folder of your home folder, and your Dock icon stays. If macOS needs an administrator's password for that and you don't have one, Alfonso stays in your home folder.
+- After Setup or an update has installed Alfonso, `ck` says how to open it.
+- When a part has a problem and names it only by its code, `ck health` and `ck doctor` say in words what is wrong. They showed only “Working, with a problem”.
+- With Settings protection on, `ck safety set` and Setup can set the level for the other modules when one refuses it or has a broken settings file. They say which module is left out.
+- When an update fails and a part is still off afterwards, `ck upgrade` and Alfonso now name that part and say what helps, in most cases a restart of CortexKit. Until now you only read that the update failed.
+- `ck doctor` tells you to run `ck stack restart` when a part is stuck and can't start again by itself. For a part that runs but doesn't work, it suggests `ck module restart`. It used to suggest a command that only shows a table.
+- `ck doctor` names every part as you know it, for example Message Bus. The internal name stands in `ck doctor --verbose`.
+- `ck stack stop`, `start` and `restart` say that they wait for your answer on the computer's screen. Over a remote login, or with the screen locked, they seemed to hang.
+- If a part can't be installed, Setup now installs the other parts and tells you which one to try again. It still stops when CortexKit, the Credential Vault, or the Message Bus can't be installed.
+- When Setup was interrupted and you start it again, the size it announces leaves out what is already downloaded.
+- `ck upgrade` now updates the Chrome extension for Browser and Computer Use and registers it with Chrome. It also repairs a missing or outdated extension when the program is already current. If Chrome needs your attention, the rest of the update still finishes.
+- In test builds that offer `ck restore`, the terminal asks for your recovery key as soon as the restore stops for it. You no longer have to run `ck restore --continue` just to answer.
+- The restore preview tells you when a backup can't bring back your saved sign-ins and keys because it has no recovery entry for them.
+- `ck restore --status` shows where a restore is without changing it.
+- When a part has nothing to bring back, the restore says only what still needs your attention.
+
 ## 0.25.72
 
 - Setup leaves an entry in your settings file as it is when it starts CortexKit's own program for a part that is installed. An entry that somebody had written before Setup existed kept every other part from being installed, Alfonso too. Where Setup has to refuse an entry, it names the file and says what to do.

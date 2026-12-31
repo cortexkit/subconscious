@@ -13,7 +13,7 @@ use crate::{
     },
 };
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const EXTENSION_UPGRADE: &str = "run ck upgrade, then ck setup, to refresh the Chrome extension";
 const CHROME_NEVER_OPENED: &str = "A Fonso can't use your own Chrome yet: open Google Chrome once, then run `ck setup cerebellum`.";
@@ -77,6 +77,38 @@ pub(super) fn mac_chrome(program: &std::path::Path, home: &std::path::Path) -> M
     } else {
         MacChrome::NeverOpened
     }
+}
+
+pub(in crate::setup) enum ChromeRegistration {
+    Done,
+    Skipped,
+    NeedsAttention(String),
+}
+
+pub(in crate::setup) fn register_chrome_host(
+    platform: RuntimePlatform,
+    binary_home: &Path,
+    runner: &mut dyn crate::setup::runtime::CommandRunner,
+) -> Result<ChromeRegistration, String> {
+    // On macOS Chrome must make its own directory first. Elsewhere the host
+    // can register in advance, so that a later Chrome install finds it.
+    if platform == RuntimePlatform::Macos {
+        match mac_chrome(Path::new(MAC_CHROME), &super::user_home()?) {
+            MacChrome::Missing => return Ok(ChromeRegistration::Skipped),
+            MacChrome::NeverOpened => {
+                return Ok(ChromeRegistration::NeedsAttention(
+                    CHROME_NEVER_OPENED.into(),
+                ));
+            }
+            MacChrome::Ready => {}
+        }
+    }
+    let host = components::desired_binary_path(binary_home, components::NATIVE_HOST);
+    let result = runner.run(&host.to_string_lossy(), &["--register".into()]);
+    Ok(match registration_problem(&result) {
+        None => ChromeRegistration::Done,
+        Some(sentence) => ChromeRegistration::NeedsAttention(sentence),
+    })
 }
 
 impl SetupBackend {
@@ -311,15 +343,7 @@ impl SetupBackend {
             .paths
             .binary_home
             .join(components::platform_binary("ck-cerebellum"));
-        let installed_digest = program
-            .is_file()
-            .then(|| {
-                components::OWNED_BINARY_KINDS
-                    .iter()
-                    .find_map(|kind| self.inventory.entry_for_path(kind, &program))
-                    .and_then(|row| row.get("archive_sha256").and_then(Value::as_str))
-            })
-            .flatten();
+        let installed_digest = extension::program_digest(&self.inventory, &program);
         let places_program = !observed.partial_installs.contains_key(&component)
             && eligible
                 .operations
@@ -395,33 +419,28 @@ impl SetupBackend {
                 format!("{name} vault grants: {}", vault::report(changed))
             }
             SetupOperation::RegisterCerebellumNativeHost => {
-                // Without Chrome there is nothing to register with on macOS;
-                // the rest of the module installs normally. Elsewhere the host
-                // registers without looking for Chrome, so a Chrome installed
-                // later finds it.
-                let chrome = if self.platform == RuntimePlatform::Macos {
-                    mac_chrome(std::path::Path::new(MAC_CHROME), &super::user_home()?)
-                } else {
-                    MacChrome::Ready
-                };
-                if chrome == MacChrome::Missing {
-                    "Chrome native messaging skipped: Google Chrome not found".into()
-                } else if chrome == MacChrome::NeverOpened {
-                    super::super::presentation::important(CHROME_NEVER_OPENED);
-                    return Ok(());
-                } else {
-                    let host = components::desired_binary_path(
-                        &self.paths.binary_home,
-                        components::NATIVE_HOST,
-                    );
-                    let result = self
-                        .runner
-                        .run(&host.to_string_lossy(), &["--register".into()]);
-                    if let Some(sentence) = registration_problem(&result) {
+                match register_chrome_host(
+                    self.platform,
+                    &self.paths.binary_home,
+                    &mut *self.runner,
+                )? {
+                    ChromeRegistration::NeedsAttention(sentence) => {
                         super::super::presentation::important(sentence);
                         return Ok(());
                     }
-                    "Chrome native messaging: ensured".into()
+                    result => {
+                        let paths = extension::Paths::new(&self.paths.data_dir);
+                        if let Err(error) =
+                            extension::record_refresh(&paths, &mut self.inventory, None)
+                        {
+                            tracing::debug!(%error, "could not clear the Chrome registration note");
+                        }
+                        if matches!(result, ChromeRegistration::Done) {
+                            "Chrome native messaging: ensured".into()
+                        } else {
+                            "Chrome native messaging skipped: Google Chrome not found".into()
+                        }
+                    }
                 }
             }
             SetupOperation::EnsureCerebellumExtension { path, url, sha256 } => {
@@ -437,6 +456,13 @@ impl SetupBackend {
                 );
                 let changed =
                     extension::ensure(&paths, &mut self.inventory, addresses, sha256, checking)?;
+                let program =
+                    components::desired_binary_path(&self.paths.binary_home, "ck-cerebellum");
+                if let Some(digest) =
+                    extension::program_digest(&self.inventory, &program).map(str::to_owned)
+                {
+                    extension::bind_program(&paths, &mut self.inventory, &digest)?;
+                }
                 format!(
                     "Chrome extension at {}: {}. Load this folder in chrome://extensions with Developer mode on{}.",
                     path.display(),

@@ -428,6 +428,61 @@ async fn restore_plan_commits_aside_paths_to_the_confirmed_bytes() {
 }
 
 #[tokio::test]
+async fn restore_preview_warns_only_for_a_vault_store_without_recovery() {
+    const SENTENCE: &str = "This backup has no recovery key, so your saved sign-ins and keys can't be brought back, nor chats that ran on Model Runner. You sign in again afterwards. Everything else comes back.";
+    let mut installed = programs();
+    installed.insert(
+        "claustrum".into(),
+        self::installed("claustrum", json!({"how":"running"})),
+    );
+    for (vault_entries, warned) in [
+        (&[][..], false),
+        (&["claustrum/recovery"][..], false),
+        (&["claustrum/store", "claustrum/recovery"][..], false),
+        (&["claustrum/store"][..], true),
+    ] {
+        let (source, _) = inputs();
+        let mut inventory = inventory_json();
+        inventory["entries"].as_array_mut().unwrap().extend(vault_entries.iter().map(|id| {
+            json!({"id":id, "module":"claustrum", "version":"1.0.0", "download_bytes":1, "disk_bytes":1})
+        }));
+        let inventory = serde_json::from_value(inventory).unwrap();
+        let preview = plan::build(
+            &Computer::new(1000),
+            COMPUTER,
+            source,
+            &inventory,
+            &installed,
+        )
+        .await
+        .unwrap();
+        let text = cli::plan_text(&preview, None);
+        assert_eq!(text.matches(SENTENCE).count(), usize::from(warned));
+        if warned {
+            assert!(text.contains(&format!("  Credential Vault\n    {SENTENCE}")));
+        }
+        let plan: Value = serde_json::from_slice(&preview.canonical_bytes().unwrap()).unwrap();
+        let warnings: Vec<_> = plan["modules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| row.get("warning").map(|warning| (&row["module"], warning)))
+            .collect();
+        if warned {
+            assert_eq!(
+                warnings,
+                [(
+                    &json!("claustrum"),
+                    &json!({"code":"no_recovery_key", "sentence":SENTENCE})
+                )]
+            );
+        } else {
+            assert!(warnings.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
 async fn restore_words_use_readable_sizes_and_singular_counts() {
     let (source, inventory) = inputs();
     let mut preview = plan::build(

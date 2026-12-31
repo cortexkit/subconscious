@@ -326,6 +326,7 @@ async fn look_and_clean(
     }
     let config = subc_daemon::daemon_config::default_config_home().join("cortexkit");
     let mut live = Live {
+        setup_search: false,
         wire: Parts { wire },
         root,
         manifest: &manifest,

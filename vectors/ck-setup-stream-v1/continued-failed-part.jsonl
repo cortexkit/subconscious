@@ -5,10 +5,16 @@
 {"component":"alfonso-desktop","done_bytes":null,"schema":"ck.setup.event/v1","seq":5,"state":"working","text":"downloading","total_bytes":null,"type":"part"}
 {"component":"alfonso-desktop","done_bytes":0,"schema":"ck.setup.event/v1","seq":6,"state":"working","text":"downloading","total_bytes":838,"type":"part"}
 {"component":"alfonso-desktop","done_bytes":0,"schema":"ck.setup.event/v1","seq":7,"state":"working","text":"downloading","total_bytes":838,"type":"part"}
-{"causes":[{"code":"setup_part_failed","group":"other","module":"ck"}],"component":"alfonso-desktop","schema":"ck.setup.event/v1","seq":8,"state":"failed","text":"This part could not be installed. See the log, then try again.","type":"part"}
-{"kind":"text","schema":"ck.setup.event/v1","seq":9,"text":"CortexKit (subconscious): Setup did not reach this part. See the log, then try again.","type":"summary_note"}
-{"kind":"text","schema":"ck.setup.event/v1","seq":10,"text":"Agent Foundational Toolkit (aft): Setup did not reach this part. See the log, then try again.","type":"summary_note"}
-{"kind":"text","schema":"ck.setup.event/v1","seq":11,"text":"Usage Limits (insula): Setup did not reach this part. See the log, then try again.","type":"summary_note"}
-{"kind":"text","schema":"ck.setup.event/v1","seq":12,"text":"Credential Vault (claustrum): Setup did not reach this part. See the log, then try again.","type":"summary_note"}
-{"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":13,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
-{"exit_code":1,"schema":"ck.setup.event/v1","seq":14,"type":"end"}
+{"causes":[{"code":"setup_part_failed","group":"other","module":"ck"}],"component":"alfonso-desktop","schema":"ck.setup.event/v1","seq":8,"state":"failed","text":"Alfonso isn't installed. The download didn't match the release list. Run Setup again to try again.","type":"part"}
+{"component":"core","done_bytes":null,"schema":"ck.setup.event/v1","seq":9,"state":"working","text":"configuring","total_bytes":null,"type":"part"}
+{"component":"core","schema":"ck.setup.event/v1","seq":10,"state":"done","text":"configured","type":"part"}
+{"kind":"recovery_key","schema":"ck.setup.event/v1","seq":11,"text":"Recovery key: not set up yet. In Alfonso, open Sign-ins & keys to make one, or to use the one from your other computer.","type":"summary_note"}
+{"component":"aft","done_bytes":null,"schema":"ck.setup.event/v1","seq":12,"state":"working","text":"checking","total_bytes":null,"type":"part"}
+{"component":"insula","done_bytes":null,"schema":"ck.setup.event/v1","seq":13,"state":"working","text":"checking","total_bytes":null,"type":"part"}
+{"component":"claustrum","done_bytes":null,"schema":"ck.setup.event/v1","seq":14,"state":"working","text":"checking","total_bytes":null,"type":"part"}
+{"component":"aft","schema":"ck.setup.event/v1","seq":15,"state":"done","text":"already current","type":"part"}
+{"component":"insula","schema":"ck.setup.event/v1","seq":16,"state":"done","text":"already current","type":"part"}
+{"component":"claustrum","schema":"ck.setup.event/v1","seq":17,"state":"done","text":"already current","type":"part"}
+{"kind":"text","schema":"ck.setup.event/v1","seq":18,"text":"Alfonso isn't installed. The download didn't match the release list. Run Setup again to try again.","type":"summary_note"}
+{"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":19,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
+{"exit_code":0,"failed_parts":[{"component":"alfonso-desktop","kept":false,"sentence":"Alfonso isn't installed. The download didn't match the release list. Run Setup again to try again."}],"schema":"ck.setup.event/v1","seq":20,"type":"end"}

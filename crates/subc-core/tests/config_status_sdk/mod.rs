@@ -636,6 +636,141 @@ pub async fn alternate_user_file() {
     );
 }
 
+pub async fn stamped_safety_set(broken_file: bool) {
+    let mut rig = Rig::new();
+    rig.config("rust");
+    fs::write(rig.dir.join("safety-fixture"), b"").unwrap();
+    let config_file = rig.dir.join("config/cortexkit/subc.jsonc");
+    let mut config: Value = serde_json::from_slice(&fs::read(&config_file).unwrap()).unwrap();
+    config["modules"].as_object_mut().unwrap().remove("legacy");
+    let counter = &mut config["modules"]["counter"];
+    counter["registration_channel"] = json!(true);
+    counter["env"]["CONFIG_SDK_DIRECT"] = json!("1");
+    let mut refused = counter.clone();
+    refused["env"]["CONFIG_SDK_MODULE_ID"] = json!("relay");
+    let mut registry = counter.clone();
+    registry["env"]["CONFIG_SDK_MODULE_ID"] = json!("entorhinal");
+    config["modules"]["relay"] = refused;
+    config["modules"]["entorhinal"] = registry;
+    fs::write(config_file, serde_json::to_vec(&config).unwrap()).unwrap();
+    let refused_file = rig.dir.join("config/cortexkit/relay.jsonc");
+    fs::write(&refused_file, b"{\"count\":7}").unwrap();
+    let approve = rig.dir.join("approve-safety");
+    fs::write(&approve, b"").unwrap();
+    fs::write(
+        rig.dir.join("operator"),
+        format!("approve when {}\n", approve.display()).repeat(64),
+    )
+    .unwrap();
+    let daemon = PathBuf::from(std::env::var_os("CONFIG_SDK_DEV_DAEMON").unwrap());
+    rig.start(&daemon, true, true).await;
+    let both_at = |state: &str| {
+        ["counter", "relay"].iter().all(|module| {
+            rig.events()
+                .iter()
+                .any(|row| row["module"] == *module && row["state"] == state && row["count"] == 7)
+        })
+    };
+    wait_for(|| both_at("unstamped")).await;
+    wait_for(|| rig.dir.join("registry-ready").exists()).await;
+    let mut desktop = rig.client().await;
+    apply(&mut desktop, "config.stamp").await;
+    wait_for(|| both_at("active")).await;
+
+    let refused_bytes = if broken_file {
+        fs::write(&refused_file, b"{").unwrap();
+        b"{".as_slice()
+    } else {
+        fs::write(rig.dir.join("refuse-relay"), b"").unwrap();
+        b"{\"count\":7}".as_slice()
+    };
+
+    let preview = rpc(
+        &mut desktop,
+        json!({"op":"config.plan_level_all","level":"locked"}),
+    )
+    .await;
+    let set = || {
+        let mut command = rig.command(std::env::var_os("CONFIG_SDK_CK").expect("build ck first"));
+        command.args(["safety", "set", "locked", "--json"]);
+        command
+    };
+    let prompts = || {
+        fs::read_to_string(rig.dir.join("operator-events"))
+            .unwrap_or_default()
+            .matches("prompt_shown")
+            .count()
+    };
+    let before = prompts();
+    fs::remove_file(&approve).unwrap();
+    let mut command = tokio::process::Command::from(set());
+    command.kill_on_drop(true);
+    let output = command.output();
+    tokio::pin!(output);
+    let mut pending = None;
+    let output = tokio::select! {
+        result = &mut output => result.unwrap(),
+        () = wait_for(|| prompts() > before) => {
+            // Both callers planned the same batch. Check the refused digest
+            // before approval, when a new generation can't hide a missed discard.
+            let refused = preview["plans"].as_array().unwrap().iter()
+                .find(|plan| plan["refusals"].is_array()).unwrap();
+            pending = Some(rpc(
+                &mut desktop,
+                json!({"op":"config.plan_get","digest":refused["digest"]}),
+            ).await);
+            fs::write(&approve, b"").unwrap();
+            output.await.unwrap()
+        }
+    };
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(text.contains("Safety level: Locked (applied)"), "{text}");
+    assert!(text.contains("isn't included:"), "{text}");
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["safety_level"], "locked");
+    assert_eq!(json["safety_level_changed"], true);
+    assert_eq!(json["safety_level_left_out"].as_array().unwrap().len(), 1);
+    assert_eq!(json["safety_level_left_out"][0]["module_id"], "relay");
+
+    let plans = preview["plans"].as_array().expect("level plans");
+    assert_eq!(plans.len(), 2, "{preview}");
+    let accepted = plans.iter().find(|p| p.get("refusals").is_none()).unwrap();
+    let refused = plans.iter().find(|p| p["refusals"].is_array()).unwrap();
+    assert_eq!(refused["refusals"][0]["module_id"], "relay");
+    assert_eq!(refused["plan"]["changeset"]["fields"], json!([]));
+    let fields = accepted["plan"]["changeset"]["fields"].as_array().unwrap();
+    assert!(fields.iter().any(|field| field["module_id"] == "counter"));
+    assert!(fields.iter().any(|field| field["module_id"] == "daemon"));
+    assert!(fields.iter().all(|field| field["module_id"] != "relay"));
+    assert_eq!(fs::read(&refused_file).unwrap(), refused_bytes);
+    assert_eq!(rig.event("active", 8).await["module"], "counter");
+
+    let pending = pending.expect("expected one approval for the applicable plan");
+    assert_eq!(pending["code"], "unknown_plan", "{pending}");
+    assert_eq!(prompts(), before + 1);
+    let reviews = rig.events();
+    let reviews_of = |module: &str| {
+        reviews
+            .iter()
+            .filter(|row| row["module"] == module && row["state"] == "review" && row["count"] == 8)
+            .count()
+    };
+    // The preview and the safety set command each ask a surviving reviewer only once.
+    assert_eq!(reviews_of("counter"), 2);
+    assert_eq!(reviews_of("relay"), if broken_file { 0 } else { 2 });
+
+    // Once the other modules match and have saved the level, there is nothing
+    // left to apply. The only module that would change still refuses.
+    let output = set().output().unwrap();
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert!(text.contains("Safety level Locked: failed"), "{text}");
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["safety_level_reason"], "failed");
+    assert_eq!(json["safety_level_changed"], false);
+}
+
 async fn acceptance(language: &str) {
     let mut rig = Rig::new();
     rig.config(language);

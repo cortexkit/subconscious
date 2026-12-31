@@ -14,4 +14,4 @@
 {"component":"insula","schema":"ck.setup.event/v1","seq":14,"state":"done","text":"already current","type":"part"}
 {"component":"claustrum","schema":"ck.setup.event/v1","seq":15,"state":"done","text":"already current","type":"part"}
 {"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":16,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
-{"exit_code":0,"installed_app":{"app":"alfonso-desktop","index_pair_sha256":"a9e9429fc7ebccfe3c7deb2ad4685d620ae7c1f34be2bd1f16964b47fb9b2dd9","version":"1.2.3"},"schema":"ck.setup.event/v1","seq":17,"type":"end"}
+{"exit_code":0,"installed_app":{"app":"alfonso-desktop","index_pair_sha256":"aa56993d67780e8d05f103c7672b4c4c5e6cb12bc2dab9e0ddae5597b88fbd03","version":"1.2.3"},"schema":"ck.setup.event/v1","seq":17,"type":"end"}

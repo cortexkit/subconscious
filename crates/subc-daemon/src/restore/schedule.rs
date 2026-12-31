@@ -112,8 +112,10 @@ impl Records {
             }
             if matches!(phase, Phase::Check | Phase::Place) {
                 step.document_sha256 = part.document.clone();
-                // The check looks at the undo folder as well: a program compares the folder
-                // named in `restore.json` with this step's, and measures the room on its disk.
+            }
+            if step.folder.is_some() {
+                // Each of these steps gets an empty undo folder: a program compares the folder
+                // named in `restore.json` with the step's, and measures the room on its disk.
                 let (identity, removed) =
                     folders.new_undo(&module, run.openings + 1, part.undo_identity.as_deref())?;
                 part.undo_identity = Some(identity.clone());

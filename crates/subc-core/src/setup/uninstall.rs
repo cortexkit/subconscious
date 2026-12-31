@@ -476,6 +476,8 @@ pub fn uninstall<R: CommandRunner>(
 
     remove_desktop_launchers(inventory, &mut report)?;
     super::apply::app_offer::forget_all(inventory);
+    #[cfg(target_os = "macos")]
+    super::desktop::forget_decline(inventory);
     super::apply::joining::forget(inventory);
 
     // A changed program keeps its inventory record. A removed bundle is reported
@@ -504,7 +506,7 @@ pub(super) fn remove_desktop(
     runner: &mut impl CommandRunner,
     report: &mut UninstallReport,
 ) -> Result<(), String> {
-    let app = super::desktop::Place::from_env()?.app;
+    let app = super::desktop::Place::installed(inventory)?.app;
     let app_was_owned = super::components::OWNED_BINARY_KINDS
         .iter()
         .any(|kind| inventory.owns_path(kind, &app));
@@ -544,9 +546,9 @@ fn remove_desktop_launchers(
         remove_owned_path(super::desktop::LAUNCHER_KIND, &path, inventory, report)?;
         #[cfg(not(target_os = "macos"))]
         if !inventory.owns_path(super::desktop::LAUNCHER_KIND, &path) {
-            report
-                .removed
-                .extend(super::desktop::Place::from_env()?.remove_menu_icon(&path, inventory)?);
+            report.removed.extend(
+                super::desktop::Place::installed(inventory)?.remove_menu_icon(&path, inventory)?,
+            );
         }
     }
     Ok(())

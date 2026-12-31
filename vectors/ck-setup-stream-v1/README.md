@@ -22,9 +22,9 @@ as the small downloader.
 | `search-unavailable.jsonl` | Add a computer, defer joining to the app, and acknowledge that local models are unavailable. |
 | `first-install-app-alfonso.jsonl` | The setup that a first install hands over to the installed `ck` places the Alfonso app and names it in the last line. |
 | `first-install-app.jsonl` | The same from a `ck` before 0.25.20, which called the part "Alfonso Desktop". It is kept as released and isn't recorded again. |
-| `continued-first-install.jsonl` | Setup continues a first install that stopped before the Alfonso app, and names the app in the last line. |
+| `continued-first-install.jsonl` | After a failed Alfonso download, Setup retries the missing app and names it in the last line. |
 | `continued-app-in-place.jsonl` | Setup continues with every part in place already; the last line still names the app. |
-| `continued-failed-part.jsonl` | A part fails in a continued first install. `start` and `summary` name the log with the exact cause. |
+| `continued-failed-part.jsonl` | Alfonso cannot be installed in a continued first install, but the rest of Setup goes on. `start` and `summary` name the log with the exact cause. |
 | `bootstrap-setup-running.jsonl` | Another installer holds the install lock; trying again may succeed. |
 | `bootstrap-setup-unavailable.jsonl` | The install folder has files that setup doesn't know, so it changes nothing. |
 | `bootstrap-download-progress.jsonl` | The small downloader says how far it is. The download breaks off once and starts at zero again. Then the downloaded `ck` begins its own stream with `start`. |
@@ -40,7 +40,7 @@ as the small downloader.
 | `declined.jsonl` | Cancel the proposed install. |
 | `leave-question.jsonl` | Dismiss confirmation with a null choice. |
 | `could-not-continue.jsonl` | The release index is unreachable; setup tells the reader to see the log and try again. |
-| `failed-part.jsonl` | An asset fails verification; the stream gives a plain explanation. |
+| `failed-part.jsonl` | An asset fails verification; the stream explains why the part isn't installed and `end.failed_parts` names it. Setup exits 0. |
 | `stopped.jsonl` | Interrupt setup during an asset download. |
 | `bad-command.jsonl` | Refuse malformed and out-of-state input without closing the question. |
 | `macos-too-old.jsonl` | This Mac's macOS is older than CortexKit supports. Nothing is downloaded or changed. `--bootstrap-desktop` writes the same three lines. |
@@ -75,6 +75,7 @@ as the small downloader.
 | `operator-prompt-alone-nothing-missing.jsonl` | The same on a computer where nothing is missing, as always on macOS. The row's action is `keep`, and no question follows. |
 | `protection-on.jsonl` | The end of a complete setup turned settings protection on. `summary` has the optional member `settings_protection` with `state` `on`. |
 | `protection-part-down.jsonl` | A kept part isn't running, but settings protection turns on. The part is `done` with `running: false` and a `sentence`, which also appears in the final notes and `end.installed_with_problems`. Setup exits 0. |
+| `protection-missing-part.jsonl` | One download fails and another part installs. Settings protection turns on despite the missing part, and `end.failed_parts` names it. |
 | `protection-not-standard.jsonl` | It stays off, because something here isn't as CortexKit sets it up. `reason` holds at most two finished sentences for the person. |
 | `protection-nobody-to-ask.jsonl` | It stays off, because nobody can be asked on this computer yet. |
 | `dry-run.jsonl` | Show the plan without asking questions or applying changes. |

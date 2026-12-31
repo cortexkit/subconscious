@@ -21,6 +21,15 @@ pub(super) const SEE_WHY: &str = "Run ck doctor to see why and what you can do."
 const NOT_RUNNING: &str = "isn't running, as before the update";
 const NOT_WORKING: &str = "isn't working properly, as before the update";
 
+/// The name of a module in what an update says about it.
+pub(super) fn part_name(module: &str) -> &str {
+    if module == local_mcp::MODULE {
+        local_mcp::DISPLAY_NAME
+    } else {
+        Component::module_name(None, module)
+    }
+}
+
 /// A module that doesn't run after the update, as before it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct StillDown {
@@ -41,11 +50,7 @@ impl StillDown {
 
     pub(super) fn with_health(module: &str, process_runs: bool, health: Option<&Causes>) -> Self {
         use crate::causes::{self, setup as words};
-        let name = if module == local_mcp::MODULE {
-            local_mcp::DISPLAY_NAME
-        } else {
-            Component::module_name(None, module)
-        };
+        let name = part_name(module);
         let trouble = if process_runs {
             "isn't working properly"
         } else {

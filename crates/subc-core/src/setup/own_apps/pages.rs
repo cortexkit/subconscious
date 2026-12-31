@@ -62,8 +62,14 @@ pub trait Presentation {
     fn terminal(&self) -> bool;
     fn can_ask(&self) -> bool;
     async fn ask(&self, question: Question) -> Option<Vec<usize>>;
+    async fn ask_move(&self, question: Question, _apps: &[&str]) -> Option<Vec<usize>> {
+        self.ask(question).await
+    }
     async fn search_key(&self, _environment: &str) -> Option<SearchKey> {
         None
+    }
+    fn show_chat_report(&self) -> bool {
+        false
     }
     fn event(&self, event: Event);
 }
@@ -143,23 +149,26 @@ impl<P: Presentation> Interaction for Pages<'_, P> {
             );
             let answer = self
                 .ui
-                .ask(Question {
-                    kind: "connect_move",
-                    title: "Move to the new plugin",
-                    body,
-                    choices: vec![Choice::label("Continue"), Choice::label("Not now")],
-                    select_many: false,
-                })
+                .ask_move(
+                    Question {
+                        kind: "connect_move",
+                        title: "Move to the new plugin",
+                        body,
+                        choices: vec![Choice::label("Continue"), Choice::label("Not now")],
+                        select_many: false,
+                    },
+                    &apps.iter().map(|app| app_name(app.app)).collect::<Vec<_>>(),
+                )
                 .await;
             if answer.as_deref() != Some(&[0]) {
                 return Err(declined());
             }
         }
-        if !survey.small_model {
-            return Ok(Search::Keep);
-        }
         if let Some(choice) = choice {
             return Ok(choice);
+        }
+        if !survey.small_model {
+            return Ok(Search::Keep);
         }
         let Some(size) = survey.engine_size else {
             return Ok(Search::SmallModel);

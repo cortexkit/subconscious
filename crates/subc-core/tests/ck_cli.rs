@@ -2490,6 +2490,8 @@ impl SetupFixture {
     }
 
     fn command_from(&self, mut command: Command, index: &SignedIndex, args: &[&str]) -> Command {
+        #[cfg(target_os = "macos")]
+        fs::create_dir_all(self.home.join("Applications")).unwrap();
         let path = std::env::join_paths(std::iter::once(self.tools.clone()).chain(
             std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
         ))
@@ -2497,6 +2499,7 @@ impl SetupFixture {
         command
             .args(args)
             .env("HOME", &self.home)
+            .env("CK_TEST_MACOS_APPLICATIONS", self.home.join("Applications"))
             .env("USERPROFILE", &self.home)
             .env("LOCALAPPDATA", &self.data_home)
             .env("APPDATA", self.home.join("AppData").join("Roaming"))
@@ -6052,9 +6055,9 @@ fn fresh_setup_installs_runner_without_agent_connection_instructions() {
     // test binaries were built, so only the shape of the sentence is pinned.
     let install_line = stdout
         .lines()
-        .find(|line| line.starts_with("This installs CortexKit Stack (1 module, download about "))
+        .find(|line| line.starts_with("This installs CortexKit: 3 parts, about "))
         .unwrap_or_else(|| panic!("no install summary line in:\n{stdout}"));
-    assert!(install_line.ends_with(" MB)."), "{install_line}");
+    assert!(install_line.ends_with(" MB to download."), "{install_line}");
     assert!(
         stdout.contains("Done. 2 of 3 parts are installed and healthy."),
         "{stdout}"
@@ -6507,12 +6510,15 @@ impl UpgradeFixture {
     }
 
     fn command(&self, index: &SignedIndex, args: &[&str]) -> Command {
+        #[cfg(target_os = "macos")]
+        fs::create_dir_all(self.home.join("Applications")).unwrap();
         let mut command = ck_command();
         command
             .args(args)
             .arg("--subc")
             .arg(&self.connection_file)
             .env("HOME", &self.home)
+            .env("CK_TEST_MACOS_APPLICATIONS", self.home.join("Applications"))
             .env("USERPROFILE", &self.home)
             .env("LOCALAPPDATA", self.home.join(".local/share"))
             .env("XDG_DATA_HOME", self.home.join(".local/share"))
@@ -8540,6 +8546,40 @@ fn path_only_domain_is_discovered_and_dispatched() {
         .expect("dispatch a domain found only on PATH");
     assert_exit(&dispatched, 0);
     assert_eq!(text(&dispatched.stdout).trim(), "dispatched-from-PATH");
+}
+
+/// `su - name` and `sudo -u name` don't set XDG_RUNTIME_DIR. `ck` finds the service
+/// without it, but `ck-auth` told Setup that the running vault couldn't be reached.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_that_ck_starts_finds_the_accounts_runtime_folder() {
+    let temp = TempDir::new("ck-runtime-folder");
+    let (home, folder) = (temp.path().join("home"), temp.path().join("run"));
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    write_domain_program(
+        &temp.path().join("data/cortexkit/bin"),
+        "ck-where",
+        "if [ \"$1\" = \"--ck-domain\" ]; then echo where; exit 0; fi\necho \"at:$XDG_RUNTIME_DIR\"",
+    );
+    let asked = |set: Option<&str>| {
+        let mut command = ck_command();
+        command
+            .args(["where", "now"])
+            .env("HOME", &home)
+            .env("XDG_DATA_HOME", temp.path().join("data"))
+            .env("CK_TEST_RUNTIME_FOLDER", &folder)
+            .env_remove("XDG_RUNTIME_DIR");
+        if let Some(set) = set {
+            command.env("XDG_RUNTIME_DIR", set);
+        }
+        let output = command.output().unwrap();
+        assert_exit(&output, 0);
+        text(&output.stdout).trim().to_owned()
+    };
+    assert_eq!(asked(None), format!("at:{}", folder.display()));
+    assert_eq!(asked(Some("")), format!("at:{}", folder.display()));
+    assert_eq!(asked(Some("/set/by/login")), "at:/set/by/login");
 }
 
 #[cfg(unix)]

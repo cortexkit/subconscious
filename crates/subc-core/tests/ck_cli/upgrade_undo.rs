@@ -420,6 +420,73 @@ pub(super) fn release_with_app(app: bool) -> SignedIndex {
     })
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_undo_leaves_the_app_where_the_upgrade_put_it() {
+    use std::os::unix::fs::MetadataExt;
+    for moves in [true, false] {
+        let (fixture, root, legacy_main, _) = installation_with_app();
+        let legacy = legacy_main.ancestors().nth(3).unwrap();
+        let folder = fixture
+            ._root
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("Applications");
+        fs::create_dir_all(&folder).unwrap();
+        let system = folder.join("Alfonso.app");
+        let system_main = system.join(setup_desktop_app::programs()[0]);
+        let manifest = root.join("installer-manifest.json");
+        let mut receipt: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        // A later upgrade starts with both the app and its receipt already at
+        // the system location.
+        if !moves {
+            fs::rename(legacy, &system).unwrap();
+            receipt["mutations"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row["path"] == json!(legacy_main))
+                .unwrap()["path"] = json!(system_main);
+            fs::write(&manifest, subc_jsonc::to_string_pretty_sorted(&receipt)).unwrap();
+        }
+        let old_inode = fs::metadata(if moves { legacy } else { &system })
+            .unwrap()
+            .ino();
+        let release = release_with_app(true);
+        let run = |args: &[&str]| {
+            command(&fixture, &release, args)
+                .env("CK_TEST_MACOS_APPLICATIONS", &folder)
+                .env(
+                    "CK_TEST_MACOS_APP_REQUIREMENT",
+                    "identifier \"io.cortexkit.alfonso.desktop\"",
+                )
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap()
+        };
+        assert_exit(&run(&["upgrade", "--backup"]), 0);
+        assert!(!legacy.exists());
+        assert_eq!(fs::metadata(&system).unwrap().ino(), old_inode);
+        assert_ne!(fs::read(&system_main).unwrap(), b"the installed app");
+        let updated = fs::read(&system_main).unwrap();
+        assert_exit(&run(&["upgrade", "--undo"]), 0);
+        // As on every system, an undo leaves the installed app alone.
+        assert_eq!(fs::read(&system_main).unwrap(), updated);
+        assert_eq!(fs::metadata(&system).unwrap().ino(), old_inode);
+        assert!(!legacy_main.exists());
+        let document: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        let owned: Vec<_> = document["mutations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["component"] == setup_desktop_app::APP)
+            .map(|row| row["path"].clone())
+            .collect();
+        assert_eq!(owned, [json!(system_main)]);
+    }
+}
+
 fn undo_with_app(app_in_the_same_update: bool, place_app: bool) {
     let (fixture, root, main, lock) = installation_with_app();
     let companion = root.join("bin").join(platform_binary(COMPANION));

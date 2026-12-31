@@ -474,10 +474,13 @@ begin, a resume and an undo, after a restart of the service, and again when a
 worker ended without finishing. Three workers in a row that finish no step stop
 the run with `continue_no_progress`.
 
-Check `restore.status` before continuing. If the run's causes include
-`needs_recovery_key` or `recovery_key_wrong`, `ck restore --continue <run>` asks
-for the key in a terminal before calling `restore.resume`. The worker may need
-it on its first step. If the key isn't supplied, `ck` does not resume the run.
+Check `restore.status` before continuing, or use `ck restore --status [<run>]`
+to see the restore from a terminal. If the run can continue and its causes
+include `needs_recovery_key` or `recovery_key_wrong`, `ck restore --continue <run>`
+asks for the key in a terminal before calling `restore.resume`. The worker may
+need it on its first step. A terminal following a new or continued restore also
+asks when the restore stops for the key. If the key isn't supplied, `ck` does
+not resume the run.
 
 | Call | Who | What |
 |---|---|---|
@@ -825,6 +828,11 @@ older daemons omit it, as do rows for modules without a configured entry.
 | Restarting or draining to replace | `restarting` until the replacement publishes its registration. |
 | Draining for stop, disable, or shutdown | `running` while registered, then `stopped` or `disabled`. |
 | Stopped, Disabled, Failed | `running` if a registration is still published (for example, from a manually launched module); otherwise `stopped`, `disabled`, or `failed`, respectively. |
+
+When a module doesn't end within its drain limit, the daemon kills it and waits
+until its process has ended, without a limit, because it owns that process. The
+module stays `draining` all that time. The daemon logs a warning once a minute
+with `module_id`, `pid` and `waited_secs`.
 
 During a restart the installed entry stays in the catalog; it is not removed
 and re-added. An overlapping swap reads `restarting` while the replacement is
@@ -2479,13 +2487,22 @@ the complete plan and active settings before applying it.
 `config.plan_level` returns `plans`, a list of the same view shape as
 `config.plan`. It plans only entries that set the requested level and either
 do not match it or carry `file_error`. With no edits or refusals,
-`plans` is empty. A stamped store gets one plan over all touched user files,
-committed as one generation. An unstamped store gets one plan per touched
-file, in entry order. The batch is registered all at once or not at all;
-`config_busy` leaves existing plans pending. A touched invalid file or an
-unapproved edit in a touched file causes a refusal, except that an invalid
-approved `daemon` layer can be replaced as a whole. An unrelated hand edit
-remains pending. If a touched file changes after planning, apply stops with
+`plans` is empty. A stamped store gets one plan for the changes, committed as
+one generation. If a module refuses review or its touched file causes a
+refusal, the service leaves that module out of the changes. A stamped batch
+has at most one entry with refusals. Identify the refusal-only entry by its
+`refusals` member and empty `plan.changeset.fields`, not by its position.
+A refusal of the `daemon` settings or one not tied to a module still refuses
+the whole plan. After applying, read `config.safety_levels`. If `nearest` names
+the applied level, `differs` lists what still differs. Otherwise, check
+`matched_levels` on the entries that set the applied level.
+An unstamped store gets one plan per touched file, in entry order.
+
+The batch is registered all at once or not at all. `config_busy` leaves
+existing plans pending. A touched invalid file or an unapproved edit in a
+touched file causes a refusal, except that an invalid approved `daemon` layer
+can be replaced as a whole. An unrelated hand edit remains pending. If a
+touched file changes after planning, apply stops with
 `config_changed_since_review`.
 
 Use `{"op":"config.plan_level_all","level":"careful"}` when someone chooses a
@@ -3510,7 +3527,10 @@ wrong password on Linux, or
 `"backoff"` and `detail.retry_after_ms` after three declines in ten minutes for
 the same caller. Only `person` counts as a decline. Every operation that asks
 the person shares this count, and each of its `backoff` refusals has
-`detail.retry_after_ms`. `operator_presence_unavailable` carries an open
+`detail.retry_after_ms`. A question of a module (`operator.confirm`) follows a
+second rule instead: after each `person` answer, that module can't ask for the
+same principal for 30 seconds. Both end in the same `backoff` refusal, and
+nobody was asked. `operator_presence_unavailable` carries an open
 `detail.reason`, for example `no_presence`, `provider_error`, `queue_full`,
 `provider_stuck`, `unsupported_platform`,
 [`account_without_password`](#account-without-password), or `timeout`. Treat errors and unknown

@@ -1,0 +1,36 @@
+ ◆ CortexKit setup                                                                                                      
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+  This installs CortexKit: 10 parts, about 80 MB to download.                                                           
+                                                                                                                        
+  ✓ CortexKit                   installed                                                                               
+  ✓ Credential Vault            installed                                                                               
+  ✓ CortexKit account           installed                                                                               
+  ✓ Code Tools                  installed                                                                               
+  ✓ Context and Memory Manager  installed                                                                               
+  ✓ Third-Party Harnesses       installed                                                                               
+  ✓ AI Model Routing            installed                                                                               
+  ✓ Fonsos and Projects         installed                                                                               
+  ✓ Service Connections         installed                                                                               
+  ✓ Model Catalog               installed                                                                               
+                                                                                                                        
+  ╭─ Move to the new plugin ─────────────────────────────────────────────────────────────────────────────────────────╮  
+  │                                                                                                                  │  
+  │  /home/lee/code/.pi/settings.json, line 6, also loads an old CortexKit plugin. `ck` doesn't change files in a    │  
+  │  project. Remove the line, or chats in this project have both.                                                   │  
+  │                                                                                                                  │  
+  │  ❯ Continue                                                                                                      │  
+  │                                                                                                                  │  
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  choose    ⏎  select                                                                                               

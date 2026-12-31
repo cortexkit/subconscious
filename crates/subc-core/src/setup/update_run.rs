@@ -347,6 +347,7 @@ impl UpdateRun {
     pub fn plan(&self, preview: &UpgradePreview) {
         let mut plan = json!({"parts": preview.rows(), "total_download_bytes": preview.total_download_bytes()});
         name_waiting(&mut plan, &preview.needs_approval);
+        super::upgrade_chrome::name_pending(&mut plan, &preview.still_to_do);
         self.write("plan", plan);
     }
 
@@ -516,6 +517,7 @@ impl UpdateRun {
             "result": outcome.result, "app": outcome.app, "undo": outcome.undo,
         });
         name_waiting(&mut upgrade, &outcome.needs_approval);
+        super::upgrade_chrome::name_pending(&mut upgrade, &outcome.still_to_do);
         if !outcome.not_running.is_empty() {
             upgrade["not_running"] = json!(outcome.not_running);
         }

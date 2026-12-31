@@ -29,7 +29,7 @@ use subc_presence::{LocalAuthenticationFailure, Outcome};
 use crate::machine::Held;
 use crate::setup::{
     self,
-    install_lock::{self, open_lock_file, read_regular, write_holder, InstallLock},
+    install_lock::{self, open_lock_file, read_regular, write_holder, InstallHold, InstallLock},
     runtime::{
         self, login_start, CommandRunner, RuntimePaths, RuntimePlatform, SystemCommandRunner,
     },
@@ -307,11 +307,29 @@ impl Stack {
     /// It waits like every other command, because the service's own
     /// `ck upgrade --clean-up` can hold the install lock for a moment.
     pub fn lock(&self, command: &str) -> Result<LockedStack<'_>, String> {
-        let installer = InstallLock::acquire_within(
+        let lock = InstallLock::acquire_within(
             &self.root.join("installer-manifest.json"),
             command,
             install_lock::WAIT,
         )?;
+        self.lock_stack(command, InstallerGuard::Exclusive { _lock: lock })
+    }
+
+    pub(crate) fn lock_for_upgrade_undo(&self) -> Result<LockedStack<'_>, String> {
+        let command = "ck upgrade --undo";
+        let hold = InstallHold::take(
+            &self.root.join("installer-manifest.json"),
+            command,
+            install_lock::WAIT,
+        )?;
+        self.lock_stack(command, InstallerGuard::SharedWithUndo { _hold: hold })
+    }
+
+    fn lock_stack(
+        &self,
+        command: &str,
+        installer: InstallerGuard,
+    ) -> Result<LockedStack<'_>, String> {
         let path = self.root.join("stack.lock");
         let note = self.root.join("stack.lock.holder");
         let file = open_lock_file(&path)?;
@@ -402,8 +420,32 @@ trait Presence {
 struct SystemPresence;
 impl Presence for SystemPresence {
     fn prompt(&mut self, text: &str) -> Outcome {
-        subc_presence::prompt(text, Box::new(|_| {}))
+        while_waiting(
+            UNANSWERED_AFTER,
+            |line| eprintln!("{line}"),
+            || subc_presence::prompt(text, Box::new(|_| {})),
+        )
     }
+}
+
+/// The question is a window on this computer's screen. Over a remote login, or with
+/// the screen locked, nobody sees it, and the command seems to hang.
+const WAITS_ON_THE_SCREEN: &str = "Waiting for your answer. This computer asks on its own screen whether it's you. If the screen is locked, unlock it first.";
+const UNANSWERED_AFTER: Duration = Duration::from_secs(5);
+
+/// Runs `ask` and says once that it waits when it takes longer than `after`.
+fn while_waiting<T>(after: Duration, say: impl FnOnce(&str) + Send, ask: impl FnOnce() -> T) -> T {
+    std::thread::scope(|scope| {
+        let (answered, unanswered) = std::sync::mpsc::channel::<()>();
+        scope.spawn(move || {
+            if unanswered.recv_timeout(after) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                say(WAITS_ON_THE_SCREEN);
+            }
+        });
+        let answer = ask();
+        drop(answered);
+        answer
+    })
 }
 
 fn confirm_with(text: &str, presence: &mut impl Presence) -> Result<(), Outcome> {
@@ -494,8 +536,14 @@ impl Drop for StackHold {
 pub struct LockedStack<'a> {
     stack: &'a Stack,
     _stack: StackHold,
-    _installer: InstallLock,
+    _installer: InstallerGuard,
     command: String,
+}
+
+enum InstallerGuard {
+    Exclusive { _lock: InstallLock },
+    // Undo writes the Chrome receipt while the install lock is still held.
+    SharedWithUndo { _hold: InstallHold },
 }
 
 impl LockedStack<'_> {

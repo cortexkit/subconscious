@@ -13,6 +13,7 @@ control operations.
 | `ck-service-not-installed-by-setup.json` | The signed list would replace the hand-built service. The check refuses before fetching any archives, with `retry: false`. |
 | `ck-held.json` | Basal is wholly held. Claustrum has both an update row and a held entry. |
 | `ck-current.json` | The installation, including Desktop, is current. No rows, but a digest is present. |
+| `ck-chrome-extension-pending.json` | Cerebellum's program is current, but the Chrome extension is missing. `updates` is empty and `still_to_do` names the extension. |
 | `ck-app-update.json` | A new version of the desktop app is listed. Its row finishes with `app_restart`. |
 | `ck-app-waiting.json` | That version was downloaded and waits until the app is closed: `app.staged`, `app.restart_needed` and `app_placement`. The app has no row any more. |
 | `ck-app-waiting-app_running.json` | The same while the app is open: `app_placement.reason` is `app_running`. |

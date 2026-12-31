@@ -2787,3 +2787,24 @@ fn a_named_port_that_another_program_has_is_the_reason_the_service_is_stopped() 
         "Stopped. It starts at the next sign-in."
     );
 }
+
+#[test]
+fn a_question_nobody_answers_says_that_it_waits_on_the_screen() {
+    let (said, lines) = std::sync::mpsc::channel();
+    let say = |line: &str| said.send(line.to_owned()).unwrap();
+    // The answer comes only after the line, so the test doesn't depend on a time.
+    let answer = while_waiting(Duration::from_millis(1), say, || {
+        lines.recv_timeout(Duration::from_secs(60)).unwrap()
+    });
+    assert_eq!(answer, WAITS_ON_THE_SCREEN);
+}
+
+#[test]
+fn an_answered_question_says_nothing_about_waiting() {
+    let answer = while_waiting(
+        Duration::from_secs(3600),
+        |line| panic!("said although it was answered: {line}"),
+        || 7,
+    );
+    assert_eq!(answer, 7);
+}

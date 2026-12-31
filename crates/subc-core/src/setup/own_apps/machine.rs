@@ -66,6 +66,8 @@ pub(super) trait Actions {
     fn approved_settings(&self) -> Option<Approved> {
         None
     }
+
+    fn note_failure(&mut self, _step: Step, _error: &Refusal) {}
 }
 
 async fn or_interrupt<T>(
@@ -154,8 +156,12 @@ pub(super) async fn run(
                         };
                     }
                     Ok(Ok(())) => Some(Position::After(step)),
-                    Ok(Err(Failure::Uncertain(error))) => return Outcome::Pending(error),
+                    Ok(Err(Failure::Uncertain(error))) => {
+                        actions.note_failure(step, &error);
+                        return Outcome::Pending(error);
+                    }
                     Ok(Err(Failure::Refused(error))) => {
+                        actions.note_failure(step, &error);
                         failure = Some(error);
                         step.undo().map(Position::Undo)
                     }
@@ -193,7 +199,10 @@ pub(super) async fn run(
                 };
                 match result {
                     Err(()) => return Outcome::Interrupted(active.position),
-                    Ok(Err(error)) => return Outcome::Pending(error),
+                    Ok(Err(error)) => {
+                        actions.note_failure(step, &error);
+                        return Outcome::Pending(error);
+                    }
                     Ok(Ok(())) => Some(Position::Undone(step)),
                 }
             }

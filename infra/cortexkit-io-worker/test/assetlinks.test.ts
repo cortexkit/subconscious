@@ -12,7 +12,7 @@ describe("GET /.well-known/assetlinks.json", () => {
     expect(response.headers.get("content-type")).toBe("application/json");
     expect(await response.json()).toEqual([
       {
-        relation: ["delegate_permission/common.get_login_creds"],
+        relation: ["delegate_permission/common.get_login_creds", "delegate_permission/common.handle_all_urls"],
         target: {
           namespace: "android_app",
           package_name: "io.cortexkit.alfonso",

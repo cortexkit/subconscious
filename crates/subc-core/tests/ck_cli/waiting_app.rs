@@ -316,6 +316,123 @@ fn downloads(index: &SignedIndex) -> usize {
         .count()
 }
 
+#[cfg(target_os = "macos")]
+impl Install {
+    fn system_applications(&self) -> PathBuf {
+        let folder = self.fixture._root.path().join("System Applications");
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    fn check_moved_app(&self, system: &Path, old_inode: u64) {
+        use std::os::unix::fs::MetadataExt;
+        let old = app_folder(&self.fixture);
+        let new = system.join("Alfonso.app");
+        assert!(!old.exists(), "the home copy stayed behind");
+        assert_eq!(fs::metadata(&new).unwrap().ino(), old_inode);
+        assert_eq!(
+            fs::read_to_string(new.join("Contents/Resources/notes.txt")).unwrap(),
+            NEW
+        );
+        let rows = manifest_rows(&self.fixture, "managed-binary");
+        assert!(rows
+            .iter()
+            .any(|row| row["path"] == json!(new.join(programs()[0]))));
+        assert!(!rows
+            .iter()
+            .any(|row| row["path"] == json!(old.join(programs()[0]))));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_app_upgrade_moves_the_bundle_only_when_it_places_a_new_version() {
+    use std::os::unix::fs::MetadataExt;
+    let install = Install::new("upgrade-app-location");
+    let legacy = app_folder(&install.fixture);
+    let inode = fs::metadata(&legacy).unwrap().ino();
+    let system = install.system_applications();
+    let run = |index| {
+        install
+            .command_with(index, &["upgrade", "--no-backup"])
+            .env("CK_TEST_MACOS_APPLICATIONS", &system)
+            .output()
+            .unwrap()
+    };
+    assert_exit(&run(&install.old), 0);
+    assert!(legacy.is_dir());
+    assert!(!system.join("Alfonso.app").exists());
+    assert_exit(&run(&install.new), 0);
+    install.check_moved_app(&system, inode);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_place_waiting_moves_the_bundle_after_alfonso_closes() {
+    use std::os::unix::fs::MetadataExt;
+    let install = Install::new("waiting-app-location");
+    let inode = fs::metadata(app_folder(&install.fixture)).unwrap().ino();
+    let system = install.system_applications();
+    let running = install.open();
+    assert_exit(
+        &install
+            .command(&["upgrade", "--no-backup"])
+            .env("CK_TEST_MACOS_APPLICATIONS", &system)
+            .output()
+            .unwrap(),
+        0,
+    );
+    assert!(install.waits());
+    assert!(!system.join("Alfonso.app").exists());
+    running.close();
+    let placed = answered(
+        install
+            .command(&["app", "place-waiting", "--json"])
+            .env("CK_TEST_MACOS_APPLICATIONS", &system)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(placed["state"], "placed", "{placed}");
+    install.check_moved_app(&system, inode);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_explicit_setup_moves_the_bundle_and_uninstall_uses_its_receipt() {
+    use std::os::unix::fs::MetadataExt;
+    let install = Install::new("setup-app-location");
+    let inode = fs::metadata(app_folder(&install.fixture)).unwrap().ino();
+    let system = install.system_applications();
+    let output = install
+        .command(&["setup", APP])
+        .env("CK_TEST_MACOS_APPLICATIONS", &system)
+        .output()
+        .unwrap();
+    assert_exit(&output, 0);
+    assert!(
+        text(&output.stdout).contains("Alfonso is in your Applications folder."),
+        "{output:?}"
+    );
+    install.check_moved_app(&system, inode);
+    // The receipt, not any app in the home folder, decides what is removed.
+    let foreign = app_folder(&install.fixture).join("foreign");
+    fs::create_dir_all(foreign.parent().unwrap()).unwrap();
+    fs::write(&foreign, "not installed by Setup").unwrap();
+    assert_exit(
+        &install
+            .command(&["setup", "--uninstall", "--yes"])
+            .env("CK_TEST_MACOS_APPLICATIONS", &system)
+            .output()
+            .unwrap(),
+        0,
+    );
+    assert!(!system.join("Alfonso.app").exists());
+    assert_eq!(
+        fs::read_to_string(foreign).unwrap(),
+        "not installed by Setup"
+    );
+}
+
 fn sign_index(body: &[u8]) -> String {
     let key = SigningKey::from_bytes(&[0x42; 32]);
     base64::engine::general_purpose::STANDARD.encode(key.sign(body).to_bytes())

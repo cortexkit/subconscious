@@ -25,6 +25,34 @@ pub(crate) fn ck_phrase(phrase: Phrase, english: impl FnOnce() -> String) -> Str
         .unwrap_or_else(english)
 }
 
+/// What the first cause of `module` that has words of its own says, in English
+/// like the rest of `ck`. `None` when the catalog knows none of them: the
+/// general sentence of a group says less than the fixed line for the status.
+pub fn cause_line(module: &str, causes: &[cortexkit_causes::Cause]) -> Option<String> {
+    let asked = cause_words::Asked {
+        module,
+        changes: false,
+        same_again: false,
+        on: cause_words::Where::Here,
+    };
+    let reader = cause_words::Reader {
+        language: Language::English,
+        names: &(),
+    };
+    cause_words::tell(causes, &asked, &reader)
+        .into_iter()
+        .find(|told| told.is_known)
+        .map(|told| {
+            // `sentences::text` writes a time or a duration as a bare number.
+            let now = chrono::Local::now();
+            let zone = sentences::EnglishZone {
+                offset: *now.offset(),
+                now: now.timestamp_millis(),
+            };
+            sentences::english(&told.says, zone)
+        })
+}
+
 impl PromptWords for Catalog {
     fn language(&self, locale: &str) -> Option<&'static str> {
         Language::from_tag(locale).map(Language::tag)
@@ -89,6 +117,23 @@ fn approver_question(phrase: &Phrase, form: PromptForm) -> Option<String> {
 mod tests {
     use super::*;
     use cortexkit_causes::{CauseList, Value};
+
+    #[test]
+    fn cause_line_is_the_first_cause_with_words_of_its_own() {
+        let cause = |code: &str| {
+            serde_json::from_value::<cortexkit_causes::Cause>(serde_json::json!({
+                "code": code, "group": "connection", "module": "plexus", "values": {"for": 3_600_000}
+            }))
+            .unwrap()
+        };
+        assert_eq!(
+            cause_line("plexus", &[cause("newer_than_this_list"), cause("hub_unreachable")])
+                .as_deref(),
+            Some("Notices from GitHub haven’t been able to reach this computer for 1 hour. They come later.")
+        );
+        assert_eq!(cause_line("plexus", &[cause("newer_than_this_list")]), None);
+        assert_eq!(cause_line("plexus", &[]), None);
+    }
 
     /// A module's question is one whole sentence, and the window shows it as it stands.
     #[test]

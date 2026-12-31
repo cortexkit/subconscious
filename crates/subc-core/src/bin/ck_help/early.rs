@@ -88,7 +88,11 @@ fn render(spec: &CommandSpec) -> String {
         for option in options {
             let mut names = option.names.replace('|', ", ");
             if let Some(value) = option.value {
-                let _ = write!(names, " <{value}>");
+                let _ = if option.value_optional {
+                    write!(names, " [<{value}>]")
+                } else {
+                    write!(names, " <{value}>")
+                };
             }
             let _ = writeln!(text, "  {names:<16} {}", option.summary);
         }
@@ -352,6 +356,9 @@ fn operator_request(argv: &[OsString]) -> Early {
         if let Some(option) = option {
             if option.value.is_some() {
                 if args.peek().is_none_or(|value| is_flag(value)) {
+                    if option.value_optional {
+                        continue;
+                    }
                     return usage(path, format_args!("{flag} requires a value"));
                 }
                 args.next();

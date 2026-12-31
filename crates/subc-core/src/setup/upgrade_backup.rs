@@ -290,6 +290,13 @@ impl UpgradeBackupPlan {
             stage.without_backup();
         } else {
             stage.native_stores(self.native_stores.clone());
+            if self.parts.contains("cerebellum") {
+                if let Err(error) =
+                    super::upgrade_chrome::save_for_undo(&self.root, stage.directory())
+                {
+                    tracing::debug!(%error, "could not keep the earlier Chrome extension with the update");
+                }
+            }
         }
         for (path, file) in self.files.iter().filter(|_| backup) {
             if path.is_symlink() && !file.binary {

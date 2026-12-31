@@ -513,6 +513,7 @@ async fn disconnect_locked(
 ) -> Result<Connect, Refusal> {
     let manifest = root.join("installer-manifest.json");
     let mut live = Live {
+        setup_search: false,
         wire: Parts { wire },
         root,
         manifest: &manifest,

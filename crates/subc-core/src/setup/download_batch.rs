@@ -101,7 +101,7 @@ pub(super) fn run<D: Send, T: Send, E: Send>(
                 }
             }
 
-            while !finishing {
+            while !finishing && !(batch.stopping)() {
                 let index = if batch.in_order {
                     Some(next_finish)
                 } else {
@@ -135,7 +135,8 @@ pub(super) fn run<D: Send, T: Send, E: Send>(
                 }
             }
 
-            while retry.is_empty()
+            while !(batch.stopping)()
+                && retry.is_empty()
                 && fetching < lanes
                 && (fetching + fetched.len() + usize::from(finishing) <= lanes
                     // Ordered work can have later files waiting for a serial retry.

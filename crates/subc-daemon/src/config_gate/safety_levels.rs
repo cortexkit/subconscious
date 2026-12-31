@@ -79,6 +79,69 @@ impl RuntimeOwner {
         Ok(completed)
     }
 
+    pub(crate) async fn reprepare_level(
+        self: &std::sync::Arc<Self>,
+        plan: PreparedPlan,
+        refusals: Vec<ConfigPlanRefusal>,
+        refused_plan: &mut Option<PreparedPlan>,
+    ) -> Result<Option<PreparedPlan>> {
+        let edit = plan.edits.expect("prepared level edits");
+        let level = edit.level_plan.expect("prepared a level plan");
+        let rejected: BTreeSet<_> = refusals.iter().map(|row| row.module_id.as_str()).collect();
+        let edits: Vec<_> = edit
+            .user_edits
+            .into_iter()
+            .filter(|(module, _)| !rejected.contains(module.as_str()))
+            .flat_map(|(_, edits)| edits)
+            .collect();
+        let bases = plan
+            .bases
+            .into_iter()
+            .map(|(module, base)| (module, base.generation))
+            .collect();
+        let needs_refused_plan = refused_plan.is_none();
+        // Rebuild with the original generations, not with a new safety-level
+        // snapshot that might include edits the person didn't ask to apply.
+        let (remaining, empty) = self
+            .on_blocking(move |owner| {
+                let prepare = |bases, edits: Vec<ConfigEdit>| {
+                    let touched = edits.iter().map(|edit| edit.module_id.clone()).collect();
+                    let plan = owner.prepare_edit_base_inner(
+                        bases,
+                        edits,
+                        touched,
+                        Some(level),
+                        Vec::new(),
+                    )?;
+                    if plan.edits.as_ref().is_some_and(|edit| edit.unstamped) {
+                        return Err(super::capture_plan::changed());
+                    }
+                    Ok(plan)
+                };
+                let empty = needs_refused_plan
+                    .then(|| prepare(BTreeMap::new(), Vec::new()))
+                    .transpose()?;
+                let remaining = (!edits.is_empty())
+                    .then(|| prepare(bases, edits))
+                    .transpose()?;
+                Ok((remaining, empty))
+            })
+            .await?;
+        if let Some(empty) = empty {
+            *refused_plan = Some(empty);
+        }
+        refused_plan
+            .as_mut()
+            .expect("prepared a refusal-only plan")
+            .add_edit_refusals(refusals);
+        match remaining {
+            Some(plan) if self.project_settings_enabled() => {
+                Ok(Some(self.complete_control_edits(plan, Vec::new()).await?))
+            }
+            _ => Ok(remaining),
+        }
+    }
+
     fn prepare_level_user_plans(
         &self,
         level: SafetyLevel,
@@ -238,6 +301,24 @@ impl RuntimeOwner {
         }
         state.gate.next_plan_sequence = staging.next_plan_sequence;
         Ok(views)
+    }
+}
+
+impl PreparedPlan {
+    pub(crate) fn separable_level_refusals(&self) -> Option<Vec<ConfigPlanRefusal>> {
+        let edit = self.edits.as_ref()?;
+        if edit.unstamped || edit.level_plan.is_none() {
+            return None;
+        }
+        let mut refusals = edit.refusals.clone();
+        if let Some(capture) = &self.project_capture {
+            refusals.extend(capture.refusals.iter().cloned());
+        }
+        (!refusals.is_empty()
+            && refusals
+                .iter()
+                .all(|row| !row.module_id.is_empty() && row.module_id != DAEMON_SETTINGS_MODULE))
+        .then_some(refusals)
     }
 }
 

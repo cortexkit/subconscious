@@ -6,11 +6,19 @@ use crate::setup::{
     execute_upgrade,
     install_journal::Journal,
     runtime::{CommandResult, CommandRunner},
+    UpgradeOperation,
 };
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
 pub(super) const SETTLE: Duration = Duration::from_millis(300);
+/// The same as for a real update, only shorter.
+pub(super) const PATIENCE: crate::setup::parts_off::Patience = crate::setup::parts_off::Patience {
+    down: SETTLE,
+    start: BUDGET,
+    after_stop: BUDGET,
+    total: Duration::from_secs(5),
+};
 pub(super) const BUDGET: Duration = Duration::from_millis(1500);
 const LINE: &str = "Agent Foundational Toolkit is updated. It isn't running, as before the update.";
 
@@ -243,6 +251,7 @@ pub(super) fn begun_with(before: &[(u64, Option<State>)], also: impl FnOnce(&Ser
     let target = tests::upgrade_target("ck-aft");
     let mut backend = tests::managed_backend(root.path(), target, &root.join("ck-aft"));
     backend.health_before.settle = SETTLE;
+    backend.health_before.patience = PATIENCE;
     let service = Service::default();
     service.says(before);
     also(&service);
@@ -620,4 +629,79 @@ fn a_part_of_the_message_bus_may_stay_down_only_if_it_did_not_run_before() {
         let names: Vec<_> = down.iter().map(|down| down.name.as_str()).collect();
         assert_eq!(names, ["Message Bus"][..usize::from(expected)]);
     }
+}
+
+/// The service of the fixture. From the time when the second part has its new
+/// program, that one doesn't work, and the first part is in `states`: the first
+/// one, and after a second the other one, if there is one.
+struct GoesDown {
+    service: Box<dyn CommandRunner>,
+    root: PathBuf,
+    states: (&'static str, Option<&'static str>),
+    since: Option<Instant>,
+}
+
+impl CommandRunner for GoesDown {
+    fn run(&mut self, program: &str, args: &[String]) -> Result<CommandResult, String> {
+        if self.root.join("restart-magic-context").exists() {
+            let since = *self.since.get_or_insert_with(Instant::now);
+            let late = since.elapsed() >= Duration::from_secs(1);
+            let state = self.states.1.filter(|_| late).unwrap_or(self.states.0);
+            fs::write(self.root.join("aft"), state).unwrap();
+            if fs::read(self.root.join("bin/ck-mc")).unwrap() != switched_off_tests::OLD {
+                fs::write(self.root.join("magic-context"), "failed").unwrap();
+            }
+        }
+        self.service.run(program, args)
+    }
+}
+
+/// What the person reads about the parts after an update of the second one that
+/// didn't work. The first part was in the state `before` when it began.
+fn read_after_a_failed_update(
+    before: &str,
+    states: (&'static str, Option<&'static str>),
+) -> Vec<String> {
+    let mut fixture = fixture(before);
+    fixture.backend.runner = Box::new(GoesDown {
+        service: switched_off_tests::service(fixture.root.path()),
+        root: fixture.root.path().to_owned(),
+        states,
+        since: None,
+    });
+    let mut plan = fixture.plan();
+    let mc = fixture.mc;
+    // The last check finds the failure without the wait of three minutes.
+    plan.operations.retain(|op| {
+        op.target() == Some(mc)
+            && !matches!(op, UpgradeOperation::PollModuleRestartCompletion { .. })
+    });
+    let failure = execute_upgrade(&plan, &mut fixture.backend).unwrap_err();
+    assert_eq!(fixture.bytes(mc), switched_off_tests::OLD, "{failure:?}");
+    failure.report.advice()
+}
+
+#[test]
+fn a_part_that_is_off_after_the_old_versions_are_back_is_named() {
+    assert_eq!(
+        read_after_a_failed_update("running", ("restarting", None)),
+        ["Agent Foundational Toolkit is still off. Run `ck stack restart` to start CortexKit again; your Fonsos pause for about a minute."]
+    );
+}
+
+#[test]
+fn a_part_that_the_person_had_stopped_before_a_failed_update_is_not_named() {
+    let nothing: [&str; 0] = [];
+    for state in ["stopped", "disabled"] {
+        assert_eq!(read_after_a_failed_update(state, (state, None)), nothing);
+    }
+}
+
+#[test]
+fn a_part_that_comes_up_slowly_after_a_failed_update_is_not_named() {
+    let nothing: [&str; 0] = [];
+    assert_eq!(
+        read_after_a_failed_update("running", ("restarting", Some("running"))),
+        nothing
+    );
 }

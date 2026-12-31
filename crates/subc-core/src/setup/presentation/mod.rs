@@ -85,6 +85,10 @@ pub enum PartState {
         running: bool,
         sentence: String,
     },
+    InstallFailed {
+        kept: bool,
+        sentence: String,
+    },
     Skipped {
         reason: String,
         /// The stream's code for a reason that a reader can act on.
@@ -611,6 +615,57 @@ pub fn failed(component: Component, detail: &str) {
     }
     let (terminal, app) = plain_failure(detail);
     emit_with_stream(event(terminal), event(app));
+}
+
+/// A part's install failed, but all of its journaled changes were undone.
+pub(in crate::setup) fn install_failed(component: Component, kept: bool, detail: &str) {
+    log(detail);
+    let name = part_plain_name(component);
+    let outcome = if kept {
+        format!("{name} couldn't be repaired and was left as it was.")
+    } else {
+        format!("{name} isn't installed.")
+    };
+    part_problem(component, detail, |reason, retry| {
+        PartState::InstallFailed {
+            kept,
+            sentence: format!("{outcome} {reason} {retry}"),
+        }
+    });
+}
+
+/// Protection has already approved the entry; only the start was rolled back.
+pub(in crate::setup) fn start_failed(component: Component, detail: &str) {
+    log(detail);
+    let name = part_plain_name(component);
+    part_problem(component, detail, |reason, retry| {
+        PartState::InstalledWithProblem {
+            running: false,
+            sentence: format!("{name} isn't running. {reason} {retry}"),
+        }
+    });
+}
+
+fn part_problem(component: Component, detail: &str, state: impl Fn(&str, &str) -> PartState) {
+    let reason = if detail.contains("digest mismatch") || detail.contains("SHA-256 mismatch") {
+        "The download didn't match the release list."
+    } else if detail.contains("could not download") || detail.contains("download failed") {
+        "Setup couldn't download a file for this part."
+    } else if detail.contains("conflicting user-owned configuration") {
+        "Existing settings need your review."
+    } else if detail.contains("ck auth grant") {
+        "The vault couldn't grant the permissions this part needs."
+    } else {
+        "See the Setup log for the step that failed."
+    };
+    let event = |retry| SetupEvent::Part {
+        component,
+        state: state(reason, retry),
+    };
+    emit_with_stream(
+        event("Run `ck setup` to try again."),
+        event("Run Setup again to try again."),
+    );
 }
 
 /// A release list failure can stop Setup before it has any part to display.

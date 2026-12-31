@@ -1,0 +1,36 @@
+ ◆ CortexKit setup                                                                                                      
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+  This installs CortexKit: 10 parts, about 80 MB to download.                                                           
+                                                                                                                        
+  ✓ CortexKit                   installed                                                                               
+  ✓ Credential Vault            installed                                                                               
+  ✓ CortexKit account           installed                                                                               
+  ✓ Code Tools                  installed                                                                               
+  ✓ Context and Memory Manager  installed                                                                               
+  ✓ Third-Party Harnesses       installed                                                                               
+  ✓ AI Model Routing            installed                                                                               
+  ✓ Fonsos and Projects         installed                                                                               
+  ✓ Service Connections         installed                                                                               
+  ✓ Model Catalog               installed                                                                               
+                                                                                                                        
+  ╭─ Move to the new plugin ─────────────────────────────────────────────────────────────────────────────────────────╮  
+  │                                                                                                                  │  
+  │  For OpenCode and Pi on this computer.                                                                           │  
+  │                                                                                                                  │  
+  │  One CortexKit plugin replaces the plugins for AFT and Magic Context. Your summaries, memories and notes move    │  
+  │  over. Your old database stays as it is, so you can go back.                                                     │  
+  │                                                                                                                  │  
+  │  If you go back later, memories written after the move don't come along.                                         │  
+  │                                                                                                                  │  
+  │  ❯ Continue                                                                                                      │  
+  │    Not now                                                                                                       │  
+  │                                                                                                                  │  
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ↑↓  choose    ⏎  select                                                                                               

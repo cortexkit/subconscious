@@ -2062,6 +2062,7 @@ pub fn configure_component(
         binary_home,
         claustrum_key_path,
         Some(data_dir),
+        is_installed(component, binary_home, inventory),
     )
     .map_err(|conflict| {
         format!(

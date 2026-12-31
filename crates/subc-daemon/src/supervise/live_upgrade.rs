@@ -4278,7 +4278,17 @@ mod unix {
         /// still runs. Another child's exit stands for the early report.
         #[tokio::test]
         async fn an_adopted_child_whose_report_came_early_is_still_waited_for() {
+            use std::os::unix::fs::MetadataExt;
             let (_scratch, mut child) = running_child().await;
+            // The child is recorded only once it runs its own program: until then it can
+            // still show the program that started it, and this test lets it run on.
+            let program = std::fs::metadata("/bin/sleep").unwrap().ino();
+            wait_until(|| {
+                crate::supervise::spawn::observe_spawned_image(child.pid)
+                    .and_then(|image| image.executable)
+                    .is_some_and(|file| file.inode == program)
+            })
+            .await;
             let recorded = recorded(child.pid, "sample");
             let ReconciledChild::Adopt(prepared) =
                 reconcile_child(witness(&recorded), Some(&recorded)).unwrap()

@@ -471,6 +471,35 @@ fn setup_says_that_an_app_it_could_not_repair_is_still_there() {
         "{said}"
     );
     assert_eq!(fs::read(&program).unwrap(), b"damaged");
+/// Before Setup existed, people wrote the entries of `subc.jsonc` by hand, with
+/// members that say what holds anyway and arguments of their own.
+#[test]
+fn setup_desktop_app_is_placed_beside_entries_that_are_older_than_setup() {
+    let fixture = SetupFixture::installed("desktop-app-older-entries");
+    let index = app_index();
+    assert_exit(&run(&fixture, &index, &["setup"]), 0);
+    let path = fixture.config_home.join("cortexkit/subc.jsonc");
+    let read = || -> Value { serde_json::from_slice(&fs::read(&path).unwrap()).unwrap() };
+    let mut config = read();
+    config["modules"]["subc-mcp"]["args"] = json!([
+        "module",
+        "--connection-file",
+        fixture.data_home.join("mcp.json")
+    ]);
+    for id in ["subc-mcp", "claustrum"] {
+        config["modules"][id]["env"] = json!({});
+        config["modules"][id]["enabled"] = json!(true);
+    }
+    config["modules"]["claustrum"]["args"] = json!([]);
+    fs::write(&path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+
+    let output = run(&fixture, &index, &["setup", APP]);
+    assert_exit(&output, 0);
+    assert_placed(&fixture);
+    let after = read();
+    for id in ["subc-mcp", "claustrum"] {
+        assert_eq!(after["modules"][id], config["modules"][id], "{id}");
+    }
 }
 
 #[cfg(target_os = "linux")]

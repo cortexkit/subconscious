@@ -8,7 +8,9 @@ use super::{
 };
 
 pub(super) const MEMORIES: &str =
-    "Memories and notes written since the move don't come along. They stay in CortexKit and are there again if you connect again. Your chats stay in the apps.";
+    "Memories and notes written since the move don't come along. Your chats stay in the apps.";
+const KEPT: &str =
+    "Those memories and notes stay in CortexKit and are there again if you connect again.";
 const LONG_CHATS: &str = "In long chats the old plugin first has to summarize the time since the move. The first replies there can take longer.";
 pub(super) const NOTICE_PENDING: &str = "The old plugins work again. CortexKit's memory part hasn't heard of it yet; `ck` tells it with the next command.";
 pub(super) const CLEAN_UNKNOWN: &str =
@@ -103,6 +105,7 @@ pub(super) fn question(apps: &[App]) -> Question {
                 if apps.len() == 1 { "uses" } else { "use" }
             ),
             MEMORIES.into(),
+            KEPT.into(),
             LONG_CHATS.into(),
         ],
         choices: vec![Choice::label("Go back"), Choice::label("Not now")],

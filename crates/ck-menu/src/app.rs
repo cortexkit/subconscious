@@ -818,7 +818,29 @@ mod platform {
         );
     }
 
+    /// GNOME draws its top bar dark, whichever look the windows have.
+    fn bar_is_always_dark(desktop: Option<&str>) -> bool {
+        desktop.is_some_and(|names| names.split(':').any(|name| name == "GNOME"))
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn app_icon_is_light_on_gnomes_bar_in_the_light_look_too() {
+        for (desktop, dark) in [
+            (Some("ubuntu:GNOME"), true),
+            (Some("GNOME"), true),
+            (Some("KDE"), false),
+            (Some("X-Cinnamon"), false),
+            (None, false),
+        ] {
+            assert_eq!(bar_is_always_dark(desktop), dark, "{desktop:?}");
+        }
+    }
+
     pub fn theme() -> Theme {
+        if bar_is_always_dark(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref()) {
+            return Theme::Dark;
+        }
         if gtk::Settings::default().is_some_and(|settings| {
             settings.is_gtk_application_prefer_dark_theme()
                 || settings

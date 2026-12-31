@@ -1403,7 +1403,7 @@ fn a_backup_of_this_computer_does_not_call_everything_newer_deleted() {
     let plan = plan(
         &[(
             "example",
-            json!({"how": "copy", "lost_here": [{"what": "chats", "count": 2}]}),
+            json!({"how": "copy", "lost_here": [{"what": "chats", "count": 2, "ids": ["chat-1", "chat-2"]}]}),
         )],
         json!({"this_computer": true}),
     );

@@ -181,7 +181,7 @@ impl Image {
         let path = Self::regular_file(home, program);
         let file = open_regular_nofollow(&path).ok()?;
         let stamp = FileStamp::read(&file)?;
-        if captured.is_some_and(|capture| capture.stamp != stamp) {
+        if captured.is_some_and(|capture| !capture.stamp.same_file(stamp)) {
             return None;
         }
         let (sha256, hashes) = digest(&file)?;
@@ -265,6 +265,19 @@ mod tests {
             true
         });
         assert!(changed.is_none());
+        // A touch in Finder moves the change time alone, also after the start.
+        let touched = fs::metadata(&path).unwrap().permissions();
+        let started = check(None).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        fs::set_permissions(&path, touched).unwrap();
+        let now = check(None).unwrap();
+        assert_ne!(started.stamp, now.stamp, "the change time moved");
+        assert!(check(Some(SetupMainImage {
+            stamp: started.stamp,
+            sha256: started.observed.sha256,
+        }))
+        .is_some());
+
         let current = check(None).unwrap();
         assert_eq!(
             current.observed.identity.device,

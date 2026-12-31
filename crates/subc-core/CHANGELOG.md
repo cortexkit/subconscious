@@ -2,6 +2,7 @@
 
 ## 0.25.73
 
+- On a Mac, Alfonso's page Computer permissions goes on working after somebody has touched Browser and Computer Use in Finder or in System Settings. It said "CortexKit couldn't verify Browser and Computer Use on this Mac" until the part had restarted.
 - On Ubuntu and other Linux systems with GNOME, the CortexKit menu's icon is white. It was black on the black top bar.
 - `ck setup` counts every part in the plan, so the number above the list agrees with the rows below it.
 - On Linux, Setup and `ck auth` work when you became the user with `su` or `sudo`. Setup installed some parts and then said that the Credential Vault couldn't be reached.

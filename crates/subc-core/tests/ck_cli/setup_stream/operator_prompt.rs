@@ -1481,7 +1481,7 @@ echo 'Successfully installed'";
             computer.0.module(STEP, "false");
             let lines = computer.stream(Some(0), Some("operator-prompt-powershell-limited"));
             assert_eq!(states(&lines), ["working", "limited"]);
-            assert!(last_part(&lines)[1].1.contains("still can't run commands"));
+            assert!(last_part(&lines)[1].1.contains("still can't keep"));
             no_prompt(&lines);
         }
 

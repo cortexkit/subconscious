@@ -2490,6 +2490,8 @@ impl SetupFixture {
     }
 
     fn command_from(&self, mut command: Command, index: &SignedIndex, args: &[&str]) -> Command {
+        #[cfg(target_os = "macos")]
+        fs::create_dir_all(self.home.join("Applications")).unwrap();
         let path = std::env::join_paths(std::iter::once(self.tools.clone()).chain(
             std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
         ))
@@ -2497,6 +2499,7 @@ impl SetupFixture {
         command
             .args(args)
             .env("HOME", &self.home)
+            .env("CK_TEST_MACOS_APPLICATIONS", self.home.join("Applications"))
             .env("USERPROFILE", &self.home)
             .env("LOCALAPPDATA", &self.data_home)
             .env("APPDATA", self.home.join("AppData").join("Roaming"))
@@ -6507,12 +6510,15 @@ impl UpgradeFixture {
     }
 
     fn command(&self, index: &SignedIndex, args: &[&str]) -> Command {
+        #[cfg(target_os = "macos")]
+        fs::create_dir_all(self.home.join("Applications")).unwrap();
         let mut command = ck_command();
         command
             .args(args)
             .arg("--subc")
             .arg(&self.connection_file)
             .env("HOME", &self.home)
+            .env("CK_TEST_MACOS_APPLICATIONS", self.home.join("Applications"))
             .env("USERPROFILE", &self.home)
             .env("LOCALAPPDATA", self.home.join(".local/share"))
             .env("XDG_DATA_HOME", self.home.join(".local/share"))

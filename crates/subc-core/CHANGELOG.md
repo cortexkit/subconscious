@@ -2,6 +2,8 @@
 
 ## 0.25.73
 
+- On a Mac, Alfonso is in the Applications folder, where every other app is. An update moves an Alfonso that is in the Applications folder of your home folder, and your Dock icon stays. If macOS needs an administrator's password for that and you don't have one, Alfonso stays in your home folder.
+- After Setup or an update has installed Alfonso, `ck` says how to open it.
 - When a part has a problem and names it only by its code, `ck health` and `ck doctor` say in words what is wrong. They showed only “Working, with a problem”.
 - With Settings protection on, `ck safety set` and Setup can set the level for the other modules when one refuses it or has a broken settings file. They say which module is left out.
 - `ck stack stop`, `start` and `restart` say that they wait for your answer on the computer's screen. Over a remote login, or with the screen locked, they seemed to hang.

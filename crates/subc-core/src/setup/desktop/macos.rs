@@ -12,7 +12,7 @@ use std::{
 };
 
 const DECLINED: &str = "alfonso-applications-declined";
-const ADMIN_REQUIRED: &str = "Alfonso needs an administrator's password once, because it goes into the Applications folder. Run `ck setup alfonso-desktop` to try again.";
+const HOME_INSTEAD: &str = "Alfonso is in the Applications folder of your home folder, because the Mac's own one needs an administrator's password. To move it there later, run `ck setup alfonso-desktop`.";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SystemPlace {
@@ -133,22 +133,15 @@ pub(super) fn destination(
     let state = inspect(&system, Some(inventory), runner)?;
     let legacy =
         current.app != system.app && current.app.is_file() && owns_binary(inventory, &current.app);
-    let at = |place| Placement {
-        place,
-        move_folder: false,
-        retire_home: false,
-    };
     match state {
-        SystemPlace::Foreign => {
+        // An installed copy goes on in the home folder beside somebody else's app.
+        SystemPlace::Foreign if !legacy => {
             return Err(crate::setup::text::unowned_binary_refusal(system.folder()))
         }
-        SystemPlace::OtherAccount => {
-            let home = Place::home_placement()?;
-            if let Some(path) = occupied_home(&home, Some(inventory))? {
-                return Err(crate::setup::text::unowned_binary_refusal(&path));
-            }
-            return Ok(at(home));
-        }
+        SystemPlace::Foreign | SystemPlace::OtherAccount => return in_home(inventory),
+        // A home folder on another disk: a new version is staged in the data
+        // folder and can't be renamed from there into Applications.
+        _ if !on_one_volume(&system, inventory)? => return in_home(inventory),
         SystemPlace::Empty | SystemPlace::SameAccount | SystemPlace::Ours => {
             return Ok(Placement {
                 place: system,
@@ -183,17 +176,41 @@ pub(super) fn destination(
         });
     }
 
-    if legacy {
-        if !declined {
-            inventory.persist_retained(DECLINED, &system.app, Default::default())?;
-        }
-        if !declined || retry {
-            crate::setup::messages::notice(ADMIN_REQUIRED.into());
-        }
-        Ok(at(Place::home_placement()?))
-    } else {
-        Err(ADMIN_REQUIRED.into())
+    // Alfonso without a password is worth more than Alfonso in the usual folder.
+    if !declined {
+        inventory.persist_retained(DECLINED, &system.app, Default::default())?;
     }
+    if !declined || retry {
+        crate::setup::messages::notice(HOME_INSTEAD.into());
+    }
+    in_home(inventory)
+}
+
+fn in_home(inventory: &Inventory) -> Result<Placement, String> {
+    let place = Place::home_placement()?;
+    if let Some(path) = occupied_home(&place, Some(inventory))? {
+        return Err(crate::setup::text::unowned_binary_refusal(&path));
+    }
+    Ok(Placement {
+        place,
+        move_folder: false,
+        retire_home: false,
+    })
+}
+
+/// Whether the data folder and the place in Applications are on one volume.
+fn on_one_volume(place: &Place, inventory: &Inventory) -> Result<bool, String> {
+    let volume = |path: &Path| {
+        fs::metadata(path)
+            .map(|info| info.dev())
+            .map_err(|error| format!("could not inspect {}: {error}", path.display()))
+    };
+    let applications = place.folder().parent().expect("Applications folder");
+    let data = inventory
+        .manifest()
+        .parent()
+        .expect("the manifest's folder");
+    Ok(volume(applications)? == volume(data)?)
 }
 
 pub(in crate::setup) fn forget_decline(inventory: &mut Inventory) {

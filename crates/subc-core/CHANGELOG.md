@@ -2,6 +2,7 @@
 
 ## 0.25.71
 
+- On a Mac, Setup goes on when Google Chrome is installed but was never opened. It used to stop there, with 3 of 22 parts installed. Now it says that a Fonso can use your own Chrome once you've opened it and run `ck setup cerebellum`. The same goes for every other failed registration with Chrome.
 - `ck doctor | head` ends quietly. It used to report that it couldn't print its report.
 - When Connected Devices refuses `ck hub join`, `ck` says why, for example that archived Fonsos have to be restored first. Until now it only said that the change was refused.
 - When you run Setup again in a terminal, it lists what's still open and what Setup will change. It counts the parts that are already up to date instead of listing them.

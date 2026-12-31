@@ -338,17 +338,44 @@ fn native_host_register_runs_everywhere_and_only_macos_looks_for_chrome() {
     backend
         .apply_module_step(&SetupOperation::RegisterCerebellumNativeHost)
         .unwrap();
-    // Registration needs Chrome; without it the step succeeds without running
-    // the host, so the module still installs with the agent browser off.
-    let chrome_installed = super::module_steps::mac_chrome_installed();
+    // Registration needs a Chrome that was open once; without it the step succeeds
+    // without running the host, so the module still installs.
     assert_eq!(
         called.load(std::sync::atomic::Ordering::SeqCst),
-        chrome_installed
+        chrome_here_is_ready()
+    );
+}
+
+fn chrome_here_is_ready() -> bool {
+    let program = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+    module_steps::mac_chrome(Path::new(program), &super::user_home().unwrap())
+        == module_steps::MacChrome::Ready
+}
+
+/// macOS lets only Chrome create its folder, so before that Setup doesn't try.
+#[test]
+fn a_mac_registers_only_with_a_chrome_that_was_open_once() {
+    let root = ScratchDir::new("mac-chrome");
+    let (program, home) = (root.join("Google Chrome"), root.join("home"));
+    assert_eq!(
+        module_steps::mac_chrome(&program, &home),
+        module_steps::MacChrome::Missing
+    );
+    fs::write(&program, "").unwrap();
+    fs::create_dir_all(home.join("Library/Application Support/Google")).unwrap();
+    assert_eq!(
+        module_steps::mac_chrome(&program, &home),
+        module_steps::MacChrome::NeverOpened
+    );
+    fs::create_dir(home.join("Library/Application Support/Google/Chrome")).unwrap();
+    assert_eq!(
+        module_steps::mac_chrome(&program, &home),
+        module_steps::MacChrome::Ready
     );
 }
 
 #[test]
-fn a_failed_registration_is_one_sentence_and_no_failure_on_linux_and_windows() {
+fn a_failed_registration_is_one_sentence_and_no_failure() {
     struct Failing(Result<runtime::CommandResult, String>);
     impl CommandRunner for Failing {
         fn run(&mut self, _: &str, _: &[String]) -> Result<runtime::CommandResult, String> {
@@ -381,19 +408,16 @@ fn a_failed_registration_is_one_sentence_and_no_failure_on_linux_and_windows() {
         let root = ScratchDir::new("native-host-register-failed");
         let mut backend = tests::backend_without_user_manager(&root);
         backend.runner = Box::new(Failing(result));
-        for platform in [RuntimePlatform::Linux, RuntimePlatform::Windows] {
+        for platform in [
+            RuntimePlatform::Linux,
+            RuntimePlatform::Windows,
+            RuntimePlatform::Macos,
+        ] {
             backend.platform = platform;
             backend
                 .apply_module_step(&SetupOperation::RegisterCerebellumNativeHost)
                 .unwrap();
         }
-        backend.platform = RuntimePlatform::Macos;
-        assert_eq!(
-            backend
-                .apply_module_step(&SetupOperation::RegisterCerebellumNativeHost)
-                .is_err(),
-            module_steps::mac_chrome_installed()
-        );
     }
     assert_eq!(module_steps::registration_problem(&exit(0, "")), None);
 }

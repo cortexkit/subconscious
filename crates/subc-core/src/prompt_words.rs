@@ -42,7 +42,15 @@ pub fn cause_line(module: &str, causes: &[cortexkit_causes::Cause]) -> Option<St
     cause_words::tell(causes, &asked, &reader)
         .into_iter()
         .find(|told| told.is_known)
-        .map(|told| sentences::text(&told.says))
+        .map(|told| {
+            // `sentences::text` writes a time or a duration as a bare number.
+            let now = chrono::Local::now();
+            let zone = sentences::EnglishZone {
+                offset: *now.offset(),
+                now: now.timestamp_millis(),
+            };
+            sentences::english(&told.says, zone)
+        })
 }
 
 impl PromptWords for Catalog {
@@ -118,14 +126,10 @@ mod tests {
             }))
             .unwrap()
         };
-        let line = cause_line(
-            "plexus",
-            &[cause("newer_than_this_list"), cause("hub_unreachable")],
-        )
-        .unwrap();
-        assert!(
-            line.starts_with("Notices from GitHub haven’t been able to reach this computer for "),
-            "{line}"
+        assert_eq!(
+            cause_line("plexus", &[cause("newer_than_this_list"), cause("hub_unreachable")])
+                .as_deref(),
+            Some("Notices from GitHub haven’t been able to reach this computer for 1 hour. They come later.")
         );
         assert_eq!(cause_line("plexus", &[cause("newer_than_this_list")]), None);
         assert_eq!(cause_line("plexus", &[]), None);

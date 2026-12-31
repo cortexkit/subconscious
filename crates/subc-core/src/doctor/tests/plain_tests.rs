@@ -249,7 +249,7 @@ fn doctor_plain_health_says_the_cause_when_the_module_sends_no_line() {
     ))
     .unwrap();
     assert!(
-        text.contains("plexus: Notices from GitHub haven’t been able to reach this computer for ")
+        text.contains("  ! Service Connections: Notices from GitHub haven’t been able to reach this computer for 1 hour. They come later.")
             && text.contains("\n      Run: ck module status plexus\n"),
         "{text}"
     );
@@ -258,7 +258,10 @@ fn doctor_plain_health_says_the_cause_when_the_module_sends_no_line() {
     finding.evidence["summary"] = json!("GitHub is quiet.");
     let text =
         String::from_utf8(render(&report(true, vec![finding], &[]), Some(1), false)).unwrap();
-    assert!(text.contains("plexus: GitHub is quiet."), "{text}");
+    assert!(
+        text.contains("Service Connections: GitHub is quiet."),
+        "{text}"
+    );
 }
 
 #[test]

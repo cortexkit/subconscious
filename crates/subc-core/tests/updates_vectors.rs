@@ -351,10 +351,11 @@ async fn record(root: &Path) -> BTreeMap<&'static str, Vec<u8>> {
     let (report, bytes) = chrome.report(&url, &public_key, false).await;
     assert!(report.updates.is_empty());
     assert_eq!(report.extra["still_to_do"][0]["code"], "chrome_extension");
-    assert!(report.extra["still_to_do"][0]["sentence"]
+    // Apps show this sentence, so it names no command.
+    assert!(!report.extra["still_to_do"][0]["sentence"]
         .as_str()
         .unwrap()
-        .contains("ck upgrade"));
+        .contains("ck "));
     vectors.insert("ck-chrome-extension-pending.json", bytes);
 
     let expected_rows = [

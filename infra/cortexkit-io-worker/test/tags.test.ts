@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseTag, type ComponentId } from "../src/components";
+import { COMPONENTS, parseTag, type ComponentId } from "../src/components";
+import { pickCurrentRelease, type GitHubRelease } from "../src/github";
 
 const ACCEPTED: Array<{ component: ComponentId; tag: string; version: string | null; train: string | null }> = [
   { component: "core", tag: "subc-core-v0.14.1", version: "0.14.1", train: null },
@@ -56,5 +57,24 @@ describe("parseTag", () => {
 
   it("takes the train id after the last dot of a ck-mc-alpha tag", () => {
     expect(parseTag("mc", "ck-mc-alpha.abc.def")).toEqual({ version: null, train: "def" });
+  });
+});
+
+describe("pickCurrentRelease", () => {
+  const releases = (...tags: string[]) => tags.map((tag_name) => ({ tag_name, draft: tag_name.startsWith("candidate-") }) as GitHubRelease);
+  const synapse = COMPONENTS.find((spec) => spec.id === "synapse")!;
+  const pick = (...tags: string[]) => pickCurrentRelease(synapse, releases(...tags))?.tag_name ?? null;
+
+  // GitHub gives the releases of one day in this order.
+  it("takes the highest version, in whatever order GitHub gives them", () => {
+    expect(pick("v0.1.0-alpha.9", "v0.1.0-alpha.8", "v0.1.0-alpha.11", "v0.1.0-alpha.10")).toBe("v0.1.0-alpha.11");
+    expect(pick("v0.1.9", "v0.1.10", "v0.1.8")).toBe("v0.1.10");
+    expect(pick("v0.1.0", "v0.2.0-alpha.1", "v0.1.0-alpha.9")).toBe("v0.2.0-alpha.1");
+  });
+
+  it("never takes a draft, and a tag without a version only when there is nothing else", () => {
+    expect(pick("candidate-9f", "nightly", "v0.1.8")).toBe("v0.1.8");
+    expect(pick("candidate-9f", "nightly")).toBe("nightly");
+    expect(pick("candidate-9f")).toBeNull();
   });
 });

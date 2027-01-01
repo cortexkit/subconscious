@@ -1,6 +1,7 @@
 import type { Env, FetchFn } from "./env";
 import { rsaPrivateKeyPemToPkcs8Der } from "./pem";
-import type { ComponentSpec } from "./components";
+import { parseTag, type ComponentSpec } from "./components";
+import { compareSemVer, parseSemVer } from "./semver";
 
 const USER_AGENT = "cortexkit-io-worker";
 const ACCEPT_API = "application/vnd.github+json";
@@ -151,10 +152,19 @@ export function pickCurrentRelease(spec: ComponentSpec, releases: GitHubRelease[
     }
     return newest;
   }
+  // GitHub's own order doesn't help: releases of one day come sorted by their tag's letters, so v0.1.9 before v0.1.10.
+  let newest: GitHubRelease | null = null;
+  let newestVersion: ReturnType<typeof parseSemVer> = null;
   for (const release of releases) {
-    if (!release.draft) return release;
+    if (release.draft) continue;
+    const fields = parseTag(spec.id, release.tag_name);
+    const version = fields?.version == null ? null : parseSemVer(fields.version);
+    if (!newest || (version && (!newestVersion || compareSemVer(version, newestVersion) > 0))) {
+      newest = release;
+      newestVersion = version;
+    }
   }
-  return null;
+  return newest;
 }
 
 function base64UrlJson(value: unknown): string {

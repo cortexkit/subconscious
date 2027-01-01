@@ -3,6 +3,7 @@
 ## 0.84.9
 
 - After an update, a plan has no row any more for each part whose new version looked at the approved settings (`policy_changes` with the path `reviewed_program`). Nobody decides about them, and Alfonso up to 0.5.0 offers no "Approve" for a plan with such a row. What the plan records stays in `apply_plan.reviewed_programs`.
+- A module that is being restarted is expected back, also in the moment when its new process has started and not registered yet. A waiting call was told that the module had stopped, and gave up.
 
 ## 0.84.8
 

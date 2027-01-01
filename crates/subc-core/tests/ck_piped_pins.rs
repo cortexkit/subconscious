@@ -334,7 +334,7 @@ const RULES: &[Rule] = &[
     Rule {
         name: "daemon_resource_versions",
         text: no_text,
-        json_keys: &["version"],
+        json_keys: &["version", "release"],
         json_kind: string,
         pins: &["module-list.json"],
     },

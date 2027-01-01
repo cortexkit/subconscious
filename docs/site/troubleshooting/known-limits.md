@@ -56,7 +56,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **"Don't allow" on a spending card doesn't end the message yet.** The chat pauses, and the message is sent by itself as soon as there is room under the limit again, for example after midnight or when you raise it. If you don't want that, stop the message in the chat.
 
-**A limit for one Fonso or one project doesn't stop everything.** Some work that a Fonso causes doesn't name the Fonso when CortexKit checks your limits: the summaries of its chats. That paid work can go ahead after the limit is reached. In our test, the summary still counted toward the Fonso's spending. The overall limit does stop it when you pay for the model by the request. So if you set limits, set an overall one, too.
+**A limit for one Fonso or one project doesn't stop everything.** Some work that a Fonso causes doesn't name the Fonso when CortexKit checks your limits: the summaries of its chats. That paid work can go ahead after the limit is reached. In our test, the summary still counted toward the Fonso's spending. The overall limit stopped a new summary while the Spending Tracker was running, but not when it was stopped. So if you set limits, set an overall one, too, and keep the Spending Tracker running.
 
 **When your own spending limit stops the history summary, in Model Runner.** If the model for summaries costs money and your limit is reached, a chat in Model Runner says "Summarizing history" for up to 20 minutes and then pauses, again and again. It doesn't try another model, and doesn't name the limit as the reason. Raising the limit helps. No message is lost.
 
@@ -161,6 +161,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **Reading old OpenCode chats.** That works only while OpenCode is installed and switched on.
 
 **Shutting the computer down while an answer is being written.** It goes on by itself only if CortexKit starts again within an hour. After that, send a message such as "go on".
+
+**A message in a long chat starts late, in Model Runner.** In a chat with a long history, a message can wait for half a minute, and on a slow computer for two or three minutes, before the model gets it. It isn't lost, so don't send it again. The next version of Model Runner repairs this.
 
 **"Stop everything" with a Fonso in Model Runner.** It stops the Fonso, but the workers, lookups and reviews that the Fonso started go on, and they can cost money. To stop them, too, press Stop on each worker. In OpenCode, Claude Code and Pi, "Stop everything" stops them all. The next version of Agent Coordination (0.1.23) repairs this.
 

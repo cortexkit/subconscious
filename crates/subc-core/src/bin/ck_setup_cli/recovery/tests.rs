@@ -55,8 +55,8 @@ fn the_answer_first_computer_offers_a_new_key_over_an_older_vault() {
     let unknown = membership(None, true);
     let decision = |answer| decide(Some(&no_key), true, with_answer(unknown, answer));
     assert_eq!(decision(Some(First)), Decision::Create);
-    assert_eq!(decision(Some(Additional)), Decision::ImportLater);
-    assert_eq!(decision(None), Decision::ImportLater);
+    assert_eq!(decision(Some(Additional)), Decision::Unheard);
+    assert_eq!(decision(None), Decision::CreateLater);
     let fleet = with_answer(Membership::Fleet, Some(First));
     assert_eq!(decide(Some(&no_key), true, fleet), Decision::Unheard);
 }
@@ -67,7 +67,7 @@ fn a_reinstalled_kept_vault_does_not_offer_to_create_a_key_without_membership() 
     let existing = super::super::vault_existed_for_recovery(false, true, false);
     assert_eq!(
         decide(Some(&no_key), true, membership(None, existing)),
-        Decision::ImportLater
+        Decision::CreateLater
     );
     let replaced = super::super::vault_existed_for_recovery(false, true, true);
     assert_eq!(
@@ -134,9 +134,9 @@ fn recovery_decisions_cover_first_joined_joining_and_skipped_runs() {
             Some(&malformed),
             true,
             Membership::Unknown,
-            Decision::ImportLater,
+            Decision::CreateLater,
         ),
-        (None, true, Membership::Unknown, Decision::ImportLater),
+        (None, true, Membership::Unknown, Decision::CreateLater),
     ] {
         let actual = membership(devices, existing);
         assert_eq!(actual, account);
@@ -311,6 +311,53 @@ fn without_word_from_the_other_computer_no_command_is_named_that_cannot_work() {
     assert!(!WAITING.contains("ID"));
 }
 
+/// A person with one computer has nothing to bring a key from, and a small
+/// installation has no Connected Devices that could say so.
+#[test]
+fn a_single_computer_is_told_to_make_a_key_and_never_to_import_one() {
+    let no_key = status(false, false, false, false);
+    let alone = membership(None, true);
+    for may_ask in [false, true] {
+        for status in [Some(&no_key), None] {
+            let decision = decide(status, may_ask, alone);
+            assert_eq!(how_later(&decision, false), LATER);
+        }
+    }
+    assert_eq!(later_line(alone), LATER);
+    assert!(LATER.contains("ck auth recovery-key create") && !LATER.contains("import"));
+
+    // `ck stack status` still says only what it knows.
+    assert_eq!(left_over(&no_key, alone), Some(RecoveryKey::Unheard));
+
+    let elsewhere = status(false, false, true, false);
+    let decision = decide(Some(&elsewhere), false, alone);
+    assert_eq!(how_later(&decision, false), IMPORT_LATER);
+    assert_eq!(later_line(Membership::Fleet), IMPORT_LATER);
+}
+
+#[test]
+fn without_alfonso_nothing_about_the_recovery_key_sends_the_person_there() {
+    assert_eq!(how_later(&Decision::Unheard, true), UNHEARD);
+    for line in [
+        how_later(&Decision::Unheard, false),
+        how_later(&Decision::CreateLater, false),
+        how_later(&Decision::ImportLater, false),
+        FILE_LATER_IN_A_TERMINAL,
+    ] {
+        assert!(!line.contains("Alfonso"), "{line}");
+        assert!(line.contains("ck auth "), "{line}");
+    }
+    let mut runner = Fake {
+        exits: [Ok(Exit::Refused(22))].into(),
+        without_alfonso: true,
+        ..Fake::default()
+    };
+    execute(&mut runner, Action::CreateFile(Path::new("/synthetic/key")));
+    assert!(runner
+        .calls
+        .contains(&Call::Notice(FILE_LATER_IN_A_TERMINAL.into())));
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Call {
     SetRunning(bool),
@@ -332,9 +379,14 @@ struct Fake {
     interrupted: bool,
     panic_in_command: bool,
     start_may_ask: bool,
+    without_alfonso: bool,
 }
 
 impl Runner for Fake {
+    fn alfonso(&self) -> bool {
+        !self.without_alfonso
+    }
+
     fn set_running(&mut self, running: bool) -> Result<(), String> {
         self.calls.push(Call::SetRunning(running));
         if running {

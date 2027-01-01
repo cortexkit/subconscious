@@ -2,11 +2,17 @@
 //! `unstamp` only prepare a plan, for scripts and for a review.
 
 use subc_control::operator_prompt;
-use subc_core::setup::settings_protection::{first_two, waits_for_approval, WHERE};
+use subc_core::setup::{
+    presentation::alfonso_is_installed,
+    settings_protection::{first_two, waits_for_approval, WHERE},
+};
 
 use super::*;
 
 const NOTHING: &str = "Nothing changed.";
+/// Alfonso shows everything at once and asks. A terminal can't, but once the named
+/// things are as CortexKit sets them up, this command needs no question about them.
+const CHANGE_IT: &str = "Change that, then run ck config protect on again.";
 /// A file can change between the plan and its approval, so one more try is
 /// worth it.
 const PLANS: usize = 2;
@@ -121,6 +127,16 @@ fn only_a_person(on: bool) -> String {
 
 /// Why it stays as it is, and what helps.
 fn refusal(error: CkError, on: bool, view: &Value, nobody: Option<&str>) -> CkError {
+    refusal_where(error, on, view, nobody, alfonso_is_installed())
+}
+
+fn refusal_where(
+    error: CkError,
+    on: bool,
+    view: &Value,
+    nobody: Option<&str>,
+    alfonso: bool,
+) -> CkError {
     let CkError::Rejected {
         code: Some(code),
         message,
@@ -151,7 +167,8 @@ fn refusal(error: CkError, on: bool, view: &Value, nobody: Option<&str>) -> CkEr
             if !reasons.is_empty() {
                 text = format!("{text} {}", first_two(&reasons));
             }
-            format!("{text} {WHERE}")
+            let next = if alfonso { WHERE } else { CHANGE_IT };
+            format!("{text} {next}")
         }
         "approval_surface_unavailable" if nobody.is_some() => {
             format!("{} {NOTHING}", nobody.unwrap_or_default())
@@ -213,14 +230,19 @@ mod tests {
             refusal(too_many, true, &Value::Null, None).to_string(),
             format!("too many recent declines · try again in 600 s. {NOTHING}")
         );
-        let review = text(
-            "approval_surface_unavailable",
-            true,
-            json!({"not_standard": [{"message": "First."}, {"message": "Second."}, {"message": "Third."}]}),
-        );
+        let reasons = json!({"not_standard": [{"message": "First."}, {"message": "Second."}, {"message": "Third."}]});
+        let review = |alfonso| {
+            let error = rejected("approval_surface_unavailable");
+            refusal_where(error, true, &reasons, None, alfonso).to_string()
+        };
         assert!(
-            review.contains("First. Second. There is 1 more. Turn it on in Alfonso"),
-            "{review}"
+            review(true).contains("First. Second. There is 1 more. Turn it on in Alfonso"),
+            "{}",
+            review(true)
+        );
+        assert_eq!(
+            review(false),
+            "Something here needs your look before settings protection can be turned on. First. Second. There is 1 more. Change that, then run ck config protect on again."
         );
         let not_asked = text("approval_surface_unavailable", false, Value::Null);
         assert!(

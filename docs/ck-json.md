@@ -1379,11 +1379,11 @@ move to continue, the existing stream may include:
 | Type | Additional fields |
 |---|---|
 | `question` | `kind: "connect_move"`, `"connect_search"`, `"connect_project_plugins"`, or `"connect_stop_service"`, using a single `choice` index. `"connect_stop_service"` offers `End it` (0) and `Not now` (1) for the idle OpenCode background service. `"connect_projects"` uses `select: "many"`, `continue: "Continue"`, and a `choices` array of indexes. None are initially selected in that checklist. Unselected project file model choices are not carried over. |
-| `connect_waiting` | `apps`, containing the names of the apps Setup is waiting for, and `details`, lines to show the person. `running` lists the processes Setup found as `{app, pid, folder, kind, busy, stop?, start?}`. `kind` is `window`, `server` (started by the person), `service` (OpenCode's background service), or `unknown`. `busy` is `true`, `false`, or `null` when the service did not say. When available, `stop` and `start` are arrays with the absolute program path followed by its arguments. The reader does not run them. |
+| `connect_waiting` | `apps`, containing the names of the apps Setup is waiting for, and `details`, one line for each of these apps, to show the person. `running` lists the processes Setup found as `{app, pid, folder, kind, busy, stop?, start?}`. `kind` is `window`, `server` (started by the person), `service` (OpenCode's background service), or `unknown`. `busy` is `true`, `false`, or `null` when the service did not say. When available, `stop` and `start` are arrays with the absolute program path followed by its arguments. The reader does not run them. |
 | `connect_progress` | `projects`, `chats`, and `messages`; each is a `[done, total]` array or null when the count isn't available. |
 | `connect_model_download` | `done_bytes` and `total_bytes`, or null if not yet known. |
 | `connect_projects_left` | `projects`, labels of projects whose choices from project settings were not used. |
-| `notice` | Also used for waiting for a Settings approval, a local file that changed, a service command that did not work, and the result of the switch. |
+| `notice` | Also used for waiting for a Settings approval, a local file that changed, a service command that did not work, what stayed in Magic Context's old database, and the result of the switch. |
 
 The [connect samples](../vectors/ck-connect-v1/README.md) show these events.
 The stream does not take a search key as input. A project folder shown to a
@@ -1439,6 +1439,10 @@ folder paths. The write command returns `state`, `step`, `sentence`, `code`
 and `exit_code`; `key_left_in` names an old local file when an old copy of a
 key remains, `missing_keys` lists reserved vault IDs, not key values, and
 `projects_left` lists display labels for project-file choices not brought over.
+`left_behind`, when something stayed in Magic Context's old database, is an array
+of `{kind, reason?, count}` in Magic Context's own words, for example
+`{"kind":"memory","reason":"folder_not_found","count":1}`. It has no titles or
+folders. Accept new kinds and reasons. Without `reason`, only the number is known.
 `notices`, when present, includes warnings such as a failure to start OpenCode
 again. That warning does not change `exit_code`.
 Exit 0 means the switch completed or was declined before changing the apps;

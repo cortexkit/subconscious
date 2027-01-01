@@ -156,7 +156,7 @@ impl Presentation for Ui<'_> {
                     | Event::ConnectModelDownload { .. }
             );
             let downloading = matches!(event, Event::ConnectModelDownload { .. });
-            let mut lines = event_lines(event);
+            let mut lines = event_lines(event, true);
             if downloading && lines.is_empty() {
                 lines.push("Downloading the search models…".into());
             }
@@ -171,7 +171,8 @@ impl Presentation for Ui<'_> {
                 }
             }
         } else if !self.json {
-            for line in event_lines(event) {
+            // `ck connect` and `ck disconnect` have no session of Setup.
+            for line in event_lines(event, self.session.is_some()) {
                 eprintln!("{line}");
             }
         } else if let Event::Notice { text } = event {
@@ -320,7 +321,8 @@ fn terminal_question(question: Question) -> Option<Vec<usize>> {
     }
 }
 
-fn event_lines(event: Event) -> Vec<String> {
+/// `setup`: these lines stand in a run of Setup.
+fn event_lines(event: Event, setup: bool) -> Vec<String> {
     match event {
         Event::ConnectWaiting {
             apps,
@@ -334,14 +336,20 @@ fn event_lines(event: Event) -> Vec<String> {
             for line in details {
                 lines.push(format!("• {line}"));
             }
-            if running
+            let who = if setup { "Setup" } else { "This" };
+            let (they_are, them) = if apps.len() == 1 {
+                ("the app is", "it")
+            } else {
+                ("they are", "them")
+            };
+            let mut line = format!("{who} waits, and goes on by itself when {they_are} closed.");
+            if !running
                 .iter()
                 .any(|row| row.kind == subc_core::setup::own_apps::RunningKind::Service)
             {
-                lines.push("Setup waits, and goes on by itself when they are closed.".into());
-            } else {
-                lines.push("Setup waits, and goes on by itself when they are closed. It never closes them for you.".into());
+                line.push_str(&format!(" It never closes {them} for you."));
             }
+            lines.push(line);
             lines
         }
         Event::ConnectProgress {
@@ -365,7 +373,10 @@ fn event_lines(event: Event) -> Vec<String> {
             if !line.is_empty() {
                 lines.push(line);
             }
-            lines.push("You can stop with Ctrl+C. The next `ck setup` goes on from here.".into());
+            let command = if setup { "ck setup" } else { "ck connect" };
+            lines.push(format!(
+                "You can stop with Ctrl+C. The next `{command}` goes on from here."
+            ));
             lines
         }
         Event::ConnectModelDownload {
@@ -377,5 +388,38 @@ fn event_lines(event: Event) -> Vec<String> {
             .chain(projects.into_iter().map(|project| format!("• {project}")))
             .collect(),
         Event::Notice { text } => vec![text],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_run_of_setup_speaks_of_setup() {
+        let waiting = |apps: &[&'static str]| Event::ConnectWaiting {
+            apps: apps.to_vec(),
+            running: Vec::new(),
+            details: apps.iter().map(|app| (*app).into()).collect(),
+        };
+        let progress = Event::ConnectProgress {
+            projects: Some([1, 2]),
+            chats: None,
+            messages: None,
+        };
+        assert_eq!(
+            event_lines(waiting(&["OpenCode"]), false).last().unwrap(),
+            "This waits, and goes on by itself when the app is closed. It never closes it for you."
+        );
+        for event in [
+            waiting(&["OpenCode"]),
+            waiting(&["OpenCode", "Pi"]),
+            progress,
+        ] {
+            let own = event_lines(event.clone(), false).join("\n");
+            assert!(!own.to_lowercase().contains("setup"), "{own}");
+            let setup = event_lines(event, true).join("\n");
+            assert!(setup.to_lowercase().contains("setup"), "{setup}");
+        }
     }
 }

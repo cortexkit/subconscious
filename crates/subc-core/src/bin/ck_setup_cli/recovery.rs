@@ -26,6 +26,8 @@ const LATER: &str = "No recovery key is kept on this computer. Run \"ck auth rec
 const IMPORT_LATER: &str = "Run \"ck auth recovery-key import --expect-id <id>\" in a terminal to bring the key to this computer. Get the ID by running \"ck auth status\" on your other computer.";
 const WAITING: &str = "Checking whether your other computer keeps a recovery key.";
 const VAULT_STARTS: &str = "Waiting until the Credential Vault is ready.";
+/// The same words without the app, where Alfonso isn't.
+const UNHEARD_IN_A_TERMINAL: &str = "Your other computer hasn't said yet whether it keeps a recovery key. Look again later with \"ck auth status\".";
 const UNHEARD: &str = "Your other computer hasn't said yet whether it keeps a recovery key. Look again later: in Alfonso under Sign-ins & keys, or with \"ck auth status\".";
 const PENDING: &str =
     "The vault has an unfinished recovery key change; run \"ck auth status\" to see it.";
@@ -34,6 +36,8 @@ const CONFLICT: &str =
 const NEEDS_TERMINAL: &str = "Run the recovery key command in a terminal.";
 const ACKNOWLEDGE: &str = "Press Enter when you've written them down.";
 const CHOOSE_PASSWORD: &str = "Choose a password with at least 12 characters for this file and type it twice. Without the password, nobody can open the file.";
+const FILE_LATER_IN_A_TERMINAL: &str =
+    "No recovery key was made. Make one later with \"ck auth recovery-key create --to <file>\".";
 const FILE_LATER: &str = "No recovery key was made. Make one later in Alfonso under Sign-ins & keys, or with \"ck auth recovery-key create --to <file>\".";
 /// `ck auth` ends with this code when the two passwords differ or are too short.
 const PASSWORD_REFUSED: i32 = 25;
@@ -124,8 +128,15 @@ fn membership(devices: Option<&Value>, existing_vault: bool) -> Membership {
 fn with_answer(membership: Membership, answer: Option<SetupComputer>) -> Membership {
     match (membership, answer) {
         (Membership::Unknown, Some(SetupComputer::First)) => Membership::First,
+        (Membership::Unknown, Some(SetupComputer::Additional)) => Membership::Fleet,
         (known, _) => known,
     }
+}
+
+/// What the person said about their computers in an earlier run, as far as it is kept:
+/// only that this one joins others.
+fn answer_of_an_earlier_run() -> Option<SetupComputer> {
+    subc_core::setup::joins_other_computers().then_some(SetupComputer::Additional)
 }
 
 fn status_membership(status: Option<&Status>, membership: Membership) -> Membership {
@@ -149,8 +160,10 @@ fn awaiting_fleet_key(status: &Status) -> bool {
 fn decide(status: Option<&Status>, may_ask: bool, membership: Membership) -> Decision<'_> {
     let membership = status_membership(status, membership);
     let later = match membership {
-        Membership::First => Decision::CreateLater,
-        Membership::Fleet | Membership::Unknown => Decision::ImportLater,
+        Membership::Fleet => Decision::ImportLater,
+        // Most people have one computer, and there the way to another one's key leads
+        // nowhere.
+        Membership::First | Membership::Unknown => Decision::CreateLater,
     };
     let Some(status) = status else {
         return later;
@@ -178,7 +191,8 @@ fn decide(status: Option<&Status>, may_ask: bool, membership: Membership) -> Dec
         }
         // The commands for another computer's key would lead nowhere if there is none.
         None if membership == Membership::Fleet => Decision::Unheard,
-        None => Decision::ImportLater,
+        // Nobody is asked here, because a second key would be worse than none.
+        None => Decision::CreateLater,
     }
 }
 
@@ -468,6 +482,8 @@ trait Runner {
     fn acknowledge(&mut self) -> io::Result<Exit>;
     fn interrupted(&mut self) -> bool;
     fn notice(&mut self, line: &str);
+    /// Whether the person can be sent to Alfonso.
+    fn alfonso(&self) -> bool;
 }
 
 struct Restart<'a, R: Runner> {
@@ -585,7 +601,11 @@ fn run_action<R: Runner>(restart: &mut Restart<'_, R>, action: Action<'_>) -> (S
                     // After another failure the key may be there, and the vault says so.
                     Exit::Refused(code) => {
                         if FILE_REFUSED.contains(&code) {
-                            runner.notice(FILE_LATER);
+                            runner.notice(if runner.alfonso() {
+                                FILE_LATER
+                            } else {
+                                FILE_LATER_IN_A_TERMINAL
+                            });
                         }
                         return (Summary::NotSetUp, false);
                     }
@@ -654,6 +674,8 @@ pub(super) struct Offer<'a> {
     control: Option<ModuleControl>,
     may_ask: bool,
     own_apps_only: bool,
+    /// Alfonso is on this computer, or this run installs it.
+    alfonso: bool,
     pub(super) interrupted: bool,
 }
 
@@ -665,6 +687,7 @@ impl<'a> Offer<'a> {
         control: Option<ModuleControl>,
         may_ask: bool,
         own_apps_only: bool,
+        alfonso: bool,
     ) -> Self {
         Self {
             session,
@@ -673,6 +696,7 @@ impl<'a> Offer<'a> {
             control,
             may_ask,
             own_apps_only,
+            alfonso,
             interrupted: false,
         }
     }
@@ -685,7 +709,10 @@ impl<'a> Offer<'a> {
 
     fn status_note(&self, installed: bool) -> Summary {
         let status = installed.then(|| self.status()).flatten();
-        let membership = self.current_membership(status.as_ref(), installed);
+        let membership = with_answer(
+            self.current_membership(status.as_ref(), installed),
+            answer_of_an_earlier_run(),
+        );
         self.report_decision(decide(status.as_ref(), false, membership), membership)
     }
 
@@ -702,10 +729,11 @@ impl<'a> Offer<'a> {
             return Ok(true);
         }
         let status = self.status();
-        let membership = with_answer(self.current_membership(status.as_ref(), existing), answer);
-        if joining && membership != Membership::Fleet {
+        let known = self.current_membership(status.as_ref(), existing);
+        if joining && known != Membership::Fleet {
             return Ok(false);
         }
+        let membership = with_answer(known, answer.or_else(answer_of_an_earlier_run));
         self.run_with_status(status, membership, true)?;
         Ok(true)
     }
@@ -774,11 +802,7 @@ impl<'a> Offer<'a> {
                 Summary::Conflict
             }
             Decision::CreateLater | Decision::ImportLater | Decision::Unheard => {
-                self.important(match decision {
-                    Decision::CreateLater => LATER,
-                    Decision::Unheard => UNHEARD,
-                    _ => IMPORT_LATER,
-                });
+                self.important(how_later(&decision, self.alfonso));
                 Summary::NotSetUp
             }
             Decision::Create | Decision::Import(_) => unreachable!("interactive recovery decision"),
@@ -803,7 +827,7 @@ impl<'a> Offer<'a> {
         }
         if let Summary::WaitingForApproval(expires) = summary {
             presentation::emit(SetupEvent::SummaryNote {
-                line: from_other_computer::approval_deadline(expires),
+                line: from_other_computer::approval_deadline(expires, self.alfonso),
             });
         }
     }
@@ -1229,17 +1253,28 @@ fn left_over(status: &Status, membership: Membership) -> Option<RecoveryKey> {
         Decision::Kept => return None,
         Decision::Pending { .. } => RecoveryKey::ChangePending,
         Decision::Conflict => RecoveryKey::Conflict,
-        Decision::Create | Decision::CreateLater => RecoveryKey::Nowhere,
+        Decision::Create => RecoveryKey::Nowhere,
         Decision::Import(id) => RecoveryKey::Elsewhere(id.into()),
-        Decision::ImportLater | Decision::Unheard => RecoveryKey::Unheard,
+        // Nobody can tell here whether another computer keeps one.
+        Decision::CreateLater | Decision::ImportLater | Decision::Unheard => RecoveryKey::Unheard,
     })
 }
 
+/// What the person does later where this run can't make or fetch a key.
+fn how_later(decision: &Decision<'_>, alfonso: bool) -> &'static str {
+    match decision {
+        Decision::CreateLater => LATER,
+        Decision::Unheard if alfonso => UNHEARD,
+        Decision::Unheard => UNHEARD_IN_A_TERMINAL,
+        _ => IMPORT_LATER,
+    }
+}
+
 fn later_line(membership: Membership) -> &'static str {
-    if membership == Membership::First {
-        LATER
-    } else {
+    if membership == Membership::Fleet {
         IMPORT_LATER
+    } else {
+        LATER
     }
 }
 
@@ -1396,6 +1431,10 @@ impl Runner for StreamRunner<'_, '_> {
         self.stream.stopping()
     }
 
+    fn alfonso(&self) -> bool {
+        self.offer.alfonso
+    }
+
     fn notice(&mut self, line: &str) {
         if [NEEDS_TERMINAL, PENDING, CONFLICT].contains(&line) {
             presentation::log(line);
@@ -1515,6 +1554,10 @@ impl Runner for TerminalRunner<'_, '_> {
         let mut context = Context::from_waker(Waker::noop());
         self.was_interrupted |= self.interrupt.poll_recv(&mut context).is_ready();
         self.was_interrupted
+    }
+
+    fn alfonso(&self) -> bool {
+        self.offer.alfonso
     }
 
     fn notice(&mut self, line: &str) {

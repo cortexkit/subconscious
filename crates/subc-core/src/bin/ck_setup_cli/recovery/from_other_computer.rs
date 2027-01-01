@@ -142,9 +142,14 @@ fn command_reply(success: bool, stdout: &[u8]) -> Reply {
     Reply::Refused(line)
 }
 
-pub(super) fn approval_deadline(expires: DateTime<Utc>) -> String {
+pub(super) fn approval_deadline(expires: DateTime<Utc>, alfonso: bool) -> String {
     let local = expires.with_timezone(&Local).format("%Y-%m-%d %H:%M %Z");
-    format!("Approve it on your phone or your other computer until {local}. Alfonso shows the result under Sign-ins & keys, or run \"ck auth status\".")
+    let result = if alfonso {
+        "Alfonso shows the result under Sign-ins & keys, or run \"ck auth status\"."
+    } else {
+        "Run \"ck auth status\" to see the result."
+    };
+    format!("Approve it on your phone or your other computer until {local}. {result}")
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -459,7 +459,7 @@ pub(super) async fn alone_in_the_app(session: &SetupSession, stream: &SetupStrea
         stream.operator_prompt("done", NOTHING_MISSING);
         false
     };
-    super::protection::finish(None, true);
+    super::protection::finish(None, true, presentation::alfonso_is_installed());
     if installed && missing().is_none() {
         wait_for_the_service().await;
     }

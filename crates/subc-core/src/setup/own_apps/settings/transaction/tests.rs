@@ -94,7 +94,7 @@ impl Control for Service {
     }
 
     fn approval_waiting(&mut self, message: &str) {
-        assert_eq!(message, OPEN_QUESTION);
+        assert_eq!(message, open_question(alfonso_is_installed()));
         self.announced += 1;
     }
 
@@ -363,4 +363,15 @@ async fn undo_waits_for_a_definitive_result_before_restoring_files() {
         .await
         .unwrap());
     assert!(!service.settings.exists());
+}
+
+#[test]
+fn an_open_question_names_alfonso_only_where_it_is() {
+    assert!(open_question(true).contains("in Alfonso"));
+    let without = open_question(false);
+    assert!(!without.contains("Alfonso"), "{without}");
+    assert!(
+        without.contains("on your phone, or in the window"),
+        "{without}"
+    );
 }

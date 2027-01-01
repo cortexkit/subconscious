@@ -99,6 +99,12 @@ impl Waiting {
         ))
     }
 
+    /// A row that says more than that the app is open.
+    fn needs_words(&self) -> bool {
+        matches!(self, Self::Open(_, row)
+            if matches!(row.kind, RunningKind::Service | RunningKind::Server) || row.busy == Some(true))
+    }
+
     fn manual_stop(&self) -> Option<String> {
         let Self::Open(App::OpenCode, row) = self else {
             return None;
@@ -112,10 +118,11 @@ impl Waiting {
         ))
     }
 
-    pub(super) fn details(&self) -> Vec<String> {
+    /// `window`: the app is also open in a window.
+    fn sentence(&self, window: bool) -> String {
         let name = app_name(self.app());
         let Self::Open(_, row) = self else {
-            return vec![format!("CortexKit can't see whether {name} is still open.")];
+            return format!("CortexKit can't see whether {name} is still open.");
         };
         let location = row
             .folder
@@ -123,18 +130,21 @@ impl Waiting {
             .map(protocol::terminal_name)
             .map(|folder| format!(" in {folder}"))
             .unwrap_or_default();
-        let text = match row.kind {
+        let background = if window {
+            format!("{name} is open, and its service runs in the background")
+        } else {
+            format!("{name} runs in the background")
+        };
+        match row.kind {
             _ if row.busy == Some(true) => format!("{name} is working{location}"),
             RunningKind::Server => format!("{name}, a server that you started yourself{location}"),
             RunningKind::Service if row.busy.is_none() => {
-                format!(
-                    "{name} runs in the background. CortexKit can't tell whether it is working."
-                )
+                format!("{background}. CortexKit can't tell whether it is working.")
             }
-            RunningKind::Service => format!("{name} runs in the background, without a window."),
+            RunningKind::Service if window => format!("{background}."),
+            RunningKind::Service => format!("{background}, without a window."),
             _ => name.into(),
-        };
-        std::iter::once(text).chain(self.manual_stop()).collect()
+        }
     }
 
     pub(super) fn running_app(&self) -> Option<RunningApp> {
@@ -157,6 +167,46 @@ impl Waiting {
             start: usable(&row.start),
         })
     }
+}
+
+/// What the person reads about one app, however many of its processes run.
+fn entry(blocked: &[Waiting], app: App) -> String {
+    let rows = || blocked.iter().filter(move |row| row.app() == app);
+    let window = rows().any(|row| {
+        matches!(row, Waiting::Open(_, row)
+            if matches!(row.kind, RunningKind::Window | RunningKind::Unknown))
+    });
+    let mut sentences = Vec::new();
+    for sentence in rows()
+        .filter(|row| row.needs_words())
+        .map(|row| row.sentence(window))
+        .chain(rows().filter_map(Waiting::manual_stop))
+    {
+        if !sentences.contains(&sentence) {
+            sentences.push(sentence);
+        }
+    }
+    if sentences.is_empty() {
+        sentences.extend(rows().next().map(|row| row.sentence(window)));
+    }
+    let last = sentences.len().saturating_sub(1);
+    for sentence in &mut sentences[..last] {
+        if !sentence.ends_with('.') {
+            sentence.push('.');
+        }
+    }
+    sentences.join(" ")
+}
+
+/// One entry for each app that is still open.
+pub(super) fn entries(blocked: &[Waiting]) -> Vec<String> {
+    let mut apps = Vec::new();
+    for app in blocked.iter().map(Waiting::app) {
+        if !apps.contains(&app) {
+            apps.push(app);
+        }
+    }
+    apps.into_iter().map(|app| entry(blocked, app)).collect()
 }
 
 async fn waiting(
@@ -212,14 +262,14 @@ pub(super) async fn wait_closed(
         .join(" and ");
     let expired = |blocked: &[Waiting]| {
         let mut sentence = format!("{names} is still open after {minutes} minutes. Nothing was changed. Close it and run `{command}` again.");
-        for line in blocked
-            .iter()
-            .filter(|row| matches!(row, Waiting::Open(_, process) if process.kind == RunningKind::Service || process.kind == RunningKind::Server || process.busy == Some(true)))
-            .flat_map(Waiting::details)
-            .collect::<BTreeSet<_>>()
-        {
-            sentence.push(' ');
-            sentence.push_str(&line);
+        for &app in apps {
+            if blocked
+                .iter()
+                .any(|row| row.app() == app && row.needs_words())
+            {
+                sentence.push(' ');
+                sentence.push_str(&entry(blocked, app));
+            }
         }
         Refusal::new("apps_open_timeout", &sentence)
     };

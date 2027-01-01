@@ -4,11 +4,14 @@
 //! consume the same events without knowing about release ids, transactions, or
 //! filesystem operations. No serialized event format is defined here.
 
+mod alfonso;
 mod render;
 mod screen;
 mod stream;
 mod waiting;
 
+#[doc(hidden)]
+pub use alfonso::alfonso_is_installed;
 pub(crate) use render::diagnostic;
 #[doc(hidden)]
 pub use render::{ask_model_download, ask_paragraph_question, ask_password, command_block};

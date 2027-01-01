@@ -2440,7 +2440,7 @@ async fn an_installation_that_is_not_standard_stays_unprotected() {
     assert_eq!((exit, prompts.len()), (0, 0), "{text}");
     assert!(
         text.contains(
-            "Settings protection is off. Turn it on in Alfonso: Settings, Settings protection. Usage Limits starts with other options than Setup writes.\n"
+            "Settings protection is off. Turn it on with ck config protect on. Usage Limits starts with other options than Setup writes.\n"
         ),
         "{text}"
     );

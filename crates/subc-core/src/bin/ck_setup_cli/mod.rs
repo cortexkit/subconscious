@@ -811,6 +811,7 @@ async fn run_setup(
     let federation = !installation_use::small(request)
         || observed.component_state(setup::Component::Callosum) != setup::ComponentState::Missing;
     let mut computer = request.computer.filter(|_| federation);
+    let alfonso = app_offer::alfonso_is_there(request);
     let mut recovery = recovery::Offer::new(
         session,
         program,
@@ -818,6 +819,7 @@ async fn run_setup(
         backend.vault_recovery_control(),
         may_ask && !json && !request.dry_run && !request.uninstall,
         installation_use::small(request),
+        alfonso,
     );
     // The recovery key's step treats a vault that this run made as a first one.
     let vault_installed = vault != Vault::New
@@ -956,7 +958,7 @@ async fn run_setup(
             if !request.dry_run {
                 backend.note_vault_key();
                 drop(backend);
-                protection::finish(connection, true);
+                protection::finish(connection, true, alfonso);
             }
             app_offer::say_what_is_missing(
                 session,
@@ -1107,7 +1109,7 @@ async fn run_setup(
             safety_cli::after_setup(connection, request, level, safety_interactive, session).await;
         well &= safety.well;
         operator_prompt::finish(session, operator_prompt, may_ask && !json).await;
-        let protected = !request.dry_run && protection::finish(connection, well);
+        let protected = !request.dry_run && protection::finish(connection, well, alfonso);
         safety.finish(connection, protected, session).await;
         let told = app_offer::Told {
             safety: safety.told,
@@ -1282,7 +1284,7 @@ async fn run_setup(
     }
     if checks_program_files {
         drop(backend);
-        protection::finish(connection, true);
+        protection::finish(connection, true, alfonso);
         app_offer::say_what_is_missing(
             session,
             connection,
@@ -1420,7 +1422,7 @@ async fn run_setup(
         safety_cli::after_setup(connection, request, level, safety_interactive, session).await;
     well &= safety.well;
     operator_prompt::finish(session, operator_prompt, may_ask && !json).await;
-    let protected = !request.uninstall && protection::finish(connection, well);
+    let protected = !request.uninstall && protection::finish(connection, well, alfonso);
     safety.finish(connection, protected, session).await;
     let told = app_offer::Told {
         safety: safety.told,
@@ -1446,7 +1448,7 @@ async fn run_setup(
     if !installation_use::small(request) {
         setup::report_engine_omission(&observed, request);
     }
-    newer_parts::say_if_newer(release_recheck).await;
+    newer_parts::say_if_newer(release_recheck, alfonso).await;
     if well && !ckni {
         super::connect_cli::after_setup(
             request,
@@ -1756,7 +1758,8 @@ async fn run_choice_setup(
     if stopping() {
         return Err(stopped());
     }
-    protection::finish(connection, well);
+    let alfonso = app_offer::alfonso_is_there(&request);
+    protection::finish(connection, well, alfonso);
     app_offer::say_what_is_missing(
         session,
         connection,
@@ -1765,7 +1768,7 @@ async fn run_choice_setup(
         app_offer::Told::default(),
     )
     .await;
-    newer_parts::say_if_newer(release_recheck).await;
+    newer_parts::say_if_newer(release_recheck, alfonso).await;
     presentation::emit(SetupEvent::Summary { settings_path });
     session.check().map_err(CkError::Message)?;
     Ok((None, SetupCompletion::Completed))

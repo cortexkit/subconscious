@@ -179,10 +179,7 @@ async fn background(
 async fn busy_service_is_not_stopped_even_with_yes() {
     let (ui, _) = background("service", Some(true), true, true, true).await;
     assert_eq!(ui.questions, 0);
-    assert_eq!(
-        ui.waiting[0][0].details(),
-        ["OpenCode is working in workshop"]
-    );
+    assert_eq!(entries(&ui.waiting[0]), ["OpenCode is working in workshop"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -197,7 +194,7 @@ async fn user_started_server_is_not_stopped_even_with_yes() {
     let (ui, _) = background("server", Some(false), true, true, true).await;
     assert_eq!(ui.questions, 0);
     assert_eq!(
-        ui.waiting[0][0].details(),
+        entries(&ui.waiting[0]),
         ["OpenCode, a server that you started yourself in workshop"]
     );
 }
@@ -247,6 +244,56 @@ async fn consent_does_not_stop_a_service_that_became_busy() {
     };
     wait(&mut parts, &mut ui).await.unwrap();
     assert_eq!(ui.questions, 1);
+}
+
+#[test]
+fn an_app_with_a_window_and_its_service_is_one_entry() {
+    let rows = |kinds: Value| -> Vec<Waiting> {
+        serde_json::from_value::<Vec<protocol::Running>>(kinds)
+            .unwrap()
+            .into_iter()
+            .map(|row| Waiting::Open(App::OpenCode, row))
+            .collect()
+    };
+    let stop = CommandLine(vec![
+        "/synthetic/opencode".into(),
+        "service".into(),
+        "stop".into(),
+    ]);
+    let command = format!(
+        "To end OpenCode, run this in a terminal: {}",
+        stop.display()
+    );
+    let window = json!({"pid":1, "kind":"window"});
+    for (busy, sentence) in [
+        (
+            json!(false),
+            "OpenCode is open, and its service runs in the background.",
+        ),
+        (
+            Value::Null,
+            "OpenCode is open, and its service runs in the background. CortexKit can't tell whether it is working.",
+        ),
+    ] {
+        let service = json!({"pid":2, "kind":"service", "busy":busy, "stop":stop.0});
+        let mut blocked = rows(json!([window, window, service]));
+        blocked.push(Waiting::Unknown(App::Pi));
+        assert_eq!(
+            entries(&blocked),
+            [
+                format!("{sentence} {command}"),
+                "CortexKit can't see whether Pi is still open.".into()
+            ]
+        );
+    }
+    assert_eq!(entries(&rows(json!([window, window]))), ["OpenCode"]);
+    assert_eq!(
+        entries(&rows(json!([
+            {"pid":1, "kind":"window", "busy":true, "folder":"a"},
+            {"pid":2, "kind":"window", "busy":true, "folder":"b"},
+        ]))),
+        ["OpenCode is working in a. OpenCode is working in b"]
+    );
 }
 
 #[tokio::test(start_paused = true)]

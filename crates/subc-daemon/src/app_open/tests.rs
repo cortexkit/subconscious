@@ -987,6 +987,7 @@ mod linux_tests {
             "XMODIFIERS",
             "DBUS_SESSION_BUS_ADDRESS",
             "RUNE_LINUX_FRAME",
+            "CK_RELEASE_INDEX_URL",
         ];
         let scrub = [
             "LD_PRELOAD",
@@ -1311,6 +1312,7 @@ mod windows_tests {
         // code-loading variables are dropped.
         let keep = [
             "APPDATA",
+            "CK_RELEASE_INDEX_URL",
             "COMPUTERNAME",
             "HOMEDRIVE",
             "HOMEPATH",

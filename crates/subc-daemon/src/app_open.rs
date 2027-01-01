@@ -1622,6 +1622,10 @@ mod linux {
                             | b"XMODIFIERS"
                             | b"DBUS_SESSION_BUS_ADDRESS"
                             | b"RUNE_LINUX_FRAME"
+                            // The app starts `ck` itself for an update. Without this, a service on
+                            // another release list would show one plan and `ck` would make another.
+                            // `ck` checks the list's signature whatever the address.
+                            | b"CK_RELEASE_INDEX_URL"
                     );
                 allowed.then(|| {
                     let mut assignment = name.into_vec();
@@ -2036,6 +2040,9 @@ pub(crate) fn windows_app_environment(
 ) -> std::io::Result<subc_os::windows_spawn::Environment> {
     const FROM_SESSION: &[&str] = &[
         "APPDATA",
+        // The app starts `ck` itself for an update, and both must use one release list.
+        // `ck` checks the list's signature whatever the address.
+        "CK_RELEASE_INDEX_URL",
         "COMPUTERNAME",
         "HOMEDRIVE",
         "HOMEPATH",

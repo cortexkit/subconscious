@@ -70,6 +70,9 @@ mod setup_bus_ports;
 mod setup_desktop_app;
 #[path = "ck_cli/setup_desktop_bootstrap.rs"]
 mod setup_desktop_bootstrap;
+#[cfg(unix)]
+#[path = "ck_cli/setup_join_code.rs"]
+mod setup_join_code;
 #[path = "ck_cli/setup_over_old.rs"]
 mod setup_over_old;
 #[cfg(windows)]

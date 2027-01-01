@@ -61,6 +61,8 @@ pub mod forwarding;
 mod group_recovery;
 mod health_causes;
 mod health_summary;
+#[doc(hidden)]
+pub mod hub_join_later;
 pub mod identity;
 mod line_file;
 mod live_children;

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.84.8
+
+- A new computer starts using the message hub of the other computers by itself, once one of them can be reached: every ten minutes the service runs `ck setup join --continue --retry --json`, as long as `ck` has left a note that this is still to do.
+
 ## 0.84.7
 
 - When nobody could be asked about a change of the settings, the refusal says why: for example, that this account has no password. It said that another question had perhaps taken its place.

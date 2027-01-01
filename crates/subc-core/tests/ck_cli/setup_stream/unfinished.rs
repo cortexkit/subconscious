@@ -107,6 +107,9 @@ async fn serve(
         let (kind, answer) = match answer {
             // The service is there and never answers.
             Some(Value::Null) => continue,
+            Some(answer) if answer.get("refuses").is_some() => {
+                (FrameType::Error, answer["refuses"].clone())
+            }
             Some(answer) => (FrameType::Response, answer),
             None => (
                 FrameType::Error,

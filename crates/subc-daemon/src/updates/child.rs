@@ -14,6 +14,7 @@ use tracing::{debug, warn};
 pub(super) const CHECK_DEADLINE: Duration = Duration::from_secs(120);
 /// The next run goes on with what one that was stopped has left.
 const CLEAN_UP_DEADLINE: Duration = Duration::from_secs(120);
+const HUB_JOIN_DEADLINE: Duration = Duration::from_secs(8 * 60);
 // ck can emit 1 MiB of Markdown notes in addition to the upgrade report itself.
 pub(super) const STDOUT_CAP: u64 = 2 * 1024 * 1024;
 
@@ -105,6 +106,18 @@ pub(super) async fn run_clean_up(
         Ok((_, status)) if status.success() => {}
         // An older `ck` doesn't know the argument.
         failed => debug!(?failed, "the old programs of updates weren't cleaned up"),
+    }
+    Some(())
+}
+
+pub(super) async fn run_hub_join(
+    ck: Option<&Path>,
+    stopped: &mut oneshot::Receiver<()>,
+) -> Option<()> {
+    let args = ["setup", "join", "--continue", "--retry", "--json"].map(OsString::from);
+    match run_ck(ck, &args, HUB_JOIN_DEADLINE, stopped).await? {
+        Ok((_, status)) => debug!(code = ?status.code(), "retried the message hub join"),
+        Err(outcome) => debug!(?outcome, "could not retry the message hub join"),
     }
     Some(())
 }

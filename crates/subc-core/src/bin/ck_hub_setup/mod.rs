@@ -22,8 +22,10 @@ use super::{
     CkClient, CkError, CONTROL_RESPONSE_TIMEOUT,
 };
 
+mod add_computer;
 mod join;
-pub(super) use join::{join_other_computers, JOIN_REMINDER};
+pub(super) use add_computer::Adding;
+pub(super) use join::{continue_join, join_other_computers, JOIN_REMINDER};
 
 const HUB_SKIPPED: &str = "Message-bus hub: not set — run `ck setup --first-computer` on your first computer, or `ck setup join` to join your other computers.";
 const HUB_COMPLETED: &str =
@@ -387,7 +389,7 @@ async fn wait_for_hub(calls: &mut impl ModuleCalls) -> Result<(), NotDone> {
 /// they become the start of the shared list. With `only_if_empty` it refuses instead.
 async fn enable_registry_unasked(
     calls: &mut impl ModuleCalls,
-    json: bool,
+    says: Says,
 ) -> Result<Result<(), NotDone>, HubStep> {
     let params = json!({"only_if_empty": true});
     match retry(calls, REGISTRY_MODULE, REGISTRY_ENABLE, params).await {
@@ -395,7 +397,7 @@ async fn enable_registry_unasked(
         Err(CallFailure::Refused(refusal)) if retry_delay(REGISTRY_ENABLE, &refusal).is_none() => {
             // `enable_needs_confirmation`, or a version of Agents and Projects from before
             // `only_if_empty`. Calling that one without it could raise the question.
-            Err(skip(REGISTRY_NEEDS_PERSON, json))
+            Err(skip(REGISTRY_NEEDS_PERSON, says))
         }
         Err(error) => Ok(Err(registry_failure(error))),
     }
@@ -433,7 +435,7 @@ async fn registry_enabled(calls: &mut impl ModuleCalls, reply: Value) -> Result<
 /// read: a person can't turn the list off, so only `disabled` and `enabling` mean "never on".
 async fn finish_registry(
     calls: &mut impl ModuleCalls,
-    json: bool,
+    says: Says,
     starting: impl FnOnce(),
     before_change: impl FnOnce() -> bool,
 ) -> Option<HubStep> {
@@ -447,18 +449,22 @@ async fn finish_registry(
     }
     starting();
     if let Err(error) = wait_for_hub(calls).await {
-        return Some(report(Err(error), json, true));
+        return Some(report(Err(error), says, true));
     }
     if !before_change() {
         return None;
     }
-    Some(match enable_registry_unasked(calls, json).await {
-        Ok(result) => report(result, json, true),
+    Some(match enable_registry_unasked(calls, says).await {
+        Ok(result) => report(result, says, true),
         Err(step) => step,
     })
 }
 
-async fn make_first_hub(calls: &mut impl ModuleCalls, hub: Hub) -> Result<(), NotDone> {
+async fn make_first_hub(
+    calls: &mut impl ModuleCalls,
+    hub: Hub,
+    may_ask: bool,
+) -> Result<(), NotDone> {
     presentation::working(Component::Core, "setting up the message hub");
     if hub != Hub::ThisComputer {
         retry(
@@ -475,7 +481,12 @@ async fn make_first_hub(calls: &mut impl ModuleCalls, hub: Hub) -> Result<(), No
         Component::Core,
         "turning on the shared Fonsos and projects registry",
     );
-    let reply = retry(calls, REGISTRY_MODULE, REGISTRY_ENABLE, json!({}))
+    let params = if may_ask {
+        json!({})
+    } else {
+        json!({"only_if_empty": true})
+    };
+    let reply = retry(calls, REGISTRY_MODULE, REGISTRY_ENABLE, params)
         .await
         .map_err(registry_failure)?;
     registry_enabled(calls, reply).await
@@ -484,7 +495,7 @@ async fn make_first_hub(calls: &mut impl ModuleCalls, hub: Hub) -> Result<(), No
 async fn first_computer(calls: &mut impl ModuleCalls) -> Result<(), NotDone> {
     let body = read_devices(calls).await?;
     let hub = read_hub(&body)?;
-    make_first_hub(calls, hub).await
+    make_first_hub(calls, hub, true).await
 }
 
 #[derive(Debug, Serialize)]
@@ -502,15 +513,24 @@ async fn automatic_hub(
     json: bool,
     starting: impl FnOnce(),
 ) -> Option<HubStep> {
-    automatic_hub_guarded(calls, devices_installed, json, starting, || true).await
+    automatic_hub_guarded(
+        calls,
+        devices_installed,
+        json.into(),
+        starting,
+        || true,
+        true,
+    )
+    .await
 }
 
 async fn automatic_hub_guarded(
     calls: &mut impl ModuleCalls,
     devices_installed: bool,
-    json: bool,
+    says: Says,
     starting: impl FnOnce(),
     before_change: impl FnOnce() -> bool,
+    may_ask: bool,
 ) -> Option<HubStep> {
     let body = match read_devices(calls).await {
         Ok(body) => body,
@@ -519,20 +539,20 @@ async fn automatic_hub_guarded(
         // Nothing runs on a copied computer until the person has said which one counts.
         // Then the hub is what it was.
         Err(_) if calls.nothing_runs_here().await => return None,
-        Err(_) => return Some(skip(DEVICES_UNAVAILABLE, json)),
+        Err(_) => return Some(skip(DEVICES_UNAVAILABLE, says)),
     };
     let hub = match read_hub(&body) {
         Ok(hub) => hub,
-        Err(error) => return Some(report(Err(error), json, true)),
+        Err(error) => return Some(report(Err(error), says, true)),
     };
     match hub {
         Hub::Missing => {}
-        Hub::ThisComputer => return finish_registry(calls, json, starting, before_change).await,
+        Hub::ThisComputer => return finish_registry(calls, says, starting, before_change).await,
         _ => return None,
     }
     let health = match calls.hub_health().await {
         Ok(health) => health,
-        Err(_) => return Some(skip(BUS_UNAVAILABLE, json)),
+        Err(_) => return Some(skip(BUS_UNAVAILABLE, says)),
     };
     let metrics = &health["metrics"];
     // Not set up can also mean the previous hub choice was removed. An older
@@ -544,7 +564,11 @@ async fn automatic_hub_guarded(
     if !before_change() {
         return None;
     }
-    Some(report(make_first_hub(calls, hub).await, json, true))
+    Some(report(
+        make_first_hub(calls, hub, may_ask).await,
+        says,
+        true,
+    ))
 }
 
 /// Whether a computer that the person wants to join to others is still alone: no
@@ -592,16 +616,37 @@ async fn connect(subc: Option<&Path>) -> Result<CkClient, CkError> {
     CkClient::connect(discover_connection_file(subc)?).await
 }
 
-fn skip(message: &'static str, json: bool) -> HubStep {
-    if json {
-        eprintln!("{message}");
-    } else {
-        presentation::important(message);
+/// Who tells the person how the hub step ended.
+#[derive(Clone, Copy)]
+enum Says {
+    /// This module, on the page or in the terminal.
+    Here,
+    /// This module, on stderr, because stdout has JSON.
+    OnStderr,
+    /// The caller, in a sentence of its own.
+    Caller,
+}
+
+impl From<bool> for Says {
+    fn from(json: bool) -> Self {
+        if json {
+            Self::OnStderr
+        } else {
+            Self::Here
+        }
+    }
+}
+
+fn skip(message: &'static str, says: Says) -> HubStep {
+    match says {
+        Says::Here => presentation::important(message),
+        Says::OnStderr => eprintln!("{message}"),
+        Says::Caller => presentation::log(message),
     }
     HubStep::Skipped { message }
 }
 
-fn report(result: Result<(), NotDone>, json: bool, automatic: bool) -> HubStep {
+fn report(result: Result<(), NotDone>, says: Says, automatic: bool) -> HubStep {
     match &result {
         Ok(()) => presentation::done(Component::Core, "installed, running"),
         Err(error) => {
@@ -628,12 +673,13 @@ fn report(result: Result<(), NotDone>, json: bool, automatic: bool) -> HubStep {
         HubStep::Failed { message } => message.as_str(),
         HubStep::Skipped { message } => message,
     };
-    if json {
-        eprintln!("{message}");
-    } else if automatic && matches!(step, HubStep::Completed { .. }) {
-        presentation::important(message);
-    } else {
-        presentation::notice(message);
+    match says {
+        Says::OnStderr => eprintln!("{message}"),
+        Says::Caller => presentation::log(message),
+        Says::Here if automatic && matches!(step, HubStep::Completed { .. }) => {
+            presentation::important(message);
+        }
+        Says::Here => presentation::notice(message),
     }
     step
 }
@@ -705,7 +751,7 @@ pub(super) async fn run_first_computer(subc: Option<&Path>, first: bool) -> bool
                 Ok(mut calls) => first_computer(&mut calls).await,
                 Err(_) => Err(unavailable(Step::Hub)),
             },
-            false,
+            Says::Here,
             false,
         )))
     } else {
@@ -757,7 +803,7 @@ pub(super) async fn run_automatic_guarded(
     mut before_change: impl FnMut() -> bool,
 ) -> Option<HubStep> {
     if !bus_installed {
-        return Some(skip(BUS_NOT_INSTALLED, json));
+        return Some(skip(BUS_NOT_INSTALLED, json.into()));
     }
     let mut calls = connect(subc).await.ok()?;
     if setup::joins_other_computers() {
@@ -773,7 +819,48 @@ pub(super) async fn run_automatic_guarded(
         }
         setup::remember_computer(SetupComputer::First);
     }
-    automatic_hub_guarded(&mut calls, devices_installed, json, starting, before_change).await
+    automatic_hub_guarded(
+        &mut calls,
+        devices_installed,
+        json.into(),
+        starting,
+        before_change,
+        true,
+    )
+    .await
+}
+
+/// The same for a computer that was to join others, whose account turned out to have
+/// no other computer. From now on it counts as the first one, also when this doesn't
+/// work now: then the next update tries again. The caller says how it ended.
+async fn run_alone(
+    subc: Option<&Path>,
+    bus_installed: bool,
+    starting: impl FnOnce(),
+    may_ask: bool,
+) -> Option<HubStep> {
+    setup::remember_computer(SetupComputer::First);
+    if !bus_installed {
+        return Some(skip(BUS_NOT_INSTALLED, Says::Caller));
+    }
+    let mut calls = connect(subc).await.ok()?;
+    let step =
+        automatic_hub_guarded(&mut calls, true, Says::Caller, starting, || true, may_ask).await;
+    if step.is_some() || may_ask {
+        return step;
+    }
+    // On a repeat invocation, an already enabled registry needs no work.
+    let devices = read_devices(&mut calls).await.ok()?;
+    if read_hub(&devices).ok() != Some(Hub::ThisComputer) {
+        return None;
+    }
+    let status = calls
+        .call(REGISTRY_MODULE, REGISTRY_STATUS, json!({}))
+        .await
+        .ok()?;
+    (status.get("result").unwrap_or(&status)["state"] == "enabled").then_some(HubStep::Completed {
+        message: HUB_COMPLETED,
+    })
 }
 
 #[cfg(test)]

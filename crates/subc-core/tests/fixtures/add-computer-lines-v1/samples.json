@@ -1,0 +1,614 @@
+{
+ "scan_same_network": [
+  {
+   "event": "add",
+   "digits": "471183025519",
+   "qr": "https://cortexkit.io/add#4711.SAMPLE1NOTAREALCODEAAAAAAAAAAAAAAAAAAAAAAAA",
+   "expires_at_ms": 1798740600000,
+   "sensitive": true
+  },
+  {
+   "event": "taken"
+  },
+  {
+   "event": "added",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com",
+   "by": "iPhone",
+   "waits_until_ms": null,
+   "works_with": [
+    {
+     "name": "mac-studio",
+     "connected": false
+    },
+    {
+     "name": "server",
+     "connected": false
+    }
+   ],
+   "accepted": false
+  },
+  {
+   "event": "done",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com",
+   "by": "iPhone",
+   "waits_until_ms": null,
+   "works_with": [
+    {
+     "name": "mac-studio",
+     "connected": false
+    },
+    {
+     "name": "server",
+     "connected": false
+    }
+   ],
+   "accepted": false
+  }
+ ],
+ "scan_other_network": [
+  {
+   "event": "add",
+   "digits": "471183025519",
+   "qr": "https://cortexkit.io/add#4711.SAMPLE1NOTAREALCODEAAAAAAAAAAAAAAAAAAAAAAAA",
+   "expires_at_ms": 1798740600000,
+   "sensitive": true
+  },
+  {
+   "event": "taken"
+  },
+  {
+   "event": "added",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com",
+   "by": "iPhone",
+   "waits_until_ms": 1798740900000,
+   "works_with": [
+    {
+     "name": "mac-studio",
+     "connected": false
+    }
+   ],
+   "accepted": false
+  },
+  {
+   "event": "done",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com",
+   "by": "iPhone",
+   "waits_until_ms": 1798740900000,
+   "works_with": [
+    {
+     "name": "mac-studio",
+     "connected": false
+    }
+   ],
+   "accepted": false
+  }
+ ],
+ "first_computer_with_a_phone": [
+  {
+   "event": "add",
+   "digits": "471183025519",
+   "qr": "https://cortexkit.io/add#4711.SAMPLE1NOTAREALCODEAAAAAAAAAAAAAAAAAAAAAAAA",
+   "expires_at_ms": 1798740600000,
+   "sensitive": true
+  },
+  {
+   "event": "taken"
+  },
+  {
+   "event": "added",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com",
+   "by": "iPhone",
+   "waits_until_ms": null,
+   "works_with": [],
+   "accepted": false
+  },
+  {
+   "event": "done",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com",
+   "by": "iPhone",
+   "waits_until_ms": null,
+   "works_with": [],
+   "accepted": false
+  }
+ ],
+ "codes_run_out_and_one_wrong_guess": [
+  {
+   "event": "add",
+   "digits": "471183025519",
+   "qr": "https://cortexkit.io/add#4711.SAMPLE1NOTAREALCODEAAAAAAAAAAAAAAAAAAAAAAAA",
+   "expires_at_ms": 1798740600000,
+   "sensitive": true
+  },
+  {
+   "event": "add",
+   "digits": "902214476038",
+   "qr": "https://cortexkit.io/add#9022.SAMPLE2NOTAREALCODEAAAAAAAAAAAAAAAAAAAAAAAA",
+   "expires_at_ms": 1798741200000,
+   "sensitive": true
+  },
+  {
+   "event": "add",
+   "digits": "335071964482",
+   "qr": "https://cortexkit.io/add#3350.SAMPLE3NOTAREALCODEAAAAAAAAAAAAAAAAAAAAAAAA",
+   "expires_at_ms": 1798741800000,
+   "sensitive": true
+  },
+  {
+   "event": "taken"
+  },
+  {
+   "event": "added",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com",
+   "by": "Alfonso on mac-studio",
+   "waits_until_ms": null,
+   "works_with": [
+    {
+     "name": "mac-studio",
+     "connected": false
+    }
+   ],
+   "accepted": false
+  },
+  {
+   "event": "done",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com",
+   "by": "Alfonso on mac-studio",
+   "waits_until_ms": null,
+   "works_with": [
+    {
+     "name": "mac-studio",
+     "connected": false
+    }
+   ],
+   "accepted": false
+  }
+ ],
+ "not_a_fresh_computer": [
+  {
+   "event": "confirm"
+  },
+  {
+   "event": "add",
+   "digits": "471183025519",
+   "qr": "https://cortexkit.io/add#4711.SAMPLE1NOTAREALCODEAAAAAAAAAAAAAAAAAAAAAAAA",
+   "expires_at_ms": 1798740600000,
+   "sensitive": true
+  },
+  {
+   "event": "taken"
+  },
+  {
+   "event": "added",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com",
+   "by": "iPhone",
+   "waits_until_ms": null,
+   "works_with": [
+    {
+     "name": "mac-studio",
+     "connected": false
+    },
+    {
+     "name": "server",
+     "connected": false
+    }
+   ],
+   "accepted": false
+  },
+  {
+   "event": "done",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com",
+   "by": "iPhone",
+   "waits_until_ms": null,
+   "works_with": [
+    {
+     "name": "mac-studio",
+     "connected": false
+    },
+    {
+     "name": "server",
+     "connected": false
+    }
+   ],
+   "accepted": false
+  }
+ ],
+ "not_confirmed": [
+  {
+   "event": "confirm"
+  },
+  {
+   "event": "refused",
+   "code": "not_confirmed",
+   "message": "No code was shown, because nobody confirmed on this computer. Nothing was changed."
+  }
+ ],
+ "person_says_no": [
+  {
+   "event": "add",
+   "digits": "471183025519",
+   "qr": "https://cortexkit.io/add#4711.SAMPLE1NOTAREALCODEAAAAAAAAAAAAAAAAAAAAAAAA",
+   "expires_at_ms": 1798740600000,
+   "sensitive": true
+  },
+  {
+   "event": "taken"
+  },
+  {
+   "event": "refused",
+   "code": "not_added",
+   "message": "This computer wasn't added. You can try again."
+  }
+ ],
+ "too_many_codes": [
+  {
+   "event": "add",
+   "digits": "471183025519",
+   "qr": "https://cortexkit.io/add#4711.SAMPLE10NOTAREALCODEAAAAAAAAAAAAAAAAAAAAAAA",
+   "expires_at_ms": 1798746000000,
+   "sensitive": true
+  },
+  {
+   "event": "refused",
+   "code": "too_many_codes",
+   "message": "The codes were used up without adding this computer. Try again in 40 minutes.",
+   "retry_after_s": 2400
+  }
+ ],
+ "in_another_account": [
+  {
+   "event": "refused",
+   "code": "in_other_account",
+   "message": "This computer is in another account now. Take it out of that account first.",
+   "account": "01K00000000000000000000081",
+   "account_name": "old@example.com"
+  }
+ ],
+ "already_added": [
+  {
+   "event": "refused",
+   "code": "already_added",
+   "message": "This computer is in your account and connected already.",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com"
+  }
+ ],
+ "in_the_account_but_connected_with_nothing": [
+  {
+   "event": "add",
+   "digits": "471183025519",
+   "qr": "https://cortexkit.io/add#4711.SAMPLE1NOTAREALCODEAAAAAAAAAAAAAAAAAAAAAAAA",
+   "expires_at_ms": 1798740600000,
+   "sensitive": true,
+   "connect_only": true
+  },
+  {
+   "event": "taken"
+  },
+  {
+   "event": "added",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com",
+   "by": "iPhone",
+   "waits_until_ms": null,
+   "works_with": [
+    {
+     "name": "mac-studio",
+     "connected": false
+    },
+    {
+     "name": "server",
+     "connected": false
+    }
+   ],
+   "accepted": false
+  },
+  {
+   "event": "done",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com",
+   "by": "iPhone",
+   "waits_until_ms": null,
+   "works_with": [
+    {
+     "name": "mac-studio",
+     "connected": false
+    },
+    {
+     "name": "server",
+     "connected": false
+    }
+   ],
+   "accepted": false
+  }
+ ],
+ "old_parts": [
+  {
+   "event": "refused",
+   "code": "new_computer_unsupported",
+   "message": "CortexKit on this computer can't be added with a code yet. Update it, or sign in instead."
+  }
+ ],
+ "ended_after_added_then_called_again": [
+  {
+   "event": "resumed"
+  },
+  {
+   "event": "added",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com",
+   "by": "iPhone",
+   "waits_until_ms": null,
+   "works_with": [
+    {
+     "name": "mac-studio",
+     "connected": false
+    },
+    {
+     "name": "server",
+     "connected": false
+    }
+   ],
+   "accepted": false
+  },
+  {
+   "event": "done",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com",
+   "by": "iPhone",
+   "waits_until_ms": null,
+   "works_with": [
+    {
+     "name": "mac-studio",
+     "connected": false
+    },
+    {
+     "name": "server",
+     "connected": false
+    }
+   ],
+   "accepted": false
+  }
+ ],
+ "sign_in_instead": [
+  {
+   "event": "link",
+   "url": "https://account.cortexkit.io/login/start#SAMPLE",
+   "open": "http://127.0.0.1:49731/open/SAMPLE",
+   "comparison_phrase": "0123-4567-89ab",
+   "sensitive": true
+  },
+  {
+   "event": "waiting",
+   "for": "sign_in"
+  },
+  {
+   "event": "signed_in",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com",
+   "method": "google"
+  },
+  {
+   "event": "code",
+   "code": "379276511409",
+   "sensitive": true
+  },
+  {
+   "event": "waiting",
+   "for": "approval"
+  },
+  {
+   "event": "done",
+   "account": "01K00000000000000000000080"
+  }
+ ],
+ "sign_in_ended_in_the_browser": [
+  {
+   "event": "link",
+   "url": "https://account.cortexkit.io/login/start#SAMPLE",
+   "open": "http://127.0.0.1:49731/open/SAMPLE",
+   "comparison_phrase": "0123-4567-89ab",
+   "sensitive": true
+  },
+  {
+   "event": "waiting",
+   "for": "sign_in"
+  },
+  {
+   "event": "refused",
+   "code": "sign_in_cancelled",
+   "message": "The sign-in was ended in the browser. Nothing was changed."
+  }
+ ],
+ "undo": [
+  {
+   "event": "confirm"
+  },
+  {
+   "event": "done",
+   "left": "01K00000000000000000000080"
+  }
+ ],
+ "undo_half_done": [
+  {
+   "event": "confirm"
+  },
+  {
+   "event": "refused",
+   "code": "leave_incomplete",
+   "message": "This computer is out of your account, but its Connected Devices isn't yet. Try again to finish it."
+  }
+ ],
+ "phone_put_away_after_yes": [
+  {
+   "event": "add",
+   "digits": "471183025519",
+   "qr": "https://cortexkit.io/add#4711.SAMPLE1NOTAREALCODEAAAAAAAAAAAAAAAAAAAAAAAA",
+   "expires_at_ms": 1798740600000,
+   "sensitive": true
+  },
+  {
+   "event": "taken"
+  },
+  {
+   "event": "waiting",
+   "for": "device",
+   "by": "iPhone"
+  },
+  {
+   "event": "added",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com",
+   "by": "iPhone",
+   "waits_until_ms": null,
+   "works_with": [
+    {
+     "name": "mac-studio",
+     "connected": false
+    },
+    {
+     "name": "server",
+     "connected": false
+    }
+   ],
+   "accepted": false
+  },
+  {
+   "event": "done",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com",
+   "by": "iPhone",
+   "waits_until_ms": null,
+   "works_with": [
+    {
+     "name": "mac-studio",
+     "connected": false
+    },
+    {
+     "name": "server",
+     "connected": false
+    }
+   ],
+   "accepted": false
+  }
+ ],
+ "continue_pressed": [
+  {
+   "event": "accepted"
+  },
+  {
+   "event": "done",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com",
+   "accepted": true,
+   "works_with": [
+    {
+     "name": "mac-studio",
+     "connected": true
+    },
+    {
+     "name": "server",
+     "connected": true
+    }
+   ],
+   "waits_until_ms": null
+  }
+ ],
+ "continue_pressed_too_late": [
+  {
+   "event": "refused",
+   "code": "not_in_account",
+   "message": "This computer is no longer in your account."
+  }
+ ],
+ "setup_closed_before_continue_then_called_again": [
+  {
+   "event": "resumed"
+  },
+  {
+   "event": "added",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com",
+   "by": "iPhone",
+   "waits_until_ms": null,
+   "works_with": [
+    {
+     "name": "mac-studio",
+     "connected": false
+    },
+    {
+     "name": "server",
+     "connected": false
+    }
+   ],
+   "accepted": false
+  },
+  {
+   "event": "done",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com",
+   "by": "iPhone",
+   "waits_until_ms": null,
+   "works_with": [
+    {
+     "name": "mac-studio",
+     "connected": false
+    },
+    {
+     "name": "server",
+     "connected": false
+    }
+   ],
+   "accepted": false
+  }
+ ],
+ "continue_pressed_one_is_off": [
+  {
+   "event": "accepted"
+  },
+  {
+   "event": "done",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com",
+   "accepted": true,
+   "works_with": [
+    {
+     "name": "mac-studio",
+     "connected": true
+    },
+    {
+     "name": "server",
+     "connected": false
+    }
+   ],
+   "waits_until_ms": null
+  }
+ ],
+ "continue_pressed_within_the_ten_minutes": [
+  {
+   "event": "accepted"
+  },
+  {
+   "event": "done",
+   "account": "01K00000000000000000000080",
+   "account_name": "olga@example.com",
+   "accepted": true,
+   "works_with": [
+    {
+     "name": "mac-studio",
+     "connected": false
+    }
+   ],
+   "waits_until_ms": 1798740900000
+  }
+ ]
+}

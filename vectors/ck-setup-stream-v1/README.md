@@ -94,6 +94,9 @@ as the small downloader.
 | `choose-stop-during-add.jsonl` | Stop during an install after a removal commits; undo only the install and exit 130. |
 | `choose-not-installed.jsonl` | Refuse before observation because the vault is not installed. |
 | `choose-needs-repair.jsonl` | Refuse before observation because Core's NATS migration is pending. |
+| `add-computer-code.jsonl` | The Credential Vault, Connected Devices, and CortexKit account are ready. The window can start making a code. |
+| `add-computer-sign-in.jsonl` | The same three parts are ready, but the account program is too old to show a code. |
+| `add-computer-part-failed.jsonl` | Connected Devices isn't ready. No `add_computer` event comes; Setup still leaves the `join_computers` note. |
 
 The failure, limitation, and protection recordings include causes beside their original text.
 

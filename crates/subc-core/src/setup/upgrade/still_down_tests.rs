@@ -534,6 +534,11 @@ fn a_closed_keyring_does_not_end_the_update() {
         "{said}"
     );
     assert!(update.backend.lines.printed.contains(&said));
+    // The bus needs the vault, too. Its step asks no program.
+    let bus = tests::upgrade_target("ck-bus");
+    let (changed, said) = update.backend.configure_message_bus(bus).unwrap();
+    assert!(!changed);
+    assert!(said.contains("can't read its key"), "{said}");
 }
 
 #[test]

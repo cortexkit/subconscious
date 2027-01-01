@@ -103,6 +103,7 @@ async fn list(handler: &ControlHandler) -> Value {
     serde_json::from_slice(&reply.body).unwrap()
 }
 
+#[cfg(unix)]
 fn row<'a>(list: &'a Value, module_id: &str) -> &'a Value {
     list["modules"]
         .as_array()
@@ -112,6 +113,7 @@ fn row<'a>(list: &'a Value, module_id: &str) -> &'a Value {
         .unwrap()
 }
 
+#[cfg(unix)]
 fn no_version(row: &Value) {
     for field in ["version", "installed_version", "comes_with"] {
         assert!(row.get(field).is_none(), "{field} must be absent: {row}");

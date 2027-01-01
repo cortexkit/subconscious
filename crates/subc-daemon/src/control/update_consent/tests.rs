@@ -294,7 +294,7 @@ fn update_consent_vectors() {
         value
     };
     let examples = json!({
-        "accept": {"request":device.accept(COMPUTER, PLAN, SAMPLE_MS),"reply":reply(ACCEPT_OP,accepted)},
+        "accept": {"request":device.accept(COMPUTER, PLAN, SAMPLE_MS),"reply":reply(ACCEPT_OP,accepted.clone())},
         "start": {"request":device.start(PLAN),"reply":reply(START_OP,started)},
         "withdraw": {"request":WithdrawRequest::new(&device.fingerprint, PLAN),"reply":reply(WITHDRAW_OP,json!(WithdrawReply::default()))},
         "refusals":{
@@ -302,6 +302,11 @@ fn update_consent_vectors() {
             "bad_approval":refusal(BAD_APPROVAL), "approval_expired":refusal(EXPIRED),
             "clocks_differ":refusal(CLOCKS),
             "not_accepted":refusal(NOT_ACCEPTED), "plan_stale":refusal(STALE),
+        },
+        // The same statement again after the plan has changed: accepted as before, but
+        // it can't be started. `update_consent_replay_precedes_freshness…` runs it.
+        "after_the_plan_changed":{
+            "accept":reply(ACCEPT_OP,accepted.clone()), "start":refusal(STALE),
         },
         "approval_key":device.key(), "computer":COMPUTER,
     });

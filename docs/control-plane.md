@@ -460,7 +460,10 @@ request. Connected Devices still checks access before forwarding each call.
   A new approval must be at most ten minutes old. The two clocks may differ
   by five minutes, and a device's later approval can't be replaced by its
   earlier one. The computer must allow remote updates, and the plan must still
-  match. The computer keeps one approval for two hours.
+  match. The computer keeps one approval for two hours. Sending the same statement
+  again always gets the same reply, without another check. So a reply to a repeated
+  statement doesn't promise a start: after the plan has changed, `updates.start`
+  answers `plan_stale`, and the app reads the computer again and asks the person anew.
 * `updates.start`: `{device, pairing_id, plan_digest}`. Starts the kept plan
   with a backup and replies `{run_id, plan_digest}` once its worker writes the
   first run record. The run is recorded before it downloads or stops anything.

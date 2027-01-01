@@ -637,6 +637,13 @@ fn todo_sentence(row: &RestoreTodoRow, wire: &Value) -> (Option<String>, bool) {
         if projects {
             let names = match row.values.get("projects")? {
                 subc_control::restore::CauseValue::String(names) => one_line(names),
+                subc_control::restore::CauseValue::Names { names, total } => {
+                    let shown = names.iter().map(|name| one_line(name)).collect::<Vec<_>>();
+                    match total.saturating_sub(names.len() as u64) {
+                        0 => shown.join(", "),
+                        more => format!("{} and {more} more", shown.join(", ")),
+                    }
+                }
                 _ => return None,
             };
             if names.is_empty() {
@@ -817,7 +824,9 @@ fn restore_repairs_print_only_open_todo_rows_and_the_projects_command() {
         })
     };
     let mut projects = row("projects", "entorhinal", "projects_need_folder");
-    projects["values"] = serde_json::json!({"projects": "orchardfold, lanternfold", "count": 2});
+    projects["values"] = serde_json::json!({
+        "projects": {"names": ["orchardfold", "lanternfold"], "total": 12}, "count": 12
+    });
     let mut own = row("own", "cingulate", "a_new_task");
     own["sentence"] = "Review\nthe saved choice.".into();
     let mut done = row("completed", "ck", "new_recovery_key");
@@ -837,7 +846,7 @@ fn restore_repairs_print_only_open_todo_rows_and_the_projects_command() {
         &serde_json::json!({"run": "a", "rows": rows}),
         "a",
     );
-    assert!(text.contains("These projects need a folder on this computer: orchardfold, lanternfold.\n    ck projects add-root <project> <folder>\n"), "{text}");
+    assert!(text.contains("These projects need a folder on this computer: orchardfold, lanternfold and 10 more.\n    ck projects add-root <project> <folder>\n"), "{text}");
     assert!(text.contains("Approvals: Review the saved choice."));
     assert_eq!(
         text.matches("Approvals has something left for you to do.")

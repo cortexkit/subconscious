@@ -1,7 +1,8 @@
 # Update consent control examples
 
 `operations.json` shows the three Connected Devices module calls, their
-replies, and representative refusals. The approval is a fixture signed with
+replies, and representative refusals. `after_the_plan_changed` has the answers to
+the same approval sent again, and to its start, once the update plan is another one. The approval is a fixture signed with
 a test key; its public key and target computer appear alongside the examples.
 
 Regenerate from the workspace root:

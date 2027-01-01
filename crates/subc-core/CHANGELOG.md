@@ -2,6 +2,7 @@
 
 ## 0.25.79
 
+- When Setup stops before its end, the installer says how this terminal finds `ck`, so the command that Setup names can be run.
 - `ck config protect on|off`, `apply`, `approve-program` and `approvers start-anew` say that they wait for your answer on the computer's screen. They showed nothing until then.
 - `ck setup join --continue --json` passes on each computer's `fingerprint`, and its sentence about the message hub tells two computers with the same name apart.
 - Where `ck setup` tells two computers with the same name apart, it writes "Studio · 1a2b3c4d", as Alfonso and `ck account` do.

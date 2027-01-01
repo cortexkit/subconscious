@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.72
+
+- The page that chooses the vault's password says what waits while the vault is locked, in words that fit everybody: what needs your sign-ins or keys.
+
 ## 0.9.71
 
 - The setup screen has a page that changes while it is open. It shows the code that adds a computer, as a picture for a phone and as digits.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.76
+
+- `ck connect` (not offered yet): when Magic Context was switched off in your own chats, or only added memories there, the last page says that it stays so, and where to change it.
+
 ## 0.25.75
 
 - Adding a computer to the ones you have is a scan. Setup, and `ck setup join`, show a code: point your phone's camera at it, or type its 12 digits in Alfonso on another computer, say yes there, and press "Go on" on the new computer once you've read whose account it is in. There's no browser, no list of computers and no second code, and "That's wrong: undo it" takes it back. "Sign in instead" is there if you have no device at hand. It needs a version of CortexKit account that can do it; until then everything is as before.

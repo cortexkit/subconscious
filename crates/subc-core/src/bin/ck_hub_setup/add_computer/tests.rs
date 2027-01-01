@@ -18,6 +18,10 @@ use tempfile::TempDir;
 use super::*;
 
 const SAMPLES: &str = include_str!("../../../../tests/fixtures/add-computer-lines-v1/samples.json");
+const EARLIER_YES: &str =
+    include_str!("../../../../tests/fixtures/add-computer-lines-v1/earlier-work-yes.jsonl");
+const EARLIER_NO: &str =
+    include_str!("../../../../tests/fixtures/add-computer-lines-v1/earlier-work-no.jsonl");
 const NEW: &str = "account login --pair --json --new";
 const SIGN_IN: &str = "account login --pair --json --sign-in";
 const ACCEPT: &str = "account devices accept --json";
@@ -45,7 +49,10 @@ while IFS= read -r line || [ -n "$line" ]; do
   last=$line
   printf '%s\n' "$line"
   # These change nothing on the page.
-  case "$line" in *'"accepted"}'* | *'"for":"sign_in"'* | *'"for":"approval"'*) before= ;; esac
+  case "$line" in
+    *'"accepted"}'* | *'"for":"sign_in"'* | *'"for":"approval"'*) before= ;;
+    *'"for":"earlier_work"'*) [ -f "$dir/hold-earlier-work" ] || before= ;;
+  esac
 done < "$dir/run-$n"
 if [ -f "$dir/stays-$n" ]; then
   cat > /dev/null
@@ -242,6 +249,7 @@ fn added(works_with: &[(&str, bool)]) -> Added {
             .collect(),
         waits_until_ms: None,
         accepted: true,
+        work_stays_apart: false,
     }
 }
 
@@ -549,6 +557,79 @@ fn an_accepted_account_stays_accepted_without_the_last_line() {
         end,
         Outcome::Added(added(&[("mac-studio", false), ("server", false)]))
     );
+}
+
+#[test]
+fn earlier_work_question_leaves_room_for_the_prompt_and_says_what_stays_apart() {
+    let question = "This computer was in another account. Confirm that it's you to bring its chats, saved keys and permissions along.";
+    let stays_apart = "Your earlier work on this computer stays apart. To bring it in, run `ck callosum use-shared-permissions`.";
+    let first = sample("scan_same_network")
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect::<String>();
+    for (recording, declined) in [(EARLIER_YES, false), (EARLIER_NO, true)] {
+        for asks_here in [false, true] {
+            let stand_in = StandIn::saying(&[first.clone(), recording.to_owned()]);
+            let mut front = Pages::new(&stand_in, &[YES]);
+            let adding = Adding::new(stand_in.caller());
+            let end = Flow::new(&mut front, adding, around(asks_here, || None)).run();
+            assert!(front.closed);
+            assert_eq!(stand_in.calls(), [NEW, ACCEPT]);
+            if asks_here {
+                assert_eq!(
+                    front
+                        .lent
+                        .iter()
+                        .filter(|(line, _)| line == question)
+                        .count(),
+                    1
+                );
+            } else {
+                let page = front
+                    .pages
+                    .iter()
+                    .find(|page| page.lines == [question])
+                    .unwrap();
+                assert!(page.choices.is_empty());
+            }
+            let Outcome::Added(added) = end else {
+                panic!("{end:?}");
+            };
+            assert!(added.accepted);
+            assert_eq!(summary(&added).contains(stays_apart), declined);
+        }
+    }
+}
+
+#[tokio::test]
+async fn earlier_work_question_can_outlast_the_connection_deadline() {
+    let stand_in = StandIn::saying(&[EARLIER_YES.to_owned()]);
+    fs::write(stand_in.path("hold-earlier-work"), "").unwrap();
+    let draw = stand_in.path("drawn");
+    let program = stand_in.path("ck");
+    let (confirm, confirmed) = tokio::sync::oneshot::channel();
+    let mut confirm = Some(confirm);
+    let accepting = accept(&program, None, |notice| match notice {
+        AcceptNotice::Accepted { .. } => fs::write(&draw, "1").unwrap(),
+        AcceptNotice::ConfirmEarlierWork => confirm.take().unwrap().send(()).unwrap(),
+    });
+    let answering = async {
+        // Wait on real time until the child gets to the question; advance only
+        // the reader's clock while the child waits for the answer.
+        tokio::time::timeout(Duration::from_secs(5), confirmed)
+            .await
+            .expect("the child should ask")
+            .unwrap();
+        tokio::time::pause();
+        tokio::time::sleep(CONNECTS_WITHIN + Duration::from_secs(1)).await;
+        tokio::time::resume();
+        fs::write(&draw, "2").unwrap();
+    };
+    let (result, ()) = tokio::join!(accepting, answering);
+    match result {
+        Acceptance::Done(_) => {}
+        Acceptance::Refused(refusal, _) => panic!("{}: {}", refusal.code, refusal.message),
+    }
 }
 
 /// The question is typed into this terminal, so the page has to be gone while it is

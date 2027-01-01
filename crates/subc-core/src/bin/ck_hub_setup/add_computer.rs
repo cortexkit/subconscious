@@ -10,7 +10,7 @@ mod front;
 mod lines;
 mod pages;
 mod program;
-pub(super) use accept::{accept, Acceptance, Refusal as AcceptRefusal};
+pub(super) use accept::{accept, AcceptNotice, Acceptance, Refusal as AcceptRefusal};
 
 use std::{
     path::Path,
@@ -33,8 +33,12 @@ use program::{Caller, Program};
 /// How often the page looks whether its code has got too old. The clock can be set
 /// meanwhile, so one long wait wouldn't do.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
-/// `ck account` promises `done` within 20 seconds after `accepted`.
+/// Without a question, `ck account` promises `done` within 20 seconds after `accepted`.
 const CONNECTS_WITHIN: Duration = Duration::from_secs(30);
+/// The child doesn't report when the question closes, so allow both the time to
+/// answer and the time to connect before expecting its last line.
+const ASKS_AND_CONNECTS_WITHIN: Duration =
+    Duration::from_secs(5 * 60).saturating_add(CONNECTS_WITHIN);
 
 /// What the program is started for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -349,7 +353,7 @@ impl<'a, F: Front> Flow<'a, F> {
         }
         let mut shows = Shows::Starting;
         let mut drawn = None;
-        let mut accepted_at = None;
+        let mut acceptance_deadline = None;
         let mut lent = false;
         // Where "Verify it's you" asks in this terminal, it can come right behind the
         // line that announces it. The page would still be there then, and would take
@@ -371,7 +375,9 @@ impl<'a, F: Front> Flow<'a, F> {
                     }
                     if drawn.as_ref() != Some(&page) {
                         drawn = Some(page.clone());
-                        if may_ask && (!heard || matches!(shows, Shows::Confirm { .. })) {
+                        if (may_ask && (!heard || matches!(shows, Shows::Confirm { .. })))
+                            || (self.around.asks_here && shows == Shows::EarlierWork)
+                        {
                             lent = true;
                             self.front.lend(&page.lines.join("\n"));
                         } else {
@@ -384,8 +390,7 @@ impl<'a, F: Front> Flow<'a, F> {
                     match self.adding.happened.recv_timeout(LOOK_AGAIN) {
                         Ok(happened) => happened,
                         Err(RecvTimeoutError::Timeout) => {
-                            let over = |at: Instant| at.elapsed() >= CONNECTS_WITHIN;
-                            if accepted_at.is_some_and(over) {
+                            if acceptance_deadline.is_some_and(|end| Instant::now() >= end) {
                                 break End::Broken;
                             }
                             continue;
@@ -414,22 +419,31 @@ impl<'a, F: Front> Flow<'a, F> {
                     };
                 }
                 Event::Taken => shows = Shows::Taken,
-                Event::Confirm { last_approver } => {
+                Event::Confirm { last_approver } if way != Way::Accept => {
                     self.was_verified |= way == Way::Code;
                     shows = Shows::Confirm { last_approver };
                 }
+                Event::ConfirmEarlierWork if way == Way::Accept => shows = Shows::EarlierWork,
+                Event::Confirm { .. } | Event::ConfirmEarlierWork => {}
                 Event::WaitsForDevice { by } => shows = Shows::WaitsForDevice { by },
                 Event::Resumed => shows = Shows::GoesOn,
                 Event::Added(added) => {
                     self.added = Some(added.clone());
                     shows = Shows::Added(added);
                 }
-                Event::Accepted => {
-                    accepted_at = Some(Instant::now());
+                Event::Accepted { asks } if acceptance_deadline.is_none() => {
+                    let wait = if asks {
+                        shows = Shows::EarlierWork;
+                        ASKS_AND_CONNECTS_WITHIN
+                    } else {
+                        CONNECTS_WITHIN
+                    };
+                    acceptance_deadline = Some(Instant::now() + wait);
                     if let Some(added) = &mut self.added {
                         added.accepted = true;
                     }
                 }
+                Event::Accepted { .. } => {}
                 Event::Done(added) => break End::Done(added),
                 Event::Refused(refusal) => {
                     // Not at `confirm` already: it can turn out that nobody has to be

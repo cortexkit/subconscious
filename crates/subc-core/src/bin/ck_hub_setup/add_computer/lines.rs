@@ -34,6 +34,7 @@ pub(super) enum Event {
         /// add a computer.
         last_approver: bool,
     },
+    ConfirmEarlierWork,
     WaitsForDevice {
         by: Option<String>,
     },
@@ -41,7 +42,9 @@ pub(super) enum Event {
     Resumed,
     Added(Added),
     /// The person's "Go on" counts from now on.
-    Accepted,
+    Accepted {
+        asks: bool,
+    },
     Done(Added),
     Refused(Refusal),
     /// The browser gets `open`. `url` is where it leads.
@@ -68,6 +71,7 @@ pub(in super::super) struct Added {
     pub(in super::super) waits_until_ms: Option<u64>,
     /// Whether a person on this computer has said that the account is theirs.
     pub(in super::super) accepted: bool,
+    pub(in super::super) work_stays_apart: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,6 +100,7 @@ fn added(line: &Value) -> Added {
         waits_until_ms: line["waits_until_ms"].as_u64(),
         // A program that doesn't ask for it has nothing to wait for.
         accepted: line["accepted"].as_bool().unwrap_or(true),
+        work_stays_apart: false,
     }
 }
 
@@ -119,6 +124,7 @@ pub(super) fn parse(line: &[u8]) -> Result<Option<Event>, ()> {
             connect_only: line["connect_only"] == true,
         },
         Some("taken") => Event::Taken,
+        Some("confirm") if line["for"] == "earlier_work" => Event::ConfirmEarlierWork,
         Some("confirm") => Event::Confirm {
             last_approver: line["last_approver"] == true,
         },
@@ -127,8 +133,13 @@ pub(super) fn parse(line: &[u8]) -> Result<Option<Event>, ()> {
         },
         Some("resumed") => Event::Resumed,
         Some("added") => Event::Added(added(&line)),
-        Some("accepted") => Event::Accepted,
-        Some("done") => Event::Done(added(&line)),
+        Some("accepted") => Event::Accepted {
+            asks: line["asks"] == true,
+        },
+        Some("done") => Event::Done(Added {
+            work_stays_apart: line["work_stays_apart"] == true,
+            ..added(&line)
+        }),
         Some("refused") => Event::Refused(Refusal {
             code: line["code"].as_str().unwrap_or_default().to_owned(),
             message: text(&line, "message").ok_or(())?,

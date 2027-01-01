@@ -243,6 +243,7 @@ fn added(works_with: &[(&str, bool)]) -> Added {
             .collect(),
         waits_until_ms: None,
         accepted: true,
+        work_stays_apart: false,
     }
 }
 

@@ -6,6 +6,9 @@ use std::sync::{
 
 const LOCAL: &str = "0123456789abcdef0123456789abcdef";
 const PEER: &str = "1234567890abcdef1234567890abcdef";
+const EARLIER_YES: &str =
+    include_str!("../../fixtures/add-computer-lines-v1/earlier-work-yes.jsonl");
+const EARLIER_NO: &str = include_str!("../../fixtures/add-computer-lines-v1/earlier-work-no.jsonl");
 
 fn script(fixture: &SetupFixture, extra: &str) {
     let account = fixture.data_home.join("cortexkit/bin/ck-account");
@@ -346,11 +349,11 @@ fi
         } else {
             ""
         };
-        fs::write(
-            self.setup.home.join("account-reply"),
-            format!("{accepted}{line}\n"),
-        )
-        .unwrap();
+        self.reply_lines(&format!("{accepted}{line}\n"), status);
+    }
+
+    fn reply_lines(&self, lines: &str, status: i32) {
+        fs::write(self.setup.home.join("account-reply"), lines).unwrap();
         fs::write(self.setup.home.join("account-exit"), status.to_string()).unwrap();
     }
 
@@ -372,6 +375,21 @@ fi
     }
 
     fn run_join(&self, args: &[&str], sample: Option<&str>, code: i32) -> Vec<Value> {
+        let stdout = self.join_output(args, code);
+        let lines: Vec<Value> = stdout
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert!(lines
+            .iter()
+            .all(|line| line["schema"] == "ck.setup.join/v1"));
+        if let Some(sample) = sample {
+            check_join_sample(sample, &stdout);
+        }
+        lines
+    }
+
+    fn join_output(&self, args: &[&str], code: i32) -> String {
         let output = self.command(args).output().unwrap();
         let stdout = String::from_utf8(output.stdout).unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
@@ -386,17 +404,7 @@ fi
         ] {
             assert!(!stdout.contains(secret), "{stdout}");
         }
-        let lines: Vec<Value> = stdout
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        assert!(lines
-            .iter()
-            .all(|line| line["schema"] == "ck.setup.join/v1"));
-        if let Some(sample) = sample {
-            check_join_sample(sample, &stdout);
-        }
-        lines
+        stdout
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -439,6 +447,106 @@ fn check_join_sample(name: &str, actual: &str) {
 
 fn peers(connected: bool) -> Value {
     json!([{"name":"Studio","connected":connected}])
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_join_earlier_work_yes_passes_asks_and_confirm() {
+    let fixture = JoinFixture::new("join-earlier-work-yes").await;
+    fixture.reply_lines(EARLIER_YES, 0);
+    let rows = fixture.run(None, 0);
+    assert_eq!(
+        rows[0],
+        json!({"schema":"ck.setup.join/v1","event":"accepted","asks":true})
+    );
+    assert_eq!(
+        rows[1],
+        json!({"schema":"ck.setup.join/v1","event":"confirm","for":"earlier_work"})
+    );
+    let done = rows.last().unwrap();
+    assert_eq!(done["event"], "done");
+    assert_eq!(done["account"], "01K00000000000000000000080");
+    assert_eq!(
+        done["works_with"],
+        json!([
+            {"name":"mac-studio","connected":true},
+            {"name":"server","connected":true},
+        ])
+    );
+    assert!(!done.as_object().unwrap().contains_key("work_stays_apart"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_join_earlier_work_no_passes_work_stays_apart() {
+    let fixture = JoinFixture::new("join-earlier-work-no").await;
+    fixture.reply_lines(EARLIER_NO, 0);
+    let rows = fixture.run(None, 0);
+    let done = rows.last().unwrap();
+    assert_eq!(done["event"], "done");
+    assert_eq!(done["work_stays_apart"], true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_join_drops_unknown_and_repeated_confirm_events() {
+    let fixture = JoinFixture::new("join-other-confirm").await;
+    let lines: Vec<_> = EARLIER_YES.lines().collect();
+    fixture.reply_lines(
+        &format!(
+            "{}\n{{\"event\":\"confirm\",\"for\":\"other\"}}\n{}\n{}\n{}\n",
+            lines[0], lines[1], lines[1], lines[2]
+        ),
+        0,
+    );
+    let rows = fixture.run(None, 0);
+    let questions: Vec<_> = rows
+        .iter()
+        .filter(|row| row["event"] == "confirm")
+        .collect();
+    assert_eq!(
+        questions,
+        [&json!({"schema":"ck.setup.join/v1","event":"confirm","for":"earlier_work"})]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_join_says_acceptance_counts_without_the_accounts_last_line() {
+    let fixture = JoinFixture::new("join-connection-unconfirmed").await;
+    let (progress, _) = EARLIER_YES.rsplit_once("{\"event\":\"done\"").unwrap();
+    fixture.reply_lines(progress, 0);
+    let rows = fixture.run(None, 4);
+    assert_eq!(rows[0]["event"], "accepted");
+    assert_eq!(rows[1]["event"], "confirm");
+    assert_eq!(
+        rows[2],
+        json!({
+            "event":"refused", "schema":"ck.setup.join/v1", "code":"connection_unconfirmed",
+            "message":"This computer is added. CortexKit couldn't see yet whether it connects with your other computers. Try again."
+        })
+    );
+    assert_eq!(rows.len(), 3);
+    assert!(fixture.state.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_join_without_the_question_keeps_the_same_bytes() {
+    let fixture = JoinFixture::new("join-unchanged-output").await;
+    fixture.membership(json!([]), None);
+    // Keep the original field order even when another crate enables preserve_order.
+    let expected: String = [
+        json!({"schema":"ck.setup.join/v1","event":"accepted"}),
+        json!({"sentence":"Setting up the message hub. This can take some minutes…",
+            "schema":"ck.setup.join/v1","event":"working"}),
+        json!({"account":"example-account","account_name":"person@example.test","works_with":[],
+            "waits_until_ms":null,"hub":{"state":"this_computer",
+                "sentence":"This computer is the message hub. The computers that you add later use it, too."},
+            "schema":"ck.setup.join/v1","event":"done"}),
+    ]
+    .into_iter()
+    .map(|line| format!("{line}\n"))
+    .collect();
+    assert_eq!(
+        fixture.join_output(&["setup", "join", "--continue", "--json"], 0),
+        expected,
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

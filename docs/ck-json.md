@@ -1401,17 +1401,21 @@ Setup stream is still open, run `ck account devices accept --json` when the pers
 presses Continue and run this command after Setup's `end`. While Setup or an update is changing
 this computer, it answers `refused` with `setup_running`.
 
-The command asks no questions and can be run again without undoing completed
-steps. Each line is a flushed UTF-8 JSON object with `schema: "ck.setup.join/v1"`
+The command can be run again without undoing completed steps. On a computer
+that was in another account, the account program can show the system's
+**Verify it's you** question. The person answers there, not on this stream.
+Each line is a flushed UTF-8 JSON object with `schema: "ck.setup.join/v1"`
 and `event`. Ignore unknown events and members. The last line is `done` or
-`refused`; without either line the outcome is unknown.
+`refused`; without either line the outcome is unknown, but an `accepted` line
+still counts.
 
 | Event | Members and meaning |
 |---|---|
-| `accepted` | The press counts. |
+| `accepted` | The press counts. `asks: true` means a question follows; otherwise the member is absent. The command allows up to five minutes for the question in addition to the time for connecting. |
+| `confirm` | `for: "earlier_work"`: the account program is showing **Verify it's you** to ask whether this computer's earlier chats, saved keys and permissions should come along into this account. |
 | `working` | `sentence`: the message hub is being set up. This can take minutes. |
-| `done` | The account program's `account`, `account_name` (display name or null), `works_with` (an array of `{name, connected}`, each with an optional `fingerprint` of 32 hexadecimal digits that tells two computers with the same name apart), and `waits_until_ms` (Unix time in milliseconds or null). `hub` has `state` and a `sentence` to show the person. |
-| `refused` | `code`, `message` and optional `causes`. Show the message and offer a retry. With `not_in_account`, return to the first page. With `account_update_required`, update CortexKit account before retrying. |
+| `done` | The account program's `account`, `account_name` (display name or null), `works_with` (an array of `{name, connected}`, each with an optional `fingerprint` of 32 hexadecimal digits that tells two computers with the same name apart), and `waits_until_ms` (Unix time in milliseconds or null). `work_stays_apart: true` means the person said no or didn't answer; the computer is still added. Otherwise the member is absent. `hub` has `state` and a `sentence` to show the person. |
+| `refused` | `code`, `message` and optional `causes`. Show the message and offer a retry. With `not_in_account`, return to the first page. With `account_update_required`, update CortexKit account before retrying. With `connection_unconfirmed`, the computer is added, but its connections could not yet be confirmed. |
 
 | `hub.state` | Meaning |
 |---|---|

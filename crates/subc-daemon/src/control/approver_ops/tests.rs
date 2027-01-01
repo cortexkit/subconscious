@@ -16,7 +16,11 @@ use crate::{
     },
 };
 
-fn register(handler: &ControlHandler, module: &str, connection: ConnectionId) {
+pub(in crate::control) fn register(
+    handler: &ControlHandler,
+    module: &str,
+    connection: ConnectionId,
+) {
     handler
         .registry
         .register_with_control_ops(
@@ -28,7 +32,7 @@ fn register(handler: &ControlHandler, module: &str, connection: ConnectionId) {
         .unwrap();
 }
 
-async fn call(
+pub(in crate::control) async fn call(
     handler: &ControlHandler,
     connection: ConnectionId,
     body: Value,
@@ -109,18 +113,18 @@ async fn approver_ops_refuse_clients_other_modules_and_unlaunched_bridge() {
 }
 
 #[cfg(feature = "test-support")]
-struct ReadFixture {
-    _root: cortexkit_test_support::ScratchDir,
-    owner: Arc<RuntimeOwner>,
-    handler: ControlHandler,
-    connection: ConnectionId,
+pub(in crate::control) struct ReadFixture {
+    pub(in crate::control) _root: cortexkit_test_support::ScratchDir,
+    pub(in crate::control) owner: Arc<RuntimeOwner>,
+    pub(in crate::control) handler: ControlHandler,
+    pub(in crate::control) connection: ConnectionId,
     out: tokio::sync::mpsc::Receiver<crate::router::OutboundFrame>,
 }
 
 #[cfg(feature = "test-support")]
 impl ReadFixture {
     /// Connected Devices registers. With `notices`, it asks to hear about changes.
-    fn new(notices: bool) -> Self {
+    pub(in crate::control) fn new(notices: bool) -> Self {
         let root = cortexkit_test_support::ScratchDir::new("approver-read");
         let owner = Arc::new(RuntimeOwner::new(
             "approver-read".into(),
@@ -189,7 +193,7 @@ impl ReadFixture {
         }
     }
 
-    async fn call(&self, body: Value) -> Result<Value, String> {
+    pub(in crate::control) async fn call(&self, body: Value) -> Result<Value, String> {
         call(&self.handler, self.connection, body).await
     }
 

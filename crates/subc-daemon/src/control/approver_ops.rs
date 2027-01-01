@@ -6,7 +6,7 @@ use super::*;
 use crate::{config_store::wall_time_ms, supervise::ACCOUNT_BRIDGE};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 #[derive(Clone)]
 pub(crate) enum Question {

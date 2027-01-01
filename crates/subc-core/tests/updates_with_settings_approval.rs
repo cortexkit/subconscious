@@ -74,6 +74,9 @@ mod macos;
 #[cfg(target_os = "linux")]
 #[path = "updates_with_settings_approval/many_modules.rs"]
 mod many_modules;
+#[cfg(target_os = "linux")]
+#[path = "updates_with_settings_approval/update_consent.rs"]
+mod update_consent;
 
 const LIMIT: Duration = Duration::from_secs(60);
 const CORE: &str = env!("CARGO_PKG_VERSION");
@@ -492,6 +495,7 @@ impl Rig {
             // be one of Setup's.
             .env("SUBC_PORT", "0")
             .env("SUBC_CGROUP_PLACEMENT", "disabled")
+            .env("SUBC_TEST_UPDATE_STANDALONE", "1")
             .env("SUBC_TEST_CONFIG_GATE", "1")
             .env("SUBC_TEST_OPERATOR_SCRIPT", self.root.join("operator"))
             .env(

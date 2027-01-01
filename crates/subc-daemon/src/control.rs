@@ -209,6 +209,7 @@ mod rescan_checked;
 mod restore;
 mod self_restart;
 pub(crate) mod staged_upgrade;
+pub(crate) mod update_consent;
 mod updates;
 pub(crate) mod upgrade_in_place;
 use rescan_checked::RescanMode;
@@ -1175,6 +1176,11 @@ impl ControlHandler {
         #[cfg(test)]
         self.claims.record_dispatch(frame.header.corr);
         if let Some(probe) = &request_op {
+            if advertised_ops::UPDATE_CONSENT_MODULE_OPS.contains(&probe.op.as_str()) {
+                self.record_control_usage(ctx.connection_id, &probe.op);
+                return Box::pin(self.handle_update_consent(ctx.connection_id, frame, &probe.op))
+                    .await;
+            }
             if advertised_ops::APPROVER_MODULE_OPS.contains(&probe.op.as_str()) {
                 self.record_control_usage(ctx.connection_id, &probe.op);
                 return Box::pin(self.handle_approver(ctx.connection_id, frame, &probe.op)).await;

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.25.81
+
+- CortexKit can install an approved update started from another computer, with a backup and without a terminal.
+
 ## 0.25.80
 
 - A new computer can join a main computer that it reaches only through a relay. `ck` gave up after ten seconds while the other computer was still reading what comes along.

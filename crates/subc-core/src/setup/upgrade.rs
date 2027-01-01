@@ -393,6 +393,7 @@ pub fn discover_cli_upgrade(
         .as_ref()
         .and_then(|(_, control)| control.update_run());
     let run = update_run.as_ref();
+    let unattended = run.is_some_and(super::update_run::UpdateRun::unattended);
     let mut recovered = None;
     let mut completed = false;
     let hold = if check_only {
@@ -400,7 +401,14 @@ pub fn discover_cli_upgrade(
     } else {
         Some(take_install_hold_for_run("ck upgrade", run)?)
     };
-    if !check_only {
+    if !check_only && unattended {
+        let root = load_current_inventory_root()?;
+        if super::unfinished(&root)?.is_some() {
+            return Err(unfinished_install(&root.join("installer-manifest.json")));
+        }
+        // Don't finish another run's work before checking this run's approved
+        // plan. Waiting desktop placement and journal recovery are separate work.
+    } else if !check_only {
         let root = load_current_inventory_root()?;
         let manifest = root.join("installer-manifest.json");
         // Recovery can replace files too, so check the installed command before

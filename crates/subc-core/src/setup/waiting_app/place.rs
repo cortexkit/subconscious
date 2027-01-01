@@ -300,7 +300,14 @@ fn place_waiting(
         .transaction()
         .expect("the transaction was just started")
         .hold_app(lock);
-    match desktop::replace(&place, &mut source, &mut inventory, &fetched, may_ask) {
+    match desktop::replace(
+        &place,
+        &mut source,
+        &mut inventory,
+        &fetched,
+        may_ask,
+        run.is_some_and(UpdateRun::unattended),
+    ) {
         Ok(()) => inventory
             .commit_transaction(&mut recovery)
             .map(|()| None)

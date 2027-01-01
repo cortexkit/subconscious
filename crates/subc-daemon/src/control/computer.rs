@@ -135,6 +135,8 @@ impl ControlHandler {
                 .and_then(|(_, hour)| hour.clone());
         }
         let status = updates.status;
+        let mut update_from_here = self.update_from_here(&status);
+        update_from_here.accepted = self.kept_update(&status);
         let snapshot = ComputerSnapshot {
             schema: SCHEMA.into(),
             read_at_ms: crate::clock::wall_now_ms(),
@@ -155,13 +157,20 @@ impl ControlHandler {
             },
             parts,
             updates: project::updates(&status),
-            update_from_here: project::update_from_here(
-                &status,
-                self.active_daemon_settings()
-                    .is_some_and(|settings| settings.routine_actions == RoutineActions::Prompt),
-            ),
+            update_from_here,
         };
         Ok(encode_snapshot(snapshot))
+    }
+
+    pub(super) fn update_from_here(
+        &self,
+        status: &subc_control::UpdatesStatus,
+    ) -> subc_control::computer::UpdateFromHere {
+        let asks = self.active_daemon_settings().is_some_and(|settings| {
+            settings.confirm_module_control || settings.routine_actions == RoutineActions::Prompt
+        }) || self.start_settings.get().privileged_operator_prompt
+            == PrivilegedOperatorPrompt::Enforce;
+        project::update_from_here(status, asks)
     }
 }
 

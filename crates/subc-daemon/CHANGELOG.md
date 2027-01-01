@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.84.13
+
+- Keep a paired device’s signed update approval and start the approved plan in its own process.
+
 ## 0.84.12
 
 - The log no longer holds mail addresses that stand in a question (`operator_confirm_audit`).

@@ -427,10 +427,11 @@ state, health, phase and refusal strings are allowed.
 
 `update_from_here` is `{possible: true}` or
 `{possible: false, code, sentence}`. Codes are `nothing_to_update`,
-`update_running`, `asks_there`, `unfinished` and `not_checked_yet`. The read
-does not check for updates. `no_room` is reserved for a service that can tell
-from its check whether the backup fits. Show the sentence for a new refusal
-code rather than assuming it allows an update.
+`update_running`, `asks_there`, `unfinished`, `not_checked_yet` and `no_room`
+(the check found that the backup wouldn't fit). The read does not check for
+updates. While an approval is kept, `accepted` adds `{plan_digest,
+good_until_ms, issued_at_ms, by}`; `issued_at_ms` is the text that was signed.
+Show the sentence for a new refusal code rather than assuming it allows an update.
 
 The first watch event is the current object. While at least one watch is open,
 one shared producer checks every two seconds; resource-only changes are sent
@@ -443,6 +444,42 @@ part. If even that cannot fit, a read returns `computer_snapshot_too_large`
 and a watch waits for the next snapshot that fits.
 
 See [computer snapshot vectors](../vectors/computer-read-v1/README.md).
+
+### Starting an update from another computer
+
+Only the current supervised Connected Devices registration can call these
+channel-0 operations. `device` is the fingerprint of the paired device's
+static key, and `pairing_id` comes from the current pairing, not from its
+request. Connected Devices still checks access before forwarding each call.
+
+* `updates.accept`: `{device, pairing_id, plan_digest, approval: {statement,
+  signature}}`. Both approval members use base64url without padding. The
+  service verifies the `ck-update-consent/v1` statement with its own approver
+  list and checks the signed row for the computer. A repeat of the identical
+  statement returns the same `{accepted: true, plan_digest, good_until_ms}`.
+  A new approval must be at most ten minutes old (with 30 seconds of clock
+  skew), the computer must allow remote updates, and the plan must still
+  match. The computer keeps one approval for two hours.
+* `updates.start`: `{device, pairing_id, plan_digest}`. Starts the kept plan
+  with a backup and replies `{run_id, plan_digest}` once its worker writes the
+  first run record. The run is recorded before it downloads or stops anything.
+  Repeating the start returns the same `run_id`, even after
+  the service restarts. The signer must still be on the approver list with the
+  same pairing. `updates.apply.by` is the device fingerprint and
+  `updates.apply.issued_at_ms` is the signed time as text; both are absent for
+  a locally started run.
+* `updates.withdraw`: `{device, plan_digest}`. Replies `{withdrawn: true}`
+  even if nothing matched; it never stops a run.
+
+Replies carry the request's `op`. A refusal is a channel-0 error with a code
+and a sentence. An invalid signer or proof is `not_an_approver` or
+`bad_approval`; an expired approval is `approval_expired`. `not_accepted`
+means no matching approval is kept, and `plan_stale` means the plan no longer
+matches. `update_running` includes `detail.run_id`. `not_detached` means the
+computer could not start a worker that would survive replacing the service;
+no update started. A signed approval does not grant authorization for any
+other service operation. If the safety level is changed while an update runs,
+the computer can still ask; without an answer the update ends.
 
 Send `{"op":"computer.notes","part":"example"}` for the cached notes of an
 update row by its id. The response carries `op: "computer.notes"`, `part`,

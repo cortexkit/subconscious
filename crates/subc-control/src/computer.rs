@@ -86,6 +86,7 @@ pub struct UpdateFromHere {
 pub struct AcceptedUpdate {
     pub plan_digest: String,
     pub good_until_ms: u64,
+    pub issued_at_ms: String,
     pub by: String,
 }
 

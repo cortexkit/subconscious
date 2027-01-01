@@ -400,6 +400,11 @@ pub fn confirms_module_control(connection: Option<&Path>) -> bool {
     super::owner_control::confirms_module_control(connection)
 }
 
+#[doc(hidden)]
+pub fn may_update_unattended(connection: Option<&Path>) -> Option<bool> {
+    super::owner_control::may_update_unattended(connection)
+}
+
 /// The code and the technical cause for a release list that can't be used.
 pub fn list_failure(
     error: &UpdateCheckError,

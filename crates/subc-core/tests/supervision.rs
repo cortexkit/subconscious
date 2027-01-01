@@ -271,7 +271,9 @@ async fn assert_disable_cancels_backoff(kind: &str) {
         })
         .await;
     }
-    let pending = wait_for_status(&module, Duration::from_secs(5), |status| {
+    // The reload's own backoff of two seconds and a second start of the stub come first, which
+    // takes a busy Windows runner longer than five seconds.
+    let pending = wait_for_status(&module, Duration::from_secs(20), |status| {
         status.state == ModuleState::Restarting
             && !status.process_alive
             && (kind != "registration-retry" || status.restart_count > 0)

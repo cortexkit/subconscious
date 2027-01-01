@@ -54,6 +54,7 @@ impl Refusal {
     }
 }
 
+const NEWER_VERSION: &str = "Update CortexKit as soon as there's a new version, then try again.";
 const TRY_AGAIN: &str = "Wait a moment, then try again.";
 const UP_TO_DATE: &str =
     "Check that CortexKit is up to date on all your computers, then try again.";
@@ -393,14 +394,15 @@ pub(super) fn report_timeout(name: &str) -> Refusal {
 }
 
 /// This computer and the others have a list of shared changes with the same beginning, and
-/// both wrote to it while they were apart. A new start comes to the same end.
+/// both wrote to it while they were apart. A new start comes to the same end. The version
+/// that can put them together may not be out yet, so nobody is told that one is waiting.
 pub(super) fn lists_parted() -> Stop {
     refused(
-        message("Not joined: this computer and your other computers changed their shared lists separately. Update Fonsos and Projects, then try again."),
+        message(format!("Not joined: this computer and your other computers changed their lists of Fonsos and projects separately. Nothing is lost. {NEWER_VERSION}")),
         later(
             "lists_parted",
-            "This computer and your other computers changed their shared lists of Fonsos and projects separately.",
-            "Update Fonsos and Projects, then try again.",
+            "This computer and your other computers changed their lists of Fonsos and projects separately. Nothing is lost.",
+            NEWER_VERSION,
         ),
     )
 }
@@ -501,14 +503,10 @@ pub(super) fn split_interrupted() -> Stop {
 }
 
 pub(super) fn permission_recovery_unavailable() -> Stop {
-    let sentence = "Permission recovery needs a newer version of Connected Devices.";
+    let sentence = "This needs a newer version of Connected Devices. Nothing was changed.";
     refused(
-        message(format!("{sentence} Update it, then try again.")),
-        later(
-            "permission_recovery_unavailable",
-            sentence,
-            "Update Connected Devices, then try again.",
-        ),
+        message(format!("{sentence} {NEWER_VERSION}")),
+        later("permission_recovery_unavailable", sentence, NEWER_VERSION),
     )
 }
 

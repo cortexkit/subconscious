@@ -11,6 +11,7 @@ pub(in crate::setup) fn stop_module_and_wait(
     module: &str,
     timeout: Duration,
 ) -> Result<(), String> {
+    let _quiet = super::super::presentation::waiting(Component::module_name(None, module));
     let deadline = Instant::now() + timeout;
     control.stop(Some(module))?;
     loop {

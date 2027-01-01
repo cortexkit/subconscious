@@ -6762,7 +6762,11 @@ mod unix {
             let scratch = ScratchDir::new("unwind-failed-start");
             let program = scratch.join("module");
             // Without `exec`, the process stays the program that was recorded.
-            std::fs::write(&program, "#!/bin/sh\n/bin/sleep 60\nexit 0\n").unwrap();
+            std::fs::write(
+                &program,
+                "#!/bin/sh\necho >> \"$0.started\"\n/bin/sleep 60\nexit 0\n",
+            )
+            .unwrap();
             std::fs::set_permissions(
                 &program,
                 std::os::unix::fs::PermissionsExt::from_mode(0o755),
@@ -6782,6 +6786,9 @@ mod unix {
                 supervisor.supervise_configured(spec, true).unwrap()
             });
             wait_until(|| modules.iter().all(|m| m.status().unwrap().process_alive)).await;
+            // A shell that hasn't opened its script yet would end when the script is removed below.
+            let started = scratch.join("module.started");
+            wait_until(|| std::fs::read(&started).is_ok_and(|lines| lines.len() == 2)).await;
             let attempt = begin_upgrade(&supervisor, &handle).await;
             attempt.stop_restarting(vec!["stopped".into()]).await["stopped"]
                 .as_ref()

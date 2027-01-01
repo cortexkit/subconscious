@@ -8,6 +8,7 @@ and hub state. The examples contain no sign-in codes or real accounts.
 |---|---|
 | `this-computer.jsonl` | No other computer is in the account. This computer becomes the message hub and starts the shared registry. |
 | `shared.jsonl` | A peer is now reachable, and this computer has joined its hub after the safety wait. |
+| `same-name.jsonl` | As `shared.jsonl`, with two computers of the same name. `works_with` has the `fingerprint` that the account program gave, and the sentence has its first eight digits. |
 | `later.jsonl` | The other computer still isn't reachable. The service will retry. |
 | `question.jsonl` | This computer has its own Fonsos, so Setup leaves the hub alone and names the choice for a person to review. |
 | `failed.jsonl` | The computer is in the account, but the hub join could not finish. |

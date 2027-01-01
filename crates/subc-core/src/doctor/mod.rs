@@ -25,6 +25,7 @@ mod tests;
 #[cfg(all(test, feature = "test-support"))]
 pub(crate) use tests::run_with_blocked_describe;
 
+pub use account_checks::{added_not_used, AddedNotUsed};
 #[cfg(target_os = "linux")]
 pub use linux_app::{linux_app_host_advice, linux_app_host_line};
 pub use program_checks::run_program_pool;

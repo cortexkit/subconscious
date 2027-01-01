@@ -291,6 +291,7 @@ fn unfinished_causes(item: &LeftOver, vault_causes: &[Value]) -> Vec<Value> {
             RecoveryKey::ChangePending => hub::UNFINISHED_RECOVERY_KEY_CHANGE,
             RecoveryKey::Conflict => hub::UNFINISHED_RECOVERY_KEY_CONFLICT,
         },
+        LeftOver::ComputerAdded { .. } => hub::UNFINISHED_COMPUTER_ADDED,
         LeftOver::SearchModels => hub::UNFINISHED_SEARCH_MODELS,
         LeftOver::RankingModel => hub::UNFINISHED_RANKING_MODEL,
         LeftOver::MissingPart(_) => return Vec::new(),

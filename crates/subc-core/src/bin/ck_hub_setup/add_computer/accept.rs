@@ -2,10 +2,11 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::time::{timeout_at, Instant};
 
 use super::{
     program::{Caller, Program},
-    Added, Way, CONNECTS_WITHIN,
+    Added, Way, ASKS_AND_CONNECTS_WITHIN, CONNECTS_WITHIN,
 };
 
 #[derive(Deserialize, Serialize)]
@@ -14,11 +15,20 @@ pub(in super::super) struct Account {
     account_name: Option<String>,
     works_with: Vec<Computer>,
     waits_until_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    work_stays_apart: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 #[derive(Deserialize, Serialize)]
 struct Computer {
     name: String,
+    /// Tells two computers with the same name apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fingerprint: Option<String>,
     connected: bool,
 }
 
@@ -34,6 +44,7 @@ impl Account {
                 .collect(),
             waits_until_ms: self.waits_until_ms,
             accepted: true,
+            work_stays_apart: self.work_stays_apart,
         }
     }
 }
@@ -60,11 +71,23 @@ impl Refusal {
 #[derive(Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 enum Reply {
-    Accepted,
+    Accepted {
+        #[serde(default)]
+        asks: bool,
+    },
+    Confirm {
+        #[serde(rename = "for")]
+        purpose: String,
+    },
     Done(Account),
     Refused(Refusal),
     #[serde(other)]
     Other,
+}
+
+pub(in super::super) enum AcceptNotice {
+    Accepted { asks: bool },
+    ConfirmEarlierWork,
 }
 
 pub(in super::super) enum Acceptance {
@@ -77,11 +100,10 @@ pub(in super::super) enum Acceptance {
 pub(in super::super) async fn accept(
     program: &Path,
     subc: Option<&Path>,
-    accepted: impl FnOnce(),
+    mut notice: impl FnMut(AcceptNotice),
 ) -> Acceptance {
     let (send, mut replies) = tokio::sync::mpsc::unbounded_channel();
     let caller = Caller::new(program, subc);
-    let mut accepted_once = false;
     let read = move |line: Option<&[u8]>| {
         let Some(line) = line else { return false };
         let Ok(line) = serde_json::from_slice::<Value>(line) else {
@@ -94,9 +116,8 @@ pub(in super::super) async fn accept(
             })
             .flatten();
         match serde_json::from_value::<Reply>(line).ok() {
-            Some(Reply::Accepted) if !accepted_once => {
-                accepted_once = true;
-                send.send(Reply::Accepted).is_ok()
+            Some(reply @ (Reply::Accepted { .. } | Reply::Confirm { .. })) => {
+                send.send(reply).is_ok()
             }
             Some(Reply::Refused(mut refusal)) => {
                 refusal.causes = causes;
@@ -113,22 +134,28 @@ pub(in super::super) async fn accept(
     let Ok(mut child) = Program::start(caller.command(Way::Accept.args()), read) else {
         return unavailable(4);
     };
-    let mut accepted = Some(accepted);
-    let reply = tokio::time::timeout(CONNECTS_WITHIN, async {
-        loop {
-            match replies.recv().await? {
-                Reply::Accepted => {
-                    if let Some(accepted) = accepted.take() {
-                        accepted();
-                    }
+    let mut accepted = false;
+    let mut awaits_confirm = false;
+    let mut deadline = Instant::now() + CONNECTS_WITHIN;
+    let reply = loop {
+        match timeout_at(deadline, replies.recv()).await {
+            Ok(Some(Reply::Accepted { asks })) if !accepted => {
+                accepted = true;
+                awaits_confirm = asks;
+                if asks {
+                    deadline = Instant::now() + ASKS_AND_CONNECTS_WITHIN;
                 }
-                reply => return Some(reply),
+                notice(AcceptNotice::Accepted { asks });
             }
+            Ok(Some(Reply::Confirm { purpose })) if awaits_confirm && purpose == "earlier_work" => {
+                awaits_confirm = false;
+                notice(AcceptNotice::ConfirmEarlierWork);
+            }
+            Ok(Some(reply @ (Reply::Done(_) | Reply::Refused(_)))) => break Some(reply),
+            Ok(Some(_)) => {}
+            _ => break None,
         }
-    })
-    .await
-    .ok()
-    .flatten();
+    };
     let code = tokio::task::spawn_blocking(move || child.stop())
         .await
         .ok()
@@ -138,6 +165,13 @@ pub(in super::super) async fn accept(
         (Some(Reply::Refused(refusal)), code) => {
             Acceptance::Refused(refusal, if code == Some(3) { 3 } else { 4 })
         }
+        _ if accepted => Acceptance::Refused(
+            Refusal::new(
+                "connection_unconfirmed",
+                "This computer is added. CortexKit couldn't see yet whether it connects with your other computers. Try again.",
+            ),
+            4,
+        ),
         (_, Some(2)) => Acceptance::Refused(
             Refusal::new(
                 "account_update_required",

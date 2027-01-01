@@ -1516,6 +1516,22 @@ impl UpgradePlan {
         !self.outcomes.iter().any(PlanOutcome::blocks_execution)
     }
 
+    /// Where the run starts work for this program, including a grouped update.
+    #[doc(hidden)]
+    pub fn work_order(&self, program: UpgradeTarget) -> Option<usize> {
+        self.operations
+            .iter()
+            .position(|operation| match operation {
+                UpgradeOperation::DownloadAndVerify { target }
+                | UpgradeOperation::RefreshPlexusCatalog { target }
+                | UpgradeOperation::AddRegistrationChannel { target }
+                | UpgradeOperation::RepairDesktop { target }
+                | UpgradeOperation::KeepApp { target } => *target == program,
+                UpgradeOperation::InstallLocalMcp { .. } => program.is_local_mcp(),
+                _ => false,
+            })
+    }
+
     /// The dry-run text an operator reads before consenting.
     pub fn render(&self) -> String {
         self.render_with_off_modules(&BTreeSet::new())
@@ -2394,6 +2410,113 @@ mod tests {
             .into_iter()
             .find(|target| target.label() == binary)
             .unwrap_or_else(|| panic!("missing upgrade target {binary}"))
+    }
+
+    fn observed_with_updates(components: impl IntoIterator<Item = Component>) -> UpgradeObserved {
+        let mut observed = UpgradeObserved::for_roster(upgrade_roster(components));
+        for &target in &observed.roster {
+            observed.targets.insert(
+                target.label().into(),
+                UpgradeState::UpdateAvailable {
+                    from: "1.0.0".into(),
+                    to: "1.1.0".into(),
+                    reason: None,
+                },
+            );
+            if let Some(module) = target.module_id() {
+                observed.supervised_modules.insert(module.into());
+            }
+        }
+        observed
+    }
+
+    #[test]
+    fn upgrade_places_the_long_restarts_after_other_parts_before_closing() {
+        let mut observed = observed_with_updates(Component::ALL);
+        let broca = upgrade_target("ck-broca");
+        let thalamus = upgrade_target("ck-thalamus-harness");
+        observed.registration_channels_to_add.insert(broca);
+        let plan = plan_upgrade(&observed);
+        assert!(plan.is_authorized(), "{}", plan.render());
+
+        let other_parts = observed_with_updates(
+            Component::ALL
+                .into_iter()
+                .filter(|part| !matches!(part, Component::Broca | Component::Thalamus)),
+        );
+        let without_long_restarts: Vec<_> = plan
+            .operations
+            .iter()
+            .filter(|op| {
+                !op.target().is_some_and(|target| {
+                    matches!(target.component, Component::Broca | Component::Thalamus)
+                })
+            })
+            .cloned()
+            .collect();
+        assert_eq!(without_long_restarts, plan_upgrade(&other_parts).operations);
+
+        let changed: Vec<_> = plan
+            .operations
+            .iter()
+            .filter_map(|op| match op {
+                UpgradeOperation::ReplaceDestination { target }
+                | UpgradeOperation::InstallLocalMcp { target }
+                | UpgradeOperation::KeepApp { target } => Some(target.label()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            &changed[..3],
+            ["ck-nats-engine", "ck-nats-server", "ck-subc"]
+        );
+        let mut tail = vec!["ck-broca", "broca-session", "ck-thalamus-harness"];
+        if changed.contains(&super::super::components::MENU_BINARY) {
+            tail.push(super::super::components::MENU_BINARY);
+        }
+        tail.extend(["ck", "alfonso-desktop"]);
+        assert!(changed.ends_with(&tail), "{changed:?}");
+        for target in [broca, thalamus] {
+            let request = plan
+                .operations
+                .iter()
+                .position(|op| *op == UpgradeOperation::InitiateModuleRestart { target })
+                .unwrap();
+            assert_eq!(
+                plan.operations[request + 1],
+                UpgradeOperation::PollModuleRestartCompletion { target }
+            );
+            assert_eq!(
+                plan.operations[request + 2],
+                UpgradeOperation::PostVerify { target }
+            );
+            if target == broca {
+                assert_eq!(
+                    plan.operations[request - 1],
+                    UpgradeOperation::AddRegistrationChannel { target }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn upgrade_only_long_restarts_keeps_their_existing_order() {
+        let plan = plan_upgrade(&observed_with_updates([
+            Component::Thalamus,
+            Component::Broca,
+        ]));
+        let finished: Vec<_> = plan
+            .operations
+            .iter()
+            .filter_map(|op| match op {
+                UpgradeOperation::PostVerify { target } => Some(target.label()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            finished,
+            ["ck-broca", "broca-session", "ck-thalamus-harness"]
+        );
     }
 
     #[derive(Default)]

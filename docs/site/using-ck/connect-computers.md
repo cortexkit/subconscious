@@ -25,7 +25,7 @@ This prints one line per computer, with its name and its state, under the headin
 | `waiting for join confirmation` | A join is waiting for you to confirm it. |
 | `done` | The join or move finished. |
 | `offline` | The computer is offline. During a move, the line says `offline: finishes when it reconnects`. |
-| `hub link unknown` | CortexKit can't say whether the computer uses the hub. |
+| `can't tell which hub it uses` (before 0.25.79: `hub link unknown`) | That computer hasn't answered, or it has a message hub of its own. Run `ck hub status` there. |
 | `needs to be paired again` | The computer left your account and came back. The line names the command that pairs it again. |
 | `removed from your account, no access here` | The computer was removed from your account. |
 | `needs attention: fenced` | The computer is held back and needs attention before it can continue. |
@@ -75,7 +75,7 @@ Older versions can forget the pending join without bringing back the message hub
 
 Your computers keep a shared list of Fonsos and projects, and its latest state is on the hub. If one computer goes on as its own hub for a while, for example because the hub can't be reached, both sides can change that list. Then the two lists have the same beginning and no longer fit together.
 
-On the affected computer, run `ck hub join <main computer>` in a terminal. Look at what comes from each list and decide what to keep. `ck` asks about every removal separately before asking you to verify it's you. Your local files and folders stay untouched, and a copy of the list from before the join is kept. If an older version of Fonsos and Projects cannot compare the lists, update it first.
+On the affected computer, run `ck hub join <main computer>` in a terminal. Look at what comes from each list and decide what to keep. `ck` asks about every removal separately before asking you to verify it's you. Your local files and folders stay untouched, and a copy of the list from before the join is kept. If `ck` says that it needs a newer version and `ck upgrade` offers none yet, wait for that version. Nothing is lost.
 
 If you stop watching after confirming, the join goes on. Run the same command again to see where it stands. When permissions stay paused, let the computers that are named reconnect. If you need to resume sooner on this computer, run `ck hub join --resume-permissions`. Review which computers are missing and the risk in the verification question: permission changes they hold may not have been checked yet.
 

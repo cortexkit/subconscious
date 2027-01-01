@@ -1412,11 +1412,11 @@ async fn join_stream_ends_at_once_when_the_shared_lists_were_changed_separately(
     assert_eq!(run.exit_code, 1);
     let failed = run.outcome();
     assert_eq!(failed["code"], "lists_parted");
-    // The old service cannot do this now, but updating it lets the person try again.
+    // The old service can't do this now, but a newer one lets the person try again.
     assert_eq!(failed["retry"], true);
     assert_eq!(
         failed["next"],
-        "Update Fonsos and Projects, then try again."
+        "Update CortexKit as soon as there's a new version, then try again."
     );
     assert_eq!(failed["changed"], true);
 }

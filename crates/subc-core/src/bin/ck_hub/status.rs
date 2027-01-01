@@ -749,7 +749,7 @@ impl State {
             Self::WaitingForNewHub => "waiting for the new hub",
             Self::OnHub => "on the hub",
             Self::IsTheHub => "is the hub",
-            Self::Unknown => "hub link unknown",
+            Self::Unknown => "can't tell which hub it uses",
             Self::SendingData => "linked, sending its data",
             Self::JoinPending => "waiting for join confirmation",
             Self::Done => "done",
@@ -760,7 +760,7 @@ impl State {
 }
 
 #[derive(Serialize)]
-struct ComputerProgress {
+pub(super) struct ComputerProgress {
     name: String,
     fingerprint: String,
     this_computer: bool,
@@ -777,6 +777,21 @@ struct ComputerProgress {
 }
 
 impl ComputerProgress {
+    #[cfg(test)]
+    pub(super) fn for_test(name: &str, fingerprint: &str, this_computer: bool) -> Self {
+        Self {
+            name: name.to_owned(),
+            fingerprint: fingerprint.to_owned(),
+            this_computer,
+            state: State::OnHub,
+            message: None,
+            causes: None,
+            given_name: None,
+            hub_id: None,
+            entorhinal_state: None,
+        }
+    }
+
     fn unknown(computer: &Computer) -> Self {
         Self {
             name: computer.name().to_owned(),
@@ -802,8 +817,13 @@ impl ComputerProgress {
         }
     }
 
-    fn label(&self) -> String {
-        let name = terminal_safe_string(&self.name);
+    /// The name, with a short mark of its own where `others` has it, too.
+    pub(super) fn label(&self, others: &[Self]) -> String {
+        let mut name = terminal_safe_string(&self.name);
+        if others.iter().filter(|row| row.name == self.name).count() > 1 {
+            let mark = self.fingerprint.get(..8).unwrap_or(&self.fingerprint);
+            name = format!("{name} · {mark}");
+        }
         if self.this_computer {
             format!("{name} (this computer)")
         } else {
@@ -857,7 +877,7 @@ impl Progress {
         self.computers
             .iter()
             .filter(|row| row.state == State::Offline)
-            .map(ComputerProgress::label)
+            .map(|row| row.label(&self.computers))
             .collect()
     }
 
@@ -878,7 +898,7 @@ impl Progress {
                 let state = message
                     .filter(|_| row.state == State::NeedsAttention)
                     .map_or_else(|| row.state.text().to_owned(), terminal_safe_string);
-                output_line(out, format_args!("{}: {state}", row.label()))?;
+                output_line(out, format_args!("{}: {state}", row.label(&self.computers)))?;
             }
         }
         Ok(())
@@ -909,7 +929,10 @@ impl Progress {
                 } else {
                     ""
                 };
-                output_line(out, format_args!("{} | {role}{state}", row.label()))?;
+                output_line(
+                    out,
+                    format_args!("{} | {role}{state}", row.label(&self.computers)),
+                )?;
             }
             for computer in &self.removed_computers {
                 let name = terminal_safe_string(&computer.name);

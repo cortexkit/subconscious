@@ -6242,13 +6242,7 @@ async fn real_mcp_hello_declares_build_provenance() {
     let module = supervisor(&server)
         .spawn(mcp_module_spec("mcp", &module_connection_file, &home))
         .unwrap();
-    wait_for_supervisor_entry(
-        &server.daemon.connection_file_path,
-        "mcp",
-        |entry| entry.live,
-        SETUP_TIMEOUT,
-    )
-    .await;
+    wait_for_registration(&server, "mcp").await;
     let mut client =
         wait_for_control_client(&server.daemon.connection_file_path, SETUP_TIMEOUT).await;
     let response = control_rpc_on_stream(

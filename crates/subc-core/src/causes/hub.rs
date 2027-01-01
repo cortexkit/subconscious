@@ -105,6 +105,7 @@ definitions! {
     STACK_ROSTER_UNKNOWN_VERSION, "stack_roster_unknown_version", UPDATE, "This version does not understand the record of processes CortexKit started. Check whether CortexKit is up to date.", [VERSION];
     UNFINISHED_APP_PROTECTION, "unfinished_app_protection", PERMISSION, "System protection is off, so the app does not connect and commands cannot use saved keys. Finish setup to enable protection.";
     UNFINISHED_COMMAND_LIMITS, "unfinished_command_limits", PERMISSION, "A program needed to enforce command limits is missing. Finish setup to get that protection.";
+    UNFINISHED_COMPUTER_ADDED, "unfinished_computer_added", SETTINGS, "This computer was added to your account and is not used yet. Press Continue on it to finish.";
     UNFINISHED_CONFIRM_NEEDS_PASSWORD, "unfinished_confirm_needs_password", SIGN_IN, "This system account has no password to verify. Set a password on this computer.";
     UNFINISHED_CONFIRM_NEEDS_SERVICE, "unfinished_confirm_needs_service", SETTINGS, "The part of Linux that asks for a password is not available. Ask the administrator to install it.";
     UNFINISHED_CONFIRM_NOT_SET_UP, "unfinished_confirm_not_set_up", SETTINGS, "This computer cannot ask whether it is you yet. Finish verification setup.";

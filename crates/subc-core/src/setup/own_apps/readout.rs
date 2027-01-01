@@ -139,13 +139,7 @@ pub struct ReportGroup {
 impl ReportGroup {
     pub fn sentence(&self) -> String {
         if self.reason == "changed_in_both" {
-            let count = self.count;
-            let changed = if count == 1 {
-                "memory was changed"
-            } else {
-                "memories were changed"
-            };
-            format!("{count} {changed} on both sides. CortexKit keeps its own text; the old one stays in the old database.")
+            super::left_behind::changed_in_both("memory", self.count)
         } else {
             format!("{}: {}", self.reason, self.count)
         }

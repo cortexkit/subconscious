@@ -210,10 +210,13 @@ async fn waiting_goes_on_after_two_minutes_without_claiming_a_key() {
     let expires = DateTime::from_timestamp_millis(EXPIRES).unwrap();
     assert_eq!(summary, Summary::WaitingForApproval(expires));
     let local = expires.with_timezone(&Local);
-    assert_eq!(approval_deadline(expires), format!(
+    assert_eq!(approval_deadline(expires, true), format!(
         "Approve it on your phone or your other computer until {}. Alfonso shows the result under Sign-ins & keys, or run \"ck auth status\".",
         local.format("%Y-%m-%d %H:%M %Z")
     ));
+    assert!(
+        approval_deadline(expires, false).ends_with("Run \"ck auth status\" to see the result.")
+    );
 }
 
 #[tokio::test(start_paused = true)]

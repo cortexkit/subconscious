@@ -1143,6 +1143,10 @@ fn second_bare_setup_plans_ensures_but_leaves_files_and_inventory_unchanged() {
         .record("managed-binary", &auth, Map::new());
     backend.inventory.start_transaction().unwrap();
     backend.apply(&SetupOperation::ConfigureMessageHub).unwrap();
+    // On a Mac whose Chrome was never opened, the first Setup notes that this step is still to do.
+    backend
+        .apply(&SetupOperation::RegisterCerebellumNativeHost)
+        .unwrap();
     for name in ["fusiform.jsonc", "broca.jsonc", "cerebellum.jsonc"] {
         let file = root.join(name);
         assert!(settings::write(&file, b"{}\n", &mut backend.inventory).unwrap());

@@ -150,7 +150,10 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
         _ => {}
     }
     if let Some((flag, args)) = tail.split_first() {
-        if flag == "--clean-up" || flag.as_encoded_bytes().starts_with(b"--record-") {
+        if flag == "--clean-up"
+            || flag == "--finish"
+            || flag.as_encoded_bytes().starts_with(b"--record-")
+        {
             return record::parse(flag, args).map(Command::UpgradeRecord);
         }
     }
@@ -681,9 +684,8 @@ async fn look(
         };
     }
     show_notes_or_refusal(&plan, &observed, verbose, out)?;
-    if let Some(chrome) = chrome {
-        let note = chrome.check_note();
-        out.line(&note.sentence);
+    if let Some(note) = chrome.and_then(|chrome| chrome.check_note()) {
+        out.line(note.in_terminal());
         summary.still_to_do.push(note);
     }
     let mut updates = plan
@@ -736,6 +738,14 @@ async fn look(
                 _ => None,
             }
         }));
+        updates.sort_by_key(|update| {
+            observed
+                .roster
+                .iter()
+                .find(|target| target.label() == update.target)
+                .and_then(|target| plan.work_order(*target))
+                .unwrap_or(usize::MAX)
+        });
     }
     out.text(setup::text::print_verbose_outcomes(&plan.outcomes, verbose));
     out.line(format_args!("Backup size: {} bytes.", backup.bytes));
@@ -1508,7 +1518,7 @@ async fn apply_command(
                 }
             }
             if let Some(note) = &refreshed.note {
-                out.line(&note.sentence);
+                out.line(note.in_terminal());
                 summary.still_to_do.push(note.clone());
             }
             let undo_refused = undo_refusal().is_some();

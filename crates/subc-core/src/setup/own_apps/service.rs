@@ -1,4 +1,9 @@
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +19,28 @@ use super::{
 #[serde(transparent)]
 pub(super) struct CommandLine(pub(super) Vec<String>);
 
+/// The names under which OpenCode's installers put it on the `PATH`.
+const COMMANDS: [&str; 2] = ["opencode2", "opencode"];
+
+/// The program that a shell runs for `name`.
+fn on_path(name: &str, path: &OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .map(|folder| folder.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
+        .find(|program| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                program
+                    .metadata()
+                    .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+            }
+            #[cfg(not(unix))]
+            {
+                program.is_file()
+            }
+        })
+}
+
 impl CommandLine {
     pub(super) fn usable(&self) -> bool {
         self.0.first().is_some_and(|program| Path::new(program).is_absolute())
@@ -22,7 +49,36 @@ impl CommandLine {
             }))
     }
 
+    /// As the person types it: by its name where the shell finds the same program, and
+    /// otherwise with its whole path.
     pub(super) fn display(&self) -> String {
+        std::env::var_os("PATH")
+            .and_then(|path| self.by_name(&path))
+            .unwrap_or_else(|| self.in_full())
+    }
+
+    fn by_name(&self, path: &OsStr) -> Option<String> {
+        let (program, args) = self.0.split_first()?;
+        // A word that a shell could read in another way stays in the quoted form.
+        let plain = |arg: &String| {
+            !arg.is_empty()
+                && arg
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+        };
+        if !args.iter().all(plain) {
+            return None;
+        }
+        let program = std::fs::canonicalize(program).ok()?;
+        let name = COMMANDS.into_iter().find(|name| {
+            on_path(name, path)
+                .and_then(|found| std::fs::canonicalize(found).ok())
+                .is_some_and(|found| found == program)
+        })?;
+        Some(format!("{name} {}", args.join(" ")))
+    }
+
+    fn in_full(&self) -> String {
         let args = self
             .0
             .iter()
@@ -197,6 +253,60 @@ mod tests {
         }) {
             std::fs::write(path, "literal argv").unwrap();
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_is_shown_by_its_name_only_where_the_shell_finds_the_same_program() {
+        use std::os::unix::fs::{symlink, PermissionsExt as _};
+
+        let temp = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let folder = temp.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            folder
+        };
+        let program_at = |path: PathBuf, mode| {
+            std::fs::write(&path, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            path
+        };
+        let (package, bin, other, damaged) = (
+            folder("node_modules"),
+            folder("bin"),
+            folder("other"),
+            folder("damaged"),
+        );
+        let program = program_at(package.join("opencode.exe"), 0o755);
+        symlink(&program, bin.join("opencode2")).unwrap();
+        program_at(other.join("opencode2"), 0o755);
+        program_at(damaged.join("opencode2"), 0o644);
+        let command = |args: &[&str]| {
+            CommandLine(
+                std::iter::once(program.to_str().unwrap())
+                    .chain(args.iter().copied())
+                    .map(str::to_owned)
+                    .collect(),
+            )
+        };
+        let shown = |command: &CommandLine, folders: &[&PathBuf]| {
+            command.by_name(&std::env::join_paths(folders).unwrap())
+        };
+        let stop = command(&["service", "stop"]);
+        let short = Some("opencode2 service stop".to_owned());
+        assert_eq!(shown(&stop, &[&bin]), short);
+        assert_eq!(shown(&stop, &[&damaged, &bin, &other]), short);
+        assert_eq!(
+            shown(&stop, &[&other, &bin]),
+            None,
+            "the shell runs another one"
+        );
+        assert_eq!(shown(&stop, &[&package]), None, "no such name there");
+        assert_eq!(shown(&command(&["service", "$HOME"]), &[&bin]), None);
+        assert_eq!(
+            stop.in_full(),
+            format!("'{}' 'service' 'stop'", program.display())
+        );
     }
 
     #[tokio::test]

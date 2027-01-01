@@ -14,6 +14,8 @@ pub(super) const VERIFY_TO_UNDO: &str = "Verify it's you to undo this.";
 pub(super) const VERIFY_TO_TAKE_OUT: &str =
     "Verify it's you to take this computer out of the other account.";
 pub(super) const LAST_APPROVER: &str = "None of your other devices can add a computer after this.";
+const VERIFY_EARLIER_WORK: &str = "This computer was in another account. Confirm that it's you to bring its chats, saved keys and permissions along.";
+const WORK_STAYS_APART: &str = "Your earlier work on this computer stays apart. To bring it in, run `ck callosum use-shared-permissions`.";
 const LISTED: usize = 8;
 
 /// How far the program is, for the page.
@@ -28,6 +30,7 @@ pub(super) enum Shows {
     Confirm {
         last_approver: bool,
     },
+    EarlierWork,
     WaitsForDevice {
         by: Option<String>,
     },
@@ -83,6 +86,7 @@ pub(super) fn follow(way: Way, shows: &Shows, connect_only: bool, verify: &str) 
             }
         }
         Shows::Confirm { .. } => lines.push("Verify it's you to show the code.".into()),
+        Shows::EarlierWork => lines.push(VERIFY_EARLIER_WORK.into()),
         Shows::WaitsForDevice { by } => lines.push(format!(
             "Waiting for your {}. Open Alfonso there once more.",
             by.as_deref().unwrap_or("device")
@@ -253,6 +257,10 @@ pub(super) fn summary(added: &Added) -> String {
         "This computer is added to {}.",
         account(added.account_name.as_deref())
     );
+    if added.work_stays_apart {
+        line.push(' ');
+        line.push_str(WORK_STAYS_APART);
+    }
     if let Some(waits) = waits_sentence(added) {
         line.push_str(&format!(" {waits} It goes on by itself then."));
         return line;

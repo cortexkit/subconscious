@@ -6,7 +6,7 @@ use super::{
     driver::{Interaction, Search},
     protocol::{self, Refusal},
     record::Claim,
-    work::{app_name, RunningApp, Waiting},
+    work::{self, app_name, RunningApp, Waiting},
 };
 
 #[derive(Serialize)]
@@ -201,16 +201,10 @@ impl<P: Presentation> Interaction for Pages<'_, P> {
                     apps.push(name);
                 }
             }
-            let mut details = Vec::new();
-            for line in blocked.iter().flat_map(Waiting::details) {
-                if !details.contains(&line) {
-                    details.push(line);
-                }
-            }
             self.ui.event(Event::ConnectWaiting {
                 apps,
                 running: blocked.iter().filter_map(Waiting::running_app).collect(),
-                details,
+                details: work::entries(blocked),
             });
             self.last_waiting = blocked.to_vec();
         }

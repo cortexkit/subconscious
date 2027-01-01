@@ -201,10 +201,10 @@ fn model_catalog_recommends_a_runnable_pair_for_each_platform() {
     let choice = only_embedding[0].choice();
     assert_eq!(choice.bytes, 1_203_010_848);
     let panel = presentation::model_download_question(&[choice]);
-    assert!(panel.body.ends_with(&[
-        "Results won't be reordered by a reranker on this computer.".into(),
-        "This model runs on this computer. Your text never leaves it.".into(),
-    ]));
+    assert_eq!(
+        panel.body.last().unwrap(),
+        "This model runs on this computer. Your text never leaves it."
+    );
 }
 
 #[test]

@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.25.79
+
+- An update no longer waits three minutes and ends as unfinished while the computer that runs the message hub is switched off. It named the wrong fault, too: the message bus server had started.
+- When you add a computer that was in another account, Setup waits for you to decide whether to bring its earlier chats, saved keys and permissions along.
+- When Setup stops before its end, the installer says how this terminal finds `ck`, so the command that Setup names can be run.
+- `ck config protect on|off`, `apply`, `approve-program` and `approvers start-anew` say that they wait for your answer on the computer's screen. They showed nothing until then.
+- `ck setup join --continue --json` passes on each computer's `fingerprint`, and its sentence about the message hub tells two computers with the same name apart.
+- A computer that was added with a code and restarted before "Continue" says so: `ck setup` and `ck stack status` name it under "Not finished yet", with the way to finish.
+- Settings protection goes on by itself also where an older installer left a `$schema` line in the settings of Agent Foundational Toolkit or Context and Memory Manager.
+- `ck hub status` tells two computers with the same name apart, too.
+- Setup's page about search by meaning says what it installs without the words "embedding model" and "reranker".
+- Where `ck setup` tells two computers with the same name apart, it writes "Studio · 1a2b3c4d", as Alfonso and `ck account` do.
+- `ck setup` shows the code for adding a computer only while the account service takes such codes, and the sign-in otherwise. This needs `ck account` 0.1.13; older ones show the sign-in.
+- `ck upgrade` updates the other parts before Model Runner and Third-Party Harnesses, which can take longer to restart. The plan shows the order of the update.
+- The setup and update logs no longer repeat long replies while waiting. They show what changed and keep error messages in full.
+- `ck hub status` says "can't tell which hub it uses" where it said "hub link unknown".
+- `ck connect` (not offered yet) needs Third-Party Harnesses 0.1.12 or newer and looks at that before it changes anything. If that part still refuses your own chats, the sentence names it, and not the part that passed the refusal on.
+- `ck connect` and the last page of Setup say what stayed in Magic Context's old database, and why: "1 memory stayed in Magic Context's old database, because its folder no longer exists." `ck connect --json` has the numbers in `left_behind`.
+- `ck connect --report` also reads a report with more than 100 entries. It ended with an error after the first 100.
+- Without Alfonso on the computer, the end of Setup names the terminal's way, for example `ck config protect on`, and no longer the app. That command doesn't send you to Alfonso there either.
+- While `ck connect` and `ck disconnect` wait for an open app, they don't speak of Setup, name each app once, and show `opencode2 service stop` instead of a long path where that is the same program.
+- A computer that knows of no other one is told how to make a recovery key, not how to bring one over from "your other computer".
+- `ck hub join` no longer sends you to an update that doesn't exist yet when two computers changed their shared lists separately. It says that nothing is lost and that a coming version can put the lists together.
+- The extension for your own Chrome gets its new version without a command from you, also if an earlier version put its folder there without a record, or if the folder was changed. CortexKit keeps that folder beside the new one. Until now, every update ended with "run `ck setup cerebellum`".
+
 ## 0.25.78
 
 - On a new Linux computer, Alfonso's setup window gets the word to show the code for adding the computer only after an administrator allowed "Verify it's you". It came before, and the page said at once that nobody had confirmed.

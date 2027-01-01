@@ -4,14 +4,17 @@
 //! consume the same events without knowing about release ids, transactions, or
 //! filesystem operations. No serialized event format is defined here.
 
+mod alfonso;
 mod render;
 mod screen;
 mod stream;
 mod waiting;
 
 #[doc(hidden)]
+pub use alfonso::alfonso_is_installed;
+pub(crate) use render::diagnostic;
+#[doc(hidden)]
 pub use render::{ask_model_download, ask_paragraph_question, ask_password, command_block};
-pub(crate) use render::{command_output, diagnostic};
 #[doc(hidden)]
 pub use render::{model_download_progress_text, rough_size};
 pub use render::{SetupLog, TerminalRenderer, TerminalSession};
@@ -29,7 +32,7 @@ pub use stream::{
     plain, write_first_download, MapChoices, RecoveryStop, SecretWords, SetupStream, StreamQuestion,
 };
 pub(in crate::setup) use stream::{sorted, technical_detail};
-pub(crate) use waiting::{waiting, Wait};
+pub(crate) use waiting::{command_output, waiting, Wait};
 
 use std::{
     collections::{BTreeMap, BTreeSet},

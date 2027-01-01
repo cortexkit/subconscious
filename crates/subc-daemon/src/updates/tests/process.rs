@@ -258,6 +258,101 @@ async fn assert_wire_report(handler: &ControlHandler, report: &Value) {
     handler.cleanup_connection(ctx.connection_id).unwrap();
 }
 
+fn chrome_finish_report(fix: &str) -> Value {
+    let mut report = future_report(false);
+    report["still_to_do"] = json!([{
+        "code": "chrome_extension", "name": "Browser and Computer Use", "module_id": "cerebellum",
+        "fix": fix, "sentence": "The extension for your own Chrome isn't up to date yet.",
+        "future_field": true,
+    }]);
+    report
+}
+
+#[tokio::test(start_paused = true)]
+async fn chrome_finish_runs_after_check_and_rechecks_at_once() {
+    let _time = ManualTime::new();
+    let fixture = Fixture::new();
+    fixture.source(&chrome_finish_report("upgrade"));
+    fs::write(fixture.root.join("done"), future_report(false).to_string()).unwrap();
+    fixture.ck(r#"
+if [ "$*" = "upgrade --finish" ]; then
+    printf 'finished\n' >> "$home/finishes"
+    /bin/mv "$home/done" "$home/source"
+    echo '{"result":"finished","changed":true}'
+else
+    /bin/cat "$home/source"
+fi"#);
+    let (_, mut watch) = fixture.updates.subscribe();
+    let checks = fixture.publish();
+    let before = next(&mut watch).await;
+    let after = next(&mut watch).await;
+    assert!(before
+        .report
+        .as_ref()
+        .unwrap()
+        .extra
+        .contains_key("still_to_do"));
+    assert!(!after
+        .report
+        .as_ref()
+        .unwrap()
+        .extra
+        .contains_key("still_to_do"));
+    assert_eq!(fixture.lines("finishes"), 1);
+    checks.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn chrome_finish_failure_waits_an_hour_before_trying_again() {
+    let _time = ManualTime::new();
+    let fixture = Fixture::new();
+    let report = chrome_finish_report("upgrade");
+    fixture.source(&report);
+    fixture.ck(r#"
+if [ "$*" = "upgrade --finish" ]; then
+    printf 'tried\n' >> "$home/finishes"
+    exit 2
+fi
+/bin/cat "$home/source""#);
+    let checks = fixture.publish();
+    ready(|| (fixture.clean_ups() == 1).then_some(())).await;
+    assert_eq!(fixture.lines("finishes"), 1);
+    let handler = ControlHandler::default().with_updates(Arc::clone(&fixture.updates));
+    assert_wire_report(&handler, &report).await;
+
+    time::advance(Duration::from_secs(60 * 60 - 1)).await;
+    ready(|| (fixture.clean_ups() == 2).then_some(())).await;
+    assert_eq!(fixture.lines("finishes"), 1);
+    time::advance(Duration::from_secs(10 * 60)).await;
+    ready(|| (fixture.clean_ups() == 3).then_some(())).await;
+    assert_eq!(fixture.lines("finishes"), 2);
+    checks.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn chrome_finish_never_runs_for_setup_or_unknown_fixes() {
+    let _time = ManualTime::new();
+    let fixture = Fixture::new();
+    let mut report = chrome_finish_report("setup");
+    report["still_to_do"][0]["part"] = json!("cerebellum");
+    let notes = report["still_to_do"].as_array_mut().unwrap();
+    notes.push(json!({"fix": "future_fix", "sentence": "Future work."}));
+    notes.push(json!({"code": "manual", "sentence": "Do it yourself."}));
+    fixture.source(&report);
+    fixture.ck(r#"
+if [ "$*" = "upgrade --finish" ]; then
+    printf 'tried\n' >> "$home/finishes"
+    exit 2
+fi
+/bin/cat "$home/source""#);
+    let checks = fixture.publish();
+    ready(|| (fixture.clean_ups() == 1).then_some(())).await;
+    assert_eq!(fixture.lines("finishes"), 0);
+    let handler = ControlHandler::default().with_updates(Arc::clone(&fixture.updates));
+    assert_wire_report(&handler, &report).await;
+    checks.shutdown().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn full_upgrade_notes_report_reaches_status_and_watch() {
     let _time = ManualTime::new();

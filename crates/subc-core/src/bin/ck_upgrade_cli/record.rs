@@ -28,6 +28,7 @@ pub(crate) enum Action {
     /// Delete what earlier updates replaced, once nobody needs it. The service
     /// runs this, so it says nothing.
     CleanUp,
+    Finish,
 }
 
 pub(super) fn parse(flag: &OsStr, args: &[OsString]) -> Result<Action, CkError> {
@@ -40,6 +41,7 @@ pub(super) fn parse(flag: &OsStr, args: &[OsString]) -> Result<Action, CkError> 
             })
         }
         (Some("--clean-up"), []) => Ok(Action::CleanUp),
+        (Some("--finish"), []) => Ok(Action::Finish),
         (Some("--record-current"), []) => Ok(Action::Current),
         (Some("--record-step"), [kind, flags @ ..]) => parse_record(kind, flags),
         (Some("--record-done"), [index, flags @ ..]) => {
@@ -200,6 +202,21 @@ impl<'a> Options<'a> {
 }
 
 pub(crate) async fn run(action: Action, connection: Option<PathBuf>) -> Result<(), CkError> {
+    if matches!(action, Action::Finish) {
+        use subc_core::setup::upgrade_chrome::{finish, Finish};
+
+        let result = tokio::task::spawn_blocking(finish)
+            .await
+            .unwrap_or_else(|error| Finish::Failed {
+                error: error.to_string(),
+            });
+        println!("{}", serde_json::json!(result));
+        return if matches!(result, Finish::Failed { .. }) {
+            Err(CkError::StackWindowExit { exit_code: 1 })
+        } else {
+            Ok(())
+        };
+    }
     tokio::task::spawn_blocking(move || execute(action, connection))
         .await
         .map_err(|error| {
@@ -236,7 +253,7 @@ fn execute(action: Action, connection: Option<PathBuf>) -> Result<(), CkError> {
             .record_done(&id, owner, index)
             .map_err(window_error)?,
         Action::End(id) => windows.record_end(&id).map_err(window_error)?,
-        Action::CleanUp => unreachable!("done above"),
+        Action::CleanUp | Action::Finish => unreachable!("handled without opening windows"),
     }
     Ok(())
 }

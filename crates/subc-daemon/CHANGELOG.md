@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.84.11
+
+- A `$schema` line in a module's settings file no longer keeps Settings protection from going on without a question. It tells an editor where to look up the settings, and older installers wrote it.
+- The service finishes pending updates to the extension for your own Chrome and checks again so the reminder goes away.
+
 ## 0.84.10
 
 - On Linux and Windows, an app that the service opens gets the address of the service's release list, if it has another one (`CK_RELEASE_INDEX_URL`). The app starts `ck` for an update, and the two used different lists.

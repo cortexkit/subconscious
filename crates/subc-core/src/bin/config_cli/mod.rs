@@ -201,7 +201,12 @@ pub(super) async fn run(
     } else {
         CONTROL_RESPONSE_TIMEOUT
     };
-    let reply = match client.rpc_value_with_timeout(request, timeout).await {
+    let reply = if applies {
+        response_budget::person(client, request, timeout).await
+    } else {
+        client.rpc_value_with_timeout(request, timeout).await
+    };
+    let reply = match reply {
         Err(CkError::ResponseTimeout { timeout }) if applies || places => {
             return Err(CkError::OutcomeUnknown {
                 operation: "configuration commit".into(),

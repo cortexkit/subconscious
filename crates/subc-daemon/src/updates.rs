@@ -22,12 +22,13 @@ use tokio::time::{self, Instant};
 use tracing::warn;
 
 pub(crate) use child::{ck_places, run_ck};
-use child::{run_check, run_clean_up, run_hub_join, CheckFailure};
+use child::{run_check, run_clean_up, run_finish, run_hub_join, CheckFailure};
 
 use crate::{bootstrap::KeyListSource, update_runs, waiting_app};
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
+const FINISH_RETRY: Duration = Duration::from_secs(60 * 60);
 const WATCH_CAPACITY: usize = 4;
 const REPORT_FILE: &str = "updates-report.json";
 
@@ -270,6 +271,7 @@ impl Updates {
         mut stopped: oneshot::Receiver<()>,
     ) {
         let mut observations = Observations::default();
+        let mut last_finish_failure: Option<Instant> = None;
         loop {
             if stopped.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
                 return;
@@ -323,12 +325,53 @@ impl Updates {
                 }
                 Err(failure) => observations.failure_report(failure, (self.wall_now_ms)()),
             };
+            let finishable = has_finishable_work(&report);
             let status = {
                 let mut state = self.state.lock().unwrap();
                 state.phase = Phase::Idle { ended };
                 state.publish(UpdatesStatus::new(Some(report), false))
             };
             save_report(status, &report_file).await;
+            if finishable
+                && last_finish_failure.is_none_or(|failed| failed.elapsed() >= FINISH_RETRY)
+            {
+                if follows_update {
+                    // Give Undo the first chance at the installer lock after an
+                    // update, but don't wait for the full check interval.
+                    self.state.lock().unwrap().check_again = true;
+                } else if !self.run_in_progress().await {
+                    // The running update may have ended while the check was
+                    // reading the list. Give its follow-up check the same grace.
+                    self.refresh_records(&mut observations, &report_file).await;
+                    if self.state.lock().unwrap().check_now {
+                        continue;
+                    }
+                    let Some(finished) = run_finish(self.ck(), &mut stopped).await else {
+                        return;
+                    };
+                    if !finished {
+                        last_finish_failure = Some(Instant::now());
+                    }
+                    // Even a failed refresh may have left a different next step
+                    // for the person. If rereading fails, keep the good report.
+                    let Some(result) = run_check(self.ck(), &connection_file, &mut stopped).await
+                    else {
+                        return;
+                    };
+                    if let Ok(report) = result {
+                        observations.record(&report);
+                        observations.unmanaged.clone_from(&report.unmanaged);
+                        let status = {
+                            let mut state = self.state.lock().unwrap();
+                            state.phase = Phase::Idle {
+                                ended: Instant::now(),
+                            };
+                            state.publish(UpdatesStatus::new(Some(report), false))
+                        };
+                        save_report(status, &report_file).await;
+                    }
+                }
+            }
             if let Some(source) = self.key_list.get().cloned() {
                 // A list that doesn't come is asked for again after the next check;
                 // until then the stored one counts. The source says so in the log.
@@ -422,6 +465,18 @@ impl Updates {
         };
         save_report(status, report_file).await;
     }
+}
+
+fn has_finishable_work(report: &UpgradeCheckReport) -> bool {
+    report
+        .extra
+        .get("still_to_do")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|notes| {
+            notes
+                .iter()
+                .any(|note| note.get("fix").and_then(serde_json::Value::as_str) == Some("upgrade"))
+        })
 }
 
 /// The run in `apply`, a run's record as `ck` writes it, if it ended after

@@ -16,7 +16,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 const EXTENSION_UPGRADE: &str = "run ck upgrade, then ck setup, to refresh the Chrome extension";
-const CHROME_NEVER_OPENED: &str = "A Fonso can't use your own Chrome yet: open Google Chrome once, then run `ck setup cerebellum`.";
+pub(in crate::setup) const CHROME_NEVER_OPENED: &str = "A Fonso can't use your own Chrome yet: open Google Chrome once. CortexKit does the rest by itself after that.";
 const MAC_CHROME: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 
 /// The sentence for a person when `--register` failed. The host refuses to write
@@ -336,9 +336,6 @@ impl SetupBackend {
         else {
             return Ok(None);
         };
-        if !checking {
-            extension::check_ownership(paths, &self.inventory)?;
-        }
         let program = self
             .paths
             .binary_home
@@ -425,6 +422,13 @@ impl SetupBackend {
                     &mut *self.runner,
                 )? {
                     ChromeRegistration::NeedsAttention(sentence) => {
+                        // The service tries it again later because of this note.
+                        let paths = extension::Paths::new(&self.paths.data_dir);
+                        if let Err(error) =
+                            extension::record_refresh(&paths, &mut self.inventory, Some(&sentence))
+                        {
+                            tracing::debug!(%error, "could not note the open Chrome registration");
+                        }
                         super::super::presentation::important(sentence);
                         return Ok(());
                     }

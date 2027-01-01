@@ -31,6 +31,26 @@ or cannot be obtained. `upgrade --undo` and `doctor --fix` (when it attempts an 
 same if the service's setting `confirm_update_undo` is on. While it is off, they show what
 the undo does, and ask for a plain yes if stdin and stderr are terminals. The doctor streams and issue preview have their own contracts below.
 
+## For apps: a call or a command
+
+An app connects to the service itself and uses calls. It starts `ck` only for
+work that goes on while the service restarts. A page of an app never asks the
+person to type a command for something that CortexKit can do.
+
+| What the person wants | Use |
+| --- | --- |
+| Restart, stop or start one part | `supervisor.restart` and `supervisor.set_enabled` on channel 0. They ask only when `confirm_module_control` is on; [one yes](control-plane.md#module-control-approval) then covers the connection for 30 minutes |
+| See, approve or take back a settings change | `config.status`, `config.plan`, `config.apply`, `config.revert` |
+| Devices that may approve | `approver.list`, `approver.decide`, `approver.start_anew` |
+| A computer that looks like a copy | `machine.status`, then `ck machine replaces-old`, `use-again` or `keep-both`, which have no JSON form yet |
+| Update, or finish an update | `ck upgrade --stream` |
+| Install, add or remove parts | `ck setup --stream` |
+| Check and repair | `ck doctor --json --stream` |
+| Join or move the message hub | `ck hub join --stream` |
+
+Calls of a single part, such as its own settings or accounts, are in that
+part's documentation.
+
 ## JSON conventions and exceptions
 
 For the schemas below, an existing object gains a top-level string `schema`;
@@ -471,8 +491,9 @@ named join follows an accepted reconciliation without asking again. Its `done`
 has `result: "joined_again"`, `backup_path`, and `permissions: "on"` or
 `"paused"`. `"paused"` includes `offline` and still exits 0. `stopping` can also
 say that the work continues. Other split failures include `split_blocked` and
-`permission_recovery_unavailable`. The failure `lists_parted` means Fonsos and
-Projects needs an update and sets `retry: true`.
+`permission_recovery_unavailable`. The failure `lists_parted` means that this
+version of Fonsos and Projects can't put the lists together, and sets
+`retry: true`. A newer version may not be out yet, so show `next` as it is.
 
 **`before`.** Each item has `kind` and `count`, and most have `names`, at most 20.
 `count` can be larger than the number of names. New kinds can come later.
@@ -545,7 +566,7 @@ person has just confirmed the pairing and Connected Devices provides
 | `declined`, `asked_too_often`, `cannot_verify`, `app_only` | "Verify it's you" was declined, isn't asked again yet, couldn't be asked, or isn't allowed at this safety level. |
 | `computer_unavailable`, `still_connecting`, `hub_unavailable`, `report_timeout` | The other computer can't be reached or didn't answer in time. |
 | `hub_change_refused`, `hub_change_unconfirmed`, `join_unconfirmed` | The change wasn't accepted, or nobody knows whether it was. Since `ck` 0.25.71, `hub_change_refused` has `refused_with`, the code of Connected Devices, such as `join_archived_agents_present`, and `sentence` and `next` are its own words where it has some. |
-| `lists_parted` | Since `ck` 0.25.48. This computer and the others changed their shared lists of Fonsos and projects separately after a common beginning. Nothing is lost, but this version can't join them again, so `retry` is false. |
+| `lists_parted` | Since `ck` 0.25.48. This computer and the others changed their shared lists of Fonsos and projects separately after a common beginning. Nothing is lost, but this version of Fonsos and Projects can't put them together. |
 | `pending_writes` | Changes of this computer aren't saved yet with the main computer it used before. |
 | `report_changed`, `report_of_another_hub`, `no_join_pending` | The report isn't valid any more. Start again. |
 | `join_residence_unknown`, `join_agent_retired_in_fleet`, `join_archived_agents_present`, `join_agent_archived_in_fleet`, `join_agent_conflict`, `join_agent_held_in_fleet`, `join_agent_name_unavailable`, `join_record_refused`, `join_hub_replaced`, `join_not_cancellable`, `join_member_removed` | Fonsos and Projects, which keeps the shared records, refused the join with this code. `sentence` says why. |
@@ -1359,11 +1380,11 @@ move to continue, the existing stream may include:
 | Type | Additional fields |
 |---|---|
 | `question` | `kind: "connect_move"`, `"connect_search"`, `"connect_project_plugins"`, or `"connect_stop_service"`, using a single `choice` index. `"connect_stop_service"` offers `End it` (0) and `Not now` (1) for the idle OpenCode background service. `"connect_projects"` uses `select: "many"`, `continue: "Continue"`, and a `choices` array of indexes. None are initially selected in that checklist. Unselected project file model choices are not carried over. |
-| `connect_waiting` | `apps`, containing the names of the apps Setup is waiting for, and `details`, lines to show the person. `running` lists the processes Setup found as `{app, pid, folder, kind, busy, stop?, start?}`. `kind` is `window`, `server` (started by the person), `service` (OpenCode's background service), or `unknown`. `busy` is `true`, `false`, or `null` when the service did not say. When available, `stop` and `start` are arrays with the absolute program path followed by its arguments. The reader does not run them. |
+| `connect_waiting` | `apps`, containing the names of the apps Setup is waiting for, and `details`, one line for each of these apps, to show the person. `running` lists the processes Setup found as `{app, pid, folder, kind, busy, stop?, start?}`. `kind` is `window`, `server` (started by the person), `service` (OpenCode's background service), or `unknown`. `busy` is `true`, `false`, or `null` when the service did not say. When available, `stop` and `start` are arrays with the absolute program path followed by its arguments. The reader does not run them. |
 | `connect_progress` | `projects`, `chats`, and `messages`; each is a `[done, total]` array or null when the count isn't available. |
 | `connect_model_download` | `done_bytes` and `total_bytes`, or null if not yet known. |
 | `connect_projects_left` | `projects`, labels of projects whose choices from project settings were not used. |
-| `notice` | Also used for waiting for a Settings approval, a local file that changed, a service command that did not work, and the result of the switch. |
+| `notice` | Also used for waiting for a Settings approval, a local file that changed, a service command that did not work, what stayed in Magic Context's old database, and the result of the switch. |
 
 The [connect samples](../vectors/ck-connect-v1/README.md) show these events.
 The stream does not take a search key as input. A project folder shown to a
@@ -1381,17 +1402,21 @@ Setup stream is still open, run `ck account devices accept --json` when the pers
 presses Continue and run this command after Setup's `end`. While Setup or an update is changing
 this computer, it answers `refused` with `setup_running`.
 
-The command asks no questions and can be run again without undoing completed
-steps. Each line is a flushed UTF-8 JSON object with `schema: "ck.setup.join/v1"`
+The command can be run again without undoing completed steps. On a computer
+that was in another account, the account program can show the system's
+**Verify it's you** question. The person answers there, not on this stream.
+Each line is a flushed UTF-8 JSON object with `schema: "ck.setup.join/v1"`
 and `event`. Ignore unknown events and members. The last line is `done` or
-`refused`; without either line the outcome is unknown.
+`refused`; without either line the outcome is unknown, but an `accepted` line
+still counts.
 
 | Event | Members and meaning |
 |---|---|
-| `accepted` | The press counts. |
+| `accepted` | The press counts. `asks: true` means a question follows; otherwise the member is absent. The command allows up to five minutes for the question in addition to the time for connecting. |
+| `confirm` | `for: "earlier_work"`: the account program is showing **Verify it's you** to ask whether this computer's earlier chats, saved keys and permissions should come along into this account. |
 | `working` | `sentence`: the message hub is being set up. This can take minutes. |
-| `done` | The account program's `account`, `account_name` (display name or null), `works_with` (an array of `{name, connected}`), and `waits_until_ms` (Unix time in milliseconds or null). `hub` has `state` and a `sentence` to show the person. |
-| `refused` | `code`, `message` and optional `causes`. Show the message and offer a retry. With `not_in_account`, return to the first page. With `account_update_required`, update CortexKit account before retrying. |
+| `done` | The account program's `account`, `account_name` (display name or null), `works_with` (an array of `{name, connected}`, each with an optional `fingerprint` of 32 hexadecimal digits that tells two computers with the same name apart), and `waits_until_ms` (Unix time in milliseconds or null). `work_stays_apart: true` means the person said no or didn't answer; the computer is still added. Otherwise the member is absent. `hub` has `state` and a `sentence` to show the person. |
+| `refused` | `code`, `message` and optional `causes`. Show the message and offer a retry. With `not_in_account`, return to the first page. With `account_update_required`, update CortexKit account before retrying. With `connection_unconfirmed`, the computer is added, but its connections could not yet be confirmed. |
 
 | `hub.state` | Meaning |
 |---|---|
@@ -1415,6 +1440,10 @@ folder paths. The write command returns `state`, `step`, `sentence`, `code`
 and `exit_code`; `key_left_in` names an old local file when an old copy of a
 key remains, `missing_keys` lists reserved vault IDs, not key values, and
 `projects_left` lists display labels for project-file choices not brought over.
+`left_behind`, when something stayed in Magic Context's old database, is an array
+of `{kind, reason?, count}` in Magic Context's own words, for example
+`{"kind":"memory","reason":"folder_not_found","count":1}`. It has no titles or
+folders. Accept new kinds and reasons. Without `reason`, only the number is known.
 `notices`, when present, includes warnings such as a failure to start OpenCode
 again. That warning does not change `exit_code`.
 Exit 0 means the switch completed or was declined before changing the apps;
@@ -1767,6 +1796,11 @@ commands exit with the `exit_code` of the last line.
 
 The lines are those of setup, with these differences. Unknown types, fields,
 codes and phases can come later; ignore what you don't know.
+
+The plan lists parts in the order the update starts them. The service goes
+first. Model Runner and Third-Party Harnesses go after the other modules, in
+that order, so their restart waits don't hold up those modules. The menu,
+`ck` itself and the app download still go at the end.
 
 A run that replaces `ck` can end with a `notice` asking you to update an
 installed part again with the new command. The notice does not change the result
@@ -2200,6 +2234,7 @@ the member is `null`. Each entry is
 | `safety_level` | true | No safety level is in force, and nobody was asked for one. |
 | `settings_protection` | true | Settings protection has never been on, and setup can turn it on. The cause code is `unfinished_settings_protection`. |
 | `recovery_key` | false | This computer has no recovery key, a change of it isn't finished, or the person's computers keep different ones. The app makes the key. |
+| `computer_added` | false | Another device of the person added this computer with a code, and nobody has pressed "Continue" here. An app runs `ck setup join --continue --json` at that press. Needs a `ck account` whose `status --json` has `added_not_used`. |
 | `synapse` | true | Local AI Engine runs and has none of its search models. |
 
 What a person has declined for good isn't in the list: a safety level that they were
@@ -2260,7 +2295,8 @@ prints one object to stdout once the command has been accepted:
  needs_approval?:[{module_id:string, name:string, code:string,
                    sentence:string}],
  not_running?:[{module_id:string, name:string, sentence:string}],
- still_to_do?:[{code:string, module_id:string, name:string, sentence:string}],
+ still_to_do?:[{code:string, module_id:string, name:string, sentence:string,
+                fix?:"upgrade"|"setup", part?:string}],
  error?:{code:string, sentence:string, plan_digest?:string|null,
          installed?:number, of?:number, run_id?:string}}
 ```
@@ -2302,13 +2338,20 @@ an empty `from` indicates a target that is not installed yet. `module_id` is
 treating an empty list as meaning there are no updates.
 
 `still_to_do` names additional work that is not required for the update to
-succeed. It is absent when there is none. Its `code` is an open set: show the
-complete `sentence` even for codes you don't recognize. An entry does not
-mean that the update failed and never changes the exit code. For example,
-`chrome_extension` means the extension or its native host still needs
-attention. In a check, `ck upgrade` can do that work, and `updates` is empty
-if no program or app version is waiting. The entry does not announce a new
-version on its own. After an attempt, the sentence says what to do next.
+succeed. It is absent when there is none. An entry does not mean that the update
+failed and never changes its exit code. The `code` and `fix` values may include
+values not listed here.
+`fix: "upgrade"` means that CortexKit does the work itself: the service tries it
+after a check, and again about an hour after a failure. An app needs no button for
+it. With `fix: "setup"`, `part` names the Setup part that can help (`"cerebellum"`
+for the Chrome extension). Without a recognized `fix`, only the person can act.
+Show the complete `sentence`, also for an unrecognized `code`. Since `ck` 0.25.79 it
+never names a command; the terminal adds one itself.
+
+A check's `chrome_extension` entry only concerns the program already
+installed; it doesn't announce a new version on its own. An update that will
+replace the program may name the extension in its plan instead. After an
+attempt, the entry is gone or says what still needs attention.
 `still_to_do` is not part of what the plan digest approves. The plan's
 download size still includes the extension archive when needed.
 
@@ -2391,7 +2434,8 @@ of an installation that has none.
                                  truncated?:true}], earlier_missing?:true},
            changelog_in?:"core"}],
  held:[{id:string, name:string, code:string}],
- still_to_do?:[{code:string, module_id:string, name:string, sentence:string}],
+ still_to_do?:[{code:string, module_id:string, name:string, sentence:string,
+                fix?:"upgrade"|"setup", part?:string}],
  app:{installed:string|null, staged:{version:string, sha256:string,
                                      verified_at_ms:number}|null,
       restart_needed:boolean}|null,
@@ -2462,7 +2506,9 @@ on this computer. A held
 component can still have an update row if another target can be updated.
 
 `plan_digest` is the lowercase hex SHA-256 of RFC 8785 canonical JSON for
-`{schema:"ck.upgrade.plan/v2", rows}`. Rows are sorted by `id` and contain `{id, from, to, finish, targets}`. Each target is `{label, sha256}`
+`{schema:"ck.upgrade.plan/v2", rows}`. Unlike `updates`, which follows the run,
+the digest rows are sorted by `id`, with the Local MCP Servers row first.
+They contain `{id, from, to, finish, targets}`. Each target is `{label, sha256}`
 with its signed archive hash, sorted by label. The targets cover replacements,
 a new version of the app
 and Plexus catalog refreshes (including a refresh of an already current

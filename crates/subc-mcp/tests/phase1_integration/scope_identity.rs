@@ -233,8 +233,9 @@ impl IdentityHarness {
         }
         let module = supervisor.spawn(spec).unwrap();
         timeout(READ_TIMEOUT, async {
+            // Without a pause this takes a core from the module that it waits for.
             while !connection.exists() {
-                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await

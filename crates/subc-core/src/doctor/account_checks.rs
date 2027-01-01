@@ -43,6 +43,33 @@ pub(super) fn pending_deletion(deadline: Instant) -> Option<u64> {
     deletion_from_status(&stdout)
 }
 
+/// A computer that another device added to the account with a code, and that nobody
+/// has pressed Continue on.
+#[derive(Debug, PartialEq, Eq)]
+pub struct AddedNotUsed {
+    /// What the person calls the device that added it.
+    pub by: Option<String>,
+}
+
+/// Asks the same program whether this computer waits for that press. `None` also
+/// where it can't be known: an older program doesn't say it.
+pub fn added_not_used(deadline: Instant) -> Option<AddedNotUsed> {
+    let stdout = run_status_command(&installed_program()?, deadline)?;
+    added_from_status(&stdout)
+}
+
+fn added_from_status(bytes: &[u8]) -> Option<AddedNotUsed> {
+    let root: Value = serde_json::from_slice(bytes).ok()?;
+    let added = root.get("added_not_used")?.as_object()?;
+    let by = added.get("by").and_then(Value::as_str).map(|name| {
+        let plain: String = name.chars().filter(|c| !c.is_control()).collect();
+        plain.trim().to_owned()
+    });
+    Some(AddedNotUsed {
+        by: by.filter(|name| !name.is_empty()),
+    })
+}
+
 fn installed_program() -> Option<PathBuf> {
     // `setup::components` names Account's one binary ("ck-account"); its place
     // is `<data home>/bin`, where setup and `ck` itself find managed programs.
@@ -220,6 +247,24 @@ mod tests {
             );
         }
         assert_eq!(deletion_from_status(&[0xff, 0xfe, 0xfd]), None);
+    }
+
+    #[test]
+    fn a_computer_that_waits_for_continue_is_read_with_the_name_that_added_it() {
+        let read = |status: Value| added_from_status(status.to_string().as_bytes());
+        let by = |name: Option<&str>| {
+            Some(AddedNotUsed {
+                by: name.map(str::to_owned),
+            })
+        };
+        assert_eq!(
+            read(json!({"added_not_used": {"by": " Studio\n", "at_ms": 1}})),
+            by(Some("Studio"))
+        );
+        assert_eq!(read(json!({"added_not_used": {"at_ms": 1}})), by(None));
+        for quiet in [json!({}), json!({"added_not_used": null}), json!([])] {
+            assert_eq!(read(quiet), None);
+        }
     }
 
     #[test]

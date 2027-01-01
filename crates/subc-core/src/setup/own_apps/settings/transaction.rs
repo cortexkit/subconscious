@@ -11,6 +11,7 @@ use super::{Approved, FileEdit};
 use crate::setup::{
     install_lock::InstallHold,
     own_apps::{machine::Failure, protocol::Refusal},
+    presentation::alfonso_is_installed,
     settings_protection::decided_policy,
 };
 
@@ -20,7 +21,14 @@ mod tests;
 const CONTROL_BUDGET: Duration = Duration::from_secs(30);
 const APPROVAL_BUDGET: Duration = Duration::from_secs(300);
 const APPROVAL_POLL: Duration = Duration::from_secs(2);
-const OPEN_QUESTION: &str = "The question about these settings is still open. Answer it in Alfonso, on your phone, or in the window on this computer.";
+
+fn open_question(alfonso: bool) -> &'static str {
+    if alfonso {
+        "The question about these settings is still open. Answer it in Alfonso, on your phone, or in the window on this computer."
+    } else {
+        "The question about these settings is still open. Answer it on your phone, or in the window on this computer."
+    }
+}
 
 pub(in crate::setup::own_apps) trait Control {
     fn hold_files(&self) -> Result<Option<InstallHold>, Refusal> {
@@ -168,7 +176,7 @@ impl Staged {
                     match recover_review(control, digest).await? {
                         Review::Open => {
                             if !announced {
-                                control.approval_waiting(OPEN_QUESTION);
+                                control.approval_waiting(open_question(alfonso_is_installed()));
                                 announced = true;
                             }
                             tokio::time::sleep(APPROVAL_POLL).await;
@@ -377,7 +385,7 @@ impl Staged {
                     },
                     Review::Ended => Phase::Declined,
                     Review::Open => {
-                        control.approval_waiting(OPEN_QUESTION);
+                        control.approval_waiting(open_question(alfonso_is_installed()));
                         return Err(unknown());
                     }
                 };

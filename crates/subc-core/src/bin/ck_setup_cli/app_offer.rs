@@ -118,13 +118,21 @@ pub(super) fn missing_at_opening(look: &AppOffer, request: &SetupRequest) -> Opt
     (!look.declined).then(|| missing(look, request)).flatten()
 }
 
-fn missing(look: &AppOffer, request: &SetupRequest) -> Option<LeftOver> {
-    (look.installable
-        && !request.with_app
-        && !request
+fn installs_alfonso(request: &SetupRequest) -> bool {
+    request.with_app
+        || request
             .optional_components
-            .contains(&Component::AlfonsoDesktop))
-    .then_some(LeftOver::NoAlfonso)
+            .contains(&Component::AlfonsoDesktop)
+}
+
+fn missing(look: &AppOffer, request: &SetupRequest) -> Option<LeftOver> {
+    (look.installable && !installs_alfonso(request)).then_some(LeftOver::NoAlfonso)
+}
+
+/// Whether setup may send the person to Alfonso: it is on this computer, or this run
+/// installs it. Otherwise setup names the terminal's way.
+pub(super) fn alfonso_is_there(request: &SetupRequest) -> bool {
+    installs_alfonso(request) || presentation::alfonso_is_installed()
 }
 
 /// What this run has said already.

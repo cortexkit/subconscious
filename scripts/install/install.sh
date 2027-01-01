@@ -25,6 +25,10 @@ refuse() {
   exit 1
 }
 
+say_where_ck_is() {
+  printf 'New terminals find ck on PATH. To load it in this terminal, run:\n  source %q\n' "$profile_path"
+}
+
 sha256_for() {
   local file="$1"
   local digest
@@ -406,7 +410,11 @@ if ! (
   { exec <>"$terminal"; } 2>/dev/null || true
   CK_BOOTSTRAP_PROFILE="$profile_path" CK_BOOTSTRAP_PROFILE_KIND="$profile_kind" "$destination" setup
 ); then
+  # Setup's last sentence can name a ck command, and the line for PATH is there already.
+  if grep -qF '# cortexkit-managed PATH begin' "$profile_path" 2>/dev/null; then
+    say_where_ck_is >&2
+  fi
   refuse "setup-failed" "ck setup did not complete; run $destination setup to retry"
 fi
 verify_cli_resolution
-printf 'New terminals find ck on PATH. To load it in this terminal, run:\n  source %q\n' "$profile_path"
+say_where_ck_is

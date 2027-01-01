@@ -161,10 +161,6 @@ impl UpgradePreview {
                 }
             })
             .collect();
-        parts.sort_by_key(|part| {
-            let place = |id: &str| Component::ALL.iter().position(|c| c.label() == id);
-            place(&part.component).map_or((place("plexus"), true), |at| (Some(at), false))
-        });
         let assets = assets(plan, observed, index, &parts);
         for (at, part) in parts.iter_mut().enumerate() {
             part.download_bytes = assets
@@ -225,20 +221,7 @@ impl UpgradePreview {
                 self.parts.len() - 1
             });
         self.parts[part].download_bytes += zip.bytes;
-        self.assets.push(Asset {
-            target: upgrade_chrome::TARGET,
-            part,
-            name: format!(
-                "{}-{}.zip",
-                upgrade_chrome::TARGET.label(),
-                super::components::host_alpha_target().label()
-            ),
-            url: zip.url.clone(),
-            source_url: zip.source_url.clone(),
-            sha256: zip.sha256.clone(),
-            bytes: zip.bytes,
-            required: false,
-        });
+        self.assets.push(Asset::chrome(zip, part, false));
         self
     }
 

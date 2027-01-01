@@ -1,7 +1,9 @@
-use super::{CkClient, CkError};
+use super::{ck_terminal_confirm, CkClient, CkError};
+use serde::Serialize;
 use serde_json::Value;
-use std::time::Duration;
+use std::{future::Future, pin::pin, time::Duration};
 use subc_control::ClientControlRequest;
+use subc_core::stack::{UNANSWERED_AFTER, WAITS_ON_THE_SCREEN};
 
 // On Linux, explicit provenance waits for SHA-256 of both the module and
 // daemon images; cold reads can outlast the ordinary control deadline. In CI,
@@ -42,6 +44,33 @@ pub(super) fn operator() -> Duration {
     super::OPERATOR_RESPONSE_BUDGET
 }
 
+/// Sends a request that waits for a person's yes. When the answer takes a while, it
+/// says where the question is, unless the question is in this terminal.
+pub(super) async fn person<T: Serialize>(
+    client: &mut CkClient,
+    request: T,
+    response_timeout: Duration,
+) -> Result<Value, CkError> {
+    let reply = client.rpc_value_with_timeout(request, response_timeout);
+    while_waiting(reply, || {
+        if !ck_terminal_confirm::asks_here_first() && !ck_terminal_confirm::is_asking() {
+            eprintln!("{WAITS_ON_THE_SCREEN}");
+        }
+    })
+    .await
+}
+
+async fn while_waiting<T>(reply: impl Future<Output = T>, say: impl FnOnce()) -> T {
+    let mut reply = pin!(reply);
+    match tokio::time::timeout(UNANSWERED_AFTER, reply.as_mut()).await {
+        Ok(reply) => reply,
+        Err(_) => {
+            say();
+            reply.await
+        }
+    }
+}
+
 /// Two seconds is the production deadline for a domain's `--ck-domain` probe;
 /// it is what keeps a wedged domain binary from holding `ck --help` hostage.
 /// Test builds may widen it, because the CLI suite proves discovery with
@@ -70,4 +99,22 @@ pub(super) fn dashboard_probe() -> Duration {
         return Duration::from_millis(millis);
     }
     super::DASHBOARD_PROBE_TIMEOUT
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn only_an_answer_that_takes_a_while_says_where_the_question_is() {
+        for (answers_after, says) in [(1, 0), (60, 1)] {
+            let mut said = 0;
+            let reply = async {
+                tokio::time::sleep(Duration::from_secs(answers_after)).await;
+                7
+            };
+            assert_eq!(while_waiting(reply, || said += 1).await, 7);
+            assert_eq!(said, says, "answered after {answers_after} s");
+        }
+    }
 }

@@ -47,6 +47,12 @@ pub enum LeftOver {
     /// Settings protection has never been on and setup can turn it on.
     SettingsProtection,
     RecoveryKey(RecoveryKey),
+    /// Another device of the person added this computer with a code, and nobody has
+    /// pressed Continue here. `by` is the name of that device, where the account
+    /// program says it.
+    ComputerAdded {
+        by: Option<String>,
+    },
     /// Local AI Engine runs but has no model for finding results by meaning.
     SearchModels,
     /// The embedding model works, but the ranking model is still missing.
@@ -89,6 +95,7 @@ impl LeftOver {
             Self::SafetyLevel => "safety_level",
             Self::SettingsProtection => "settings_protection",
             Self::RecoveryKey(_) => "recovery_key",
+            Self::ComputerAdded { .. } => "computer_added",
             Self::SearchModels | Self::RankingModel => Component::Synapse.label(),
         }
     }
@@ -109,6 +116,7 @@ impl LeftOver {
             Self::SafetyLevel => "Safety level",
             Self::SettingsProtection => "Settings protection",
             Self::RecoveryKey(_) => "Recovery key",
+            Self::ComputerAdded { .. } => "Adding this computer",
             Self::SearchModels | Self::RankingModel => part_plain_name(Component::Synapse),
         }
     }
@@ -140,6 +148,8 @@ impl LeftOver {
             Self::RecoveryKey(RecoveryKey::ChangePending) => "A recovery key change isn't finished yet.",
             Self::RecoveryKey(RecoveryKey::Conflict) => "Your computers keep different recovery keys.",
             Self::RecoveryKey(_) => "This computer has no recovery key yet, which opens your vault again when the key kept on this computer is lost.",
+            Self::ComputerAdded { by: Some(by) } => return format!("This computer was added to your account on {by}, and isn't used yet."),
+            Self::ComputerAdded { by: None } => "This computer was added to your account, and isn't used yet.",
             Self::SearchModels => "Search works by exact words only, because the models that search by meaning aren't downloaded yet.",
             Self::RankingModel => "Search finds by meaning, but doesn't sort its results by a second model yet.",
         }
@@ -151,7 +161,10 @@ impl LeftOver {
     pub fn in_setup(&self) -> bool {
         match self {
             Self::Confirm(missing) => missing.rule,
-            Self::VaultLocked | Self::VaultClosed(_) | Self::RecoveryKey(_) => false,
+            Self::VaultLocked
+            | Self::VaultClosed(_)
+            | Self::RecoveryKey(_)
+            | Self::ComputerAdded { .. } => false,
             _ => true,
         }
     }
@@ -176,6 +189,7 @@ impl LeftOver {
                 "Open Sign-ins & keys in Alfonso to see which."
             }
             Self::RecoveryKey(_) => MAKE_RECOVERY_KEY,
+            Self::ComputerAdded { .. } => "Open Computers in Alfonso and press Continue.",
             _ => return None,
         })
     }
@@ -202,6 +216,7 @@ impl LeftOver {
                 format!("Run `ck auth recovery-key import --expect-id {id}`.")
             }
             Self::RecoveryKey(_) => "Run `ck auth status`.".into(),
+            Self::ComputerAdded { .. } => "Run `ck setup join`.".into(),
             _ => return format!("- {}: {}", self.name(), self.problem()),
         };
         format!("- {}: {} {how}", self.name(), self.problem())
@@ -295,6 +310,10 @@ mod tests {
             LeftOver::RecoveryKey(RecoveryKey::Unheard),
             LeftOver::RecoveryKey(RecoveryKey::ChangePending),
             LeftOver::RecoveryKey(RecoveryKey::Conflict),
+            LeftOver::ComputerAdded {
+                by: Some("Studio".into()),
+            },
+            LeftOver::ComputerAdded { by: None },
             LeftOver::SearchModels,
             LeftOver::RankingModel,
         ]

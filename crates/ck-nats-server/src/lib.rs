@@ -85,10 +85,13 @@ impl Snapshot {
         let failing = !self.ready
             || (jetstream.enabled && !jetstream.ok)
             || (hub && !listener.as_ref().is_some_and(|l| l.bound));
-        let degraded = self.apply_failure.is_some()
-            || leafs
-                .iter()
-                .any(|l| !matches!(l.state, LeafState::Connected));
+        let degraded = self.apply_failure.is_some();
+        // The server works without its link to another computer's message hub, and that
+        // computer may just be switched off. Degraded would make every update wait for
+        // the link and then end as unfinished. `ck-bus` tells the person about the hub.
+        let unlinked = leafs
+            .iter()
+            .any(|l| !matches!(l.state, LeafState::Connected));
         report.status = if failing {
             HealthStatus::Failing
         } else if degraded {
@@ -100,7 +103,9 @@ impl Snapshot {
             if failing {
                 "Engine is not ready, JetStream is unavailable, or the hub listener is unbound."
             } else if degraded {
-                "A leaf is not connected or engine state was refused."
+                "Engine state was refused."
+            } else if unlinked {
+                "Engine is ready. The link to another computer's message hub is not connected."
             } else {
                 "Engine is ready."
             }
@@ -484,11 +489,17 @@ mod tests {
             since_ms: 1,
             error: None,
         });
-        assert_eq!(snapshot.health(false).status, HealthStatus::Degraded);
-        snapshot.status.as_mut().unwrap().1[0].state = LeafState::Failed;
-        assert_eq!(snapshot.health(false).status, HealthStatus::Degraded);
+        // A missing link is told and counts as no fault of this server.
+        for state in [LeafState::Connecting, LeafState::Failed] {
+            snapshot.status.as_mut().unwrap().1[0].state = state;
+            let report = snapshot.health(false);
+            assert_eq!(report.status, HealthStatus::Ok);
+            assert!(report.detail.unwrap().contains("hub is not connected"));
+        }
         snapshot.status.as_mut().unwrap().1[0].state = LeafState::Connected;
-        assert_eq!(snapshot.health(false).status, HealthStatus::Ok);
+        let report = snapshot.health(false);
+        assert_eq!(report.status, HealthStatus::Ok);
+        assert_eq!(report.detail.as_deref(), Some("Engine is ready."));
         snapshot.apply_failure = Some((9, "reload refused".into()));
         let report = snapshot.health(false);
         assert_eq!(report.status, HealthStatus::Degraded);

@@ -20,6 +20,12 @@ const AFT: &str = "aft";
 pub(super) const WENT_BACK: &str = "app_move.went_back";
 pub(super) const UNREADABLE: &str = "A part of CortexKit gave an answer that `ck` can't read. Nothing was changed. Update CortexKit and try again.";
 
+/// Third-Party Harnesses answers so while it lets no person's own chats in, and the
+/// other parts pass it on as their own answer.
+pub(super) const OWN_CHATS_LOCKED: &str = "personal_chats_off";
+const HARNESSES_TOO_OLD: &str =
+    "Third-Party Harnesses needs an update. Run ck upgrade, then try again.";
+
 pub(super) async fn went_back(
     parts: &mut impl OwnAppsParts,
     notice: &super::journal::WentBack,
@@ -65,6 +71,12 @@ pub struct Refusal {
 
 impl Refusal {
     pub(super) fn new(code: &str, sentence: &str) -> Self {
+        // Whoever passes this on, and with whichever words, only one part can help.
+        let sentence = if code == OWN_CHATS_LOCKED {
+            HARNESSES_TOO_OLD
+        } else {
+            sentence
+        };
         Self {
             code: code.into(),
             sentence: sentence.into(),
@@ -124,6 +136,9 @@ impl Refusal {
     }
 
     pub(super) fn with_reported_sentence(mut self, sentence: Option<&str>) -> Self {
+        if self.code == OWN_CHATS_LOCKED {
+            return self;
+        }
         // A part may return a technical token or traceback instead of a
         // sentence. Keep those out of the terminal and show the usual refusal.
         if let Some(sentence) = sentence.map(str::trim).filter(|line| {
@@ -544,7 +559,7 @@ pub(super) async fn report(
 ) -> Result<ReportPage, Refusal> {
     let mut params = json!({"move_id": id, "limit": 100});
     if let Some(next) = next {
-        params["cursor"] = next;
+        params["after"] = next;
     }
     decode(
         parts

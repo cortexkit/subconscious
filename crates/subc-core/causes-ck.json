@@ -2551,6 +2551,11 @@
       "about": "A program needed to enforce command limits is missing. Finish setup to get that protection."
     },
     {
+      "code": "unfinished_computer_added",
+      "group": "settings",
+      "about": "This computer was added to your account and is not used yet. Press Continue on it to finish."
+    },
+    {
       "code": "unfinished_confirm_needs_password",
       "group": "sign_in",
       "about": "This system account has no password to verify. Set a password on this computer."

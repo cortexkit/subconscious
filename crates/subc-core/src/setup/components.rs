@@ -1796,6 +1796,14 @@ fn upgrade_roster_for_session(
             module_id: None,
         });
     }
+    // Keep the other upgrades in their existing order. The menu and ck still
+    // go after the modules, and the download kept for the app goes last.
+    roster.sort_by_key(|target| match target.component {
+        Component::AlfonsoDesktop => 3,
+        _ if target.is_self_replacing() || target.binary == MENU_BINARY => 2,
+        component if component.can_take_long_to_restart() => 1,
+        _ => 0,
+    });
     roster
 }
 

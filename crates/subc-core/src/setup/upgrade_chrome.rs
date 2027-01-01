@@ -10,22 +10,29 @@ use serde::{Serialize, Serializer};
 use super::{
     apply::{
         extension,
-        module_steps::{register_chrome_host, ChromeRegistration},
+        module_steps::{register_chrome_host, ChromeRegistration, CHROME_NEVER_OPENED},
     },
     components::{self, NATIVE_HOST},
+    install_lock::InstallHold,
     inventory::Inventory,
     model::{AlphaTarget, Component, PlatformObservation, UpgradeTarget},
     release_index::{IndexAsset, ReleaseIndex},
     runtime::{CommandRunner, RuntimePlatform, SystemCommandRunner},
-    upgrade::{chrome_extension_refresh_needed, load_current_inventory},
-    ManagedUpgradeTarget, UpgradeOperation, UpgradePlan,
+    upgrade::{
+        chrome_extension_refresh_needed, load_current_inventory, load_current_inventory_root,
+    },
+    IndexReleaseSource, ManagedUpgradeTarget, UpdateCache, UpgradeOperation, UpgradePlan,
 };
 
-const PROGRAM: &str = "ck-cerebellum";
+pub(super) const PROGRAM: &str = "ck-cerebellum";
+/// Stands in the plan of an update, which does it at its end.
 const PENDING: &str =
     "The next update also gives the extension for your own Chrome its new version.";
-const REMEDY: &str = "run `ck setup cerebellum`";
-const UNDO_MISMATCH: &str = "The extension for your own Chrome doesn't match the earlier version; after the next update, run `ck setup cerebellum` if it still doesn't match.";
+const NOT_YET: &str = "The extension for your own Chrome isn't up to date yet.";
+const NO_HOST: &str = "A program for using your own Chrome is missing on this computer.";
+const NOT_CONNECTED: &str = "CortexKit couldn't connect with your own Chrome yet.";
+const UNDO_MISMATCH: &str =
+    "The extension for your own Chrome kept its newer version. The next update puts that right.";
 pub const RELOAD: &str = "If you use Browser and Computer Use in your own Chrome, restart Chrome, or click the extension's reload button in chrome://extensions, to use its new version.";
 
 pub(super) const TARGET: UpgradeTarget = UpgradeTarget {
@@ -36,11 +43,22 @@ pub(super) const TARGET: UpgradeTarget = UpgradeTarget {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct StillToDo {
+    // In the order of the alphabet, so that the recorded samples are the same with and
+    // without serde_json's `preserve_order`, which another crate in the build can switch on.
     code: &'static str,
+    #[serde(flatten)]
+    fix: Fix,
     module_id: &'static str,
     name: &'static str,
     #[serde(serialize_with = "wire_sentence")]
     pub sentence: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "fix", rename_all = "snake_case")]
+enum Fix {
+    Upgrade,
+    Setup { part: &'static str },
 }
 
 fn wire_sentence<S: Serializer>(text: &str, serializer: S) -> Result<S::Ok, S::Error> {
@@ -48,12 +66,31 @@ fn wire_sentence<S: Serializer>(text: &str, serializer: S) -> Result<S::Ok, S::E
 }
 
 impl StillToDo {
-    pub(super) fn chrome(sentence: impl Into<String>) -> Self {
+    /// `noted` is what an earlier try has written into the installation's record. Older
+    /// versions wrote sentences there that sent the person to a command.
+    pub(super) fn chrome(noted: impl Into<String>) -> Self {
+        let noted = noted.into();
+        let known =
+            [PENDING, NO_HOST, NOT_CONNECTED, CHROME_NEVER_OPENED].contains(&noted.as_str());
+        let fix = if noted == NO_HOST {
+            Fix::Setup { part: "cerebellum" }
+        } else {
+            Fix::Upgrade
+        };
         Self {
             code: "chrome_extension",
             module_id: "cerebellum",
             name: "Browser and Computer Use",
-            sentence: sentence.into(),
+            sentence: if known { noted } else { NOT_YET.into() },
+            fix,
+        }
+    }
+
+    /// The sentence has no command, because apps show it. A terminal names one.
+    pub fn in_terminal(&self) -> String {
+        match self.fix {
+            Fix::Upgrade => format!("{} CortexKit tries again by itself.", self.sentence),
+            Fix::Setup { part } => format!("{} Run `ck setup {part}`.", self.sentence),
         }
     }
 }
@@ -64,11 +101,77 @@ pub(super) fn name_pending(value: &mut serde_json::Value, notes: &[StillToDo]) {
     }
 }
 
+#[doc(hidden)]
+#[derive(Serialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum Finish {
+    NothingToDo,
+    Busy,
+    Finished {
+        changed: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
+    },
+    Failed {
+        error: String,
+    },
+}
+
+/// Do only the pending work that matches the program already installed.
+#[doc(hidden)]
+pub fn finish() -> Finish {
+    try_finish().unwrap_or_else(|error| Finish::Failed { error })
+}
+
+fn try_finish() -> Result<Finish, String> {
+    let root = load_current_inventory_root()?;
+    let manifest = root.join("installer-manifest.json");
+    if !manifest.try_exists().map_err(|error| error.to_string())? {
+        return Ok(Finish::NothingToDo);
+    }
+    let Some(_hold) = InstallHold::take_if_free(&manifest, "ck upgrade --finish")? else {
+        return Ok(Finish::Busy);
+    };
+    if super::unfinished(&root)?.is_some() {
+        return Err("An interrupted installation needs to be recovered first.".into());
+    }
+    let inventory = load_current_inventory()?;
+    let program = program_path(&root);
+    let Some(digest) = extension::program_digest(&inventory, &program) else {
+        return Ok(Finish::NothingToDo);
+    };
+    let source = IndexReleaseSource::for_review(&UpdateCache::from_environment(), &root);
+    let index = source.cloned_index().map_err(|error| error.to_string())?;
+    let Some(refresh) = Refresh::installed(&inventory, &index.index, &program)
+        .filter(|refresh| matches!(refresh.note.fix, Fix::Upgrade))
+    else {
+        return Ok(Finish::NothingToDo);
+    };
+    let _archive = if let Some(zip) = &refresh.download {
+        // The installed program cannot be swapped out between this check and
+        // the extension swap: setup, upgrade and undo use the same lock.
+        Some(super::upgrade_prefetch::prefetch_chrome(zip).map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    let warning = keep_before_finish(&root, &inventory, &program, digest)?;
+    let result = refresh.after_commit();
+    match (result.note, result.record_error) {
+        (Some(note), _) => Err(note.sentence),
+        (None, Some(error)) => Err(error),
+        (None, None) => Ok(Finish::Finished {
+            changed: result.changed,
+            warning,
+        }),
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Refresh {
     root: PathBuf,
     program: PathBuf,
     program_digest: String,
+    installed_program: bool,
     pub(super) version: String,
     pub(super) download: Option<IndexAsset>,
     zip: IndexAsset,
@@ -80,6 +183,7 @@ pub struct Refresh {
 pub struct Refreshed {
     pub changed: bool,
     pub note: Option<StillToDo>,
+    record_error: Option<String>,
 }
 
 fn release_assets(
@@ -99,14 +203,16 @@ fn release_assets(
 }
 
 impl Refresh {
-    pub fn check_note(&self) -> StillToDo {
-        if self.note.sentence == PENDING {
-            StillToDo::chrome(
-                "Run `ck upgrade` to give the extension for your own Chrome its new version.",
-            )
-        } else {
-            self.note.clone()
-        }
+    /// What a check says. It doesn't wait for the next update, because the service does
+    /// it on its own.
+    pub fn check_note(&self) -> Option<StillToDo> {
+        self.installed_program.then(|| {
+            if self.note.sentence == PENDING {
+                StillToDo::chrome(NOT_YET)
+            } else {
+                self.note.clone()
+            }
+        })
     }
 
     pub fn plan(
@@ -114,6 +220,11 @@ impl Refresh {
         discovered: &[ManagedUpgradeTarget],
         index: &ReleaseIndex,
     ) -> Option<Self> {
+        // Exercise the handoff from an updater that predates the Chrome step.
+        #[cfg(feature = "test-support")]
+        if skip_during_upgrade() {
+            return None;
+        }
         Self::observe(
             plan,
             discovered,
@@ -133,15 +244,43 @@ impl Refresh {
         let item = discovered
             .iter()
             .find(|item| item.target.binary == PROGRAM)?;
-        let (program, zip, host) = release_assets(index, platform)?;
         let places_program = plan.operations.iter().any(|op| {
             matches!(op, UpgradeOperation::ReplaceDestination { target } if *target == item.target)
         });
-        if !plan.is_authorized()
-            || (!places_program
-                && extension::program_digest(inventory, &item.destination)
-                    != Some(program.sha256.as_str()))
-        {
+        if !plan.is_authorized() {
+            return None;
+        }
+        Self::observe_program(
+            inventory,
+            index,
+            platform,
+            &item.destination,
+            places_program,
+            &item.installed_version,
+        )
+    }
+
+    pub(super) fn installed(
+        inventory: &Inventory,
+        index: &ReleaseIndex,
+        destination: &Path,
+    ) -> Option<Self> {
+        let platform = components::host_alpha_target();
+        Self::observe_program(inventory, index, platform, destination, false, "")
+    }
+
+    fn observe_program(
+        inventory: &Inventory,
+        index: &ReleaseIndex,
+        platform: AlphaTarget,
+        destination: &Path,
+        places_program: bool,
+        installed_version: &str,
+    ) -> Option<Self> {
+        let (program, zip, host) = release_assets(index, platform)?;
+        let installed_program =
+            extension::program_digest(inventory, destination) == Some(program.sha256.as_str());
+        if !places_program && !installed_program {
             return None;
         }
         if !(places_program && host.is_some())
@@ -152,15 +291,23 @@ impl Refresh {
         let root = inventory.manifest().parent()?;
         let paths = extension::Paths::new(root);
         let needs_zip = extension::plan(&paths, inventory, &zip.sha256);
-        let note = extension::refresh_pending(&paths, inventory).unwrap_or_else(|| PENDING.into());
+        let note = match extension::refresh_pending(&paths, inventory) {
+            Some(note)
+                if [NO_HOST, NOT_CONNECTED, CHROME_NEVER_OPENED].contains(&note.as_str()) =>
+            {
+                note
+            }
+            _ => PENDING.into(),
+        };
         Some(Self {
             root: root.into(),
-            program: item.destination.clone(),
+            program: destination.into(),
             program_digest: program.sha256.clone(),
+            installed_program,
             version: index.components[Component::Cerebellum.label()]
                 .version
                 .clone()
-                .unwrap_or_else(|| item.installed_version.clone()),
+                .unwrap_or_else(|| installed_version.into()),
             download: matches!(needs_zip, Ok(true)).then(|| zip.clone()),
             zip: zip.clone(),
             host_digest: host.map(|asset| asset.sha256.clone()),
@@ -205,10 +352,11 @@ impl Refresh {
         );
         let mut refreshed = Refreshed::default();
         let result = (|| {
-            let needs_zip = extension::plan(&paths, inventory, &self.zip.sha256).map_err(|error| {
-                tracing::debug!(%error, "could not check ownership of the Chrome extension");
-                format!("The extension for your own Chrome couldn't be checked or was changed by hand; {REMEDY}.")
-            })?;
+            let needs_zip =
+                extension::plan(&paths, inventory, &self.zip.sha256).map_err(|error| {
+                    tracing::debug!(%error, "could not look at the Chrome extension");
+                    unavailable()
+                })?;
             // Record the retry before touching the directory. The tree and the
             // Chrome registration can be interrupted independently.
             if needs_zip || self.host_digest.is_some() {
@@ -233,7 +381,7 @@ impl Refresh {
                     .expect("installed program has a folder");
                 let host = components::desired_binary_path(bin, NATIVE_HOST);
                 if extension::program_digest(inventory, &host) != Some(expected) {
-                    return Err(format!("The native host for your own Chrome isn't installed for this version; {REMEDY}."));
+                    return Err(NO_HOST.into());
                 }
                 register(bin, platform, runner)?;
             }
@@ -242,6 +390,7 @@ impl Refresh {
         let note = result.err();
         if let Err(error) = extension::record_refresh(&paths, inventory, note.as_deref()) {
             tracing::debug!(%error, "could not record the Chrome extension result");
+            refreshed.record_error = Some(error);
         }
         refreshed.note = note.map(StillToDo::chrome);
         refreshed
@@ -249,7 +398,7 @@ impl Refresh {
 }
 
 fn unavailable() -> String {
-    format!("The extension for your own Chrome couldn't be installed; {REMEDY}.")
+    NOT_YET.into()
 }
 
 fn register(
@@ -259,20 +408,16 @@ fn register(
 ) -> Result<(), String> {
     match register_chrome_host(platform, bin, runner) {
         Ok(ChromeRegistration::Done | ChromeRegistration::Skipped) => Ok(()),
-        Ok(ChromeRegistration::NeedsAttention(sentence)) if sentence.contains(REMEDY) => {
+        Ok(ChromeRegistration::NeedsAttention(sentence)) if sentence == CHROME_NEVER_OPENED => {
             Err(sentence)
         }
         Ok(ChromeRegistration::NeedsAttention(sentence)) => {
             tracing::debug!(%sentence, "could not register the Chrome native host");
-            Err(format!(
-                "The native host couldn't register with your own Chrome; {REMEDY}."
-            ))
+            Err(NOT_CONNECTED.into())
         }
         Err(error) => {
             tracing::debug!(%error, "could not register the Chrome native host");
-            Err(format!(
-                "The native host couldn't register with your own Chrome; {REMEDY}."
-            ))
+            Err(NOT_CONNECTED.into())
         }
     }
 }
@@ -300,7 +445,102 @@ fn backup_folder(window: &Path) -> PathBuf {
     window.join("chrome-extension")
 }
 
+fn keep_before_finish(
+    root: &Path,
+    inventory: &Inventory,
+    program: &Path,
+    current: &str,
+) -> Result<Option<String>, String> {
+    let result = (|| -> std::io::Result<()> {
+        use crate::window::{
+            journal::{self, Owner, State},
+            update::{ChangeAction, ChangeState},
+            Windows,
+        };
+        use std::io::Error;
+
+        let windows = Windows::at(root, None).map_err(|error| Error::other(error.message))?;
+        for (window, metadata) in windows.open_upgrade_updates().map_err(Error::other)? {
+            let Some(metadata) = metadata else { continue };
+            if metadata.unbacked
+                || metadata.finished_ms.is_none()
+                || window.state(Owner::liveness) != State::Open
+            {
+                continue;
+            }
+            let mut rows = std::collections::BTreeMap::new();
+            for change in &metadata.changes {
+                if let ChangeAction::Inventory {
+                    row_kind,
+                    path,
+                    before,
+                    after,
+                } = &change.action
+                {
+                    if change.state == ChangeState::Done && path == program {
+                        rows.entry(row_kind.as_str())
+                            .and_modify(|pair: &mut (_, _)| pair.1 = after.as_ref())
+                            .or_insert((before.as_ref(), after.as_ref()));
+                    }
+                }
+            }
+            let replaced = window
+                .steps
+                .iter()
+                .any(|entry| entry.done && !entry.undone && entry.step.target == program);
+            let mut owned = components::OWNED_BINARY_KINDS
+                .iter()
+                .filter_map(|kind| rows.get(kind));
+            fn archive(row: &serde_json::Value) -> Option<&str> {
+                row.get("archive_sha256")?.as_str()
+            }
+            // A replacement may move the receipt from one inventory kind to
+            // another. Use the same ownership precedence as the live program.
+            let after = owned
+                .clone()
+                .find_map(|(_, after)| *after)
+                .and_then(archive);
+            let Some(after) = after else {
+                if replaced {
+                    return Err(Error::other(
+                        "the update didn't record the earlier Chrome program",
+                    ));
+                }
+                continue;
+            };
+            if after != current {
+                continue;
+            }
+            let Some(before) = owned.find_map(|(before, _)| *before).and_then(archive) else {
+                return Err(Error::other(
+                    "the update didn't record the earlier Chrome program",
+                ));
+            };
+            let window = journal::dir(windows.root(), &window.id).map_err(Error::other)?;
+            return extension::save_for_undo(
+                &extension::Paths::new(root),
+                inventory,
+                &backup_folder(&window),
+                before,
+                listed_zip(root, before).as_deref(),
+            );
+        }
+        Ok(())
+    })();
+    match result {
+        Err(error) if error.kind() == std::io::ErrorKind::StorageFull => Err(error.to_string()),
+        Err(error) => Ok(Some(format!(
+            "could not keep the previous Chrome extension for undo: {error}"
+        ))),
+        Ok(()) => Ok(None),
+    }
+}
+
 pub(super) fn save_for_undo(root: &Path, window: &Path) -> Result<(), String> {
+    #[cfg(feature = "test-support")]
+    if skip_during_upgrade() {
+        return Ok(());
+    }
     let inventory = Inventory::load_snapshot(
         root.join("installer-manifest.json"),
         &PlatformObservation::current().to_string(),
@@ -316,6 +556,12 @@ pub(super) fn save_for_undo(root: &Path, window: &Path) -> Result<(), String> {
         program,
         listed_zip(root, program).as_deref(),
     )
+    .map_err(|error| error.to_string())
+}
+
+#[cfg(feature = "test-support")]
+fn skip_during_upgrade() -> bool {
+    std::env::var_os("CK_TEST_UPGRADE_WITHOUT_CHROME").is_some()
 }
 
 pub(crate) fn restore_after_undo(root: &Path, window: &Path) -> Option<String> {

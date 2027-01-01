@@ -28,17 +28,17 @@ pub(super) async fn run(
         } else {
             CONTROL_RESPONSE_TIMEOUT
         };
-        let reply = match client
-            .rpc_value_with_timeout(
-                ApproverRequest::Decide {
-                    id: id.clone(),
-                    allow,
-                    revision: list.revision,
-                },
-                timeout,
-            )
-            .await
-        {
+        let request = ApproverRequest::Decide {
+            id: id.clone(),
+            allow,
+            revision: list.revision,
+        };
+        let reply = if allow {
+            response_budget::person(client, request, timeout).await
+        } else {
+            client.rpc_value_with_timeout(request, timeout).await
+        };
+        let reply = match reply {
             Err(CkError::ResponseTimeout { timeout }) => {
                 return Err(CkError::OutcomeUnknown {
                     operation: "approval list change".into(),
@@ -94,10 +94,7 @@ pub(super) async fn start_anew(
         println!("{START_ANEW}");
     }
     let timeout = CONTROL_RESPONSE_TIMEOUT.saturating_add(OPERATOR_RESPONSE_BUDGET);
-    let reply = match client
-        .rpc_value_with_timeout(StartAnewRequest::new(), timeout)
-        .await
-    {
+    let reply = match response_budget::person(client, StartAnewRequest::new(), timeout).await {
         Err(CkError::ResponseTimeout { timeout }) => {
             return Err(CkError::OutcomeUnknown {
                 operation: "starting the approval list anew".into(),

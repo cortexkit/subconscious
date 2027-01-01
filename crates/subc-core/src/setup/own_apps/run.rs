@@ -7,6 +7,7 @@ use super::{
     driver::{recovery_error, Driver, Search, ALREADY_CONNECTED},
     entries::App,
     journal::{Journal, LockError, Locked, Step},
+    left_behind::{self, LeftBehind},
     live_settings::Live,
     machine::{self, Outcome},
     offered,
@@ -37,6 +38,9 @@ pub struct Connect {
     pub missing_keys: BTreeSet<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub projects_left: Vec<String>,
+    /// What stayed in Magic Context's old database.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_behind: Vec<LeftBehind>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notices: Vec<String>,
 }
@@ -144,14 +148,11 @@ pub(super) async fn connect_in(
         };
         return Ok(Connect::new("unchanged", 0, None, sentence.into(), None));
     }
-    let service_environment = match super::preflight::check(wire, options.search).await {
-        Ok(service_environment) => service_environment,
-        Err(error) => {
-            super::service::restart(&mut lock, &mut Parts::new(wire, false), ui).await;
-            return Err(error);
-        }
-    };
-    let mut parts = Parts::new(wire, service_environment);
+    if let Err(error) = super::preflight::check(wire, options.search).await {
+        super::service::restart(&mut lock, &mut Parts::new(wire, false), ui).await;
+        return Err(error);
+    }
+    let mut parts = Parts::new(wire, true);
     if let Err(error) = super::back::retry_notices(&mut lock, &mut parts).await {
         super::service::restart(&mut lock, &mut parts, ui).await;
         return Err(error);
@@ -214,6 +215,7 @@ pub(super) async fn connect_in(
         .active
         .as_ref()
         .map(|active| active.position.step().number());
+    let mut left_behind = Vec::new();
     let mut result = match outcome {
         Outcome::Completed => {
             let done = lock.current().completed.last().ok_or_else(recovery_error)?;
@@ -242,13 +244,9 @@ pub(super) async fn connect_in(
                         ui,
                         format!("Moved: {projects} projects, {chats} chats, {memory} memories."),
                     );
-                    let left = accounted("chat").map_or_else(
-                        || status.chats.and_then(|row| row.left).unwrap_or(0),
-                        |row| row.left,
-                    );
-                    if left > 0 && ui.show_chat_report() {
-                        show_unmoved_chats(&mut live.wire, ui, &done.id, &apps).await;
-                    }
+                    let left = left_behind::look(&mut live.wire, &done.id, &status).await;
+                    left.tell(ui, &apps);
+                    left_behind = left.rows;
                 }
             }
             if let Some(sentence) = live.own_chats_sentence() {
@@ -341,43 +339,8 @@ pub(super) async fn connect_in(
     result.key_left_in = live.key_left_in;
     result.missing_keys = live.missing_keys;
     result.projects_left = live.projects_left;
+    result.left_behind = left_behind;
     Ok(result)
-}
-
-async fn show_unmoved_chats(
-    parts: &mut impl protocol::OwnAppsParts,
-    ui: &impl Presentation,
-    id: &str,
-    apps: &str,
-) {
-    let mut cursor = None;
-    let mut chats = Vec::new();
-    let mut count = 0u64;
-    for _ in 0..10_000 {
-        let Ok(page) = protocol::report(parts, id, cursor.clone()).await else {
-            return;
-        };
-        for row in page.left {
-            if let Some(line) = row.missed_chat() {
-                count = count.saturating_add(row.count);
-                chats.push(line);
-            }
-        }
-        if page.next.is_none() {
-            if count > 0 {
-                let noun = if count == 1 { "chat" } else { "chats" };
-                pages::notice(ui, format!("{count} {noun} of {apps} couldn't be moved."));
-                for line in chats {
-                    pages::notice(ui, line);
-                }
-            }
-            return;
-        }
-        if page.next == cursor {
-            return;
-        }
-        cursor = page.next;
-    }
 }
 
 fn failure_sentence(error: &Refusal, rolled_back: bool) -> String {
@@ -388,7 +351,10 @@ fn failure_sentence(error: &Refusal, rolled_back: bool) -> String {
     else {
         return error.sentence.clone();
     };
-    let mut sentence = if error.sentence == "CortexKit couldn't complete this step." {
+    let mut sentence = if error.code == protocol::OWN_CHATS_LOCKED {
+        // The part that passed the refusal on isn't the one that needs the update.
+        error.sentence.clone()
+    } else if error.sentence == "CortexKit couldn't complete this step." {
         format!("{part} couldn't complete this step.")
     } else {
         format!("{part}: {}", error.sentence)
@@ -416,7 +382,37 @@ impl Connect {
             key_left_in: None,
             missing_keys: BTreeSet::new(),
             projects_left: Vec::new(),
+            left_behind: Vec::new(),
             notices: Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn locked_own_chats_send_to_third_party_harnesses_whoever_reports_them() {
+        const SENTENCE: &str =
+            "Third-Party Harnesses needs an update. Run ck upgrade, then try again.";
+        let wire =
+            json!({"code":"personal_chats_off","message":"Personal chats are switched off."});
+        for error in [
+            Refusal::with_code("personal_chats_off"),
+            Refusal::from_wire(&wire),
+            Refusal::new("personal_chats_off", "Personal chats are switched off."),
+        ] {
+            for part in ["magic-context", "thalamus-harness", "aft"] {
+                let error = error.clone().with_part(part, "app_move.start");
+                assert_eq!(error.sentence, SENTENCE);
+                assert_eq!(failure_sentence(&error, false), SENTENCE);
+                assert_eq!(
+                    failure_sentence(&error, true),
+                    format!("{SENTENCE} Your apps still use their old plugins. Nothing was lost.")
+                );
+            }
         }
     }
 }

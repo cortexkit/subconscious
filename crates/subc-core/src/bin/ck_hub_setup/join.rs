@@ -338,7 +338,7 @@ fn choose_computer_question(computers: &[String], more: bool, paired_one: bool) 
 /// computer's fingerprint.
 fn told_apart(name: &str, fingerprint: &str, repeated: bool) -> String {
     match fingerprint.get(..8) {
-        Some(start) if repeated => format!("{name} ({start}…)"),
+        Some(start) if repeated => format!("{name} · {start}"),
         _ => name.to_owned(),
     }
 }
@@ -650,6 +650,26 @@ impl Settlement {
     }
 }
 
+/// Marks those names that this computer or another one of the account has, too.
+fn tell_apart(
+    paired: &mut BTreeMap<String, String>,
+    own_account_name: Option<&str>,
+    rows: Option<&[Candidate]>,
+) {
+    let names: Vec<String> = paired.values().cloned().collect();
+    for (fingerprint, name) in paired.iter_mut() {
+        let same = |other: &str| terminal_safe_string(other) == *name;
+        let repeated = own_account_name.is_some_and(same)
+            || names.iter().filter(|other| *other == name).count() > 1
+            || rows
+                .iter()
+                .copied()
+                .flatten()
+                .any(|row| row.fingerprint != *fingerprint && same(&row.name));
+        *name = told_apart(name, fingerprint, repeated);
+    }
+}
+
 /// Puts this computer on the hub of the paired ones, which become those that
 /// Connected Devices names, too. The terminal and window present the same decision.
 async fn settle_hub(
@@ -666,18 +686,7 @@ async fn settle_hub(
         _ => ck_hub::SetupHub::default(),
     };
     paired.extend(hub.paired);
-    let names: Vec<String> = paired.values().cloned().collect();
-    for (fingerprint, name) in paired.iter_mut() {
-        let same = |other: &str| terminal_safe_string(other) == *name;
-        let repeated = own_account_name.is_some_and(same)
-            || names.iter().filter(|other| *other == name).count() > 1
-            || rows
-                .iter()
-                .copied()
-                .flatten()
-                .any(|row| row.fingerprint != *fingerprint && same(&row.name));
-        *name = told_apart(name, fingerprint, repeated);
-    }
+    tell_apart(paired, own_account_name, rows);
     let known = hub
         .target
         .as_ref()
@@ -777,14 +786,14 @@ async fn finish_acceptance(
                 let ready = flow.hub(devices).await;
                 if ready.joined {
                     flow.clear_retry();
-                    let name = ready.target.and_then(|target| {
-                        ready
-                            .paired
-                            .into_iter()
-                            .find(|(id, _)| *id == target.fingerprint)
-                    });
+                    let mut paired: BTreeMap<_, _> = ready.paired.into_iter().collect();
+                    let own_name = body(devices)["self"]["account_name"].as_str();
+                    tell_apart(&mut paired, own_name, None);
+                    let name = ready
+                        .target
+                        .and_then(|target| paired.remove(&target.fingerprint));
                     return Settlement::shared(ck_hub::already_uses_hub(
-                        name.as_ref().map_or("another computer", |(_, name)| name),
+                        name.as_deref().unwrap_or("another computer"),
                     ));
                 }
             }
@@ -910,7 +919,7 @@ async fn pair(
                 .map(|row| {
                     let platform = terminal_safe_string(ck_ui::computer::platform(&row.platform));
                     let which = if repeated(row) {
-                        format!(" · {}…", &row.fingerprint[..8])
+                        format!(" · {}", &row.fingerprint[..8])
                     } else {
                         String::new()
                     };

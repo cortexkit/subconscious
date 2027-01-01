@@ -52,14 +52,14 @@ pub(super) async fn run(
             .flush()
             .map_err(|error| CkError::Message(error.to_string()))?;
     }
-    let reply = client
-        .rpc_value_with_timeout(
-            Request::Apply {
-                digest: plan.digest,
-            },
-            CONTROL_RESPONSE_TIMEOUT.saturating_add(OPERATOR_RESPONSE_BUDGET),
-        )
-        .await;
+    let reply = response_budget::person(
+        client,
+        Request::Apply {
+            digest: plan.digest,
+        },
+        CONTROL_RESPONSE_TIMEOUT.saturating_add(OPERATOR_RESPONSE_BUDGET),
+    )
+    .await;
     ck_terminal_confirm::finish();
     let declined = match &reply {
         Err(CkError::ApprovalTimedOut) => true,

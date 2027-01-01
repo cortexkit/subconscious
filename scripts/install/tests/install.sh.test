@@ -197,6 +197,10 @@ else
     printf 'setup stdin: not a tty\n'
   fi >>"$CK_TEST_SETUP_MARKER"
   printf 'setup %s %s\n' "$CK_BOOTSTRAP_PROFILE" "$CK_BOOTSTRAP_PROFILE_KIND" >>"$CK_TEST_SETUP_MARKER"
+  case "${CK_TEST_SETUP_STOPS:-}" in
+    before-path) exit 1 ;;
+    after-path) printf '# cortexkit-managed PATH begin\n' >>"$CK_BOOTSTRAP_PROFILE"; exit 1 ;;
+  esac
   printf 'export PATH="%s/cmd:$PATH"\n' "$root" >>"$CK_BOOTSTRAP_PROFILE"
 fi
 CK
@@ -404,6 +408,18 @@ mkdir -p "$temp_home" "$test_root/system temp" "$test_root/shell-temp"
 run_installer "$temp_home" "$temp_home/output" CK_TEST_OS=Darwin CK_TEST_ARCH=arm64 \
   CK_TEST_SYSTEM_TEMP="$test_root/system temp" TMPDIR="$test_root/shell-temp" || fail 'a TMPDIR that mktemp leaves aside stopped the install'
 grep -Fxq "setup $darwin_home/.bash_profile posix" "$darwin_home/setup-called" || fail 'Darwin setup did not run'
+
+# Setup that stops can name a ck command, so the person has to hear where ck is.
+for stops in before-path after-path; do
+  stopped_home="$test_root/setup-stops-$stops"
+  mkdir -p "$stopped_home"
+  if run_installer "$stopped_home" "$stopped_home/output" CK_TEST_OS=Darwin CK_TEST_ARCH=arm64 CK_TEST_SETUP_STOPS="$stops" 2>/dev/null; then
+    fail "a Setup that stopped $stops counted as done"
+  fi
+  grep -Fq 'refusal: setup-failed' "$stopped_home/output" || fail "a Setup that stopped $stops was not named"
+  if grep -Fq 'New terminals find ck on PATH.' "$stopped_home/output"; then told=after-path; else told=before-path; fi
+  [[ "$told" == "$stops" ]] || fail "a Setup that stopped $stops said the wrong thing about PATH"
+done
 
 # Terminal opens login shells, and bash then reads only the first of these files.
 for present in .bash_profile .bash_login .profile '.bash_login .profile' '.bash_profile .profile'; do

@@ -12,8 +12,8 @@ use std::{
 };
 
 use super::{
-    incomplete_parts, is_listening, listen, log, summary_count, unsettled_part,
-    waiting::log_command, EventScope, PartState, SetupEvent, SetupEventSink, SetupPart,
+    incomplete_parts, is_listening, listen, log, summary_count, unsettled_part, EventScope,
+    PartState, SetupEvent, SetupEventSink, SetupPart,
 };
 use crate::setup::{model::Component, runtime::MACOS_DESKTOP_SIGN_IN, start_failure};
 use ck_ui::setup::{Checklist, PasswordAnswer, PasswordForm, Question};
@@ -1306,19 +1306,6 @@ pub(crate) fn diagnostic(line: String) {
     } else {
         eprintln!("{line}");
     }
-}
-
-/// Log a captured child command without changing the command's behavior.
-pub(crate) fn command_output(program: &str, args: &[String], output: &std::process::Output) {
-    if !is_listening() {
-        return;
-    }
-    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
-    }
-    text.push_str(&String::from_utf8_lossy(&output.stderr));
-    log_command(&format!("{program} {}", args.join(" ")), &text);
 }
 
 #[cfg(test)]

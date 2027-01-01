@@ -342,6 +342,7 @@ fn drive(command: &Command, answers: &[(&str, &[u8])]) -> (u32, String) {
 #[test]
 fn setup_own_apps_terminal() {
     let rig = Rig::start("", "setup");
+    fs::write(rig.root.path().join("left-memory"), "").unwrap();
     let command = installed(&rig);
     projects(&rig);
     let (code, shown) = drive(
@@ -357,6 +358,12 @@ fn setup_own_apps_terminal() {
         shown.contains("Pi uses the new CortexKit plugin now."),
         "{shown}"
     );
+    assert!(shown.contains("1 memory stayed"), "{shown}");
+    // Nothing on this computer tells of another one.
+    let log = setup_log(rig.root.path());
+    assert!(log.contains("ck auth recovery-key create"), "{log}");
+    assert!(!log.contains("recovery-key import"), "{log}");
+    assert!(!shown.contains("Turn it on in Alfonso"), "{shown}");
     assert_ne!(rig.settings(), BEFORE);
     let routing = fs::read_to_string(rig.root.path().join("cortexkit/striatum.jsonc")).unwrap();
     assert!(

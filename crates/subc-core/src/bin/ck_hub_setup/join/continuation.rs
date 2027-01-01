@@ -1,7 +1,7 @@
 use super::*;
 
 use super::super::super::{machine_cli, CkError};
-use add_computer::{accept, AcceptRefusal, Acceptance};
+use add_computer::{accept, AcceptNotice, AcceptRefusal, Acceptance};
 
 const SCHEMA: &str = "ck.setup.join/v1";
 pub(super) const SETUP_RUNNING: &str =
@@ -67,7 +67,13 @@ pub(in super::super::super) async fn run(
     if retry {
         return retry_join(&mut flow).await;
     }
-    let account = match accept(program, subc, || emit("accepted", json!({}))).await {
+    let account = match accept(program, subc, |notice| match notice {
+        AcceptNotice::Accepted { asks: true } => emit("accepted", json!({"asks":true})),
+        AcceptNotice::Accepted { asks: false } => emit("accepted", json!({})),
+        AcceptNotice::ConfirmEarlierWork => emit("confirm", json!({"for":"earlier_work"})),
+    })
+    .await
+    {
         Acceptance::Done(account) => account,
         Acceptance::Refused(refused, code) => {
             if refused.code == "not_in_account" {

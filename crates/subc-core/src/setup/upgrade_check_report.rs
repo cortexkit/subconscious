@@ -168,17 +168,21 @@ pub async fn check_upgrade_report(
             report.plan_digest = Some(planned.digest);
             report.held = planned.held;
             if let Some(index) = &index {
-                if let Some(refresh) = super::upgrade_chrome::Refresh::observe(
-                    &plan,
-                    &discovered,
-                    &index.index,
-                    &inventory,
-                    super::components::host_alpha_target(),
-                ) {
-                    report.extra.insert(
-                        "still_to_do".into(),
-                        serde_json::json!([refresh.check_note()]),
-                    );
+                if let Some(note) = discovered
+                    .iter()
+                    .find(|item| item.target.binary == super::upgrade_chrome::PROGRAM)
+                    .and_then(|item| {
+                        super::upgrade_chrome::Refresh::installed(
+                            &inventory,
+                            &index.index,
+                            &item.destination,
+                        )
+                    })
+                    .and_then(|refresh| refresh.check_note())
+                {
+                    report
+                        .extra
+                        .insert("still_to_do".into(), serde_json::json!([note]));
                 }
                 super::upgrade_changelog::annotate_report(index, &mut report.updates).await;
             }
@@ -521,7 +525,27 @@ fn planned_updates(
         digest_targets.push(row_targets(targets)?);
     }
 
-    Ok((updates, digest_targets))
+    let mut rows: BTreeMap<_, _> = updates
+        .into_iter()
+        .zip(digest_targets)
+        .map(|(row, targets)| (row.id.clone(), (row, targets)))
+        .collect();
+    // A row can cover several programs. Put it where the first of those
+    // programs is replaced, and keep the local MCP update in its own row.
+    Ok(plan
+        .operations
+        .iter()
+        .filter_map(|operation| {
+            let id = match operation {
+                UpgradeOperation::ReplaceDestination { target }
+                | UpgradeOperation::RefreshPlexusCatalog { target }
+                | UpgradeOperation::KeepApp { target } => target.component.label(),
+                UpgradeOperation::InstallLocalMcp { .. } => local_mcp::MODULE,
+                _ => return None,
+            };
+            rows.remove(id)
+        })
+        .unzip())
 }
 
 fn release_notes_url(repository: &str, release: &str) -> Option<String> {
@@ -560,7 +584,7 @@ struct DigestRow<'a> {
 /// whole stays out. Every release of any part renews it, so a plan that is still
 /// the same would be refused as out of date.
 fn digest_preimage(updates: &[UpgradeCheckRow], targets: Vec<Vec<DigestTarget<'_>>>) -> Vec<u8> {
-    let rows: Vec<_> = updates
+    let mut rows: Vec<_> = updates
         .iter()
         .zip(targets)
         .map(|(row, targets)| DigestRow {
@@ -571,6 +595,9 @@ fn digest_preimage(updates: &[UpgradeCheckRow], targets: Vec<Vec<DigestTarget<'_
             targets,
         })
         .collect();
+    // The digest approves files and versions, not the order they are shown in.
+    // Keep the existing digest order so checks made by older ck still match.
+    rows.sort_unstable_by_key(|row| (row.id != local_mcp::MODULE, row.id));
     let envelope = serde_json::json!({
         "schema": "ck.upgrade.plan/v2",
         "rows": rows,

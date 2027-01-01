@@ -390,6 +390,85 @@ fn connect_preflight_refuses_before_creating_move_work() {
 }
 
 #[test]
+fn harnesses_that_lock_own_chats_stop_connect_before_anything_changes() {
+    let rig = Rig::start("", "");
+    fs::write(rig.root.path().join("harness-version"), "0.1.11").unwrap();
+    let out = rig.ck(&["pi", "--yes"]);
+    assert_eq!(out.status.code(), Some(4), "{out:?}");
+    let reply = json_reply(&out);
+    assert_eq!(reply["code"], "connect_parts_too_old");
+    assert_eq!(
+        reply["message"],
+        "Third-Party Harnesses is too old for this. Run ck upgrade, then try again."
+    );
+    assert_eq!(rig.settings(), BEFORE);
+    assert!(!rig
+        .root
+        .path()
+        .join("cortexkit/setup/own-apps/journal.json")
+        .exists());
+}
+
+#[test]
+fn locked_own_chats_never_blame_the_part_that_passed_them_on() {
+    let rig = Rig::start("app_move.start", "locked_chats");
+    let out = rig.ck(&["pi", "--yes"]);
+    let reply = json_reply(&out);
+    assert_eq!(reply["code"], "personal_chats_off");
+    let sentence = reply["sentence"].as_str().unwrap();
+    assert!(
+        sentence.starts_with("Third-Party Harnesses needs an update. Run ck upgrade, then try again. Your apps still use their old plugins. Nothing was lost."),
+        "{sentence}"
+    );
+    assert!(
+        !sentence.contains("Context and Memory Manager"),
+        "{sentence}"
+    );
+    assert_eq!(rig.settings(), BEFORE);
+}
+
+#[test]
+fn finished_move_says_which_memories_stayed_and_why() {
+    const SENTENCE: &str =
+        "1 memory stayed in Magic Context's old database, because its folder no longer exists.";
+    for json in [false, true] {
+        let rig = Rig::start("", "");
+        fs::write(rig.root.path().join("left-memory"), "").unwrap();
+        let out = rig.ck_with_output(&["pi", "--yes"], json);
+        assert!(out.status.success(), "{out:?}");
+        if json {
+            let reply = json_reply(&out);
+            assert_eq!(
+                reply["left_behind"],
+                json!([{"kind":"memory","reason":"folder_not_found","count":1}])
+            );
+            let notices = reply["notices"].as_array().unwrap();
+            assert!(notices.contains(&json!(SENTENCE)), "{reply}");
+        } else {
+            let lines = String::from_utf8_lossy(&out.stderr);
+            assert!(lines.contains("12 memories."), "{lines}");
+            assert!(lines.lines().any(|line| line == SENTENCE), "{lines}");
+        }
+    }
+}
+
+#[test]
+fn a_report_longer_than_one_page_is_read_to_its_end() {
+    let rig = Rig::start("", "");
+    fs::write(rig.root.path().join("two-page-report"), "").unwrap();
+    assert!(rig.ck(&["pi", "--yes"]).status.success());
+    let out = rig.ck(&["--report"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        json_reply(&out)["pages"],
+        json!([
+            [{"reason":"folder not found","count":100}],
+            [{"reason":"could not read","count":1}],
+        ])
+    );
+}
+
+#[test]
 fn finished_move_names_only_chats_really_left_behind() {
     let rig = Rig::start("", "");
     fs::write(rig.root.path().join("unmoved-chats"), "").unwrap();
@@ -604,6 +683,11 @@ async fn serve(
                     FrameType::Error,
                     json!({"code":"move_refused","message":"The old notes database is locked."}),
                 )
+            } else if first_fault && mode == "locked_chats" {
+                (
+                    FrameType::Error,
+                    json!({"code":"personal_chats_off","message":"Personal chats are switched off."}),
+                )
             } else if first_fault && mode == "refuse" {
                 (
                     FrameType::Error,
@@ -721,11 +805,20 @@ fn make_control_reply(
             ("thalamus-harness", &["personal.apps", "personal.ensure_profile", "personal.check_app"]),
         ].into_iter().map(|(id, methods)| json!({
             "module_id": id,
-            "module_version": if id == "thalamus-harness" && !root.join("old-harness-part").exists() { "0.1.9" } else { "0.1.8" },
-            "roles": [{"role":"management_surface", "config_schema":{}, "observability":[], "identity_scope":[],
-                "operations": methods.iter().filter(|method| {
-                    **method != "project.ensure_unmanaged" || !root.join("old-projects-part").exists()
-                }).map(|name| json!({"name":name,"kind":"query"})).collect::<Vec<_>>()
+            "module_version": if id == "thalamus-harness" {
+                fs::read_to_string(root.join("harness-version")).unwrap_or_else(|_| "0.1.12".into())
+            } else {
+                "0.1.8".into()
+            },
+            "roles": [if id == "magic-context" {
+                // Only the installer may bind it, so it stands on no management surface.
+                json!({"role":"internal_service", "service_id":"mc-app-move/v1", "transport":"bulk",
+                    "agent_facing":false, "operations":methods})
+            } else {
+                json!({"role":"management_surface", "config_schema":{}, "observability":[], "identity_scope":[],
+                    "operations": methods.iter().filter(|method| {
+                        **method != "project.ensure_unmanaged" || !root.join("old-projects-part").exists()
+                    }).map(|name| json!({"name":name,"kind":"query"})).collect::<Vec<_>>()})
             }],
             "control_ops": []
         })).collect();
@@ -817,12 +910,7 @@ fn make_reply(
     let result = match method {
         "personal.apps" if root.join(SERVICE_PROGRAM).is_file() => {
             if params["env"].is_object() {
-                let expected = if root.join("old-harness-part").exists() {
-                    Value::Null
-                } else {
-                    json!(root.join("state"))
-                };
-                assert_eq!(params["env"]["XDG_STATE_HOME"], expected);
+                assert_eq!(params["env"]["XDG_STATE_HOME"], json!(root.join("state")));
             }
             let program = root.join(SERVICE_PROGRAM);
             let stopped = root.join("service-stopped").exists();
@@ -900,6 +988,20 @@ fn make_reply(
             {"kind":"chat","reason":"other_app","name":"Ignored chat in another app","count":1},
             {"kind":"chat","reason":"subagent","name":"Ignored subagent chat","count":1},
         ]}),
+        "app_move.report" if root.join("left-memory").exists() => json!({"left":[
+            {"kind":"memory","reason":"folder_not_found","folder":PRIVATE,"count":1},
+        ]}),
+        "app_move.report" if root.join("two-page-report").exists() => {
+            match params["after"].as_str() {
+                None => {
+                    json!({"left":[{"kind":"memory","reason":"folder_not_found","count":100}],"next":"page-2"})
+                }
+                Some("page-2") => {
+                    json!({"left":[{"kind":"memory","reason":"cannot_read","count":1}]})
+                }
+                other => panic!("unknown page {other:?}"),
+            }
+        }
         "app_move.report" => {
             json!({"left":[{"kind":"chat","reason":"not_in_app","name":PRIVATE,"folder":PRIVATE,"count":1}]})
         }
@@ -946,6 +1048,10 @@ fn make_reply(
             let mut reply = json!({"move":{"move_id":id,"state":state.move_state,"checked_at_ms":state.checked.then_some(42)}});
             if state.move_state == "switched" && root.join("unmoved-chats").exists() {
                 reply["move"]["account"] = json!([{"kind":"chat","old":17,"brought":13,"left":4}]);
+            }
+            if state.move_state == "switched" && root.join("left-memory").exists() {
+                reply["move"]["account"] =
+                    json!([{"kind":"memory","old":13,"brought":12,"left":1}]);
             }
             reply
         }

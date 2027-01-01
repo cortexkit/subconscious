@@ -123,9 +123,6 @@ pub fn model_download_question(choices: &[SearchModelChoice]) -> Question {
     );
     add_model_choices(&mut question, choices);
     let privacy = if matches!(choices, [choice] if !choice.has_reranker) {
-        question
-            .body
-            .push("Results won't be reordered by a reranker on this computer.".into());
         "This model runs on this computer. Your text never leaves it."
     } else {
         "These models run on this computer. Your text never leaves it."

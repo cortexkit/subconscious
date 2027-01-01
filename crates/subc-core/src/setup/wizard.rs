@@ -683,8 +683,7 @@ pub fn plan_stages(plan: &UpgradePlan) -> Vec<StageRef> {
         .collect()
 }
 
-/// A row per discovered component, ck first, saying what the plan does to
-/// it.
+/// A row per discovered program, with the ones the plan changes in run order.
 pub fn plan_rows(
     discovered: &[ManagedUpgradeTarget],
     observed: &UpgradeObserved,
@@ -694,20 +693,15 @@ pub fn plan_rows(
         .operations
         .iter()
         .any(|operation| matches!(operation, UpgradeOperation::InstallLocalMcp { .. }));
-    let ordered = discovered
-        .iter()
-        .filter(|item| item.target.is_self_replacing())
-        .chain(
-            discovered
-                .iter()
-                .filter(|item| !item.target.is_self_replacing()),
-        )
+    let mut ordered: Vec<_> = discovered.iter().collect();
+    ordered.sort_by_key(|item| plan.work_order(item.target).unwrap_or(usize::MAX));
+    ordered
+        .into_iter()
         // Programs that aren't installed and that this release can't add have
         // nothing to show.
         .filter(|item| {
             installs_local_mcp || !item.target.is_local_mcp() || !item.installed_version.is_empty()
-        });
-    ordered
+        })
         .map(|item| {
             let target = item.target;
             let local_mcp = installs_local_mcp && target.is_local_mcp();

@@ -1,0 +1,3 @@
+{"event":"accepted","asks":true}
+{"event":"confirm","for":"earlier_work"}
+{"event":"done","account":"01K00000000000000000000080","account_name":"olga@example.com","accepted":true,"works_with":[{"name":"mac-studio","connected":true},{"name":"server","connected":true}],"waits_until_ms":null,"work_stays_apart":true}

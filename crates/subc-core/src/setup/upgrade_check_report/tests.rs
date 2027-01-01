@@ -210,6 +210,155 @@ async fn digest_includes_a_current_catalog_refreshed_for_a_plexus_program_update
 }
 
 #[test]
+fn upgrade_check_and_stream_and_terminal_rows_follow_the_run() {
+    let roster = super::super::components::upgrade_roster([
+        Component::Core,
+        Component::Plexus,
+        Component::Broca,
+        Component::Thalamus,
+        Component::Motor,
+        Component::AlfonsoDesktop,
+    ]);
+    let mut observed = UpgradeObserved::for_roster(roster.clone());
+    for target in &roster {
+        observed.targets.insert(
+            target.label().into(),
+            UpgradeState::UpdateAvailable {
+                from: "1.0.0".into(),
+                to: "1.1.0".into(),
+                reason: None,
+            },
+        );
+    }
+    let metadata = UpdateMetadata {
+        format_version: 3,
+        checked_at_unix_secs: 1,
+        targets: roster
+            .iter()
+            .map(|target| {
+                (
+                    target.label().into(),
+                    super::super::update_cache::CachedRelease {
+                        version: "1.1.0".into(),
+                        sha256: Some("aa".repeat(32)),
+                        reports_release_version: true,
+                    },
+                )
+            })
+            .collect(),
+    };
+    let discovered: Vec<_> = roster
+        .iter()
+        .map(|&target| ManagedUpgradeTarget {
+            target,
+            destination: PathBuf::from(target.label()),
+            installed_version: "1.0.0".into(),
+            installed_archive_sha256: None,
+            registration_channel_missing: false,
+            waiting_archive_sha256: None,
+        })
+        .collect();
+    let bytes = plexus_index_bytes();
+    let key = SigningKey::from_bytes(&[0x42; 32]);
+    let signature = STANDARD.encode(key.sign(bytes.as_bytes()).to_bytes());
+    let parsed = cortexkit_release_index::verify_and_parse_with_key(
+        bytes.as_bytes(),
+        &signature,
+        key.verifying_key().as_bytes(),
+    )
+    .unwrap();
+    let index = SignedIndex {
+        bytes: bytes.into_bytes(),
+        signature,
+        next_signature: None,
+        index: parsed,
+    };
+
+    let plan = super::super::plan_upgrade(&observed);
+    let expected = [
+        "core",
+        "plexus",
+        local_mcp::MODULE,
+        "motor",
+        "broca",
+        "thalamus",
+        "alfonso-desktop",
+    ];
+    let (updates, digest_targets) =
+        planned_updates(&plan, &observed, &discovered, &metadata, &index).unwrap();
+    assert_eq!(
+        updates
+            .iter()
+            .map(|row| row.id.as_str())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let preview = super::super::upgrade_preview::UpgradePreview::new(
+        &plan,
+        &observed,
+        &discovered,
+        &metadata,
+        &index,
+    )
+    .unwrap();
+    assert_eq!(
+        preview
+            .rows()
+            .iter()
+            .map(|row| row["component"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        expected
+    );
+
+    let terminal = super::super::wizard::plan_rows(&discovered, &observed, &plan);
+    let replaces: Vec<_> = terminal
+        .iter()
+        .filter(|row| row.replaces)
+        .map(|row| row.component.clone())
+        .collect();
+    let run: Vec<_> = plan
+        .operations
+        .iter()
+        .flat_map(|op| match op {
+            UpgradeOperation::DownloadAndVerify { target } if target.is_daemon() => {
+                vec![format!("CortexKit ({target})")]
+            }
+            UpgradeOperation::DownloadAndVerify { target }
+            | UpgradeOperation::RefreshPlexusCatalog { target }
+            | UpgradeOperation::KeepApp { target } => vec![target.to_string()],
+            UpgradeOperation::InstallLocalMcp { .. } => roster
+                .iter()
+                .filter(|target| target.is_local_mcp())
+                .map(ToString::to_string)
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert_eq!(replaces, run);
+
+    let digest: serde_json::Value =
+        serde_json::from_slice(&digest_preimage(&updates, digest_targets)).unwrap();
+    let ids: Vec<_> = digest["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            local_mcp::MODULE,
+            "alfonso-desktop",
+            "broca",
+            "core",
+            "motor",
+            "plexus",
+            "thalamus"
+        ]
+    );
+}
+
+#[test]
 fn blocking_outcomes_use_class_precedence_then_plan_order() {
     let mut plan = UpgradePlan {
         operations: Vec::new(),

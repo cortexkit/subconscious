@@ -125,7 +125,7 @@ impl Offer {
 
 fn embedding_description(embedding: &Model) -> String {
     format!(
-        "{}, an embedding model from huggingface.co, published by {}.",
+        "{}, from huggingface.co, published by {}.",
         embedding.described_name(),
         embedding.publisher
     )

@@ -3110,6 +3110,7 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         let module = target
             .module_id()
             .ok_or_else(|| format!("{target} is not a supervised module"))?;
+        let _quiet = super::presentation::waiting(target.component.person_name());
         let mut wait = RestartWait::new(completion_timeout, started);
         let mut display = DrainDisplay::new(match self.lines.output {
             UpgradeOutput::Terminal => DrainDisplayMode::Terminal,

@@ -20,7 +20,9 @@ mod launch;
 #[cfg(all(test, feature = "test-support"))]
 mod tests;
 
-const SKEW_MS: u64 = 30_000;
+/// A phone and a computer can be minutes apart. A yes counts only once, for one
+/// plan on one computer, so this room costs little.
+const SKEW_MS: u64 = 5 * 60_000;
 const FRESH_MS: u64 = 10 * 60_000;
 const KEEP_MS: u64 = 2 * 60 * 60_000;
 const SENDER: (&str, &str) = (
@@ -37,7 +39,11 @@ const BAD_APPROVAL: (&str, &str) = (
 );
 const EXPIRED: (&str, &str) = (
     "approval_expired",
-    "The approval no longer counts. Ask again for the update.",
+    "The approval is too old. Ask again for the update. If that doesn't help, check the time on both devices.",
+);
+const CLOCKS: (&str, &str) = (
+    "clocks_differ",
+    "The clocks of the two devices differ too much. Check the time on both, then ask again for the update.",
 );
 const NOT_ACCEPTED: (&str, &str) = (
     "not_accepted",
@@ -324,10 +330,15 @@ impl ControlHandler {
                     .issued_at_ms
                     .parse::<u64>()
                     .map_err(|_| refusal(BAD_APPROVAL))?;
-                if !(now.saturating_sub(FRESH_MS + SKEW_MS)..=now.saturating_add(SKEW_MS))
-                    .contains(&issued)
+                if issued > now.saturating_add(SKEW_MS) {
+                    return Err(refusal(CLOCKS));
+                }
+                // An earlier yes of the same device can't take the place of its
+                // later one. The clocks of two devices say nothing about order.
+                if issued < now.saturating_sub(FRESH_MS + SKEW_MS)
                     || kept.as_ref().is_some_and(|kept| {
                         !kept.expired(now)
+                            && kept.by == next.by
                             && kept
                                 .issued_at_ms
                                 .parse::<u64>()

@@ -457,8 +457,9 @@ request. Connected Devices still checks access before forwarding each call.
   service verifies the `ck-update-consent/v1` statement with its own approver
   list and checks the signed row for the computer. A repeat of the identical
   statement returns the same `{accepted: true, plan_digest, good_until_ms}`.
-  A new approval must be at most ten minutes old (with 30 seconds of clock
-  skew), the computer must allow remote updates, and the plan must still
+  A new approval must be at most ten minutes old. The two clocks may differ
+  by five minutes, and a device's later approval can't be replaced by its
+  earlier one. The computer must allow remote updates, and the plan must still
   match. The computer keeps one approval for two hours.
 * `updates.start`: `{device, pairing_id, plan_digest}`. Starts the kept plan
   with a backup and replies `{run_id, plan_digest}` once its worker writes the
@@ -473,7 +474,10 @@ request. Connected Devices still checks access before forwarding each call.
 
 Replies carry the request's `op`. A refusal is a channel-0 error with a code
 and a sentence. An invalid signer or proof is `not_an_approver` or
-`bad_approval`; an expired approval is `approval_expired`. `not_accepted`
+`bad_approval`; an expired approval is `approval_expired`, and one from more than five
+minutes in the future is `clocks_differ`. An app can notice the difference
+before it asks: `read_at_ms` of `computer.read` is the computer's clock.
+`not_accepted`
 means no matching approval is kept, and `plan_stale` means the plan no longer
 matches. `update_running` includes `detail.run_id`. `not_detached` means the
 computer could not start a worker that would survive replacing the service;

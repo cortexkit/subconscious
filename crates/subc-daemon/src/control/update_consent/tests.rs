@@ -137,9 +137,9 @@ async fn update_consent_checks_signature_row_party_freshness_eligibility_and_pla
         Err(EXPIRED.0.into())
     );
     assert_eq!(
-        rig.call(json!(a.accept(COMPUTER, PLAN, now + SKEW_MS + 5_000)))
+        rig.call(json!(a.accept(COMPUTER, PLAN, now + SKEW_MS + 60_000)))
             .await,
-        Err(EXPIRED.0.into())
+        Err(CLOCKS.0.into())
     );
     report(&rig, CHANGED, true).await;
     assert_eq!(
@@ -170,14 +170,15 @@ async fn update_consent_replay_precedes_freshness_and_plan_but_newer_device_repl
     assert_eq!(rig.call(a.start(PLAN)).await, Err(STALE.0.into()));
     report(&rig, PLAN, false).await;
     assert_eq!(rig.call(a.start(PLAN)).await, Err(STALE.0.into()));
-    assert_eq!(
-        rig.call(json!(b.accept(COMPUTER, PLAN, now + 1)))
-            .await
-            .unwrap()["accepted"],
-        true
-    );
+    // The second device's clock is two minutes behind the first one's.
+    let other = json!(b.accept(COMPUTER, PLAN, now - 2 * 60_000));
+    assert_eq!(rig.call(other.clone()).await.unwrap()["accepted"], true);
     assert_eq!(rig.call(a.start(PLAN)).await, Err(NOT_ACCEPTED.0.into()));
-    assert_eq!(rig.call(request).await, Err(EXPIRED.0.into()));
+    assert_eq!(rig.call(request).await.unwrap()["accepted"], true);
+    assert_eq!(rig.call(b.start(PLAN)).await, Err(NOT_ACCEPTED.0.into()));
+    let earlier = json!(a.accept(COMPUTER, PLAN, now - 1));
+    assert_eq!(rig.call(earlier).await, Err(EXPIRED.0.into()));
+    assert_eq!(rig.call(other).await.unwrap()["accepted"], true);
     let wrong = json!(WithdrawRequest::new(&a.fingerprint, PLAN));
     assert_eq!(rig.call(wrong).await.unwrap()["withdrawn"], true);
     let right = json!(WithdrawRequest::new(&b.fingerprint, PLAN));
@@ -299,6 +300,7 @@ fn update_consent_vectors() {
         "refusals":{
             "not_detached":refusal(NOT_DETACHED), "not_an_approver":refusal(NOT_APPROVER),
             "bad_approval":refusal(BAD_APPROVAL), "approval_expired":refusal(EXPIRED),
+            "clocks_differ":refusal(CLOCKS),
             "not_accepted":refusal(NOT_ACCEPTED), "plan_stale":refusal(STALE),
         },
         "approval_key":device.key(), "computer":COMPUTER,

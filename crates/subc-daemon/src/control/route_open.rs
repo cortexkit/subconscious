@@ -964,7 +964,7 @@ impl ControlHandler {
         )
     }
 
-    fn route_open_recovery_detail(
+    pub(super) fn route_open_recovery_detail(
         &self,
         module_id: &str,
         corr: u64,

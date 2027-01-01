@@ -82,9 +82,8 @@ The `type` byte is a closed set. An unknown value is refused
 `0`, and a pure-header frame that declares body bytes is refused
 (`PureHeaderFrameWithBody`; test `reject_pure_header_frame_with_body_len` (`crates/subc-protocol/src/lib.rs`)).
 
-`GOODBYE` on a route channel ends that route. A client that receives a
-`GOODBYE` while a request is in flight cannot know whether the module ran the
-request; the outcome is unknown, never "not sent". See
+`GOODBYE` on a route channel ends that route. It does not by itself tell the
+client whether the module ran an in-flight request. See
 [`client-affordances.md`](client-affordances.md) section 3.
 
 ## 3. Flags
@@ -144,6 +143,13 @@ numbers.
   `unknown_channel_is_returned_as_error_frame_and_connection_continues` (`crates/subc-daemon/src/server.rs`).
 - A `REQUEST` naming an installed channel with an older epoch is answered with
   `stale_route_epoch`; other frame kinds are dropped. Test: `module_request_on_stale_epoch_receives_stale_route_epoch` (`crates/subc-daemon/src/router.rs`).
+
+A client closes the route immediately on `GOODBYE` but may wait up to 250 ms
+for a terminal frame for an unanswered request, matching channel, epoch and
+correlation id. The daemon's own route `GOODBYE` and a module's relayed
+`GOODBYE` are both unmarked; neither proves non-delivery. A matching
+`unknown_channel`, `stale_route_epoch` or `module_reloading` with `DAEMON_ORIGIN`
+proves that the request was not forwarded, even after `GOODBYE`.
 
 ### Module-originated channel-0 requests
 
@@ -620,8 +626,8 @@ Guaranteed:
 
 Not guaranteed:
 
-- Delivery of a request after its route closes. A `GOODBYE` or `route.closed`
-  while a request is in flight leaves its outcome unknown.
+- Delivery of a request after its route closes. `GOODBYE` and `route.closed`
+  alone leave an in-flight request's outcome unknown.
 - Any meaning for the expedite and sheddable classes beyond decoding and
   forwarding.
 - That an unknown error code is retryable. Treat it as terminal.

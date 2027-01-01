@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.84.10
+
+- On Linux and Windows, an app that the service opens gets the address of the service's release list, if it has another one (`CK_RELEASE_INDEX_URL`). The app starts `ck` for an update, and the two used different lists.
+
 ## 0.84.9
 
 - After an update, a plan has no row any more for each part whose new version looked at the approved settings (`policy_changes` with the path `reviewed_program`). Nobody decides about them, and Alfonso up to 0.5.0 offers no "Approve" for a plan with such a row. What the plan records stays in `apply_plan.reviewed_programs`.

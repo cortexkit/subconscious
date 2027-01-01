@@ -77,13 +77,12 @@ impl Shared {
                 // The receiver counters measure delivery loss on live routes only.
                 return;
             }
-            if let Some(progress) = inner
-                .pending
-                .get(&key)
-                .and_then(|entry| entry.progress.as_ref())
-            {
-                progress.push(body);
-                return;
+            if let Some(entry) = inner.pending.get_mut(&key) {
+                entry.answered = true;
+                if let Some(progress) = &entry.progress {
+                    progress.push(body);
+                    return;
+                }
             }
             match inner.push_event_receivers.get(&handle) {
                 None => DroppedPush::NoReceiver,

@@ -62,6 +62,7 @@ const debug = debuglog("subc-client");
 
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const ROUTE_GOODBYE_GRACE_MS = 250;
 /** Optional capability discovery must not spend a route's normal request budget. */
 export const CAPABILITY_PROBE_TIMEOUT = 2_000;
 const DEFAULT_SLEEP_GRACE_MS = 15_000;
@@ -653,6 +654,9 @@ interface Pending {
   subscription?: boolean;
   /** True once an interim frame has answered this request. */
   answered?: boolean;
+  deadline?: number;
+  cancelRequested?: boolean;
+  goodbye?: { expires: number; error: Error };
   /** When a subscription's request was sent, by `performance.now()`; it has no timer of its own. */
   sentAtMs?: number;
   /** Invoked when this pending settles (resolve or reject); used to await drain. */
@@ -1640,7 +1644,13 @@ export class SubcClient {
   ): void {
     if (!handle) return;
     const emit = (): void => {
-      if (!this.pending.has(key)) return;
+      const pending = this.pending.get(key);
+      if (!pending) return;
+      pending.cancelRequested = true;
+      if (pending.goodbye) {
+        this.rejectPending(key, pending, pending.goodbye.error);
+        return;
+      }
       try {
         this.cancel(handle, corr, priority);
       } catch {
@@ -2037,6 +2047,7 @@ export class SubcClient {
 
   /** The timer runs for `remaining`. The error names `ms`, the time that the caller gave. */
   private armRequestTimeout(key: string, pending: Pending, channel: number, corr: bigint, ms: number, remaining: number, sleepGraceMs: number): void {
+    pending.deadline = this.opts.now() + remaining;
     pending.sleepGrace = { wallStartMs: Date.now(), awakeStartMs: performance.now(), ms: sleepGraceMs, used: false };
     pending.timer = setTimeout(() => this.arbitrateTimeout(key, pending, channel, corr, ms), remaining);
   }
@@ -2061,10 +2072,18 @@ export class SubcClient {
         new SubcError(this.timeoutMessage(channel, corr, ms), REQUEST_DEADLINE_MARKER),
       );
     };
+    if (pending.goodbye) {
+      if (this.pending.get(key) === pending) settleAsTimeout();
+      return;
+    }
     const graceDeadline = Date.now() + this.opts.timeoutArbitrationGraceMs;
     const arbitrate = (): void => {
       // Already settled (by dispatch, fail, GOODBYE, or close)? Nothing to do.
       if (this.pending.get(key) !== pending) return;
+      if (pending.goodbye) {
+        settleAsTimeout();
+        return;
+      }
       // A reply is mid-arrival on this socket (or bytes are buffered), and we are
       // still inside the grace window: give the reader another turn to finish
       // dispatching it. The generation guard in readLoop keeps this scoped to the
@@ -2800,7 +2819,7 @@ export class SubcClient {
     if (frame.header.channel !== 0) {
       handle = this.liveRoutes.get(frame.header.channel) ?? null;
       if (!handle || handle.epoch !== frame.header.epoch) {
-        this.ingressEpochDropCount += 1;
+        if (!this.settleAfterGoodbye(frame)) this.ingressEpochDropCount += 1;
         return;
       }
     }
@@ -2875,17 +2894,9 @@ export class SubcClient {
     }
 
     if (frame.header.ty === FrameType.Goodbye && handle) {
-      // Carries `route_closed` like the other two route-close sites (closeRoute,
-      // late route.open). It was the only one without a code, so a consumer
-      // branching on `route_closed` to recognise a gone route saw this one as an
-      // uncoded generic failure and fell through to whatever its default was.
-      //
-      // THE CODE MUST NOT MAKE THIS RETRYABLE. A GOODBYE arriving mid-request
-      // means the request was already forwarded and the module may have run it,
-      // so it stays kind=outcome_unknown -- the same class as a mid-flight socket
-      // drop, and never the not_sent/unknown_channel class that call() retries.
-      // The code says WHICH route ended, not that it is safe to send again.
-      this.failHandle(handle, new SubcError("route closed by subc (GOODBYE)", "route_closed", undefined, this.routeEndReason(handle.channel)));
+      // The daemon does not mark its drain GOODBYE and also relays a module's
+      // unmarked GOODBYE. Neither proves whether an unanswered request ran.
+      this.failHandle(handle, new SubcError("route closed by subc (GOODBYE)", "route_closed", undefined, this.routeEndReason(handle.channel)), true);
       this.handleCachedRouteClose(handle.channel, this.routeEndReason(handle.channel));
       if (this.liveRoutes.get(handle.channel) === handle) this.liveRoutes.delete(handle.channel);
       this.evictRouteHandle(handle);
@@ -2905,6 +2916,25 @@ export class SubcClient {
         this.sock.localPort() ?? "?",
       );
     }
+  }
+
+  private settleAfterGoodbye(frame: Frame): boolean {
+    const { channel, epoch, corr, ty, flags } = frame.header;
+    const key = pendingWireKey(channel, epoch, corr);
+    const pending = this.pending.get(key);
+    if (!pending?.goodbye) return false;
+    const now = this.opts.now();
+    if (now >= pending.goodbye.expires || now >= (pending.deadline ?? Infinity)) return false;
+    if (ty === FrameType.Response || ty === FrameType.StreamEnd) {
+      return this.settle(key, pending, () => pending.resolve(frame));
+    }
+    if (ty !== FrameType.Error) return false;
+    const error = this.errorFromFrame(frame);
+    // The open-route compatibility retry accepts these codes without the bit.
+    // Only a daemon-authored refusal may trigger that retry after GOODBYE.
+    if (error.code === "route_busy" || ((flags & DAEMON_ORIGIN_FLAG) === 0
+      && (isEstablishedRouteDead(flags, error.code) || isDataPlaneDrainRefusal(error.code)))) return false;
+    return this.settle(key, pending, () => pending.reject(error, frame));
   }
 
   /**
@@ -3128,14 +3158,30 @@ export class SubcClient {
     return this.legacyChannelReasons.get(channel) ?? "unknown";
   }
 
-  private failHandle(handle: RouteHandle, error: Error): void {
+  private failHandle(handle: RouteHandle, error: Error, waitForTerminal = false): void {
     this.gates.get(handle)?.close(error);
     this.gates.delete(handle);
     for (const [key, record] of this.slots) {
       if (sameRouteHandle(record.handle, handle)) { record.slot.release(); this.slots.delete(key); }
     }
+    const waiting: Array<[string, Pending]> = [];
+    const expires = this.opts.now() + ROUTE_GOODBYE_GRACE_MS;
     for (const [key, pending] of this.pending) {
-      if (pending.handle && sameRouteHandle(pending.handle, handle)) this.rejectPending(key, pending, error);
+      if (!pending.handle || !sameRouteHandle(pending.handle, handle)) continue;
+      if (waitForTerminal && !pending.answered && !pending.cancelRequested) {
+        pending.goodbye = { expires, error };
+        waiting.push([key, pending]);
+      } else {
+        this.rejectPending(key, pending, error);
+      }
+    }
+    if (waiting.length) {
+      const expire = () => {
+        for (const [key, pending] of waiting) {
+          if ((pending.deadline ?? Infinity) > expires) this.rejectPending(key, pending, error);
+        }
+      };
+      void this.opts.sleep(ROUTE_GOODBYE_GRACE_MS).then(expire, expire);
     }
     this.dropQuestions(handle);
   }
@@ -3555,7 +3601,11 @@ function causeMessage(cause: unknown): string {
 }
 
 function pendingKey(handle: RouteHandle | null, corr: bigint): string {
-  return handle ? `${handle.channel}:${handle.epoch}:${corr}` : `0:0:${corr}`;
+  return pendingWireKey(handle?.channel ?? 0, handle?.epoch ?? 0, corr);
+}
+
+function pendingWireKey(channel: number, epoch: number, corr: bigint): string {
+  return `${channel}:${epoch}:${corr}`;
 }
 
 function reverseRequestMethod(body: Uint8Array): string | undefined {

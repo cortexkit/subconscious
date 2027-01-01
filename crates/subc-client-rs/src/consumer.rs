@@ -90,6 +90,8 @@ mod activity_consumer_tests;
 mod cancellation;
 mod error;
 pub use error::{ConsumerError, ReconnectError};
+mod goodbye;
+use goodbye::pending_error;
 mod handlers_key;
 mod identity;
 mod liveness_ping;
@@ -4422,6 +4424,8 @@ impl Shared {
             );
             entry.route_open_module = route_open_module;
             entry.progress = progress;
+            entry.reply_deadline = deadline;
+            entry.cancel = cancel.as_ref().map(Arc::downgrade);
             inner.pending.insert(key, entry);
             if let ControlRequestKind::ManagedRouteOpen(request) = &control_kind {
                 *request.lock().unwrap_or_else(|p| p.into_inner()) = Some(key);
@@ -4742,6 +4746,7 @@ impl Shared {
             };
             // From its first answer on, the service feeds a subscription from a task.
             entry.may_hold_reader = false;
+            entry.answered = true;
             match entry.try_send_stream_data(body) {
                 Ok(()) | Err(StreamDataDelivery::NotSubscription) => return,
                 Err(StreamDataDelivery::Full) => {
@@ -5943,8 +5948,25 @@ struct PendingKey {
     corr: u64,
 }
 
+impl PendingKey {
+    fn is_on(self, handle: RouteHandle) -> bool {
+        self.generation == handle.connection_token()
+            && self.channel == handle.channel
+            && self.epoch == handle.epoch
+    }
+}
+
 struct PendingEntry {
     accepted: bool,
+    /// An interim Push or StreamData proves the module saw the request.
+    answered: bool,
+    /// The caller's deadline still governs terminal frames after GOODBYE.
+    reply_deadline: Option<Instant>,
+    /// Weak so pending requests do not keep the connection alive through cancellation.
+    cancel: Option<std::sync::Weak<UnaryCancel>>,
+    /// A closed route keeps only its unanswered requests eligible for a terminal
+    /// frame, with the original close reason for any that get no answer.
+    goodbye: Option<(Instant, RouteEnd)>,
     send_deadline: Option<Instant>,
     retain_late_route_open: bool,
     expected_control_handle: Option<RouteHandle>,
@@ -5986,6 +6008,10 @@ impl PendingEntry {
     ) -> Self {
         Self {
             accepted: false,
+            answered: false,
+            reply_deadline: None,
+            cancel: None,
+            goodbye: None,
             send_deadline: None,
             retain_late_route_open,
             expected_control_handle,
@@ -6009,6 +6035,10 @@ impl PendingEntry {
     ) -> Self {
         Self {
             accepted: false,
+            answered: false,
+            reply_deadline: None,
+            cancel: None,
+            goodbye: None,
             send_deadline: None,
             retain_late_route_open: false,
             expected_control_handle: None,
@@ -6419,9 +6449,20 @@ async fn dispatch_frame(shared: &Arc<Shared>, generation: u64, frame: Frame) -> 
     if !shared.record_inbound_if_current(generation) {
         return false;
     }
-    if frame.header.channel != 0
-        && !shared.validate_ingress_handle(generation, frame.header.channel, frame.header.epoch)
+    let key = PendingKey {
+        generation,
+        channel: frame.header.channel,
+        epoch: frame.header.epoch,
+        corr: frame.header.corr,
+    };
+    if key.channel != 0
+        && shared
+            .ingress_handle(generation, key.channel, key.epoch)
+            .is_none()
     {
+        if !shared.settle_after_goodbye(key, frame) {
+            shared.count_dropped_route_frame();
+        }
         return true;
     }
 
@@ -6440,13 +6481,6 @@ async fn dispatch_frame(shared: &Arc<Shared>, generation: u64, frame: Frame) -> 
         }
         return true;
     }
-
-    let key = PendingKey {
-        generation,
-        channel: frame.header.channel,
-        epoch: frame.header.epoch,
-        corr: frame.header.corr,
-    };
 
     if frame.header.channel == 0 && frame.header.ty == FrameType::Response {
         if let Some(expected) = shared.pending_expected_control_handle(key) {
@@ -6515,21 +6549,7 @@ async fn dispatch_frame(shared: &Arc<Shared>, generation: u64, frame: Frame) -> 
                 flags: frame.header.flags,
             },
         ),
-        FrameType::Error => {
-            let body =
-                serde_json::from_slice::<ErrorBody>(&frame.body).unwrap_or_else(|err| ErrorBody {
-                    code: "invalid_error_body".to_string(),
-                    message: err.to_string(),
-                    detail: None,
-                });
-            shared.settle_pending(
-                key,
-                PendingTerminal::Error {
-                    body,
-                    flags: frame.header.flags,
-                },
-            );
-        }
+        FrameType::Error => shared.settle_pending(key, pending_error(&frame)),
         FrameType::StreamEnd => shared.settle_pending(key, PendingTerminal::StreamEnd),
         FrameType::StreamData => shared.route_stream_data(key, frame.body),
         FrameType::Push if frame.header.channel == 0 => shared.route_control_push(key, frame.body),
@@ -6540,13 +6560,7 @@ async fn dispatch_frame(shared: &Arc<Shared>, generation: u64, frame: Frame) -> 
         }
         FrameType::Goodbye => {
             let handle = RouteHandle::new(frame.header.channel, frame.header.epoch, generation);
-            let close_reason = shared.lock_inner().route_end(handle.channel);
-            shared.invalidate_routes_for_handle(handle);
-            let pending = {
-                let mut inner = shared.lock_inner();
-                drain_pending_handle(&mut inner.pending, handle, true)
-            };
-            settle_route_pending_entries(pending, "route closed by subc".to_string(), close_reason);
+            shared.receive_route_goodbye(handle);
         }
         FrameType::Ping if frame.header.channel == 0 => {
             if let Ok(pong) = Frame::build_with_version(
@@ -6632,17 +6646,6 @@ impl Shared {
         let inner = self.lock_inner();
         let handle = inner.route_epochs.get(&channel).copied()?;
         (handle.connection_token() == generation && handle.epoch == epoch).then_some(handle)
-    }
-
-    fn validate_ingress_handle(&self, generation: u64, channel: u16, epoch: u32) -> bool {
-        let mut inner = self.lock_inner();
-        let expected = RouteHandle::new(channel, epoch, generation);
-        if inner.route_epochs.get(&channel) == Some(&expected) {
-            true
-        } else {
-            inner.dropped_route_frames = inner.dropped_route_frames.saturating_add(1);
-            false
-        }
     }
 
     fn install_ingress_handle(&self, handle: RouteHandle) {
@@ -6985,11 +6988,8 @@ fn drain_pending_handle(
     let keys = pending
         .iter()
         .filter_map(|(key, entry)| {
-            (key.generation == handle.connection_token()
-                && key.channel == handle.channel
-                && key.epoch == handle.epoch
-                && (include_subscriptions || !entry.is_subscription()))
-            .then_some(*key)
+            (key.is_on(handle) && (include_subscriptions || !entry.is_subscription()))
+                .then_some(*key)
         })
         .collect::<Vec<_>>();
     keys.into_iter()

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.52
+
+- An unanswered request that crosses a route's `GOODBYE` can still receive the daemon's proof that it was not sent. Managed calls can reopen the route and resend once instead of reporting an unknown outcome.
+
 ## 0.52.51
 
 - On Windows Server, a program that runs in a remote session finds the service, although such a session has a temporary folder of its own.

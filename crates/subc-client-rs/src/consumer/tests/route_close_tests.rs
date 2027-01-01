@@ -1,5 +1,253 @@
 use super::*;
 
+async fn accepted_request(
+    shared: &Arc<Shared>,
+    rx: &mut mpsc::Receiver<WriteCommand>,
+    request: Pin<&mut (impl Future + ?Sized)>,
+) -> Frame {
+    let command = tokio::select! {
+        _ = request => panic!("request settled before it reached the writer"),
+        command = tokio::time::timeout(Duration::from_secs(2), rx.recv()) => {
+            command.expect("request was sent to the writer").expect("writer channel is open")
+        }
+    };
+    assert_eq!(command.frame.header.ty, FrameType::Request);
+    assert!(shared.mark_pending_accepted(command.pending.unwrap()));
+    command.frame
+}
+
+async fn incoming_goodbye(shared: &Arc<Shared>, handle: RouteHandle) {
+    let goodbye = Frame::build(
+        FrameType::Goodbye,
+        Flags::new(false, Priority::Passive, false),
+        handle.channel,
+        handle.epoch,
+        0,
+        Vec::new(),
+    )
+    .unwrap();
+    assert!(dispatch_frame(shared, handle.connection_token(), goodbye).await);
+    assert!(shared
+        .ingress_handle(handle.connection_token(), handle.channel, handle.epoch)
+        .is_none());
+}
+
+async fn finished<F: Future>(mut future: Pin<&mut F>) -> F::Output {
+    std::future::poll_fn(|cx| {
+        let Poll::Ready(output) = future.as_mut().poll(cx) else {
+            panic!("the request must settle without advancing time");
+        };
+        Poll::Ready(output)
+    })
+    .await
+}
+
+#[tokio::test(start_paused = true)]
+async fn goodbye_router_refusal_reopens_and_resends_once() {
+    for code in [
+        error_codes::UNKNOWN_CHANNEL,
+        error_codes::STALE_ROUTE_EPOCH,
+        error_codes::MODULE_RELOADING,
+    ] {
+        let (shared, consumer, mut rx, _peer, _, route) = route_teardown_stand_in();
+        rx.try_recv().unwrap();
+        let mut call = Box::pin(consumer.call(
+            restart_target("teardown"),
+            restart_identity(),
+            b"work".to_vec(),
+            CallOptions::default(),
+        ));
+        let request = accepted_request(&shared, &mut rx, call.as_mut()).await;
+        assert_eq!(request.header.channel, route.handle.channel);
+        incoming_goodbye(&shared, route.handle).await;
+        assert_pending(call.as_mut()).await;
+        let refused = ErrorBody::new(code, "never forwarded");
+        assert!(dispatch_frame(&shared, 1, route_error(&request, &refused, true)).await);
+        assert_pending(call.as_mut()).await;
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            reader_skew_tests::describe(&consumer, &mut rx, serde_json::json!([])),
+        )
+        .await
+        .expect("the reopened route probes capabilities");
+        let (corr, _) = tokio::select! {
+            result = call.as_mut() => panic!("managed call settled before reopening: {result:?}"),
+            open = next_route_open(&mut rx, "replacement") => open,
+        };
+        assert!(dispatch_frame(&shared, 1, route_open_answer(corr, 41, None)).await);
+        let resend = accepted_request(&shared, &mut rx, call.as_mut()).await;
+        assert_eq!(resend.header.channel, 41);
+        assert_eq!(resend.body, request.body);
+        // Even a second proven refusal cannot produce a third attempt.
+        assert!(dispatch_frame(&shared, 1, route_error(&resend, &refused, true)).await);
+        let error = finished(call.as_mut()).await.unwrap_err();
+        assert_eq!(error.never_forwarded(), Some(true), "{error:?}");
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn goodbye_unanswered_expires_with_original_error() {
+    let (shared, consumer, mut rx, _peer, _, route) = route_teardown_stand_in();
+    rx.try_recv().unwrap();
+    let mut call = Box::pin(consumer.request(&route.handle, vec![], CallOptions::default()));
+    let request = accepted_request(&shared, &mut rx, call.as_mut()).await;
+    incoming_goodbye(&shared, route.handle).await;
+    let forged = route_error(
+        &request,
+        &ErrorBody::new(error_codes::UNKNOWN_CHANNEL, "unmarked"),
+        false,
+    );
+    assert!(dispatch_frame(&shared, 1, forged).await);
+    tokio::time::advance(Duration::from_millis(249)).await;
+    assert_pending(call.as_mut()).await;
+    assert!(!shared.lock_inner().pending.is_empty());
+    tokio::time::advance(Duration::from_millis(1)).await;
+    tokio::task::yield_now().await;
+    let error = finished(call.as_mut()).await.unwrap_err();
+    assert_eq!(error.outcome_cause(), Some(OutcomeUnknownCause::RouteEnded));
+    assert!(error.to_string().contains("route closed by subc"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn goodbye_wait_is_fenced_from_reopened_epoch_and_other_corr() {
+    let (shared, consumer, mut rx, _peer, _, route) = route_teardown_stand_in();
+    rx.try_recv().unwrap();
+    let mut old = Box::pin(consumer.request(&route.handle, vec![], CallOptions::default()));
+    let old_wire = accepted_request(&shared, &mut rx, old.as_mut()).await;
+    incoming_goodbye(&shared, route.handle).await;
+
+    let successor = RouteHandle::new(route.handle.channel, route.handle.epoch + 1, 1);
+    shared
+        .install_one_shot_route(RouteState {
+            handle: successor,
+            sem: Arc::new(Semaphore::new(1)),
+            watch_sem: None,
+            opted_in: false,
+        })
+        .unwrap();
+    let mut new = Box::pin(consumer.request(&successor, vec![], CallOptions::default()));
+    let new_wire = accepted_request(&shared, &mut rx, new.as_mut()).await;
+    for (epoch, corr) in [
+        (successor.epoch, old_wire.header.corr),
+        (route.handle.epoch, new_wire.header.corr),
+    ] {
+        assert!(
+            dispatch_frame(
+                &shared,
+                1,
+                response_frame(successor.channel, epoch, corr, b"wrong".to_vec())
+            )
+            .await
+        );
+    }
+    assert_pending(old.as_mut()).await;
+    assert_pending(new.as_mut()).await;
+    reply_to_drain_call(
+        &shared,
+        Frame {
+            body: b"new".to_vec(),
+            ..new_wire
+        },
+    )
+    .await;
+    assert_eq!(finished(new.as_mut()).await.unwrap(), b"new");
+    assert_pending(old.as_mut()).await;
+    assert!(
+        dispatch_frame(
+            &shared,
+            1,
+            response_frame(
+                route.handle.channel,
+                route.handle.epoch,
+                old_wire.header.corr,
+                b"old".to_vec()
+            )
+        )
+        .await
+    );
+    assert_eq!(finished(old.as_mut()).await.unwrap(), b"old");
+}
+
+#[tokio::test(start_paused = true)]
+async fn goodbye_after_progress_settles_without_waiting() {
+    let (shared, consumer, mut rx, _peer, _, route) = route_teardown_stand_in();
+    rx.try_recv().unwrap();
+    let mut call = Box::pin(consumer.request(&route.handle, vec![], CallOptions::default()));
+    let frame = accepted_request(&shared, &mut rx, call.as_mut()).await;
+    let progress = Frame::build(
+        FrameType::StreamData,
+        frame.header.flags,
+        frame.header.channel,
+        frame.header.epoch,
+        frame.header.corr,
+        b"progress".to_vec(),
+    )
+    .unwrap();
+    assert!(dispatch_frame(&shared, 1, progress).await);
+    incoming_goodbye(&shared, route.handle).await;
+    let error = finished(call.as_mut()).await.unwrap_err();
+    assert_eq!(error.outcome_cause(), Some(OutcomeUnknownCause::RouteEnded));
+}
+
+#[tokio::test(start_paused = true)]
+async fn goodbye_wait_ends_on_socket_drop_without_advancing_time() {
+    let (shared, consumer, mut rx, peer, _, route) = route_teardown_stand_in();
+    rx.try_recv().unwrap();
+    let mut call = Box::pin(consumer.request(&route.handle, vec![], CallOptions::default()));
+    accepted_request(&shared, &mut rx, call.as_mut()).await;
+    incoming_goodbye(&shared, route.handle).await;
+    assert_pending(call.as_mut()).await;
+    let before = Instant::now();
+    shared.lock_inner().reconnect = ReconnectState::Inline { generation: 1 };
+    drop(peer);
+    let error = tokio::time::timeout(Duration::from_millis(1), call.as_mut())
+        .await
+        .expect("the reader settles the request before time advances")
+        .unwrap_err();
+    assert_eq!(
+        error.outcome_cause(),
+        Some(OutcomeUnknownCause::ConnectionFailed)
+    );
+    assert_eq!(Instant::now(), before);
+}
+
+#[tokio::test(start_paused = true)]
+async fn goodbye_wait_ends_at_request_deadline() {
+    let (shared, consumer, mut rx, _peer, _, route) = route_teardown_stand_in();
+    rx.try_recv().unwrap();
+    let mut call = Box::pin(consumer.request(
+        &route.handle,
+        vec![],
+        CallOptions {
+            timeout: Duration::from_millis(50),
+            ..CallOptions::default()
+        },
+    ));
+    accepted_request(&shared, &mut rx, call.as_mut()).await;
+    incoming_goodbye(&shared, route.handle).await;
+    assert_pending(call.as_mut()).await;
+    tokio::time::advance(Duration::from_millis(50)).await;
+    let error = finished(call.as_mut()).await.unwrap_err();
+    assert_eq!(error.outcome_cause(), Some(OutcomeUnknownCause::Deadline));
+}
+
+#[tokio::test(start_paused = true)]
+async fn goodbye_wait_ends_when_the_caller_cancels() {
+    let (shared, consumer, mut rx, _peer, _, route) = route_teardown_stand_in();
+    rx.try_recv().unwrap();
+    let (cancel, call) =
+        consumer.request_cancellable(&route.handle, vec![], CallOptions::default());
+    let mut call = Box::pin(call);
+    accepted_request(&shared, &mut rx, call.as_mut()).await;
+    incoming_goodbye(&shared, route.handle).await;
+    assert_pending(call.as_mut()).await;
+    assert_eq!(cancel.cancel().await, CancelOutcome::RouteClosed);
+    let error = finished(call.as_mut()).await.unwrap_err();
+    assert_eq!(error.outcome_cause(), Some(OutcomeUnknownCause::RouteEnded));
+    assert!(rx.try_recv().is_err(), "closed route cannot relay a cancel");
+}
+
 async fn close(
     consumer: &SubcConsumer,
     handle: RouteHandle,
@@ -184,7 +432,7 @@ async fn route_close_cancel_route_when_writer_becomes_ready() {
 async fn route_close_cancel_handle_when_writer_becomes_ready() {
     cancel_when_writer_becomes_ready(true).await;
 }
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn route_closed_terminal_survives_goodbye_for_sent_and_unsent_calls() {
     for terminal in [Some(true), Some(false), None] {
         for accepted in [false, true] {

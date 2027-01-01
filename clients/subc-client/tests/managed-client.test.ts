@@ -20,6 +20,7 @@ import {
   SocketClosedError,
   SubcCallError,
   DaemonUnavailableError,
+  DAEMON_ORIGIN_FLAG,
   SubcClient,
   type BindIdentity,
   type ConnectOptions,
@@ -32,6 +33,7 @@ import {
 import { DEFAULT_REQUEST_TIMEOUT_MS } from "../src/client.js";
 import { SocketReader, writeAll } from "./fake-daemon-socket.js";
 import { rejectionOf } from "./settle.js";
+import { deferred } from "./upgrade-peer.js";
 
 const KEY = Uint8Array.from(Array(32).fill(0x4c));
 const DAEMON_ID = Uint8Array.from(Array(16).fill(0x7d));
@@ -54,6 +56,21 @@ function fakeClock() {
       t += ms;
     },
     sleeps,
+  };
+}
+
+function goodbyeClock() {
+  let now = 0;
+  const entered = deferred<number>();
+  const released = deferred<void>();
+  return {
+    now: () => now,
+    entered: entered.promise,
+    sleep: (ms: number) => {
+      entered.resolve(ms);
+      return released.promise;
+    },
+    expire: () => { now += 250; released.resolve(); },
   };
 }
 
@@ -153,6 +170,8 @@ interface FakeDaemonOptions {
   // Answer as a current service does: with these members, and narrowed by `provides`.
   catalogReply?: { generation: number; catalog_complete?: boolean };
   onHeldData?: (reply: () => Promise<void>) => void;
+  onData?: (request: Frame, send: (frame: Frame) => Promise<void>) => Promise<void>;
+  reuseRouteChannel?: boolean;
   // Ask this during the given data request of a connection, the first by default.
   // Without a `corr`, the question has the same number as that data request.
   reverseRequest?: { body: Uint8Array; corr?: bigint; atDataRequest?: number };
@@ -1660,6 +1679,135 @@ describe("tool provider calls", () => {
     } finally {
       client.close();
     }
+  });
+
+  for (const code of ["unknown_channel", "stale_route_epoch", "module_reloading"]) {
+    test(`route GOODBYE followed by ${code} reopens and resends only once`, async () => {
+      const { connFile } = tempConnectionFile();
+      const stats = newStats();
+      const clock = goodbyeClock();
+      const daemon = await startFakeDaemon({ stats, onData: async (request, send) => {
+        await send(goodbyeFrame(request));
+        await send(daemonRefusal(request, code));
+      } });
+      writeConnectionFile(connFile, daemon.port);
+      const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, now: clock.now, sleep: clock.sleep });
+      try {
+        expect(await rejectionOf(client.call("managed-provider", "write", {}))).toMatchObject({ kind: "terminal", code });
+        expect(stats.routeOpens).toBe(2);
+        expect(stats.dataRequests).toBe(2);
+        expect(stats.dataBodies[0]).toEqual(stats.dataBodies[1]);
+        expect(stats.connections).toBe(1);
+      } finally { client.close(); clock.expire(); }
+    });
+  }
+
+  test("route GOODBYE without a terminal preserves the old error at 250 ms", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const clock = goodbyeClock();
+    const marker = deferred<void>();
+    const daemon = await startFakeDaemon({ stats, onData: async (request, send) => {
+      await send(goodbyeFrame(request));
+      await send(errorFrame(request, { code: "unknown_channel", message: "unmarked" }));
+      await send(controlPushFrame(encodeJson({ op: "test.barrier" })));
+    } });
+    writeConnectionFile(connFile, daemon.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY,
+      now: clock.now, sleep: clock.sleep, onControlPush: () => marker.resolve() });
+    try {
+      let done = false;
+      const result = rejectionOf(client.call("managed-provider", "write", {})).then((error) => { done = true; return error; });
+      await marker.promise;
+      expect(done).toBe(false);
+      expect(await Promise.race([clock.entered, result])).toBe(250);
+      clock.expire();
+      expect(await result).toMatchObject({ kind: "outcome_unknown", code: "route_closed",
+        message: expect.stringContaining("route closed by subc (GOODBYE)") });
+      expect(stats.dataRequests).toBe(1);
+    } finally { client.close(); clock.expire(); }
+  });
+
+  test("route GOODBYE wait is fenced from a reopened epoch and another correlation", async () => {
+    const { connFile } = tempConnectionFile();
+    const stats = newStats();
+    const clock = goodbyeClock();
+    let oldRequest: Frame;
+    let sendOld: (frame: Frame) => Promise<void>;
+    const daemon = await startFakeDaemon({ stats, reuseRouteChannel: true, onData: async (request, send) => {
+      if (stats.dataRequests === 1) {
+        oldRequest = request;
+        sendOld = send;
+        await send(goodbyeFrame(request));
+      } else {
+        expect(request.header.channel).toBe(oldRequest.header.channel);
+        expect(request.header.epoch).toBe(oldRequest.header.epoch + 1);
+        await send(responseFrame({ ...request, header: { ...request.header, corr: oldRequest.header.corr } }, { answer: "wrong epoch" }));
+        await send(responseFrame({ ...oldRequest, header: { ...oldRequest.header, corr: request.header.corr } }, { answer: "wrong corr" }));
+        await send(responseFrame(request, { answer: "new" }));
+      }
+    } });
+    writeConnectionFile(connFile, daemon.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, now: clock.now, sleep: clock.sleep });
+    try {
+      const old = client.call("managed-provider", "write", {});
+      const oldResult = old.then((value) => ({ value }), (error: unknown) => ({ error }));
+      expect(await Promise.race([clock.entered, oldResult])).toBe(250);
+      expect(await client.call<unknown>("managed-provider", "write", {})).toEqual({ answer: "new" });
+      await sendOld!(responseFrame(oldRequest!, { answer: "old" }));
+      expect(await oldResult).toEqual({ value: { answer: "old" } });
+      expect(stats.routeOpens).toBe(2);
+    } finally { client.close(); clock.expire(); }
+  });
+
+  test("route GOODBYE after progress settles without waiting", async () => {
+    const { connFile } = tempConnectionFile();
+    const clock = fakeClock();
+    const daemon = await startFakeDaemon({ stats: newStats(), onData: async (request, send) => {
+      const { channel, epoch, corr } = request.header;
+      await send(buildFrame(FrameType.StreamData, 0, channel, epoch, corr, encodeJson({ progress: 1 })));
+      await send(goodbyeFrame(request));
+    } });
+    writeConnectionFile(connFile, daemon.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, ...clock });
+    try {
+      const onProgress = spyOn({ receive: (_body: Uint8Array) => {} }, "receive");
+      expect(await rejectionOf(client.call("managed-provider", "write", {}, { onProgress }))).toMatchObject({ kind: "outcome_unknown", code: "route_closed" });
+      expect(onProgress).toHaveBeenCalledTimes(1);
+      expect(clock.sleeps).toEqual([]);
+    } finally { client.close(); }
+  });
+
+  test("route GOODBYE wait ends when the connection drops without expiring the timer", async () => {
+    const { connFile } = tempConnectionFile();
+    const clock = goodbyeClock();
+    const daemon = await startFakeDaemon({ stats: newStats(), onData: async (request, send) => send(goodbyeFrame(request)) });
+    writeConnectionFile(connFile, daemon.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, now: clock.now, sleep: clock.sleep });
+    try {
+      const result = rejectionOf(client.call("managed-provider", "write", {}));
+      expect(await Promise.race([clock.entered, result])).toBe(250);
+      await daemon.stop();
+      const error = await result as SubcCallError;
+      expect(error).toMatchObject({ kind: "outcome_unknown", cause: { closeReason: "connection_lost" } });
+      expect(clock.now()).toBe(0);
+    } finally { client.close(); clock.expire(); }
+  });
+
+  test("route GOODBYE wait ends when the caller aborts without expiring the timer", async () => {
+    const { connFile } = tempConnectionFile();
+    const clock = goodbyeClock();
+    const daemon = await startFakeDaemon({ stats: newStats(), onData: async (request, send) => send(goodbyeFrame(request)) });
+    writeConnectionFile(connFile, daemon.port);
+    const client = await SubcClient.connect({ connectionFile: connFile, identity: IDENTITY, now: clock.now, sleep: clock.sleep });
+    const controller = new AbortController();
+    try {
+      const result = rejectionOf(client.call("managed-provider", "write", {}, { signal: controller.signal }));
+      expect(await Promise.race([clock.entered, result])).toBe(250);
+      controller.abort();
+      expect(await result).toMatchObject({ kind: "outcome_unknown", code: "route_closed" });
+      expect(clock.now()).toBe(0);
+    } finally { client.close(); clock.expire(); }
   });
 
   test("evicts the cached route and retries once in place on unknown_channel", async () => {
@@ -3323,6 +3471,7 @@ async function handleFakeConnection(socket: Socket, options: FakeDaemonOptions):
   const deadline = Date.now() + 5_000;
   await authenticateFakeServer(reader, socket, deadline, options.key ?? KEY, options.daemonId ?? DAEMON_ID);
   let routeChannel = 41;
+  let routeEpoch = 0;
   // half-open mode: once tripped, this connection reads forever and answers
   // NOTHING (Pings included) — TCP stays open, the peer is effectively gone.
   let deaf = false;
@@ -3475,7 +3624,8 @@ async function handleFakeConnection(socket: Socket, options: FakeDaemonOptions):
             await writeFrame(
               socket,
               responseFrame(frame, {
-                op: "route.open", route_channel: routeChannel++, route_epoch: 1,
+                op: "route.open", route_channel: options.reuseRouteChannel ? routeChannel : routeChannel++,
+                route_epoch: options.reuseRouteChannel ? ++routeEpoch : 1,
                 ...(options.requestWindow === undefined ? {} : { request_window: options.requestWindow }),
               }),
               deadline,
@@ -3490,6 +3640,11 @@ async function handleFakeConnection(socket: Socket, options: FakeDaemonOptions):
     options.stats.dataFlags.push(frame.header.flags);
     const body = parseJson(frame.body);
     options.stats.dataBodies.push(body);
+
+    if (options.onData) {
+      await options.onData(frame, (reply) => writeFrame(socket, reply, deadline));
+      continue;
+    }
 
     if (options.reverseRequest && !reverseRequestSent && options.stats.dataRequests >= (options.reverseRequest.atDataRequest ?? 1)) {
       reverseRequestSent = true;
@@ -3598,6 +3753,15 @@ function catalogEntry(module_id: string, provides: string[] | undefined): Catalo
 
 function responseFrame(request: Frame, body: unknown): Frame {
   return buildFrame(FrameType.Response, buildFlags(false, Priority.Interactive, false), request.header.channel, request.header.epoch, request.header.corr, encodeJson(body));
+}
+
+function goodbyeFrame(request: Frame): Frame {
+  return buildFrame(FrameType.Goodbye, 0, request.header.channel, request.header.epoch, 0n, new Uint8Array());
+}
+
+function daemonRefusal(request: Frame, code: string): Frame {
+  const { channel, epoch, corr } = request.header;
+  return buildFrame(FrameType.Error, DAEMON_ORIGIN_FLAG, channel, epoch, corr, encodeJson({ code, message: "never forwarded" }));
 }
 
 function errorFrame(request: Frame, body: { code: string; message: string; detail?: unknown }): Frame {

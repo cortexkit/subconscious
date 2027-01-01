@@ -378,17 +378,22 @@ async fn route_open_expects_back_a_started_process_that_has_yet_to_register() {
     // It has registered, so only the restart budget could bring it back.
     assert_eq!(verdict(), (json!("running"), json!(false)));
 
+    handler.cleanup_connection(module_ctx.connection_id).unwrap();
     let previous = module.status().unwrap().spawn_generation;
     module.restart(Some(0)).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(20), async {
+    let started = tokio::time::timeout(Duration::from_secs(20), async {
         while module.status().unwrap().spawn_generation <= previous
             || module.status().unwrap().state != ModuleState::Running
         {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await
-    .expect("the supervisor should start a replacement");
+    .await;
+    assert!(
+        started.is_ok(),
+        "the supervisor should start a replacement: {:?}",
+        module.status()
+    );
     assert_eq!(verdict(), (json!("running"), json!(true)));
     module.stop().await.unwrap();
 }

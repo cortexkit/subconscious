@@ -1427,6 +1427,55 @@ fn removal_participant_reads_only_the_removal_step_without_a_plan_row() {
 }
 
 #[test]
+fn restore_repairs_status_names_an_unanswered_start_only_while_open() {
+    let mut rig = Rig::new(&[copy("entorhinal")]);
+    rig.does("entorhinal", Here);
+    rig.backup_ready();
+    rig.does_all(&[
+        ("entorhinal", Prepare),
+        ("entorhinal", Check),
+        ("entorhinal", Place),
+    ]);
+    let open = rig.step("entorhinal", Start);
+    let live = Live {
+        waiting_for_start: Some((RUN.into(), open.opening)),
+        ..Live::default()
+    };
+    assert_eq!(
+        rig.records
+            .status(&live)
+            .unwrap()
+            .status
+            .run
+            .unwrap()
+            .summary
+            .as_deref(),
+        Some("Fonsos and Projects hasn't answered yet. CortexKit waits up to five minutes.")
+    );
+    assert_eq!(
+        rig.records
+            .status(&Live::default())
+            .unwrap()
+            .status
+            .run
+            .unwrap()
+            .summary,
+        None
+    );
+    rig.close(open.opening, RestoreDoneResult::Done).unwrap();
+    assert_eq!(
+        rig.records
+            .status(&live)
+            .unwrap()
+            .status
+            .run
+            .unwrap()
+            .summary,
+        None
+    );
+}
+
+#[test]
 fn tasks_of_a_module_leave_with_its_data() {
     let mut rig = Rig::new(&[copy("example")]);
     let row = |id: &str, module: &str| {
@@ -1438,8 +1487,29 @@ fn tasks_of_a_module_leave_with_its_data() {
     rig.backup_ready();
     rig.does_all(&[("example", Prepare), ("example", Check), ("example", Place)]);
     let rows = vec![row("a", "example"), row("b", "ck")];
-    rig.records.add_todo(RUN.into(), rows).unwrap();
-    let stranger = rig.records.add_todo(RUN.into(), vec![row("c", "stranger")]);
+    rig.records
+        .add_todo(
+            RUN.into(),
+            rows,
+            BTreeMap::from([
+                ("a".into(), "Turn on\nthe extra setting.".into()),
+                ("b".into(), "Review the other setting.".into()),
+                ("unknown".into(), "This sentence has no row.".into()),
+            ]),
+        )
+        .unwrap();
+    let restored: super::Records =
+        serde_json::from_value(serde_json::to_value(&rig.records).unwrap()).unwrap();
+    assert_eq!(
+        restored.sentences(None).todo,
+        BTreeMap::from([
+            ("a".into(), "Turn on the extra setting.".into()),
+            ("b".into(), "Review the other setting.".into()),
+        ])
+    );
+    let stranger = rig
+        .records
+        .add_todo(RUN.into(), vec![row("c", "stranger")], BTreeMap::new());
     assert_eq!(stranger.unwrap_err().body().code, "invalid_todo");
     let open = rig.step("example", Start);
     rig.refuse(open.opening, "example_refused");
@@ -1447,6 +1517,10 @@ fn tasks_of_a_module_leave_with_its_data() {
     let left: Vec<_> = rig.records.todo.as_ref().unwrap().rows.iter().collect();
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].module, "ck");
+    assert_eq!(
+        rig.records.sentences(None).todo,
+        BTreeMap::from([("b".into(), "Review the other setting.".into())])
+    );
 }
 
 #[test]
@@ -1458,13 +1532,15 @@ fn a_new_restore_puts_the_earlier_to_do_list_away() {
             "group":"settings", "values":{}, "done":false}))
         .unwrap()
     };
-    rig.records.add_todo(RUN.into(), vec![row("old")]).unwrap();
+    rig.records
+        .add_todo(RUN.into(), vec![row("old")], BTreeMap::new())
+        .unwrap();
     rig.stop();
     rig.begin(LATER, &plan(&rows, json!({}))).unwrap();
     let shown = |rig: &Rig| rig.records.status(&Live::default()).unwrap().status.todo;
     assert_eq!(shown(&rig), None);
     rig.records
-        .add_todo(LATER.into(), vec![row("new")])
+        .add_todo(LATER.into(), vec![row("new")], BTreeMap::new())
         .unwrap();
     let todo = shown(&rig).unwrap();
     assert_eq!(todo.run, LATER);
@@ -1486,7 +1562,9 @@ fn a_module_marks_only_its_own_rows() {
         row("2", "example", "look_through"),
         row("3", "other", "switch_on"),
     ];
-    rig.records.add_todo(RUN.into(), list).unwrap();
+    rig.records
+        .add_todo(RUN.into(), list, BTreeMap::new())
+        .unwrap();
     rig.records
         .mark_own_todo("example", RUN, "switch_on", true)
         .unwrap();

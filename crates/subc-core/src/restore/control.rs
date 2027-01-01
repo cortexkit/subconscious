@@ -1,6 +1,6 @@
 //! The calls that `ck` makes to the service about a restore.
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use subc_client_rs::{CallError, SubcConsumer};
 use subc_control::restore::{
@@ -145,10 +145,11 @@ pub(super) async fn todo_add(
     service: &SubcConsumer,
     run: &str,
     rows: Vec<RestoreTodoRow>,
+    sentences: BTreeMap<String, String>,
 ) -> Result<(), CallError> {
     cut();
     let added = service
-        .restore_todo_add(&RestoreTodoAddRequest::new(run.into(), rows))
+        .restore_todo_add(&RestoreTodoAddRequest::new(run.into(), rows).with_sentences(sentences))
         .await;
     cut();
     added.map(drop)

@@ -423,6 +423,15 @@ pub(super) fn date(ms: u64) -> String {
         )
 }
 
+pub(super) fn backup_day(ms: u64) -> Option<String> {
+    let date = DateTime::<Utc>::from_timestamp_millis(i64::try_from(ms).ok()?)?;
+    Some(
+        date.with_timezone(&LocalTime)
+            .format("%-d %B %Y")
+            .to_string(),
+    )
+}
+
 /// The name with what tells this row from another one with the same name.
 fn source_name(source: &backup::Source) -> String {
     let name = one_line(&source.name);

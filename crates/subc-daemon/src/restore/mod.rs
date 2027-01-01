@@ -26,6 +26,9 @@ pub(crate) use status::{Live, Sentences};
 pub(crate) use unfinished::{Marker, LOST as RECORD_LOST};
 
 use crate::ConnectionId;
+use subc_control::restore::{
+    RestoreProgressRequest, WAITING_FOR_RESTORE_COMMAND, WAITING_FOR_RESTORE_START,
+};
 
 pub(crate) struct Service {
     /// Begin and undo share one place for the person's answer.
@@ -182,20 +185,20 @@ impl Service {
         }
     }
 
-    pub(crate) fn progress(
-        &self,
-        module: String,
-        done: Option<u64>,
-        total: Option<u64>,
-        waiting: bool,
-    ) {
+    pub(crate) fn progress(&self, module: String, request: RestoreProgressRequest) {
         let mut now = self.now();
-        let before = now.progress.bytes.insert(module.clone(), (done, total));
-        let waiting = waiting.then_some(module);
-        let changed = now.progress.waiting_for_command != waiting;
-        now.progress.waiting_for_command = waiting;
+        let bytes = (request.done, request.total);
+        let before = now.progress.bytes.insert(module.clone(), bytes);
+        let command =
+            (request.what.as_deref() == Some(WAITING_FOR_RESTORE_COMMAND)).then_some(module);
+        let start = (request.what.as_deref() == Some(WAITING_FOR_RESTORE_START))
+            .then_some((request.run, request.opening));
+        let changed =
+            now.progress.waiting_for_command != command || now.progress.waiting_for_start != start;
+        now.progress.waiting_for_command = command;
+        now.progress.waiting_for_start = start;
         drop(now);
-        if changed || before != Some((done, total)) {
+        if changed || before != Some(bytes) {
             self.changes.send_replace(());
         }
     }

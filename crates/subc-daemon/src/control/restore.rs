@@ -726,24 +726,18 @@ impl ControlHandler {
             RESTORE_TODO_ADD => {
                 let request = read::<RestoreTodoAddRequest>(frame)?;
                 require_driver(owner, ctx, &request.run)?;
-                edit(owner, move |records| {
-                    records.add_todo(request.run, request.rows)
-                })
-                .await?;
+                let (run, rows, sentences) = request.into_rows();
+                edit(owner, move |records| records.add_todo(run, rows, sentences)).await?;
                 ack(op)
             }
             RESTORE_PROGRESS => {
                 let request = read::<RestoreProgressRequest>(frame)?;
                 require_driver(owner, ctx, &request.run)?;
-                let waiting = request.what.as_deref() == Some(WAITING_FOR_RESTORE_COMMAND);
-                let (module, stop) = blocking_read(owner, move |records| {
-                    records.at_work(&request.run, request.opening)
-                })
-                .await?;
+                let (run, opening) = (request.run.clone(), request.opening);
+                let (module, stop) =
+                    blocking_read(owner, move |records| records.at_work(&run, opening)).await?;
                 if let Some(module) = module {
-                    owner
-                        .restore
-                        .progress(module, request.done, request.total, waiting);
+                    owner.restore.progress(module, request);
                 }
                 value(RestoreProgressReply { stop })
             }
@@ -1061,6 +1055,28 @@ impl ControlHandler {
                 changes.borrow_and_update();
                 match status_snapshot(&owner).await {
                     Ok(current) if last.as_ref() != Some(&current) => {
+                        if let Some(undo) = current.now.status.recent.first().filter(|row| {
+                            row.state == RestoreStatusState::Undone
+                                && owner.restore.has_worker(&row.run)
+                                && last.as_ref().and_then(|last: &StatusSnapshot| {
+                                    last.now.status.recent.first()
+                                }) != Some(*row)
+                        }) {
+                            // The old data is recorded before releasing the parts. Before
+                            // showing that result, give their enabled flags time to come back.
+                            // Do not block a watch of another running restore.
+                            if !current.now.status.run.as_ref().is_some_and(|run| {
+                                run.run != undo.run && run.state == RestoreStatusState::Running
+                            }) {
+                                drop(
+                                    tokio::time::timeout(
+                                        Duration::from_secs(15),
+                                        owner.restore.lifecycle.lock(),
+                                    )
+                                    .await,
+                                );
+                            }
+                        }
                         let Ok(status) = current.json(&current.now) else {
                             break;
                         };
@@ -1200,6 +1216,20 @@ impl StatusSnapshot {
         }
         if let Some(rows) = status.get_mut("recent").and_then(Value::as_array_mut) {
             rows.iter_mut().for_each(add);
+        }
+        if let Some(rows) = status
+            .get_mut("todo")
+            .and_then(|todo| todo.get_mut("rows"))
+            .and_then(Value::as_array_mut)
+        {
+            for row in rows {
+                if let Some(sentence) = row["id"]
+                    .as_str()
+                    .and_then(|id| self.sentences.todo.get(id))
+                {
+                    row["sentence"] = sentence.as_str().into();
+                }
+            }
         }
         Ok(status)
     }

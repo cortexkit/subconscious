@@ -834,14 +834,18 @@ an update or Setup may go on: it can be what repairs the service.
   `group`, and optionally `module`, `values` and `started`. The optional `sentence`
   is the part's own explanation; it also appears on the run if the refusal stopped
   the whole run. `summary` is a
-  plain sentence for readers that don't use causes.
+  plain sentence for readers that don't use causes. While a released part has
+  not answered for a minute, it names the part and says how long CortexKit waits.
 - `recent` is the newest ten ended runs, newest first. Each row has `run`,
   `state`, `lost: {name}`, `started_at_ms`, `ended_at_ms`, `changed` and
   `lost_removed`, and `backup_made_at_ms` while the service still keeps the whole run. No row in status or watch includes a plan or the raw log.
-- `todo` is `{run, rows}` with rows `{id, module, code, group, values, done}`.
+- `todo` is `{run, rows}` with rows `{id, module, code, group, values, done, sentence?}`.
   Confirming a new restore puts the list of the earlier one away.
   The code, group and typed values follow the same rules as causes; a row
   belongs to a module of the plan, or to `ck`, the command-line program. Each row must carry a valid group.
+  `sentence` can give the part's own words for what to do next. Part commands
+  give them in `todo_sentences`, keyed by code alongside the `todo` list. The
+  driver sends them as `sentence` on the corresponding rows of `restore.todo_add`.
   The rows of `ck` are listed in `causes-ck.json`; `remove_lost_computer`
   (`sign_in`, no values) comes when the backup doesn't say which computer it came
   from, so that nothing could remove that computer from the account. It leads to
@@ -857,7 +861,8 @@ an update or Setup may go on: it can be what repairs the service.
 
 `restore.watch` sends a channel-0 `STREAM_DATA` snapshot
 `{"kind":"status","status":{…}}` immediately, with the same fields as
-`restore.status` except `op`. A change of the record and new
+`restore.status` except `op`. If an undo just ended, the watch can wait up to 15
+seconds for the service to let the parts go before sending that result. A change of the record and new
 progress wake the watch; it never polls. Cancel with channel-0 `CANCEL` as for update
 watches. Readers skip unknown members and preserve unknown display words.
 

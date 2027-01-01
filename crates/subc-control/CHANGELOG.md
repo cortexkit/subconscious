@@ -2,6 +2,7 @@
 
 ## 0.52.44
 
+- A restore to-do row can carry the part's own instructions for what to do next.
 - Computer snapshots show when a remote update approval was signed.
 - Restore reports and status can carry a part's own sentence explaining a refusal.
 

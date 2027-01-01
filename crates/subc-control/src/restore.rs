@@ -56,9 +56,6 @@ requests! {
     RestoreSourceRequest, SourceOp, RESTORE_SOURCE, "restore.source" { backup: plan::PlanBackup };
     RestoreStatusRequest, StatusOp, RESTORE_STATUS, "restore.status" {};
     RestoreWatchRequest, WatchOp, RESTORE_WATCH, "restore.watch" {};
-    RestoreTodoAddRequest, TodoAddOp, RESTORE_TODO_ADD, "restore.todo_add" {
-        run: String, rows: Vec<RestoreTodoRow>,
-    };
     RestoreTodoRequest, TodoOp, RESTORE_TODO, "restore.todo" { id: String, done: bool };
     RestoreDismissRequest, DismissOp, RESTORE_DISMISS, "restore.dismiss" {
         run: String,
@@ -73,6 +70,126 @@ requests! {
         account_id: Option<String>,
         computers: Vec<RestoreSeenComputer>,
     };
+}
+
+pub const RESTORE_TODO_ADD: &str = "restore.todo_add";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum TodoAddOp {
+    #[serde(rename = "restore.todo_add")]
+    Op,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "TodoAddWire", into = "TodoAddWire")]
+#[non_exhaustive]
+pub struct RestoreTodoAddRequest {
+    pub run: String,
+    pub rows: Vec<RestoreTodoRow>,
+    sentences: BTreeMap<String, String>,
+}
+
+impl RestoreTodoAddRequest {
+    pub const OP: &'static str = RESTORE_TODO_ADD;
+
+    pub fn new(run: String, rows: Vec<RestoreTodoRow>) -> Self {
+        Self {
+            run,
+            rows,
+            sentences: BTreeMap::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_sentences(mut self, sentences: BTreeMap<String, String>) -> Self {
+        self.sentences = sentences;
+        self
+    }
+
+    pub fn into_rows(self) -> (String, Vec<RestoreTodoRow>, BTreeMap<String, String>) {
+        (self.run, self.rows, self.sentences)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct TodoAddWire {
+    op: TodoAddOp,
+    run: String,
+    rows: Vec<TodoRowWire>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct TodoRowWire {
+    #[serde(flatten)]
+    row: RestoreTodoRow,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sentence: Option<Value>,
+}
+
+impl From<TodoAddWire> for RestoreTodoAddRequest {
+    fn from(wire: TodoAddWire) -> Self {
+        let mut sentences = BTreeMap::new();
+        let rows = wire
+            .rows
+            .into_iter()
+            .map(|wire| {
+                if let Some(sentence) = wire
+                    .sentence
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .and_then(refusal_sentence)
+                {
+                    sentences.insert(wire.row.id.clone(), sentence);
+                }
+                wire.row
+            })
+            .collect();
+        Self {
+            run: wire.run,
+            rows,
+            sentences,
+        }
+    }
+}
+
+impl From<RestoreTodoAddRequest> for TodoAddWire {
+    fn from(request: RestoreTodoAddRequest) -> Self {
+        let rows = request
+            .rows
+            .into_iter()
+            .map(|row| TodoRowWire {
+                sentence: request
+                    .sentences
+                    .get(&row.id)
+                    .map(|sentence| Value::from(sentence.as_str())),
+                row,
+            })
+            .collect();
+        Self {
+            op: TodoAddOp::Op,
+            run: request.run,
+            rows,
+        }
+    }
+}
+
+#[test]
+fn restore_repairs_todo_add_keeps_only_readable_row_sentences() {
+    let request: RestoreTodoAddRequest = serde_json::from_value(serde_json::json!({
+        "op": "restore.todo_add", "run": "a", "rows": [
+            {"id":"a", "module":"ck", "code":"pair_phone", "group":"sign_in", "values":{}, "done":false, "sentence":"Pair\nyour phone."},
+            {"id":"b", "module":"ck", "code":"look_at_permissions", "group":"permission", "values":{}, "done":false, "sentence":true}
+        ]
+    })).unwrap();
+    let wire = serde_json::to_value(&request).unwrap();
+    assert_eq!(wire["rows"][0]["sentence"], "Pair your phone.");
+    assert!(wire["rows"][1].get("sentence").is_none());
+    let (_, rows, sentences) = request.into_rows();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        sentences,
+        BTreeMap::from([("a".into(), "Pair your phone.".into())])
+    );
 }
 
 /// One backup as Backup and Restore has read it. The service compares a plan's
@@ -186,6 +303,9 @@ pub fn refusal_sentence(text: &str) -> Option<String> {
 pub const RESTORE_DRIVE: &str = "restore.drive";
 /// A driver is waiting for an earlier command to release the write lock.
 pub const WAITING_FOR_RESTORE_COMMAND: &str = "waiting_for_restore_command";
+/// A part hasn't reported progress since it was let go with the restored data.
+pub const WAITING_FOR_RESTORE_START: &str = "waiting_for_restore_start";
+pub const RESTORE_START_LIMIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum DriveOp {

@@ -34,6 +34,8 @@ pub(crate) struct Records {
     pub(super) undo_folders: BTreeMap<String, super::retention::UndoFolders>,
     #[serde(default)]
     pub(super) todo: Option<RestoreTodoList>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) todo_sentences: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(super) pending_starts: BTreeSet<String>,
 }
@@ -380,6 +382,7 @@ impl Records {
         self.runs.insert(run.id.clone(), run);
         // The list has room for one run, and this one needs it from now on.
         if let Some(old) = self.todo.take() {
+            self.todo_sentences.clear();
             if self.recent.iter().any(|row| row.run == old.run) {
                 self.recent_dismissed.insert(old.run);
             }

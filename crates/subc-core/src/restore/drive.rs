@@ -7,6 +7,7 @@ use std::{
     fs::File,
     io::{BufRead as _, Read as _},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use cortexkit_restore::{
@@ -20,7 +21,7 @@ use serde_json::json;
 use subc_client_rs::SubcConsumer;
 use subc_control::restore::{
     CauseGroup, RestoreDriveAnswer, RestoreDriveRequest, RestoreFormatsRequest, RestoreNext,
-    RestoreOpenStep, RestoreOutcome, RestoreTodoRow,
+    RestoreOpenStep, RestoreOutcome, RestoreTodoRow, WAITING_FOR_RESTORE_START,
 };
 
 use super::{
@@ -54,6 +55,23 @@ struct Worker<'a> {
 struct Wait {
     opening: u64,
     quiet: Quiet<String>,
+}
+
+const START_NOTICE_AFTER: Duration = Duration::from_secs(60);
+
+fn start_notice(answered: bool, elapsed: Duration, after: Duration) -> Option<&'static str> {
+    (!answered && elapsed >= after).then_some(WAITING_FOR_RESTORE_START)
+}
+
+#[test]
+fn restore_repairs_announces_silence_only_after_the_wait_and_until_the_part_answers() {
+    let wait = Duration::from_millis(12);
+    assert_eq!(start_notice(false, wait / 2, wait), None);
+    assert_eq!(
+        start_notice(false, wait, wait),
+        Some("waiting_for_restore_start")
+    );
+    assert_eq!(start_notice(true, wait, wait), None);
 }
 
 pub(super) async fn work(host: &Local, run: &str) -> Result<(), Refusal> {
@@ -559,11 +577,22 @@ impl Worker<'_> {
             "place_answer",
             json!({"module":row.module,"nothing":nothing,"sentence":sentence}),
         )?;
+        let mut sentences = BTreeMap::new();
         let tasks = answer.todo.into_iter().enumerate().map(|(index, cause)| {
             let module = cause.module.unwrap_or_else(|| row.module.clone());
             let code = &cause.code;
+            let id = task_id(&format!("{}\n{module}\n{index}\n{code}", self.run));
+            if let Some(sentence) = answer
+                .extra
+                .get("todo_sentences")
+                .and_then(|words| words.get(code))
+                .and_then(serde_json::Value::as_str)
+                .and_then(subc_control::restore::refusal_sentence)
+            {
+                sentences.insert(id.clone(), sentence);
+            }
             RestoreTodoRow {
-                id: task_id(&format!("{}\n{module}\n{index}\n{code}", self.run)),
+                id,
                 module,
                 code: cause.code,
                 group: cause.group,
@@ -572,13 +601,15 @@ impl Worker<'_> {
             }
         });
         let tasks = tasks.collect();
-        self.add_tasks(tasks).await
+        self.add_tasks(tasks, sentences).await
     }
 
     /// Wait until the module that the service has just started is back: it runs,
     /// and it has taken its data over.
     async fn started(&mut self, row: &PlanModule, wait: &mut Wait) -> Result<(), Refusal> {
         let data = self.part(row)?.data.clone();
+        let let_go = Instant::now();
+        let mut answered = false;
         loop {
             let live = self.host.running(&row.module).await?;
             let status = match data.as_deref() {
@@ -602,10 +633,18 @@ impl Worker<'_> {
                         more.as_ref().and_then(|refusal| refusal.causes.as_ref()),
                     ));
                 }
-                Some(RestoredStatus::Pending { progress }) => format!("{live} {progress:?}"),
+                Some(RestoredStatus::Pending { progress }) => {
+                    answered |= progress.is_some();
+                    format!("{live} {progress:?}")
+                }
+                Some(RestoredStatus::TakenOver) => {
+                    answered = true;
+                    String::new()
+                }
                 _ => String::new(),
             };
-            self.look(wait, (None, None), None, sign, || {
+            let what = start_notice(answered, let_go.elapsed(), START_NOTICE_AFTER);
+            self.look(wait, (None, None), what, sign, || {
                 Refusal::new(
                     "start_timed_out",
                     "This part didn't finish starting with the backup's data.",
@@ -625,15 +664,19 @@ impl Worker<'_> {
                 done: false,
             })
             .collect();
-        self.add_tasks(tasks).await
+        self.add_tasks(tasks, BTreeMap::new()).await
     }
 
     /// A list of tasks that the service doesn't take is no reason to undo a restore.
-    async fn add_tasks(&mut self, tasks: Vec<RestoreTodoRow>) -> Result<(), Refusal> {
+    async fn add_tasks(
+        &mut self,
+        tasks: Vec<RestoreTodoRow>,
+        sentences: BTreeMap<String, String>,
+    ) -> Result<(), Refusal> {
         if tasks.is_empty() {
             return Ok(());
         }
-        if let Err(error) = control::todo_add(self.service, self.run, tasks).await {
+        if let Err(error) = control::todo_add(self.service, self.run, tasks, sentences).await {
             let code = control::explain(error).code;
             self.journal.event("tasks_refused", json!({"code":code}))?;
         }

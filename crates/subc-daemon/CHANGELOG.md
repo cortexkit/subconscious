@@ -2,6 +2,7 @@
 
 ## 0.84.13
 
+- Backup and Restore can show when a part hasn't answered yet and use the part's own words for tasks left after the restore.
 - Keep a paired device’s signed update approval and start the approved plan in its own process.
 - Parts can check whether a restore fits before other downloads begin. If an early check refuses, no parts or settings are placed, and the person sees the part's reason. The restore question counts each item only once and names all parts that hold it.
 - Status and the question about taking a restore back can show the backup's name after its computer leaves the account. That name doesn't change which computer the service can remove.

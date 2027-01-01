@@ -2,6 +2,7 @@
 
 ## 0.25.81
 
+- `ck restore` says when your account has a cloud backup before asking for the recovery words. It names parts that take time to answer, lists what you still need to do, and checks whether parts are ready after taking a restore back.
 - CortexKit can install an approved update started from another computer, with a backup and without a terminal.
 - `ck restore` shows a part's own reason when it refuses, and distinguishes removing the lost computer from changing this computer. The restore preview counts a Fonso only once, even if several parts hold it.
 - The restore preview and start show the same ways to remove a computer that's still in the account. A named backup keeps its name after the computer leaves, and the preview shows a part's own reason if it can't say what would be lost.

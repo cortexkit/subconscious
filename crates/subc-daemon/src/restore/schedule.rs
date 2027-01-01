@@ -241,7 +241,13 @@ impl Records {
         };
         if let Some(todo) = self.todo.as_mut().filter(|todo| todo.run == request.run) {
             // Tasks of a module whose data has left again would be untrue.
-            todo.rows.retain(|row| Some(&row.module) != undone.as_ref());
+            todo.rows.retain(|row| {
+                let keep = Some(&row.module) != undone.as_ref();
+                if !keep {
+                    self.todo_sentences.remove(&row.id);
+                }
+                keep
+            });
         }
         if placed {
             // Only a completed placement makes the earlier undo incompatible.

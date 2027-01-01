@@ -154,10 +154,26 @@ record_staple_pending() {
   fi
 }
 
+# Ask again after a pause when Apple couldn't be reached or its service had a
+# fault. A release counts only when it was built in one go, so one second
+# without a network would cost all of it. A refusal fails at once.
+ask_apple() {
+  local pause said status
+  for pause in ${CK_NOTARY_PAUSES:-30 60 120} last; do
+    status=0
+    said=$(xcrun "$@" 2>&1) || status=$?
+    printf '%s\n' "$said"
+    [[ $status -ne 0 && "$pause" != last ]] || return "$status"
+    grep -Eq 'statusCode: (nil|Optional\(5[0-9][0-9]\))|NSURLErrorDomain' <<< "$said" || return "$status"
+    echo "Apple couldn't be reached, next try in ${pause} seconds" >&2
+    sleep "$pause"
+  done
+}
+
 for binary in "${BINARIES[@]}"; do # nonempty-array: literal release binaries
   archive="${DIST_DIR}/${binary}-darwin-${ARCH}.zip"
   bundle=$(bundle_name "$binary")
-  xcrun notarytool submit "$archive" \
+  ask_apple notarytool submit "$archive" \
     --key "$APP_STORE_CONNECT_API_KEY_PATH" \
     --key-id "$APP_STORE_CONNECT_API_KEY_ID" \
     --issuer "$APP_STORE_CONNECT_API_ISSUER_ID" \
@@ -165,13 +181,13 @@ for binary in "${BINARIES[@]}"; do # nonempty-array: literal release binaries
 
   if [[ -n "$bundle" ]]; then
     # Staple the app, not its transport zip, then publish the stapled bytes.
-    xcrun stapler staple "$SOURCE_DIR/$bundle"
-    xcrun stapler validate "$SOURCE_DIR/$bundle"
+    ask_apple stapler staple "$SOURCE_DIR/$bundle"
+    ask_apple stapler validate "$SOURCE_DIR/$bundle"
     rm -f "$archive"
     ditto -c -k --keepParent "$SOURCE_DIR/$bundle" "$archive"
   # Other binaries keep their existing notarized-but-unstapled fallback:
   # transport zips cannot always receive a ticket immediately.
-  elif ! xcrun stapler staple "$archive"; then
+  elif ! ask_apple stapler staple "$archive"; then
     record_staple_pending "$archive"
   fi
 

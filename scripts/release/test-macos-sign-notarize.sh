@@ -78,6 +78,13 @@ cat > "$FIXTURE_DIR/bin/xcrun" <<EOF
 #!/usr/bin/env bash
 touch "$FIXTURE_DIR/notarytool-invoked"
 printf '%s\n' "\$*" >> "$FIXTURE_DIR/notary.log"
+# One line of this file is what one call says before Apple answers.
+if [[ -s "$FIXTURE_DIR/troubles" ]]; then
+  head -1 "$FIXTURE_DIR/troubles" >&2
+  sed 1d "$FIXTURE_DIR/troubles" > "$FIXTURE_DIR/troubles.rest"
+  mv "$FIXTURE_DIR/troubles.rest" "$FIXTURE_DIR/troubles"
+  exit 1
+fi
 if [[ "\$1 \$2" == 'stapler staple' && "\$3" == *.app ]]; then
   printf 'stapled ticket fixture\n' > "\$3/Contents/ticket"
 fi
@@ -218,6 +225,20 @@ unzip -Z1 "$FIXTURE_DIR/sign-only-dist/ck-menu-darwin-arm64.zip" | grep -Fx 'Cor
 )
 rm -rf "$FIXTURE_DIR/source/Subconscious.app" "$FIXTURE_DIR/source/CortexKit.app"
 
+# A refusal by Apple ends the run at once. Apple without an answer is asked again.
+echo 'Error: HTTPError(statusCode: Optional(403), error: nil)' > "$FIXTURE_DIR/troubles"
+if PATH="$FIXTURE_DIR/bin:$PATH" CK_TEST_MIXED_BINARY=none CK_NOTARY_PAUSES='0 0' \
+  APP_STORE_CONNECT_API_KEY_PATH="$FIXTURE_DIR/profile" \
+  APP_STORE_CONNECT_API_KEY_ID=fixture APP_STORE_CONNECT_API_ISSUER_ID=fixture \
+  "$SCRIPT_DIR/macos-sign-notarize.sh" "$FIXTURE_DIR/source" "$FIXTURE_DIR/dist" \
+  > "$FIXTURE_DIR/refused-output" 2>&1; then
+  echo "an app that Apple refused was published" >&2; exit 1
+fi
+[[ "$(grep -c 'notarytool submit' "$FIXTURE_DIR/notary.log")" -eq 1 ]] || exit 1
+rm -rf "$FIXTURE_DIR/source/Subconscious.app" "$FIXTURE_DIR/source/CortexKit.app" "$FIXTURE_DIR/notary.log"
+printf '%s\n' 'Error: HTTPError(statusCode: nil, error: Error Domain=NSURLErrorDomain Code=-1009' \
+  'Error: HTTPError(statusCode: Optional(503), error: nil)' > "$FIXTURE_DIR/troubles"
+CK_NOTARY_PAUSES='0 0' \
 PATH="$FIXTURE_DIR/bin:$PATH" CK_TEST_MIXED_BINARY=none \
   APP_STORE_CONNECT_API_KEY_PATH="$FIXTURE_DIR/profile" \
   APP_STORE_CONNECT_API_KEY_ID=fixture APP_STORE_CONNECT_API_ISSUER_ID=fixture \
@@ -246,6 +267,9 @@ for binary in ck-nats-server ck-nats-engine ck-bus ck-mcp-stdio-adapter ck-sandb
   [[ "$(unzip -Z1 "$FIXTURE_DIR/dist/$binary-darwin-arm64.zip")" == "$binary"$'\nTHIRD-PARTY-NOTICES.md' ]] || exit 1
   (cd "$FIXTURE_DIR/dist" && shasum -a 256 -c "$binary-darwin-arm64.zip.sha256")
 done
-printf 'signing fixtures passed (12 checks: mixed daemon and menu identities, Python entitlements, menu version, sign-only rehearsal, daemon and menu notarization, NATS wrapper, NATS engine, ck-bus, local MCP adapter, sandbox launcher)\n'
+[[ "$(grep -c "notarytool submit" "$FIXTURE_DIR/notary.log")" -eq 13 ]] || {
+  echo "Apple was asked $(grep -c 'notarytool submit' "$FIXTURE_DIR/notary.log") times" >&2; exit 1
+}
+printf 'signing fixtures passed (14 checks: Apple out of reach, a refusal, mixed daemon and menu identities, Python entitlements, menu version, sign-only rehearsal, daemon and menu notarization, NATS wrapper, NATS engine, ck-bus, local MCP adapter, sandbox launcher)\n'
 bash "$SCRIPT_DIR/test-macos-daemon-bundle.sh"
 finished=1

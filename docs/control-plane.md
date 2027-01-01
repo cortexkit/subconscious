@@ -158,6 +158,8 @@ so over a second, client connection. Test:
 | `catalog.watch` | Follow catalog generations on channel 0. | Registrations, lifecycle state changes and changes of `catalog_complete` advance the generation. The first `STREAM_DATA` reports the captured generation; later advances may coalesce behind backpressure. Cancel by correlation id and refresh the catalog after reconnect. |
 | `updates.status` | Read the latest update check, optionally requesting a fresh one. | Unprivileged; see [Update checks](#update-checks). |
 | `updates.watch` | Read a complete update snapshot and follow changes on channel 0. | Unprivileged; see [Update checks](#update-checks). |
+| `computer.read` | Read this computer's portable parts, health, resources and update snapshot. | Owner's app or the launched Connected Devices module; see [Computer snapshots](#computer-snapshots). |
+| `computer.watch` | Follow complete portable snapshots on channel 0. | Same admission as `computer.read`. |
 | `trust.keys_get` | Read the signed list of CortexKit signing keys. With `"refresh":true` the daemon asks the internet for a newer list first. | Any client may read the stored list; only the desktop app may refresh it. Listed and known only on a daemon that keeps a list. See [Signing key list](#signing-key-list). |
 | `route.open` | Open a route to a target (section 2.1). | Reply: `route_channel`, `route_epoch`, optional `target`. A spawn-bound `target` of kind `spawn` carries `effective_declarations_digest` alongside the unchanged `approved_declarations_digest`. |
 | `route.poll` | Read a bound route's last status (`kind: "status"`) or whether its module process is live (`kind: "liveness"`). | Answered from the daemon's own state; the module is never asked. |
@@ -340,7 +342,7 @@ The channel-0 `RESPONSE` body is the snapshot itself (no `op` wrapper):
 | `report` | A [`ck.upgrade.check/v1`](ck-json.md#ckupgradecheckv1) report, or null until the first check ends. A null `report` means no result yet; a report with `app: null` means the app's installation state is unknown, not that it is absent. |
 | `refreshing` | True from daemon start until the first check ends, and during every later check. During a later check `report` is still the previous result. |
 | `app_placement` | The last result of keeping or placing a new version of the app: `{version, sha256, state, reason, at_ms, error}` with `state` `waiting`, `placed` or `failed`, and `error` `{code, message}` or null, with `needs_glibc` for the code `app_needs_newer_system`. `reason` says why it waits (`app_running`, `app_state_unknown`, `busy`, `placing`), or is null; it is as old as the report. Null if there is none. The same value is in the report. |
-| `apply` | The newest run of `ck upgrade`, from the app or a terminal: `{run_id, state, result, plan_digest, started_at_ms, finished_at_ms, reason, error, worse?}`. `worse` lists the ids of parts that ran well before but don't at the end of an update that changed something. `[]` means no part got worse; older writers or a run unable to compare health leave it out. Null if there is no run. The same value is in the report. |
+| `apply` | The newest run of `ck upgrade`, from the app or a terminal: `{run_id, state, result, plan_digest, started_at_ms, finished_at_ms, reason, error, progress?, worse?}` with `state` `running`, `succeeded`, `failed` or `interrupted`. While it runs, `progress` is `{phase, part?, done, of, done_bytes?, total_bytes?}`. `worse` lists the ids of parts that ran well before but don't at the end of an update that changed something. `[]` means no part got worse; older writers or a run unable to compare health leave it out. Null if there is no run. The same value is in the report when a report is available. |
 | `undo` | Reserved, always explicit null. |
 | `refresh` | Present only in the reply to a caller that sent `refresh: true`. `pending`: the first scheduled check has not started and will satisfy the request; no additional child starts. `started`: the request started a check. `running`: a check was already running. `throttled`: a check ended less than 60 seconds ago, including a failed check. The service checks once more when the 60 seconds are over. When a run of `ck upgrade` ended after the last check (`apply.finished_at_ms` is later than `checked_at_ms`), it doesn't wait: the check follows at once, and until it ends `updates` may still list what the run installed. |
 
@@ -385,6 +387,60 @@ unknown subscription gets `unknown_subscription`. Malformed requests get
 
 See the recorded [update vectors](../vectors/updates-v1/README.md) for reply
 and watch-frame samples.
+
+While a run is in progress, `updates.status.apply.progress` is present once its
+phase and plan are known: `{phase, part?, done, of, done_bytes?, total_bytes?}`.
+`done` and `of` count parts. A phase such as `download`, `backup`, `install`,
+`restart`, `check` or `sharing` may have a part; byte figures are present only
+when the journal has them for the current phase and part. The phase is an open
+string. A finished run has no `progress`.
+
+### Computer snapshots
+
+`{"op":"computer.read"}` reads a `ck.computer/v1` snapshot. The reply adds
+`"op":"computer.read"` beside the snapshot members; `computer.watch` sends
+`{"kind":"status","status":{…}}` in channel-0 `STREAM_DATA`; all SDKs return
+the bare snapshot. There is no `refresh`. Use a direct connection of the owner
+or the supervised Connected Devices registration. A different module, including
+one with a reserved name, is not admitted. An older daemon returns
+`unknown_control_op` to apps that ask.
+
+The snapshot has `read_at_ms`, `cortexkit`, `parts`, `updates` and
+`update_from_here`. `cortexkit` carries the release and start time when known,
+the system (`linux-arm64`, for example), and available daemon resource figures.
+Parts carry the same `module_id`, `state`, `enabled`, `live`, versions (`version`,
+`installed_version`, `comes_with`), `stopped`, `next_retry_at_ms`, drain facts,
+`health`, `resources` and `cpu_last_hour` as `supervisor.list`, when available.
+`waits_for_previous: true` conveys the wait without a process number. Each
+part also has a display `name`, `health_line`, `causes` and `checked_at_ms` if
+probed. `health_line` uses the public summary or a fixed status line; a part
+that cannot report health has `not_reported`, not a failed health check.
+
+`updates` projects the cached check and current run. It keeps the plan digest,
+all its rows (a new part has `from: null`), app state, apply progress and app
+placement. It excludes release notes, unknown report extensions and local
+diagnostics. Local process numbers, paths, launch lines, exit codes, logs and
+operator details are not part of this snapshot. Unknown members and new
+state, health, phase and refusal strings are allowed.
+
+`update_from_here` is `{possible: true}` or
+`{possible: false, code, sentence}`. Codes are `nothing_to_update`,
+`update_running`, `asks_there`, `unfinished` and `not_checked_yet`. The read
+does not check for updates. `no_room` is reserved for a service that can tell
+from its check whether the backup fits. Show the sentence for a new refusal
+code rather than assuming it allows an update.
+
+The first watch event is the current object. While at least one watch is open,
+one shared producer checks every two seconds; resource-only changes are sent
+at most every ten seconds. There is no polling with no watches. A slow reader
+receives the queued objects and then `computer_watch_lagged`; subscribe again
+for a fresh object. Cancel the watch with channel-0 `CANCEL` or disconnect.
+The encoded object is bounded at 128 KiB. Long sentences end in `…` if cut;
+causes and optional per-part resource figures can be omitted to keep every
+part. If even that cannot fit, a read returns `computer_snapshot_too_large`
+and a watch waits for the next snapshot that fits.
+
+See [computer snapshot vectors](../vectors/computer-read-v1/README.md).
 
 ### A copied computer
 

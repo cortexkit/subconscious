@@ -111,6 +111,31 @@ impl UpdateRun {
             extra: BTreeMap::new(),
         }
     }
+
+    /// Progress of a running update, if the writer recorded a phase and plan.
+    pub fn progress(&self) -> Option<UpdateProgress> {
+        serde_json::from_value(self.extra.get("progress")?.clone()).ok()
+    }
+
+    pub fn set_progress(&mut self, progress: UpdateProgress) {
+        if let Ok(value) = serde_json::to_value(progress) {
+            self.extra.insert("progress".into(), value);
+        }
+    }
+}
+
+/// Work recorded in the update journal. Phase is an open string.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateProgress {
+    pub phase: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    pub done: usize,
+    pub of: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
 }
 
 const APPLY: &str = "apply";

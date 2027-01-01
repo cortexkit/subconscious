@@ -10,6 +10,7 @@
 - Setup says when the other computer still needs to finish its setup. `ck hub status` distinguishes a computer with no message hub from one waiting for a hub move.
 - `ck upgrade` names the step it is waiting for and says how long it has taken. It checks access to the message bus keys together instead of setting each permission again.
 - After `ck upgrade` changed something, its record lists the parts that ran well before the update and don't at its end, when it can compare their health.
+- The service lets Alfonso show the parts, health, memory and update status of each connected computer, without sharing local process or installation details.
 
 ## 0.25.79
 

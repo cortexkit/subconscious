@@ -89,6 +89,7 @@ macro_rules! open_string_enum {
 }
 
 pub mod approver;
+pub mod computer;
 pub mod machine;
 pub mod policy_root;
 mod rescan_checked;

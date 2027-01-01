@@ -59,7 +59,7 @@ impl ModuleHandle {
     /// Follow [`Self::restore_status`]: its first event is the state now. A lost
     /// connection ends it; open a new one after registering again.
     pub async fn restore_watch(&self) -> Result<RestoreSubscription, ScopeCallError> {
-        self.restore_request(&json!({"op": "restore.watch"}), Some(UNREAD_EVENTS))
+        self.control_value_request(&json!({"op": "restore.watch"}), Some(UNREAD_EVENTS))
             .await
             .map(RestoreSubscription)
     }
@@ -137,21 +137,26 @@ impl ModuleHandle {
         self.restore_call(&request).await.map(drop)
     }
 
-    async fn restore_call(&self, request: &impl Serialize) -> Result<Value, ScopeCallError> {
+    pub(crate) async fn control_value_call(
+        &self,
+        request: &impl Serialize,
+        description: &str,
+    ) -> Result<Value, ScopeCallError> {
         let request = serde_json::to_value(request)
             .map_err(|err| ScopeCallError::Protocol(err.to_string()))?;
-        let mut answer = self.restore_request(&request, None).await?;
+        let mut answer = self.control_value_request(&request, None).await?;
         let frame = timeout(CATALOG_UPDATE_TIMEOUT, answer.next())
             .await
             .map_err(|_| ScopeCallError::Timeout)??
             .ok_or(ScopeCallError::ConnectionClosed)?;
-        let reply = serde_json::from_slice(&frame.body)
-            .map_err(|err| ScopeCallError::Protocol(format!("invalid restore answer: {err}")))?;
+        let reply = serde_json::from_slice(&frame.body).map_err(|err| {
+            ScopeCallError::Protocol(format!("invalid {description} answer: {err}"))
+        })?;
         names_op(&request, &reply).map_err(ScopeCallError::Protocol)?;
         Ok(reply)
     }
 
-    async fn restore_request(
+    pub(crate) async fn control_value_request(
         &self,
         request: &impl Serialize,
         events: Option<usize>,
@@ -163,6 +168,10 @@ impl ModuleHandle {
         let body =
             serde_json::to_vec(request).map_err(|err| ScopeCallError::Protocol(err.to_string()))?;
         Self::control_request(shared, body, events).await
+    }
+
+    async fn restore_call(&self, request: &impl Serialize) -> Result<Value, ScopeCallError> {
+        self.control_value_call(request, "restore").await
     }
 }
 

@@ -140,6 +140,15 @@ async fn updates_status_reads_the_stop_boundary_and_result_without_a_release_che
     )
     .unwrap();
     assert_eq!(read().await["can_stop"], true);
+    assert!(read().await.get("progress").is_none());
+    writeln!(run, "{}", json!({"type":"plan", "parts":[{}]})).unwrap();
+    writeln!(run, "{}", json!({"type":"phase", "phase":"download"})).unwrap();
+    writeln!(run, "{}", json!({"type":"part", "component":"example", "state":"working", "done_bytes":20, "total_bytes":40})).unwrap();
+    assert_eq!(
+        read().await["progress"],
+        json!({"phase":"download", "part":"example", "done":0, "of":1,
+        "done_bytes":20, "total_bytes":40})
+    );
     writeln!(run, "{}", json!({"type":"can_stop", "can_stop":false})).unwrap();
     assert_eq!(read().await["can_stop"], false);
 
@@ -155,6 +164,7 @@ async fn updates_status_reads_the_stop_boundary_and_result_without_a_release_che
     let ended = read().await;
     assert_eq!(ended["result"], "stopped");
     assert_eq!(ended["sentence"], sentence);
+    assert!(ended.get("progress").is_none());
 }
 
 #[test]

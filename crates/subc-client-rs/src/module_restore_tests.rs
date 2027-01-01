@@ -153,6 +153,33 @@ async fn a_restore_watch_gives_each_status_and_ends_with_the_connection() {
 }
 
 #[tokio::test]
+async fn module_computer_read_and_watch_keep_the_bare_snapshot() {
+    let (handle, mut rx) = test_module_handle(&[]);
+    let caller = handle.clone();
+    let call = tokio::spawn(async move { caller.computer_read().await });
+    let (request, body) = sent(&mut rx).await;
+    assert_eq!(body, json!({"op":"computer.read"}));
+    assert_eq!(request.header.channel, 0);
+    let snapshot = json!({"schema":"ck.computer/v1", "parts":[], "extra_from_later":42});
+    let mut reply = snapshot.clone();
+    reply["op"] = "computer.read".into();
+    answer(&handle, FrameType::Response, request.header.corr, reply);
+    assert_eq!(call.await.unwrap(), Ok(snapshot.clone()));
+
+    let mut watch = handle.computer_watch().await.unwrap();
+    let (request, body) = sent(&mut rx).await;
+    assert_eq!(body, json!({"op":"computer.watch"}));
+    assert!(request.header.flags.is_subscription());
+    answer(&handle, FrameType::StreamData, request.header.corr, json!({"kind":"future"}));
+    answer(&handle, FrameType::StreamData, request.header.corr, json!({"kind":"status","status":snapshot}));
+    answer(&handle, FrameType::Error, request.header.corr,
+        json!({"code":"computer_watch_lagged","message":"Subscribe again."}));
+    assert_eq!(watch.next().await, Ok(Some(snapshot)));
+    assert_eq!(watch.next().await.unwrap_err().code(), Some("computer_watch_lagged"));
+    assert_eq!(watch.next().await, Ok(None));
+}
+
+#[tokio::test]
 async fn what_the_modules_have_seen_reaches_the_service() {
     use subc_control::restore::{RestoreSeenBackup, RestoreSeenComputer};
 

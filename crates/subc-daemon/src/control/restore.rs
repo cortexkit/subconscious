@@ -41,7 +41,7 @@ const RETENTION_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const UNDO_TITLE: &str = "Take back a restore";
 const PHONE_BRIDGE: &str = "callosum";
-const NOT_ALLOWED: Refusal = Refusal::new(
+pub(super) const NOT_ALLOWED: Refusal = Refusal::new(
     "restore_sender_not_allowed",
     "This connection can't make that restore request.",
 );

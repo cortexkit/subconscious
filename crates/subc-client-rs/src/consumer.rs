@@ -131,6 +131,7 @@ pub use app_ops::{
     AppTrustError,
 };
 use {app_ops::ControlRequestKind, catalog::decode_route_open_response};
+mod computer_ops;
 mod config_ops;
 mod connection_facts;
 mod control_calls;
@@ -142,6 +143,7 @@ mod supervisor_ops;
 mod updates;
 pub use {
     catalog::{CapabilityProvider, CatalogSubscription},
+    computer_ops::ComputerWatch,
     config_ops::*,
     restore_ops::RestoreWatch,
     updates::UpdatesSubscription,

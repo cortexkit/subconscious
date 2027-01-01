@@ -1,6 +1,7 @@
 import "./registration-helper.js";
 
 export * from "./consumer.js";
+export type { ComputerSnapshot } from "./computer.js";
 export {
   discoverConnectionFile, ConnectionFileDiscoveryError,
   type ConnectionFileAttempt, type ConnectionFileDiscoveryCode, type ConnectionFileDiscoveryOptions,

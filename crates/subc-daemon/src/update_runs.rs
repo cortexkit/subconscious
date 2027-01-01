@@ -11,7 +11,7 @@ use std::{
 
 use cortexkit_causes::Causes;
 use serde_json::Value;
-use subc_control::{UpdateRun, UpdateRunError, UpdateRunResult, UpdateRunState};
+use subc_control::{UpdateProgress, UpdateRun, UpdateRunError, UpdateRunResult, UpdateRunState};
 
 use crate::causes;
 
@@ -99,6 +99,9 @@ pub struct Seen {
     pub done: BTreeSet<String>,
     /// The backup offered in the stream's end record, if there was one.
     pub undo_id: Option<String>,
+    active_part: Option<String>,
+    done_bytes: Option<u64>,
+    total_bytes: Option<u64>,
 }
 
 /// Open a run file for reading. `None` means that there is none.
@@ -232,6 +235,33 @@ pub fn newest_value(root: &Path) -> Result<Option<Value>, String> {
         .transpose()
 }
 
+/// The service's update answer includes live progress without changing the
+/// result of the standalone upgrade check.
+pub(crate) fn newest_status_value(root: &Path) -> Result<Option<Value>, String> {
+    newest(root)?
+        .map(|seen| sorted(&seen.into_status()).map_err(|error| error.to_string()))
+        .transpose()
+}
+
+impl Seen {
+    fn into_status(self) -> UpdateRun {
+        let mut run = self.run;
+        if run.state == UpdateRunState::Running {
+            if let (Some(phase), Some(of)) = (self.phase, self.planned) {
+                run.set_progress(UpdateProgress {
+                    phase,
+                    part: self.active_part,
+                    done: self.done.len(),
+                    of,
+                    done_bytes: self.done_bytes,
+                    total_bytes: self.total_bytes,
+                });
+            }
+        }
+        run
+    }
+}
+
 /// Sorted, so the bytes are the same whether or not another crate in the build
 /// turns on serde_json's `preserve_order`.
 pub fn sorted(run: &UpdateRun) -> Result<Value, Box<dyn std::error::Error>> {
@@ -249,6 +279,9 @@ fn parse(id: &str, bytes: &[u8]) -> Seen {
         planned: None,
         done: BTreeSet::new(),
         undo_id: None,
+        active_part: None,
+        done_bytes: None,
+        total_bytes: None,
     };
     let text = |line: &Value, key: &str| line[key].as_str().map(str::to_owned);
     let mut error = None;
@@ -269,10 +302,18 @@ fn parse(id: &str, bytes: &[u8]) -> Seen {
                 run.plan_digest = text(&line, "plan_digest");
                 run.started_at_ms = line["at_ms"].as_u64();
             }
-            Some("phase") => seen.phase = text(&line, "phase"),
+            Some("phase") => {
+                seen.phase = text(&line, "phase");
+                seen.active_part = text(&line, "component");
+                seen.done_bytes = line["done_bytes"].as_u64();
+                seen.total_bytes = line["total_bytes"].as_u64();
+            }
             Some("plan") => seen.planned = line["parts"].as_array().map(Vec::len),
             Some("part") => {
                 seen.component = text(&line, "component");
+                seen.active_part.clone_from(&seen.component);
+                seen.done_bytes = line["done_bytes"].as_u64();
+                seen.total_bytes = line["total_bytes"].as_u64();
                 if line["state"] == "done" {
                     seen.done.extend(seen.component.clone());
                 }
@@ -362,6 +403,56 @@ mod tests {
 
     fn end(result: &str) -> Value {
         json!({"type": "end", "exit_code": 0, "at_ms": 9, "upgrade": {"result": result}})
+    }
+
+    #[test]
+    fn update_run_exposes_progress_only_for_the_current_running_phase() {
+        let mut recorded = vec![start(), json!({"type":"plan","parts":[{}, {}, {}]})];
+        assert!(parse(ID, &lines(&recorded))
+            .into_status()
+            .progress()
+            .is_none());
+        recorded.extend([
+            json!({"type":"phase","phase":"download"}),
+            json!({"type":"part","component":"first","state":"done"}),
+            json!({"type":"part","component":"first","state":"done"}),
+            json!({"type":"part","component":"next","state":"working","done_bytes":27,"total_bytes":64}),
+        ]);
+        let progress = parse(ID, &lines(&recorded))
+            .into_status()
+            .progress()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(progress).unwrap(),
+            json!({
+                "phase":"download", "part":"next", "done":1, "of":3, "done_bytes":27, "total_bytes":64
+            })
+        );
+        recorded.push(json!({"type":"phase","phase":"backup","component":"first","done_bytes":13}));
+        let progress = parse(ID, &lines(&recorded))
+            .into_status()
+            .progress()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(progress).unwrap(),
+            json!({
+                "phase":"backup", "part":"first", "done":1, "of":3, "done_bytes":13
+            })
+        );
+        recorded.push(json!({"type":"phase","phase":"install"}));
+        let progress = parse(ID, &lines(&recorded))
+            .into_status()
+            .progress()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(progress).unwrap(),
+            json!({"phase":"install", "done":1, "of":3})
+        );
+        recorded.push(end("updated"));
+        assert!(parse(ID, &lines(&recorded))
+            .into_status()
+            .progress()
+            .is_none());
     }
 
     #[test]

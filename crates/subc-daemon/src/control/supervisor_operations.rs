@@ -469,55 +469,22 @@ impl ControlHandler {
                     .flatten()
                     .map(str::to_owned)
             });
-            let drain = if status.state == crate::supervise::ModuleState::Draining {
-                self.forwarding
-                    .accepting_drain_status(&status.module_id)
-                    .map_err(RouterError::Forwarding)?
-            } else {
-                None
-            };
+            let mut entry = self.supervisor_base_entry(
+                &module,
+                &status,
+                &configured,
+                publication.as_deref(),
+                versions.as_deref(),
+                next_retry_at_ms,
+            )?;
             // Keep the retired field for status consumers that display whether
             // the daemon puts launch nonces in the environment.
-            let mut observed = self.supervisor.observed_health(
-                &status.module_id,
-                status.spawned_at_ms,
-                status.spawn_generation,
-            );
-            let reported = stopped_reason::reported_health(&status).status;
-            let health = observed
-                .as_mut()
-                .map_or(reported, |entry| entry.effective_status(reported));
-            let update_hold_until_ms = module.update_hold_until_ms();
-            let hold = self.supervisor.module_hold(&status.module_id);
-            let stopped = self.why_stopped(
-                &status,
-                hold,
-                publication.as_deref(),
-                update_hold_until_ms.is_some(),
-            );
-            let mut entry = SupervisorEntry::new(
-                status.module_id.clone(),
-                if let Some(hold) = hold {
-                    hold.supervisor_state().into()
-                } else {
-                    stopped_reason::reported_state(&status, stopped.as_ref())
-                },
-                status.enabled,
-                status.live,
-                health,
-            );
-            if let Some(versions) = &versions {
-                versions.apply(&mut entry, &status, &configured);
-            }
-            let mut entry = entry
+            entry = entry
                 .with_configured_enabled(configured_enabled)
                 .with_script(script)
                 .with_admission_refused(admission_refused)
-                .with_stopped(stopped)
-                .with_next_retry_at_ms(next_retry_at_ms)
                 .with_launch_nonce_env(Some(!cfg!(any(unix, windows))))
                 .with_launch_nonce_source(status.launch_nonce_source)
-                .with_waiting_for_previous_pid(status.waiting_for_previous_pid)
                 .with_waiting_for_previous_detail(status.waiting_for_previous_detail)
                 .with_protocol(status.protocol)
                 .with_pending_reload(pending_reload)
@@ -534,12 +501,8 @@ impl ControlHandler {
                 .with_drain_timeout_ms(Some(status.drain_timeout.as_millis() as u64))
                 .with_restart_backoff_ms(Some(status.restart_backoff.as_millis() as u64))
                 .with_restart_max_backoff_ms(Some(status.restart_max_backoff.as_millis() as u64))
-                .with_resources(resources)
-                .with_update_hold_until_ms(update_hold_until_ms);
+                .with_resources(resources);
             entry.pending = pending;
-            entry.observed = observed;
-            entry.accepting_drain = drain.is_some().then_some(true);
-            entry.drain = drain;
             modules.push(entry);
         }
         for module in &mut modules {
@@ -1059,7 +1022,7 @@ impl ControlHandler {
                 let lost_restore = self.lost_restore(&status.module_id, hold);
                 let stopped =
                     self.why_stopped(&status, hold, publication.as_deref(), update_hold_until_ms.is_some());
-                let health = stopped_reason::reported_health(&status);
+                let (health, effective, observed) = self.supervisor_health_facts(&status);
                 let module_id = status.module_id;
                 let capability_detail = self
                     .capability_evaluator
@@ -1070,8 +1033,6 @@ impl ControlHandler {
                         .as_deref().map(|next| if status.process_alive { status.registration_declaration.as_deref().unwrap_or(next) } else { next }) == Some("declared"))
                     .map(|_| format!("{module_id}: HELLO registration_channel is false despite the approved channel declaration"));
                 let capability_detail = append_capability_problem_detail(capability_detail, declaration_warning);
-                let mut observed = self.supervisor.observed_health(&module_id, status.spawned_at_ms, status.spawn_generation);
-                let effective = observed.as_mut().map_or(health.status, |entry| entry.effective_status(health.status));
                 Ok(SupervisorHealthReport::new(SupervisorHealthEntry {
                     module_id,
                     status: effective,
@@ -1461,7 +1422,7 @@ impl ControlHandler {
     /// Why a module doesn't run, in the same words for `supervisor.list` and
     /// `supervisor.health`. A hold comes before the module's own switch: the way
     /// out of it isn't `ck module start`.
-    fn why_stopped(
+    pub(super) fn why_stopped(
         &self,
         status: &crate::supervise::ModuleStatus,
         hold: Option<crate::supervise::HoldReason>,

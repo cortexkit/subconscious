@@ -349,7 +349,7 @@ const AFT: &str = r#"{
             "careful": {"value": "sometimes", "line": "Asks sometimes"},
             "locked": {"value": "always", "line": "Always asks"}}},
     "lines": {"type": "integer", "description": "Lines", "default": 40},
-    "$schema": {"type": "string", "description": "For editors"},
+    "$schema": {"type": "string", "description": "For editors", "x-ck-required": false},
     "labels": {"type": "object", "unevaluatedProperties": false, "patternProperties": {
         "^[a-z]+$": {"type": "string", "description": "Label", "x-ck-required": false}}}
 }"#;

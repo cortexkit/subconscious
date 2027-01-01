@@ -455,6 +455,47 @@ fn doctor_nested_fix_forwards_check_after_with_redaction_and_size_limit() {
 }
 
 #[test]
+fn doctor_nested_fix_forwards_progress_with_the_command_id() {
+    let (_scratch, path, broker) = temp();
+    let mut child = Events::new(io::sink());
+    child.mirror_to(Some(Worker {
+        _lock: broker.files.file(RUN_LOCK, true).unwrap(),
+        files: TalkFiles::open(&path).unwrap(),
+        event_file: broker.files.file(TALK_EVENTS_FILE, true).unwrap(),
+        argv: "command".into(),
+    }));
+    let mut tail = Tail::new(broker.files.file(TALK_EVENTS_FILE, false).unwrap());
+    let key = "vault/fixture";
+    child.emit("fix_started", json!({"key":key})).unwrap();
+    let step = json!({"key":key,"sentence":"Checking the chats.","done":3,"of":5});
+    child.emit("fix_progress", &step).unwrap();
+    child
+        .emit(
+            "fix_result",
+            json!({"key":key,"outcome":"fixed","sentence":"Fix applied."}),
+        )
+        .unwrap();
+
+    let mut bytes = Vec::new();
+    tail.forward(
+        &mut Events::new(&mut bytes),
+        "command",
+        |_| Some("repair-1".into()),
+        str::to_owned,
+    )
+    .unwrap();
+    let frames: Vec<_> = records(&bytes).collect();
+    assert_eq!(frames.len(), 3);
+    assert_eq!(frames[0]["type"], "fix_started");
+    assert_eq!(
+        frames[1],
+        json!({"schema":"ck.doctor.event/v1","seq":2,"type":"fix_progress",
+        "key":key,"sentence":"Checking the chats.","done":3,"of":5,"command_id":"repair-1"})
+    );
+    assert_eq!(frames[2]["type"], "fix_result");
+}
+
+#[test]
 fn doctor_nested_fix_rejects_invalid_check_after_records() {
     let dropped = |kind: &str, mut event: Value| {
         event["schema"] = json!("ck.doctor.event/v1");

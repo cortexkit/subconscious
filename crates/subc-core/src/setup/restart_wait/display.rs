@@ -254,19 +254,9 @@ impl DrainDisplay {
 
     fn write_terminal(&self, line: &str, newline: bool) -> io::Result<()> {
         let mut out = io::stdout().lock();
-        let width = terminal::size().map_or(100, |(width, _)| width.saturating_sub(1) as usize);
-        // Keep the action on the one redrawable row even on a narrow terminal.
         let key = self.terminal_input.is_some().then(super::words::press_r);
-        let text = if let Some(key) = key.filter(|key| ck_ui::draw::width(key) + 1 < width) {
-            let body = line.strip_suffix(&key).unwrap_or(line).trim_end();
-            format!(
-                "{} {key}",
-                ck_ui::draw::trunc(body, width - ck_ui::draw::width(&key) - 1)
-            )
-        } else {
-            ck_ui::draw::trunc(line, width).to_string()
-        };
-        let line = write!(out, "\r\x1b[2K{text}{}", if newline { "\r\n" } else { "" });
+        let text = crate::setup::presentation::waiting_line(line, key.as_deref(), newline);
+        let line = out.write_all(text.as_bytes());
         cli_output::stdout_result(line.and_then(|()| out.flush()))
     }
 }

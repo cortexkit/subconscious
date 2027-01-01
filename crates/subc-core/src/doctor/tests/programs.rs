@@ -326,6 +326,35 @@ fn apply_stream_test_fix(rig: &Rig) -> ModuleFix {
 }
 
 #[test]
+fn doctor_part_fix_sentence_stays_out_of_the_setup_log() {
+    use crate::setup::presentation::{self, SetupLog, TerminalRenderer};
+
+    let mut rig = Rig::new();
+    let sentence = "Repaired. One private chat still needs attention.";
+    rig.program("m", json!({"fix_sentence": sentence}));
+    rig.write_config();
+    let path = rig.host.scratch.join("setup.log");
+    let renderer = Mutex::new(TerminalRenderer::new(
+        std::io::sink(),
+        SetupLog::at(path.clone()).unwrap(),
+        false,
+        false,
+        true,
+    ));
+    let row = presentation::with_test_listener(
+        Arc::new(move |event| renderer.lock().unwrap().handle(event)),
+        || {
+            presentation::log("Watching the repair.");
+            apply_stream_test_fix(&rig)
+        },
+    );
+    assert_eq!(row.result.unwrap().part_sentence.as_deref(), Some(sentence));
+    let log = fs::read_to_string(path).unwrap();
+    assert!(log.contains("Watching the repair."), "{log}");
+    assert!(!log.contains(sentence), "{log}");
+}
+
+#[test]
 fn doctor_stream_fix_rechecks_each_approved_digest_and_never_reverts() {
     use crate::doctor::run::apply_stream_fix_on;
 

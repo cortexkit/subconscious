@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cortexkit_doctor::runner::Cancel;
+use cortexkit_doctor::runner::{Cancel, FixProgress};
 
 /// The caller's terminal dialogue. An unreadable answer counts as no.
 pub trait Prompter {
@@ -16,6 +16,12 @@ pub trait Prompter {
         false
     }
     fn full_progress(&self, _module: &str, _elapsed: Duration, _limit: Duration) {}
+    #[doc(hidden)]
+    fn fix_progress(&self) -> Option<Box<dyn FnMut(FixProgress) + Send>> {
+        None
+    }
+    #[doc(hidden)]
+    fn finish_fix_progress(&self) {}
 }
 
 /// Runtime inputs for a program-enabled doctor run.
@@ -407,13 +413,17 @@ mod lifecycle {
                     return Err(ModuleFixSkip::Interrupted);
                 };
                 row.decision = ModuleFixDecision::Applied;
-                let result = runner::fix(
+                let result = runner::fix_with_progress(
                     &program.path,
                     finding.id(),
                     plan.digest(),
                     plan.timeout_ms(),
                     program.mode,
                     options,
+                    programs
+                        .prompter
+                        .fix_progress()
+                        .unwrap_or_else(|| Box::new(|_| {})),
                 );
                 // A foreground fix can receive the terminal interrupt before ck does.
                 if let Err(RunError::Crashed(crash)) = &result {
@@ -425,6 +435,7 @@ mod lifecycle {
                 Ok(())
             },
         );
+        programs.prompter.finish_fix_progress();
         row.restart = restart;
         result.err()
     }
@@ -463,11 +474,13 @@ mod lifecycle {
                 },
                 code: output.code().map(str::to_owned),
                 evidence: output.evidence().map(<[_]>::to_vec),
+                part_sentence: output.sentence().map(str::to_owned),
             },
             Err(error) => ModuleFixResult {
                 outcome: ModuleFixOutcome::NoResult,
                 code: Some(error.as_str().into()),
                 evidence: None,
+                part_sentence: None,
             },
         }
     }

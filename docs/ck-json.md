@@ -831,12 +831,18 @@ fields:
 | `findings` | array of `{id:string, layer:string, severity:"error"\|"warning"\|"info", owner:string, summary:string, evidence, detail?:string, commands?:[string]}`; `evidence` is an object for `ck`'s own findings and the module's `[{name,kind,value}]` array for a module check's findings. `detail` and `commands` are explained below |
 | `offer` | `{window_id:string, command:string}` or null; `command` is `ck upgrade --undo`; an override suppresses the offer |
 | `report` | `{path:string, sanitized:false}` when the full report was written, otherwise null |
-| `fix` | null without `--fix`, otherwise `{result, skipped, findings_before:[Finding]}` |
+| `fix` | null without `--fix`, otherwise `{result, skipped, findings_before:[Finding], module_fixes:[…]}` |
 
 `fix.result` is a `ck.window.result/v1` revert result, including on refusal,
 or null if no revert was attempted. `fix.skipped` is null when the revert ran,
 otherwise `"nothing_to_fix"` or `"manager_observation_overdue"`. `findings_before`
 holds the first pass; `findings` repeats it if there was no second pass.
+
+A part's repair row in `fix.module_fixes` has a `result` when the repair was
+attempted. Beside `outcome`, `code` and `evidence`, the result can include the
+part's own `part_sentence` (a string of up to 600 characters). It is absent if
+the part didn't send one. Show it as text for the person, including when a
+repair fails. Don't include it in logs or in a filed issue.
 
 A module check's finding of any severity can carry two more fields, each absent
 when the module sent none. `detail` is the module's longer explanation: up to
@@ -1157,7 +1163,8 @@ fails during the fixes, `ck` stops emitting events and skips the follow-up check
 | `confirm_wait` | `prompt`; one system confirmation for the whole batch. The prompt names up to three selected fixes by their `owner/id` keys, marks forced risky fixes, and gives the remaining count as “and N more”. |
 | `confirm_result` | `outcome`: `approved`, `declined`, `cancelled`, or `unavailable`; only explicit approval proceeds |
 | `fix_started` | `key`; the digest is checked again before applying |
-| `fix_result` | `key`, `outcome` (`fixed`, `refused`, `failed`, `changed`, `no_result`), `sentence`; `changed` means nothing was applied for that key |
+| `fix_progress` | `key`, `sentence`, and optional integer counts `done` and `of` (both present or both absent); steps appear in order between that key's `fix_started` and `fix_result`. `ck` may drop steps if they come too quickly. |
+| `fix_result` | `key`, `outcome` (`fixed`, `refused`, `failed`, `changed`, `no_result`), `sentence`; `changed` means nothing was applied for that key. Optional `part_sentence` is the part's own result text, up to 600 characters, on any outcome. |
 | `group_start`, `finding`, `summary`, `group_end` | Same as the check events, with `phase:"after"` |
 | `end` | `exit_code` |
 
@@ -1187,7 +1194,7 @@ do not end the talk. The agent waits for a question; it does not speak first.
 | `command_start` | `answer_id`, `id`, `command`, `is_fix` |
 | `command_end` | `id`, `exit_code` (null if not reported) |
 | `idle` | `answer_id`; ends the answer and another `ask` can be accepted |
-| `plan`, `confirm_wait`, `confirm_result`, `fix_skipped`, `fix_started`, `fix_result`, `group_start`, `finding`, `summary`, `group_end` | Forwarded nested-fix events with the talk's `seq` and `command_id` (matching command id, or null if no unique match). The last four describe the check after that fix and carry `phase:"after"`. |
+| `plan`, `confirm_wait`, `confirm_result`, `fix_skipped`, `fix_started`, `fix_progress`, `fix_result`, `group_start`, `finding`, `summary`, `group_end` | The agent stream forwards these nested-fix events with its own `seq`. It adds `command_id`, which matches `command_start.id` or is null if there is no unique match. The last four describe the check after that fix and carry `phase:"after"`. |
 | `end` | `exit_code` |
 
 The API key is written only to the rescue profile's owner-only login file.

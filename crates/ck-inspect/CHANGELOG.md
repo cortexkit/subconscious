@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.40
+
+- Built with cortexkit-doctor 0.7.10.
+
 ## 0.5.39
 
 - Built with cortexkit-doctor 0.7.8.

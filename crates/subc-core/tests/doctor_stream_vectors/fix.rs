@@ -56,6 +56,14 @@ fn doctor_stream_vectors_fix() {
         ),
         ("cancelled", vec![("vault/first", &first)], None, 2, 0, None),
         (
+            "part-progress",
+            vec![("vault/first", &first)],
+            Some(Outcome::Approved),
+            0,
+            1,
+            None,
+        ),
+        (
             "changed-plan",
             vec![("vault/first", &changed), ("vault/second", &second)],
             Some(Outcome::Approved),
@@ -85,13 +93,26 @@ fn doctor_stream_vectors_fix() {
                 assert_ne!(name, "all-skipped", "all skipped must not prompt");
                 confirmation(prompt)
             },
-            |fix| {
+            |fix, updates| {
                 applied += 1;
                 let outcome = if name == "approved" && applied == 2 {
                     ModuleFixOutcome::Refused
                 } else {
                     ModuleFixOutcome::Fixed
                 };
+                if name == "part-progress" {
+                    for (sentence, counts) in [
+                        ("Reading the chat index.", None),
+                        ("Checking the chats.", Some((3, 5))),
+                    ] {
+                        updates
+                            .try_send(Progress {
+                                sentence: sentence.into(),
+                                counts,
+                            })
+                            .unwrap();
+                    }
+                }
                 Some(ModuleFix {
                     module: fix.program.module_id.clone(),
                     finding: fix.finding.id().to_string(),
@@ -105,6 +126,9 @@ fn doctor_stream_vectors_fix() {
                         outcome,
                         code: None,
                         evidence: None,
+                        part_sentence: (name == "part-progress").then(|| {
+                            "Repaired. Two chats are missing an earlier part here.".into()
+                        }),
                     }),
                     restart: None,
                 })

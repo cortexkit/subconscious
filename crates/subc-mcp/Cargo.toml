@@ -1,6 +1,6 @@
 [package]
 name = "subc-mcp"
-version = "0.2.76"
+version = "0.2.77"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -15,7 +15,7 @@ path = "src/main.rs"
 [dependencies]
 cortexkit-cli-output = "0.1.0"
 async-trait = "0.1"
-cortexkit-doctor = { version = "0.7.8", default-features = false }
+cortexkit-doctor = { version = "0.7.10", default-features = false }
 cortexkit-log = { version = "0.3.3" }
 tracing = "0.1"
 serde = { version = "1", features = ["derive"] }
@@ -37,7 +37,7 @@ sha2 = "0.10"
 cortexkit-windows-program-info = "0.1"
 
 [dev-dependencies]
-cortexkit-doctor-conformance = "=0.7.8"
+cortexkit-doctor-conformance = "=0.7.10"
 cortexkit-test-support = "0.1.3"
 rmcp = { version = "3.8", default-features = false, features = ["client", "transport-async-rw"] }
 subc-config = { path = "../subc-config", version = "0.2.21" }

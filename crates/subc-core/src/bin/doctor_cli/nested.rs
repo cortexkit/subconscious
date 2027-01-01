@@ -462,6 +462,7 @@ fn forwarded(kind: &str) -> bool {
             | "confirm_wait"
             | "confirm_result"
             | "fix_started"
+            | "fix_progress"
             | "fix_result"
             | "fix_skipped"
             | "group_start"
@@ -569,6 +570,18 @@ fn valid_fields(kind: &str, fields: &serde_json::Map<String, Value>) -> bool {
             Some("approved" | "declined" | "cancelled" | "unavailable")
         ),
         "fix_started" => string("key").is_some(),
+        "fix_progress" => {
+            string("key").is_some()
+                && string("sentence").is_some()
+                && match (fields.get("done"), fields.get("of")) {
+                    (None, None) => true,
+                    (Some(done), Some(of)) => done
+                        .as_u64()
+                        .zip(of.as_u64())
+                        .is_some_and(|(done, of)| of > 0 && done <= of),
+                    _ => false,
+                }
+        }
         "fix_result" => {
             string("key").is_some() && string("outcome").is_some() && string("sentence").is_some()
         }

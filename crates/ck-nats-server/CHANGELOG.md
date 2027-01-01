@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.41
+
+- Built with cortexkit-doctor 0.7.10.
+
 ## 0.1.40
 
 - Health stays `ok` while only the link to another computer's message hub is missing. The detail and the

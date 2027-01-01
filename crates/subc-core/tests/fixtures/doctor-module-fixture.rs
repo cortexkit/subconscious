@@ -23,6 +23,8 @@ struct Scenario {
     full_retry_finding: Option<String>,
     wait_stage: Option<String>,
     fix: String,
+    fix_sentence: Option<String>,
+    fix_progress: bool,
     manifest: String,
     needs_stop: bool,
     severity: Severity,
@@ -50,6 +52,8 @@ impl Default for Scenario {
             full_retry_finding: None,
             wait_stage: None,
             fix: "fixed".into(),
+            fix_sentence: None,
+            fix_progress: false,
             manifest: "valid".into(),
             needs_stop: false,
             severity: Severity::Warning,
@@ -138,6 +142,12 @@ fn main() {
         }
     };
     record_stage("started");
+    if stage == "fix" && scenario.fix_progress {
+        eprintln!(r#"{{"schema":"ck.doctor-fix-progress/v1","sentence":"Reading the fixture."}}"#);
+        eprintln!(
+            r#"{{"schema":"ck.doctor-fix-progress/v1","sentence":"Checking the fixture.","done":3,"of":5}}"#
+        );
+    }
     if scenario.wait_stage.as_deref() == Some(stage) {
         let deadline = Instant::now() + Duration::from_secs(15);
         while !stage_path(stage, "release").exists() {
@@ -458,19 +468,27 @@ fn fix(scenario: &Scenario, id: &str, digest: &str) {
         return;
     }
     thread::sleep(Duration::from_millis(scenario.fix_sleep_ms));
-    match scenario.fix.as_str() {
-        "fixed" => emit(FixOutput::fixed()),
+    let output = match scenario.fix.as_str() {
+        "fixed" => FixOutput::fixed(),
         "sleep" => {
             thread::sleep(Duration::from_secs(3));
-            emit(FixOutput::fixed());
+            FixOutput::fixed()
         }
-        "invalid" => println!("discarded fixture non-JSON fix"),
-        "failed" => emit(FixOutput::failed("repair_failed").unwrap()),
-        "refused" | "module_running" => emit(FixOutput::refused("module_running").unwrap()),
-        "plan_changed" => emit(FixOutput::refused("plan_changed").unwrap()),
-        "no_presence_prompt" => emit(FixOutput::refused("no_presence_prompt").unwrap()),
+        "invalid" => {
+            println!("discarded fixture non-JSON fix");
+            return;
+        }
+        "failed" => FixOutput::failed("repair_failed").unwrap(),
+        "refused" | "module_running" => FixOutput::refused("module_running").unwrap(),
+        "plan_changed" => FixOutput::refused("plan_changed").unwrap(),
+        "no_presence_prompt" => FixOutput::refused("no_presence_prompt").unwrap(),
         other => panic!("unknown fix scenario: {other}"),
-    }
+    };
+    emit(if let Some(sentence) = &scenario.fix_sentence {
+        output.with_sentence(sentence).unwrap()
+    } else {
+        output
+    });
 }
 
 fn manifest(scenario: &Scenario) {

@@ -34,4 +34,9 @@ public struct SoftwareDeviceApprovalSigner: Sendable {
             return try await DeviceApprovalCompanionSigner(keyStore: companionKeyStore).sign(transcript)
         })
     }
+
+    /// The approval of a new computer, or its withdrawal.
+    public func sign(_ challenge: DeviceAddChallenge) throws -> DeviceAddCall<DeviceAddView> {
+        try DeviceAdds.decision(challenge, signature: DeviceApprovalActionSigner.signForTesting(challenge.transcript, key: key))
+    }
 }

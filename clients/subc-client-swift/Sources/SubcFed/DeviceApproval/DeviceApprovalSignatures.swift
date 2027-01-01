@@ -92,7 +92,8 @@ public enum DeviceApprovalActionSigner {
     }
 
     public static func sign(_ challenge: RemovalChallenge, keyData: Data, reason: String) throws -> String {
-        try sign(challenge.transcript, keyData: keyData, reason: reason)
+        try approvalRequire(!challenge.isByDeviceKey, "actor_key_id")
+        return try sign(challenge.transcript, keyData: keyData, reason: reason)
     }
 
     public static func sign(_ challenge: MergeChallenge, keyData: Data, reason: String) throws -> String {

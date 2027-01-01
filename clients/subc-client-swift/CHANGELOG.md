@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A request that crosses the route's `GOODBYE` can now end with the daemon's own code proving it never reached the module. Before, the outcome was unknown; with that proof the caller can open another route and repeat the request.
 - A phone can add a new computer to the account with one scan. `DeviceAdds` has the account service's calls for it: taking the computer's request up by its four digits, carrying the messages of `cortexkit-add-computer`, approving with the phone's approval key, and taking an approval back. The library puts the text to sign together itself and refuses one that says anything else than the person was shown.
 - A device can hear when a computer was added to its account, and when that was taken back: set `Configuration.computerAddedNotice` of the rendezvous client, then advertise `DeviceCapabilitiesUpdate.computerAdded(enabled:current:)`. `DeviceApprovalPush` reads the alert for it.
 - One look at the owner can cover several signatures for one answer. Give them the same `DeviceApprovalCheck`: `DeviceApprovalRequests.sign(_:credentials:check:)` signs under it, and the app's other keys can use its `LAContext`, too. Before, every account signature asked for Face ID by itself, so a phone that approved something for the first time asked twice.

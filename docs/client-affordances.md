@@ -71,17 +71,24 @@ this; if you hand-roll at that layer, the recovery is yours.) Retrying without
 re-opening loops on the same dead channel; failing without re-opening turns
 every daemon-side route release into a caller-visible error.
 
-## 3. A mid-request GOODBYE is outcome-UNKNOWN, never not-sent
+An inbound route `GOODBYE` closes the route immediately; an unanswered request
+can still receive its terminal frame for up to 250 ms, within its own deadline.
+The daemon also relays a module's `GOODBYE`, unmarked, so neither kind proves
+non-delivery. A matching daemon-origin `unknown_channel`, `stale_route_epoch`,
+or `module_reloading` still proves non-delivery for that channel, epoch and
+correlation id, and follows the same resend rule as on an open route.
+
+## 3. A mid-request GOODBYE alone leaves the outcome unknown
 
 "Mid-request" precisely: the request bytes were accepted by the local socket
 writer, and no terminal frame for its corr has arrived. From that point a
-route teardown (GOODBYE, or connection loss) leaves the outcome unknowable —
+route teardown (GOODBYE, or connection loss) without a terminal leaves the outcome unknowable —
 queued-to-socket does not prove the daemon received it, and daemon-received
 does not prove the module ran it, so the classification is conservative in
 the caller's direction. Three terminal classes, which hand-rolled clients
 must keep distinct:
 
-    not_sent          — provably never left this process (safe to retry
+    not_sent          — provably never reached the module (safe to retry
                         ANYTHING, including mutations)
     outcome_unknown   — accepted by the writer, no terminal frame observed
                         (retry only idempotent operations; a mutation retry

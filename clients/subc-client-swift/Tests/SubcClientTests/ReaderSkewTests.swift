@@ -5,8 +5,11 @@ import XCTest
 
 private enum ReaderTransportError: Error { case noReply }
 
-private final class ReaderTransport: Transport, CapabilityProbeTransport {
+private final class ReaderTransport: Transport, CapabilityProbeTransport, RouteGoodbyeTransport {
     var capabilityProbeDeadline: TimeInterval?
+    var routeGoodbyeDeadline: TimeInterval?
+    var now: TimeInterval = 10
+    var eof = false
     var bytes = Data()
     var writes: [Frame] = []
     var closed = false
@@ -20,14 +23,25 @@ private final class ReaderTransport: Transport, CapabilityProbeTransport {
     }
 
     func enqueue(_ frame: Frame, type: FrameType = .response, json: [String: Any], channel: UInt16 = 0,
-                 epoch: UInt32 = 0, corr: UInt64? = nil) throws {
-        bytes.append(try encodeFrame(ty: type, flags: 0, channel: channel, epoch: epoch,
+                 epoch: UInt32 = 0, corr: UInt64? = nil, flags: UInt8 = 0) throws {
+        bytes.append(try encodeFrame(ty: type, flags: flags, channel: channel, epoch: epoch,
                                      corr: corr ?? frame.header.corr,
                                      body: JSONSerialization.data(withJSONObject: json)))
     }
 
+    func goodbye(_ request: Frame) throws {
+        bytes.append(try encodeFrame(ty: .goodbye, flags: 0, channel: request.header.channel,
+                                     epoch: request.header.epoch, corr: 0, body: Data()))
+    }
+
     func readExact(_ n: Int) throws -> Data {
-        guard bytes.count >= n else { throw ReaderTransportError.noReply }
+        guard bytes.count >= n else {
+            if !eof, let routeGoodbyeDeadline {
+                now = routeGoodbyeDeadline
+                throw RouteGoodbyeDeadlineElapsed()
+            }
+            throw ReaderTransportError.noReply
+        }
         let result = Data(bytes.prefix(n))
         bytes.removeFirst(n)
         return result
@@ -55,6 +69,121 @@ final class ReaderSkewTests: XCTestCase {
             try transport.enqueue(frame, json: body)
         }
         return transport
+    }
+
+    func testGoodbyeKeepsDaemonRefusalForUnansweredCall() throws {
+        for code in ["unknown_channel", "stale_route_epoch", "module_reloading"] {
+            let transport = routeTransport()
+            let client = SubcClient(transport: transport, busyNow: { transport.now })
+            let route = try open(client)
+            transport.onWrite = { frame, transport in
+                try transport.goodbye(frame)
+                try transport.enqueue(frame, type: .error, json: ["code": code, "message": "never forwarded"],
+                                      channel: route.channel, epoch: route.epoch, flags: DAEMON_ORIGIN_FLAG)
+            }
+            XCTAssertThrowsError(try client.callManagement(route: route, method: "write")) {
+                XCTAssertEqual(($0 as? SubcError)?.code, code)
+            }
+            XCTAssertEqual(transport.now, 10)
+            XCTAssertThrowsError(try client.callManagement(route: route, method: "write")) {
+                XCTAssertEqual($0 as? ClientLocalError, .routeNotLive(channel: route.channel, epoch: route.epoch))
+            }
+            XCTAssertEqual(transport.writes.count, 2)
+        }
+    }
+
+    func testGoodbyeExpiresWithOriginalErrorAndIgnoresUnmarkedRefusal() throws {
+        let transport = routeTransport()
+        let client = SubcClient(transport: transport, busyNow: { transport.now })
+        let route = try open(client)
+        transport.onWrite = { frame, transport in
+            try transport.goodbye(frame)
+            try transport.enqueue(frame, type: .error, json: ["code": "unknown_channel", "message": "unmarked"],
+                                  channel: route.channel, epoch: route.epoch)
+        }
+        XCTAssertThrowsError(try client.callManagement(route: route, method: "write")) {
+            XCTAssertEqual(($0 as? SubcError)?.message, "route closed while request was in flight")
+            XCTAssertNil(($0 as? SubcError)?.code)
+        }
+        XCTAssertEqual(transport.now, 10.250)
+    }
+
+    func testGoodbyeFiltersAnotherEpochAndCorrelationBeforeChannelReuse() throws {
+        let transport = routeTransport()
+        let client = SubcClient(transport: transport, busyNow: { transport.now })
+        let route = try open(client)
+        transport.onWrite = { frame, transport in
+            try transport.goodbye(frame)
+            try transport.enqueue(frame, json: ["wrong": "epoch"], channel: route.channel, epoch: route.epoch + 1)
+            try transport.enqueue(frame, json: ["wrong": "corr"], channel: route.channel,
+                                  epoch: route.epoch, corr: frame.header.corr + 1)
+            try transport.enqueue(frame, json: ["answer": "old"], channel: route.channel, epoch: route.epoch)
+        }
+        XCTAssertEqual(try client.callManagement(route: route, method: "write")["answer"] as? String, "old")
+        transport.onWrite = { frame, transport in
+            try transport.enqueue(frame, json: ["route_channel": route.channel, "route_epoch": route.epoch + 1])
+        }
+        let replacement = try open(client)
+        transport.onWrite = { frame, transport in
+            try transport.enqueue(frame, json: ["wrong": "old route"], channel: route.channel, epoch: route.epoch)
+            try transport.enqueue(frame, json: ["answer": "new"], channel: replacement.channel, epoch: replacement.epoch)
+        }
+        XCTAssertEqual(try client.callManagement(route: replacement, method: "write")["answer"] as? String, "new")
+        XCTAssertEqual(client.droppedIngressFrames, 3)
+    }
+
+    func testGoodbyeAfterProgressDoesNotWait() throws {
+        let transport = routeTransport()
+        let client = SubcClient(transport: transport, busyNow: { transport.now })
+        let route = try open(client)
+        transport.onWrite = { frame, transport in
+            try transport.enqueue(frame, type: .streamData, json: ["progress": 1],
+                                  channel: route.channel, epoch: route.epoch)
+            try transport.goodbye(frame)
+        }
+        XCTAssertThrowsError(try client.callManagement(route: route, method: "write")) {
+            XCTAssertEqual(($0 as? SubcError)?.message, "route closed while request was in flight")
+        }
+        XCTAssertEqual(transport.now, 10)
+    }
+
+    func testGoodbyeWaitEndsOnConnectionDrop() throws {
+        let transport = routeTransport()
+        let client = SubcClient(transport: transport, busyNow: { transport.now })
+        let route = try open(client)
+        transport.onWrite = { frame, transport in
+            try transport.goodbye(frame)
+            transport.eof = true
+        }
+        XCTAssertThrowsError(try client.callManagement(route: route, method: "write")) {
+            XCTAssertEqual($0 as? ReaderTransportError, .noReply)
+        }
+        XCTAssertEqual(transport.now, 10)
+        XCTAssertNil(transport.routeGoodbyeDeadline)
+    }
+
+    func testGoodbyeKeepsDaemonRefusalForUnansweredSessionSend() throws {
+        let transport = ReaderTransport()
+        let client = SubcClient(transport: transport, busyNow: { transport.now })
+        var channel: UInt16 = 6
+        transport.onWrite = { frame, transport in
+            guard frame.header.ty == .request else { return }
+            if frame.header.channel == 0 {
+                channel += 1
+                try transport.enqueue(frame, json: ["route_channel": channel, "route_epoch": 1])
+            } else if frame.header.channel == 7 {
+                try transport.goodbye(frame)
+                try transport.enqueue(frame, type: .error, json: ["code": "unknown_channel", "message": "never forwarded"],
+                                      channel: frame.header.channel, epoch: frame.header.epoch, flags: DAEMON_ORIGIN_FLAG)
+            }
+        }
+        XCTAssertThrowsError(try client.runSessionTurn(moduleId: "module", projectRoot: "/work", harness: "test",
+                                                       session: "session", prompt: "hello", provider: "example", model: "example",
+                                                       onEvent: { _ in })) {
+            XCTAssertEqual(($0 as? SubcError)?.code, "unknown_channel")
+            XCTAssertTrue(($0 as? SubcError)?.message.contains("session.send rejected") == true)
+        }
+        XCTAssertEqual(transport.now, 10)
     }
 
     private func catalog(_ modules: [[String: Any]]) throws -> [CatalogEntry] {

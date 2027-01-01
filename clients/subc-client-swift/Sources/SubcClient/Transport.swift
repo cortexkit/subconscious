@@ -16,6 +16,7 @@ public protocol Transport {
 public struct TransportError: Error { public let message: String }
 
 struct SocketDeadlineElapsed: Error {}
+struct RouteGoodbyeDeadlineElapsed: Error {}
 
 // The production connection probe can bound I/O without adding requirements to
 // the public Transport protocol or changing ordinary blocking reads.
@@ -23,9 +24,16 @@ protocol CapabilityProbeTransport: AnyObject, Transport {
     var capabilityProbeDeadline: TimeInterval? { get set }
 }
 
-public final class POSIXTransport: Transport, CapabilityProbeTransport {
+protocol RouteGoodbyeTransport: AnyObject, Transport {
+    var routeGoodbyeDeadline: TimeInterval? { get set }
+}
+
+public final class POSIXTransport: Transport, CapabilityProbeTransport, RouteGoodbyeTransport {
     private var fd: Int32
     var capabilityProbeDeadline: TimeInterval? {
+        didSet { try? restoreBlockingMode() }
+    }
+    var routeGoodbyeDeadline: TimeInterval? {
         didSet { try? restoreBlockingMode() }
     }
     private(set) var operationDeadline: TimeInterval?
@@ -169,7 +177,9 @@ public final class POSIXTransport: Transport, CapabilityProbeTransport {
     }
 
     private func withIOFlags<T>(_ run: (Bool) throws -> T) throws -> T {
-        guard operationDeadline != nil || capabilityProbeDeadline != nil else { return try run(false) }
+        guard operationDeadline != nil || capabilityProbeDeadline != nil || routeGoodbyeDeadline != nil else {
+            return try run(false)
+        }
         // Poll can indicate room for less than a full frame. Use descriptor-level
         // nonblocking mode so a large send cannot wait for the remaining space.
         // It stays on until the last deadline ends, because one operation reads
@@ -182,7 +192,8 @@ public final class POSIXTransport: Transport, CapabilityProbeTransport {
     }
 
     private func restoreBlockingMode() throws {
-        guard operationDeadline == nil, capabilityProbeDeadline == nil, let flags = blockingFlags else { return }
+        guard operationDeadline == nil, capabilityProbeDeadline == nil, routeGoodbyeDeadline == nil,
+              let flags = blockingFlags else { return }
         blockingFlags = nil
         guard Darwin.fcntl(fd, F_SETFL, flags) == 0 else {
             let code = errno
@@ -193,7 +204,14 @@ public final class POSIXTransport: Transport, CapabilityProbeTransport {
     }
 
     private func waitForCurrentIO(events: Int16) throws {
-        if let operationDeadline, operationDeadline <= (capabilityProbeDeadline ?? .infinity) {
+        if let routeGoodbyeDeadline {
+            let deadline = min(routeGoodbyeDeadline, operationDeadline ?? .infinity)
+            do {
+                try Self.waitForIO(fd: fd, events: events, until: deadline, cancellable: true)
+            } catch is SocketDeadlineElapsed where routeGoodbyeDeadline < (operationDeadline ?? .infinity) {
+                throw RouteGoodbyeDeadlineElapsed()
+            }
+        } else if let operationDeadline, operationDeadline <= (capabilityProbeDeadline ?? .infinity) {
             try Self.waitForIO(fd: fd, events: events, until: operationDeadline)
         } else if let capabilityProbeDeadline {
             do {
@@ -204,13 +222,16 @@ public final class POSIXTransport: Transport, CapabilityProbeTransport {
         }
     }
 
-    private static func waitForIO(fd: Int32, events: Int16, until deadline: TimeInterval) throws {
+    private static func waitForIO(
+        fd: Int32, events: Int16, until deadline: TimeInterval, cancellable: Bool = false
+    ) throws {
         guard fd >= 0 else { throw TransportError(message: "socket is closed") }
         while true {
+            if cancellable { try Task.checkCancellation() }
             let remaining = deadline - ProcessInfo.processInfo.systemUptime
             guard remaining > 0 else { throw SocketDeadlineElapsed() }
             var descriptor = pollfd(fd: fd, events: events, revents: 0)
-            let milliseconds = Int32(min(Double(Int32.max), ceil(remaining * 1_000)))
+            let milliseconds = Int32(min(cancellable ? 10 : Double(Int32.max), ceil(remaining * 1_000)))
             let result = Darwin.poll(&descriptor, 1, milliseconds)
             if result > 0 {
                 guard ProcessInfo.processInfo.systemUptime < deadline else { throw SocketDeadlineElapsed() }
@@ -220,11 +241,13 @@ public final class POSIXTransport: Transport, CapabilityProbeTransport {
         }
     }
 
-    // A probe may time out in the middle of a frame. Preserve its consumed bytes
-    // so a late describe reply can be read and skipped by the next request.
-    func beginProbeFrame() { frameCheckpoint = capabilityProbeDeadline == nil ? nil : Data() }
-    func commitProbeFrame() { frameCheckpoint = nil }
-    func rewindProbeFrame() {
+    // A probe or route grace period may end in the middle of a frame. Preserve
+    // its consumed bytes so the next request can still read the connection.
+    func beginFrameCheckpoint() {
+        frameCheckpoint = capabilityProbeDeadline != nil || routeGoodbyeDeadline != nil ? Data() : nil
+    }
+    func commitFrameCheckpoint() { frameCheckpoint = nil }
+    func rewindFrameCheckpoint() {
         if let frameCheckpoint { bufferedRead = frameCheckpoint + bufferedRead }
         frameCheckpoint = nil
     }
@@ -251,7 +274,7 @@ public enum FrameReadError: Error, Equatable {
 /// never arrive.
 func readFrame(from transport: Transport) throws -> Frame {
     let checkpoint = transport as? POSIXTransport
-    checkpoint?.beginProbeFrame()
+    checkpoint?.beginFrameCheckpoint()
     do {
         let prefix = try transport.readExact(FROZEN_PREFIX_LEN)
         let bodyLength = try decodeFrozenPrefix(prefix)
@@ -263,10 +286,10 @@ func readFrame(from transport: Transport) throws -> Frame {
         headerBytes.append(try transport.readExact(HEADER_LEN - FROZEN_PREFIX_LEN))
         let header = try decodeHeader(headerBytes)
         let body = bodyLength > 0 ? try transport.readExact(Int(bodyLength)) : Data()
-        checkpoint?.commitProbeFrame()
+        checkpoint?.commitFrameCheckpoint()
         return Frame(header: header, body: body)
     } catch {
-        checkpoint?.rewindProbeFrame()
+        checkpoint?.rewindFrameCheckpoint()
         throw error
     }
 }

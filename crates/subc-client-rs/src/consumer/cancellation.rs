@@ -123,6 +123,9 @@ impl UnaryCancel {
                 None => return CancelOutcome::Requested,
             }
         };
+        // A closed route cannot relay the cancellation. End the local grace
+        // wait now rather than waiting for a reply to a request we cannot cancel.
+        self.shared.finish_goodbye_wait(active.key);
         let writer = {
             let inner = self.shared.lock_inner();
             if let Some(outcome) = self.check(&inner, &self.lock(), active) {

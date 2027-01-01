@@ -180,6 +180,16 @@ private struct InFlightKey: Hashable {
     let corr: UInt64
 }
 
+private struct RequestIngress {
+    struct Goodbye {
+        let deadline: TimeInterval
+        let error: SubcError
+    }
+
+    var answered: Set<InFlightKey> = []
+    var goodbyes: [InFlightKey: Goodbye] = [:]
+}
+
 private enum BudgetedOperation {
     case routeOpen
     case call
@@ -706,18 +716,12 @@ public final class SubcClient {
         }
         let endedEarly = SubcError(message:
             "The session's event stream ended before the run finished, so the answer is incomplete. Send the prompt again with the same sendId to get the rest.")
+        var ingress = RequestIngress()
         while true {
-            let frame = try nextIngressFrame()
-            let frameHandle = (frame.header.channel, frame.header.epoch)
-            if frame.header.ty == .goodbye,
-               frameHandle == (subscribeRoute.channel, subscribeRoute.epoch)
-                || frameHandle == (commandRoute.channel, commandRoute.epoch)
-            {
-                throw SubcError(message:
-                    "route closed by daemon mid-turn", code: nil,
-                    closeReason: routeCloseReason(for: frame.header.channel == subscribeRoute.channel ? subscribeRoute : commandRoute))
-            }
-
+            let frame = try nextRequestFrame(
+                &ingress, requests: [(subscribeRoute, subscribeKey), (commandRoute, sendKey)],
+                closeMessage: "route closed by daemon mid-turn"
+            )
             let key = InFlightKey(
                 channel: frame.header.channel,
                 epoch: frame.header.epoch,
@@ -858,20 +862,16 @@ public final class SubcClient {
             admissionClass: admissionClass
         )
         var retry = BusyRetry(deadline: busyNow() + 30)
+        var ingress = RequestIngress()
         while true {
-            let frame = try nextIngressFrame()
+            let frame = try nextRequestFrame(
+                &ingress, requests: [(route, key)], closeMessage: "route closed while request was in flight"
+            )
             let frameKey = InFlightKey(
                 channel: frame.header.channel,
                 epoch: frame.header.epoch,
                 corr: frame.header.corr
             )
-            if frame.header.ty == .goodbye,
-               frame.header.channel == route.channel,
-               frame.header.epoch == route.epoch
-            {
-                throw SubcError(message: "route closed while request was in flight", code: nil,
-                                closeReason: routeCloseReason(for: route))
-            }
             guard frameKey == key else { continue }
             switch frame.header.ty {
             case .response, .streamEnd:
@@ -941,8 +941,59 @@ public final class SubcClient {
         ))
     }
 
-    private func nextIngressFrame() throws -> Frame {
+    private func nextRequestFrame(
+        _ ingress: inout RequestIngress,
+        requests: [(RouteHandle, InFlightKey)],
+        closeMessage: String
+    ) throws -> Frame {
         while true {
+            let frame: Frame
+            if let first = ingress.goodbyes.values.min(by: { $0.deadline < $1.deadline }),
+               let socket = transport as? RouteGoodbyeTransport {
+                socket.routeGoodbyeDeadline = first.deadline
+                defer { socket.routeGoodbyeDeadline = nil }
+                do {
+                    frame = try nextIngressFrame(goodbyes: ingress.goodbyes, deadline: first.deadline)
+                } catch is RouteGoodbyeDeadlineElapsed {
+                    throw first.error
+                }
+            } else {
+                frame = try nextIngressFrame()
+            }
+
+            let key = InFlightKey(channel: frame.header.channel, epoch: frame.header.epoch, corr: frame.header.corr)
+            if frame.header.ty == .goodbye,
+               let (route, request) = requests.first(where: { ($0.0.channel, $0.0.epoch) == (key.channel, key.epoch) }) {
+                let error = SubcError(message: closeMessage, code: nil, closeReason: routeCloseReason(for: route))
+                // Drain GOODBYEs and relayed module GOODBYEs are both unmarked.
+                // The handle is already closed; only an unanswered request can wait.
+                guard transport is RouteGoodbyeTransport, inFlight.contains(request), !ingress.answered.contains(request)
+                else { throw error }
+                ingress.goodbyes[request] = RequestIngress.Goodbye(deadline: busyNow() + 0.250, error: error)
+                continue
+            }
+            switch frame.header.ty {
+            case .push, .streamData:
+                if inFlight.contains(key) { ingress.answered.insert(key) }
+            case .response, .streamEnd, .error:
+                ingress.goodbyes.removeValue(forKey: key)
+                ingress.answered.remove(key)
+            default:
+                break
+            }
+            return frame
+        }
+    }
+
+    private func nextIngressFrame(
+        goodbyes: [InFlightKey: RequestIngress.Goodbye] = [:], deadline: TimeInterval? = nil
+    ) throws -> Frame {
+        while true {
+            if let deadline {
+                try Task.checkCancellation()
+                try (transport as? POSIXTransport)?.checkOperationDeadline()
+                guard busyNow() < deadline else { throw RouteGoodbyeDeadlineElapsed() }
+            }
             let frame = try readFrame(from: transport)
             if frame.header.channel == 0 {
                 if try consumeLateRouteOpen(frame) { continue }
@@ -956,6 +1007,10 @@ public final class SubcClient {
                 return frame
             }
             guard liveEpochs[frame.header.channel] == frame.header.epoch else {
+                let key = InFlightKey(channel: frame.header.channel, epoch: frame.header.epoch, corr: frame.header.corr)
+                if let goodbye = goodbyes[key], busyNow() < goodbye.deadline, isTerminalAfterGoodbye(frame) {
+                    return frame
+                }
                 droppedIngressFrames &+= 1
                 continue
             }
@@ -964,6 +1019,25 @@ public final class SubcClient {
                 busyRoutes.remove(frame.header.channel)
             }
             return frame
+        }
+    }
+
+    private func isTerminalAfterGoodbye(_ frame: Frame) -> Bool {
+        switch frame.header.ty {
+        case .response, .streamEnd:
+            return true
+        case .error:
+            let body = (try? JSONSerialization.jsonObject(with: frame.body)) as? [String: Any]
+            switch body?["code"] as? String {
+            case "unknown_channel", "stale_route_epoch", "module_reloading":
+                return frame.header.daemonOrigin
+            case "route_busy":
+                return false
+            default:
+                return true
+            }
+        default:
+            return false
         }
     }
 

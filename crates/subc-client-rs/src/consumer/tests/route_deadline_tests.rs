@@ -92,13 +92,13 @@ async fn response_deadline_preserves_sibling_and_goodbye_waits_for_last_pending(
         Some(OutcomeUnknownCause::Deadline)
     );
     assert!(take_goodbyes(&mut receiver).is_empty());
-    assert!(shared.validate_ingress_handle(1, old.channel, old.epoch));
+    assert!(shared.ingress_handle(1, old.channel, old.epoch).is_some());
     reply_to_drain_call(&shared, second_request).await;
     assert_eq!(second.await.unwrap(), b"work");
     let goodbyes = take_goodbyes(&mut receiver);
     assert_eq!(goodbyes.len(), 1);
     assert_eq!(goodbyes[0].header.channel, old.channel);
-    assert!(!shared.validate_ingress_handle(1, old.channel, old.epoch));
+    assert!(shared.ingress_handle(1, old.channel, old.epoch).is_none());
     consumer.close().await;
     assert!(
         take_goodbyes(&mut receiver).is_empty(),

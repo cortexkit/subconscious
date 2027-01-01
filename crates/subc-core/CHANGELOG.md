@@ -3,6 +3,7 @@
 ## 0.25.77
 
 - With a service on another release list, an update from Alfonso takes that list, too (Linux and Windows).
+- A call that reaches a part just while it restarts is sent again. It ended with "may have run", although the part never saw it.
 
 ## 0.25.76
 

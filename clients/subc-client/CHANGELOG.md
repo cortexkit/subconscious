@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.32.7
+
+- `call` can reopen a route and resend once when the daemon's proof that a request was not sent arrives just after the route's `GOODBYE`.
+
 ## 0.32.6
 
 - On Windows Server over Remote Desktop, `discoverConnectionFile` finds the running service, too. Such a session has a temporary folder of its own, and the service has its file in the one above.

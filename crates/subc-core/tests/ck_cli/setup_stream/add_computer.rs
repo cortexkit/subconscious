@@ -65,7 +65,7 @@ async fn setup_stream_announces_once_after_healthy_parts_and_never_starts_the_co
         let fixture = super::installed(sample);
         script(
             &fixture,
-            &format!(r#"[ "$*" != 'login --methods' ] || {{ {methods}; }}"#),
+            &format!(r#"[ "$*" != 'login --methods --new' ] || {{ {methods}; }}"#),
         );
         let index = serve_signed_index(|base| stream_index(base, &fixture));
         let mut command = stream_command(
@@ -126,7 +126,14 @@ async fn setup_stream_announces_once_after_healthy_parts_and_never_starts_the_co
             .lines()
             .filter(|call| *call != "status --json")
             .collect();
-        assert_eq!(calls, if bad { vec![] } else { vec!["login --methods"] });
+        assert_eq!(
+            calls,
+            if bad {
+                vec![]
+            } else {
+                vec!["login --methods --new"]
+            }
+        );
     }
 }
 
@@ -141,7 +148,7 @@ async fn setup_stream_announces_the_code_only_when_somebody_can_confirm_it() {
         let fixture = super::installed(sample);
         script(
             &fixture,
-            r#"[ "$*" != 'login --methods' ] || { echo '{"new_computer":1}'; exit 0; }"#,
+            r#"[ "$*" != 'login --methods --new' ] || { echo '{"new_computer":1}'; exit 0; }"#,
         );
         let index = serve_signed_index(|base| stream_index(base, &fixture));
         let mut command = stream_command(

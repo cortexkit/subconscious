@@ -918,7 +918,7 @@ fn only_a_program_that_says_so_knows_the_code() {
         ("", 0, false),
     ] {
         let script = format!(
-            "#!/bin/sh\n[ \"$*\" = 'account login --methods' ] || exit 99\necho '{answer}'\nexit {code}\n"
+            "#!/bin/sh\n[ \"$*\" = 'account login --methods --new' ] || exit 99\necho '{answer}'\nexit {code}\n"
         );
         fs::write(&ck, script).unwrap();
         fs::set_permissions(&ck, fs::Permissions::from_mode(0o700)).unwrap();

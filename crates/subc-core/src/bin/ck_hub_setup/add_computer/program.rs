@@ -49,11 +49,13 @@ impl Caller {
         command
     }
 
-    /// Whether `ck account` can show a code that another device reads. A version from
-    /// before that doesn't know the question, or leaves the answer out.
+    /// Whether `ck account` can show a code that another device reads, and the account
+    /// service takes such codes. `--new` lets it ask the service; without it, the line
+    /// comes at once and never names the code. A version from before that refuses the
+    /// option, and then there is no code.
     pub(super) fn knows_the_code(&self) -> bool {
         let (send, answer) = mpsc::channel();
-        let command = self.command(&["account", "login", "--methods"]);
+        let command = self.command(&["account", "login", "--methods", "--new"]);
         let read = move |line: Option<&[u8]>| {
             let known = line
                 .and_then(|line| serde_json::from_slice::<Value>(line).ok())

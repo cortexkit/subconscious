@@ -20,7 +20,7 @@ case "$*" in
 esac
 echo "$*" >> "$STAND_IN/calls"
 case "$*" in
-  'login --methods') cat "$STAND_IN/methods"; exit "$(cat "$STAND_IN/exit")" ;;
+  'login --methods --new') cat "$STAND_IN/methods"; exit "$(cat "$STAND_IN/exit")" ;;
   'login --pair --json --new')
     echo $$ > "$STAND_IN/pid"
     if [ -f "$STAND_IN/asks" ]; then
@@ -89,7 +89,7 @@ fn without_the_new_way_setup_join_is_what_it_was() {
         let stand_in = StandIn::new(name, methods, exit);
         let (code, shown) = in_terminal(&stand_in.command(), &[("Choose an answer [1]: ", "2\n")]);
         assert_eq!(code, 0, "{shown}");
-        assert_eq!(stand_in.calls(), ["login --methods"]);
+        assert_eq!(stand_in.calls(), ["login --methods --new"]);
         let question = "Sign in to your CortexKit account now to join your other computers?\r\n  1. Sign in now\r\n  2. Skip for now\r\nChoose an answer [1]: 2\r\nJoin your other computers: sign in / pair with your other computers / join the hub. Run `ck setup join` to finish.\r\n";
         let at = shown.find("Sign in to your").expect(&shown);
         assert_eq!(&shown[at..], question);
@@ -245,7 +245,11 @@ fn the_program_with_the_code_ends_with_setup() {
         if way == "later" {
             assert_eq!(
                 stand_in.calls(),
-                ["login --methods", "login --pair --json --new", "closed"]
+                [
+                    "login --methods --new",
+                    "login --pair --json --new",
+                    "closed"
+                ]
             );
             let last = "Add this computer to your others: run `ck setup join`.";
             assert!(shown.contains(last), "{shown}");
@@ -288,7 +292,7 @@ fn a_setup_that_joins_others_shows_the_code_and_ends_the_program() {
     }
     assert_eq!(
         stand_in.calls(),
-        ["login --methods", "login --pair --json --new"]
+        ["login --methods --new", "login --pair --json --new"]
     );
     let pid = fs::read_to_string(stand_in.files.join("pid")).unwrap();
     let pid = Pid::from_raw(pid.trim().parse().unwrap()).unwrap();

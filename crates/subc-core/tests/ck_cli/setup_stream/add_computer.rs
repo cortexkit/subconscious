@@ -327,13 +327,16 @@ fn check_join_sample(name: &str, actual: &str) {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../vectors/ck-setup-join-v1")
                 .join(name);
-            assert_eq!(
-                fs::read_to_string(&path)
-                    .unwrap_or_else(|error| panic!("{}: {error}", path.display())),
-                actual,
-                "{}",
-                path.display()
-            );
+            // By content: other members of the workspace decide whether objects keep
+            // their order.
+            let rows = |text: &str| -> Vec<Value> {
+                text.lines()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect()
+            };
+            let sample = fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            assert_eq!(rows(&sample), rows(actual), "{}", path.display());
         }
     }
 }

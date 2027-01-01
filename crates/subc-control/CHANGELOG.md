@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.52.44
+
+- A restore to-do row can carry the part's own instructions for what to do next.
+- Computer snapshots show when a remote update approval was signed.
+- Restore reports and status can carry a part's own sentence explaining a refusal.
+
 ## 0.52.43
 
 - `supervisor.list` can report the running and waiting-to-restart versions, the component that ships a module, and the answering daemon's CortexKit release.

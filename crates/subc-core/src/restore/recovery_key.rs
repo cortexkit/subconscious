@@ -30,6 +30,8 @@ const MAX_BYTES: usize = 4096;
 const HELPER_LIMIT: Duration = Duration::from_secs(65);
 const WORDS: usize = 24;
 const QUESTION: &str = "Type the 24 words of your recovery key. They aren't shown while you type.";
+const BACKUP_QUESTION: &str =
+    "To see its backups, type the 24 words of your recovery key. They aren't shown while you type.";
 const WRONG: &str = "That isn't your account's recovery key. Check the 24 words and try again.";
 const STOPPED: &str =
     "Nothing was changed. Run this command again when you have your recovery key.";
@@ -342,8 +344,14 @@ impl Prompt {
             .refusal()
     }
 
-    pub(super) async fn supply(&self, host: &Local, reason: Refusal) -> Result<(), Refusal> {
-        self.supply_with_ending(host, reason, None).await
+    pub(super) async fn supply(
+        &self,
+        host: &Local,
+        reason: Refusal,
+        backup_intro: Option<&str>,
+    ) -> Result<(), Refusal> {
+        self.supply_with_ending(host, reason, None, backup_intro)
+            .await
     }
 
     async fn supply_with_ending(
@@ -351,6 +359,7 @@ impl Prompt {
         host: &Local,
         reason: Refusal,
         ending: Option<String>,
+        backup_intro: Option<&str>,
     ) -> Result<(), Refusal> {
         if !self.terminal {
             return Err(advice(reason, TERMINAL_NEEDED));
@@ -360,7 +369,7 @@ impl Prompt {
             ending,
             stopped: STOPPED,
         });
-        let result = self.ask(host).await;
+        let result = self.ask(host, backup_intro).await;
         self.cancelled();
         result
     }
@@ -386,10 +395,11 @@ impl Prompt {
         result
     }
 
-    async fn ask(&self, host: &Local) -> Result<(), Refusal> {
+    async fn ask(&self, host: &Local, backup_intro: Option<&str>) -> Result<(), Refusal> {
         let vault = vault_for(host).await.ok_or_else(unavailable)?;
-        for _ in 0..TRIES {
-            let typed = read_words(&[QUESTION]).await.map_err(|_| unavailable())?;
+        for attempt in 0..TRIES {
+            let question = account_question(backup_intro.filter(|_| attempt == 0));
+            let typed = read_words(&question).await.map_err(|_| unavailable())?;
             let Typed::Words(words) = typed else {
                 return Err(self.stopped());
             };
@@ -438,6 +448,13 @@ impl Prompt {
     }
 }
 
+pub(super) fn account_question(backup_intro: Option<&str>) -> Vec<&str> {
+    match backup_intro {
+        Some(intro) => vec![intro, BACKUP_QUESTION],
+        None => vec![QUESTION],
+    }
+}
+
 /// What this command has asked for so far while it follows one run.
 pub(super) struct Questions<'a> {
     prompt: &'a Prompt,
@@ -479,7 +496,9 @@ impl<'a> Questions<'a> {
     ) -> Result<(), Refusal> {
         let (reason, id) = match key {
             Key::Account(reason) => {
-                self.prompt.supply_with_ending(host, reason, ending).await?;
+                self.prompt
+                    .supply_with_ending(host, reason, ending, None)
+                    .await?;
                 self.supplied += 1;
                 return Ok(());
             }

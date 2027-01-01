@@ -140,12 +140,18 @@ impl Seen {
         connected_devices: bool,
     ) -> Result<Facts> {
         let facts = self.facts(&plan.backup, machine_id, connected_devices)?;
+        let display_hint = matches!((&facts.source.lost, &plan.lost),
+            (Some(confirmed), Some(lost)) if confirmed.account_device.is_none()
+                && lost.account_device.is_none() && confirmed.machine_id == lost.machine_id
+                && display_name(&lost.name) == lost.name);
         if facts.source.this_computer != plan.this_computer
-            || facts.source.lost != plan.lost
+            || (!display_hint && facts.source.lost != plan.lost)
             || facts.source.joined != plan.joined
         {
             return Err(NOT_CONFIRMED);
         }
+        // The name comes from the caller's backup list and proves nothing. Keep it in the
+        // plan for later display, but only confirmed facts go into the approval question.
         Ok(facts)
     }
 }

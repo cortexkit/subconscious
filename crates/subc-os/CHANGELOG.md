@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.106
+
+- Start updates outside the service’s process group or job, with a selected environment.
+
 ## 0.1.105
 
 - Add `tokio_spawn_passing`: a child gets chosen descriptors, and no other child of the process can receive them.

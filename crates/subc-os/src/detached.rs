@@ -24,6 +24,24 @@ pub fn spawn_detached(program: &Path, args: &[OsString]) -> io::Result<u32> {
     platform::spawn(program, args)
 }
 
+/// Start with only the supplied environment. On Windows, refuse rather than
+/// fall back to staying in the caller's job. On Linux, a session still shares
+/// the caller's cgroup; a service must arrange scope placement before exec.
+#[cfg(any(target_os = "macos", windows))]
+pub fn spawn_detached_with_env(
+    program: &Path,
+    args: &[OsString],
+    environment: Vec<(OsString, OsString)>,
+) -> io::Result<u32> {
+    if !program.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a detached program needs an absolute path",
+        ));
+    }
+    platform::spawn_with_env(program, args, environment, true)
+}
+
 #[cfg(all(unix, not(target_os = "macos")))]
 mod platform {
     use std::{
@@ -95,15 +113,25 @@ mod platform {
     /// `spawn.h`: the child leads a new session.
     const POSIX_SPAWN_SETSID: libc::c_int = 0x0400;
 
-    #[allow(unsafe_code)]
     pub(super) fn spawn(program: &Path, args: &[OsString]) -> io::Result<u32> {
+        spawn_with_env(program, args, std::env::vars_os(), false)
+    }
+
+    #[allow(unsafe_code)]
+    pub(super) fn spawn_with_env(
+        program: &Path,
+        args: &[OsString],
+        environment: impl IntoIterator<Item = (OsString, OsString)>,
+        _strict: bool,
+    ) -> io::Result<u32> {
         let disclaim = crate::privacy_identity::disclaim_function()?;
         let program = CString::new(program.as_os_str().as_bytes())?;
         let args = args
             .iter()
             .map(|arg| CString::new(arg.as_bytes()))
             .collect::<Result<Vec<_>, _>>()?;
-        let environment = std::env::vars_os()
+        let environment = environment
+            .into_iter()
             .map(|(mut key, value)| {
                 key.push("=");
                 key.push(value);
@@ -180,7 +208,16 @@ mod platform {
     };
 
     pub(super) fn spawn(program: &Path, args: &[OsString]) -> io::Result<u32> {
-        let environment = Environment::from_entries(std::env::vars_os(), [])?;
+        spawn_with_env(program, args, std::env::vars_os(), false)
+    }
+
+    pub(super) fn spawn_with_env(
+        program: &Path,
+        args: &[OsString],
+        environment: impl IntoIterator<Item = (OsString, OsString)>,
+        strict: bool,
+    ) -> io::Result<u32> {
+        let environment = Environment::from_entries(environment, [])?;
         let folder = program
             .parent()
             .ok_or_else(|| io::Error::other("the program has no folder"))?;
@@ -197,7 +234,7 @@ mod platform {
         // Windows answers "Access is denied" when the job lets nobody leave. A
         // program that this account can't start fails the second time, too.
         let mut child = match start(CREATE_BREAKAWAY_FROM_JOB) {
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => start(0),
+            Err(error) if !strict && error.kind() == io::ErrorKind::PermissionDenied => start(0),
             result => result,
         }?;
         let pid = child
@@ -249,7 +286,13 @@ mod tests {
                 std::fs::File::from_raw_fd(ends[1]),
             )
         };
+        #[cfg(not(target_os = "macos"))]
         let pid = spawn_detached(Path::new("/bin/sleep"), &["600".into()]).unwrap();
+        // The service starts an update with an explicit environment. Verify
+        // that this variant still creates a session outside its process group.
+        #[cfg(target_os = "macos")]
+        let pid =
+            spawn_detached_with_env(Path::new("/bin/sleep"), &["600".into()], Vec::new()).unwrap();
         // SAFETY: getsid only reads the session of the child.
         assert_eq!(unsafe { libc::getsid(pid as i32) }, pid as i32);
         drop(writer);

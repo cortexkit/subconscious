@@ -115,6 +115,7 @@ mod module_computer;
 mod module_machine;
 mod module_restore;
 mod module_subscription;
+mod module_update_consent;
 pub use module_restore::RestoreSubscription;
 pub use module_subscription::ScopeSubscription;
 

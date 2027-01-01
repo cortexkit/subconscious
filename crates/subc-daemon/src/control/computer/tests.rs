@@ -50,7 +50,7 @@ fn snapshot(
     asks: bool,
     parts: Vec<subc_control::computer::ComputerPart>,
 ) -> Value {
-    encode_snapshot(snapshot_facts(status, asks, parts)).unwrap()
+    encode_snapshot(snapshot_facts(status, asks, parts), None).unwrap()
 }
 
 fn snapshot_facts(
@@ -234,7 +234,7 @@ fn computer_read_vectors() {
     opening.cortexkit.cpu_last_hour = Some(CpuLastHour::new(8_200, 3_600_000));
     opening.parts[0].resources = reading(73_400_320, 79_000, 13_500);
     opening.parts[0].cpu_last_hour = Some(CpuLastHour::new(53_000, 3_600_000));
-    let opening = encode_snapshot(opening).unwrap();
+    let opening = encode_snapshot(opening, None).unwrap();
     let changed = snapshot(&ready, false, vec![degraded, stopped]);
     let updating = snapshot(&running, false, vec![healthy()]);
     assert_eq!(opening["update_from_here"]["code"], "nothing_to_update");
@@ -264,6 +264,36 @@ fn computer_read_vectors() {
     assert_eq!(unfinished["update_from_here"]["code"], "unfinished");
     assert_eq!(not_checked["update_from_here"]["code"], "not_checked_yet");
 
+    let by = "ab".repeat(16);
+    let issued_at_ms = "1798816200000";
+    let mut accepted = snapshot_facts(&ready, false, vec![healthy()]);
+    accepted.update_from_here.accepted = Some(subc_control::computer::AcceptedUpdate {
+        plan_digest: ready.report.as_ref().unwrap().plan_digest.clone().unwrap(),
+        good_until_ms: 1798823400000,
+        by: by.clone(),
+    });
+    let accepted = encode_snapshot(accepted, Some(issued_at_ms)).unwrap();
+    let remote = |mut status: UpdatesStatus| {
+        let apply = status.apply.as_mut().unwrap();
+        apply["by"] = json!(by);
+        apply["issued_at_ms"] = json!(issued_at_ms);
+        status
+    };
+    let remotely_running = snapshot(&remote(running), false, vec![healthy()]);
+    let mut finished = current.clone();
+    finished.apply = Some(
+        json!({"run_id":"20270101T170000Z-0000", "state":"succeeded",
+        "result":"updated", "finished_at_ms":1798816480000_u64, "worse":[], "error":null}),
+    );
+    let remotely_finished = snapshot(&remote(finished.clone()), false, vec![healthy()]);
+    let failed = finished.apply.as_mut().unwrap();
+    failed["state"] = json!("failed");
+    failed["result"] = json!("nothing_changed");
+    failed["error"] =
+        json!({"code":"plan_stale","sentence":"Read the new update plan and ask again."});
+    failed.as_object_mut().unwrap().remove("worse");
+    let remotely_failed = snapshot(&remote(finished), false, vec![healthy()]);
+
     let long = fixture_part(
         "example",
         "running",
@@ -284,6 +314,7 @@ fn computer_read_vectors() {
     let read_frame = read_body(opening.clone());
     let frames = json!([event(&opening), event(&changed), event(&updating)]);
     let scenarios = json!({"healthy":opening, "degraded_stopped_and_update_waiting":changed, "update_running":updating, "update_ended_with_a_worse_part":ended,
+        "update_accepted":accepted, "remote_run_running":remotely_running, "remote_run_finished":remotely_finished, "remote_run_failed":remotely_failed,
         "asks_there":locked, "unfinished":unfinished, "not_checked_yet":not_checked,
         "wire_read_reply":read_frame, "wire_watch_events":frames});
 

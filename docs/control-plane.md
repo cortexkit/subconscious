@@ -427,10 +427,11 @@ state, health, phase and refusal strings are allowed.
 
 `update_from_here` is `{possible: true}` or
 `{possible: false, code, sentence}`. Codes are `nothing_to_update`,
-`update_running`, `asks_there`, `unfinished` and `not_checked_yet`. The read
-does not check for updates. `no_room` is reserved for a service that can tell
-from its check whether the backup fits. Show the sentence for a new refusal
-code rather than assuming it allows an update.
+`update_running`, `asks_there`, `unfinished`, `not_checked_yet` and `no_room`
+(the check found that the backup wouldn't fit). The read does not check for
+updates. While an approval is kept, `accepted` adds `{plan_digest,
+good_until_ms, issued_at_ms, by}`; `issued_at_ms` is the text that was signed.
+Show the sentence for a new refusal code rather than assuming it allows an update.
 
 The first watch event is the current object. While at least one watch is open,
 one shared producer checks every two seconds; resource-only changes are sent
@@ -443,6 +444,49 @@ part. If even that cannot fit, a read returns `computer_snapshot_too_large`
 and a watch waits for the next snapshot that fits.
 
 See [computer snapshot vectors](../vectors/computer-read-v1/README.md).
+
+### Starting an update from another computer
+
+Only the current supervised Connected Devices registration can call these
+channel-0 operations. `device` is the fingerprint of the paired device's
+static key, and `pairing_id` comes from the current pairing, not from its
+request. Connected Devices still checks access before forwarding each call.
+
+* `updates.accept`: `{device, pairing_id, plan_digest, approval: {statement,
+  signature}}`. Both approval members use base64url without padding. The
+  service verifies the `ck-update-consent/v1` statement with its own approver
+  list and checks the signed row for the computer. A repeat of the identical
+  statement returns the same `{accepted: true, plan_digest, good_until_ms}`.
+  A new approval must be at most ten minutes old. The two clocks may differ
+  by five minutes, and a device's later approval can't be replaced by its
+  earlier one. The computer must allow remote updates, and the plan must still
+  match. The computer keeps one approval for two hours. Sending the same statement
+  again always gets the same reply, without another check. So a reply to a repeated
+  statement doesn't promise a start: after the plan has changed, `updates.start`
+  answers `plan_stale`, and the app reads the computer again and asks the person anew.
+* `updates.start`: `{device, pairing_id, plan_digest}`. Starts the kept plan
+  with a backup and replies `{run_id, plan_digest}` once its worker writes the
+  first run record. The run is recorded before it downloads or stops anything.
+  Repeating the start returns the same `run_id`, even after
+  the service restarts. The signer must still be on the approver list with the
+  same pairing. `updates.apply.by` is the device fingerprint and
+  `updates.apply.issued_at_ms` is the signed time as text; both are absent for
+  a locally started run.
+* `updates.withdraw`: `{device, plan_digest}`. Replies `{withdrawn: true}`
+  even if nothing matched; it never stops a run.
+
+Replies carry the request's `op`. A refusal is a channel-0 error with a code
+and a sentence. An invalid signer or proof is `not_an_approver` or
+`bad_approval`; an expired approval is `approval_expired`, and one from more than five
+minutes in the future is `clocks_differ`. An app can notice the difference
+before it asks: `read_at_ms` of `computer.read` is the computer's clock.
+`not_accepted`
+means no matching approval is kept, and `plan_stale` means the plan no longer
+matches. `update_running` includes `detail.run_id`. `not_detached` means the
+computer could not start a worker that would survive replacing the service;
+no update started. A signed approval does not grant authorization for any
+other service operation. If the safety level is changed while an update runs,
+the computer can still ask; without an answer the update ends.
 
 Send `{"op":"computer.notes","part":"example"}` for the cached notes of an
 update row by its id. The response carries `op: "computer.notes"`, `part`,
@@ -560,7 +604,10 @@ module is enabled but has not reported yet, it refuses with `plan_not_confirmed`
 `restore.begin {plan}` checks the plan against the installed programs, the
 signed release index and the facts that `restore.source` returns. The service
 uses the reported date, name and account entry for the question, not the values
-from the plan. On a yes it checks again before committing the plan, then replies
+from the plan. If the machine ID is confirmed but neither the facts nor the plan
+name an account entry, `plan.lost.name` may carry the backup list's display name.
+It is not used in the restore question and never identifies a computer to remove.
+On a yes the service checks again before committing the plan, then replies
 `{run, plan_sha256}`. If the facts cannot be confirmed, the reply is
 `plan_not_confirmed` and no run is recorded. The
 digest names the exact canonical plan bytes. The `what` in both `comes_back`
@@ -605,7 +652,7 @@ terminal, `ck` neither asks nor resumes: the run stays as it is.
 | `restore.drive {run, secret, journal_rows}` | worker | takes the run for this connection |
 | `restore.next {run}` | driver | says what to do now |
 | `restore.progress {run, opening, done?, total?, what?}` | driver | says that work goes on; replies `{stop}` |
-| `restore.done {run, opening, result, journal_rows}` | driver | closes an opening and acknowledges the journal length |
+| `restore.done {run, opening, result, journal_rows, sentence?}` | driver | closes an opening and acknowledges the journal length |
 | `restore.todo_add {run, rows}` | driver | adds rows to the to-do list |
 
 An operator is a direct local client that isn't a module, such as `ck` or an app.
@@ -637,12 +684,19 @@ closed:
 
 Each opening has a number that counts up in the run. `result` is
 `{"status":"done"}` or `{"status":"refused","code":"…","values":{…},"causes":[…]}`.
+On a refusal the request may also carry `sentence`, the part's own words. The
+service keeps at most 600 characters as one trimmed paragraph without control
+characters, and omits it if nothing is left.
 `values` are optional facts of at most 4 KiB. `causes` say why; without them the
 code is the module's own. Repeating the last `done` with the same result changes
 nothing. Another result, or an older opening, is `step_finished`.
 
 The order is `here` for each module, `remove_lost` if the plan requires it,
-`prepare` for each module, `settings` if the plan requires it, then `check`,
+then `prepare` and `check` of each part whose signed `restore` declaration has
+`"check_first": true` and that has something to place, in plan order. If either
+of those steps is refused, the whole run stops and the held parts start as they
+were; no parts or settings are placed. After these early checks, the remaining
+modules are prepared, `settings` is applied if the plan requires it, then `check`,
 `place` and `start` for one module after the other. `remove_lost` and `settings`
 use those words as `module` and `place` as `phase`, with no folders. Before the
 first `here` the service stops every module whose data is exchanged while it is
@@ -762,7 +816,7 @@ an update or Setup may go on: it can be what repairs the service.
 - `run` is the running restore, or the newest one that still needs a decision.
   It carries `run`, `state`, `lost: {name, this_computer}`, `started_at_ms`,
   `confirmed_at_ms`, `ended_at_ms?`, `expires_at_ms`, `step?: {phase, module?}`,
-  `changed`, `lost_removed`, `alive`, `can`, `modules`, `causes`, `summary?` and
+  `changed`, `lost_removed`, `alive`, `can`, `modules`, `causes`, `sentence?`, `summary?` and
   `backup_made_at_ms?` (since 0.82.2). The last one is the time of the backup that the
   person confirmed. Use it to name the backup when `lost` has no name; without it,
   say no day. It isn't `started_at_ms`, which is when the restore began.
@@ -775,20 +829,26 @@ an update or Setup may go on: it can be what repairs the service.
   `dismiss` calls `restore.dismiss`. The last one releases any remaining held
   modules, leaves a short row in `recent`, and puts away the to-do list.
   A finished run with a to-do list can also be dismissed.
-- `modules` has rows `{module, state, done_bytes?, total_bytes?, causes?}` in
+- `modules` has rows `{module, state, done_bytes?, total_bytes?, causes?, sentence?}` in
   plan order. States are `waiting`, `held`, `preparing`, `prepared`, `placing`,
   `back`, `left_out` and `as_before`. Bytes are the numbers of the
   last `restore.progress` of this driver. `causes` of a module are those of its
   refusal; `causes` of the run concern the run as a whole. A cause has `code`,
-  `group`, and optionally `module`, `values` and `started`. `summary` is a
-  plain sentence for readers that don't use causes.
+  `group`, and optionally `module`, `values` and `started`. The optional `sentence`
+  is the part's own explanation; it also appears on the run if the refusal stopped
+  the whole run. `summary` is a
+  plain sentence for readers that don't use causes. While a released part has
+  not answered for a minute, it names the part and says how long CortexKit waits.
 - `recent` is the newest ten ended runs, newest first. Each row has `run`,
   `state`, `lost: {name}`, `started_at_ms`, `ended_at_ms`, `changed` and
   `lost_removed`, and `backup_made_at_ms` while the service still keeps the whole run. No row in status or watch includes a plan or the raw log.
-- `todo` is `{run, rows}` with rows `{id, module, code, group, values, done}`.
+- `todo` is `{run, rows}` with rows `{id, module, code, group, values, done, sentence?}`.
   Confirming a new restore puts the list of the earlier one away.
   The code, group and typed values follow the same rules as causes; a row
   belongs to a module of the plan, or to `ck`, the command-line program. Each row must carry a valid group.
+  `sentence` can give the part's own words for what to do next. Part commands
+  give them in `todo_sentences`, keyed by code alongside the `todo` list. The
+  driver sends them as `sentence` on the corresponding rows of `restore.todo_add`.
   The rows of `ck` are listed in `causes-ck.json`; `remove_lost_computer`
   (`sign_in`, no values) comes when the backup doesn't say which computer it came
   from, so that nothing could remove that computer from the account. It leads to
@@ -804,7 +864,8 @@ an update or Setup may go on: it can be what repairs the service.
 
 `restore.watch` sends a channel-0 `STREAM_DATA` snapshot
 `{"kind":"status","status":{…}}` immediately, with the same fields as
-`restore.status` except `op`. A change of the record and new
+`restore.status` except `op`. If an undo just ended, the watch can wait up to 15
+seconds for the service to let the parts go before sending that result. A change of the record and new
 progress wake the watch; it never polls. Cancel with channel-0 `CANCEL` as for update
 watches. Readers skip unknown members and preserve unknown display words.
 

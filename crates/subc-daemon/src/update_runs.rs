@@ -16,6 +16,9 @@ use subc_control::{UpdateProgress, UpdateRun, UpdateRunError, UpdateRunResult, U
 use crate::causes;
 
 const ENDING: &str = ".jsonl";
+const STAMP: &str = "%Y%m%dT%H%M%SZ";
+/// Internal worker invocation. The daemon supplies its reserved run id.
+pub const UNATTENDED_WORKER: &str = "--unattended-update-worker";
 /// A run writes a few hundred short lines. More than this is no run file.
 const LIMIT: u64 = 16 * 1024 * 1024;
 
@@ -64,6 +67,24 @@ pub fn is_run_id(text: &str) -> bool {
             17.. => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
             _ => byte.is_ascii_digit(),
         })
+}
+
+/// Allocate an id that sorts after the latest run even if the wall clock moved back.
+pub fn next_id(newest: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> Result<String, String> {
+    let newest = newest
+        .and_then(|id| id.split('-').next())
+        .and_then(|stamp| chrono::NaiveDateTime::parse_from_str(stamp, STAMP).ok());
+    let mut time = now.naive_utc();
+    if let Some(newest) = newest {
+        time = time.max(newest + chrono::TimeDelta::seconds(1));
+    }
+    let mut suffix = [0; 2];
+    getrandom::getrandom(&mut suffix).map_err(|error| error.to_string())?;
+    Ok(format!(
+        "{}-{:04x}",
+        time.format(STAMP),
+        u16::from_be_bytes(suffix)
+    ))
 }
 
 /// The ids of all run files, oldest first.
@@ -299,6 +320,11 @@ fn parse(id: &str, bytes: &[u8]) -> Seen {
         }
         match line["type"].as_str() {
             Some("start") => {
+                for member in ["by", "issued_at_ms"] {
+                    if let Some(text) = line[member].as_str() {
+                        run.extra.insert(member.into(), Value::from(text));
+                    }
+                }
                 run.plan_digest = text(&line, "plan_digest");
                 run.started_at_ms = line["at_ms"].as_u64();
             }
@@ -349,10 +375,15 @@ fn parse(id: &str, bytes: &[u8]) -> Seen {
                 run.worse = line["upgrade"]
                     .get("worse")
                     .and_then(|worse| serde_json::from_value(worse.clone()).ok());
+                // A service-started refusal can be both a failed attempt and
+                // proof that it never changed the installation.
+                let refused = run.extra.contains_key("by")
+                    && error.is_some()
+                    && line["exit_code"].as_i64().is_some_and(|code| code != 0);
                 run.state = match run.result {
                     Some(UpdateRunResult::Updated) => UpdateRunState::Succeeded,
                     Some(UpdateRunResult::NothingChanged)
-                        if run.reason.as_deref() != Some(NOT_APPROVED) =>
+                        if !refused && run.reason.as_deref() != Some(NOT_APPROVED) =>
                     {
                         UpdateRunState::Succeeded
                     }

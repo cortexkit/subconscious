@@ -59,6 +59,7 @@ pub mod restore;
 pub mod scope;
 pub mod session;
 pub mod tool_call;
+pub mod update_consent;
 
 #[cfg(test)]
 mod reader_skew;

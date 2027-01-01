@@ -388,6 +388,9 @@ async fn answer(
     // Without a run it's the question before the plan, where a refusal means that
     // there is no restore at all.
     let phase_or_plan = if run.is_some() { phase } else { "plan" };
+    if let Some(sentence) = flag("sentence", phase_or_plan, module) {
+        return Answer::refused("connect_first", sentence);
+    }
     if flag("refuse", phase_or_plan, module).is_some() {
         return Answer::refused("fixture_refused", "The test asked for this refusal.");
     }
@@ -534,6 +537,26 @@ struct Module {
 impl ModuleHandler for Module {
     async fn handle(&self, _: RequestCtx, body: Vec<u8>) -> HandlerOutcome {
         let request: Value = serde_json::from_slice(&body).unwrap_or_default();
+        if self.name == "mover"
+            && matches!(
+                request["method"].as_str(),
+                Some("restore.here" | "restore.here_since")
+            )
+        {
+            let detail = json!({"causes":[{"module":"mover", "code":"connect_first", "group":"connection"}]});
+            if let Some(sentence) = flag("sentence", "here", "reply-mover") {
+                let error =
+                    json!({"error":{"code":"connect_first", "sentence":sentence, "detail":detail}});
+                return HandlerOutcome::Response(error.to_string().into_bytes());
+            }
+            if let Some(message) = flag("sentence", "here", "route-mover") {
+                return HandlerOutcome::ErrorWithDetail {
+                    code: "connect_first".into(),
+                    message,
+                    detail,
+                };
+            }
+        }
         let reply = match self.name.as_str() {
             "engram" => self.backup(&request).await,
             "mover" if request["method"] == "restore.here" => Some(json!({"here_now": []})),

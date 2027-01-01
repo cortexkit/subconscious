@@ -6,10 +6,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const LIMIT: Duration = Duration::from_secs(5 * 60);
-
 pub(super) fn limit() -> Duration {
-    test_limit().unwrap_or(LIMIT)
+    test_limit().unwrap_or(subc_control::restore::RESTORE_START_LIMIT)
 }
 
 pub(super) fn command_limit() -> Duration {

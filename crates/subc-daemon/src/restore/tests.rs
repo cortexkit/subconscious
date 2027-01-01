@@ -96,7 +96,9 @@ impl Rig {
     fn begin(&mut self, run: &'static str, plan: &Plan) -> super::Result<()> {
         super::begin_folder(self.scratch.path())?;
         self.now += 1;
-        self.records.confirm(plan, run.into(), self.now, self.now)?;
+        let check_first = super::plan::check_first_parts(plan, &self.installed);
+        self.records
+            .confirm_with_checks(plan, &check_first, run.into(), self.now, self.now)?;
         self.run = run;
         self.drive();
         Ok(())
@@ -338,6 +340,147 @@ fn the_service_gives_every_step_in_order() {
     assert_eq!(rig.end(), RestoreOutcome::Done);
     assert_eq!(rig.started, names(&[]));
     assert!(rig.held().is_empty());
+}
+
+fn early(module: &'static str) -> Row {
+    (module, json!({"how": "command", "check_first": true}))
+}
+
+fn early_rig() -> Rig {
+    Rig::with(
+        &[copy("first"), early("second"), early("third")],
+        json!({"lost": {"machine_id": "old-machine", "name": "Fern Study",
+                "account_device": "b".repeat(64)},
+            "settings": {"plan_sha256": "c".repeat(64), "changes": 1}}),
+    )
+}
+
+#[test]
+fn check_first_asks_each_declared_part_before_other_downloads_and_checks_again_at_placement() {
+    let mut rig = early_rig();
+    rig.does_all(&[("first", Here), ("second", Here), ("third", Here)]);
+    rig.backup_ready();
+    rig.does_all(&[
+        (STEP_REMOVE_LOST, Place),
+        ("second", Prepare),
+        ("second", Check),
+        ("third", Prepare),
+        ("third", Check),
+        ("first", Prepare),
+        (STEP_SETTINGS, Place),
+        ("first", Check),
+        ("first", Place),
+        ("first", Start),
+        ("second", Check),
+        ("second", Place),
+        ("second", Start),
+        ("third", Check),
+        ("third", Place),
+        ("third", Start),
+    ]);
+    assert_eq!(rig.end(), RestoreOutcome::Done);
+}
+
+#[test]
+fn check_first_requires_a_signed_boolean_and_something_to_place() {
+    let early = early("early");
+    let signed = [
+        early.clone(),
+        ("string", json!({"how":"command", "check_first":"true"})),
+        ("empty", early.1.clone()),
+        copy("unsigned"),
+    ];
+    let mut plan = plan(&signed, json!({}));
+    plan.modules[2].entries.clear();
+    plan.modules[3]
+        .extra
+        .insert("check_first".into(), json!(true));
+    assert_eq!(
+        super::validate_plan(&plan, &released(&signed)).unwrap(),
+        names(&["early"])
+    );
+}
+
+#[test]
+fn check_first_refused_prepare_or_check_stops_without_changing_this_computer() {
+    for (phase, lost) in [(Prepare, "Fern Study"), (Check, "")] {
+        let rows = [copy("first"), early("second")];
+        let mut rig = Rig::with(
+            &rows,
+            json!({"lost": {"machine_id": "old-machine", "name": lost,
+                "account_device": "b".repeat(64)},
+            "settings": {"plan_sha256": "c".repeat(64), "changes": 1}}),
+        );
+        rig.installed.extend(released(&[copy("elsewhere")]));
+        rig.enabled.insert("elsewhere".into());
+        rig.does_all(&[("first", Here), ("second", Here)]);
+        rig.backup_ready();
+        rig.does(STEP_REMOVE_LOST, Place);
+        if phase == Check {
+            rig.does("second", Prepare);
+        }
+        let step = rig.step("second", phase);
+        rig.refuse(step.opening, "connect_first");
+        assert_eq!(rig.end(), RestoreOutcome::Stopped);
+        assert_eq!(rig.started, names(&["first", "second", "elsewhere"]));
+        assert!(rig.held().is_empty());
+        let status = rig.status();
+        assert!(status.lost_removed);
+        assert_eq!(status.causes[0].code, "connect_first");
+        let lost = if lost.is_empty() {
+            "The lost computer"
+        } else {
+            "‹Fern Study›"
+        };
+        assert_eq!(status.summary.unwrap(), format!("The restore stopped. Nothing on this computer changed. {lost} has left your account."));
+        let run = &rig.records.runs[RUN];
+        assert!(run.placed.is_empty() && !run.settings_applied);
+    }
+}
+
+#[test]
+fn check_first_defaults_when_reading_an_old_run_record() {
+    let rig = early_rig();
+    let mut wire = serde_json::to_value(&rig.records).unwrap();
+    for part in wire["runs"][RUN]["parts"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        part.as_object_mut().unwrap().remove("check_first");
+        part.as_object_mut().unwrap().remove("first_checked");
+    }
+    let mut rig = Rig {
+        records: serde_json::from_value(wire).unwrap(),
+        ..rig
+    };
+    rig.does_all(&[("first", Here), ("second", Here), ("third", Here)]);
+    rig.backup_ready();
+    rig.does_all(&[(STEP_REMOVE_LOST, Place), ("first", Prepare)]);
+}
+
+#[test]
+fn check_first_sanitizes_even_an_untrimmed_driver_report_before_storing_it() {
+    let mut rig = Rig::new(&[early("example")]);
+    rig.does("example", Here);
+    rig.backup_ready();
+    rig.does("example", Prepare);
+    let check = rig.step("example", Check);
+    let mut request = RestoreDoneRequest::new(RUN.into(), check.opening, refused("connect_first"));
+    request.sentence = Some(format!(
+        "\n ask\u{7}\u{202e}\r\n first {} ",
+        "x".repeat(10_000)
+    ));
+    rig.records.done(request.clone(), rig.now).unwrap();
+    rig.records.done(request, rig.now).unwrap();
+    assert_eq!(rig.end(), RestoreOutcome::Stopped);
+    let records: Records =
+        serde_json::from_slice(&serde_json::to_vec(&rig.records).unwrap()).unwrap();
+    let status = records.status(&Live::default()).unwrap();
+    let sentences = records.sentences(status.status.run.as_ref());
+    let expected = format!("ask first {}", "x".repeat(590));
+    assert_eq!(sentences.run.as_deref(), Some(expected.as_str()));
+    assert_eq!(sentences.modules["example"], expected);
 }
 
 #[test]
@@ -1284,6 +1427,62 @@ fn removal_participant_reads_only_the_removal_step_without_a_plan_row() {
 }
 
 #[test]
+fn restore_repairs_status_names_an_unanswered_start_only_while_open() {
+    let mut rig = Rig::new(&[copy("entorhinal")]);
+    rig.does("entorhinal", Here);
+    rig.backup_ready();
+    rig.does_all(&[
+        ("entorhinal", Prepare),
+        ("entorhinal", Check),
+        ("entorhinal", Place),
+    ]);
+    let open = rig.step("entorhinal", Start);
+    let live = Live {
+        waiting_for_start: Some((RUN.into(), open.opening)),
+        ..Live::default()
+    };
+    assert_eq!(
+        rig.records
+            .status(&live)
+            .unwrap()
+            .status
+            .run
+            .unwrap()
+            .summary
+            .as_deref(),
+        Some("Fonsos and Projects hasn't answered yet. CortexKit waits up to five minutes.")
+    );
+    // A notice about an earlier opening of a step says nothing about this one.
+    let earlier = Live {
+        waiting_for_start: Some((RUN.into(), open.opening - 1)),
+        ..Live::default()
+    };
+    let status = rig.records.status(&earlier).unwrap().status;
+    assert_eq!(status.run.unwrap().summary, None);
+    assert_eq!(
+        rig.records
+            .status(&Live::default())
+            .unwrap()
+            .status
+            .run
+            .unwrap()
+            .summary,
+        None
+    );
+    rig.close(open.opening, RestoreDoneResult::Done).unwrap();
+    assert_eq!(
+        rig.records
+            .status(&live)
+            .unwrap()
+            .status
+            .run
+            .unwrap()
+            .summary,
+        None
+    );
+}
+
+#[test]
 fn tasks_of_a_module_leave_with_its_data() {
     let mut rig = Rig::new(&[copy("example")]);
     let row = |id: &str, module: &str| {
@@ -1295,8 +1494,29 @@ fn tasks_of_a_module_leave_with_its_data() {
     rig.backup_ready();
     rig.does_all(&[("example", Prepare), ("example", Check), ("example", Place)]);
     let rows = vec![row("a", "example"), row("b", "ck")];
-    rig.records.add_todo(RUN.into(), rows).unwrap();
-    let stranger = rig.records.add_todo(RUN.into(), vec![row("c", "stranger")]);
+    rig.records
+        .add_todo(
+            RUN.into(),
+            rows,
+            BTreeMap::from([
+                ("a".into(), "Turn on\nthe extra setting.".into()),
+                ("b".into(), "Review the other setting.".into()),
+                ("unknown".into(), "This sentence has no row.".into()),
+            ]),
+        )
+        .unwrap();
+    let restored: super::Records =
+        serde_json::from_value(serde_json::to_value(&rig.records).unwrap()).unwrap();
+    assert_eq!(
+        restored.sentences(None).todo,
+        BTreeMap::from([
+            ("a".into(), "Turn on the extra setting.".into()),
+            ("b".into(), "Review the other setting.".into()),
+        ])
+    );
+    let stranger = rig
+        .records
+        .add_todo(RUN.into(), vec![row("c", "stranger")], BTreeMap::new());
     assert_eq!(stranger.unwrap_err().body().code, "invalid_todo");
     let open = rig.step("example", Start);
     rig.refuse(open.opening, "example_refused");
@@ -1304,6 +1524,10 @@ fn tasks_of_a_module_leave_with_its_data() {
     let left: Vec<_> = rig.records.todo.as_ref().unwrap().rows.iter().collect();
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].module, "ck");
+    assert_eq!(
+        rig.records.sentences(None).todo,
+        BTreeMap::from([("b".into(), "Review the other setting.".into())])
+    );
 }
 
 #[test]
@@ -1315,13 +1539,15 @@ fn a_new_restore_puts_the_earlier_to_do_list_away() {
             "group":"settings", "values":{}, "done":false}))
         .unwrap()
     };
-    rig.records.add_todo(RUN.into(), vec![row("old")]).unwrap();
+    rig.records
+        .add_todo(RUN.into(), vec![row("old")], BTreeMap::new())
+        .unwrap();
     rig.stop();
     rig.begin(LATER, &plan(&rows, json!({}))).unwrap();
     let shown = |rig: &Rig| rig.records.status(&Live::default()).unwrap().status.todo;
     assert_eq!(shown(&rig), None);
     rig.records
-        .add_todo(LATER.into(), vec![row("new")])
+        .add_todo(LATER.into(), vec![row("new")], BTreeMap::new())
         .unwrap();
     let todo = shown(&rig).unwrap();
     assert_eq!(todo.run, LATER);
@@ -1343,7 +1569,9 @@ fn a_module_marks_only_its_own_rows() {
         row("2", "example", "look_through"),
         row("3", "other", "switch_on"),
     ];
-    rig.records.add_todo(RUN.into(), list).unwrap();
+    rig.records
+        .add_todo(RUN.into(), list, BTreeMap::new())
+        .unwrap();
     rig.records
         .mark_own_todo("example", RUN, "switch_on", true)
         .unwrap();
@@ -1379,6 +1607,71 @@ fn facts_for_presentation(plan: &Plan) -> super::seen::Facts {
             plan.joined,
         ),
     }
+}
+
+#[test]
+fn restore_question_and_review_count_distinct_ids_and_keep_unnamed_remainders() {
+    let rows = [
+        (
+            "example",
+            json!({"how": "copy", "lost_here": [
+            {"what":"fonsos", "ids":["otter"], "names":["Otter"]}]}),
+        ),
+        (
+            "entorhinal",
+            json!({"how": "command", "lost_here": [
+                {"what":"fonsos", "ids":["otter", "owl"], "names":["Otter", "Owl"]}]}),
+        ),
+        (
+            "prefrontal",
+            json!({"how": "running", "lost_here": [
+            {"what":"fonsos", "ids":["otter", "puffin"], "names":["Otter", "Puffin"]},
+            {"what":"profiles", "ids":["otter"]}]}),
+        ),
+    ];
+    let mut plan = plan(&rows, json!({}));
+    let facts = facts_for_presentation(&plan);
+    let question = super::question(&plan, &facts, None);
+    assert!(
+        question.contains("This is deleted here: 3 Fonsos, 1 profile."),
+        "{question}"
+    );
+    let sections = super::review_sections(&plan, &facts);
+    let shown: Vec<_> = sections
+        .last()
+        .unwrap()
+        .entries
+        .iter()
+        .map(|entry| (entry.label.as_str(), entry.detail.as_deref().unwrap()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (
+                "Otter",
+                "Fonso, example, Fonsos and Projects and Agent Coordination"
+            ),
+            ("Owl", "Fonso, Fonsos and Projects"),
+            ("Puffin", "Fonso, Agent Coordination"),
+            ("otter", "profile, Agent Coordination"),
+        ]
+    );
+    let ids = (0..202).map(|i| format!("profile_{i:03}")).collect();
+    plan.modules[1]
+        .lost_here
+        .push(subc_control::restore::plan::LostHere::from_all("profiles", ids, None).unwrap());
+    let question = super::question(&plan, &facts, None);
+    assert!(
+        question.contains("This is deleted here: 3 Fonsos, 203 profiles."),
+        "{question}"
+    );
+    assert!(super::review_sections(&plan, &facts)
+        .last()
+        .unwrap()
+        .entries
+        .iter()
+        .any(|entry| entry.label == "2 profiles more"
+            && entry.detail.as_deref() == Some("Fonsos and Projects")));
 }
 
 #[test]

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.33
+
+- Add the requests and replies for accepting, starting and withdrawing a paired device’s update approval.
+
 ## 0.40.32
 
 - `ConfigLeftOut::value` (`LeftOutValue`): what the person's own settings file has in a line that this version of the module doesn't know, so that a module that renamed a setting can go on with the old name's value. Its `Debug` doesn't show the value.

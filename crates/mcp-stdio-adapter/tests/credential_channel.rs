@@ -20,6 +20,7 @@ use tokio::{
 
 const ADAPTER: &str = "mcp-stdio-adapter";
 const BUDGET: Duration = Duration::from_secs(15);
+const SECRET: &str = "schlüssel-token";
 
 struct Vault(Arc<Mutex<Vec<Principal>>>);
 
@@ -45,7 +46,10 @@ impl ModuleHandler for Vault {
             request,
             json!({"method":"credential.get","params":{"handle":"vault:test-token"}})
         );
-        HandlerOutcome::Response(serde_json::to_vec(&json!({"payload":"resolved-token"})).unwrap())
+        // The vault sends a secret as byte numbers, never as text.
+        let reply =
+            json!({"payload": SECRET.as_bytes(), "expires_at_ms": null, "record_version": 1});
+        HandlerOutcome::Response(serde_json::to_vec(&reply).unwrap())
     }
 }
 
@@ -164,10 +168,7 @@ async fn vault_consumer_succeeds_after_registration_channel_adoption() {
             .expect("adapter call succeeds"),
     )
     .unwrap();
-    assert_eq!(
-        reply["payload"]["environment"]["TOKEN"], "resolved-token",
-        "{reply}"
-    );
+    assert_eq!(reply["payload"]["environment"]["TOKEN"], SECRET, "{reply}");
     assert_eq!(
         *principals.lock().await,
         vec![Principal::Reserved {

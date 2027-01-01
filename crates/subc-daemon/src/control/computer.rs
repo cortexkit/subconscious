@@ -135,6 +135,9 @@ impl ControlHandler {
                 .and_then(|(_, hour)| hour.clone());
         }
         let status = updates.status;
+        let mut update_from_here = self.update_from_here(&status);
+        let (accepted, issued_at_ms) = self.kept_update(&status).unzip();
+        update_from_here.accepted = accepted;
         let snapshot = ComputerSnapshot {
             schema: SCHEMA.into(),
             read_at_ms: crate::clock::wall_now_ms(),
@@ -155,13 +158,20 @@ impl ControlHandler {
             },
             parts,
             updates: project::updates(&status),
-            update_from_here: project::update_from_here(
-                &status,
-                self.active_daemon_settings()
-                    .is_some_and(|settings| settings.routine_actions == RoutineActions::Prompt),
-            ),
+            update_from_here,
         };
-        Ok(encode_snapshot(snapshot))
+        Ok(encode_snapshot(snapshot, issued_at_ms.as_deref()))
+    }
+
+    pub(super) fn update_from_here(
+        &self,
+        status: &subc_control::UpdatesStatus,
+    ) -> subc_control::computer::UpdateFromHere {
+        let asks = self.active_daemon_settings().is_some_and(|settings| {
+            settings.confirm_module_control || settings.routine_actions == RoutineActions::Prompt
+        }) || self.start_settings.get().privileged_operator_prompt
+            == PrivilegedOperatorPrompt::Enforce;
+        project::update_from_here(status, asks)
     }
 }
 
@@ -174,8 +184,16 @@ fn platform() -> String {
     format!("{}-{arch}", std::env::consts::OS)
 }
 
-fn encode_snapshot(snapshot: ComputerSnapshot) -> Option<Value> {
-    limit::fit(serde_json::to_value(snapshot).ok()?)
+/// `issued_at_ms` belongs to an accepted update. It's only on the wire, because
+/// other programs build the published [`AcceptedUpdate`] with a literal.
+///
+/// [`AcceptedUpdate`]: subc_control::computer::AcceptedUpdate
+fn encode_snapshot(snapshot: ComputerSnapshot, issued_at_ms: Option<&str>) -> Option<Value> {
+    let mut wire = serde_json::to_value(snapshot).ok()?;
+    if let Some(accepted) = wire.pointer_mut("/update_from_here/accepted") {
+        accepted["issued_at_ms"] = json!(issued_at_ms?);
+    }
+    limit::fit(wire)
 }
 
 fn event(snapshot: &Value) -> Value {

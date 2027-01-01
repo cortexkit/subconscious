@@ -936,6 +936,9 @@ impl ControlHandler {
             self.clone(),
         )));
         self.config_runtime = Some(runtime);
+        if let Ok(path) = self.consent_path() {
+            self.updates.use_consent_record(path);
+        }
         self
     }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.54
+
+- Connected Devices can send, start and withdraw signed update approvals over its module connection.
+
 ## 0.52.53
 
 - `computer_read()` reads a portable snapshot of this computer's parts, versions, health, resources and update status. `computer_watch()` follows complete snapshots, starting with the current one. Both are available for the owner's app connection and Connected Devices' module connection.

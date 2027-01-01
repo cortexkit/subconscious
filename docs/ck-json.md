@@ -2656,7 +2656,9 @@ versions that offer it.
 `ck restore --plan --backup <id> --stream` prints a `plan` event with the
 canonical `plan` object and `plan_sha256`, then an `ended` event with outcome
 `planned` and `changed: false`. A refusal has an `ended` event with causes
-instead of a plan. The preview does not open or confirm a restore. If the lost
+instead of a plan. When a part supplies a sentence for its refusal to describe
+what would be lost, this event also has its `code` and the cleaned `sentence`.
+The preview does not open or confirm a restore. If the lost
 computer is still in the account, the plan has its entry in `lost`, and only
 starting the restore is refused.
 

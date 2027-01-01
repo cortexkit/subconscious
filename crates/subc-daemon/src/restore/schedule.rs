@@ -169,6 +169,14 @@ impl Records {
     /// Close an opening. Repeating the last result changes nothing.
     pub(crate) fn done(&mut self, request: RestoreDoneRequest, now_ms: u64) -> Result<()> {
         let run = self.run_mut(&request.run)?;
+        let sentence = if matches!(request.result, RestoreDoneResult::Refused { .. }) {
+            request
+                .sentence
+                .as_deref()
+                .and_then(subc_control::restore::refusal_sentence)
+        } else {
+            None
+        };
         let Some(open) = run
             .open
             .as_ref()
@@ -176,7 +184,9 @@ impl Records {
         else {
             return match &run.closed {
                 Some((number, result))
-                    if *number == request.opening && *result == request.result =>
+                    if *number == request.opening
+                        && *result == request.result
+                        && run.closed_sentence == sentence =>
                 {
                     Ok(())
                 }
@@ -209,11 +219,12 @@ impl Records {
         }
         run.open = None;
         run.closed = Some((request.opening, request.result));
+        run.closed_sentence = sentence.clone();
         run.journal_rows = run.journal_rows.max(request.journal_rows);
         let undone = match (step, refused) {
             (None, None) => None,
             (None, Some((code, causes))) => {
-                run.refuse_run(&code, causes);
+                run.refuse_run(&code, causes, sentence);
                 None
             }
             (Some(step), None) => {
@@ -224,13 +235,19 @@ impl Records {
             }
             (Some(step), Some((code, causes))) => {
                 run.close(request.opening, &step, Some(&code));
-                run.refuse_step(&step, &code, causes);
+                run.refuse_step(&step, &code, causes, sentence);
                 None
             }
         };
         if let Some(todo) = self.todo.as_mut().filter(|todo| todo.run == request.run) {
             // Tasks of a module whose data has left again would be untrue.
-            todo.rows.retain(|row| Some(&row.module) != undone.as_ref());
+            todo.rows.retain(|row| {
+                let keep = Some(&row.module) != undone.as_ref();
+                if !keep {
+                    self.todo_sentences.remove(&row.id);
+                }
+                keep
+            });
         }
         if placed {
             // Only a completed placement makes the earlier undo incompatible.
@@ -448,6 +465,18 @@ impl Run {
         }
         let left_out = self.left_out(plan);
         let others = || rows().filter(|row| !left_out.contains(row.module.as_str()));
+        // A part whose answer can stop the run sees the backup before any other
+        // part is downloaded. Its regular check still waits until placement.
+        for row in others() {
+            let part = part(row);
+            if part.needs_first_check() && !row.entries.is_empty() {
+                return if part.prepared {
+                    Want::Step(&row.module, Phase::Check)
+                } else {
+                    with_backup(&row.module, Phase::Prepare)
+                };
+            }
+        }
         for row in others() {
             let part = part(row);
             if !row.entries.is_empty() && !part.prepared && !part.placed && !part.back {
@@ -555,6 +584,7 @@ impl Run {
         match step.phase {
             Phase::Here => part.here = true,
             Phase::Prepare => part.prepared = true,
+            Phase::Check if part.needs_first_check() => part.first_checked = true,
             Phase::Check => part.checked = true,
             Phase::Place => {
                 part.placed = self.placed.contains(module);
@@ -583,14 +613,20 @@ impl Run {
         None
     }
 
-    fn refuse_step(&mut self, step: &Step, code: &str, causes: Vec<Cause>) {
+    fn refuse_step(
+        &mut self,
+        step: &Step,
+        code: &str,
+        causes: Vec<Cause>,
+        sentence: Option<String>,
+    ) {
         let module = &step.module;
         if step.phase == Phase::Undo && self.stop_recovery.as_ref() == Some(module) {
             self.stop_recovery = None;
             self.rollback = None;
         }
         if !self.parts.contains_key(module) {
-            return self.refuse_run(code, causes);
+            return self.refuse_run(code, causes, sentence);
         }
         let taken_back =
             matches!(step.phase, Phase::Place | Phase::Start) && self.placed.contains(module);
@@ -605,17 +641,26 @@ impl Run {
         }
         // Nothing has been brought back by a refused `here`, and an undo that is
         // refused leaves its module's data where it is.
-        self.broken |= matches!(step.phase, Phase::Here | Phase::Undo)
-            || (step.phase == Phase::Prepare && BACKUP_GONE.contains(&code));
+        let part = &self.parts[module];
+        let ends_run = matches!(step.phase, Phase::Here | Phase::Undo)
+            || (step.phase == Phase::Prepare && BACKUP_GONE.contains(&code))
+            || (matches!(step.phase, Phase::Prepare | Phase::Check) && part.needs_first_check());
+        if ends_run {
+            self.refuse_run(code, causes.clone(), sentence.clone());
+        }
+        if let Some(part) = self.parts.get_mut(module) {
+            part.sentence = sentence;
+        }
         self.failed.insert(module.clone(), causes);
     }
 
-    fn refuse_run(&mut self, code: &str, causes: Vec<Cause>) {
+    fn refuse_run(&mut self, code: &str, causes: Vec<Cause>, sentence: Option<String>) {
         if self.stop_requested && code == STOPPED {
             return;
         }
         self.broken = true;
         self.causes = causes;
+        self.sentence = sentence;
     }
 
     /// Close what a driver left open when it ended.
@@ -640,6 +685,12 @@ impl Run {
                     .insert(step.module.clone(), vec![interrupted(&step.module)]);
             }
         }
+    }
+}
+
+impl super::record::Part {
+    fn needs_first_check(&self) -> bool {
+        self.check_first && !self.first_checked && !self.placed && !self.back
     }
 }
 

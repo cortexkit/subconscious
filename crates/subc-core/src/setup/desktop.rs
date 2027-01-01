@@ -493,12 +493,23 @@ impl Place {
         fetched: &FetchedCandidate,
         may_ask: bool,
         retry: bool,
+        stay: bool,
     ) -> Result<Self, String> {
         let staged = super::app_bundle::AppBundle::Desktop
             .containing_bundle(&fetched.candidate)
             .ok_or("the download did not contain Alfonso.app")?;
         bundle::check_layout(staged)?;
-        let placement = macos::destination(self, inventory, &mut source.runner, may_ask, retry)?;
+        let placement = if stay {
+            // An update started elsewhere replaces the copy already installed.
+            // Don't move it or record a declined administrator prompt.
+            macos::Placement {
+                place: self.clone(),
+                move_folder: false,
+                retire_home: false,
+            }
+        } else {
+            macos::destination(self, inventory, &mut source.runner, may_ask, retry)?
+        };
         let journal = transaction(inventory)?.journal();
         if placement.retire_home {
             // The old folder cannot be renamed on top of the one made by the
@@ -526,6 +537,7 @@ impl Place {
         fetched: &FetchedCandidate,
         _may_ask: bool,
         _retry: bool,
+        _stay: bool,
     ) -> Result<Self, String> {
         let app = &self.app;
         let adopts = files::digest(app)?.is_some() && !owns_binary(inventory, app);
@@ -842,7 +854,7 @@ pub(super) fn install(
         if let Some(lock) = lock {
             transaction(inventory)?.hold_app(lock);
         }
-        place = place.put(source, inventory, &fetched, may_ask, retry)?;
+        place = place.put(source, inventory, &fetched, may_ask, retry, false)?;
         record(&place, source, inventory, &fetched)?;
         placed = Some(fetched);
         kept = false;
@@ -946,10 +958,11 @@ pub(super) fn replace(
     inventory: &mut Inventory,
     fetched: &FetchedCandidate,
     may_ask: bool,
+    stay: bool,
 ) -> Result<(), String> {
     let platform = source.target();
     listed_program(source.loaded_index()?, platform)?;
-    let place = place.put(source, inventory, fetched, may_ask, false)?;
+    let place = place.put(source, inventory, fetched, may_ask, false, stay)?;
     #[cfg(feature = "test-support")]
     super::install_journal::crash_hook("app-swapped");
     record(&place, source, inventory, fetched)?;

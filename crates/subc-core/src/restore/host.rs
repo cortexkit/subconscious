@@ -362,6 +362,13 @@ fn route_refusal(module: &str, error: CallError) -> Refusal {
     };
     let refusal = match module {
         "engram" => backup::backup_refusal(code),
+        _ if matches!(&error, CallError::Module(_)) && code != "unknown_operation" => {
+            super::plan::here_refusal(module, Some(code)).with_part_sentence(
+                detail
+                    .and_then(|detail| detail["sentence"].as_str())
+                    .or_else(|| body.map(|body| body.message.as_str())),
+            )
+        }
         _ => here_unreadable(module),
     };
     refusal.with_causes_from(detail)
@@ -382,11 +389,20 @@ fn restore_keeps_a_routed_service_refusal_with_its_values() {
 }
 
 fn here_unreadable(module: &str) -> Refusal {
-    Refusal::new(
-        "here_unreadable",
-        "CortexKit could not check what would be lost on this computer. Nothing has changed.",
-    )
-    .in_module(module)
+    super::plan::here_refusal(module, None)
+}
+
+fn here_error(module: &str, error: &Value) -> Refusal {
+    let detail = error.get("detail");
+    super::plan::here_refusal(module, error["code"].as_str())
+        .with_causes_from(Some(error))
+        .with_causes_from(detail)
+        .with_part_sentence(
+            error["sentence"]
+                .as_str()
+                .or_else(|| detail.and_then(|detail| detail["sentence"].as_str()))
+                .or_else(|| error["message"].as_str()),
+        )
 }
 
 impl Host for Local {
@@ -414,10 +430,17 @@ impl Host for Local {
         if let Some(Some(query)) = query {
             let reply = self.call(module, query).await?;
             return match reply.get("error") {
-                Some(error) => Err(here_unreadable(module)
-                    .with_causes_from(Some(error))
-                    .with_causes_from(error.get("detail"))),
-                None => HereReply::from_value(reply).map_err(|_| here_unreadable(module)),
+                Some(error) => Err(here_error(module, error)),
+                None => {
+                    let inner = reply.get("result").unwrap_or(&reply);
+                    let sentence = inner["refused"]["sentence"].as_str().map(str::to_owned);
+                    let mut reply =
+                        HereReply::from_value(reply).map_err(|_| here_unreadable(module))?;
+                    if let Some(sentence) = sentence {
+                        reply.extra.insert("sentence".into(), sentence.into());
+                    }
+                    Ok(reply)
+                }
             };
         }
         if how == How::Copy {
@@ -444,6 +467,9 @@ impl Host for Local {
                 .and_then(|value| serde_json::from_value(value).ok())
                 .unwrap_or_default();
             let mut reply = HereReply::refused(answer.code, values);
+            reply
+                .extra
+                .insert("sentence".into(), answer.sentence.into());
             if let Some(causes) = answer.extra.get("causes") {
                 reply.extra.insert("causes".into(), causes.clone());
             }

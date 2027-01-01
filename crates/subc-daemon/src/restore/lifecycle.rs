@@ -86,6 +86,7 @@ impl Records {
         } else {
             run.broken = true;
             run.causes = vec![causes::new(causes::MODULE_NOT_STOPPED)];
+            run.sentence = None;
         }
         Ok(())
     }
@@ -212,8 +213,7 @@ impl Records {
             closed.counts &= closed.code.is_none();
         }
         run.broken = false;
-        run.failed.clear();
-        run.causes.clear();
+        run.clear_refusals();
         run.hold = Hold::Wanted;
         run.start_over();
         Ok(())
@@ -268,8 +268,7 @@ impl Records {
         run.hold = Hold::Stopping;
         run.rollback = None;
         run.broken = false;
-        run.failed.clear();
-        run.causes.clear();
+        run.clear_refusals();
         run.undoing = true;
         run.start_over();
         Ok(())
@@ -349,6 +348,7 @@ impl Records {
         if (run.stop_requested && run.stop_recovery.is_none()) || give_up {
             if give_up {
                 run.causes = vec![causes::new(causes::CONTINUE_NO_PROGRESS)];
+                run.sentence = None;
             }
             return Ok(Launch::Stopped(self.stop_now(&id, now_ms)?));
         }
@@ -426,7 +426,12 @@ impl Records {
         Ok(())
     }
 
-    pub(crate) fn add_todo(&mut self, id: String, rows: Vec<RestoreTodoRow>) -> Result<()> {
+    pub(crate) fn add_todo(
+        &mut self,
+        id: String,
+        rows: Vec<RestoreTodoRow>,
+        mut sentences: BTreeMap<String, String>,
+    ) -> Result<()> {
         let run = self.runs.get(&id).ok_or(UNKNOWN)?;
         let plan = run.plan()?;
         if !run.running()
@@ -449,12 +454,18 @@ impl Records {
         }
         if self.todo.as_ref().is_some_and(|todo| todo.run != id) {
             self.todo = None;
+            self.todo_sentences.clear();
         }
         let todo = self.todo.get_or_insert_with(|| RestoreTodoList {
             run: id,
             rows: Vec::new(),
         });
         for row in rows {
+            let sentence = sentences
+                .remove(&row.id)
+                .as_deref()
+                .and_then(subc_control::restore::refusal_sentence);
+            let row_id = row.id.clone();
             if let Some(existing) = todo.rows.iter().find(|prior| prior.id == row.id) {
                 if existing.module != row.module
                     || existing.code != row.code
@@ -468,6 +479,9 @@ impl Records {
                 }
             } else {
                 todo.rows.push(row);
+            }
+            if let Some(sentence) = sentence {
+                self.todo_sentences.insert(row_id, sentence);
             }
         }
         if todo.rows.len() > 128 {
@@ -516,6 +530,7 @@ impl Records {
     fn clear_todo(&mut self, id: &str) {
         if self.todo.as_ref().is_some_and(|list| list.run == id) {
             self.todo = None;
+            self.todo_sentences.clear();
         }
     }
 }
@@ -553,10 +568,18 @@ impl Run {
         self.launches_without_progress = 0;
     }
 
-    fn continue_undo(&mut self) {
-        self.broken = false;
+    fn clear_refusals(&mut self) {
         self.failed.clear();
         self.causes.clear();
+        self.sentence = None;
+        for part in self.parts.values_mut() {
+            part.sentence = None;
+        }
+    }
+
+    fn continue_undo(&mut self) {
+        self.broken = false;
+        self.clear_refusals();
         self.hold = Hold::Stopping;
         self.start_over();
     }

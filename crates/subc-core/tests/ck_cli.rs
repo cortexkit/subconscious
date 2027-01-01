@@ -11463,6 +11463,7 @@ fn isolate_ck_command(command: &mut Command) {
         .env("CK_PROFILE_PATH", home.join(".profile"))
         .env("CK_TEST_USER_PATH_FILE", home.join("user-path.json"))
         .env("CK_TEST_NO_DESKTOP_SESSION", "1")
+        .env("CK_TEST_NO_WAIT_LINES", "1")
         .env("CK_RELEASE_INDEX_URL", "http://127.0.0.1:0/index.json")
         .env("PATH", system_path_only());
 }

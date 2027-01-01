@@ -259,7 +259,7 @@ mod terminal {
         let sentence = nothing["sentence"].as_str().unwrap();
         assert!(stdout.contains("Your backup is back."));
         assert!(stdout.contains(sentence), "{stdout}");
-        assert!(stdout.contains("Open Backup and Restore to see what you still need to do."));
+        assert!(stdout.contains("What you still need to do:"), "{stdout}");
         assert!(!stdout.contains("Credential Vault is back."));
         let status = serde_json::to_value(rig.try_status().await.unwrap()).unwrap();
         assert_eq!(status["run"]["state"], "done");

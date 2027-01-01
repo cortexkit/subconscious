@@ -110,6 +110,11 @@ pub(super) fn update_from_here(status: &UpdatesStatus, asks_there: bool) -> Upda
                 "asks_there",
                 "The computer itself asks \"Verify it's you\" before an update. Start the update there.",
             ))
+        } else if report.extra.get("backup_fits").and_then(Value::as_bool) == Some(false) {
+            Some((
+                "no_room",
+                "There isn't enough room on the computer to back up before the update.",
+            ))
         } else {
             None
         }
@@ -175,6 +180,8 @@ pub(super) fn updates(status: &UpdatesStatus) -> Value {
                 "result",
                 "reason",
                 "plan_digest",
+                "by",
+                "issued_at_ms",
                 "started_at_ms",
                 "finished_at_ms",
                 "sentence",

@@ -37,6 +37,15 @@ pub(super) struct Source {
     pub newest: BackupHeader,
 }
 
+pub(super) fn display_name(name: &str) -> String {
+    let safe: String = name
+        .chars()
+        .filter(|ch| subc_protocol::manifest::is_display_safe_char(*ch))
+        .take(64)
+        .collect();
+    safe.trim().to_owned()
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub(super) struct BackupHeader {
     pub account_id: String,
@@ -120,6 +129,7 @@ pub(super) fn stale() -> Refusal {
 pub(super) fn backup_refusal(code: &str) -> Refusal {
     match code {
         code if recovery_key::needed(code) => recovery_key::needed_refusal(code),
+        "no_backup" => Refusal::new(code, "Your account has no cloud backup."),
         "unknown_operation" | "unknown_op" => Refusal::new(
             "update_first",
             "Backup and Restore on this computer is too old for this. Update CortexKit first.",
@@ -143,17 +153,85 @@ pub(super) async fn request<T: DeserializeOwned>(
     let reply = route
         .call("engram", json!({"method": op, "params": params}))
         .await?;
+    decode_reply(reply)
+}
+
+fn decode_reply<T: DeserializeOwned>(reply: Value) -> Result<T, Refusal> {
     if let Some(error) = reply.get("error") {
-        return Err(backup_refusal(
-            error
-                .get("code")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-        )
-        .with_causes_from(Some(error))
-        .with_causes_from(error.get("detail")));
+        return Err(request_refusal(error));
     }
     serde_json::from_value(reply.get("result").cloned().unwrap_or(reply)).map_err(|_| bad_reply())
+}
+
+fn request_refusal(error: &Value) -> Refusal {
+    let code = error["code"].as_str().unwrap_or_default();
+    backup_refusal(code)
+        .with_causes_from(Some(error))
+        .with_causes_from(error.get("detail"))
+}
+
+fn backup_intro(op: &str, error: &Value) -> Option<String> {
+    if op != "engram.restore_sources" || error["code"].as_str() != Some("needs_recovery_key") {
+        return None;
+    }
+    let backup = error["detail"]["backup"].as_object()?;
+    let started_by = backup
+        .get("startedBy")
+        .and_then(Value::as_str)
+        .map(display_name)
+        .filter(|name| !name.is_empty());
+    let since = backup
+        .get("sinceMs")
+        .and_then(Value::as_u64)
+        .and_then(super::cli::backup_day);
+    let first = "Your account has a cloud backup.";
+    Some(match (started_by, since) {
+        (Some(name), Some(day)) => format!("{first} {name} started it on {day}."),
+        (None, Some(day)) => format!("{first} It was started on {day}."),
+        (Some(name), None) => format!("{first} {name} started it."),
+        (None, None) => first.into(),
+    })
+}
+
+#[test]
+fn restore_repairs_ask_about_a_cloud_backup_only_when_confirmed() {
+    let cases: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/restore-before-key.json")).unwrap();
+    let intro = |error: &Value| backup_intro("engram.restore_sources", error);
+    let question = |key| recovery_key::account_question(intro(&cases[key]).as_deref()).join("\n");
+    let day = super::cli::backup_day(1798286400000).unwrap();
+    let new_question = "To see its backups, type the 24 words of your recovery key. They aren't shown while you type.";
+    assert_eq!(
+        question("both"),
+        format!(
+            "Your account has a cloud backup. Study Computer started it on {day}.\n{new_question}"
+        )
+    );
+    assert_eq!(
+        question("since_only"),
+        format!("Your account has a cloud backup. It was started on {day}.\n{new_question}")
+    );
+    assert_eq!(
+        question("empty"),
+        format!("Your account has a cloud backup.\n{new_question}")
+    );
+    assert_eq!(
+        question("without_detail"),
+        "Type the 24 words of your recovery key. They aren't shown while you type."
+    );
+    let dirty = format!("Study\u{001b} Computer{}", "x".repeat(80));
+    let only_name =
+        intro(&json!({"code":"needs_recovery_key","detail":{"backup":{"startedBy":dirty}}}));
+    assert_eq!(
+        only_name.unwrap(),
+        format!(
+            "Your account has a cloud backup. Study Computer{} started it.",
+            "x".repeat(50)
+        )
+    );
+    let none = request_refusal(&cases["no_backup"]);
+    assert_eq!(none.to_string(), "Your account has no cloud backup.");
+    assert!(!recovery_key::needed(&none.code));
 }
 
 async fn request_with_key<T: DeserializeOwned>(
@@ -162,16 +240,24 @@ async fn request_with_key<T: DeserializeOwned>(
     params: Value,
     recovery: Recovery<'_>,
 ) -> Result<T, Refusal> {
-    let first = request(route, op, params.clone()).await;
+    let reply = route
+        .call("engram", json!({"method": op, "params": &params}))
+        .await;
+    let intro = reply
+        .as_ref()
+        .ok()
+        .and_then(|reply| backup_intro(op, &reply["error"]));
+    let first = reply.and_then(decode_reply);
     match (first, recovery) {
         (Err(reason), Some((prompt, host)))
-            if recovery_key::needed(&reason.code)
-                || reason
-                    .causes
-                    .iter()
-                    .any(|cause| recovery_key::needed(&cause.code)) =>
+            if reason.code != "no_backup"
+                && (recovery_key::needed(&reason.code)
+                    || reason
+                        .causes
+                        .iter()
+                        .any(|cause| recovery_key::needed(&cause.code))) =>
         {
-            prompt.supply(host, reason).await?;
+            prompt.supply(host, reason, intro.as_deref()).await?;
             // Retry this page, not the pages that have already been read.
             request(route, op, params).await
         }
@@ -258,11 +344,19 @@ pub(super) async fn confirmed_inventory(
 ) -> Result<(Inventory, RestoreSourceReply), Refusal> {
     let read = || async {
         let inventory = inventory(host, source, recovery).await?;
-        let facts = host
+        let mut facts = host
             .client
             .restore_source(&RestoreSourceRequest::new(inventory.backup.clone()))
             .await
             .map_err(control::explain)?;
+        if let Some(lost) = facts
+            .lost
+            .as_mut()
+            .filter(|lost| lost.account_device.is_none())
+        {
+            // This labels the confirmed backup; the account list alone tells us what may leave.
+            lost.name = display_name(&source.name);
+        }
         Ok::<_, Refusal>((inventory, facts))
     };
     let first = match read().await {

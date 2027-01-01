@@ -295,6 +295,7 @@ struct Applying<'a> {
     /// The plan that the person approved in the app. The run asks nothing.
     approved: Option<&'a str>,
     look_before_vault: bool,
+    unattended: bool,
 }
 
 pub(super) async fn upgrade_command(
@@ -364,6 +365,7 @@ pub(super) async fn upgrade_command(
                     run: run.as_ref(),
                     approved: None,
                     look_before_vault,
+                    unattended: false,
                 };
                 apply(executable, subc, options, &mut report, applying).await
             }
@@ -1000,9 +1002,25 @@ async fn apply_command(
         run,
         approved,
         look_before_vault,
+        unattended,
     } = applying;
     let may_ask_for_app = approved.is_none() && std::io::IsTerminal::is_terminal(&std::io::stdin());
     let out = out(options);
+    if let Some(run) = run.filter(|_| unattended) {
+        refuse_unattended_policy(run, subc)?;
+        if setup::current_install()
+            .is_some_and(|root| !matches!(setup::unfinished(&root), Ok(None)))
+        {
+            return Err(end_unattended(
+                run,
+                "unfinished",
+                "An interrupted update or Setup has to be finished on the computer itself first.",
+            ));
+        }
+        if let Err(sentence) = subc_core::restore::refuse_program_change(subc, false).await {
+            return Err(end_unattended(run, "restore_running", &sentence));
+        }
+    }
     if let (Some(run), Some(approved)) = (run, approved) {
         // Nobody is there to enter the password.
         let (vault, origin) = while_planning(Some(run), vault_lock::look_with_causes(subc)).await?;
@@ -1349,6 +1367,9 @@ async fn apply_command(
     });
     if let Some(run) = run {
         run.check_stop().map_err(CkError::rejected)?;
+        if unattended {
+            refuse_unattended_policy(run, connection_path.as_deref())?;
+        }
     }
     // Then the service says which new programs it will start, before the first
     // module stops.
@@ -1620,6 +1641,27 @@ async fn apply_command(
             Err(CkError::rejected(said.unwrap_or(error)))
         }
     }
+}
+
+fn refuse_unattended_policy(run: &UpdateRun, connection: Option<&Path>) -> Result<(), CkError> {
+    use subc_core::setup::upgrade_preview::may_update_unattended;
+    match tokio::task::block_in_place(|| may_update_unattended(connection)) {
+        Some(true) => Ok(()),
+        Some(false) => Err(end_unattended(run, "asks_there", "The computer itself asks \"Verify it's you\" before an update. Start the update there.")),
+        None => Err(end_unattended(run, "not_checked_yet", "CortexKit couldn't read the safety settings on the computer. Try again there.")),
+    }
+}
+
+fn end_unattended(run: &UpdateRun, code: &str, sentence: &str) -> CkError {
+    let causes = subc_core::causes::one(
+        subc_core::causes::new(subc_core::causes::setup::NOT_APPROVED).with_started("no"),
+    );
+    run.error(code, sentence, false, None, &causes);
+    run.end(&update_run::Outcome::new(
+        2,
+        subc_control::UpdateRunResult::NothingChanged,
+    ));
+    CkError::RenderedExit { exit_code: 2 }
 }
 
 /// The last step of an update that went well: turn settings protection on, if

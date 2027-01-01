@@ -189,6 +189,104 @@ async fn an_undo_that_nobody_disturbs_says_how_it_went() {
     updated.is_undone().await;
 }
 
+fn last_app_record(root: &Path, other: bool, damaged: bool) {
+    let folder = root.join("updates");
+    fs::create_dir_all(&folder).unwrap();
+    let mut parts = vec![serde_json::json!({"component": "alfonso-desktop", "version": "0.7.0"})];
+    if other {
+        parts.push(serde_json::json!({"component": "account", "version": "1.0.0"}));
+    }
+    let mut lines = vec![
+        serde_json::json!({"type": "start", "at_ms": BEGAN + 2}),
+        serde_json::json!({"type": "plan", "parts": parts}),
+        serde_json::json!({"type": "part", "component": "alfonso-desktop", "state": "done"}),
+    ];
+    if other {
+        lines.push(serde_json::json!({"type": "part", "component": "account", "state": "done"}));
+    }
+    lines.push(serde_json::json!({"type": "end", "at_ms": BEGAN + 3,
+        "upgrade": {"result": "updated", "app": {"state": "placed", "version": "0.7.0"}}}));
+    let mut record = String::new();
+    for (index, mut line) in lines.into_iter().enumerate() {
+        line["schema"] = serde_json::json!("ck.setup.event/v1");
+        line["seq"] = serde_json::json!(index + 1);
+        record.push_str(&format!("{line}\n"));
+    }
+    if damaged {
+        record.insert_str(0, "not json\n");
+    }
+    fs::write(folder.join("20240101T000001Z-0001.jsonl"), record).unwrap();
+}
+
+async fn last_app_question(name: &str, other: bool, damaged: bool) -> String {
+    let updated = Updated::new(name).await;
+    last_app_record(&updated.root, other, damaged);
+    updated.service.let_the_stop_end();
+    let result = output(updated.undo(&[])).await;
+    assert_exit(&result, 0);
+    updated.is_undone().await;
+    text(&result.stderr).to_owned()
+}
+
+#[tokio::test]
+async fn last_app_alone_precedes_the_older_undo_question() {
+    let asked = last_app_question("last-app-alone", false, false).await;
+    assert!(asked.contains("Alfonso 0.7.0 stays. This takes back the update before it:\nUndo \"Added a companion\""), "{asked}");
+}
+
+#[tokio::test]
+async fn last_app_with_another_part_does_not_precede_the_question() {
+    let only = last_app_question("last-app-control-mixed", false, false).await;
+    assert!(only.contains("Alfonso 0.7.0 stays."), "{only}");
+    let mixed = last_app_question("last-app-mixed", true, false).await;
+    assert!(!mixed.contains("Alfonso 0.7.0 stays."), "{mixed}");
+}
+
+/// The update that is taken back is the newest one, so there is nothing to explain.
+#[tokio::test]
+async fn last_app_updated_before_the_undone_update_does_not_precede_the_question() {
+    let updated = Updated::new("last-app-earlier").await;
+    last_app_record(&updated.root, false, false);
+    let record = updated.root.join("updates/20240101T000001Z-0001.jsonl");
+    let lines = fs::read_to_string(&record).unwrap();
+    for (later, earlier) in [(BEGAN + 2, BEGAN - 3), (BEGAN + 3, BEGAN - 2)] {
+        assert!(lines.contains(&later.to_string()));
+        let text = fs::read_to_string(&record).unwrap();
+        fs::write(
+            &record,
+            text.replace(&later.to_string(), &earlier.to_string()),
+        )
+        .unwrap();
+    }
+    updated.service.let_the_stop_end();
+    let result = output(updated.undo(&[])).await;
+    assert_exit(&result, 0);
+    let asked = text(&result.stderr);
+    assert!(!asked.contains("Alfonso 0.7.0 stays."), "{asked}");
+}
+
+#[tokio::test]
+async fn last_app_alone_without_an_older_update_is_explained() {
+    let updated = Updated::new("last-app-no-older").await;
+    fs::remove_dir_all(updated.root.join("windows").join(ID)).unwrap();
+    last_app_record(&updated.root, false, false);
+    let answer = output(updated.undo(&[])).await;
+    assert_exit(&answer, 2);
+    let said = text(&answer.stderr);
+    assert!(said.contains("Your last update changed only Alfonso (0.7.0). An undo doesn't change Alfonso.\nNo open update."), "{said}");
+    let json_answer = output(updated.undo(&["--json"])).await;
+    assert_exit(&json_answer, 2);
+    assert_eq!(json(&json_answer)["error"]["message"], "No open update.");
+}
+
+#[tokio::test]
+async fn last_app_damaged_record_does_not_precede_the_question() {
+    let intact = last_app_question("last-app-control-damaged", false, false).await;
+    assert!(intact.contains("Alfonso 0.7.0 stays."), "{intact}");
+    let damaged = last_app_question("last-app-damaged", false, true).await;
+    assert!(!damaged.contains("Alfonso 0.7.0 stays."), "{damaged}");
+}
+
 /// The program is gone when the second process should start.
 #[tokio::test]
 async fn an_undo_whose_second_process_cannot_start_changes_nothing() {
@@ -196,7 +294,14 @@ async fn an_undo_whose_second_process_cannot_start_changes_nothing() {
     let service = &updated.service;
     service.let_the_stop_end();
     let ck = service.folder.join("ck");
-    fs::copy(env!("CARGO_BIN_EXE_ck-under-test"), &ck).unwrap();
+    // `cp` writes it, not this process: a child of another test could hold the
+    // copy open for writing, and Linux then refuses to start it.
+    let copied = std::process::Command::new("cp")
+        .arg(env!("CARGO_BIN_EXE_ck-under-test"))
+        .arg(&ck)
+        .status()
+        .unwrap();
+    assert!(copied.success());
     // The stand-in for systemd takes it away before the question.
     fs::write(service.folder.join("remove"), ck.to_str().unwrap()).unwrap();
     let refused = output(updated.undo_with(&ck, &[])).await;

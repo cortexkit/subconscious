@@ -2083,7 +2083,7 @@ fn config_admission_program_change_is_approved_launch_only_then_rereviewed_by_th
     assert!(prepared.review_modules.contains("a"));
     assert!(prepared.rereview_modules.contains("a"));
     let before = {
-        let gate = owner.lock().unwrap();
+        let mut gate = owner.lock().unwrap();
         crate::config_gate::reviewed_build::recorded(gate.store.body().unwrap()).unwrap()
     };
     let plan = owner.finish_plan(prepared, daemon_review).unwrap();

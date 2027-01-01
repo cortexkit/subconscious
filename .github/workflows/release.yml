@@ -38,7 +38,7 @@ env:
   # PIN: the cortexkit/commons commit whose shared step writes and checks the
   # THIRD-PARTY-NOTICES.md in every archive. This is the only place that names it.
   # It must be a reviewed commit that is public, or every release job stops here.
-  NOTICES_STEP_COMMIT: f5cf3d994733f2c5c22744f3824184742fe48f63
+  NOTICES_STEP_COMMIT: 19fee31f8bf3f76d205ac1f5b4c90fcfb160cf14
 
 jobs:
   # A tag names a release only when its `<name>` is not a test-vector folder.
@@ -313,13 +313,16 @@ jobs:
           persist-credentials: false
 
       - name: Generate the third-party notices of every archive
+        id: notices
         run: python scripts/release/third_party_notices.py generate linux ${{ matrix.arch }} target/${{ matrix.target }}/release/notices
 
       - name: Package convention-named archives and digest sidecars
         run: bash scripts/release/package-unix-archives.sh linux ${{ matrix.arch }} target/${{ matrix.target }}/release dist
 
       - name: Check the third-party notices inside every finished archive
-        run: python scripts/release/third_party_notices.py check linux ${{ matrix.arch }} dist
+        env:
+          NOTICES_SUMS: ${{ steps.notices.outputs.sums }}
+        run: python scripts/release/third_party_notices.py check linux ${{ matrix.arch }} dist --finished target/${{ matrix.target }}/release/notices
 
       # The pages and cause lists are the same on every platform.
       - name: Add module pages, cause lists, and digest sidecars
@@ -583,6 +586,7 @@ jobs:
           persist-credentials: false
 
       - name: Generate the third-party notices of every archive
+        id: notices
         shell: bash
         run: python scripts/release/third_party_notices.py generate windows ${{ matrix.arch }} ${{ matrix.source }}/notices
 
@@ -597,8 +601,10 @@ jobs:
           ./scripts/release/package-windows-archives.ps1 -SourceDirectory ${{ matrix.source }} -DistDirectory dist -Arch ${{ matrix.arch }}
 
       - name: Check the third-party notices inside every finished archive
+        env:
+          NOTICES_SUMS: ${{ steps.notices.outputs.sums }}
         shell: bash
-        run: python scripts/release/third_party_notices.py check windows ${{ matrix.arch }} dist
+        run: python scripts/release/third_party_notices.py check windows ${{ matrix.arch }} dist --finished ${{ matrix.source }}/notices
 
       - name: Upload candidate archives and digests
         if: inputs.candidate
@@ -768,6 +774,7 @@ jobs:
 
       # Before signing: the apps carry this file, so their signatures must cover it.
       - name: Generate the third-party notices of every archive
+        id: notices
         run: python scripts/release/third_party_notices.py generate darwin ${{ matrix.arch }} target/release/notices
 
       - uses: oven-sh/setup-bun@v2
@@ -874,7 +881,9 @@ jobs:
           fi
 
       - name: Check the third-party notices inside every finished archive
-        run: python scripts/release/third_party_notices.py check darwin ${{ matrix.arch }} dist
+        env:
+          NOTICES_SUMS: ${{ steps.notices.outputs.sums }}
+        run: python scripts/release/third_party_notices.py check darwin ${{ matrix.arch }} dist --finished target/release/notices
 
       - name: Upload candidate archives and digests
         if: inputs.candidate

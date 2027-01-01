@@ -5,8 +5,13 @@
     third_party_notices.py check    <darwin|linux|windows> <arm64|x64> <archive dir>
 
 `generate` writes <output dir>/<archive>/THIRD-PARTY-NOTICES.md for each archive of
-the platform. The packaging scripts put that file in the archive. `check` builds the
-same text again and compares it with the copy inside every finished ZIP.
+the platform. The packaging scripts put that file in the archive. `check` compares the
+copy inside every finished ZIP with that text.
+
+To build the texts takes minutes. So `check --finished <output dir>` takes the files that
+`generate` wrote earlier in the same job. Their checksums must come with them in the
+environment variable NOTICES_SUMS, from the `sums` output of that step, so that a folder
+left over from another build can't pass. Without --finished, `check` builds them again.
 
 The text comes from the shared notices step in the cortexkit/commons repository.
 release.yml checks that repository out at a pinned commit; --step names its
@@ -18,7 +23,9 @@ Needs Python 3.11 or newer, because the shared step does.
 """
 
 import argparse
+import hashlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -122,7 +129,16 @@ def main(argv=None):
     parser.add_argument("directory", type=Path)
     parser.add_argument("--step", type=Path, default=DEFAULT_STEP)
     parser.add_argument("--only", action="append", choices=tuple(ARCHIVES))
+    parser.add_argument("--finished", type=Path, metavar="OUTPUT_DIR")
     options = parser.parse_args(argv)
+    sums = {}
+    if options.finished:
+        if options.mode != "check":
+            parser.error("--finished is for check")
+        try:
+            sums = json.loads(os.environ.get("NOTICES_SUMS", ""))
+        except ValueError:
+            parser.error("--finished needs NOTICES_SUMS, the sums output of the generate step")
     system, arch = options.system, options.arch
     if (system, arch) not in TARGETS:
         parser.error(f"there is no {system}-{arch} release")
@@ -153,15 +169,27 @@ def main(argv=None):
                 failures[name] = f"missing archive: {archive}"
                 continue
             arguments += ["--archive", str(archive)]
+            if options.finished:
+                if name not in sums:
+                    failures[name] = "NOTICES_SUMS doesn't name it"
+                    continue
+                finished = options.finished.resolve() / name / NOTICE_NAME
+                arguments += ["--notices", str(finished), "--notices-sha256", sums[name]]
         error = run_step(options.step.resolve(), arguments)
         if error:
             failures[name] = error
+        elif options.mode == "generate":
+            written = (directory / name / NOTICE_NAME).read_bytes()
+            sums[name] = hashlib.sha256(written).hexdigest()
 
     for name, reason in failures.items():
         print(f"third-party notices: {name}: {reason}", file=sys.stderr)
     if failures:
         print(f"third-party notices: {len(failures)} archive(s) refused", file=sys.stderr)
         return 1
+    if options.mode == "generate" and os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as outputs:
+            outputs.write(f"sums={json.dumps(sums)}\n")
     print(f"third-party notices: {options.mode} passed for {len(names)} archive(s)")
     return 0
 

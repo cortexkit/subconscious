@@ -42,7 +42,7 @@ make here. Don't relabel a component to get past it.
   before packaging. For the two macOS apps this is before signing, so the signature
   covers the file.
 - `scripts/release/third_party_notices.py check` compares the file inside every finished
-  ZIP with freshly generated notices. Nothing is uploaded before it passes.
+  ZIP with the notices that the same job generated. Nothing is uploaded before it passes.
 - `scripts/release/check_nats_engine_licenses.py check` compares the Go modules in the
   finished `ck-nats-engine`, and their license files, with the lists here.
 - `scripts/gate.sh fast notices` finds most mistakes without network access: an archive

@@ -4,11 +4,14 @@
 import contextlib
 import importlib.util
 import io
+import json
+import os
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 # Loading the scripts must not leave a __pycache__ folder in the checkout.
 sys.dont_write_bytecode = True
@@ -191,6 +194,58 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("ck-bus: held back in licenses/release-holds.json: no license text", errors)
         self.assertIn("1 archive(s) refused", errors)
+
+    def test_a_check_takes_what_this_job_generated(self):
+        # Stands in for the shared step: writes a file, or passes on what it was asked to compare.
+        step = (
+            "import pathlib, sys\n"
+            "args = sys.argv[1:]\n"
+            "value = lambda name: args[args.index(name) + 1]\n"
+            "if args[0] == 'generate':\n"
+            "    path = pathlib.Path(value('--output'))\n"
+            "    path.parent.mkdir(parents=True)\n"
+            "    path.write_bytes(value('--program-name').encode())\n"
+            "else:\n"
+            "    with open(pathlib.Path(__file__).with_name('asked'), 'a') as asked:\n"
+            "        print(value('--notices'), value('--notices-sha256'), file=asked)\n"
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary).resolve()
+            (directory / "step.py").write_text(step, encoding="utf-8")
+            made, dist, outputs = directory / "made", directory / "dist", directory / "outputs"
+            dist.mkdir()
+            (dist / "ck-darwin-arm64.zip").write_bytes(b"")
+            step_and_only = ["--step", str(directory / "step.py"), "--only", "ck"]
+            errors = io.StringIO()
+            quiet = contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO())
+            with quiet[0], quiet[1]:
+                with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(outputs)}):
+                    generate = ["generate", "darwin", "arm64", str(made), *step_and_only]
+                    self.assertEqual(notices.main(generate), 0)
+                name, sums = outputs.read_text(encoding="utf-8").strip().split("=", 1)
+                self.assertEqual(name, "sums")
+                check = ["check", "darwin", "arm64", str(dist), *step_and_only, "--finished", str(made)]
+                with mock.patch.dict(os.environ, {"NOTICES_SUMS": sums}):
+                    self.assertEqual(notices.main(check), 0)
+                # Without the checksum from this job, a folder from another build could pass.
+                with mock.patch.dict(os.environ, {"NOTICES_SUMS": "{}"}):
+                    self.assertEqual(notices.main(check), 1)
+                with mock.patch.dict(os.environ, {"NOTICES_SUMS": ""}), self.assertRaises(SystemExit):
+                    notices.main(check)
+            self.assertIn("ck: NOTICES_SUMS doesn't name it", errors.getvalue())
+            asked = (directory / "asked").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(asked, [f"{made / 'ck' / notices.NOTICE_NAME} {json.loads(sums)['ck']}"])
+
+    def test_every_release_job_checks_what_it_generated(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        for system in notices.SYSTEMS:
+            line = lambda mode: next(
+                line.split() for line in workflow.splitlines()
+                if f"third_party_notices.py {mode} {system} " in line
+            )
+            made = " ".join(line("generate")).split("}} ", 1)[1]
+            self.assertTrue(" ".join(line("check")).endswith(f" --finished {made}"), system)
+        self.assertEqual(workflow.count("NOTICES_SUMS: ${{ steps.notices.outputs.sums }}"), 3)
 
 
 if __name__ == "__main__":

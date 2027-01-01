@@ -160,6 +160,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **Shutting the computer down while an answer is being written.** It goes on by itself only if CortexKit starts again within an hour. After that, send a message such as "go on".
 
+**"Stop everything" with a Fonso in Model Runner.** It stops the Fonso, but the workers, lookups and reviews that the Fonso started go on, and they can cost money. To stop them, too, press Stop on each worker. In OpenCode, Claude Code and Pi, "Stop everything" stops them all. The next version of Agent Coordination (0.1.23) repairs this.
+
 **An approval that a Claude Code chat waits for.** It ends after about 28 hours, and the chat goes on without it. In the other programs it waits.
 
 **Finding words in documents.** Fonsos read PDF, Word, Excel, PowerPoint, EPUB and email. In a project with Git, a search through a folder leaves documents out, and it doesn't always say so. If a Fonso finds nothing, tell it which kind to search, for example "search the PDFs in this folder". Claude Code, Codex and Cursor can read documents through the Agent Foundational Toolkit, but can't find words in them yet. Both come with its version 0.88.0.

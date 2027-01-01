@@ -124,6 +124,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A question about your main computer that you didn't ask for.** If a connected computer has a main computer of its own and yours has no Fonsos yet, Alfonso up to 0.6.0 can ask by itself on the page Computers: "Make … the hub for all your computers?" Press Cancel if you don't want that. Nothing changes then.
 
+**A new computer is connected, but your Fonsos and projects don't appear on it.** A new computer can read your shared list only once it has met every computer that wrote to it. So if you have two or more computers and one is switched off, switch it on once while the new one is on, too. `ck health` on the new one says until then that shared records aren't syncing. If you no longer have that computer, this can't be solved yet; your other computers aren't affected. We're working on it.
+
 **Joining two computers that were each used on their own.** From then on, the main computer's list of installed plugins, skills and personas counts for both, even when Alfonso says that nothing is deleted. Your Fonsos keep the persona that they have. A plugin that only the other computer had is gone, with its connection and your permissions for it. When you install it again on that computer, your sign-in is still there, and you choose again which Fonsos may use it. To hire new Fonsos with a persona that only the other computer had, install it again, too. With Agent Coordination 0.1.10 or older, such a Fonso became a Software Head: choose its persona again on its page.
 
 **Unpairing a phone.** The phone then says that it can't reach your computer. It doesn't say yet that you unpaired it. It has no access any more; to use it again, pair it anew.

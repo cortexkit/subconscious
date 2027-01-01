@@ -2,7 +2,7 @@
 
 ## 0.2.77
 
-- Built with cortexkit-doctor 0.7.10.
+- Built with cortexkit-doctor 0.7.11.
 
 ## 0.2.76
 

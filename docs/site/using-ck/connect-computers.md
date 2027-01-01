@@ -25,7 +25,7 @@ This prints one line per computer, with its name and its state, under the headin
 | `waiting for join confirmation` | A join is waiting for you to confirm it. |
 | `done` | The join or move finished. |
 | `offline` | The computer is offline. During a move, the line says `offline: finishes when it reconnects`. |
-| `hub link unknown` | CortexKit can't say whether the computer uses the hub. |
+| `can't tell which hub it uses` (before 0.25.79: `hub link unknown`) | That computer hasn't answered, or it has a message hub of its own. Run `ck hub status` there. |
 | `needs to be paired again` | The computer left your account and came back. The line names the command that pairs it again. |
 | `removed from your account, no access here` | The computer was removed from your account. |
 | `needs attention: fenced` | The computer is held back and needs attention before it can continue. |

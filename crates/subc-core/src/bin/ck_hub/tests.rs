@@ -1266,7 +1266,7 @@ async fn status_reads_as_before_without_a_reason_for_this_computer() {
     result.unwrap();
     assert_eq!(
         out,
-        "Computer | State\nDesk (this computer) | hub link unknown\nStudio | is the hub, offline\n"
+        "Computer | State\nDesk (this computer) | can't tell which hub it uses\nStudio | is the hub, offline\n"
     );
 
     let mut calls = Calls::default();
@@ -1300,7 +1300,7 @@ async fn status_reads_as_before_without_a_reason_for_this_computer() {
     result.unwrap();
     assert_eq!(
         out,
-        "Computer | State\nDesk (this computer) | is the hub\nStudio | hub link unknown\n"
+        "Computer | State\nDesk (this computer) | is the hub\nStudio | can't tell which hub it uses\n"
     );
 }
 

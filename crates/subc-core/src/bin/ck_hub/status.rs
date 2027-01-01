@@ -749,7 +749,7 @@ impl State {
             Self::WaitingForNewHub => "waiting for the new hub",
             Self::OnHub => "on the hub",
             Self::IsTheHub => "is the hub",
-            Self::Unknown => "hub link unknown",
+            Self::Unknown => "can't tell which hub it uses",
             Self::SendingData => "linked, sending its data",
             Self::JoinPending => "waiting for join confirmation",
             Self::Done => "done",

@@ -19,6 +19,9 @@ pub(in super::super) struct Account {
 #[derive(Deserialize, Serialize)]
 struct Computer {
     name: String,
+    /// Tells two computers with the same name apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fingerprint: Option<String>,
     connected: bool,
 }
 

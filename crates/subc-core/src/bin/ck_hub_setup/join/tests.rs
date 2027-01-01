@@ -653,8 +653,8 @@ async fn join_names_computers_with_the_same_name_by_their_fingerprint() {
     assert_eq!(
         flow.questions[0].choices[..2],
         [
-            "Build box (Linux) · 02d449a3…",
-            "Build box (Windows) · 84126d0d…"
+            "Build box (Linux) · 02d449a3",
+            "Build box (Windows) · 84126d0d"
         ]
     );
     let body = &flow.questions[1].body;
@@ -663,14 +663,14 @@ async fn join_names_computers_with_the_same_name_by_their_fingerprint() {
         "{}",
         body[0]
     );
-    assert!(body[1].starts_with("On Build box (84126d0d…), "));
+    assert!(body[1].starts_with("On Build box · 84126d0d, "));
     // This computer's own name is there only once.
     assert!(body[1].contains("`ck callosum pair --computer \"New Mac\"`"));
     assert_eq!(
         flow.notices,
-        ["Not paired with Build box (84126d0d…). Run `ck setup join` to try again."]
+        ["Not paired with Build box · 84126d0d. Run `ck setup join` to try again."]
     );
-    assert!(line.contains("pair with Build box (84126d0d…)"));
+    assert!(line.contains("pair with Build box · 84126d0d"));
     assert!(!line.contains(BOX), "{line}");
 
     // An old entry of this computer itself: the command names it by fingerprint.
@@ -687,10 +687,10 @@ async fn join_names_computers_with_the_same_name_by_their_fingerprint() {
     let line = join(&mut flow).await;
     assert_eq!(
         flow.questions[1].body,
-        ["Use New Mac (02d449a3…)'s message hub for this computer?"]
+        ["Use New Mac · 02d449a3's message hub for this computer?"]
     );
     assert!(
-        line.ends_with("This computer is on New Mac (02d449a3…)'s message hub."),
+        line.ends_with("This computer is on New Mac · 02d449a3's message hub."),
         "{line}"
     );
 }

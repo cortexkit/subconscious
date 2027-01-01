@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.25.79
+
+- `ck setup join --continue --json` passes on each computer's `fingerprint`, and its sentence about the message hub tells two computers with the same name apart.
+- Where `ck setup` tells two computers with the same name apart, it writes "Studio · 1a2b3c4d", as Alfonso and `ck account` do.
+
 ## 0.25.78
 
 - On a new Linux computer, Alfonso's setup window gets the word to show the code for adding the computer only after an administrator allowed "Verify it's you". It came before, and the page said at once that nobody had confirmed.

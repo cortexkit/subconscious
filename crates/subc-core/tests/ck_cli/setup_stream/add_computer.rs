@@ -629,6 +629,36 @@ async fn setup_join_keeps_the_retry_until_it_can_join_after_the_wait() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_join_tells_two_computers_with_one_name_apart() {
+    let fixture = JoinFixture::new("join-same-name").await;
+    *fixture.state.enrollment.lock().unwrap() = Some((1_700_000_000_123, "Studio"));
+    fixture.state.connected.store(true, Ordering::SeqCst);
+    fixture.membership(
+        json!([{"name":"Studio","fingerprint":PEER,"connected":true}]),
+        None,
+    );
+    assert_eq!(
+        fixture.run(None, 0).last().unwrap()["hub"]["state"],
+        "shared"
+    );
+    // Somebody presses "Continue" once more while the other computer is away.
+    fixture.membership(
+        json!([{"name":"Studio","fingerprint":PEER,"connected":false}]),
+        None,
+    );
+    let rows = fixture.run(Some("same-name"), 0);
+    let done = rows.last().unwrap();
+    assert_eq!(done["works_with"][0]["fingerprint"], PEER);
+    assert_eq!(
+        done["hub"]["sentence"],
+        format!(
+            "This computer already uses Studio · {}'s message hub.",
+            &PEER[..8]
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_join_discards_retries_that_must_not_run_again() {
     let fixture = JoinFixture::new("join-discard").await;
     let marker = fixture.marker();

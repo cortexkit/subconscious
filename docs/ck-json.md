@@ -1390,7 +1390,7 @@ and `event`. Ignore unknown events and members. The last line is `done` or
 |---|---|
 | `accepted` | The press counts. |
 | `working` | `sentence`: the message hub is being set up. This can take minutes. |
-| `done` | The account program's `account`, `account_name` (display name or null), `works_with` (an array of `{name, connected}`), and `waits_until_ms` (Unix time in milliseconds or null). `hub` has `state` and a `sentence` to show the person. |
+| `done` | The account program's `account`, `account_name` (display name or null), `works_with` (an array of `{name, connected}`, each with an optional `fingerprint` of 32 hexadecimal digits that tells two computers with the same name apart), and `waits_until_ms` (Unix time in milliseconds or null). `hub` has `state` and a `sentence` to show the person. |
 | `refused` | `code`, `message` and optional `causes`. Show the message and offer a retry. With `not_in_account`, return to the first page. With `account_update_required`, update CortexKit account before retrying. |
 
 | `hub.state` | Meaning |

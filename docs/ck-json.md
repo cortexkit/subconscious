@@ -1251,7 +1251,7 @@ older `ck` without the stream.
 | `prompt` | `sentence` announcing a system prompt. The person answers on the computer; no stream command can answer it. When one settings approval covers both Setup's changes and other waiting changes, `other_changes` is an additional array of display lines, one for each of those other changes. Show it with the announcement. |
 | `prompt_end` | The last announced prompt was answered or is gone. |
 | `secret_needed` | `id`, `kind` (`recovery_words`), `title`, `body` (an array of sentences) and `word_count` (24). |
-| `add_computer` | `way`: `code` to start `ck account login --pair --json --new`, or `sign_in` to offer account sign-in instead. Sent once in an applying install when the person chose to add this computer to their others and the Credential Vault, Connected Devices, and CortexKit account are ready. |
+| `add_computer` | `way`: `code` to start `ck account login --pair --json --new`, or `sign_in` to offer account sign-in instead. Sent once in an applying install when the person chose to add this computer to their others and the Credential Vault, Connected Devices, and CortexKit account are ready. Both ways ask the person to confirm on this computer, so on a Linux computer where nobody can confirm yet, the `operator_prompt` question comes first, and without an administrator's yes this event doesn't come. |
 | `notice` | `text`, a notice to keep visible. |
 | `summary_note` | `kind` and `text`, with optional `lines` (further sentences shown under that one note). Kinds are `safety_level` (the chosen level's result), `recovery_key` (continue in Sign-ins & keys in the app), `join_computers` (join the other computers in the app), or `text` (just show the sentence). A successful safety result, including one where the settings already matched, has the level's explanatory `lines`; a decline, timeout, unavailable result, or failure does not. On timeout, `text` says that nobody answered. Show unknown kinds as text. |
 | `nothing_changed` | Nothing was applied: the person declined the plan, left the checklist, or chose the installed set. |
@@ -1272,8 +1272,8 @@ though it is a command, not a running module.
 
 Setup does not start the account program for the application or wait for it.
 Released CortexKit account versions before 0.1.12 always give `way: "sign_in"`.
-If an `add_computer` event doesn't arrive, a required part wasn't ready or the
-person didn't choose to add this computer. The `join_computers` summary note
+If an `add_computer` event doesn't arrive, a required part wasn't ready, the
+person didn't choose to add this computer, or nobody can confirm on it yet. The `join_computers` summary note
 still comes when Setup offers to join. Skip it if the computer has already been
 added. The account program's code is never in the Setup stream.
 

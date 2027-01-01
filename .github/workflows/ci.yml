@@ -385,7 +385,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
-          components: clippy, rustfmt
+          components: clippy, rustfmt, rust-src
 
       - name: Install GTK for workspace builds
         if: ${{ runner.os == 'Linux' }}
@@ -427,6 +427,35 @@ jobs:
       - name: Check the license notices of release archives
         if: ${{ matrix.os == 'ubuntu' }}
         run: bash scripts/gate.sh fast notices
+
+      # A release writes these files after all its builds. A new crate without a license text, or a change of
+      # the shared step, has to show here instead.
+      - name: Name the pinned third-party notices step
+        if: ${{ matrix.os == 'ubuntu' }}
+        id: notices-step
+        run: |
+          commit=$(sed -n 's/^  NOTICES_STEP_COMMIT: \([0-9a-f]\{40\}\)$/\1/p' .github/workflows/release.yml)
+          [ -n "$commit" ] || { echo "release.yml doesn't pin the notices step"; exit 1; }
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch the pinned third-party notices step
+        if: ${{ matrix.os == 'ubuntu' }}
+        uses: actions/checkout@v5
+        with:
+          repository: cortexkit/commons
+          ref: ${{ steps.notices-step.outputs.commit }}
+          path: target/third-party-notices
+          sparse-checkout: .github/actions/third-party-notices
+          persist-credentials: false
+
+      - name: Write the third-party notices of every archive, as a release does
+        if: ${{ matrix.os == 'ubuntu' }}
+        run: |
+          # The step also reads the license files of the Zig that links a release.
+          zig=$(grep -o -m1 'ziglang==[0-9.]*' .github/workflows/release.yml)
+          python3 -m venv "$RUNNER_TEMP/notices"
+          "$RUNNER_TEMP/notices/bin/pip" install --quiet "$zig"
+          "$RUNNER_TEMP/notices/bin/python" scripts/release/third_party_notices.py generate linux x64 target/release-notices
 
       - name: Format check
         run: bash scripts/gate.sh fast fmt

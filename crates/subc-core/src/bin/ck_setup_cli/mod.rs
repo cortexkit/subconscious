@@ -1045,7 +1045,15 @@ async fn run_setup(
                         && questions.computers
                         && setup::joins_other_computers()
                         && !ck_hub_setup::has_joined_others(connection).await);
-                if additional && offer_add_computer(stream, program, connection).await {
+                if additional
+                    && operator_prompt::before_a_confirmation(
+                        session,
+                        &mut operator_prompt,
+                        may_ask && !json,
+                    )
+                    .await
+                    && offer_add_computer(stream, program, connection).await
+                {
                     computer = Some(setup::SetupComputer::Additional);
                 }
             }
@@ -1315,9 +1323,6 @@ async fn run_setup(
     let window_can_add = stream.is_some_and(|_| {
         federation && !request.uninstall && backend.add_computer_parts_installed()
     });
-    if let Some(stream) = stream.filter(|_| window_can_add && joining) {
-        offer_add_computer(stream, program, connection).await;
-    }
     let app_opening_hint = !request.uninstall
         && backend.app_placed()
         && !(stream.is_some() && backend.installed_app().is_some());
@@ -1343,13 +1348,21 @@ async fn run_setup(
                 computer = computer.or_else(|| ask_computer(session, may_ask && !joined));
             }
         }
-        if let Some(stream) = stream.filter(|_| window_can_add && !joining) {
+        if let Some(stream) = stream.filter(|_| window_can_add) {
             let additional = computer == Some(setup::SetupComputer::Additional)
                 || (computer.is_none()
                     && questions.computers
                     && setup::joins_other_computers()
                     && !ck_hub_setup::has_joined_others(connection).await);
-            if additional && offer_add_computer(stream, program, connection).await {
+            if additional
+                && operator_prompt::before_a_confirmation(
+                    session,
+                    &mut operator_prompt,
+                    may_ask && !json,
+                )
+                .await
+                && offer_add_computer(stream, program, connection).await
+            {
                 computer = Some(setup::SetupComputer::Additional);
             }
         }

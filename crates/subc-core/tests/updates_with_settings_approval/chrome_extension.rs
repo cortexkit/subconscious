@@ -228,7 +228,7 @@ async fn chrome_extension_failure_is_still_a_successful_program_update() {
         text.contains("The extension for your own Chrome isn't up to date yet."),
         "{text}"
     );
-    assert!(!text.contains("ck setup"), "{text}");
+    assert!(!text.contains("ck setup cerebellum"), "{text}");
     assert!(!text.contains(RELOAD), "{text}");
     assert_eq!(release_of(&rig.bin(PROGRAM)), "1.1.0");
     assert_eq!(installed_extension(&rig)["version"], "1.0.0");

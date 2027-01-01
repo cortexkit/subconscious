@@ -1632,7 +1632,7 @@ async fn mcp_reverse_elicitation_ttl_expires_one_pending_without_disturbing_anot
     let mut harness = ReverseHarness::start_with_module_env(
         "mcp-reverse-ttl",
         elicitation_capabilities(),
-        &[("SUBC_MCP_REVERSE_RELAY_TTL_MS", "300")],
+        &[("SUBC_MCP_REVERSE_RELAY_TTL_MS", "3000")],
     )
     .await;
     let route_channel = harness.provider.wait_bound().await;
@@ -1642,7 +1642,9 @@ async fn mcp_reverse_elicitation_ttl_expires_one_pending_without_disturbing_anot
         .send_reverse_request(route_channel, 2_001, elicitation_body("ttl-expired"))
         .await;
     harness.client_handler.wait_for_prompts(1).await;
-    sleep(Duration::from_millis(150)).await;
+    // The second question must still be waiting when the first one has run out, also on a
+    // busy computer.
+    sleep(Duration::from_millis(1_500)).await;
     harness
         .provider
         .send_reverse_request(route_channel, 2_002, elicitation_body("ttl-survivor"))

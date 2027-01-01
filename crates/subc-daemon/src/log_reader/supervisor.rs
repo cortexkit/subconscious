@@ -51,6 +51,7 @@ pub(crate) struct LogQuery {
     text: Option<String>,
     limit: usize,
     before: Option<Cursor>,
+    service_incarnation: Option<String>,
 }
 
 impl LogQuery {
@@ -78,7 +79,22 @@ impl LogQuery {
             text: options.text.map(|text| text.to_lowercase()),
             limit,
             before,
+            service_incarnation: None,
         })
+    }
+
+    pub(crate) fn for_service(mut self, incarnation: &str) -> Result<Self, PageError> {
+        // A new service can keep, truncate or replace the old service's files.
+        // Do not guess whether their old byte offsets still name the same lines.
+        if self
+            .before
+            .as_ref()
+            .is_some_and(|cursor| cursor.service_incarnation.as_deref() != Some(incarnation))
+        {
+            return Err(PageError::StaleCursor);
+        }
+        self.service_incarnation = Some(incarnation.to_owned());
+        Ok(self)
     }
 
     fn line(&self, mut entry: LogEntry) -> Option<SupervisorLogLine> {
@@ -150,6 +166,8 @@ impl Position {
 struct Cursor {
     module_id: String,
     position: Position,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    service_incarnation: Option<String>,
     /// Of the file of the position.
     mark: FileMark,
 }
@@ -177,10 +195,16 @@ impl Cursor {
         Ok(cursor)
     }
 
-    fn encode(module_id: &str, position: Position, mark: FileMark) -> String {
+    fn encode(
+        module_id: &str,
+        position: Position,
+        mark: FileMark,
+        incarnation: Option<&str>,
+    ) -> String {
         let cursor = Self {
             module_id: module_id.to_owned(),
             position,
+            service_incarnation: incarnation.map(str::to_owned),
             mark,
         };
         format!(
@@ -487,7 +511,7 @@ fn read_files(
             }
         }
     }
-    let page = page(module_id, newest, query.limit, marks);
+    let page = page(module_id, newest, query, marks);
     let follower = LogFollower::from_cursors(module_id, dirs, cursors).module_output_only();
     Ok((page, follower))
 }
@@ -495,7 +519,7 @@ fn read_files(
 fn page(
     module_id: &str,
     rows: BinaryHeap<Reverse<Kept>>,
-    limit: usize,
+    query: &LogQuery,
     mut marks: HashMap<usize, FileMark>,
 ) -> SupervisorLogPage {
     let mut lines = Vec::new();
@@ -506,7 +530,7 @@ fn page(
         let encoded = serde_json::to_vec(&kept.line)
             .expect("serialize log line")
             .len();
-        if lines.len() == limit || bytes + encoded + 1 > PAGE_BODY_BYTES {
+        if lines.len() == query.limit || bytes + encoded + 1 > PAGE_BODY_BYTES {
             has_older = true;
             break;
         }
@@ -518,7 +542,12 @@ fn page(
     SupervisorLogPage {
         lines,
         before: oldest.filter(|_| has_older).and_then(|(position, source)| {
-            Some(Cursor::encode(module_id, position, marks.remove(&source)?))
+            Some(Cursor::encode(
+                module_id,
+                position,
+                marks.remove(&source)?,
+                query.service_incarnation.as_deref(),
+            ))
         }),
     }
 }

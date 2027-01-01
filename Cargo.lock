@@ -634,7 +634,7 @@ dependencies = [
 
 [[package]]
 name = "ck-bus"
-version = "0.13.123"
+version = "0.13.124"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "ck-inspect"
-version = "0.5.39"
+version = "0.5.40"
 dependencies = [
  "async-trait",
  "ck-inspect",
@@ -727,7 +727,7 @@ dependencies = [
 
 [[package]]
 name = "ck-nats-server"
-version = "0.1.40"
+version = "0.1.41"
 dependencies = [
  "async-trait",
  "cortexkit-cli-output",
@@ -986,9 +986,9 @@ checksum = "1b3a29ed8ee311b6ca8cca4696c19a96ca6bcced035e1d61c920ab8005f41a5e"
 
 [[package]]
 name = "cortexkit-doctor"
-version = "0.7.8"
+version = "0.7.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "335f81e320547185cfd3c0a5d35c6ebbf37b3f5f3c122977594b5eb27b53af18"
+checksum = "133defac21592d01c516cdc014c652c8b93f4439d2abd591295cb33742b48694"
 dependencies = [
  "chrono",
  "cortexkit-causes",
@@ -1009,9 +1009,9 @@ dependencies = [
 
 [[package]]
 name = "cortexkit-doctor-conformance"
-version = "0.7.8"
+version = "0.7.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c710841d3247715be4329dfbce9263bfd5bc4869114cb42d95e38bfae9f59845"
+checksum = "dd7debc162953be441f1face03d5d157dbc4d6208a1f3769c4dd4e0fd5bbf503"
 dependencies = [
  "cortexkit-doctor",
  "rustix",
@@ -1633,7 +1633,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2053,7 +2053,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3752,7 +3752,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4238,7 +4238,7 @@ dependencies = [
 
 [[package]]
 name = "subc-client-rs"
-version = "0.52.52"
+version = "0.52.53"
 dependencies = [
  "async-trait",
  "cortexkit-paths",
@@ -4275,7 +4275,7 @@ dependencies = [
 
 [[package]]
 name = "subc-control"
-version = "0.52.42"
+version = "0.52.43"
 dependencies = [
  "serde",
  "serde_json",
@@ -4286,7 +4286,7 @@ dependencies = [
 
 [[package]]
 name = "subc-core"
-version = "0.25.79"
+version = "0.25.80"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4355,7 +4355,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.84.11"
+version = "0.84.12"
 dependencies = [
  "async-io",
  "async-trait",
@@ -4438,7 +4438,7 @@ dependencies = [
 
 [[package]]
 name = "subc-mcp"
-version = "0.2.76"
+version = "0.2.77"
 dependencies = [
  "async-trait",
  "cortexkit-cli-output",
@@ -4652,10 +4652,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

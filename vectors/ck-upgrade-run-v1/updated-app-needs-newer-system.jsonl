@@ -29,4 +29,4 @@
 {"can_stop":false,"component":"claustrum","schema":"ck.setup.event/v1","seq":29,"state":"done","text":"updated","type":"part"}
 {"can_stop":false,"causes":[{"code":"system_too_old","group":"update","module":"ck","values":{"system":"linux"}}],"component":"alfonso-desktop","reason":"app_needs_newer_system","schema":"ck.setup.event/v1","seq":30,"state":"skipped","text":"Alfonso 0.2.0 needs a newer Linux than this one (glibc 2.38 or newer, this computer has 2.35), so the Alfonso you have stays installed.","type":"part"}
 {"can_stop":false,"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":31,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
-{"at_ms":1797955200000,"can_stop":false,"exit_code":0,"schema":"ck.setup.event/v1","seq":32,"type":"end","upgrade":{"app":null,"result":"updated","undo":{"available_until_ms":1798041600000,"update_id":"20261222-160000-1a2b"}}}
+{"at_ms":1797955200000,"can_stop":false,"exit_code":0,"schema":"ck.setup.event/v1","seq":32,"type":"end","upgrade":{"app":null,"result":"updated","undo":{"available_until_ms":1798041600000,"update_id":"20261222-160000-1a2b"},"worse":[]}}

@@ -342,6 +342,42 @@ describe("reader skew", () => {
     expect(h.requests[2]!.header.ty).toBe(FrameType.Cancel);
   });
 
+  test("computer read and watch return portable snapshots and preserve a lag error", async () => {
+    const h = harness();
+    const samples = JSON.parse(readFileSync(new URL("../../../vectors/computer-read-v1/snapshots.json", import.meta.url), "utf8"));
+    const body = { ...samples.wire_read_reply, future: { kind: "new" } };
+    h.setHandler((frame) => h.reply(frame, body));
+    expect(await h.client.computerRead()).toEqual({ ...samples.healthy, future: { kind: "new" } });
+    expect(h.requests[0]!.header.channel).toBe(0);
+    expect(JSON.parse(new TextDecoder().decode(h.requests[0]!.body))).toEqual({ op: "computer.read" });
+
+    h.setHandler(() => {});
+    const snapshots: sdk.ComputerSnapshot[] = [];
+    const watch = h.client.computerWatch((status) => snapshots.push(status));
+    const request = h.requests[1]!;
+    expect(request.header.channel).toBe(0);
+    expect(request.header.flags & SUBSCRIPTION_FLAG).toBe(SUBSCRIPTION_FLAG);
+    expect(JSON.parse(new TextDecoder().decode(request.body))).toEqual({ op: "computer.watch" });
+    h.reply(request, { kind: "future_event" }, FrameType.StreamData);
+    for (const event of samples.wire_watch_events) h.reply(request, event, FrameType.StreamData);
+    expect(snapshots).toEqual([samples.healthy, samples.degraded_stopped_and_update_waiting, samples.update_running]);
+    const ended = watch.closed.catch((error: unknown) => error);
+    h.reply(request, { code: "computer_watch_lagged", message: "Subscribe again." }, FrameType.Error);
+    expect(await ended).toMatchObject({ code: "computer_watch_lagged" });
+  });
+
+  test("computer notes preserves its update row and passes through no_update", async () => {
+    const h = harness();
+    const samples = JSON.parse(readFileSync(new URL("../../../vectors/computer-read-v1/notes.json", import.meta.url), "utf8"));
+    h.setHandler((frame) => h.reply(frame, samples.cut_reply));
+    const { op: _op, ...expected } = samples.cut_reply;
+    expect(await h.client.computerNotes(samples.request.part)).toEqual(expected);
+    expect(h.requests[0]!.header.channel).toBe(0);
+    expect(JSON.parse(new TextDecoder().decode(h.requests[0]!.body))).toEqual(samples.request);
+    h.setHandler((frame) => h.reply(frame, samples.refusal, FrameType.Error));
+    expect(await rejectionOf(h.client.computerNotes("missing"))).toMatchObject({ code: "no_update" });
+  });
+
   test("approver list and decide use channel zero and preserve the wire lists", async () => {
     const h = harness();
     const fixture = (name: string) => JSON.parse(readFileSync(new URL(`../../../vectors/approver-list-v1/${name}.json`, import.meta.url), "utf8"));

@@ -179,6 +179,21 @@ Rules:
   subc-protocol ≥ 0.19 sends a HELLO that ck-subc < 0.17.20 refuses
   ("missing field `consumes`"), so placing such a module beside an old
   daemon fails at registration — a fact no release stated until now.
+- **`requires_parts`** names the oldest releases of other parts that this
+  release works with. Set it in `release-manifest.json` when a part starts
+  relying on something another part only provides from a particular version
+  onward (for example, `{"requires_parts": {"entorhinal": "0.1.189"}}`).
+  Use the component IDs from the release list and plain `MAJOR.MINOR.PATCH`
+  versions, optionally with a prerelease suffix such as `-alpha.10`.
+  Omit the field or use `{}` when there is no such floor. An unknown ID,
+  the part's own ID, `core` (use `requires_core` instead), or a malformed
+  value causes a `requires_parts_malformed` refusal. Core cannot declare a
+  part floor: the updater installs it first, so it must work with older parts.
+  The ingester checks the public and next lists separately. If a needed part
+  is missing or too old on that list, the ingester tries earlier releases or
+  keeps the previously listed release if it still fits. It rechecks the list
+  after each round of changes, so compatible releases can be listed together
+  even when they require each other. These floors are not in the signed list.
 - **`min_version`** is an optional signed SemVer floor for verifying an
   executable as release code, not a daemon compatibility requirement. The
   worker takes it only from the component's own `release-manifest.json`. A

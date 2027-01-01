@@ -585,6 +585,45 @@ fn doctor_module_prompt_uses_the_terminal_with_stdout_redirected() {
 }
 
 #[test]
+fn doctor_part_fix_shows_its_sentence_in_plain_output_and_the_report() {
+    for (outcome, prefix) in [("fixed", "Repaired. "), ("failed", "Could not repair. ")] {
+        let mut rig = Rig::new();
+        let sentence = format!("{prefix}{}.", "é".repeat(599 - prefix.len()));
+        let program = rig.program(
+            "safe",
+            json!({
+                "fix": outcome, "fix_sentence": sentence, "fix_progress": true, "wait_stage": "fix"
+            }),
+        );
+        let report = rig.root.join("fix.json");
+        let mut tty =
+            Tty::start(&rig.command(&["doctor", "--fix", "--report", report.to_str().unwrap()]));
+        tty.expect(FIX_PROMPT, 1);
+        tty.send("yes\n");
+        tty.expect("Checking the fixture. 3 of 5", 1);
+        fs::write(rig.stage(&program, "fix.release"), "").unwrap();
+        let (stdout, dialogue) = tty.finish(1);
+        assert!(
+            stdout.contains(&format!(
+                "Part fix module.failed [safe]: applied; {sentence}\n"
+            )),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("Checking the fixture."), "{stdout}");
+        #[cfg(unix)]
+        assert!(
+            dialogue.contains("Reading the fixture.\x1b[2KChecking the fixture. 3 of 5\x1b[2K"),
+            "{dialogue:?}"
+        );
+        #[cfg(windows)]
+        assert!(!dialogue.contains("Checking the fixture."), "{dialogue:?}");
+        let result = &document(&report)["fix"]["module_fixes"][0]["result"];
+        assert_eq!(result["outcome"], outcome);
+        assert_eq!(result["part_sentence"], sentence);
+    }
+}
+
+#[test]
 fn doctor_explains_a_fix_refused_for_lack_of_an_os_prompt() {
     let mut rig = Rig::new();
     rig.program("safe", json!({"fix": "no_presence_prompt"}));
@@ -1157,6 +1196,7 @@ fn doctor_issue_preview_reads_words_only_from_stdin() {
 #[test]
 fn doctor_issue_file_and_fallback_use_the_preview_and_hide_private_id() {
     const PRIVATE: &str = "person-doctor@example.invalid";
+    const FIX_SENTENCE: &str = "Repair failed. Two private threads still need attention.";
     for (auth, create, outcome) in [
         (
             0,
@@ -1167,7 +1207,14 @@ fn doctor_issue_file_and_fallback_use_the_preview_and_hide_private_id() {
         (0, 74, "url_printed"),
     ] {
         let mut rig = Rig::new();
-        rig.program(PRIVATE, json!({"private_ref": "private-branch-canary", "private_path": "/tmp/private-filename"}));
+        rig.program(PRIVATE, json!({"private_ref": "private-branch-canary", "private_path": "/tmp/private-filename", "fix": "failed", "fix_sentence": FIX_SENTENCE}));
+        if auth == 0 && create == 0 {
+            let mut tty = Tty::start(&rig.command(&["doctor", "--fix"]));
+            tty.expect(FIX_PROMPT, 1);
+            tty.send("yes\n");
+            let (stdout, _) = tty.finish(1);
+            assert!(stdout.contains(FIX_SENTENCE), "{stdout}");
+        }
         #[cfg(target_os = "linux")]
         rig.seed_install();
         let _daemon = WireDaemon::start(&rig, None, StartReply::Ack);
@@ -1209,7 +1256,8 @@ fn doctor_issue_file_and_fallback_use_the_preview_and_hide_private_id() {
         assert!(
             !preview.contains(PRIVATE)
                 && !preview.contains("private-branch-canary")
-                && !preview.contains("private-filename"),
+                && !preview.contains("private-filename")
+                && !preview.contains(FIX_SENTENCE),
             "{preview}"
         );
         terminal.send("Y\n");
@@ -1222,6 +1270,7 @@ fn doctor_issue_file_and_fallback_use_the_preview_and_hide_private_id() {
         let paths = report_paths(&stdout);
         assert_eq!(paths.len(), 1);
         let saved = fs::read_to_string(&paths[0]).unwrap();
+        assert!(!saved.contains(FIX_SENTENCE), "{saved}");
         #[cfg(unix)]
         assert_eq!(saved, preview);
         #[cfg(windows)]
@@ -3343,7 +3392,7 @@ fn doctor_warns_of_a_proxy_that_only_this_terminal_has() {
         .env("XDG_CONFIG_HOME", &settings)
         .env(PROXY.0, PROXY.1);
     let plain = text(&plain.output().unwrap().stdout).to_string();
-    assert!(plain.contains("CortexKit's parts go online without it.\n      Setup can save it for them, or you do it in Alfonso: Settings, CortexKit service.\n      Run: ck setup\n"), "{plain}");
+    assert!(plain.contains("CortexKit's parts go online without it.\n      Setup can save it for them.\n      Run: ck setup\n"), "{plain}");
     let warning = only_here(&[("ALL_PROXY", "http://me:tr0ub4dor@proxy.test:8080")]).unwrap();
     assert_eq!(warning["evidence"]["command"], Value::Null);
     assert!(warning["evidence"]["hint"]
@@ -3367,6 +3416,13 @@ fn doctor_warns_of_a_proxy_that_only_this_terminal_has() {
     let sign_in = r#"{"proxy": {"address": "http://me:tr0ub4dor@other.test:8080"}}"#;
     fs::write(&file, sign_in).unwrap();
     let unusable = finding("network.proxy_unusable", &[]).unwrap();
+    assert!(
+        unusable["evidence"]["hint"]
+            .as_str()
+            .unwrap()
+            .ends_with("Correct the proxy in the daemon.jsonc settings file."),
+        "{unusable}"
+    );
     let said = unusable["summary"].as_str().unwrap();
     assert!(said.ends_with("can't be used: /proxy/address must not have a name or password, because settings files don't keep secrets."), "{said}");
 }

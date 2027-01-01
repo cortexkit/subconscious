@@ -34,7 +34,7 @@ fn observed(components: &[Component], labels: &[&str]) -> UpgradeObserved {
 }
 
 fn sentence(group: &Group, module: &'static str, code: &str, when: When) -> String {
-    group.named(&(module, refused(code)), when).sentence
+    group.named(&(module, refused(code)), when, true).sentence
 }
 
 #[test]
@@ -57,6 +57,19 @@ fn a_person_reads_which_module_stays_why_and_what_to_do() {
         sentence(group, "magic-context", "later_code", When::Done),
         "Context and Memory Manager wasn't updated. The service says why."
     );
+}
+
+#[test]
+fn upgrade_without_alfonso_tells_which_release_to_try_next() {
+    let observed = observed(&[Component::Mc], &["ck-mc"]);
+    let plan = plan_upgrade(&observed);
+    for (code, expected) in [
+        (codes::NEEDS_APPROVAL, "Settings protection is on, and the new file isn't a CortexKit release this computer can check. Run ck upgrade again later."),
+        (codes::OLDER_VERSION, "Settings protection is on, and the new version is older than a version this computer already had. Update again when there is a newer one."),
+    ] {
+        let parts = review_refusals(&plan, &observed, vec![("magic-context".into(), refused(code))], false);
+        assert_eq!(parts[0].sentence, format!("Context and Memory Manager won't be updated. {expected}"));
+    }
 }
 
 /// The message bus server can't follow later without another update of the
@@ -125,7 +138,7 @@ fn a_module_that_the_service_doesnt_run_isnt_held_back() {
 fn upgrade_review_names_known_refusals_but_not_a_locally_missing_release_list() {
     let observed = observed(&[Component::Aft, Component::Mc], &["ck-aft", "ck-mc"]);
     let plan = plan_upgrade(&observed);
-    let preview = |refusals| review_refusals(&plan, &observed, refusals);
+    let preview = |refusals| review_refusals(&plan, &observed, refusals, true);
     let unavailable = ("aft".into(), refused(codes::RELEASE_LIST_MISSING));
     assert!(preview(vec![unavailable.clone()]).is_empty());
 

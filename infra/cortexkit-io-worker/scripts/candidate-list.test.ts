@@ -156,6 +156,37 @@ test("every refused component is named with the Worker's reason, and nothing is 
   assert.ok(!run.stderr.includes("component=aft"), run.stderr);
 });
 
+test("prints a satisfied part floor and keeps it out of the signed list", () => {
+  const entorhinal = {
+    folder: folder("needed-entorhinal", { "ck-entorhinal-linux-x64.zip": program("ck-entorhinal") }), tag: "v0.1.189",
+  };
+  const cerebellum = {
+    folder: folder("needs-entorhinal", { "ck-cerebellum-linux-x64.zip": program("ck-cerebellum") }, {
+      "release-manifest.json": '{"requires_parts":{"entorhinal":"0.1.189"}}',
+    }), tag: "v0.5.0",
+  };
+  const run = build("part-floor", { entorhinal, cerebellum });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /^cerebellum: .*requires_parts entorhinal 0\.1\.189$/m);
+  assert.doesNotMatch(readFileSync(join(run.output, "index.json"), "utf8"), /requires_parts/);
+  assertRefused(build("part-too-old", { entorhinal: { ...entorhinal, tag: "v0.1.188" }, cerebellum }),
+    "component=cerebellum code=requires_parts_above_index " +
+    "detail=release-manifest.json: needs entorhinal 0.1.189, index has 0.1.188");
+  assertRefused(build("part-missing", { cerebellum }),
+    "component=cerebellum code=requires_parts_above_index " +
+    "detail=release-manifest.json: needs entorhinal 0.1.189, index has missing");
+});
+
+test("reports a malformed part floor as the Worker does", () => {
+  const cerebellum = {
+    folder: folder("bad-part-floor", { "ck-cerebellum-linux-x64.zip": program("ck-cerebellum") }, {
+      "release-manifest.json": '{"requires_parts":["entorhinal"]}',
+    }), tag: "v0.5.0",
+  };
+  assertRefused(build("malformed-part-floor", { cerebellum }),
+    "component=cerebellum code=requires_parts_malformed detail=release-manifest.json");
+});
+
 test("what the Worker passes over without a refusal is an error too", () => {
   const run = build("passed-over", {
     core,

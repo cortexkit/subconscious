@@ -129,6 +129,7 @@ use server_describe::CAP_SESSION_ATTACH;
 mod stopped_reason;
 mod supervisor_logs;
 mod supervisor_operations;
+mod supervisor_snapshot;
 use supervisor_operations::launch_spec_agreement;
 #[cfg(test)]
 use supervisor_operations::reload_verdict;
@@ -202,6 +203,7 @@ mod usage;
 mod agent_commands;
 pub(crate) mod approver_ops;
 pub(crate) mod catalog;
+mod computer;
 mod machine;
 mod rescan_checked;
 mod restore;
@@ -280,17 +282,21 @@ pub struct ControlHandler {
     activity: Option<crate::activity::ActivityLedger>,
     activity_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
     log_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
+    service_log: Option<supervisor_logs::ServiceLog>,
     activity_reservations: activity_reservations::ActivityReservations,
     catalog_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
     pub(crate) updates: Arc<crate::updates::Updates>,
     pub(crate) key_list_source: Option<Arc<dyn crate::bootstrap::KeyListSource>>,
     updates_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
+    computer_watches: computer::Watches,
     config_settings_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
     scope_streams: Arc<Mutex<HashMap<(ConnectionId, u64), tokio::task::AbortHandle>>>,
     forwarding: Arc<ForwardingTable>,
     process_liveness: Option<Arc<dyn ModuleProcessLiveness>>,
     supervisor: SupervisorHandle,
     pub(crate) resource_tracker: Arc<crate::resource_totals::Tracker>,
+    pub(crate) release: Option<String>,
+    pub(crate) module_versions: Option<crate::module_versions::View>,
     agent_declarations: agent_commands::Queues,
     list_admission: Arc<tokio::sync::Semaphore>,
     subc_capabilities: Arc<[String]>,
@@ -530,11 +536,13 @@ impl ControlHandler {
             activity: None,
             activity_streams: Arc::new(Mutex::new(HashMap::new())),
             log_streams: Arc::new(Mutex::new(HashMap::new())),
+            service_log: None,
             activity_reservations: Default::default(),
             catalog_streams: Arc::new(Mutex::new(HashMap::new())),
             updates: crate::updates::Updates::new(None, None, crate::clock::wall_now_ms),
             key_list_source: None,
             updates_streams: Arc::default(),
+            computer_watches: computer::Watches::default(),
             config_settings_streams: Arc::new(Mutex::new(HashMap::new())),
             scope_streams: Arc::new(Mutex::new(HashMap::new())),
             forwarding,
@@ -667,6 +675,8 @@ impl ControlHandler {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             upgrade: None,
             daemon_provenance: DaemonProvenanceFacts::default(),
+            release: None,
+            module_versions: None,
             disk_status: None,
             #[cfg(test)]
             control_dispatch_delay: None,
@@ -1502,6 +1512,14 @@ impl ControlHandler {
                 }
                 if let Some(probe) = op.as_ref().filter(|probe| restore::is_op(&probe.op)) {
                     return Box::pin(self.handle_restore(ctx, frame, &probe.op)).await;
+                }
+                if let Some(probe) = op.as_ref().filter(|probe| {
+                    matches!(
+                        probe.op.as_str(),
+                        ops::COMPUTER_READ | ops::COMPUTER_WATCH | ops::COMPUTER_NOTES
+                    )
+                }) {
+                    return Box::pin(self.handle_computer(ctx, frame, &probe.op)).await;
                 }
                 if op.as_ref().is_some_and(|probe| {
                     advertised_ops::APPROVER_CLIENT_OPS.contains(&probe.op.as_str())

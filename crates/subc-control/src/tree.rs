@@ -105,6 +105,9 @@ pub struct DaemonResources {
     pub pid: u32,
     pub start_time_ms: u64,
     pub version: String,
+    /// The CortexKit release of the answering binary, distinct from the daemon library version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resources: Option<crate::ChildResourceUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -262,6 +265,7 @@ impl DaemonResources {
             pid,
             start_time_ms,
             version: version.into(),
+            release: None,
             measured_at_ms: None,
             resources: None,
             cpu_last_hour: None,
@@ -436,6 +440,7 @@ mod tests {
                 pid: 1,
                 start_time_ms: 1_700_000_000_000,
                 version: "1.0.0".into(),
+                release: None,
                 resources: None,
                 cpu_last_hour: Some(CpuLastHour {
                     cpu_ms: 5,

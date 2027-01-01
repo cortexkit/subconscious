@@ -815,3 +815,70 @@ async fn a_restore_watch_gives_each_status_and_keeps_the_reason_of_its_end() {
     assert_eq!(watch.next().await.unwrap_err().code(), Some("gone"));
     assert_eq!(watch.next().await.unwrap(), None);
 }
+
+#[tokio::test]
+async fn app_computer_read_and_watch_preserve_future_members_and_refusal_codes() {
+    let (consumer, mut rx) = fake_consumer();
+    let snapshot = json!({"schema":"ck.computer/v1","parts":[],"future":true});
+    let mut reply = snapshot.clone();
+    reply["op"] = "computer.read".into();
+    for (ty, response) in [
+        (FrameType::Response, reply),
+        (
+            FrameType::Error,
+            json!({"code":"unknown_control_op","message":"Old service."}),
+        ),
+    ] {
+        let caller = consumer.clone();
+        let call = tokio::spawn(async move { caller.computer_read().await });
+        let request = rx.recv().await.unwrap();
+        assert_eq!(request.frame.header.channel, 0);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&request.frame.body).unwrap(),
+            json!({"op":"computer.read"})
+        );
+        answer(&consumer, request, ty, response).await;
+        let result = call.await.unwrap();
+        if ty == FrameType::Response {
+            assert_eq!(result.unwrap(), snapshot);
+        } else {
+            assert_eq!(result.unwrap_err().code(), Some("unknown_control_op"));
+        }
+    }
+
+    let mut watch = consumer.computer_watch().await.unwrap();
+    let request = rx.recv().await.unwrap().frame;
+    assert!(request.header.flags.is_subscription());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&request.body).unwrap(),
+        json!({"op":"computer.watch"})
+    );
+    for (ty, body) in [
+        (FrameType::StreamData, json!({"kind":"future"})),
+        (
+            FrameType::StreamData,
+            json!({"kind":"status","status":snapshot}),
+        ),
+        (
+            FrameType::Error,
+            json!({"code":"computer_watch_lagged","message":"Subscribe again."}),
+        ),
+    ] {
+        let frame = Frame::build(
+            ty,
+            Flags::new(false, Priority::Passive, false),
+            0,
+            0,
+            request.header.corr,
+            serde_json::to_vec(&body).unwrap(),
+        )
+        .unwrap();
+        dispatch_frame(&consumer.shared, 1, frame).await;
+    }
+    assert_eq!(watch.next().await.unwrap(), Some(snapshot));
+    assert_eq!(
+        watch.next().await.unwrap_err().code(),
+        Some("computer_watch_lagged")
+    );
+    assert_eq!(watch.next().await.unwrap(), None);
+}

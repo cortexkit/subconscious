@@ -1,6 +1,11 @@
 use std::time::Duration;
-use std::{ffi::OsString, io::Write, sync::Arc};
+use std::{
+    ffi::OsString,
+    io::Write,
+    sync::{Arc, Mutex},
+};
 
+use cortexkit_doctor::runner::FixProgress;
 use serde::Serialize;
 use subc_core::doctor::{
     self, DoctorOptions, DoctorReport, DoctorRun, FixSkip, Interrupt, LogFallback, LogFallbackRead,
@@ -150,7 +155,15 @@ impl LogFallback for LocalLogs {
 
 #[derive(Default)]
 struct Terminal {
-    tty: Option<Tty>,
+    tty: Option<Arc<Tty>>,
+    show_fix_progress: bool,
+    fix_line: Mutex<Option<Arc<Mutex<FixLine>>>>,
+}
+
+#[derive(Default)]
+struct FixLine {
+    showing: bool,
+    finished: bool,
 }
 
 #[cfg(unix)]
@@ -167,11 +180,14 @@ struct Tty {
 }
 
 impl Terminal {
-    fn open(ckni: bool) -> Self {
+    fn open(ckni: bool, show_fix_progress: bool) -> Self {
         Self {
             tty: (!ckni && env::var_os("CK_RESCUE_SESSION").is_none())
                 .then(Tty::open)
-                .flatten(),
+                .flatten()
+                .map(Arc::new),
+            show_fix_progress,
+            ..Self::default()
         }
     }
 
@@ -315,6 +331,45 @@ impl Prompter for Terminal {
             let _ = io::stderr().write_all(line.as_bytes());
         }
     }
+
+    fn fix_progress(&self) -> Option<Box<dyn FnMut(FixProgress) + Send>> {
+        if !self.show_fix_progress {
+            return None;
+        }
+        let tty = self.tty.clone()?;
+        let line = Arc::new(Mutex::new(FixLine::default()));
+        *self.fix_line.lock().ok()? = Some(Arc::clone(&line));
+        Some(Box::new(move |step| {
+            let Ok(mut line) = line.lock() else { return };
+            if !line.finished {
+                let counts = step.counts().map(|(done, of)| format!("{done} of {of}"));
+                let text = if let Some(counts) = &counts {
+                    format!("{} {counts}", step.sentence())
+                } else {
+                    step.sentence().to_owned()
+                };
+                line.showing = true;
+                let _ = tty.write(&setup::presentation::waiting_line(
+                    &text,
+                    counts.as_deref(),
+                    false,
+                ));
+            }
+        }))
+    }
+
+    fn finish_fix_progress(&self) {
+        let line = self.fix_line.lock().ok().and_then(|mut slot| slot.take());
+        if let (Some(tty), Some(line)) = (&self.tty, line) {
+            if let Ok(mut line) = line.lock() {
+                // A progress callback may still be finishing after the part exits.
+                line.finished = true;
+                if line.showing {
+                    let _ = tty.write(&setup::presentation::waiting_line("", None, false));
+                }
+            }
+        }
+    }
 }
 
 // The test executable can substitute a local GitHub API and simulate failed
@@ -380,7 +435,7 @@ pub(super) async fn run(
         .as_deref()
         .map(ReportTarget::create)
         .transpose()?;
-    let terminal = Arc::new(Terminal::open(output.ckni));
+    let terminal = Arc::new(Terminal::open(output.ckni, !output.enabled));
     let interrupt = Arc::new(Interrupt::default());
     let (github_api, fail_secondary_event) = crate::doctor_cli::test_settings();
     interrupt::listen(
@@ -684,9 +739,18 @@ fn write_module_fix(out: &mut impl Write, fix: &ModuleFix) -> io::Result<()> {
         ModuleFixDecision::Declined => "declined",
         ModuleFixDecision::Skipped => "skipped",
     };
+    let part_sentence = fix
+        .result
+        .as_ref()
+        .and_then(|result| result.part_sentence.as_deref());
+    let label = if part_sentence.is_some() {
+        "Part"
+    } else {
+        "Module"
+    };
     write!(
         out,
-        "Module fix {} [{}]: {decision}",
+        "{label} fix {} [{}]: {decision}",
         fix.finding, fix.module
     )?;
     if let Some(reason) = fix.skip_reason {
@@ -709,7 +773,9 @@ fn write_module_fix(out: &mut impl Write, fix: &ModuleFix) -> io::Result<()> {
             write!(out, "; the answer must be typed in a console window")?;
         }
     }
-    if let Some(result) = &fix.result {
+    if let Some(sentence) = part_sentence {
+        write!(out, "; {sentence}")?;
+    } else if let Some(result) = &fix.result {
         let outcome = match result.outcome {
             ModuleFixOutcome::Fixed => "fixed",
             ModuleFixOutcome::Refused => "refused",

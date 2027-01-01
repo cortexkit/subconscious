@@ -14,6 +14,8 @@ mod waiting;
 pub use alfonso::alfonso_is_installed;
 pub(crate) use render::diagnostic;
 #[doc(hidden)]
+pub use render::waiting_line;
+#[doc(hidden)]
 pub use render::{ask_model_download, ask_paragraph_question, ask_password, command_block};
 #[doc(hidden)]
 pub use render::{model_download_progress_text, rough_size};
@@ -376,7 +378,7 @@ fn with_test_sink<T>(sink: PresentationSink, run: impl FnOnce() -> T) -> T {
 
 /// Hands the events of `run` to `listener`, on this thread only.
 #[cfg(test)]
-pub(super) fn with_test_listener<T>(listener: SetupEventSink, run: impl FnOnce() -> T) -> T {
+pub(crate) fn with_test_listener<T>(listener: SetupEventSink, run: impl FnOnce() -> T) -> T {
     with_test_sink(Arc::new(move |event, _, _| listener(event)), run)
 }
 

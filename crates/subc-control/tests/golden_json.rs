@@ -32,6 +32,28 @@ use subc_protocol::{
 };
 
 #[test]
+fn supervisor_list_versions_round_trip_and_are_omitted_when_unknown() {
+    let example: Value = serde_json::from_slice(include_bytes!(
+        "../../../vectors/supervisor-reads-v1/versions.json"
+    ))
+    .unwrap();
+    let body = &example["body"];
+    let response: ClientControlResponse = serde_json::from_value(body.clone()).unwrap();
+    let ClientControlResponse::SupervisorList {
+        modules, daemon, ..
+    } = &response
+    else {
+        panic!("expected a supervisor.list response");
+    };
+    assert_eq!(modules[0].version.as_deref(), Some("0.86.0"));
+    assert_eq!(modules[1].comes_with.as_deref(), Some("core"));
+    assert_eq!(modules[2].installed_version.as_deref(), Some("0.2.75"));
+    assert_eq!(modules[3].version, None);
+    assert_eq!(daemon.as_ref().unwrap().release.as_deref(), Some("0.25.79"));
+    assert_eq!(&serde_json::to_value(response).unwrap(), body);
+}
+
+#[test]
 fn module_name_icon_and_operation_metadata_match_golden_json_and_round_trip() {
     let mut entry = catalog_entry_without_operation_description();
     entry.module_id = "records-provider".to_string();

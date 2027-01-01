@@ -49,6 +49,9 @@ impl Out {
     }
 
     pub(super) fn line(self, line: impl std::fmt::Display) {
+        if self == Self::Terminal {
+            subc_core::setup::restart_wait::elapsed::heard();
+        }
         self.text(format_args!("{line}\n"));
     }
 

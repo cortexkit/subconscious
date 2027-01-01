@@ -257,8 +257,8 @@ async function runWorker(env: Env, github: FetchFn): Promise<IndexBundle> {
     put: async (key: string, value: unknown) => { remembered.set(key, value); },
   };
   for (let run = 1; ; run++) {
-    // Only the last run's refusals count. While the core waits for a later run,
-    // every component that requires a core is refused for the core's absence.
+    // Only the last run's refusals count. A dependency may still be waiting
+    // for a later run to verify its archives.
     await env.RELEASE_INDEX.delete(KV_REFUSALS);
     const log: string[] = [];
     const result = await withConsole((line) => log.push(line), () =>
@@ -269,7 +269,7 @@ async function runWorker(env: Env, github: FetchFn): Promise<IndexBundle> {
   }
   const bundle = await loadIndexBundle(env);
   if (!bundle.ok) throw new Failure(`the Worker's published list is ${bundle.reason}`);
-  return { body: bundle.body, sig: bundle.sig };
+  return bundle;
 }
 
 /** The Worker logs every refusal of every run; only the last run's are of interest here. */
@@ -319,12 +319,13 @@ function assetsOf(entry: ComponentEntry) {
   return Object.values(entry.assets).flatMap((programs) => Object.values(programs));
 }
 
-function printComponent(id: string, entry: ComponentEntry): void {
+function printComponent(id: string, entry: ComponentEntry, floors?: Readonly<Record<string, string>>): void {
   const systems = Object.entries(entry.assets).map(([system, programs]) => `${system} ${Object.keys(programs).length}`);
   const bytes = assetsOf(entry).reduce((sum, asset) => sum + asset.bytes, 0);
   const version = entry.version === null ? `train ${entry.train}` : `version ${entry.version}`;
+  const needs = Object.entries(floors ?? {}).map(([part, floor]) => `${part} ${floor}`).join(", ");
   console.log(`${id}: ${version}, requires_core ${entry.requires_core ?? "none"}, ` +
-    `archives: ${systems.join(", ")}, ${(bytes / 1e6).toFixed(1)} MB`);
+    `archives: ${systems.join(", ")}, ${(bytes / 1e6).toFixed(1)} MB, requires_parts ${needs || "none"}`);
   // Not a refusal, but the service recognises a program only by this checksum.
   const unknown = Object.entries(entry.assets).flatMap(([system, programs]) =>
     Object.entries(programs).filter(([, asset]) => !asset.executable_sha256).map(([name]) => `${name}-${system}`));
@@ -353,7 +354,7 @@ async function build(configPath: string, output: string): Promise<void> {
   const env = workerEnv(pem);
   const bundle = await runWorker(env, localGitHub(releases, files));
   const index = JSON.parse(bundle.body) as ReleaseIndex;
-  for (const [id, entry] of Object.entries(index.components)) printComponent(id, entry);
+  for (const [id, entry] of Object.entries(index.components)) printComponent(id, entry, bundle.partRequirements?.[id]?.floors);
   const problems = await findProblems(env, index, releases);
   if (problems.length > 0) throw new Failure(problems.join("\n"));
 

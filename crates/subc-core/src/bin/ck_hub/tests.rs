@@ -930,6 +930,58 @@ async fn status_without_a_selected_hub_keeps_the_link_without_marking_a_move_don
     assert_eq!(snapshot["computers"][1]["state"], "offline");
 }
 
+#[tokio::test]
+async fn status_without_a_hub_is_not_a_move_and_tells_the_local_computer_what_to_do() {
+    for json in [false, true] {
+        let mut calls = Calls::default();
+        calls.roster(Value::Null, "established");
+        calls.sample(
+            false,
+            bus(None, "not_set_up"),
+            registry(None, "backfill_incomplete"),
+        );
+        calls.sample(
+            true,
+            bus(None, "not_set_up"),
+            registry(None, "backfill_incomplete"),
+        );
+        let (result, out, err) = calls.run(Action::Status, json).await;
+        result.unwrap();
+        assert!(err.is_empty());
+        if json {
+            let snapshot: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(snapshot["computers"][0]["state"], "no_hub");
+            assert_eq!(snapshot["computers"][1]["state"], "no_hub");
+        } else {
+            assert_eq!(out, "Computer | State\nDesk (this computer) | has no message hub yet\nStudio | has no message hub yet\nRun `ck setup join` to finish.\n");
+        }
+    }
+}
+
+#[tokio::test]
+async fn setup_only_names_the_first_computer_when_the_others_answer_no_hub() {
+    for (tunnel, reply, expected) in [
+        ("established", Some(Ok(bus(None, "not_set_up"))), Some(PEER)),
+        ("established", Some(Err(CallFailure::NoReply)), None),
+        ("established", Some(Ok(bus(Some(NEW), "ok"))), None),
+        ("away", None, None),
+    ] {
+        let mut calls = Calls::default();
+        let inventory = roster(Value::Null, tunnel);
+        if let Some(reply) = reply {
+            calls.expect(
+                format!("fed:{PEER}:ckbus"),
+                "ckbus.hub_status",
+                json!({}),
+                reply,
+            );
+        }
+        let hub = status::discover_setup_hub(&mut calls, &inventory).await;
+        assert_eq!(hub.first_needed.as_deref(), expected, "{tunnel}");
+        assert!(calls.0.is_empty());
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn status_shows_a_fresh_single_computer_as_the_hub_without_a_bus_id() {
     for json in [true, false] {
@@ -1602,4 +1654,12 @@ async fn an_already_selected_hub_prints_the_snapshot_without_a_switch() {
     let snapshot: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(snapshot["new_hub_id"], OLD);
     assert_eq!(snapshot["computers"][1]["state"], "offline");
+}
+
+#[test]
+fn a_report_from_a_far_main_computer_gets_longer_than_entorhinal_takes_for_it() {
+    for report in [super::join::REPORT, super::split::REPORT] {
+        assert!(patience(report) > Duration::from_secs(25), "{report}");
+    }
+    assert_eq!(patience("hub.join_status"), CONTROL_RESPONSE_TIMEOUT);
 }

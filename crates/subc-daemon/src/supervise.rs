@@ -1707,6 +1707,30 @@ impl SupervisedModule {
         .await
     }
 
+    pub(crate) fn version_process(&self) -> Option<crate::module_versions::Process> {
+        let snapshot = lock_snapshot(&self.inner.snapshot).ok()?;
+        let pid = snapshot.reported_pid()?;
+        let start = snapshot.process_start_time?;
+        let generation = snapshot.spawn_generation;
+        let path = snapshot.spawned_from.clone()?;
+        #[cfg(any(target_os = "macos", windows))]
+        let identity = snapshot.spawned_file_identity.clone();
+        drop(snapshot);
+        Some(crate::module_versions::Process {
+            generation,
+            pid,
+            start,
+            path,
+            #[cfg(any(target_os = "macos", windows))]
+            identity,
+            #[cfg(target_os = "linux")]
+            image_at_start: self
+                .inner
+                .retained
+                .image_at_start(&self.inner.module_id, pid, start),
+        })
+    }
+
     /// Memory and CPU time of the module's current process, read now. Only the
     /// process the supervisor spawned is read, not processes it has started.
     pub(crate) fn child_resource_usage(&self) -> subc_control::ChildResourceUsage {

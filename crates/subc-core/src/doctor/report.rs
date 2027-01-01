@@ -156,6 +156,8 @@ pub struct ModuleFixResult {
     pub outcome: ModuleFixOutcome,
     pub code: Option<String>,
     pub evidence: Option<Vec<cortexkit_doctor::Evidence>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part_sentence: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

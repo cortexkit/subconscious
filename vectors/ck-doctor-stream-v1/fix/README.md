@@ -10,3 +10,5 @@ Invocation: `ck doctor --fix --json --stream --only <key>@<digest>[,...]`. The g
   and the fix for `vault/second` succeeds. The check after reports `vault/first`
   with its current plan digest. It is a warning, so the command exits 0.
 - `all-skipped`: no fix is left to apply, so no prompt is raised.
+- `part-progress`: the part sends two steps, one with counts, then reports its
+  own result sentence after a successful repair.

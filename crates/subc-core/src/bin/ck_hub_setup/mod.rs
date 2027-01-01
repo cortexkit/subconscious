@@ -24,7 +24,7 @@ use super::{
 
 mod add_computer;
 mod join;
-pub(super) use add_computer::Adding;
+pub(super) use add_computer::{AddCode, Adding};
 pub(super) use join::{continue_join, join_other_computers, JOIN_REMINDER};
 
 const HUB_SKIPPED: &str = "Message-bus hub: not set — run `ck setup --first-computer` on your first computer, or `ck setup join` to join your other computers.";
@@ -403,13 +403,14 @@ async fn enable_registry_unasked(
     }
 }
 
-/// Whether the shared list is on. Fonsos and Projects can answer that it is still
-/// turning it on, and then goes on by itself.
+/// Whether the shared list is on. Fonsos and Projects can answer that it is still on
+/// its way, and then goes on by itself. It has more than one word for that, and newer
+/// versions may add others, so only "enabled" and "disabled" end the wait.
 async fn registry_enabled(calls: &mut impl ModuleCalls, reply: Value) -> Result<(), NotDone> {
     let state = |reply: &Value| reply.get("result").unwrap_or(reply)["state"].clone();
     let mut last = state(&reply);
     let deadline = Instant::now() + REGISTRY_WINDOW;
-    while last == "enabling" && Instant::now() < deadline {
+    while last != "enabled" && last != "disabled" && Instant::now() < deadline {
         time::sleep(HEALTH_INTERVAL).await;
         // One question that gets no answer says nothing about the list.
         if let Ok(reply) = calls
@@ -1035,7 +1036,12 @@ mod tests {
             enabling: states.iter().copied().collect(),
             ..FakeModules::default()
         };
-        let mut calls = first(&[Some("enabling"), None, Some("enabling"), Some("enabled")]);
+        let mut calls = first(&[
+            Some("enabling"),
+            None,
+            Some("hub_switch_waiting"),
+            Some("enabled"),
+        ]);
         first_computer(&mut calls).await.unwrap();
         assert_eq!(
             calls.requests[2..],

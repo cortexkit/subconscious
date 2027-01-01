@@ -3,10 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env, FetchFn } from "../src/env";
 import { canonicalize } from "../src/canonicalize";
 import { sha256Hex } from "../src/assets";
-import { ALFONSO_DESKTOP_RELEASE, type ComponentEntry } from "../src/components";
+import { ALFONSO_DESKTOP_RELEASE, type ComponentEntry, type ComponentId, type ComponentSpec } from "../src/components";
 import programs from "../src/programs.json";
 import { resetInstallationTokenCache, type GitHubRelease } from "../src/github";
-import { KV_BUNDLE, KV_REFUSALS, parseIndexBundle, rebuild, type Refusal, type RebuildOptions, type RebuildResult, type RebuildStorage } from "../src/rebuild";
+import { KV_BUNDLE, KV_NEXT_BUNDLE, KV_REFUSALS, parseIndexBundle, rebuild, type Refusal, type RebuildOptions, type RebuildResult, type RebuildStorage } from "../src/rebuild";
 import { verifyIndex } from "../src/sign";
 import worker from "../src/worker";
 import { downloadUrl, fakeGitHub, zipAsset, type FakeGitHubCapture } from "./fake-github";
@@ -130,6 +130,10 @@ async function rebuildFixtures(
   return { doc, refusals, body: bundle!.body, sig: bundle!.sig, capture, result };
 }
 
+function partRelease(id: ComponentId, tag: string, requires_parts?: unknown): ReleaseFixture {
+  return { repository: `cortexkit/${id}`, tag, zips: [], manifest: { requires_parts } };
+}
+
 class MemoryStorage implements RebuildStorage {
   private readonly values = new Map<string, unknown>();
 
@@ -153,6 +157,7 @@ describe("rebuild", () => {
     resetInstallationTokenCache();
     const kv = testEnv().RELEASE_INDEX;
     await kv.delete(KV_BUNDLE);
+    await kv.delete(KV_NEXT_BUNDLE);
     await kv.delete(KV_REFUSALS);
     await kv.delete("index.json");
     await kv.delete("index.json.sig");
@@ -168,6 +173,176 @@ describe("rebuild", () => {
     expect(doc.components.aft.release).toBe(tag);
     expect(doc.components.aft.changelog).toBeUndefined();
     expect(refusals).toEqual([]);
+  });
+
+  describe("requires_parts", () => {
+    const parts: ComponentSpec[] = (["cerebellum", "entorhinal", "broca"] as const).map((id) => ({
+      id, repository: `cortexkit/${id}`, resolve: "latest-non-draft",
+    }));
+
+    it("accepts a higher prerelease and keeps the floor out of the signed body", async () => {
+      const { doc, body, sig, refusals } = await rebuildFixtures([
+        partRelease("entorhinal", "v0.1.189-alpha.10", {}),
+        partRelease("entorhinal", "v0.1.189-alpha.9"),
+        partRelease("cerebellum", "v0.5.0", { entorhinal: "0.1.189-alpha.9" }),
+      ], { components: parts });
+      expect(doc.components.entorhinal.version).toBe("0.1.189-alpha.10");
+      expect(doc.components.cerebellum.version).toBe("0.5.0");
+      expect(body).not.toContain("requires_parts");
+      expect(await verifyIndex(TEST_ED25519_PKCS8_PEM, new TextEncoder().encode(body), sig)).toBe(true);
+      expect(refusals).toEqual([]);
+    });
+
+    it("tries the newest earlier release that fits and names both versions", async () => {
+      const { doc, refusals } = await rebuildFixtures([
+        partRelease("cerebellum", "v0.3.0"),
+        partRelease("cerebellum", "v0.5.0", { broca: "0.1.0", entorhinal: "0.1.189" }),
+        partRelease("cerebellum", "v0.4.0", { entorhinal: "0.1.188" }),
+        partRelease("entorhinal", "v0.1.188"),
+        partRelease("broca", "v0.1.0"),
+      ], { components: parts });
+      expect(doc.components.cerebellum.version).toBe("0.4.0");
+      expect(refusals).toMatchObject([{
+        component: "cerebellum", tag: "v0.5.0", asset: "release-manifest.json",
+        reason: "requires_parts_above_index: needs entorhinal 0.1.189, index has 0.1.188",
+      }]);
+    });
+
+    it("refuses a missing but known part and does not invent an entry", async () => {
+      const { doc, refusals } = await rebuildFixtures([
+        partRelease("cerebellum", "v0.5.0", { entorhinal: "0.1.189" }),
+      ], { components: [parts[0]] });
+      expect(doc.components).toEqual({});
+      expect(refusals).toMatchObject([{
+        reason: "requires_parts_above_index: needs entorhinal 0.1.189, index has missing",
+      }]);
+    });
+
+    it.each([
+      ["null", null], ["array", []], ["string", "entorhinal"], ["number", 1], ["boolean", false],
+      ["unknown id", { imaginary: "0.1.189" }], ["own id", { cerebellum: "0.1.189" }],
+      ["core id", { core: "0.1.189" }], ["non-string version", { entorhinal: 1 }],
+      ["incomplete version", { entorhinal: "0.1" }], ["tag instead of version", { entorhinal: "v0.1.189" }],
+      ["build suffix", { entorhinal: "0.1.189+build" }],
+    ])("refuses a malformed declaration: %s", async (_label, value) => {
+      const { doc, refusals } = await rebuildFixtures([
+        partRelease("cerebellum", "v0.5.0", value),
+        partRelease("cerebellum", "v0.4.0"),
+        partRelease("entorhinal", "v0.1.189"),
+      ], { components: parts });
+      expect(doc.components.cerebellum.version).toBe("0.4.0");
+      expect(refusals).toMatchObject([{ component: "cerebellum", tag: "v0.5.0", reason: "requires_parts_malformed" }]);
+    });
+
+    it("refuses core declaring a part floor even when the needed release is present", async () => {
+      const { doc, refusals } = await rebuildFixtures([
+        { repository: "cortexkit/subconscious", tag: "subc-core-v2.0.0", zips: [], manifest: { requires_parts: { entorhinal: "0.1.189" } } },
+        { repository: "cortexkit/subconscious", tag: "subc-core-v1.0.0", zips: [] },
+        partRelease("entorhinal", "v0.1.189"),
+      ]);
+      expect(doc.components.core.version).toBe("1.0.0");
+      expect(refusals).toMatchObject([{ component: "core", reason: "requires_parts_malformed" }]);
+    });
+
+    it("rechecks a three-part chain after a downgrade, regardless of component order", async () => {
+      const releases = [
+        partRelease("cerebellum", "v2.0.0", { entorhinal: "2.0.0" }), partRelease("cerebellum", "v1.0.0"),
+        partRelease("entorhinal", "v2.0.0", { broca: "2.0.0" }), partRelease("entorhinal", "v1.0.0"),
+        partRelease("broca", "v1.0.0"),
+      ];
+      for (const components of [parts, [...parts].reverse()]) {
+        await testEnv().RELEASE_INDEX.delete(KV_BUNDLE);
+        await testEnv().RELEASE_INDEX.delete(KV_REFUSALS);
+        const { doc, refusals } = await rebuildFixtures(releases, { components });
+        expect(Object.values(doc.components).map(({ version }) => version)).toEqual(["1.0.0", "1.0.0", "1.0.0"]);
+        expect(refusals).toMatchObject([
+          { component: "cerebellum", reason: "requires_parts_above_index: needs entorhinal 2.0.0, index has 1.0.0" },
+          { component: "entorhinal", reason: "requires_parts_above_index: needs broca 2.0.0, index has 1.0.0" },
+        ]);
+      }
+    });
+
+    it.each([["fits", "2.0.0", "2.0.0"], ["does not fit", "3.0.0", "1.0.0"]])(
+      "offers both releases in a circle that %s, or neither",
+      async (_label, floor, expected) => {
+        const { doc, refusals } = await rebuildFixtures([
+          partRelease("cerebellum", "v2.0.0", { entorhinal: "2.0.0" }), partRelease("cerebellum", "v1.0.0"),
+          partRelease("entorhinal", "v2.0.0", { cerebellum: floor }), partRelease("entorhinal", "v1.0.0"),
+        ], { components: parts });
+        expect(doc.components.cerebellum.version).toBe(expected);
+        expect(doc.components.entorhinal.version).toBe(expected);
+        expect(refusals).toHaveLength(expected === "2.0.0" ? 0 : 2);
+      },
+    );
+
+    it("refuses a round together, even when a fallback newly supplies a version", async () => {
+      const { doc, refusals } = await rebuildFixtures([
+        { repository: "cortexkit/magic-context", tag: "ck-mc-alpha.new", createdAt: "2026-04-03T00:00:00Z", zips: [],
+          manifest: { requires_parts: { entorhinal: "2.0.0" } } },
+        { repository: "cortexkit/magic-context", tag: "ck-mc-v1.0.0", zips: [] },
+        partRelease("broca", "v2.0.0", { mc: "1.0.0" }), partRelease("broca", "v1.0.0"),
+        partRelease("entorhinal", "v1.0.0"),
+      ], { components: [{ id: "mc", repository: "cortexkit/magic-context", resolve: "newest-ck-mc" }, ...parts] });
+      expect(doc.components.mc.version).toBe("1.0.0");
+      expect(doc.components.broca.version).toBe("1.0.0");
+      expect(refusals).toMatchObject([
+        { component: "broca", reason: "requires_parts_above_index: needs mc 1.0.0, index has missing" },
+        { component: "mc", reason: "requires_parts_above_index: needs entorhinal 2.0.0, index has 1.0.0" },
+      ]);
+    });
+
+    it("allows matching releases on next but holds both back from public", async () => {
+      const releases = [
+        partRelease("entorhinal", "v0.1.188"), partRelease("entorhinal", "v0.1.189"),
+        partRelease("cerebellum", "v0.4.0"), partRelease("cerebellum", "v0.5.0", { entorhinal: "0.1.189" }),
+      ];
+      const nextOnly = "entorhinal=v0.1.189";
+      const first = await rebuildFixtures(releases, { components: parts, nextOnly });
+      await rebuildFixtures(releases, { components: parts, nextOnly, held: true });
+      const next = parseIndexBundle((await testEnv().RELEASE_INDEX.get(KV_NEXT_BUNDLE))!)!;
+      expect(JSON.parse(next.body).components).toMatchObject({ cerebellum: { version: "0.5.0" }, entorhinal: { version: "0.1.189" } });
+      const publicList = await rebuildFixtures(releases, { components: parts, nextOnly });
+      for (const doc of [first.doc, publicList.doc]) {
+        expect(doc.components).toMatchObject({ cerebellum: { version: "0.4.0" }, entorhinal: { version: "0.1.188" } });
+      }
+      expect(publicList.refusals[0].reason).toBe("requires_parts_above_index: needs entorhinal 0.1.189, index has 0.1.188");
+    });
+
+    const unavailableCerebellum = (fetchFn: FetchFn): FetchFn => (input, init) =>
+      new Request(input, init).url.includes("api.github.com/repos/cortexkit/cerebellum/releases")
+        ? Promise.resolve(new Response(null, { status: 503 })) : fetchFn(input, init);
+
+    it("keeps a previously listed release during an outage only while its recorded floor fits", async () => {
+      const recent = partRelease("entorhinal", "v0.1.189");
+      await rebuildFixtures([partRelease("cerebellum", "v0.5.0", { entorhinal: "0.1.189" }), recent], { components: parts });
+      const options = { components: parts, wrapFetch: unavailableCerebellum };
+      const fitting = await rebuildFixtures([recent], options);
+      expect(fitting.doc.components.cerebellum.release).toBe("v0.5.0");
+      const tooOld = await rebuildFixtures([partRelease("entorhinal", "v0.1.188")], options);
+      expect(tooOld.doc.components.cerebellum).toBeUndefined();
+      expect(tooOld.refusals).toContainEqual(expect.objectContaining({
+        tag: "v0.5.0", reason: "requires_parts_above_index: needs entorhinal 0.1.189, index has 0.1.188",
+      }));
+    });
+
+    it.each(["absent", "wrong tag"])("learns a fallback's floor when its stored record is %s", async (record) => {
+      const release = partRelease("cerebellum", "v0.5.0", { entorhinal: "0.1.189" });
+      const entorhinal = partRelease("entorhinal", "v0.1.189");
+      const { body, sig } = await rebuildFixtures([release, entorhinal], { components: parts });
+      const kv = testEnv().RELEASE_INDEX;
+      await kv.put(KV_BUNDLE, canonicalize({ body, sig, ...(record === "wrong tag" ? {
+        partRequirements: { cerebellum: { tag: "v0.4.0", floors: { entorhinal: "1.0.0" } } },
+      } : {}) }));
+      const outage = await rebuildFixtures([entorhinal], { components: parts, wrapFetch: unavailableCerebellum });
+      expect(outage.doc.components.cerebellum.release).toBe("v0.5.0");
+      // The listed release is past the three-candidate limit; try its manifest without re-verifying its archives.
+      const newer = ["v0.8.0", "v0.7.0", "v0.6.0"].map((tag) => partRelease("cerebellum", tag, { entorhinal: "1.0.0" }));
+      const learned = await rebuildFixtures([release, entorhinal, ...newer], { components: parts });
+      expect(learned.doc.components.cerebellum.release).toBe("v0.5.0");
+      expect(parseIndexBundle((await kv.get(KV_BUNDLE))!)?.partRequirements?.cerebellum).toEqual({
+        tag: "v0.5.0", floors: { entorhinal: "0.1.189" },
+      });
+    });
   });
 
   it("indexes Account's six release archives and requires_core without stores", async () => {

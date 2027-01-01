@@ -14,6 +14,13 @@ use super::{super::safety_cli::plain_text, terminal_safe_string};
 /// `None` when the reply isn't one this version can read; the caller then
 /// prints it as it is.
 pub(super) fn text(reply: &Value) -> Option<String> {
+    text_for(
+        reply,
+        subc_core::setup::presentation::alfonso_is_installed(),
+    )
+}
+
+fn text_for(reply: &Value, alfonso: bool) -> Option<String> {
     let status: ConfigStatus = serde_json::from_value(reply.get("status")?.clone()).ok()?;
     let mut text = String::new();
     let on = match status.state.as_str() {
@@ -39,7 +46,7 @@ pub(super) fn text(reply: &Value) -> Option<String> {
         }
     };
     if on {
-        waiting(&status, &mut text);
+        waiting(&status, &mut text, alfonso);
         after_updates(&status, &mut text);
     }
     if let Some(keys) = status.approvers.as_ref().filter(|keys| keys.waiting > 0) {
@@ -82,7 +89,7 @@ fn since(status: &ConfigStatus) -> String {
         .unwrap_or_default()
 }
 
-fn waiting(status: &ConfigStatus, text: &mut String) {
+fn waiting(status: &ConfigStatus, text: &mut String, alfonso: bool) {
     let programs = status.waiting_programs.len() as u64;
     let projects = &status.waiting_project_files;
     let settings = status.pending_proposals > programs + u64::from(!projects.is_empty());
@@ -132,7 +139,11 @@ fn waiting(status: &ConfigStatus, text: &mut String) {
         }
     }
     if !status.declaration_pending.is_empty() {
-        text.push_str("\nRunning with the settings approved last, because the new version's settings wait for an approval in Alfonso:\n");
+        text.push_str(if alfonso {
+            "\nRunning with the settings approved last, because the new version's settings wait for an approval in Alfonso:\n"
+        } else {
+            "\nThese parts still use the last approved settings. Look at the new settings with ck config plan:\n"
+        });
         for module in status.declaration_pending.keys() {
             line(text, &name(module));
         }
@@ -296,6 +307,22 @@ mod tests {
             shown,
             "Settings protection is on.\n\n1 change waits:\n  Settings files of projects. Look at the change with ck config plan, and approve it with ck config apply <digest>. If this computer can't ask you about the whole change, make the change on the part's page in Alfonso with the project selected, change fewer settings at a time, or take it back with ck config revert.\n    Agent Foundational Toolkit (aft): /home/me/app/.cortexkit/aft.jsonc\n\nEvery detail: ck config status --json\n"
         );
+    }
+
+    #[test]
+    fn config_status_tells_where_to_review_new_settings() {
+        let body = reply(|status| {
+            status["declaration_pending"] = json!({"aft": {}});
+        });
+        let installed = text_for(&body, true).unwrap();
+        assert!(
+            installed
+                .contains("wait for an approval in Alfonso:\n  Agent Foundational Toolkit (aft)\n"),
+            "{installed}"
+        );
+        let terminal = text_for(&body, false).unwrap();
+        assert!(terminal.contains("These parts still use the last approved settings. Look at the new settings with ck config plan:\n  Agent Foundational Toolkit (aft)\n"), "{terminal}");
+        assert!(!terminal.contains("Alfonso"), "{terminal}");
     }
 
     #[test]

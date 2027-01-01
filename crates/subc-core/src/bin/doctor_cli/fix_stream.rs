@@ -2,16 +2,17 @@ use std::{
     borrow::Cow,
     io::{self, Write},
     path::PathBuf,
-    sync::Arc,
+    sync::{mpsc, Arc},
+    thread,
 };
 
 use cortexkit_causes::{Causes, Started};
-use cortexkit_doctor::{FixClass, Mode as CheckMode};
+use cortexkit_doctor::{runner::FixProgress, FixClass, Mode as CheckMode};
 use serde_json::json;
 use subc_core::causes::{doctor::*, new};
 use subc_core::doctor::{
     self, DoctorOptions, Interrupt, ModuleFix, ModuleFixOutcome, ModuleFixSkip, ModuleRestart,
-    ProgramRun, Programs, StreamFix,
+    ProgramRun, Programs, Prompter, StreamFix,
 };
 
 use super::{
@@ -49,7 +50,16 @@ pub(super) fn run(
         only.iter()
             .map(|(key, digest)| (key.as_str(), select(&run, key, digest, force))),
         |text| presence::confirm_fix(text, owner, withdraw.as_deref()),
-        |fix| doctor::apply_stream_fix(&programs(), Arc::new(LocalLogs), fix),
+        |fix, updates| {
+            doctor::apply_stream_fix(
+                &Programs {
+                    prompter: &StreamProgress(updates),
+                    ..programs()
+                },
+                Arc::new(LocalLogs),
+                fix,
+            )
+        },
         |events| stream::check_after(events, evidence),
     )
 }
@@ -60,11 +70,39 @@ fn start(events: &mut Events<impl Write>) -> io::Result<()> {
 
 type Selection<'a> = Result<StreamFix<'a>, (&'static str, &'static str)>;
 
+#[derive(Debug)]
+struct Progress {
+    sentence: String,
+    counts: Option<(u64, u64)>,
+}
+
+struct StreamProgress(mpsc::SyncSender<Progress>);
+
+impl Prompter for StreamProgress {
+    fn interactive(&self) -> bool {
+        false
+    }
+
+    fn confirm(&self, _: &str, _: &cortexkit_doctor::Finding) -> bool {
+        false
+    }
+
+    fn fix_progress(&self) -> Option<Box<dyn FnMut(FixProgress) + Send>> {
+        let updates = self.0.clone();
+        Some(Box::new(move |step| {
+            let _ = updates.try_send(Progress {
+                sentence: step.sentence().to_owned(),
+                counts: step.counts(),
+            });
+        }))
+    }
+}
+
 fn batch<'a, W: Write>(
     events: &mut Events<W>,
     selections: impl IntoIterator<Item = (&'a str, Selection<'a>)>,
     confirm: impl FnOnce(&str) -> Confirmation,
-    mut apply: impl FnMut(&StreamFix<'_>) -> Option<ModuleFix>,
+    mut apply: impl FnMut(&StreamFix<'_>, mpsc::SyncSender<Progress>) -> Option<ModuleFix> + Send,
     after: impl FnOnce(&mut Events<W>) -> io::Result<bool>,
 ) -> io::Result<i32> {
     let mut selected = Vec::new();
@@ -130,14 +168,34 @@ fn batch<'a, W: Write>(
     let mut all_fixed = true;
     for (key, fix) in selected {
         events.emit("fix_started", json!({"key":key}))?;
-        let result = apply(&fix);
+        // A slow reader can hold up the stream, but never the repair or restart.
+        // Drain this fix's bounded queue before emitting its result.
+        let result = thread::scope(|scope| {
+            let (send, receive) = mpsc::sync_channel(8);
+            let apply = &mut apply;
+            let repair = scope.spawn(move || apply(&fix, send));
+            for step in receive {
+                let mut fields = json!({"key":key,"sentence":step.sentence});
+                if let Some((done, of)) = step.counts {
+                    fields["done"] = json!(done);
+                    fields["of"] = json!(of);
+                }
+                let _ = events.emit("fix_progress", fields);
+            }
+            repair.join().expect("doctor fix worker panicked")
+        });
         let (outcome, message) = result_message(result.as_ref());
         all_fixed &= outcome == "fixed";
-        events.emit(
-            "fix_result",
-            json!({"key":key,"outcome":outcome,"sentence":stream::sentence(&message),
-                "causes":result_causes(result.as_ref())}),
-        )?;
+        let mut fields = json!({"key":key,"outcome":outcome,"sentence":stream::sentence(&message),
+            "causes":result_causes(result.as_ref())});
+        if let Some(sentence) = result
+            .as_ref()
+            .and_then(|row| row.result.as_ref())
+            .and_then(|result| result.part_sentence.as_deref())
+        {
+            fields["part_sentence"] = json!(sentence);
+        }
+        events.emit("fix_result", fields)?;
     }
     let after_ok = events.is_detached() || after(events)?;
     end(events, i32::from(!(all_fixed && after_ok)))
@@ -442,6 +500,7 @@ mod tests {
                 outcome,
                 code: None,
                 evidence: None,
+                part_sentence: None,
             }),
             restart: None,
         }
@@ -459,8 +518,14 @@ mod tests {
                 &mut Events::new(&mut out),
                 two_selections(&program),
                 |_| Confirmation::Approved,
-                |fix| {
+                |fix, updates| {
                     let id = fix.finding.id().as_str();
+                    updates
+                        .try_send(Progress {
+                            sentence: "Checking the repair.".into(),
+                            counts: None,
+                        })
+                        .unwrap();
                     applied.push(id.to_owned());
                     let outcome = if id == "first" {
                         second_outcome
@@ -498,7 +563,7 @@ mod tests {
                     prompted = true;
                     Confirmation::Approved
                 },
-                |_| panic!("fixes must not run without a written approval"),
+                |_, _| panic!("fixes must not run without a written approval"),
                 |_| panic!("aborted fixes do not need a check after"),
             )
             .unwrap_err();
@@ -514,6 +579,121 @@ mod tests {
     }
 
     #[test]
+    fn doctor_stream_fix_keeps_each_parts_sentence_and_orders_its_steps() {
+        let program = fixture();
+        let sentence = format!("{}.", "é".repeat(599));
+        let mut bytes = Vec::new();
+        let code = batch(
+            &mut Events::new(&mut bytes),
+            two_selections(&program),
+            |_| Confirmation::Approved,
+            |fix, updates| {
+                let id = fix.finding.id().as_str();
+                for (sentence, counts) in [("Reading.", None), ("Checking.", Some((3, 5)))] {
+                    updates
+                        .try_send(Progress {
+                            sentence: sentence.into(),
+                            counts,
+                        })
+                        .unwrap();
+                }
+                let outcome = if id == "first" {
+                    ModuleFixOutcome::Failed
+                } else {
+                    ModuleFixOutcome::Fixed
+                };
+                let mut row = applied_result(fix, outcome);
+                row.result.as_mut().unwrap().part_sentence = Some(sentence.clone());
+                Some(row)
+            },
+            |_| Ok(true),
+        )
+        .unwrap();
+        assert_eq!(code, 1);
+        let lines = frames(&bytes);
+        assert_eq!(lines.len(), 12);
+        for (i, key, outcome) in [(3, "vault/second", "fixed"), (7, "vault/first", "failed")] {
+            for frame in &lines[i..i + 4] {
+                assert_eq!(frame["key"], key);
+            }
+            assert_eq!(lines[i]["type"], "fix_started");
+            let step = &lines[i + 1];
+            assert_eq!(step["type"], "fix_progress");
+            assert_eq!(step["sentence"], "Reading.");
+            assert!(step.get("done").is_none() && step.get("of").is_none());
+            let step = &lines[i + 2];
+            assert_eq!(step["type"], "fix_progress");
+            assert_eq!(step["sentence"], "Checking.");
+            assert_eq!(
+                (step["done"].as_u64(), step["of"].as_u64()),
+                (Some(3), Some(5))
+            );
+            let result = &lines[i + 3];
+            assert_eq!(result["type"], "fix_result");
+            assert_eq!(result["outcome"], outcome);
+            assert_eq!(result["part_sentence"], sentence);
+            assert_ne!(result["sentence"], sentence);
+        }
+    }
+
+    #[test]
+    fn doctor_stream_fix_finishes_while_a_progress_write_is_blocked() {
+        use std::time::Duration;
+
+        struct WaitingWriter {
+            frame: Vec<u8>,
+            writing: mpsc::Sender<()>,
+            repaired: mpsc::Receiver<()>,
+        }
+
+        impl Write for WaitingWriter {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.frame.write(bytes)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                let frame: serde_json::Value = serde_json::from_slice(&self.frame).unwrap();
+                self.frame.clear();
+                if frame["type"] == "fix_progress" {
+                    self.writing.send(()).unwrap();
+                    self.repaired
+                        .recv_timeout(Duration::from_secs(5))
+                        .expect("repair waited for the progress write");
+                }
+                Ok(())
+            }
+        }
+
+        let program = fixture();
+        let (writing, writer_started) = mpsc::channel();
+        let (repair_finished, repaired) = mpsc::channel();
+        let mut events = Events::new(WaitingWriter {
+            frame: Vec::new(),
+            writing,
+            repaired,
+        });
+        let code = batch(
+            &mut events,
+            two_selections(&program).into_iter().take(1),
+            |_| Confirmation::Approved,
+            move |fix, updates| {
+                updates
+                    .try_send(Progress {
+                        sentence: "Checking the repair.".into(),
+                        counts: None,
+                    })
+                    .unwrap();
+                writer_started.recv_timeout(Duration::from_secs(5)).unwrap();
+                repair_finished.send(()).unwrap();
+                Some(applied_result(fix, ModuleFixOutcome::Fixed))
+            },
+            |_| Ok(true),
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+    }
+
+    #[test]
     fn doctor_stream_fix_all_skipped_has_no_plan_or_prompt() {
         let mut bytes = Vec::new();
         let mut events = Events::new(&mut bytes);
@@ -521,7 +701,7 @@ mod tests {
             &mut events,
             [("vault/missing", Err(("gone", "Not present")))],
             |_| panic!("no prompt for an empty selection"),
-            |_| panic!("no work for an empty selection"),
+            |_, _| panic!("no work for an empty selection"),
             |_| panic!("no check after an empty selection"),
         )
         .unwrap();
@@ -556,7 +736,7 @@ mod tests {
                 assert_eq!(prompt, "Apply CortexKit doctor fixes: vault/first, risky vault/risky-reset, vault/second and 1 more?");
                 Confirmation::Declined
             },
-            |_| panic!("declined fixes must not run"),
+            |_, _| panic!("declined fixes must not run"),
             |_| panic!("declined fixes do not need a check after"),
         ).unwrap();
         assert_eq!(code, 2);
@@ -589,7 +769,7 @@ mod tests {
                     prompted += 1;
                     confirmation
                 },
-                |fix| {
+                |fix, _| {
                     let id = fix.finding.id().to_string();
                     if id == "first" && !remain {
                         return None;

@@ -637,6 +637,23 @@ fn megabytes(bytes: u64) -> u64 {
     bytes.div_ceil(1_000_000)
 }
 
+/// Redraw one terminal row. Leave room for a trailing count or key hint.
+#[doc(hidden)]
+pub fn waiting_line(line: &str, suffix: Option<&str>, newline: bool) -> String {
+    let width =
+        crossterm::terminal::size().map_or(100, |(width, _)| width.saturating_sub(1) as usize);
+    let text = if let Some(suffix) = suffix.filter(|s| ck_ui::draw::width(s) + 1 < width) {
+        let body = line.strip_suffix(suffix).unwrap_or(line).trim_end();
+        format!(
+            "{} {suffix}",
+            ck_ui::draw::trunc(body, width - ck_ui::draw::width(suffix) - 1)
+        )
+    } else {
+        ck_ui::draw::trunc(line, width).to_string()
+    };
+    format!("\r\x1b[2K{text}{}", if newline { "\r\n" } else { "" })
+}
+
 /// A rough size for people: "1.2 GB" from a gigabyte up, whole megabytes below.
 pub fn rough_size(bytes: u64) -> String {
     if bytes >= 1_000_000_000 {

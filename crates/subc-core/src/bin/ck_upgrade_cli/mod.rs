@@ -11,6 +11,7 @@ use serde_json::Value;
 use subc_control::CatalogEntry;
 use subc_core::setup::{
     self,
+    restart_wait::elapsed,
     text::upgrade_current_summary,
     update_run::{self, Begin, Phase, Recorder, UpdateRun},
     upgrade_preview::{
@@ -302,7 +303,15 @@ pub(super) async fn upgrade_command(
     options: Options,
     undo: Option<Undo>,
 ) -> Result<(), CkError> {
+    // A script that reads what an update would bring gets only that.
+    let only_looks = options.check || options.dry_run;
+    let terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
+    let _progress = elapsed::wanted(options.json, only_looks, terminal)
+        .then(|| elapsed::TerminalWait::start(super::ck_terminal_confirm::is_asking))
+        .flatten();
+    let _waiting = elapsed::step("the update to get ready");
     if let Some(undo) = undo {
+        let _waiting = elapsed::step("the earlier versions and files to be put back");
         let restores = matches!(undo, Undo::Restore);
         let result = undo_command::run(subc, undo, options.json).await;
         if restores {
@@ -425,6 +434,7 @@ fn hand_over(executable: &Path) -> Result<(), CkError> {
 /// Get a locked vault open before the run begins, if a person can enter its
 /// password.
 async fn open_vault(subc: Option<&Path>) -> Result<(), CkError> {
+    let _pause = elapsed::pause();
     let prompt = vault_lock::upgrade_prompt();
     match vault_lock::open(subc, prompt.as_ref(), None).await {
         Ok(_) => Ok(()),
@@ -454,6 +464,7 @@ async fn apply(
     report: &mut Report,
     applying: Applying<'_>,
 ) -> Result<(), CkError> {
+    let _waiting = elapsed::step("the update to finish");
     let keeper = setup::keeper::start(subc, applying.run, |token| {
         ["upgrade", super::stack_cli::apart::DETACHED, token]
             .map(OsString::from)
@@ -484,6 +495,7 @@ async fn apply(
         return Err(CkError::RenderedExit { exit_code: 1 });
     }
     if result.is_ok() || report.finished_record {
+        let _waiting = elapsed::step("the check of saved updates");
         let connection = subc.map(Path::to_owned);
         let swept = tokio::task::spawn_blocking(move || {
             subc_core::window::Windows::sweep_after_upgrade(connection.as_deref())
@@ -1033,7 +1045,10 @@ async fn apply_command(
         None => true,
     };
     let running = setup::destination_inode(executable).ok();
-    let mut planning = planning::plan(&request).await;
+    let mut planning = {
+        let _waiting = elapsed::step("the check of what to update");
+        planning::plan(&request).await
+    };
     if let Some(run) = run {
         run.check_stop().map_err(CkError::rejected)?;
     }
@@ -1071,6 +1086,7 @@ async fn apply_command(
         if let Some(run) = run {
             run.set_recovering(false);
         }
+        let _waiting = elapsed::step("the check of what to update");
         planning = planning::plan(&again).await;
     }
     if let (Some(run), Ok(Planning::Planned(planned)), false) = (run, &planning, introduced) {
@@ -1236,6 +1252,7 @@ async fn apply_command(
 
     let backup_plan = std::sync::Arc::new(backup_plan);
     let use_backup = if backup_plan.changes_install() {
+        let _waiting = elapsed::step("the check of what to save");
         let open = backup_plan
             .open_update_count(connection_path.as_deref())
             .map_err(CkError::rejected)?;
@@ -1247,7 +1264,10 @@ async fn apply_command(
                 .map_err(|error| CkError::Message(error.to_string()))?
         };
         match protection {
-            Ok(()) => backup::choose(&backup_plan, flag, open, run)?,
+            Ok(()) => {
+                let _pause = elapsed::pause();
+                backup::choose(&backup_plan, flag, open, run)?
+            }
             Err(reason) => {
                 backup::require_backup_consent(flag, open, &reason)?;
                 out.line(format_args!("Upgrading without a backup: {reason}"));
@@ -1298,6 +1318,7 @@ async fn apply_command(
     }
     // Everything is downloaded before anything changes.
     let downloads = preview.as_ref().map_or(Ok(None), |preview| {
+        let _waiting = elapsed::step("the downloads to finish");
         if let Some(run) = run.filter(|_| !preview.parts.is_empty()) {
             run.phase(Phase::Download(preview.parts.len()));
         }
@@ -1332,6 +1353,7 @@ async fn apply_command(
     // Then the service says which new programs it will start, before the first
     // module stops.
     let downloads = downloads.and_then(|downloads| {
+        let _waiting = elapsed::step("the check of which new programs can start");
         let checked = setup::with_upgrade_output(json, || backend.check_programs(&plan, &observed));
         checked.map(|()| downloads)
     });
@@ -1356,9 +1378,13 @@ async fn apply_command(
             backend,
         ),
         Ok(downloads) => {
-            backend
-                .check_vault_before_replacement(&plan, run)
-                .map_err(CkError::rejected)?;
+            let _waiting = elapsed::step("the update and its backup");
+            {
+                let _waiting = elapsed::step("the check of the Credential Vault");
+                backend
+                    .check_vault_before_replacement(&plan, run)
+                    .map_err(CkError::rejected)?;
+            }
             if let Some(recorder) = &mut recorder {
                 recorder.downloaded_before();
             }
@@ -1440,6 +1466,7 @@ async fn apply_command(
     let finish_run =
         |result: &Result<setup::UpgradeExecutionReport, setup::UpgradeExecutionFailure>,
          recorder: Option<Recorder>,
+         backend: &mut setup::SystemUpgradeBackend,
          undo_refused: bool| {
             if let Some(mut recorder) = recorder {
                 recorder.chrome_refreshed(&refreshed);
@@ -1454,11 +1481,12 @@ async fn apply_command(
                     own
                 };
                 let (id, when) = undo.unzip();
-                let code = recorder.finish(result, &backend, id, when);
+                let code = recorder.finish(result, backend, id, when);
                 // Whoever started the run gets its exit code from its last line.
                 tracing::debug!(code, "the update has ended");
             }
         };
+    let mut backend = backend;
     match &result {
         Ok(report) => {
             let nothing_changed = report.nothing_changed() && !refreshed.changed;
@@ -1500,13 +1528,15 @@ async fn apply_command(
             if person_stopped && !report.nothing_changed() {
                 out.line(setup::protected::NEXT_START);
             }
-            summary.hub_step =
+            summary.hub_step = {
+                let _waiting = elapsed::step("sharing between computers to be set up");
                 ck_hub_setup::run_automatic_with(subc, has_vault, has_devices, json, || {
                     if let Some(run) = run {
                         run.phase(Phase::Sharing);
                     }
                 })
-                .await;
+                .await
+            };
             if !person_stopped && app_failure.is_none() {
                 protect(subc, summary, run, out);
             }
@@ -1542,7 +1572,7 @@ async fn apply_command(
                 }
             }
             name_open_apps(report, subc, run, out).await;
-            finish_run(&result, recorder, undo_refused);
+            finish_run(&result, recorder, &mut backend, undo_refused);
             // Nothing else was there to do, so this run did nothing at all.
             match app_failure {
                 Some(failure) if report.nothing_changed() => Err(CkError::rejected(failure)),
@@ -1571,7 +1601,7 @@ async fn apply_command(
             let error = failure.to_string();
             drop(install_hold);
             name_open_apps(&failure.report, subc, run, out).await;
-            finish_run(&result, recorder, undo_refused);
+            finish_run(&result, recorder, &mut backend, undo_refused);
             let said = run
                 .filter(|_| !json)
                 .and_then(|run| run.failure_for_terminal(&error, verbose));
@@ -1630,6 +1660,8 @@ async fn name_open_apps(
     if !report.replaced(setup::Component::Thalamus) {
         return;
     }
+    // The update has said that it's done. This question has five seconds at most.
+    let _pause = elapsed::pause();
     let log = |reason: &str| match run {
         Some(run) => run.log(reason),
         None => tracing::debug!(%reason, "own apps"),

@@ -25,6 +25,7 @@ control operations.
 | `notes-from-releases.json` | GitHub release bodies and their expected Markdown notes, checked by the release-list worker. |
 | `daemon-pending.json` | The `updates.status` response to `refresh: true` before the first check starts. |
 | `daemon-app-waiting.json` | The `updates.status` response after a check with `ck-app-waiting.json`. It repeats the report's `app_placement`. |
+| `daemon-update-worse.json` | The `updates.status` response with a finished run whose `apply.worse` names Model Runner. |
 | `daemon-watch.jsonl` | Opening snapshot, four queued changes, terminal `updates_watch_lagged`, and a fresh opening on a new correlation id. |
 
 The CLI recorder runs the real test-support `ck` with a fixed clock
@@ -49,6 +50,7 @@ To regenerate from the repository root on Linux x86_64, then review the diff:
 ```sh
 UPDATE_GOLDEN=1 cargo test -p subc-core --test updates_vectors updates_ck_vectors_match_recordings
 UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- --exact control::updates::tests::vectors::updates_daemon_vectors_match_recordings
+UPDATE_GOLDEN=1 scripts/test-daemon-lib.sh -- updates_status_passes_on_worse_only_when_ck_wrote_it
 (cd vectors/updates-v1 && sha256sum ck-*.json daemon-*.json daemon-*.jsonl notes-from-releases.json > SHA256SUMS)
 ```
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.52.43
+
+- `supervisor.list` can report the running and waiting-to-restart versions, the component that ships a module, and the answering daemon's CortexKit release.
+- Update run records can list which parts ran well before an update and don't at its end.
+- Wire types for the portable `computer.read` snapshot, `computer.watch` events, `computer.notes` release notes, and progress during a running update.
+
 ## 0.52.42
 
 - `SupervisorHealthReport::answered` puts a fresh `supervisor.health_probe` answer in the place of the cached one.

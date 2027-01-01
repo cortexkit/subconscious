@@ -5,7 +5,10 @@ use subc_daemon::config_gate::standard;
 
 use super::{apply::vault::Auth, config, runtime::CommandRunner};
 
+mod grant_inventory;
+
 pub(super) const GRANT_STEP: &str = "Allow the message bus to use its keys";
+pub(super) const CHECKING_KEYS: &str = "Checking access to the message bus keys.";
 pub(super) const HUB_STEP: &str = "Prepare the message hub";
 const MESSAGE_SIGNING_KEY: &str = "signing:msgsig";
 
@@ -22,6 +25,21 @@ pub(super) fn already_granted(stdout: &str) -> bool {
 pub(super) fn grant_keys(
     auth: &Path,
     runner: &mut dyn CommandRunner,
+) -> Result<(bool, String), String> {
+    reconcile_keys(auth, runner, false)
+}
+
+pub(super) fn upgrade_keys(
+    auth: &Path,
+    runner: &mut dyn CommandRunner,
+) -> Result<(bool, String), String> {
+    reconcile_keys(auth, runner, true)
+}
+
+fn reconcile_keys(
+    auth: &Path,
+    runner: &mut dyn CommandRunner,
+    read_grants: bool,
 ) -> Result<(bool, String), String> {
     if !auth.is_absolute() {
         return Err("refusal: the vault CLI must have an absolute installed path".into());
@@ -81,7 +99,18 @@ pub(super) fn grant_keys(
         ),
     ]);
     let mut changed = minted;
+    // Let the vault make every decision we can't prove from its stored tuples.
+    // In particular, a declaration or overlapping permission isn't this grant.
+    let existing = read_grants
+        .then(|| grant_inventory::read(auth, runner))
+        .flatten();
     for (principal, kind, selector, operation) in selectors {
+        if existing
+            .as_ref()
+            .is_some_and(|grants| grants.contains(principal, kind, selector, operation))
+        {
+            continue;
+        }
         let args = [
             "grant",
             "--principal",
@@ -316,6 +345,90 @@ mod tests {
             std::time::Duration::ZERO,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn message_plane_upgrade_uses_exact_stored_permissions_and_falls_back() {
+        use super::super::runtime::CommandResult;
+
+        fn success(stdout: String) -> CommandResult {
+            CommandResult {
+                success: true,
+                exit_code: Some(0),
+                stdout,
+                stderr: String::new(),
+            }
+        }
+
+        #[derive(Default)]
+        struct Vault {
+            // None simulates a vault whose inventory command fails.
+            listing: Option<String>,
+            calls: Vec<Vec<String>>,
+            grant_changes: bool,
+        }
+
+        impl CommandRunner for Vault {
+            fn run(&mut self, _: &str, args: &[String]) -> Result<CommandResult, String> {
+                self.calls.push(args.to_vec());
+                match args[0].as_str() {
+                    "list" => Ok(success(json!({"v": 1, "credentials": [{"id": "signing:msgsig", "state": "active"}]}).to_string())),
+                    "grants" => self.listing.clone().map(success).ok_or_else(|| "cannot list".into()),
+                    "grant" => Ok(success(if self.grant_changes { "granted" } else { "already granted (no change) with details" }.into())),
+                    unknown => panic!("unexpected call: {unknown}"),
+                }
+            }
+        }
+
+        let auth = std::env::current_dir().unwrap().join("fake-ck-auth");
+        let mut fallback = Vault::default();
+        assert_eq!(
+            upgrade_keys(&auth, &mut fallback).unwrap(),
+            (false, "Message bus keys: nothing changed".into())
+        );
+        let grants = &fallback.calls[2..];
+        assert_eq!(fallback.calls[1], ["grants"]);
+        assert_eq!(grants.len(), 18);
+        let header = "KIND      PRINCIPAL   SELECTOR KIND  SELECTOR                   OP                 REACHES  GRANTED\n";
+        let row = |args: &[String]| {
+            let principal = args[2].strip_prefix("reserved:").unwrap();
+            let kind = &args[4];
+            let selector = &args[6];
+            let operation = &args[8];
+            let reaches = if kind == "audience" { "token" } else { "0" };
+            format!("reserved  {principal:11}  {kind:13}  {selector:26}  {operation:15}  {reaches:>7}  2026-01-02 03:04:05\n")
+        };
+        let all: String = grants.iter().map(|args| row(args)).collect();
+        let run = |listing: String, grant_changes: bool| {
+            let mut vault = Vault {
+                listing: Some(listing),
+                grant_changes,
+                ..Vault::default()
+            };
+            let (changed, _) = upgrade_keys(&auth, &mut vault).unwrap();
+            assert_eq!(changed, grant_changes);
+            assert_eq!(vault.calls[0], ["list", "--json"]);
+            assert_eq!(vault.calls[1], ["grants"]);
+            vault.calls.split_off(2)
+        };
+        assert!(run(format!("{header}{all}"), false).is_empty());
+        assert_eq!(run(format!("{header}{all}unknown row\n"), false), grants);
+        assert_eq!(run("no grants\n".to_owned(), true), grants);
+        for change in [
+            None,
+            Some((2, "reserved:another")),
+            Some((4, "category")),
+            Some((6, "signing:bus-leaf:10")),
+            Some((8, "sign")),
+        ] {
+            let mut listing: String = grants[1..].iter().map(|args| row(args)).collect();
+            if let Some((field, value)) = change {
+                let mut different = grants[0].clone();
+                different[field] = value.into();
+                listing.push_str(&row(&different));
+            }
+            assert_eq!(run(format!("{header}{listing}"), true), &grants[..1]);
+        }
     }
 
     #[cfg(unix)]

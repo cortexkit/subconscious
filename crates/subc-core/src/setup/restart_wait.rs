@@ -16,6 +16,8 @@ use subc_control::SupervisorDrain;
 use super::Component;
 
 mod display;
+#[doc(hidden)]
+pub mod elapsed;
 mod words;
 pub(in crate::setup) use display::WaitStream;
 pub use display::{shows_restart_now, DrainDisplay, DrainDisplayMode, DrainKey};

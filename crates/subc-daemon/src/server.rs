@@ -2118,7 +2118,10 @@ where
             .await
             .map_err(FrameIoError::Io)?;
     }
-    if frame.header.channel == 0 && queued >= SLOW_REPLY_QUEUE {
+    if frame.header.channel == 0
+        && !outbound.suppress_write_diagnostic
+        && queued >= SLOW_REPLY_QUEUE
+    {
         let write_started = std::time::Instant::now();
         let result = write_frame(writer, &frame).await;
         tracing::warn!(
@@ -3082,6 +3085,7 @@ mod tests {
         tx.send(crate::router::OutboundFrame {
             frame: reply,
             enqueued_at: std::time::Instant::now() - Duration::from_millis(1500),
+            suppress_write_diagnostic: false,
             flushed: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             staged_approval: None,
@@ -3143,6 +3147,7 @@ mod tests {
         tx.send(crate::router::OutboundFrame {
             frame: control,
             enqueued_at: std::time::Instant::now(),
+            suppress_write_diagnostic: false,
             flushed: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             staged_approval: None,
@@ -3174,6 +3179,7 @@ mod tests {
         tx.send(crate::router::OutboundFrame {
             frame: data,
             enqueued_at: std::time::Instant::now() - Duration::from_millis(5000),
+            suppress_write_diagnostic: false,
             flushed: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             staged_approval: None,

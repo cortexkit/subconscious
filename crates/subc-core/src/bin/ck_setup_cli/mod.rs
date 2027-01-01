@@ -1027,7 +1027,7 @@ async fn run_setup(
             let offers_code = may_join && stream.is_none() && federation;
             let mut adding = None;
             if offers_code && computer == Some(setup::SetupComputer::Additional) {
-                adding = Some(ck_hub_setup::Adding::begin(program, None));
+                adding = Some(ck_hub_setup::Adding::begin(program, connection).await);
             } else if offers_code
                 && computer.is_none()
                 && questions.computers
@@ -1036,8 +1036,9 @@ async fn run_setup(
             {
                 // The person said that this computer joins others, and it hasn't. It
                 // can even be in their account already, waiting for their "Go on".
-                if let Some(begun) = ck_hub_setup::Adding::begin(program, None) {
-                    adding = Some(Some(begun));
+                let begun = ck_hub_setup::Adding::begin(program, connection).await;
+                if !matches!(begun, ck_hub_setup::AddCode::Unavailable) {
+                    adding = Some(begun);
                     computer = Some(setup::SetupComputer::Additional);
                 }
             }
@@ -1314,14 +1315,18 @@ async fn run_setup(
     // can take a minute. It does so while setup goes on with its other steps.
     // Dropping this ends the program, so an early end of setup does, too.
     let devices = setup::Component::Callosum;
-    let mut adding = (joining
+    let mut adding = if joining
         && may_join
         && stream.is_none()
         && federation
         && !request.uninstall
         && !backend.part_install_failed(devices)
-        && !backend.part_has_health_problem(devices))
-    .then(|| ck_hub_setup::Adding::begin(program, None));
+        && !backend.part_has_health_problem(devices)
+    {
+        Some(ck_hub_setup::Adding::begin(program, connection).await)
+    } else {
+        None
+    };
     let window_can_add = stream.is_some_and(|_| {
         federation && !request.uninstall && backend.add_computer_parts_installed()
     });
@@ -1962,7 +1967,7 @@ async fn offer_add_computer(
             return false;
         }
     }
-    let Some(way) = ck_hub_setup::Adding::window_way(program, subc) else {
+    let Some(way) = ck_hub_setup::Adding::window_way(program, subc, &mut calls).await else {
         return false;
     };
     stream.send("add_computer", serde_json::json!({"way": way}));
@@ -1975,7 +1980,7 @@ async fn join_summary(
     session: &setup::presentation::SetupSession,
     program: &Path,
     interactive: bool,
-    adding: Option<Option<ck_hub_setup::Adding>>,
+    adding: Option<ck_hub_setup::AddCode>,
 ) -> bool {
     if session.stream().is_some() {
         setup::presentation::emit(setup::presentation::SetupEvent::StreamNote {

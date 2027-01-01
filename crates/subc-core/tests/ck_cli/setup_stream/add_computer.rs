@@ -140,6 +140,74 @@ async fn setup_stream_announces_once_after_healthy_parts_and_never_starts_the_co
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_stream_only_offers_a_code_in_an_account_if_continue_is_pending_or_unknown() {
+    for (status, offered) in [
+        (json!({"added_not_used": null}), false),
+        (
+            json!({"added_not_used": {"at_ms": 1, "by": "Studio"}}),
+            true,
+        ),
+        (json!({}), true),
+    ] {
+        let name = "add-computer-in-account";
+        let fixture = super::installed(name);
+        script(
+            &fixture,
+            &format!(
+                r#"
+[ "$*" != 'status --json' ] || {{ printf '%s\n' '{status}'; exit 0; }}
+[ "$*" != 'login --methods --new' ] || {{ echo '{{"new_computer":1}}'; exit 0; }}
+"#
+            ),
+        );
+        let index = serve_signed_index(|base| stream_index(base, &fixture));
+        let mut command = stream_command(
+            &fixture,
+            &index,
+            &[
+                "setup",
+                "--with",
+                "claustrum,callosum,account",
+                "--stream",
+                "--add-computer",
+            ],
+        );
+        let service = Service::start(
+            name,
+            Arc::new(move |op, request| match op {
+                "supervisor.health_probe" => {
+                    Some(json!({"op":op, "module_id": request["module_id"], "status":"ok"}))
+                }
+                "supervisor.authorize_module_control" => Some(json!({"op":op,"required":false})),
+                "callosum.devices_read" => Some(json!({"result":{"hub":null,"devices":[],"self":{
+                    "fingerprint":LOCAL,"rendezvous":"connected","account_name":"Desk",
+                }}})),
+                _ => None,
+            }),
+        )
+        .await;
+        command.env("SUBC_CONNECTION_FILE", &service.connection);
+        let mut run = SetupRun::new(&mut command);
+        let plan = run.question("confirm_plan");
+        run.answer(&plan, Some(0));
+        let events = run.finish(0, None);
+        assert_eq!(
+            events
+                .iter()
+                .any(|row| row["type"] == "add_computer" && row["way"] == "code"),
+            offered,
+            "{status}"
+        );
+        let calls = fs::read_to_string(fixture.home.join("account-calls")).unwrap();
+        assert_eq!(
+            calls.lines().any(|line| line == "login --methods --new"),
+            offered,
+            "{calls}"
+        );
+    }
+}
+
 /// Showing the code asks "Verify it's you". On a new Linux computer that can't be asked
 /// before an administrator allowed it, so the code would end as "not confirmed" at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -528,6 +528,9 @@ impl SetupUpgradeService {
         if let Err(failure) = backend.check_programs(&ready.plan, &ready.observed) {
             return stopped(failure.to_string());
         }
+        if recorder.is_some() {
+            backend.note_health_for_the_bus();
+        }
         let mut record = |event: UpgradeEvent| {
             if let Some(recorder) = &mut recorder {
                 recorder.event(&event);
@@ -605,7 +608,7 @@ impl SetupUpgradeService {
             installed,
         };
         if let Some(mut recorder) = recorder {
-            recorder.finish(&result, &backend, None, None);
+            recorder.finish(&result, &mut backend, None, None);
         }
         outcome
     }
@@ -855,6 +858,32 @@ impl<B> Reporting<'_, B> {
         stage: &'static str,
         call: impl FnOnce(&mut B, &mut dyn FnMut(StageStatus)) -> Result<String, String>,
     ) -> Result<String, String> {
+        use super::{restart_wait::elapsed, upgrade_executor as stages};
+        let name = target.map_or("CortexKit", |part| part.component.person_name());
+        let subject = match stage {
+            "message-plane-grants" => "access to the message bus keys".into(),
+            "message-hub-entry" => "the message hub settings".into(),
+            "registration-channel-entry" => "the settings for connecting devices".into(),
+            stages::MESSAGE_BUS_STAGE => "the message bus to start".into(),
+            stages::LOCAL_MCP_STAGE => "local tools to start".into(),
+            stages::KEEP_APP_STAGE => "the new app to be put in place".into(),
+            "desktop-repair" => "the app to be repaired".into(),
+            "download-and-verify" => format!("the download and check of {name}"),
+            "plexus-catalog" => format!("the list of connections for {name}"),
+            "rollback-copy" => format!("a copy of the earlier {name}"),
+            "module-stop" => format!("{name} to stop"),
+            "module-start" => format!("{name} to start"),
+            "destination-replacement" => format!("the new {name} to be put in place"),
+            "warm-execution" => format!("the new {name} to run"),
+            "restart-initiation" | "restart-completion" => format!("{name} to restart"),
+            "service-manager-restart" | "service-manager-completion" => {
+                "CortexKit to restart".into()
+            }
+            "post-verification" => format!("the check of the new {name}"),
+            "rollback" => format!("the earlier {name} to be put back"),
+            _ => format!("the update of {name}"),
+        };
+        let _waiting = elapsed::step(subject);
         // Only the service-manager stages pass no target. The plan names
         // the daemon target with them, so the fallback never shows in
         // practice; it reads as the daemon's binary if it ever did.
@@ -889,12 +918,17 @@ pub(super) type Ask<'a> = &'a mut dyn FnMut(RollbackQuestion) -> Option<Rollback
 #[doc(hidden)]
 pub fn execute_reported(
     plan: &UpgradePlan,
-    backend: SystemUpgradeBackend,
+    mut backend: SystemUpgradeBackend,
     report: &mut dyn FnMut(UpgradeEvent),
 ) -> (
     Result<super::UpgradeExecutionReport, super::UpgradeExecutionFailure>,
     SystemUpgradeBackend,
 ) {
+    if super::messages::update_run().is_some() {
+        // Settings, the bus, or the app may change before the first binary is
+        // replaced. Take the baseline here, before any of those steps.
+        backend.note_health_for_the_bus();
+    }
     execute_with(plan, backend, report, None)
 }
 

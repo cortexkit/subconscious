@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    log_reader::{supervisor as logs, LogError},
+    log_reader::{supervisor as logs, LogDirs, LogError, SERVICE_LOG_ID},
     supervise::{SupervisedModule, SupervisorHandle},
     FrameSink,
 };
@@ -29,6 +29,26 @@ async fn log_io<T: Send + 'static, E: From<LogError> + Send + 'static>(
 }
 
 impl ControlHandler {
+    pub(crate) fn with_service_log(
+        mut self,
+        run_dir: &std::path::Path,
+        incarnation: String,
+    ) -> Self {
+        self.service_log = Some(ServiceLog {
+            dirs: LogDirs::for_service(run_dir),
+            incarnation,
+        });
+        self
+    }
+
+    fn log_target(&self, module_id: &str) -> Option<LogTarget> {
+        if module_id == SERVICE_LOG_ID {
+            self.service_log.clone().map(LogTarget::Service)
+        } else {
+            self.supervisor.get(module_id).map(LogTarget::Module)
+        }
+    }
+
     pub(super) async fn handle_supervisor_logs(
         &self,
         frame: Frame,
@@ -36,15 +56,14 @@ impl ControlHandler {
         options: SupervisorLogOptions,
         before: Option<String>,
     ) -> Result<Vec<Frame>, RouterError> {
-        let Some(module) = self.supervisor.get(&module_id) else {
+        let Some(target) = self.log_target(&module_id) else {
             return Ok(vec![unknown_log_module(&frame, &module_id)?]);
         };
-        let query = match logs::LogQuery::new(&module_id, options, before.as_deref()) {
+        let query = match target.query(options, before.as_deref()) {
             Ok(query) => query,
             Err(error) => return Ok(vec![log_page_error(&frame, &module_id, error)?]),
         };
-        let id = module_id.clone();
-        match log_io(move || logs::read(&id, module.log_dirs(), &query, false)).await {
+        match log_io(move || logs::read(target.id(), target.dirs(), &query, false)).await {
             Ok((page, _)) => Ok(vec![control_response_body_frame(
                 &frame,
                 &ClientControlResponse::SupervisorLogs { module_id, page },
@@ -61,10 +80,10 @@ impl ControlHandler {
         module_id: String,
         options: SupervisorLogOptions,
     ) -> Result<Vec<Frame>, RouterError> {
-        let Some(module) = self.supervisor.get(&module_id) else {
+        let Some(target) = self.log_target(&module_id) else {
             return Ok(vec![unknown_log_module(&frame, &module_id)?]);
         };
-        let query = match logs::LogQuery::new(&module_id, options, None) {
+        let query = match target.query(options, None) {
             Ok(query) => query,
             Err(error) => return Ok(vec![log_page_error(&frame, &module_id, error)?]),
         };
@@ -87,7 +106,7 @@ impl ControlHandler {
         }
         let stream = LogStream {
             supervisor: self.supervisor.clone(),
-            module,
+            target,
             frame,
             query,
             sink: ctx.egress.clone(),
@@ -160,9 +179,49 @@ fn log_page_error(
     }
 }
 
+#[derive(Clone)]
+pub(super) struct ServiceLog {
+    dirs: LogDirs,
+    incarnation: String,
+}
+
+#[derive(Clone)]
+enum LogTarget {
+    Module(SupervisedModule),
+    Service(ServiceLog),
+}
+
+impl LogTarget {
+    fn id(&self) -> &str {
+        match self {
+            Self::Module(module) => module.module_id(),
+            Self::Service(_) => SERVICE_LOG_ID,
+        }
+    }
+
+    fn dirs(&self) -> LogDirs {
+        match self {
+            Self::Module(module) => module.log_dirs(),
+            Self::Service(service) => service.dirs.clone(),
+        }
+    }
+
+    fn query(
+        &self,
+        options: SupervisorLogOptions,
+        before: Option<&str>,
+    ) -> Result<logs::LogQuery, logs::PageError> {
+        let query = logs::LogQuery::new(self.id(), options, before)?;
+        match self {
+            Self::Module(_) => Ok(query),
+            Self::Service(service) => query.for_service(&service.incarnation),
+        }
+    }
+}
+
 struct LogStream {
     supervisor: SupervisorHandle,
-    module: SupervisedModule,
+    target: LogTarget,
     frame: Frame,
     query: logs::LogQuery,
     sink: FrameSink,
@@ -170,11 +229,12 @@ struct LogStream {
 
 impl LogStream {
     fn removed(&self) -> bool {
-        self.module.is_removed() || !self.supervisor.is_configured(self.module.module_id())
+        matches!(&self.target, LogTarget::Module(module)
+            if module.is_removed() || !self.supervisor.is_configured(module.module_id()))
     }
 
     async fn run(self) {
-        let module_id = self.module.module_id();
+        let module_id = self.target.id();
         let result = tokio::select! {
             biased;
             () = async {
@@ -193,11 +253,11 @@ impl LogStream {
     }
 
     async fn stream(&self) -> Result<(), logs::PageError> {
-        let module_id = self.module.module_id().to_owned();
-        let module = self.module.clone();
+        let module_id = self.target.id().to_owned();
+        let target = self.target.clone();
         let query = self.query.clone();
         let (page, mut follower) =
-            log_io(move || logs::read(module.module_id(), module.log_dirs(), &query, true)).await?;
+            log_io(move || logs::read(target.id(), target.dirs(), &query, true)).await?;
         if !self
             .push(SupervisorLogPush::snapshot(module_id.clone(), page))
             .await?
@@ -237,6 +297,11 @@ impl LogStream {
             body,
         )
         .map_err(|error| LogError(error.to_string()))?;
-        Ok(self.sink.send(frame).await.is_ok())
+        let sent = if matches!(self.target, LogTarget::Service(_)) {
+            self.sink.send_without_write_diagnostic(frame).await
+        } else {
+            self.sink.send(frame).await
+        };
+        Ok(sent.is_ok())
     }
 }

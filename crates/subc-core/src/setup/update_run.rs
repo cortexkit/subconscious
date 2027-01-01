@@ -521,6 +521,9 @@ impl UpdateRun {
         if !outcome.not_running.is_empty() {
             upgrade["not_running"] = json!(outcome.not_running);
         }
+        if let Some(worse) = &outcome.worse {
+            upgrade["worse"] = json!(worse);
+        }
         if self.state().protected {
             upgrade["settings_protection"] = json!({"state": "on"});
         }

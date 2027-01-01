@@ -21,6 +21,7 @@ This prints one line per computer, with its name and its state, under the headin
 | `on the hub` | The computer uses the current hub. |
 | `connecting` | The computer is connecting to the hub. |
 | `waiting for the new hub` | A hub move is under way. |
+| `has no message hub yet` | The computer doesn't have a hub. For this computer, run `ck setup join` to finish. |
 | `linked, sending its data` | The computer is linked and sending its records. |
 | `waiting for join confirmation` | A join is waiting for you to confirm it. |
 | `done` | The join or move finished. |

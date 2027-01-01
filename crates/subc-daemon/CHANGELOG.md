@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.84.12
+
+- The log no longer holds mail addresses that stand in a question (`operator_confirm_audit`).
+- The desktop app can read and follow the CortexKit service's own log, including redirected stderr, with `supervisor.logs` and `supervisor.logs_subscribe`.
+- The supervisor reports module versions when the program matches the installer receipt, without making a list request wait for disk reads.
+- `updates.status` passes on the parts that ran well before an update and don't at its end.
+- Report this computer's parts, health, resources and update status to local apps and Connected Devices, without local process or installation diagnostics. `updates.status` now reports progress during a running update.
+- Read the notes of one waiting update separately, without sending release notes with each status snapshot.
+
 ## 0.84.11
 
 - A `$schema` line in a module's settings file no longer keeps Settings protection from going on without a question. It tells an editor where to look up the settings, and older installers wrote it.

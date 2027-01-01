@@ -1027,6 +1027,16 @@ struct PresenceAudit<'a> {
     winning_device: Option<&'a str>,
 }
 
+/// A question can name somebody's mail address, and people send logs along with an
+/// error report. The rest of the sentence stays, because it says what was approved.
+fn without_addresses(summary: &str) -> std::borrow::Cow<'_, str> {
+    static ADDRESS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"[^\s"'“”<>(),;:]+@[^\s"'“”<>(),;:?!]*[^\s"'“”<>(),;:?!.]"#)
+            .expect("valid address pattern")
+    });
+    ADDRESS.replace_all(summary, "[mail address]")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn audit_with_presence(
     module_id: &str,
@@ -1044,6 +1054,7 @@ fn audit_with_presence(
         (_, reason) => reason.unwrap_or_default(),
     };
     let (any_device, any_device_outcome, any_device_reason) = presence.any_device.fields();
+    let summary = without_addresses(summary);
     tracing::info!(target: "subc_daemon::operator_confirm", module_id, summary = ?summary,
         principal, outcome = outcome.code, reason,
         presence = if device.is_some() { "phone" } else { "computer" }, device,

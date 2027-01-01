@@ -3374,6 +3374,9 @@ fn print_status_table(
         "{module_id} — {}",
         module_status::headline(module, &health_status)
     );
+    if let Some(line) = module_status::version_line(module) {
+        println!("  {line}");
+    }
 
     let pid = observed
         .and_then(|value| value.get("pid"))

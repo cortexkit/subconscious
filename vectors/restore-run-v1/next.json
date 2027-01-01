@@ -60,7 +60,7 @@
           {
             "code": "no_room",
             "group": "disk",
-            "module": "ck"
+            "module": "example"
           }
         ],
         "code": "no_room",
@@ -69,7 +69,8 @@
           "free_bytes": 1024
         }
       },
-      "run": "rr_9da95001c17845e88500869270afb3aa"
+      "run": "rr_9da95001c17845e88500869270afb3aa",
+      "sentence": "Free some room for this part's backup, then continue."
     },
     "response": {
       "op": "restore.done"

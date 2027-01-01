@@ -21,6 +21,12 @@ pub(super) const APPROVER_MODULE_OPS: &[&str] = &[
     subc_protocol::approver::ANNOUNCED_OP,
 ];
 
+pub(super) const UPDATE_CONSENT_MODULE_OPS: &[&str] = &[
+    subc_protocol::update_consent::ACCEPT_OP,
+    subc_protocol::update_consent::START_OP,
+    subc_protocol::update_consent::WITHDRAW_OP,
+];
+
 pub(super) const APPROVER_CLIENT_OPS: &[&str] = &[
     subc_control::approver::LIST,
     subc_control::approver::DECIDE,
@@ -44,6 +50,9 @@ pub(super) const SUBC_CONTROL_OPS: &[&str] = &[
     ops::CATALOG_WATCH,
     ops::UPDATES_STATUS,
     ops::UPDATES_WATCH,
+    ops::COMPUTER_READ,
+    ops::COMPUTER_WATCH,
+    ops::COMPUTER_NOTES,
     ops::ROUTE_OPEN,
     ops::ROUTE_POLL,
     ops::ROUTE_CLOSING,
@@ -131,6 +140,9 @@ pub(super) const SUBC_UNADVERTISED_CONTROL_OPS: &[&str] = &[
 ];
 
 pub(super) const MODULE_TO_SUBC_CONTROL_OPS: &[&str] = &[
+    subc_protocol::update_consent::ACCEPT_OP,
+    subc_protocol::update_consent::START_OP,
+    subc_protocol::update_consent::WITHDRAW_OP,
     "claim.mint",
     "claim.present",
     MODULE_TO_SUBC_OP_CATALOG_UPDATE,

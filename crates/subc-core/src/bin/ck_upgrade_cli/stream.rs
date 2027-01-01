@@ -38,6 +38,13 @@ enum Request {
         backup: bool,
         token: String,
     },
+    Unattended {
+        plan: String,
+        id: String,
+        by: String,
+        issued_at_ms: String,
+        previous: Option<String>,
+    },
 }
 
 /// Start the run of this process, unless another one goes on. `None` means that
@@ -73,10 +80,11 @@ pub(in super::super) async fn invocation(argv: &[OsString], ckni: bool) -> Optio
     if tail.iter().any(|arg| arg == STOP) {
         return Some(stop(&args[..verb], tail).await);
     }
-    if !tail
-        .iter()
-        .any(|arg| [STREAM, FOLLOW, WORKER].iter().any(|flag| arg == flag))
-    {
+    if !tail.iter().any(|arg| {
+        [STREAM, FOLLOW, WORKER, update_runs::UNATTENDED_WORKER]
+            .iter()
+            .any(|flag| arg == flag)
+    }) {
         return None;
     }
     let mut out = io::stdout();
@@ -136,7 +144,26 @@ pub(in super::super) async fn invocation(argv: &[OsString], ckni: bool) -> Optio
             plan,
             backup,
             token,
-        } => work(&install, subc.as_deref(), &plan, backup, &token).await,
+        } => {
+            let Some(run) = update_run::answer_starter(&install, &token) else {
+                return Some(0);
+            };
+            work(subc.as_deref(), &plan, backup, run, false).await
+        }
+        Request::Unattended {
+            plan,
+            id,
+            by,
+            issued_at_ms,
+            previous,
+        } => {
+            let run = UpdateRun::begin_unattended(&install, &id, previous.as_deref());
+            let Ok(Some(run)) = run else { return Some(2) };
+            if !run.start_unattended(&plan, &by, &issued_at_ms) {
+                return Some(2);
+            }
+            work(subc.as_deref(), &plan, true, run, true).await
+        }
     })
 }
 
@@ -247,7 +274,13 @@ fn worker_args(subc: Option<&Path>, plan: &str, backup: bool) -> Vec<OsString> {
 }
 
 /// The run itself. Nobody reads its output or waits for it.
-async fn work(install: &Path, subc: Option<&Path>, plan: &str, backup: bool, token: &str) -> i32 {
+async fn work(
+    subc: Option<&Path>,
+    plan: &str,
+    backup: bool,
+    run: UpdateRun,
+    unattended: bool,
+) -> i32 {
     // The update replaces this program's file, so find it while it is there.
     let executable = match running_executable() {
         Ok(executable) => executable,
@@ -255,9 +288,6 @@ async fn work(install: &Path, subc: Option<&Path>, plan: &str, backup: bool, tok
             tracing::debug!(%error, "the update has no program");
             return 1;
         }
-    };
-    let Some(run) = update_run::answer_starter(install, token) else {
-        return 0;
     };
     let log = run.clone();
     let _log = setup::presentation::listen(std::sync::Arc::new(move |event| {
@@ -283,6 +313,7 @@ async fn work(install: &Path, subc: Option<&Path>, plan: &str, backup: bool, tok
         run: Some(&run),
         approved: Some(plan),
         look_before_vault: false,
+        unattended,
     };
     let result = super::apply(&executable, subc, options, &mut Report::default(), applying).await;
     if let Err(error) = &result {
@@ -297,13 +328,43 @@ fn value(tail: &[OsString], flag: &str) -> Option<String> {
 }
 
 fn is_digest(text: &str) -> bool {
-    text.len() == 64
-        && text
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    text.len() == 64 && lower_hex(text)
+}
+
+fn lower_hex(text: &str) -> bool {
+    text.bytes()
+        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn parse(tail: &[OsString]) -> Option<Request> {
+    if let [plan_flag, plan, backup, worker, id, by, issued, previous] = tail {
+        if plan_flag == "--plan" && backup == "--backup" && worker == update_runs::UNATTENDED_WORKER
+        {
+            let previous = previous.to_str()?;
+            let previous = if previous == "-" {
+                None
+            } else if update_runs::is_run_id(previous) {
+                Some(previous.to_owned())
+            } else {
+                return None;
+            };
+            let issued = issued.to_str()?;
+            issued.parse::<u64>().ok()?;
+            return Some(Request::Unattended {
+                plan: plan.to_str().filter(|plan| is_digest(plan))?.to_owned(),
+                id: id
+                    .to_str()
+                    .filter(|id| update_runs::is_run_id(id))?
+                    .to_owned(),
+                by: by
+                    .to_str()
+                    .filter(|by| by.len() == 32 && lower_hex(by))?
+                    .to_owned(),
+                issued_at_ms: issued.to_owned(),
+                previous,
+            });
+        }
+    }
     if let [flag, id] = tail {
         if flag == FOLLOW {
             let id = id.to_str().filter(|id| update_runs::is_run_id(id))?;

@@ -345,12 +345,9 @@ pub(super) fn loss(reply: HereReply, module: &str) -> Result<Vec<LostHere>, Refu
     if let Some(refused) = reply.refused {
         return Err(Refusal {
             values: refused.values,
-            ..Refusal::from_module(
-                &refused.code,
-                "A part of CortexKit can't bring this data back. Nothing has changed.",
-                module,
-            )
-            .with_causes_from(Some(&json!({"causes":reply.extra.get("causes")})))
+            ..here_refusal(module, Some(&refused.code))
+                .with_causes_from(Some(&json!({"causes":reply.extra.get("causes")})))
+                .with_part_sentence(reply.extra.get("sentence").and_then(Value::as_str))
         });
     }
     let mut fonsos = BTreeSet::new();
@@ -374,6 +371,15 @@ pub(super) fn loss(reply: HereReply, module: &str) -> Result<Vec<LostHere>, Refu
         lost.push(LostHere::try_from(row).map_err(|_| Refusal::new("here_unreadable", "CortexKit could not verify the full list of what would be deleted. Nothing has changed.").in_module(module))?);
     }
     Ok(lost)
+}
+
+pub(super) fn here_refusal(module: &str, code: Option<&str>) -> Refusal {
+    const WHY: &str =
+        "CortexKit could not check what would be lost on this computer. Nothing has changed.";
+    match code.filter(|code| cortexkit_restore::answer::valid_code(code)) {
+        Some(code) => Refusal::from_module(code, WHY, module),
+        None => Refusal::new("here_unreadable", WHY).in_module(module),
+    }
 }
 
 fn too_many_fonsos() -> Refusal {

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.32.8
+
+- `computerRead`, `computerWatch` and `computerNotes` read the computer's parts, health, resources and updates in one answer, and the notes of one update. They need CortexKit 0.25.80.
+
 ## 0.32.7
 
 - `call` can reopen a route and resend once when the daemon's proof that a request was not sent arrives just after the route's `GOODBYE`.

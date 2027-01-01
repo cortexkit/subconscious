@@ -455,6 +455,10 @@ pub struct ConfigStore {
     hooks: Option<testing::TestSupport>,
 }
 impl ConfigStore {
+    pub(crate) fn update_consent_file(&self) -> PathBuf {
+        self.root.path().join("update-consent.json")
+    }
+
     /// A process-local witness of atomic publication. Recovery can repeat the
     /// persisted revision and generation, but never resets this sequence.
     pub(crate) fn publication_sequence(&self) -> u64 {

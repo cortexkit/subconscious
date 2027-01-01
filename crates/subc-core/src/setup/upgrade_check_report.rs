@@ -164,6 +164,24 @@ pub async fn check_upgrade_report(
     }
     match describe_plan(&plan, &observed, &discovered, &metadata, index.as_ref()) {
         Ok(planned) => {
+            if !planned.updates.is_empty() {
+                if let Some(backup) = index.as_ref().and_then(|index| {
+                    super::upgrade_backup::plan_backup_at(
+                        root.into(),
+                        &inventory,
+                        &plan,
+                        &discovered,
+                        &index.index,
+                        None,
+                        false,
+                    )
+                    .ok()
+                }) {
+                    report
+                        .extra
+                        .insert("backup_fits".into(), backup.fits().into());
+                }
+            }
             report.updates = planned.updates;
             report.plan_digest = Some(planned.digest);
             report.held = planned.held;

@@ -16,6 +16,7 @@ use crate::{
     setup::{
         inspected_network::Obstacle,
         left_over::without_protection,
+        presentation::alfonso_is_installed,
         proxy::{OfTerminal, Place, SIGN_IN_ISNT_SAVED},
         runtime::RuntimePlatform,
         AppDamage, DamagedApp,
@@ -633,22 +634,38 @@ pub(super) fn network(host: &dyn DoctorHost) -> Vec<Finding> {
     // A proxy that doesn't work is nothing to save for the parts.
     let only_here = only_here.filter(|_| !matches!(obstacle, Some(Obstacle::Proxy(_))));
     let mut findings: Vec<_> = obstacle.map(obstacle_finding).into_iter().collect();
-    findings.extend(only_here.map(only_here_finding));
+    let alfonso = alfonso_is_installed();
+    findings.extend(only_here.map(|proxy| only_here_finding(proxy, alfonso)));
     findings.extend(host.unusable_proxy_setting().map(|sentence| {
-        let hint = "CortexKit goes online as if the file named none, or with the last proxy that you approved. Correct it in Alfonso: Settings, CortexKit service.";
         Finding::new(
             "network.proxy_unusable",
             Layer::Service,
             Severity::Warning,
             sentence,
-            json!({"hint": hint}),
+            json!({"hint": unusable_proxy_hint(alfonso)}),
         )
     }));
     findings
 }
 
+fn unusable_proxy_hint(alfonso: bool) -> &'static str {
+    if alfonso {
+        "CortexKit goes online as if the file named none, or with the last proxy that you approved. Correct it in Alfonso: Settings, CortexKit service."
+    } else {
+        "CortexKit goes online as if the file named none, or with the last proxy that you approved. Correct the proxy in the daemon.jsonc settings file."
+    }
+}
+
+fn only_here_hint(alfonso: bool) -> &'static str {
+    if alfonso {
+        "Setup can save it for them, or you do it in Alfonso: Settings, CortexKit service."
+    } else {
+        "Setup can save it for them."
+    }
+}
+
 /// The service isn't started from this terminal, so it doesn't have its variables.
-fn only_here_finding(proxy: OfTerminal) -> Finding {
+fn only_here_finding(proxy: OfTerminal, alfonso: bool) -> Finding {
     let OfTerminal {
         address, variable, ..
     } = &proxy;
@@ -657,7 +674,7 @@ fn only_here_finding(proxy: OfTerminal) -> Finding {
         SIGN_IN_ISNT_SAVED
     } else if subc_daemon::proxy_setting::check_address(&address.to_string()).is_ok() {
         evidence["command"] = json!("ck setup");
-        "Setup can save it for them, or you do it in Alfonso: Settings, CortexKit service."
+        only_here_hint(alfonso)
     } else {
         "CortexKit's settings take only a proxy that starts with http:// or socks5://. Ask your network's administrator for one."
     });
@@ -668,6 +685,20 @@ fn only_here_finding(proxy: OfTerminal) -> Finding {
         format!("Only this terminal uses the proxy {address}, from {variable}. CortexKit's parts go online without it."),
         evidence,
     )
+}
+
+#[test]
+fn doctor_names_proxy_remedies_for_the_app_and_terminal() {
+    assert!(
+        unusable_proxy_hint(true).ends_with("Correct it in Alfonso: Settings, CortexKit service.")
+    );
+    assert!(unusable_proxy_hint(false)
+        .ends_with("Correct the proxy in the daemon.jsonc settings file."));
+    assert_eq!(
+        only_here_hint(true),
+        "Setup can save it for them, or you do it in Alfonso: Settings, CortexKit service."
+    );
+    assert_eq!(only_here_hint(false), "Setup can save it for them.");
 }
 
 fn obstacle_finding(obstacle: Obstacle) -> Finding {

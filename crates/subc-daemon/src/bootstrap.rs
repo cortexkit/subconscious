@@ -160,6 +160,8 @@ pub struct BootstrapConfig {
     /// only the usual one, and another free port may replace it.
     port_is_unnamed: bool,
     pub daemon_ver: String,
+    release: Option<String>,
+    installer_receipt: Option<PathBuf>,
     configured_modules: Vec<ConfiguredModule>,
     /// The approved configuration couldn't be read, so `configured_modules` is
     /// empty without saying that no module is configured.
@@ -256,6 +258,12 @@ struct UpgradeBinary {
 }
 
 impl BootstrapConfig {
+    /// Supply the CortexKit release of the binary hosting the daemon.
+    pub fn with_release(mut self, release: impl Into<String>) -> Self {
+        self.release = Some(release.into());
+        self
+    }
+
     /// Supply the catalog for native operator questions. Without one, the daemon keeps its English prompts.
     pub fn with_prompt_words(mut self, words: Arc<dyn crate::prompt_words::PromptWords>) -> Self {
         self.prompt_words = Some(words);
@@ -343,6 +351,8 @@ impl BootstrapConfig {
             port,
             port_is_unnamed: false,
             daemon_ver: DAEMON_VERSION.to_owned(),
+            release: None,
+            installer_receipt: None,
             configured_modules: Vec::new(),
             configuration_unavailable: false,
             storage_config: None,
@@ -499,6 +509,10 @@ impl BootstrapConfig {
             .with_live_children_record(crate::live_children::record_path(&run_dir))
             .with_machine_id_path(machine_id_path);
         config.defer_file_load = true;
+        // Embedded daemons must not read the user's installation merely because
+        // their host supplied a release string.
+        config.installer_receipt = crate::program_origin::unstamped::release_index_root()
+            .and_then(|root| Some(root.parent()?.join("installer-manifest.json")));
         #[cfg(feature = "test-support")]
         let config = {
             let mut config = config;
@@ -1154,6 +1168,8 @@ async fn run_with_config_inner(
         .clone()
         .map_or(updates_ck, |ck| vec![ck]);
     let key_list_source = config.key_list_source.clone();
+    let release = config.release.clone();
+    let installer_receipt = config.installer_receipt.clone();
     #[cfg(all(
         feature = "test-support",
         any(target_os = "linux", target_os = "macos")
@@ -1215,6 +1231,8 @@ async fn run_with_config_inner(
                 privacy_trampoline,
                 updates_ck,
                 key_list_source,
+                release,
+                installer_receipt,
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 upgrade,
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1289,6 +1307,8 @@ fn load_bootstrap_authority(
         connection_file_path: config.connection_file_path,
         connection_file_source: config.connection_file_source,
         daemon_ver: config.daemon_ver,
+        release: config.release,
+        installer_receipt: config.installer_receipt,
         daemon_config_path: config.daemon_config_path,
         config_store_root: config.config_store_root,
         defer_file_load: config.defer_file_load,
@@ -1456,6 +1476,8 @@ async fn serve_bound_daemon(
     privacy_trampoline: Option<PathBuf>,
     updates_ck: Vec<PathBuf>,
     key_list_source: Option<Arc<dyn KeyListSource>>,
+    release: Option<String>,
+    installer_receipt: Option<PathBuf>,
     #[cfg(any(target_os = "linux", target_os = "macos"))] upgrade: Option<UpgradeStartup>,
     #[cfg(any(target_os = "linux", target_os = "macos"))] resume: Option<resume::Resume>,
     #[cfg(all(test, feature = "test-support"))] test_control: Option<
@@ -1863,6 +1885,9 @@ async fn serve_bound_daemon(
                 .map(|module| (module.module_id.clone(), module.enabled)),
             reserved_capabilities,
         );
+    control.release = release;
+    control.module_versions = installer_receipt
+        .map(|receipt| crate::module_versions::watch(receipt, supervisor_handle.clone()));
     {
         control.key_list_source = key_list_source;
     }
@@ -1885,8 +1910,9 @@ async fn serve_bound_daemon(
         }
     }
     if let Some(run_dir) = activity_run_dir {
-        control =
-            control.with_activity_ledger_config(&run_dir, daemon_incarnation, activity_config);
+        control = control
+            .with_service_log(&run_dir, daemon_incarnation.clone())
+            .with_activity_ledger_config(&run_dir, daemon_incarnation, activity_config);
     }
     let daemon_ready_runtime = config_runtime.clone();
     if let Some(runtime) = config_runtime {

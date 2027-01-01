@@ -39,6 +39,8 @@ struct Fake<'a> {
     interactive: bool,
     enrolled_at: Option<u64>,
     scheduled: Vec<Option<u64>>,
+    keeps_retry: bool,
+    clears_retry: usize,
 }
 
 impl<'a> Fake<'a> {
@@ -70,7 +72,16 @@ impl<'a> Fake<'a> {
             interactive: true,
             enrolled_at: None,
             scheduled: Vec::new(),
+            keeps_retry: true,
+            clears_retry: 0,
         }
+    }
+
+    fn alone(answers: &[usize]) -> Self {
+        let mut flow = Self::new("connected", 0, answers, &[]);
+        flow.candidates["devices"] = json!([]);
+        flow.hub_source = Value::Null;
+        flow
     }
 }
 
@@ -78,7 +89,7 @@ impl Join for Fake<'_> {
     async fn read(&mut self, method: &str) -> Option<Value> {
         match method {
             callosum::DEVICES_READ => Some(
-                json!({"devices":self.devices,"hub":{"source":self.hub_source},"self":{
+                json!({"devices":self.devices,"hub":(!self.hub_source.is_null()).then(|| json!({"source":self.hub_source})),"self":{
                     "fingerprint":"fedcba9876543210fedcba9876543210","account_name":"New Mac","rendezvous":self.state,
                     "account_joined_ms":self.enrolled_at,
                 }}),
@@ -131,8 +142,85 @@ impl Join for Fake<'_> {
 
     fn retry_later(&mut self, _: &Enrollment, not_before: Option<u64>) -> bool {
         self.scheduled.push(not_before);
-        true
+        self.keeps_retry
     }
+
+    fn clear_retry(&mut self) {
+        self.clears_retry += 1;
+    }
+}
+
+#[tokio::test]
+async fn signed_in_alone_can_become_first() {
+    let mut flow = Fake::alone(&[0]);
+    flow.own_hub = Some(HubStep::Completed {
+        message: "Started the hub.",
+    });
+    assert_eq!(join(&mut flow).await, IS_THE_HUB);
+    assert_eq!(flow.questions.len(), 1);
+    assert_eq!(
+        flow.questions[0].choices,
+        ["This is my first computer", "Later"]
+    );
+    assert_eq!(flow.became_first, 1);
+    assert!(flow.commands.is_empty());
+}
+
+#[tokio::test]
+async fn signed_in_alone_can_wait_without_changing_anything() {
+    let mut flow = Fake::alone(&[1]);
+    assert_eq!(join(&mut flow).await, "No other computer is in your account yet. Run `ck setup join` again when one is, or to make this one the first.");
+    assert_eq!(flow.questions.len(), 1);
+    assert_eq!(flow.became_first, 0);
+    assert_eq!(flow.clears_retry, 0);
+    assert!(flow.commands.is_empty() && flow.scheduled.is_empty());
+}
+
+#[tokio::test]
+async fn join_does_not_treat_an_unreadable_or_incomplete_list_as_empty() {
+    for list in [
+        Value::Null,
+        json!({"registry":"synced"}),
+        json!({"registry":"waiting","devices":[]}),
+        json!({"registry":"synced","devices":[{"fingerprint":"invalid"}]}),
+        json!({"registry":"synced","devices":[{"fingerprint":BOX,"name":"pine-laptop","platform":"linux","state":"unavailable"}]}),
+    ] {
+        let mut flow = Fake::alone(&[0]);
+        flow.candidates = list;
+        let line = join(&mut flow).await;
+        assert!(line.starts_with("Join your other computers:"), "{line}");
+        assert!(flow.questions.is_empty() && flow.commands.is_empty());
+        assert_eq!(flow.became_first, 0);
+    }
+}
+
+#[tokio::test]
+async fn signed_in_alone_without_a_terminal_does_not_ask_or_change_anything() {
+    let mut flow = Fake::alone(&[0]);
+    flow.interactive = false;
+    join(&mut flow).await;
+    assert!(flow.questions.is_empty() && flow.commands.is_empty());
+    assert!(flow.scheduled.is_empty());
+    assert_eq!(flow.became_first, 0);
+    assert_eq!(flow.clears_retry, 0);
+}
+
+#[tokio::test]
+async fn join_keeps_the_code_flow_until_continue_or_when_account_does_not_say() {
+    let mut flow = Fake::alone(&[]);
+    let devices = flow.read(callosum::DEVICES_READ).await.unwrap();
+    let skip = |status| add_computer::skip_code_for_account(&devices, &status);
+    assert!(skip(json!({"added_not_used":null})));
+    assert!(!skip(
+        json!({"added_not_used":{"at_ms":1,"by":"pine-laptop"}})
+    ));
+    assert!(!skip(json!({})));
+    let mut unsigned = devices;
+    unsigned["self"]["rendezvous"] = json!("not_enrolled");
+    assert!(!add_computer::skip_code_for_account(
+        &unsigned,
+        &json!({"added_not_used":null})
+    ));
 }
 
 #[tokio::test]
@@ -263,6 +351,7 @@ async fn join_after_a_scan_asks_nothing_more_on_a_computer_that_has_nothing() {
             via: id.into(),
         }),
         joined: false,
+        ..Default::default()
     };
     let works_with = [("Build box", true), ("Studio PC", false)];
     let on = format!("{IN_ACCOUNT} Works with Build box. Studio PC connects when it's on.");
@@ -353,6 +442,65 @@ async fn join_after_a_scan_saves_the_wait_on_an_empty_computer() {
     assert!(line.ends_with(JOINS_LATER), "{line}");
     assert_eq!(flow.scheduled, [waits.waits_until_ms]);
     assert!(flow.commands.is_empty());
+}
+
+#[tokio::test]
+async fn join_when_the_first_computer_has_no_hub_schedules_and_keeps_retrying() {
+    let first = "pine-laptop";
+    let membership = added(&[(first, true)]);
+    let mut flow = Fake::new("connected", 0, &[], &[0]);
+    flow.has_nothing = true;
+    flow.enrolled_at = Some(123_456);
+    flow.hub = Some(ck_hub::SetupHub {
+        paired: vec![(BOX.into(), first.into())],
+        first_needed: Some(BOX.into()),
+        ..Default::default()
+    });
+    let pending = after_accepting(&mut flow, &membership).await;
+    assert_eq!(pending.terminal.as_deref(), Some("pine-laptop isn't set up as your first computer yet. Run `ck setup join` there, and this computer follows by itself."));
+    assert_eq!(
+        json!(pending.hub),
+        json!({"state":"later", "sentence":"pine-laptop isn't set up as your first computer yet. Finish its setup, and this computer follows by itself."})
+    );
+    assert_eq!(flow.scheduled, [None]);
+    assert_eq!(flow.clears_retry, 0);
+    assert!(flow.commands.is_empty() && flow.questions.is_empty());
+
+    flow.hub = Some(ck_hub::SetupHub {
+        paired: vec![(BOX.into(), first.into())],
+        target: Some(ck_hub::SetupHubTarget {
+            fingerprint: BOX.into(),
+            via: BOX.into(),
+        }),
+        ..Default::default()
+    });
+    let devices = flow.read(callosum::DEVICES_READ).await;
+    let done = finish_acceptance(&mut flow, &membership, devices).await;
+    assert!(matches!(done.hub, Hub::Shared { .. }));
+    assert_eq!(flow.commands, [["hub", "join", BOX, "--after-pairing"]]);
+    assert_eq!(flow.clears_retry, 1);
+    assert!(flow.questions.is_empty());
+}
+
+#[tokio::test]
+async fn join_does_not_promise_to_follow_if_it_could_not_schedule_a_retry() {
+    let mut flow = Fake::new("connected", 0, &[], &[]);
+    flow.has_nothing = true;
+    flow.enrolled_at = Some(123_456);
+    flow.keeps_retry = false;
+    flow.interactive = false;
+    flow.hub = Some(ck_hub::SetupHub {
+        paired: vec![(BOX.into(), "pine-laptop".into())],
+        first_needed: Some(BOX.into()),
+        ..Default::default()
+    });
+    let pending = after_accepting(&mut flow, &added(&[("pine-laptop", true)])).await;
+    assert_eq!(flow.scheduled, [None]);
+    assert_eq!(
+        json!(pending.hub),
+        json!({"state":"failed", "sentence":"pine-laptop isn't set up as your first computer yet."})
+    );
+    assert!(flow.commands.is_empty() && flow.questions.is_empty());
 }
 
 #[tokio::test]
@@ -710,6 +858,7 @@ async fn join_skips_completed_steps_and_can_choose_an_unknown_hub() {
             via: BOX.into(),
         }),
         joined: true,
+        ..Default::default()
     };
     flow.hub = Some(on_hub(&paired));
     let done = "Joined your other computers. This computer already uses Studio PC's message hub.";

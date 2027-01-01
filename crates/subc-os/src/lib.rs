@@ -102,6 +102,8 @@ pub use fork_state::settle_before_forks;
 mod detached;
 #[cfg(any(unix, windows))]
 pub use detached::spawn_detached;
+#[cfg(any(target_os = "macos", windows))]
+pub use detached::spawn_detached_with_env;
 mod readable_lock;
 pub use readable_lock::{hold_readable_lock, is_readable_lock_held};
 mod durable_replace;

@@ -80,13 +80,64 @@ pub(in super::super) struct Adding {
     program: Option<(Way, Program)>,
 }
 
+pub(in super::super) enum AddCode {
+    InAccount,
+    Code(Adding),
+    Unavailable,
+}
+
+pub(super) fn skip_code_for_account(
+    devices: &serde_json::Value,
+    status: &serde_json::Value,
+) -> bool {
+    use ck_ui::computer::Rendezvous;
+
+    let own = &devices.get("result").unwrap_or(devices)["self"];
+    let in_account = match Rendezvous::from_devices(devices) {
+        Rendezvous::Connected => true,
+        Rendezvous::Unreachable => {
+            own["account_joined_ms"].is_u64() && own["account_name"].is_string()
+        }
+        _ => false,
+    };
+    // Older versions don't distinguish a computer still waiting for Continue.
+    in_account
+        && status
+            .get("added_not_used")
+            .is_some_and(serde_json::Value::is_null)
+}
+
+async fn already_in_account(caller: &Caller, calls: &mut impl super::ModuleCalls) -> bool {
+    let read = calls.call(
+        super::callosum::MODULE,
+        super::callosum::DEVICES_READ,
+        super::json!({}),
+    );
+    let Ok(Ok(devices)) = tokio::time::timeout(super::STATUS_TIMEOUT, read).await else {
+        return false;
+    };
+    if matches!(
+        ck_ui::computer::Rendezvous::from_devices(&devices),
+        ck_ui::computer::Rendezvous::NotEnrolled | ck_ui::computer::Rendezvous::WaitingForApproval
+    ) {
+        return false;
+    }
+    caller
+        .account_status()
+        .is_some_and(|status| skip_code_for_account(&devices, &status))
+}
+
 impl Adding {
-    /// Ask only what the account program supports. The window starts the code.
-    pub(in super::super) fn window_way(
+    /// Ask only what the account program supports and the computer still needs.
+    pub(in super::super) async fn window_way(
         program: &Path,
         subc: Option<&Path>,
+        calls: &mut super::CkClient,
     ) -> Option<&'static str> {
         let caller = Caller::new(program, subc);
+        if already_in_account(&caller, calls).await {
+            return None;
+        }
         if caller.knows_the_code() {
             Some("code")
         } else {
@@ -94,21 +145,31 @@ impl Adding {
         }
     }
 
-    /// `None` if `ck account` on this computer can't add a computer with a code.
-    pub(super) fn find(program: &Path, subc: Option<&Path>) -> Option<Self> {
+    pub(super) async fn find(program: &Path, subc: Option<&Path>) -> AddCode {
         let caller = Caller::new(program, subc);
-        caller.knows_the_code().then(|| Self::new(caller))
+        if let Ok(mut calls) = super::connect(subc).await {
+            if already_in_account(&caller, &mut calls).await {
+                return AddCode::InAccount;
+            }
+        }
+        if caller.knows_the_code() {
+            AddCode::Code(Self::new(caller))
+        } else {
+            AddCode::Unavailable
+        }
     }
 
     /// The same, and starts to make the code, which can take a minute on a new
     /// computer. Not where "Verify it's you" would ask in this terminal: that can
     /// come first, and setup still uses the terminal for other things.
-    pub(in super::super) fn begin(program: &Path, subc: Option<&Path>) -> Option<Self> {
-        let mut adding = Self::find(program, subc)?;
-        if !ck_terminal_confirm::asks_here_first() {
-            adding.start(Way::Code);
+    pub(in super::super) async fn begin(program: &Path, subc: Option<&Path>) -> AddCode {
+        let mut found = Self::find(program, subc).await;
+        if let AddCode::Code(adding) = &mut found {
+            if !ck_terminal_confirm::asks_here_first() {
+                adding.start(Way::Code);
+            }
         }
-        Some(adding)
+        found
     }
 
     fn new(caller: Caller) -> Self {

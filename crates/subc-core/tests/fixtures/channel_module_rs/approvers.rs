@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::Value;
 use subc_protocol::approver::*;
+use subc_protocol::update_consent as consent;
 
 pub(super) async fn question(ctx: &RequestCtx, body: &[u8]) -> HandlerOutcome {
     let question = if body == b"new identity" {
@@ -43,6 +44,28 @@ async fn request(handle: &ModuleHandle, request: Value) -> Result<Value, ScopeCa
             let request: AnnouncedRequest = serde_json::from_value(request).unwrap();
             handle.approver_announced(request.id).await?;
             Ok(json!({"op": ANNOUNCED_OP}))
+        }
+        consent::ACCEPT_OP => {
+            let request: consent::AcceptRequest = serde_json::from_value(request).unwrap();
+            Ok(json!(
+                handle
+                    .updates_accept(
+                        &request.device,
+                        &request.pairing_id,
+                        &request.plan_digest,
+                        &request.approval.statement,
+                        &request.approval.signature
+                    )
+                    .await?
+            ))
+        }
+        consent::START_OP => {
+            let request: consent::StartRequest = serde_json::from_value(request).unwrap();
+            Ok(json!(
+                handle
+                    .updates_start(&request.device, &request.pairing_id, &request.plan_digest)
+                    .await?
+            ))
         }
         _ => unreachable!("unknown approval fixture request"),
     }

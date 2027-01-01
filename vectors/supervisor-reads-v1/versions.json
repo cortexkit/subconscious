@@ -1,0 +1,14 @@
+{
+  "request": {"op": "supervisor.list"},
+  "body": {
+    "op": "supervisor.list",
+    "generation": 1,
+    "daemon": {"pid": 4200, "start_time_ms": 1793600000000, "version": "0.84.11", "release": "0.25.79"},
+    "modules": [
+      {"module_id": "aft", "state": "running", "enabled": true, "live": true, "protocol": "none", "health": "unknown", "last_probe_ms": null, "version": "0.86.0"},
+      {"module_id": "ckbus", "state": "disabled", "enabled": false, "live": false, "protocol": "none", "health": "unknown", "last_probe_ms": null, "version": "0.13.121", "comes_with": "core"},
+      {"module_id": "subc-mcp", "state": "running", "enabled": true, "live": true, "protocol": "none", "health": "unknown", "last_probe_ms": null, "version": "0.2.74", "installed_version": "0.2.75", "comes_with": "core"},
+      {"module_id": "manual-build", "state": "disabled", "enabled": false, "live": false, "protocol": "none", "health": "unknown", "last_probe_ms": null}
+    ]
+  }
+}

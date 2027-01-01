@@ -13,6 +13,10 @@ pub(super) const UNREADABLE: &str = "service.approved_settings_unreadable";
 /// `None` when there is nothing to say: protection works, the person turned it
 /// off, or the service is too old to tell.
 pub(super) fn finding(standing: Standing) -> Option<Finding> {
+    finding_for(standing, crate::setup::presentation::alfonso_is_installed())
+}
+
+fn finding_for(standing: Standing, alfonso: bool) -> Option<Finding> {
     let waiting = match &standing {
         Standing::On { waiting } => Some(*waiting),
         _ => None,
@@ -60,7 +64,11 @@ pub(super) fn finding(standing: Standing) -> Option<Finding> {
                 Severity::Info,
                 format!(
                     "Settings protection is off.{why} {}",
-                    where_to_turn_on(&reasons)
+                    if alfonso {
+                        where_to_turn_on(&reasons)
+                    } else {
+                        "Turn it on with ck config protect on."
+                    }
                 ),
                 None,
                 reasons,
@@ -92,7 +100,7 @@ mod tests {
     use super::*;
 
     fn summary(standing: Standing) -> String {
-        finding(standing).unwrap().summary
+        finding_for(standing, true).unwrap().summary
     }
 
     #[test]
@@ -116,6 +124,15 @@ mod tests {
         );
         assert!(summary(Standing::Ready).contains("ck setup turns it on"));
         assert!(summary(Standing::NobodyToAsk("Do this.".into())).ends_with("Do this."));
+    }
+
+    #[test]
+    fn doctor_names_the_terminal_way_to_turn_on_settings_protection() {
+        let standing = Standing::NotStandard(vec!["First.".into()]);
+        assert_eq!(
+            finding_for(standing, false).unwrap().summary,
+            "Settings protection is off. First. Turn it on with ck config protect on."
+        );
     }
 
     #[test]

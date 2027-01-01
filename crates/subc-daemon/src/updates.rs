@@ -40,6 +40,9 @@ pub(crate) struct Updates {
     wake: Notify,
     /// Where `ck` keeps its records about its runs and a waiting app version.
     install: OnceLock<PathBuf>,
+    connection_file: OnceLock<PathBuf>,
+    consent_record: OnceLock<PathBuf>,
+    pub(crate) consent_lock: tokio::sync::Mutex<()>,
     restore_cleanup: OnceLock<Arc<crate::restore::UndoCleanup>>,
     /// CortexKit's signing keys come from the same server as the releases, so
     /// each check asks for a newer list of them, too.
@@ -111,6 +114,9 @@ impl Updates {
             }),
             wake: Notify::new(),
             install: OnceLock::new(),
+            connection_file: OnceLock::new(),
+            consent_record: OnceLock::new(),
+            consent_lock: tokio::sync::Mutex::new(()),
             restore_cleanup: OnceLock::new(),
             key_list: OnceLock::new(),
         })
@@ -119,6 +125,49 @@ impl Updates {
     /// Set where `ck` keeps its records. Only the first call counts.
     pub(crate) fn read_app_records_in(&self, install: PathBuf) {
         let _ = self.install.set(install);
+    }
+
+    pub(crate) fn install_root(&self) -> Option<&Path> {
+        self.install.get().map(PathBuf::as_path)
+    }
+
+    pub(crate) fn connection_file(&self) -> Option<&Path> {
+        self.connection_file.get().map(PathBuf::as_path)
+    }
+
+    pub(crate) fn use_consent_record(&self, path: PathBuf) {
+        let _ = self.consent_record.set(path);
+    }
+
+    async fn publish_check(
+        &self,
+        report: UpgradeCheckReport,
+        ended: Instant,
+    ) -> Arc<UpdatesStatus> {
+        // A different plan must invalidate a kept approval before it becomes
+        // visible, even when no device reads the report before the plan changes again.
+        let _consent = self.consent_lock.lock().await;
+        if let Some(path) = self
+            .consent_record
+            .get()
+            .filter(|_| report.index.state == subc_control::UpgradeCheckIndexState::Ok)
+        {
+            let path = path.clone();
+            let plan = report.plan_digest.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                crate::control::update_consent::invalidate_plan(&path, plan.as_deref())
+            })
+            .await;
+            if !matches!(result, Ok(Ok(()))) {
+                warn!(
+                    ?result,
+                    "could not retire an update approval for an earlier plan"
+                );
+            }
+        }
+        let mut state = self.state.lock().unwrap();
+        state.phase = Phase::Idle { ended };
+        state.publish(UpdatesStatus::new(Some(report), false))
     }
 
     /// Set whose list of signing keys each check refreshes. Only the first call counts.
@@ -166,6 +215,11 @@ impl Updates {
         self.status(false).status
     }
 
+    #[cfg(all(test, feature = "test-support"))]
+    pub(crate) async fn set_test_report(&self, report: UpgradeCheckReport) {
+        self.publish_check(report, Instant::now()).await;
+    }
+
     pub(crate) fn status(&self, refresh: bool) -> UpdatesStatusReply {
         let mut state = self.state.lock().unwrap();
         let refresh = refresh.then(|| self.request_refresh(&mut state));
@@ -180,16 +234,16 @@ impl Updates {
     /// The release check may be cached, but the decision to stop a run is not.
     pub(crate) async fn status_with_current_run(&self, refresh: bool) -> UpdatesStatusReply {
         let mut reply = self.status(refresh);
-        if let (Some(install), Some(report)) =
-            (self.install.get().cloned(), reply.status.report.as_mut())
-        {
-            let run = match tokio::task::spawn_blocking(move || update_runs::newest_value(&install))
-                .await
+        if let Some(install) = self.install.get().cloned() {
+            let run = match tokio::task::spawn_blocking(move || {
+                update_runs::newest_status_value(&install)
+            })
+            .await
             {
                 Ok(Ok(run)) => run,
                 _ => {
                     // A stale true is unsafe if the run file cannot be read.
-                    let mut run = report.apply_value().cloned();
+                    let mut run = reply.status.apply.take();
                     if let Some(fields) = run.as_mut().and_then(serde_json::Value::as_object_mut) {
                         fields.insert("can_stop".into(), false.into());
                     }
@@ -197,7 +251,9 @@ impl Updates {
                 }
             };
             reply.status.apply = run.clone();
-            report.set_apply(run);
+            if let Some(report) = &mut reply.status.report {
+                report.set_apply(run);
+            }
         }
         reply
     }
@@ -238,6 +294,7 @@ impl Updates {
         self: &Arc<Self>,
         connection_file: PathBuf,
     ) -> Option<RunningChecks> {
+        let _ = self.connection_file.set(connection_file.clone());
         let Some(run_dir) = &self.run_dir else {
             let mut state = self.state.lock().unwrap();
             state.phase = Phase::Disabled;
@@ -326,11 +383,7 @@ impl Updates {
                 Err(failure) => observations.failure_report(failure, (self.wall_now_ms)()),
             };
             let finishable = has_finishable_work(&report);
-            let status = {
-                let mut state = self.state.lock().unwrap();
-                state.phase = Phase::Idle { ended };
-                state.publish(UpdatesStatus::new(Some(report), false))
-            };
+            let status = self.publish_check(report, ended).await;
             save_report(status, &report_file).await;
             if finishable
                 && last_finish_failure.is_none_or(|failed| failed.elapsed() >= FINISH_RETRY)
@@ -361,13 +414,7 @@ impl Updates {
                     if let Ok(report) = result {
                         observations.record(&report);
                         observations.unmanaged.clone_from(&report.unmanaged);
-                        let status = {
-                            let mut state = self.state.lock().unwrap();
-                            state.phase = Phase::Idle {
-                                ended: Instant::now(),
-                            };
-                            state.publish(UpdatesStatus::new(Some(report), false))
-                        };
+                        let status = self.publish_check(report, Instant::now()).await;
                         save_report(status, &report_file).await;
                     }
                 }
@@ -426,7 +473,7 @@ impl Updates {
             Ok::<_, String>((
                 waiting_app::find(&install)?,
                 waiting_app::last_result(&install)?,
-                update_runs::newest_value(&install)?,
+                update_runs::newest_status_value(&install)?,
             ))
         })
         .await

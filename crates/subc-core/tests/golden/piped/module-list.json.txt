@@ -6,6 +6,7 @@ exit: Some(0)
   "daemon": {
     "measured_at_ms": "<timestamps>",
     "pid": "<pids>",
+    "release": "<daemon_resource_versions>",
     "resources": {
       "cpu_system_ms": "<resource_counters>",
       "cpu_user_ms": "<resource_counters>",

@@ -51,6 +51,7 @@ pub mod terminal_confirm;
 pub mod test_support;
 pub use activity::*;
 pub use config::ConfigFleetDeliverError;
+pub use consumer::ComputerWatch;
 pub use consumer::{
     is_retryable_route_open_code, AppConfirmOutcome, AppConfirmScreenReaderOutcome, AppOpenError,
     AppTrustConnection, AppTrustError, CallError, CallOptions, CallProgress, CallReply,
@@ -79,6 +80,7 @@ pub use consumer::{
     DEFAULT_ROUTE_RETRY_DEADLINE, SPAWN_CURSOR_INCARNATION_MISMATCH, SPAWN_CURSOR_TOO_OLD,
     SPAWN_SUBSCRIBER_LAGGED,
 };
+pub use module_computer::ComputerSubscription;
 pub use operator_app::{operator_app_candidates, operator_app_path, OperatorAppPathError};
 pub use policy_cache::{
     PolicyResolveError, PolicyResolver, PolicyResolverConfig, PolicyResolverFootprint,
@@ -109,9 +111,11 @@ pub use subc_control::{
 pub use subc_control::{UpdatesRefresh, UpdatesStatus, UpdatesStatusReply, UPDATES_WATCH_LAGGED};
 
 mod module_approver;
+mod module_computer;
 mod module_machine;
 mod module_restore;
 mod module_subscription;
+mod module_update_consent;
 pub use module_restore::RestoreSubscription;
 pub use module_subscription::ScopeSubscription;
 

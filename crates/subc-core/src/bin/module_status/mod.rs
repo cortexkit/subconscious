@@ -68,6 +68,18 @@ pub(super) fn headline(module: &Value, health: &str) -> String {
     }
 }
 
+pub(super) fn version_line(module: &Value) -> Option<String> {
+    let version = terminal_safe_string(module.get("version")?.as_str()?);
+    let mut line = format!("version: {version}");
+    if let Some(installed) = module.get("installed_version").and_then(Value::as_str) {
+        let installed = terminal_safe_string(installed);
+        line.push_str(&format!(
+            " (a newer one, {installed}, waits for its restart)"
+        ));
+    }
+    Some(line)
+}
+
 pub(super) fn runtime_status_text(module: &Value) -> String {
     if let Some(detail) = module
         .get("waiting_for_previous_detail")
@@ -135,7 +147,20 @@ pub(super) fn runtime_status_text(module: &Value) -> String {
 mod tests {
     use serde_json::json;
 
-    use super::nothing_starts;
+    use super::{nothing_starts, version_line};
+
+    #[test]
+    fn module_status_prints_the_known_version_and_the_one_waiting_for_restart() {
+        assert_eq!(version_line(&json!({"installed_version": "2.0.0"})), None);
+        assert_eq!(
+            version_line(&json!({"version": "1.0.0"})).as_deref(),
+            Some("version: 1.0.0")
+        );
+        assert_eq!(
+            version_line(&json!({"version": "1.0.0", "installed_version": "2.0.0"})).as_deref(),
+            Some("version: 1.0.0 (a newer one, 2.0.0, waits for its restart)")
+        );
+    }
 
     #[test]
     fn the_first_page_says_why_nothing_starts() {

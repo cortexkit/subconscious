@@ -364,10 +364,11 @@ unpairs them. Only `hub status` on the hub itself has it, and only when there is
 | `state` | Meaning |
 | --- | --- |
 | `connecting` | The paired computer's tunnel is coming up. |
-| `waiting_for_new_hub` | A link to the selected hub hasn't been confirmed. |
+| `waiting_for_new_hub` | A hub move is under way and the link to the new hub hasn't been confirmed. |
+| `no_hub` | The computer has no message hub yet (since `ck` 0.25.80). |
 | `is_the_hub` | This computer is the selected hub in a settled status snapshot. |
 | `on_hub` | A live bus link to the settled hub was reported. Without an identified hub computer, this state also covers a live link with Entorhinal installed. `hub_id` can be null. |
-| `unknown` | A link to the settled hub could not be confirmed. |
+| `unknown` | Which hub the computer uses could not be confirmed. |
 | `sending_data` | Linked to the selected hub; Entorhinal hasn't reported it installed there yet. |
 | `join_pending` | Waiting for join confirmation on that computer. |
 | `done` | Linked to the selected hub, with Entorhinal installed on that hub. |
@@ -830,12 +831,18 @@ fields:
 | `findings` | array of `{id:string, layer:string, severity:"error"\|"warning"\|"info", owner:string, summary:string, evidence, detail?:string, commands?:[string]}`; `evidence` is an object for `ck`'s own findings and the module's `[{name,kind,value}]` array for a module check's findings. `detail` and `commands` are explained below |
 | `offer` | `{window_id:string, command:string}` or null; `command` is `ck upgrade --undo`; an override suppresses the offer |
 | `report` | `{path:string, sanitized:false}` when the full report was written, otherwise null |
-| `fix` | null without `--fix`, otherwise `{result, skipped, findings_before:[Finding]}` |
+| `fix` | null without `--fix`, otherwise `{result, skipped, findings_before:[Finding], module_fixes:[…]}` |
 
 `fix.result` is a `ck.window.result/v1` revert result, including on refusal,
 or null if no revert was attempted. `fix.skipped` is null when the revert ran,
 otherwise `"nothing_to_fix"` or `"manager_observation_overdue"`. `findings_before`
 holds the first pass; `findings` repeats it if there was no second pass.
+
+A part's repair row in `fix.module_fixes` has a `result` when the repair was
+attempted. Beside `outcome`, `code` and `evidence`, the result can include the
+part's own `part_sentence` (a string of up to 600 characters). It is absent if
+the part didn't send one. Show it as text for the person, including when a
+repair fails. Don't include it in logs or in a filed issue.
 
 A module check's finding of any severity can carry two more fields, each absent
 when the module sent none. `detail` is the module's longer explanation: up to
@@ -1156,7 +1163,8 @@ fails during the fixes, `ck` stops emitting events and skips the follow-up check
 | `confirm_wait` | `prompt`; one system confirmation for the whole batch. The prompt names up to three selected fixes by their `owner/id` keys, marks forced risky fixes, and gives the remaining count as “and N more”. |
 | `confirm_result` | `outcome`: `approved`, `declined`, `cancelled`, or `unavailable`; only explicit approval proceeds |
 | `fix_started` | `key`; the digest is checked again before applying |
-| `fix_result` | `key`, `outcome` (`fixed`, `refused`, `failed`, `changed`, `no_result`), `sentence`; `changed` means nothing was applied for that key |
+| `fix_progress` | `key`, `sentence`, and optional integer counts `done` and `of` (both present or both absent); steps appear in order between that key's `fix_started` and `fix_result`. `ck` may drop steps if they come too quickly. |
+| `fix_result` | `key`, `outcome` (`fixed`, `refused`, `failed`, `changed`, `no_result`), `sentence`; `changed` means nothing was applied for that key. Optional `part_sentence` is the part's own result text, up to 600 characters, on any outcome. |
 | `group_start`, `finding`, `summary`, `group_end` | Same as the check events, with `phase:"after"` |
 | `end` | `exit_code` |
 
@@ -1186,7 +1194,7 @@ do not end the talk. The agent waits for a question; it does not speak first.
 | `command_start` | `answer_id`, `id`, `command`, `is_fix` |
 | `command_end` | `id`, `exit_code` (null if not reported) |
 | `idle` | `answer_id`; ends the answer and another `ask` can be accepted |
-| `plan`, `confirm_wait`, `confirm_result`, `fix_skipped`, `fix_started`, `fix_result`, `group_start`, `finding`, `summary`, `group_end` | Forwarded nested-fix events with the talk's `seq` and `command_id` (matching command id, or null if no unique match). The last four describe the check after that fix and carry `phase:"after"`. |
+| `plan`, `confirm_wait`, `confirm_result`, `fix_skipped`, `fix_started`, `fix_progress`, `fix_result`, `group_start`, `finding`, `summary`, `group_end` | The agent stream forwards these nested-fix events with its own `seq`. It adds `command_id`, which matches `command_start.id` or is null if there is no unique match. The last four describe the check after that fix and carry `phase:"after"`. |
 | `end` | `exit_code` |
 
 The API key is written only to the rescue profile's owner-only login file.
@@ -1422,7 +1430,7 @@ still counts.
 |---|---|
 | `this_computer` | This is the account's hub and the shared registry is on. |
 | `shared` | This computer is on the other computers' message hub. |
-| `later` | No other computer is reachable yet, or the safety wait hasn't passed. A computer without its own Fonsos or projects retries by itself; otherwise `sentence` says what's left. |
+| `later` | No other computer is reachable yet, the safety wait hasn't passed, or the other computers are reachable but still need their first hub. The `sentence` says whether this computer retries by itself or needs your help. |
 | `question` | A person needs to look before proceeding. `choices` has one or more objects with `to` (the command's computer target) and `name` (the name to show). If there is more than one, let the person choose, then run `ck hub join <to> --stream`. |
 | `failed` | The computer is still added. `sentence` says what happened and how to continue. |
 
@@ -1821,7 +1829,7 @@ doesn't have the member; treat it as false.
 | `waiting` | A module still accepts work and is finishing steps before restart. `part` identifies the part in the plan; `module_id` identifies the supervised module. `waiting` lists anonymous `{kind, phase?, since_ms}` steps oldest first, `more` counts entries not shown, and `ends_in_ms` is the maximum time left. An empty list means no work can be named. Emitted when the work changes and at least every ten seconds while the wait is observed. |
 | `waiting_over` | The accepting wait for `module_id` ended. Later events show what happens to the part. |
 | `notice` | A sentence to keep visible. One comes when the run first completes an update that stopped between two parts, one after the plan when it first finished or undid the part at which an update was cut off, and one when an earlier run has found that the app's new version can't run on this computer. That version isn't in the plan then. After an update that failed or ended `partly`, one names the parts that ran before and are off now, and what helps: a restart of CortexKit, or its check. Its `causes` have a `part_not_running` for each of them, and the `error` that follows has them too, after its own. |
-| `plan`, `end` | Can have `needs_approval` with the rows of [`ck.upgrade/v1`](#ckupgradev1): in `plan` what will be left out, as far as the release list tells, and in `upgrade` of `end` what was. `upgrade` of `end` can also have `not_running`, with the rows described there: modules that didn't run before the update and don't after it. The run is no failure, so `result` stays `updated`. |
+| `plan`, `end` | Can have `needs_approval` with the rows of [`ck.upgrade/v1`](#ckupgradev1): in `plan` what will be left out, as far as the release list tells, and in `upgrade` of `end` what was. `end.upgrade.not_running` names modules that didn't run before the update and don't after it; that doesn't make the run fail. `end.upgrade.worse` lists the ids of parts that ran well before the update but don't at its end. |
 | `part` | `done`, `failed` and `skipped` are final. The `text` of a failed part says which version runs now. The app is `skipped` with `reason: "app_needs_newer_system"` when its new version can't run on this computer. The installed version stays, and the run is no failure. The same is true for `reason: "needs_approval"`: the service wouldn't have started the new version, and `text` says why. If only some programs of a part stay out, the part is `done` and a `notice` names the module. A part whose module doesn't run after the update, as before it, is `done`, too: its new version is installed, `text` says that it isn't running, and a `notice` near the end names it once more. A part that is updated and can't be used yet, because another part that it needs doesn't run, is `done` as well, and a `notice` near the end names both. |
 | `nothing_changed` | New: `reason`, which is `up_to_date`, `not_approved`, `needs_approval` when the service wouldn't have started any of the new files, or `app_needs_newer_system` when the only thing to update was a version of the app that can't run on this computer. A "no" from the person is no error, so there is no `error` line. |
 | `error` | Can have `detail`, as described above. A run from a terminal ends with the code `recovered` when what it put back after a cut-off update was `ck` itself. The `ck` that is there now goes on at once, as a new run. |
@@ -2332,6 +2340,15 @@ The member is absent when there is no such module, and for `--check` and
 `--dry-run`. A module that ran before the update still has to become healthy and
 [ready](setup-and-upgrade-contract.md), or the update fails.
 
+In the recorded run and the stream's `end.upgrade`, `worse` is a list of part
+ids, for example `["broca"]`. It compares the health before the first change
+and at the end, after giving parts time to start. An update that changed
+something can report `worse` even if it failed. An empty list means no part
+got worse. The list excludes parts that someone switched off or that the
+update removed or left stopped on purpose. The member is absent if health
+couldn't be compared, nothing changed, the run was interrupted, or the command
+was an undo. Older writers can also leave it out.
+
 `updates` appears only for `--check`. It lists targets with a pending change;
 an empty `from` indicates a target that is not installed yet. `module_id` is
 `null` for a target without a supervised module. Check the exit status before
@@ -2639,7 +2656,9 @@ versions that offer it.
 `ck restore --plan --backup <id> --stream` prints a `plan` event with the
 canonical `plan` object and `plan_sha256`, then an `ended` event with outcome
 `planned` and `changed: false`. A refusal has an `ended` event with causes
-instead of a plan. The preview does not open or confirm a restore. If the lost
+instead of a plan. When a part supplies a sentence for its refusal to describe
+what would be lost, this event also has its `code` and the cleaned `sentence`.
+The preview does not open or confirm a restore. If the lost
 computer is still in the account, the plan has its entry in `lost`, and only
 starting the restore is refused.
 

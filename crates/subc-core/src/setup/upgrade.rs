@@ -393,6 +393,7 @@ pub fn discover_cli_upgrade(
         .as_ref()
         .and_then(|(_, control)| control.update_run());
     let run = update_run.as_ref();
+    let unattended = run.is_some_and(super::update_run::UpdateRun::unattended);
     let mut recovered = None;
     let mut completed = false;
     let hold = if check_only {
@@ -400,7 +401,14 @@ pub fn discover_cli_upgrade(
     } else {
         Some(take_install_hold_for_run("ck upgrade", run)?)
     };
-    if !check_only {
+    if !check_only && unattended {
+        let root = load_current_inventory_root()?;
+        if super::unfinished(&root)?.is_some() {
+            return Err(unfinished_install(&root.join("installer-manifest.json")));
+        }
+        // Don't finish another run's work before checking this run's approved
+        // plan. Waiting desktop placement and journal recovery are separate work.
+    } else if !check_only {
         let root = load_current_inventory_root()?;
         let manifest = root.join("installer-manifest.json");
         // Recovery can replace files too, so check the installed command before
@@ -1597,6 +1605,7 @@ impl Lines {
     fn completed(&mut self, line: String) {
         match self.output {
             UpgradeOutput::Terminal => {
+                super::restart_wait::elapsed::heard();
                 println!("{line}");
                 #[cfg(test)]
                 self.printed.push(line);
@@ -2695,13 +2704,20 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         }
         let auth = self.target(target)?.destination.clone();
         self.lines
-            .completed(super::message_plane::GRANT_STEP.into());
-        super::message_plane::wait_for_vault(
-            &self.executable,
-            self.subc.as_deref(),
-            &mut *self.runner,
-            super::upgrade_executor::RESTART_COMPLETION_TIMEOUT,
-        )?;
+            .completed(if self.lines.output == UpgradeOutput::Terminal {
+                super::message_plane::CHECKING_KEYS.into()
+            } else {
+                super::message_plane::GRANT_STEP.into()
+            });
+        {
+            let _waiting = super::restart_wait::elapsed::step("the Credential Vault to start");
+            super::message_plane::wait_for_vault(
+                &self.executable,
+                self.subc.as_deref(),
+                &mut *self.runner,
+                super::upgrade_executor::RESTART_COMPLETION_TIMEOUT,
+            )?;
+        }
         // Somebody whose desktop logs in by itself has a closed keyring, and the vault
         // can't read its key then. Everything else can still be updated.
         let mut vault = super::apply::vault::Auth {
@@ -2718,8 +2734,9 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             self.lines.completed(detail.clone());
             return Ok((false, detail));
         }
-        let (changed, detail) = super::message_plane::grant_keys(&auth, &mut *self.runner)?;
+        let (changed, detail) = super::message_plane::upgrade_keys(&auth, &mut *self.runner)?;
         self.lines.completed(detail.clone());
+        let _waiting = super::restart_wait::elapsed::step("access to shared chat keys");
         let installed = self
             .targets
             .values()
@@ -3110,7 +3127,8 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         let module = target
             .module_id()
             .ok_or_else(|| format!("{target} is not a supervised module"))?;
-        let _quiet = super::presentation::waiting(target.component.person_name());
+        let _quiet =
+            super::presentation::waiting(&format!("{} to restart", target.component.person_name()));
         let mut wait = RestartWait::new(completion_timeout, started);
         let mut display = DrainDisplay::new(match self.lines.output {
             UpgradeOutput::Terminal => DrainDisplayMode::Terminal,

@@ -27,6 +27,7 @@ pub(crate) struct Wait {
     started: Instant,
     /// A wait inside another one belongs to it and writes nothing itself.
     outermost: bool,
+    _progress: super::super::restart_wait::elapsed::Step,
 }
 
 pub(crate) fn waiting(what: &str) -> Wait {
@@ -42,6 +43,7 @@ pub(crate) fn waiting(what: &str) -> Wait {
         what: what.to_owned(),
         started: Instant::now(),
         outermost,
+        _progress: super::super::restart_wait::elapsed::step(what),
     }
 }
 

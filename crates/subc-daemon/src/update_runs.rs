@@ -11,11 +11,14 @@ use std::{
 
 use cortexkit_causes::Causes;
 use serde_json::Value;
-use subc_control::{UpdateRun, UpdateRunError, UpdateRunResult, UpdateRunState};
+use subc_control::{UpdateProgress, UpdateRun, UpdateRunError, UpdateRunResult, UpdateRunState};
 
 use crate::causes;
 
 const ENDING: &str = ".jsonl";
+const STAMP: &str = "%Y%m%dT%H%M%SZ";
+/// Internal worker invocation. The daemon supplies its reserved run id.
+pub const UNATTENDED_WORKER: &str = "--unattended-update-worker";
 /// A run writes a few hundred short lines. More than this is no run file.
 const LIMIT: u64 = 16 * 1024 * 1024;
 
@@ -66,6 +69,24 @@ pub fn is_run_id(text: &str) -> bool {
         })
 }
 
+/// Allocate an id that sorts after the latest run even if the wall clock moved back.
+pub fn next_id(newest: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> Result<String, String> {
+    let newest = newest
+        .and_then(|id| id.split('-').next())
+        .and_then(|stamp| chrono::NaiveDateTime::parse_from_str(stamp, STAMP).ok());
+    let mut time = now.naive_utc();
+    if let Some(newest) = newest {
+        time = time.max(newest + chrono::TimeDelta::seconds(1));
+    }
+    let mut suffix = [0; 2];
+    getrandom::getrandom(&mut suffix).map_err(|error| error.to_string())?;
+    Ok(format!(
+        "{}-{:04x}",
+        time.format(STAMP),
+        u16::from_be_bytes(suffix)
+    ))
+}
+
 /// The ids of all run files, oldest first.
 pub fn ids(root: &Path) -> io::Result<Vec<String>> {
     let entries = match fs::read_dir(folder(root)) {
@@ -99,6 +120,9 @@ pub struct Seen {
     pub done: BTreeSet<String>,
     /// The backup offered in the stream's end record, if there was one.
     pub undo_id: Option<String>,
+    active_part: Option<String>,
+    done_bytes: Option<u64>,
+    total_bytes: Option<u64>,
 }
 
 /// Open a run file for reading. `None` means that there is none.
@@ -232,6 +256,33 @@ pub fn newest_value(root: &Path) -> Result<Option<Value>, String> {
         .transpose()
 }
 
+/// The service's update answer includes live progress without changing the
+/// result of the standalone upgrade check.
+pub(crate) fn newest_status_value(root: &Path) -> Result<Option<Value>, String> {
+    newest(root)?
+        .map(|seen| sorted(&seen.into_status()).map_err(|error| error.to_string()))
+        .transpose()
+}
+
+impl Seen {
+    fn into_status(self) -> UpdateRun {
+        let mut run = self.run;
+        if let (UpdateRunState::Running, Some(phase), Some(of)) =
+            (&run.state, self.phase, self.planned)
+        {
+            run.set_progress(UpdateProgress {
+                phase,
+                part: self.active_part,
+                done: self.done.len(),
+                of,
+                done_bytes: self.done_bytes,
+                total_bytes: self.total_bytes,
+            });
+        }
+        run
+    }
+}
+
 /// Sorted, so the bytes are the same whether or not another crate in the build
 /// turns on serde_json's `preserve_order`.
 pub fn sorted(run: &UpdateRun) -> Result<Value, Box<dyn std::error::Error>> {
@@ -249,6 +300,9 @@ fn parse(id: &str, bytes: &[u8]) -> Seen {
         planned: None,
         done: BTreeSet::new(),
         undo_id: None,
+        active_part: None,
+        done_bytes: None,
+        total_bytes: None,
     };
     let text = |line: &Value, key: &str| line[key].as_str().map(str::to_owned);
     let mut error = None;
@@ -266,13 +320,26 @@ fn parse(id: &str, bytes: &[u8]) -> Seen {
         }
         match line["type"].as_str() {
             Some("start") => {
+                for member in ["by", "issued_at_ms"] {
+                    if let Some(text) = line[member].as_str() {
+                        run.extra.insert(member.into(), Value::from(text));
+                    }
+                }
                 run.plan_digest = text(&line, "plan_digest");
                 run.started_at_ms = line["at_ms"].as_u64();
             }
-            Some("phase") => seen.phase = text(&line, "phase"),
+            Some("phase") => {
+                seen.phase = text(&line, "phase");
+                seen.active_part = text(&line, "component");
+                seen.done_bytes = line["done_bytes"].as_u64();
+                seen.total_bytes = line["total_bytes"].as_u64();
+            }
             Some("plan") => seen.planned = line["parts"].as_array().map(Vec::len),
             Some("part") => {
                 seen.component = text(&line, "component");
+                seen.active_part.clone_from(&seen.component);
+                seen.done_bytes = line["done_bytes"].as_u64();
+                seen.total_bytes = line["total_bytes"].as_u64();
                 if line["state"] == "done" {
                     seen.done.extend(seen.component.clone());
                 }
@@ -305,10 +372,18 @@ fn parse(id: &str, bytes: &[u8]) -> Seen {
                 run.finished_at_ms = line["at_ms"].as_u64();
                 seen.undo_id = text(&line["upgrade"]["undo"], "update_id");
                 run.result = serde_json::from_value(line["upgrade"]["result"].clone()).ok();
+                run.worse = line["upgrade"]
+                    .get("worse")
+                    .and_then(|worse| serde_json::from_value(worse.clone()).ok());
+                // A service-started refusal can be both a failed attempt and
+                // proof that it never changed the installation.
+                let refused = run.extra.contains_key("by")
+                    && error.is_some()
+                    && line["exit_code"].as_i64().is_some_and(|code| code != 0);
                 run.state = match run.result {
                     Some(UpdateRunResult::Updated) => UpdateRunState::Succeeded,
                     Some(UpdateRunResult::NothingChanged)
-                        if run.reason.as_deref() != Some(NOT_APPROVED) =>
+                        if !refused && run.reason.as_deref() != Some(NOT_APPROVED) =>
                     {
                         UpdateRunState::Succeeded
                     }
@@ -359,6 +434,56 @@ mod tests {
 
     fn end(result: &str) -> Value {
         json!({"type": "end", "exit_code": 0, "at_ms": 9, "upgrade": {"result": result}})
+    }
+
+    #[test]
+    fn update_run_exposes_progress_only_for_the_current_running_phase() {
+        let mut recorded = vec![start(), json!({"type":"plan","parts":[{}, {}, {}]})];
+        assert!(parse(ID, &lines(&recorded))
+            .into_status()
+            .progress()
+            .is_none());
+        recorded.extend([
+            json!({"type":"phase","phase":"download"}),
+            json!({"type":"part","component":"first","state":"done"}),
+            json!({"type":"part","component":"first","state":"done"}),
+            json!({"type":"part","component":"next","state":"working","done_bytes":27,"total_bytes":64}),
+        ]);
+        let progress = parse(ID, &lines(&recorded))
+            .into_status()
+            .progress()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(progress).unwrap(),
+            json!({
+                "phase":"download", "part":"next", "done":1, "of":3, "done_bytes":27, "total_bytes":64
+            })
+        );
+        recorded.push(json!({"type":"phase","phase":"backup","component":"first","done_bytes":13}));
+        let progress = parse(ID, &lines(&recorded))
+            .into_status()
+            .progress()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(progress).unwrap(),
+            json!({
+                "phase":"backup", "part":"first", "done":1, "of":3, "done_bytes":13
+            })
+        );
+        recorded.push(json!({"type":"phase","phase":"install"}));
+        let progress = parse(ID, &lines(&recorded))
+            .into_status()
+            .progress()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(progress).unwrap(),
+            json!({"phase":"install", "done":1, "of":3})
+        );
+        recorded.push(end("updated"));
+        assert!(parse(ID, &lines(&recorded))
+            .into_status()
+            .progress()
+            .is_none());
     }
 
     #[test]

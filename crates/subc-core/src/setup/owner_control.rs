@@ -1201,6 +1201,21 @@ pub(super) fn confirms_module_control(connection: Option<&Path>) -> bool {
     })
 }
 
+/// A service-started worker needs a current answer, not the permissive
+/// fallback used to describe a plan when the service isn't running.
+pub(super) fn may_update_unattended(connection: Option<&Path>) -> Option<bool> {
+    let allows = service_setting(connection, "confirm_module_control").map(|asks| !asks)?;
+    let config =
+        subc_daemon::daemon_config::load(subc_daemon::daemon_config::default_config_path()).ok()?;
+    Some(
+        allows
+            && config.is_none_or(|config| {
+                config.privileged_operator_prompt
+                    == subc_daemon::daemon_config::PrivilegedOperatorPrompt::Log
+            }),
+    )
+}
+
 /// Why the service gave no answer to `config.program_check`.
 #[derive(Debug)]
 pub(super) enum ProgramCheckError {

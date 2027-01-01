@@ -40,12 +40,17 @@ static CAUSE_CATALOG: LazyLock<CauseList> =
     LazyLock::new(|| CauseList::parse(CAUSE_LIST).expect("valid ck cause catalog"));
 
 #[derive(Debug)]
+struct PartSentence(String);
+
+#[derive(Debug)]
 struct Refusal {
     code: String,
     message: Box<str>,
     /// Whether `message` is the part's own sentence, not one that stands in for it.
     in_its_words: bool,
-    module: Option<String>,
+    /// What a part said when CortexKit also needs to explain why it was asking.
+    part_sentence: Option<Box<PartSentence>>,
+    module: Option<Box<str>>,
     module_owns_cause: bool,
     values: BTreeMap<String, Value>,
     causes: Vec<subc_control::restore::Cause>,
@@ -57,6 +62,7 @@ impl Refusal {
             code: code.into(),
             message: message.into(),
             in_its_words: false,
+            part_sentence: None,
             module: None,
             module_owns_cause: false,
             values: BTreeMap::new(),
@@ -82,13 +88,23 @@ impl Refusal {
         self
     }
 
+    fn with_part_sentence(mut self, sentence: Option<&str>) -> Self {
+        self.part_sentence = sentence
+            .and_then(subc_control::restore::refusal_sentence)
+            .map(|sentence| Box::new(PartSentence(sentence)));
+        self
+    }
+
     /// The values and causes that a part gave with its code, in the answer of its
     /// command or in the file that its start leaves. Causes without an owner are
     /// the part's own.
     fn with_the_parts_facts(mut self, values: Option<Value>, causes: Option<&Value>) -> Self {
         self = self.with_causes_from(Some(&json!({ "causes": causes })));
         for cause in &mut self.causes {
-            cause.module = cause.module.take().or_else(|| self.module.clone());
+            cause.module = cause
+                .module
+                .take()
+                .or_else(|| self.module.as_deref().map(str::to_owned));
         }
         self.values = values
             .and_then(|value| serde_json::from_value(value).ok())
@@ -110,7 +126,7 @@ impl Refusal {
         };
         let mut cause = Cause::new(self.code.clone(), group).with_module(owner);
         if self.code == "data_on_other_disk" && !self.module_owns_cause {
-            if let Some(module) = &self.module {
+            if let Some(module) = self.module.as_deref() {
                 cause.values.insert(
                     "module".into(),
                     subc_control::restore::CauseValue::thing(module),
@@ -159,12 +175,18 @@ impl fmt::Display for Refusal {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         use crate::setup::presentation::rough_size;
         let part = self.module.as_deref().map(part_name);
-        match (self.in_its_words, &part) {
-            (true, Some(part)) => write!(out, "{part}: {}", one_line(&self.message))?,
-            (_, Some(part)) => write!(out, "{} ({part})", self.message)?,
-            (_, None) => out.write_str(&self.message)?,
+        match (self.in_its_words, &part, &self.part_sentence) {
+            (_, Some(part), Some(sentence)) => write!(
+                out,
+                "{} {part} says: {}",
+                self.message,
+                one_line(&sentence.0)
+            )?,
+            (true, Some(part), _) => write!(out, "{part}: {}", one_line(&self.message))?,
+            (_, Some(part), _) => write!(out, "{} ({part})", self.message)?,
+            _ => out.write_str(&self.message)?,
         }
-        if self.module_owns_cause && !self.in_its_words {
+        if self.module_owns_cause && !self.in_its_words && self.part_sentence.is_none() {
             let mut shared = SHARED_REFUSALS.causes.iter();
             match shared.find(|cause| cause.code == self.code) {
                 Some(cause) => write!(out, " {}", cause.about)?,

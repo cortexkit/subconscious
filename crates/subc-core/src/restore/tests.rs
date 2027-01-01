@@ -371,9 +371,10 @@ async fn restore_plan_orders_checks_and_accounts_for_each_disk() {
             .unwrap(),
         bytes
     );
-    let text = cli::plan_text(&preview, None);
+    let text = cli::plan_text(&preview, None, "");
     assert!(text.contains("Bring back “Study” onto this computer"));
-    assert!(text.contains("“Study” leaves your account"));
+    assert!(text.contains("Study is still in your account. Remove it before you start:"));
+    assert!(text.contains("ck account devices remove 'Study'"));
     assert_eq!(
         plan.lost.as_ref().unwrap().account_device,
         Some("2".repeat(64))
@@ -456,7 +457,7 @@ async fn restore_preview_warns_only_for_a_vault_store_without_recovery() {
         )
         .await
         .unwrap();
-        let text = cli::plan_text(&preview, None);
+        let text = cli::plan_text(&preview, None, "");
         assert_eq!(text.matches(SENTENCE).count(), usize::from(warned));
         if warned {
             assert!(text.contains(&format!("  Credential Vault\n    {SENTENCE}")));
@@ -483,6 +484,27 @@ async fn restore_preview_warns_only_for_a_vault_store_without_recovery() {
 }
 
 #[tokio::test]
+async fn restore_preview_distinguishes_a_named_backup_without_an_account_device_from_an_unknown_source(
+) {
+    let (source, inventory) = inputs();
+    let mut preview = plan::build(
+        &Computer::new(100),
+        COMPUTER,
+        source,
+        &inventory,
+        &programs(),
+    )
+    .await
+    .unwrap();
+    preview.plan.lost = None;
+    let named = cli::plan_text(&preview, None, "Sloe house");
+    assert!(named.contains("Sloe house isn't in your account any more."));
+    assert!(!named.contains("Nobody knows which computer"));
+    let unknown = cli::plan_text(&preview, None, "");
+    assert!(unknown.contains("Nobody knows which computer of your account this backup is from."));
+}
+
+#[tokio::test]
 async fn restore_words_use_readable_sizes_and_singular_counts() {
     let (source, inventory) = inputs();
     let mut preview = plan::build(
@@ -494,6 +516,9 @@ async fn restore_words_use_readable_sizes_and_singular_counts() {
     )
     .await
     .unwrap();
+    for row in &mut preview.plan.modules {
+        row.lost_here.clear();
+    }
     preview.plan.modules[0].comes_back =
         serde_json::from_value(json!([{"what":"chats", "count":1}])).unwrap();
     preview.plan.modules[0].lost_here =
@@ -502,7 +527,7 @@ async fn restore_words_use_readable_sizes_and_singular_counts() {
     let mut second = preview.plan.modules[0].clone();
     second.module = "example".into();
     preview.plan.modules.push(second);
-    let text = cli::plan_text(&preview, None);
+    let text = cli::plan_text(&preview, None, "");
     assert!(text.contains("    1 chat\n"), "{text}");
     assert_eq!(
         text.matches("This Fonso will be deleted:\n    Juniper\n")
@@ -510,10 +535,23 @@ async fn restore_words_use_readable_sizes_and_singular_counts() {
         1,
         "two parts named the same Fonso: {text}"
     );
+    let mut second = preview.plan.modules[0].clone();
+    second.lost_here = serde_json::from_value(json!([{
+        "what":"fonsos", "ids":["example", "example-2"], "names":["Juniper", "Fern"], "count":4
+    }]))
+    .unwrap();
+    preview.plan.modules.push(second);
+    let text = cli::plan_text(&preview, None, "");
+    assert!(
+        text.contains("These Fonsos will be deleted:\n    Juniper\n    Fern\n    and 2 more\n"),
+        "{text}"
+    );
+    assert_eq!(text.matches("    Juniper\n").count(), 1, "{text}");
+    preview.plan.modules.pop();
     preview.plan.this_computer = true;
     preview.plan.modules[1].lost_here =
         serde_json::from_value(json!([{"what":"chats", "count":2}])).unwrap();
-    let text = cli::plan_text(&preview, None);
+    let text = cli::plan_text(&preview, None, "");
     assert!(!text.contains("will be deleted"), "{text}");
     assert!(
         text.contains(
@@ -622,7 +660,7 @@ async fn restore_plan_excludes_data_that_cannot_be_renamed_to_undo() {
             .count(),
         2
     );
-    assert!(cli::plan_text(&preview, None)
+    assert!(cli::plan_text(&preview, None, "")
         .contains("keeps its data as it is because it uses another disk"));
 }
 
@@ -699,7 +737,7 @@ async fn restore_unknown_space_is_not_zero_or_a_false_refusal() {
     assert_eq!(wire["modules"][1]["bytes"], 30);
     assert_eq!(wire["space"][0]["at_least"], true);
     assert_eq!(wire["space"][0]["needed_bytes"], 60);
-    assert!(cli::plan_text(&preview, None).contains("doesn't know how much room"));
+    assert!(cli::plan_text(&preview, None, "").contains("doesn't know how much room"));
 }
 
 #[test]

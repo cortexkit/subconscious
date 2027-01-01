@@ -4,7 +4,7 @@
 use std::io::{self, IsTerminal as _, Write};
 
 use subc_core::{
-    setup::{presentation::rough_size, BackupProgress},
+    setup::{presentation::rough_size, restart_wait::elapsed, BackupProgress},
     window::UndoStep,
 };
 
@@ -66,6 +66,7 @@ impl<W: Write> Downloads<W> {
 
     /// A line of its own. What is there already is shown again below it.
     pub(super) fn say(&mut self, sentence: &str) {
+        elapsed::heard();
         if self.terminal && !self.shown.is_empty() {
             self.end_line();
             self.shown.clear();
@@ -85,10 +86,18 @@ impl<W: Write> Downloads<W> {
 
     /// What the terminal shows is never worth failing an update for.
     fn show(&mut self, text: String) {
+        if self.shown != text {
+            if self.terminal {
+                elapsed::heard_inline();
+            } else {
+                elapsed::heard();
+            }
+        }
         overwrite(&mut self.out, &mut self.shown, text);
     }
 
     fn end_line(&mut self) {
+        elapsed::heard();
         let _ = writeln!(self.out);
     }
 }
@@ -117,6 +126,9 @@ impl Backup {
             let seconds = elapsed_ms as f64 / 1000.0;
             let text = format!("Saved a backup of {total} in {seconds:.1} s.");
             if self.terminal {
+                if self.shown != text {
+                    elapsed::heard();
+                }
                 overwrite(&mut self.out, &mut self.shown, text);
                 let _ = writeln!(self.out);
                 self.shown.clear();
@@ -133,8 +145,12 @@ impl Backup {
             } else {
                 format!("Saving a backup: {done} of {total} ({part}).")
             };
+            if self.shown != text {
+                elapsed::heard_inline();
+            }
             overwrite(&mut self.out, &mut self.shown, text);
         } else if !self.started {
+            elapsed::heard();
             let _ = writeln!(self.out, "Saving a backup of {total}.");
             let _ = self.out.flush();
         }
@@ -145,6 +161,7 @@ impl Backup {
 impl Drop for Backup {
     fn drop(&mut self) {
         if !self.shown.is_empty() {
+            elapsed::heard();
             let _ = writeln!(self.out);
         }
     }
@@ -170,6 +187,7 @@ impl<W: Write> Steps<W> {
             UndoStep::Restoring { current, total } => {
                 let text =
                     format!("Putting the earlier versions and files back ({current} of {total}).");
+                elapsed::heard_inline();
                 overwrite(&mut self.out, &mut self.shown, text);
                 return;
             }
@@ -180,6 +198,7 @@ impl<W: Write> Steps<W> {
             _ => return,
         };
         self.end();
+        elapsed::heard();
         let _ = writeln!(self.out, "{line}");
     }
 

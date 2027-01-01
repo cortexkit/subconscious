@@ -384,6 +384,13 @@ impl ControlHandler {
             .and_then(|value| value.get("module_id"))
             .and_then(|value| value.as_str())
         {
+            if module == crate::log_reader::SERVICE_LOG_ID {
+                return Ok(vec![control_error_frame(
+                    &frame,
+                    "invalid_module_id",
+                    "module id 'subc' is reserved for the service",
+                )?]);
+            }
             let recovering = self
                 .config_runtime
                 .as_ref()

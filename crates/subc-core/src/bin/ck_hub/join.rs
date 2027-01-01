@@ -19,7 +19,7 @@ use super::{
     Value, Write, DEFAULT_WAIT, HUB_LEAVE, POLL_INTERVAL, REGISTRY, TIMEOUT_EXIT_CODE,
 };
 
-const REPORT: &str = "hub.join_report";
+pub(super) const REPORT: &str = "hub.join_report";
 pub(super) const APPLY: &str = "hub.join_apply";
 pub(super) const CANCEL: &str = "hub.join_cancel";
 const STATUS: &str = "hub.join_status";
@@ -554,6 +554,16 @@ pub(super) async fn follow(
         wait_for_first_claim(calls, &mut roster, computer, front).await?;
     }
     let Some(fleet) = fleet_hub(&roster, computer)?.map(str::to_owned) else {
+        if let Some(first) = status::first_computer_needed(calls, &roster).await {
+            let name = first.name_for_output();
+            let mut app = refusal::hub_not_named(&name.app).with_computer(&name);
+            app.sentence = status::first_computer_sentence(&name.app);
+            app.next = "Finish its setup, then try again.".into();
+            return Err(refused(
+                message(status::first_computer_sentence(&name.terminal)),
+                app,
+            ));
+        }
         let name = target(&roster, computer)?.name_for_output();
         return Err(refused(
             message("Not joined: the other computer hasn't named its hub yet. Check that it's on and connected, then try again."),

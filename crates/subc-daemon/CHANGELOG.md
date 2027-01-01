@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.84.13
+
+- Backup and Restore can show when a part hasn't answered yet and use the part's own words for tasks left after the restore.
+- Keep a paired device’s signed update approval and start the approved plan in its own process.
+- Parts can check whether a restore fits before other downloads begin. If an early check refuses, no parts or settings are placed, and the person sees the part's reason. The restore question counts each item only once and names all parts that hold it.
+- Status and the question about taking a restore back can show the backup's name after its computer leaves the account. That name doesn't change which computer the service can remove.
+
+## 0.84.12
+
+- The log no longer holds mail addresses that stand in a question (`operator_confirm_audit`).
+- The desktop app can read and follow the CortexKit service's own log, including redirected stderr, with `supervisor.logs` and `supervisor.logs_subscribe`.
+- The supervisor reports module versions when the program matches the installer receipt, without making a list request wait for disk reads.
+- `updates.status` passes on the parts that ran well before an update and don't at its end.
+- Report this computer's parts, health, resources and update status to local apps and Connected Devices, without local process or installation diagnostics. `updates.status` now reports progress during a running update.
+- Read the notes of one waiting update separately, without sending release notes with each status snapshot.
+
 ## 0.84.11
 
 - A `$schema` line in a module's settings file no longer keeps Settings protection from going on without a question. It tells an editor where to look up the settings, and older installers wrote it.

@@ -132,7 +132,7 @@ pub fn answer_starter(root: &Path, token: &str) -> Option<UpdateRun> {
     let request = request_file(root, token);
     // Whoever asked may have given up while this process waited for its turn.
     let wanted = || request.exists();
-    let (run, answer) = match UpdateRun::begin_if(root, true, wanted) {
+    let (run, answer) = match UpdateRun::begin_if(root, true, None, wanted) {
         Ok(Some(Begin::Started(run))) => {
             let answer = json!({"run_id": run.id()});
             (Some(run), answer)

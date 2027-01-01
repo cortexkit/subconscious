@@ -89,6 +89,13 @@ pub struct LogDirs {
 }
 
 impl LogDirs {
+    pub(crate) fn for_service(run_dir: &Path) -> Self {
+        Self {
+            module_logs: run_dir.to_owned(),
+            run_logs: Some(run_dir.join("logs")),
+        }
+    }
+
     pub(crate) fn with_capture(module_id: &str, run_logs: Option<PathBuf>) -> Self {
         Self {
             module_logs: FleetLogConfig::for_module(module_id).logs_dir,
@@ -122,6 +129,8 @@ impl LogDirs {
         }
     }
 }
+
+pub(crate) const SERVICE_LOG_ID: &str = "subc";
 
 pub fn discover_log_sources_in(
     dirs: &LogDirs,
@@ -187,7 +196,15 @@ fn collect_sources_in_dir(
         let mut capture = false;
         let (lane, daemon) =
             if daemon_directory && (base == "subc.log" || segment_day("subc", base).is_some()) {
-                ("daemon".to_string(), true)
+                // A module's log includes only service lines about that module.
+                ("daemon".to_string(), module_id != SERVICE_LOG_ID)
+            } else if module_id == SERVICE_LOG_ID {
+                // The service manager redirects stderr beside the connection file.
+                if daemon_directory || base != "subc.log" {
+                    continue;
+                }
+                capture = true;
+                ("stderr".to_string(), false)
             } else if daemon_directory && base == format!("{module_id}.stderr.log") {
                 capture = true;
                 ("stderr".to_string(), false)

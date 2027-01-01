@@ -1,6 +1,6 @@
 //! The calls that `ck` makes to the service about a restore.
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use subc_client_rs::{CallError, SubcConsumer};
 use subc_control::restore::{
@@ -83,12 +83,13 @@ pub(super) async fn done(
     refusal: Option<&Refusal>,
 ) -> Result<(), CallError> {
     let result = refusal.map_or(RestoreDoneResult::Done, result);
+    let mut request =
+        RestoreDoneRequest::new(run.into(), opening, result).with_journal_rows(journal_rows);
+    if let Some(refusal) = refusal.filter(|refusal| refusal.in_its_words) {
+        request = request.with_sentence(&refusal.message);
+    }
     cut();
-    let done = service
-        .restore_done(
-            &RestoreDoneRequest::new(run.into(), opening, result).with_journal_rows(journal_rows),
-        )
-        .await;
+    let done = service.restore_done(&request).await;
     cut();
     done.map(drop)
 }
@@ -144,10 +145,11 @@ pub(super) async fn todo_add(
     service: &SubcConsumer,
     run: &str,
     rows: Vec<RestoreTodoRow>,
+    sentences: BTreeMap<String, String>,
 ) -> Result<(), CallError> {
     cut();
     let added = service
-        .restore_todo_add(&RestoreTodoAddRequest::new(run.into(), rows))
+        .restore_todo_add(&RestoreTodoAddRequest::new(run.into(), rows).with_sentences(sentences))
         .await;
     cut();
     added.map(drop)

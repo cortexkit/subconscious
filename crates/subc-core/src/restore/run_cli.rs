@@ -4,21 +4,24 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
+    future::Future,
     path::Path,
     time::{Duration, Instant},
 };
 
 use cortexkit_restore::plan::Plan;
+use serde_json::Value;
 use subc_control::restore::{
     Cause, RestoreAction, RestoreBeginRequest, RestoreModuleState, RestoreRunStatus, RestoreStatus,
-    RestoreStatusState, RestoreStopRequest, RestoreUndoRequest,
+    RestoreStatusState, RestoreStopRequest, RestoreTodoList, RestoreTodoRow, RestoreUndoRequest,
 };
+use subc_control::{SupervisorEntry, SupervisorHealthStatus};
 
 use super::{
     control::{explain, undo_refusal},
     drive,
     host::Local,
-    journal, one_line, recovery_key, Refusal, CAUSE_CATALOG, CAUSE_OWNER,
+    journal, one_line, recovery_key, Refusal, CAUSE_CATALOG, CAUSE_OWNER, SHARED_REFUSALS,
 };
 
 pub(super) enum Action {
@@ -51,6 +54,7 @@ pub(super) async fn begin(
         host,
         &reply.run,
         Some(recovery_key::Questions::new(recovery)),
+        None,
     )
     .await
 }
@@ -69,8 +73,13 @@ pub(super) async fn action(
             if let Some(key) = continue_key(&status)? {
                 questions.ask(host, &run, key, None).await?;
             }
+            let undo = if status.undoing {
+                Some(UndoHealth::before(host, &status).await)
+            } else {
+                None
+            };
             resume(host, &run).await?;
-            follow(host, &run, Some(questions)).await
+            follow(host, &run, Some(questions), undo).await
         }
         Action::Stop(run) => {
             let current = known_run(host, &run).await?;
@@ -80,7 +89,7 @@ pub(super) async fn action(
                     "CortexKit will stop this restore after the part it's working on."
                 );
             }
-            follow(host, &run, None).await.map(|_| 0)
+            follow(host, &run, None, None).await.map(|_| 0)
         }
         Action::Undo(run) => {
             let current = known_run(host, &run).await?;
@@ -105,11 +114,12 @@ pub(super) async fn action(
                 );
                 before_asking();
             }
+            let undo = UndoHealth::before(host, &current).await;
             host.client
                 .restore_undo(&RestoreUndoRequest::new(run.clone()))
                 .await
                 .map_err(undo_refusal)?;
-            follow(host, &run, None).await
+            follow(host, &run, None, Some(undo)).await
         }
         Action::Dismiss(run) => host
             .client
@@ -123,7 +133,7 @@ pub(super) async fn action(
 
 async fn status_command(host: &Local, id: Option<&str>, json: bool) -> Result<i32, Refusal> {
     let mut reply = host.client.restore_status().await.map_err(explain)?;
-    let status: RestoreStatus = serde_json::from_value(reply.clone()).map_err(|_| unknown_run())?;
+    let status = read_status(&reply).ok_or_else(unknown_run)?;
     let current = status
         .run
         .as_ref()
@@ -147,12 +157,14 @@ async fn status_command(host: &Local, id: Option<&str>, json: bool) -> Result<i3
     } else {
         let text = if let Some(run) = current {
             if run.state == RestoreStatusState::Running {
-                running_status(run)
+                let mut text = running_status(run);
+                write_todo(&mut text, &reply["todo"], &run.run);
+                text
             } else {
-                ending(&host.root, &run.run, &status, &run.state)
+                ending(&host.root, &run.run, &status, &reply, &run.state)
             }
         } else if let Some((_, run)) = past {
-            ending(&host.root, &run.run, &status, &run.state)
+            ending(&host.root, &run.run, &status, &reply, &run.state)
         } else {
             "No restore on this computer.\n".to_owned()
         };
@@ -170,6 +182,9 @@ fn running_status(run: &RestoreRunStatus) -> String {
     if let Some(module) = run.step.as_ref().and_then(|step| step.module.as_deref()) {
         let _ = writeln!(text, "Current part: {}.", name(module));
     }
+    if let Some((_, summary)) = start_summary(run) {
+        let _ = writeln!(text, "{summary}");
+    }
     if run.can.contains(&RestoreAction::Stop) {
         let _ = writeln!(
             text,
@@ -178,6 +193,18 @@ fn running_status(run: &RestoreRunStatus) -> String {
         );
     }
     text
+}
+
+fn start_summary(run: &RestoreRunStatus) -> Option<(&str, String)> {
+    let step = run.step.as_ref().filter(|step| step.phase == "start")?;
+    Some((step.module.as_deref()?, one_line(run.summary.as_deref()?)))
+}
+
+fn read_status(wire: &Value) -> Option<RestoreStatus> {
+    let mut snapshot = wire.clone();
+    // A bad to-do row must not hide whether the restore itself finished.
+    snapshot.as_object_mut()?.remove("todo");
+    serde_json::from_value(snapshot).ok()
 }
 
 fn continue_key(status: &RestoreRunStatus) -> Result<Option<recovery_key::Key>, Refusal> {
@@ -247,7 +274,17 @@ fn causes(run: &RestoreRunStatus) -> impl Iterator<Item = (Option<&str>, &Cause)
         let causes = row.causes.iter().flat_map(|causes| causes.as_slice());
         causes.map(move |cause| (Some(row.module.as_str()), cause))
     });
-    let whole = run.causes.iter().map(|cause| (None, cause));
+    let whole = run
+        .causes
+        .iter()
+        .filter(|cause| {
+            !run.modules.iter().any(|row| {
+                row.causes
+                    .as_ref()
+                    .is_some_and(|causes| causes.as_slice().contains(cause))
+            })
+        })
+        .map(|cause| (None, cause));
     whole.chain(modules)
 }
 
@@ -257,7 +294,7 @@ async fn ended(
     host: &Local,
     run: &str,
     mut show: impl FnMut(&RestoreRunStatus),
-) -> Result<(RestoreStatus, RestoreStatusState), Refusal> {
+) -> Result<(RestoreStatus, Value, RestoreStatusState), Refusal> {
     let lost = || {
         Refusal::new(
             "restore_interrupted",
@@ -267,8 +304,8 @@ async fn ended(
     let mut reached = Instant::now();
     loop {
         if let Ok(mut watch) = host.client.restore_watch().await {
-            while let Ok(Some(status)) = watch.next().await {
-                let Ok(status) = serde_json::from_value::<RestoreStatus>(status) else {
+            while let Ok(Some(wire)) = watch.next().await {
+                let Some(status) = read_status(&wire) else {
                     break;
                 };
                 reached = Instant::now();
@@ -276,11 +313,11 @@ async fn ended(
                     show(current);
                     if current.state != RestoreStatusState::Running {
                         let state = current.state.clone();
-                        return Ok((status, state));
+                        return Ok((status, wire, state));
                     }
                 } else if let Some(past) = status.recent.iter().find(|past| past.run == run) {
                     let state = past.state.clone();
-                    return Ok((status, state));
+                    return Ok((status, wire, state));
                 } else {
                     return Err(unknown_run());
                 }
@@ -297,10 +334,17 @@ async fn follow(
     host: &Local,
     run: &str,
     mut recovery: Option<recovery_key::Questions<'_>>,
+    undo: Option<UndoHealth>,
 ) -> Result<i32, Refusal> {
     let mut said = BTreeMap::<String, String>::new();
     let mut back = BTreeSet::new();
+    let mut asked = BTreeSet::new();
     let mut show = |current: &RestoreRunStatus| {
+        if let Some((part, summary)) = start_summary(current) {
+            if asked.insert(part.to_owned()) {
+                crate::cli_output::println!("{summary}");
+            }
+        }
         let mut notes = None;
         for row in &current.modules {
             let name = name(&row.module);
@@ -332,8 +376,15 @@ async fn follow(
         }
     };
     loop {
-        let (status, state) = ended(host, run, &mut show).await?;
-        let ending = ending(&host.root, run, &status, &state);
+        let (status, wire, state) = ended(host, run, &mut show).await?;
+        if let (RestoreStatusState::Undone, Some(undo)) = (&state, &undo) {
+            let result = undo.wait(host).await;
+            if let Some(ending) = result.notice() {
+                crate::cli_output::print(format_args!("{ending}"));
+                return Ok(1);
+            }
+        }
+        let ending = ending(&host.root, run, &status, &wire, &state);
         if let Some(questions) = &mut recovery {
             let current = status.run.as_ref().filter(|current| {
                 current.run == run
@@ -361,15 +412,166 @@ async fn follow(
     }
 }
 
-fn ending(root: &Path, run: &str, status: &RestoreStatus, state: &RestoreStatusState) -> String {
+struct UndoHealth {
+    modules: BTreeSet<String>,
+    was_enabled: BTreeSet<String>,
+}
+
+impl UndoHealth {
+    async fn before(host: &Local, run: &RestoreRunStatus) -> Self {
+        let modules = run.modules.iter().map(|row| row.module.clone()).collect();
+        let was_enabled = host
+            .client
+            .supervisor_list()
+            .await
+            .ok()
+            .into_iter()
+            .flat_map(|list| list.modules)
+            .filter(|row| row.enabled)
+            .map(|row| row.module_id)
+            .collect();
+        Self {
+            modules,
+            was_enabled,
+        }
+    }
+
+    async fn wait(&self, host: &Local) -> UndoReadiness {
+        wait_for_undo_health(
+            Duration::from_secs(60),
+            super::control::LOOK_AGAIN,
+            || async {
+                let list = host.client.supervisor_list().await.ok()?;
+                let mut ready = self.readiness(&list.modules);
+                if !ready.not_ready.is_empty() {
+                    if let Ok(health) = host.client.supervisor_health_reports().await {
+                        for part in health.into_modules() {
+                            let entry = part.entry();
+                            if let Some(sentence) = ready.not_ready.get_mut(&entry.module_id) {
+                                *sentence = entry
+                                    .summary
+                                    .as_deref()
+                                    .map(one_line)
+                                    .filter(|line| !line.is_empty());
+                            }
+                        }
+                    }
+                }
+                Some(ready)
+            },
+        )
+        .await
+    }
+
+    fn readiness(&self, list: &[SupervisorEntry]) -> UndoReadiness {
+        let mut result = UndoReadiness {
+            not_ready: self
+                .was_enabled
+                .intersection(&self.modules)
+                .filter(|id| !list.iter().any(|row| row.module_id.as_str() == id.as_str()))
+                .map(|id| (id.clone(), None))
+                .collect(),
+            releasing: false,
+        };
+        // The run remembers which parts it switched off, but not how well they ran
+        // before the restore. Use the supervisor's current health for enabled parts.
+        for row in list
+            .iter()
+            .filter(|row| self.modules.contains(&row.module_id))
+        {
+            if row.enabled {
+                if !row.live || row.health != SupervisorHealthStatus::Ok {
+                    result.not_ready.insert(row.module_id.clone(), None);
+                }
+            } else if self.was_enabled.contains(&row.module_id) {
+                // The service may have sent the result while it was still letting parts go.
+                result.releasing = true;
+            }
+        }
+        result
+    }
+}
+
+#[derive(Default)]
+struct UndoReadiness {
+    not_ready: BTreeMap<String, Option<String>>,
+    releasing: bool,
+}
+
+impl UndoReadiness {
+    fn notice(&self) -> Option<String> {
+        if self.releasing {
+            return Some("CortexKit put back what was on this computer. Some parts may still be starting. Look again with `ck health`.\n".into());
+        }
+        if self.not_ready.is_empty() {
+            return None;
+        }
+        let mut text =
+            "CortexKit put back what was on this computer, but these parts aren't ready yet:\n"
+                .to_owned();
+        for (part, sentence) in &self.not_ready {
+            let part = name(part);
+            if let Some(sentence) = sentence {
+                let _ = writeln!(text, "  {part}: {sentence}");
+            } else {
+                let _ = writeln!(text, "  {part}");
+            }
+        }
+        text.push_str("Look again with `ck health`.\n");
+        Some(text)
+    }
+}
+
+async fn wait_for_undo_health<F: Future<Output = Option<UndoReadiness>>>(
+    limit: Duration,
+    poll: Duration,
+    mut read: impl FnMut() -> F,
+) -> UndoReadiness {
+    use tokio::time::{sleep_until, timeout_at, Instant};
+
+    let until = Instant::now() + limit;
+    let mut last = UndoReadiness {
+        releasing: true,
+        ..Default::default()
+    };
+    loop {
+        if let Ok(Some(report)) = timeout_at(until, read()).await {
+            if !report.releasing && report.not_ready.is_empty() {
+                return report;
+            }
+            last = report;
+        }
+        let now = Instant::now();
+        if now >= until {
+            return last;
+        }
+        sleep_until(until.min(now + poll)).await;
+    }
+}
+
+fn ending(
+    root: &Path,
+    run: &str,
+    status: &RestoreStatus,
+    wire: &Value,
+    state: &RestoreStatusState,
+) -> String {
+    let run_id = run;
+    let past = status.recent.iter().find(|past| past.run == run);
     let run = status.run.as_ref().filter(|current| current.run == run);
-    let unchanged = run.is_some_and(|run| !run.changed);
+    let unchanged = run
+        .map(|run| run.changed)
+        .or_else(|| past.map(|past| past.changed))
+        == Some(false);
     let mut text = String::new();
     let _ = writeln!(text, "{}", match state {
         RestoreStatusState::Done => "Your backup is back.",
         RestoreStatusState::Partial => "Some parts didn't come back. The others are ready.",
         RestoreStatusState::Undone => "CortexKit put back what was on this computer. The saved keys that were added to the vault stay there.",
         _ if unchanged => "The restore stopped. Nothing changed.",
+        RestoreStatusState::Stopped if run.is_some_and(|run| run.lost_removed) => {
+            run.and_then(|run| run.summary.as_deref()).unwrap_or("The restore stopped after making changes.")
+        }
         _ => "The restore stopped after making changes.",
     });
     if let Some(run) = run {
@@ -385,8 +587,20 @@ fn ending(root: &Path, run: &str, status: &RestoreStatus, state: &RestoreStatusS
                 }
             }
         }
+        let wire = &wire["run"];
+        let mut said = BTreeSet::new();
         for (part, cause) in causes(run) {
-            let _ = writeln!(text, "  {}", reason(part, cause));
+            let row = match part {
+                None => Some(wire),
+                Some(part) => wire["modules"]
+                    .as_array()
+                    .and_then(|rows| rows.iter().find(|row| row["module"].as_str() == Some(part))),
+            };
+            let sentence = row.and_then(|row| row["sentence"].as_str());
+            let line = reason(part, cause, sentence);
+            if said.insert(line.clone()) {
+                let _ = writeln!(text, "  {line}");
+            }
         }
         let id = one_line(&run.run);
         for action in &run.can {
@@ -401,10 +615,100 @@ fn ending(root: &Path, run: &str, status: &RestoreStatus, state: &RestoreStatusS
             }
         }
     }
-    if status.todo.is_some() {
-        text.push_str("Open Backup and Restore to see what you still need to do.\n");
-    }
+    write_todo(&mut text, &wire["todo"], run_id);
     text
+}
+
+fn published_about(owner: &str, code: &str) -> Option<&'static str> {
+    CAUSE_CATALOG
+        .causes
+        .iter()
+        .find(|row| owner == CAUSE_OWNER && row.code == code)
+        .or_else(|| SHARED_REFUSALS.causes.iter().find(|row| row.code == code))
+        .map(|row| row.about.as_str())
+}
+
+fn todo_sentence(row: &RestoreTodoRow, wire: &Value) -> (Option<String>, bool) {
+    let sentence = wire["sentence"]
+        .as_str()
+        .and_then(subc_control::restore::refusal_sentence);
+    let projects = row.module == "entorhinal" && row.code == "projects_need_folder";
+    let sentence = sentence.or_else(|| {
+        if projects {
+            let names = match row.values.get("projects")? {
+                subc_control::restore::CauseValue::String(names) => one_line(names),
+                subc_control::restore::CauseValue::Names { names, total } => {
+                    let shown = names.iter().map(|name| one_line(name)).collect::<Vec<_>>();
+                    match total.saturating_sub(names.len() as u64) {
+                        0 => shown.join(", "),
+                        more => format!("{} and {more} more", shown.join(", ")),
+                    }
+                }
+                _ => return None,
+            };
+            if names.is_empty() {
+                return None;
+            }
+            return Some(if wire["values"]["count"].as_u64() == Some(1) {
+                format!("{names} needs a folder on this computer.")
+            } else {
+                format!("These projects need a folder on this computer: {names}.")
+            });
+        }
+        published_about(&row.module, &row.code).map(str::to_owned)
+    });
+    (sentence, projects)
+}
+
+fn write_todo(text: &mut String, todo: &Value, run: &str) {
+    const LIMIT: usize = 20;
+    if todo.is_null() || todo["run"].as_str().is_some_and(|id| id != run) {
+        return;
+    }
+    let Ok(list) = serde_json::from_value::<RestoreTodoList>(todo.clone()) else {
+        text.push_str("Open Backup and Restore to see what you still need to do.\n");
+        return;
+    };
+    let mut remaining = list
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| !row.done)
+        .peekable();
+    if remaining.peek().is_none() {
+        return;
+    }
+    text.push_str("What you still need to do:\n");
+    let mut without_words = BTreeSet::new();
+    for (index, row) in remaining.by_ref().take(LIMIT) {
+        let part = name(&row.module);
+        let (sentence, projects) = todo_sentence(row, &todo["rows"][index]);
+        if let Some(sentence) = sentence {
+            let sentence = one_line(&sentence);
+            if row.module == CAUSE_OWNER || sentence.contains(&part) {
+                let _ = writeln!(text, "  {sentence}");
+            } else {
+                let _ = writeln!(text, "  {part}: {sentence}");
+            }
+        } else if without_words.insert(&row.module) {
+            let part = if row.module == CAUSE_OWNER {
+                "CortexKit"
+            } else {
+                &part
+            };
+            let _ = writeln!(text, "  {part} has something left for you to do. Open Backup and Restore in Alfonso to see it.");
+        }
+        if projects {
+            text.push_str("    ck projects add-root <project> <folder>\n");
+        }
+    }
+    match remaining.count() {
+        0 => (),
+        1 => text.push_str("  And 1 more task.\n"),
+        count => {
+            let _ = writeln!(text, "  And {count} more tasks.");
+        }
+    }
 }
 
 fn name(module: &str) -> String {
@@ -414,7 +718,7 @@ fn name(module: &str) -> String {
 
 /// A cause in words, as far as `ck` has some for it. `row` is the part that didn't
 /// come back; a cause of `ck` itself doesn't always name it.
-fn reason(row: Option<&str>, cause: &Cause) -> String {
+fn reason(row: Option<&str>, cause: &Cause, sentence: Option<&str>) -> String {
     if let Some(sentence) = recovery_key::earlier_needed(cause) {
         return sentence;
     }
@@ -458,12 +762,27 @@ fn reason(row: Option<&str>, cause: &Cause) -> String {
             );
         }
     }
-    let known = CAUSE_CATALOG
-        .causes
-        .iter()
-        .find(|row| owner == CAUSE_OWNER && row.code == cause.code);
-    match known {
-        Some(row) => row.about.clone(),
+    if let Some(sentence) = sentence.and_then(subc_control::restore::refusal_sentence) {
+        return one_line(&sentence);
+    }
+    match published_about(owner, &cause.code) {
+        Some(about) if owner == CAUSE_OWNER && row.is_some() => {
+            let part = name(row.unwrap_or_default());
+            let possessive = if part.ends_with('s') {
+                format!("{part}'")
+            } else {
+                format!("{part}'s")
+            };
+            about
+                .replace("A module's", &possessive)
+                .replace("a module's", &possessive)
+                .replace("The module", &part)
+                .replace("A module", &part)
+                .replace("a module", &part)
+                .replace("A part", &part)
+                .replace("a part", &part)
+        }
+        Some(about) => about.into(),
         None => format!("{} gave a reason: {}.", name(owner), one_line(&cause.code)),
     }
 }
@@ -480,12 +799,109 @@ fn download_progress(done: Option<u64>, total: Option<u64>) -> Option<String> {
 
 #[cfg(test)]
 #[test]
+fn restore_repairs_name_the_part_that_did_not_finish_starting() {
+    let cause = Cause::new("start_timed_out", "wait").with_module("ck");
+    assert_eq!(
+        reason(Some("entorhinal"), &cause, None),
+        "Fonsos and Projects did not finish starting with the restored data."
+    );
+    assert_eq!(
+        reason(None, &cause, None),
+        "The module did not finish starting with the restored data."
+    );
+    let cause = Cause::new("module_restore_failed", "defect").with_module("ck");
+    assert_eq!(
+        reason(Some("cingulate"), &cause, None),
+        "Approvals' restore program did not return a valid answer."
+    );
+}
+
+#[test]
+fn restore_repairs_print_only_open_todo_rows_and_the_projects_command() {
+    let row = |id: &str, module: &str, code: &str| {
+        serde_json::json!({
+            "id": id, "module": module, "code": code, "group": "settings", "values": {}, "done": false
+        })
+    };
+    let mut projects = row("projects", "entorhinal", "projects_need_folder");
+    projects["values"] = serde_json::json!({
+        "projects": {"names": ["orchardfold", "lanternfold"], "total": 12}, "count": 12
+    });
+    let mut own = row("own", "cingulate", "a_new_task");
+    own["sentence"] = "Review\nthe saved choice.".into();
+    let mut done = row("completed", "ck", "new_recovery_key");
+    done["done"] = true.into();
+    let mut rows = vec![
+        done,
+        projects,
+        own,
+        row("review", "ck", "look_at_permissions"),
+        row("unknown-a", "cingulate", "another_task"),
+        row("unknown-b", "cingulate", "last_task"),
+    ];
+    rows.extend((0..17).map(|id| row(&id.to_string(), "ck", "look_at_permissions")));
+    let mut text = String::new();
+    write_todo(
+        &mut text,
+        &serde_json::json!({"run": "a", "rows": rows}),
+        "a",
+    );
+    assert!(text.contains("These projects need a folder on this computer: orchardfold, lanternfold and 10 more.\n    ck projects add-root <project> <folder>\n"), "{text}");
+    assert!(text.contains("Approvals: Review the saved choice."));
+    assert_eq!(
+        text.matches("Approvals has something left for you to do.")
+            .count(),
+        1
+    );
+    assert_eq!(text.matches("needs to review permissions").count(), 16);
+    assert!(!text.contains("set a new recovery key"));
+    assert!(text.ends_with("  And 2 more tasks.\n"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn restore_repairs_wait_after_undo_and_report_parts_not_ready_at_the_deadline() {
+    use tokio::time::Instant;
+    let start = Instant::now();
+    let limit = Duration::from_secs(3);
+    let poll = Duration::from_secs(1);
+    let waiting = || UndoReadiness {
+        not_ready: BTreeMap::from([(
+            "entorhinal".into(),
+            Some("Open the projects folder again.".into()),
+        )]),
+        releasing: false,
+    };
+    let healthy = wait_for_undo_health(limit, poll, || async {
+        Some(if start.elapsed().is_zero() {
+            waiting()
+        } else {
+            UndoReadiness::default()
+        })
+    })
+    .await;
+    assert_eq!(start.elapsed(), poll);
+    assert!(healthy.notice().is_none());
+
+    let start = Instant::now();
+    let failed = wait_for_undo_health(limit, poll, || std::future::ready(Some(waiting()))).await;
+    assert_eq!(start.elapsed(), limit);
+    assert_eq!(
+        failed.notice().as_deref(),
+        Some(concat!(
+        "CortexKit put back what was on this computer, but these parts aren't ready yet:\n",
+        "  Fonsos and Projects: Open the projects folder again.\nLook again with `ck health`.\n"
+    ))
+    );
+}
+
+#[cfg(test)]
+#[test]
 fn restore_reports_both_locations_if_undo_fails_during_the_exchange() {
     let cause: Cause = serde_json::from_value(serde_json::json!({
         "code":"restore_name_taken", "group":"disk", "module":"ck",
         "values":{"module":{"id":"example"}, "path":"~/data/new", "undo":"~/undo", "stage":"~/stage"}
     })).unwrap();
-    let sentence = reason(None, &cause);
+    let sentence = reason(None, &cause, None);
     assert!(sentence.contains("Something else already uses ~/data/new."));
     assert!(sentence.contains("data from before lies in ~/undo, what was restored in ~/stage."));
     assert!(sentence.contains("close the program"));
@@ -498,8 +914,8 @@ fn restore_names_the_part_that_a_cause_of_ck_stands_at() {
         "code":"folder_unreadable", "group":"disk", "module":"ck"
     }))
     .unwrap();
-    assert!(reason(Some("cingulate"), &cause).starts_with("Approvals: "));
-    assert!(reason(None, &cause).starts_with("this part: "));
+    assert!(reason(Some("cingulate"), &cause, None).starts_with("Approvals: "));
+    assert!(reason(None, &cause, None).starts_with("this part: "));
 }
 
 #[cfg(test)]
@@ -511,9 +927,47 @@ fn restore_reports_which_start_marker_could_not_be_read() {
     }))
     .unwrap();
     assert_eq!(
-        reason(Some("cingulate"), &cause),
+        reason(Some("cingulate"), &cause, Some("A less helpful line.")),
         "Approvals: CortexKit waited to read restored.json: Access is denied."
     );
+}
+
+#[cfg(test)]
+#[test]
+fn restore_reason_uses_a_published_description_before_an_unknown_code() {
+    let cause = Cause::new("undelivered", "other").with_module("example");
+    let shared = SHARED_REFUSALS
+        .causes
+        .iter()
+        .find(|row| row.code == "undelivered")
+        .unwrap();
+    assert_eq!(reason(Some("example"), &cause, None), shared.about);
+    assert_eq!(
+        reason(
+            Some("example"),
+            &cause,
+            Some("Wait for your other computer.")
+        ),
+        "Wait for your other computer."
+    );
+    let unknown = Cause::new("from_the_part", "other").with_module("example");
+    assert_eq!(
+        reason(Some("example"), &unknown, None),
+        "Another part of CortexKit gave a reason: from_the_part."
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn restore_ending_distinguishes_account_removal_from_local_changes() {
+    let wire = serde_json::from_str(include_str!(
+        "../../../../vectors/restore-run-v1/status-stopped.json"
+    ))
+    .unwrap();
+    let status: RestoreStatus = serde_json::from_value(wire).unwrap();
+    let run = status.run.as_ref().unwrap();
+    let ending = ending(Path::new("."), &run.run, &status, &Value::Null, &run.state);
+    assert!(ending.starts_with("The restore stopped. Nothing on this computer changed. ‹Fern Study› has left your account.\n"));
 }
 
 #[cfg(test)]

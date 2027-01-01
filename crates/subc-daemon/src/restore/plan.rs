@@ -30,7 +30,7 @@ pub(crate) enum InstalledRelease {
 pub(crate) fn validate_plan(
     plan: &Plan,
     installed: &BTreeMap<String, InstalledRelease>,
-) -> Result<()> {
+) -> Result<BTreeSet<String>> {
     let order = plan
         .modules
         .iter()
@@ -117,7 +117,25 @@ pub(crate) fn validate_plan(
         )
         .with_detail(json!({"modules": old})));
     }
-    Ok(())
+    Ok(check_first_parts(plan, installed))
+}
+
+pub(super) fn check_first_parts(
+    plan: &Plan,
+    installed: &BTreeMap<String, InstalledRelease>,
+) -> BTreeSet<String> {
+    plan.modules
+        .iter()
+        .filter(|row| !row.entries.is_empty())
+        .filter_map(|row| match installed.get(&row.module) {
+            Some(InstalledRelease::Current {
+                rules: Some(rules), ..
+            }) if rules.extra.get("check_first") == Some(&Value::Bool(true)) => {
+                Some(row.module.clone())
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn matches_release(
@@ -291,13 +309,18 @@ pub(crate) fn question(plan: &Plan, facts: &Facts, prior_undo: Option<u64>) -> S
     {
         question += " The backup's settings replace yours.";
     }
-    let mut kinds = BTreeMap::<&str, u64>::new();
+    let mut kinds = BTreeMap::<&str, (BTreeSet<&str>, u64)>::new();
     for row in plan.modules.iter().flat_map(|row| &row.lost_here) {
-        *kinds.entry(row.what.as_str()).or_default() += row.count.unwrap_or(row.ids.len() as u64);
+        let (ids, unnamed) = kinds.entry(row.what.as_str()).or_default();
+        ids.extend(row.ids.iter().map(String::as_str));
+        *unnamed += unnamed_losses(row);
     }
     let unreadable = kinds.remove("unreadable").is_some();
     if !kinds.is_empty() {
-        let kinds: Vec<_> = kinds.iter().map(|(what, n)| counted(what, *n)).collect();
+        let kinds: Vec<_> = kinds
+            .iter()
+            .map(|(what, (ids, unnamed))| counted(what, ids.len() as u64 + unnamed))
+            .collect();
         // This computer's own backup has older data of some of it, and a module
         // can't always tell which.
         let what = if facts.source.this_computer {
@@ -322,6 +345,19 @@ pub(crate) fn question(plan: &Plan, facts: &Facts, prior_undo: Option<u64>) -> S
     question
 }
 
+fn unnamed_losses(lost: &LostHere) -> u64 {
+    lost.count
+        .unwrap_or_default()
+        .saturating_sub(lost.ids.len() as u64)
+}
+
+fn joined_parts(parts: &[&str]) -> String {
+    match parts.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => parts.join(""),
+    }
+}
+
 /// Everything behind the question, for the devices that show a review: which
 /// backup it is, and each thing by itself that is deleted here.
 pub(crate) fn review_sections(plan: &Plan, facts: &Facts) -> Vec<OperatorReviewSection> {
@@ -341,6 +377,7 @@ pub(crate) fn review_sections(plan: &Plan, facts: &Facts) -> Vec<OperatorReviewS
         backup.push(entry("Leaves your account".into(), short(entry_id)));
     }
     let mut deleted = Vec::new();
+    let mut named = BTreeMap::<(&str, &str), (usize, Vec<&str>, bool)>::new();
     let mut returning = Vec::new();
     for row in &plan.modules {
         let module = crate::cortexkit_modules::display_name(&row.module).unwrap_or(&row.module);
@@ -366,18 +403,32 @@ pub(crate) fn review_sections(plan: &Plan, facts: &Facts) -> Vec<OperatorReviewS
             let kind = counted(lost.what.as_str(), 1);
             let kind = kind.trim_start_matches("1 ");
             for (index, id) in lost.ids.iter().enumerate() {
-                let name = lost.names.as_ref().map_or("", |names| &names[index]);
-                let label = [name, id]
-                    .map(display_name)
-                    .into_iter()
-                    .find(|label| !label.is_empty())
-                    .unwrap_or_else(|| "Without a name".into());
-                deleted.push(entry(label, format!("{kind}, {module}")));
+                let name = display_name(lost.names.as_ref().map_or("", |names| &names[index]));
+                let (position, parts, has_name) = named
+                    .entry((lost.what.as_str(), id.as_str()))
+                    .or_insert_with(|| {
+                        let label = display_name(id);
+                        let position = deleted.len();
+                        deleted.push(entry(
+                            if label.is_empty() {
+                                "Without a name".into()
+                            } else {
+                                label
+                            },
+                            String::new(),
+                        ));
+                        (position, Vec::new(), false)
+                    });
+                if !*has_name && !name.is_empty() {
+                    deleted[*position].label = name;
+                    *has_name = true;
+                }
+                if !parts.contains(&module) {
+                    parts.push(module);
+                    deleted[*position].detail = Some(format!("{kind}, {}", joined_parts(parts)));
+                }
             }
-            let more = lost
-                .count
-                .unwrap_or_default()
-                .saturating_sub(lost.ids.len() as u64);
+            let more = unnamed_losses(lost);
             if more > 0 {
                 let label = format!("{} more", counted(lost.what.as_str(), more));
                 deleted.push(entry(label, module.into()));

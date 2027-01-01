@@ -1020,7 +1020,7 @@ fn parse_doc_with_activity(
         .modules
         .into_iter()
         .map(|(module_id, module)| {
-            if module_id == "subc" {
+            if module_id == crate::log_reader::SERVICE_LOG_ID {
                 return Err(DaemonConfigError::InvalidValue {
                     path: path.to_path_buf(),
                     message: "module id 'subc' is reserved for the service".to_owned(),

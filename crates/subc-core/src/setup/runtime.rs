@@ -15,6 +15,7 @@ use subc_transport::{
 };
 
 mod lifecycle;
+pub(crate) mod session_temp;
 pub(crate) mod user_manager;
 mod windows_task;
 pub(super) use lifecycle::{connected_daemon, pause_after_look};

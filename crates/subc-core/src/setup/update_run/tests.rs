@@ -35,6 +35,78 @@ fn time(text: &str) -> DateTime<Utc> {
 }
 
 #[test]
+fn unattended_starters_for_one_intent_create_only_one_run() {
+    let root = ScratchDir::new("unattended-starts");
+    let id = "20270101T001000Z-0010";
+    let plan = "ab".repeat(32);
+    let device = "cd".repeat(16);
+    let go = std::sync::Barrier::new(2);
+    let own = || {
+        go.wait();
+        UpdateRun::begin_unattended(root.path(), id, None)
+            .unwrap()
+            .inspect(|run| {
+                assert!(run.start_unattended(&plan, &device, "1798762200000"));
+            })
+    };
+    let (a, b) = std::thread::scope(|scope| {
+        let a = scope.spawn(own);
+        let b = own();
+        (a.join().unwrap(), b)
+    });
+    assert_ne!(a.is_some(), b.is_some());
+    let run = a.or(b).unwrap();
+    assert_eq!(records::ids(root.path()).unwrap(), [id]);
+    let first = &lines(root.path(), run.id())[0];
+    assert_eq!(first["plan_digest"], plan);
+    assert_eq!(first["by"], device);
+    assert_eq!(first["issued_at_ms"], "1798762200000");
+}
+
+#[test]
+fn unattended_intent_resumes_before_first_line_but_not_after_it() {
+    let root = ScratchDir::new("unattended-restart");
+    let id = "20270101T001000Z-0011";
+    fs::create_dir(records::folder(root.path())).unwrap();
+    stopping::initialize(root.path(), id, true).unwrap();
+    // At first only the daemon's intent exists. Simulate a worker lost before
+    // its first journal line by leaving the reservation's empty file behind.
+    drop(
+        UpdateRun::begin_unattended(root.path(), id, None)
+            .unwrap()
+            .unwrap(),
+    );
+    let next = UpdateRun::begin_unattended(root.path(), id, None)
+        .unwrap()
+        .unwrap();
+    assert!(next.start_unattended(&"ab".repeat(32), &"cd".repeat(16), "1798762200000"));
+    drop(next);
+    // Once there is a start line, the daemon returns this run even when the
+    // answer was lost. A stale launch request must not execute it again.
+    assert!(UpdateRun::begin_unattended(root.path(), id, None)
+        .unwrap()
+        .is_none());
+    assert_eq!(records::ids(root.path()).unwrap(), [id]);
+    assert_eq!(lines(root.path(), id).len(), 1);
+}
+
+#[test]
+fn unattended_run_records_an_unanswered_prompt_without_changing_anything() {
+    let root = ScratchDir::new("unattended-prompt");
+    let id = "20270101T001000Z-0012";
+    let run = UpdateRun::begin_unattended(root.path(), id, None)
+        .unwrap()
+        .unwrap();
+    assert!(run.start_unattended(&"ab".repeat(32), &"cd".repeat(16), "1798762200000"));
+    run.prompt_watcher()(PromptEvent::NotApproved, None);
+    run.stop_unfinished(Some("the service asked and nobody answered"));
+    let seen = records::read(root.path(), id).unwrap().unwrap();
+    assert_eq!(seen.run.state, UpdateRunState::Failed);
+    assert_eq!(seen.run.result, Some(UpdateRunResult::NothingChanged));
+    assert_eq!(seen.run.error.unwrap().code, "not_approved");
+}
+
+#[test]
 fn drain_wait_stream_reports_changes_and_ten_second_heartbeats_then_ends_once() {
     use crate::setup::restart_wait::WaitStream;
     use subc_control::SupervisorDrain;
@@ -123,11 +195,11 @@ fn clock_failure_in_the_upgrade_terminal_keeps_the_raw_error_in_the_log() {
 #[test]
 fn a_run_id_is_greater_than_the_last_one_after_the_clock_was_set_back() {
     let now = time("20261222T160000Z");
-    let id = next_id(None, now).unwrap();
+    let id = records::next_id(None, now).unwrap();
     assert!(records::is_run_id(&id) && id.starts_with("20261222T160000Z-"));
-    let after = next_id(Some("20270101T000059Z-ffff"), now).unwrap();
+    let after = records::next_id(Some("20270101T000059Z-ffff"), now).unwrap();
     assert!(after.starts_with("20270101T000100Z-"), "{after}");
-    let same = next_id(Some(&id), now).unwrap();
+    let same = records::next_id(Some(&id), now).unwrap();
     assert!(same.starts_with("20261222T160001Z-"), "{same}");
 }
 

@@ -13,7 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
+use chrono::Utc;
+#[cfg(test)]
+use chrono::{DateTime, NaiveDateTime};
 use cortexkit_causes::{Cause, Causes, Value as CauseValue};
 use serde_json::{json, Value};
 use subc_control::{UpdateRunResult, UpdateRunState};
@@ -53,6 +55,7 @@ const KEPT: usize = 5;
 const TEXT: usize = 300;
 /// How long a start waits for another start.
 const START_LIMIT: Duration = Duration::from_secs(20);
+#[cfg(test)]
 const STAMP: &str = "%Y%m%dT%H%M%SZ";
 
 /// Why a run without an error changed nothing. `app_refused` says that the only
@@ -116,6 +119,7 @@ pub struct UpdateRun(Arc<Shared>);
 
 struct Shared {
     id: String,
+    unattended: bool,
     path: PathBuf,
     root: PathBuf,
     previous_partly: Option<Seen>,
@@ -148,18 +152,36 @@ impl UpdateRun {
     /// Start a run in the install at `root`, unless one goes on already. Of two
     /// starts at the same moment, one waits for the other and then finds it.
     pub fn begin(root: &Path) -> Result<Begin, String> {
-        Self::begin_if(root, false, || true).map(|begun| begun.expect("this start is wanted"))
+        Self::begin_if(root, false, None, || true).map(|begun| begun.expect("this start is wanted"))
     }
 
     /// Begin a run whose installer checks for a stop before it can change anything.
     pub fn begin_stoppable(root: &Path) -> Result<Begin, String> {
-        Self::begin_if(root, true, || true).map(|begun| begun.expect("this start is wanted"))
+        Self::begin_if(root, true, None, || true).map(|begun| begun.expect("this start is wanted"))
+    }
+
+    /// Begin the daemon's intent once. A duplicate starter (including one in an
+    /// earlier daemon's detached child) competes under the same lock as a local start.
+    #[doc(hidden)]
+    pub fn begin_unattended(
+        root: &Path,
+        id: &str,
+        previous: Option<&str>,
+    ) -> Result<Option<Self>, String> {
+        if !records::is_run_id(id) {
+            return Err("invalid update run id".into());
+        }
+        match Self::begin_if(root, true, Some((id, previous)), || true)? {
+            Some(Begin::Started(run)) => Ok(Some(run)),
+            _ => Ok(None),
+        }
     }
 
     /// The same, unless `wanted` says no once it is this start's turn.
     fn begin_if(
         root: &Path,
         stoppable: bool,
+        reserved: Option<(&str, Option<&str>)>,
         wanted: impl FnOnce() -> bool,
     ) -> Result<Option<Begin>, String> {
         let folder = records::folder(root);
@@ -169,6 +191,18 @@ impl UpdateRun {
             return Ok(None);
         }
         let ids = records::ids(root).map_err(|error| at(&folder, error))?;
+        if let Some((id, previous)) = reserved {
+            let latest = ids.last().map(String::as_str);
+            if latest == Some(id) {
+                // A crash before the first line left no work to duplicate. An
+                // empty file held by a living worker is handled below as running.
+                if fs::metadata(records::file(root, id)).is_ok_and(|file| file.len() != 0) {
+                    return Ok(None);
+                }
+            } else if latest != previous || latest.is_some_and(|latest| latest >= id) {
+                return Ok(None);
+            }
+        }
         let mut previous_partly = None;
         for id in ids.iter().rev() {
             if let Some(seen) = records::read(root, id)? {
@@ -185,8 +219,21 @@ impl UpdateRun {
                 remove(root, id);
             }
         }
-        let id = next_id(ids.last().map(String::as_str), Utc::now())?;
+        let id = match reserved {
+            Some((id, _)) => id.to_owned(),
+            None => records::next_id(ids.last().map(String::as_str), Utc::now())?,
+        };
         let can_stop = stoppable && !super::upgrade_backup::recovery_pending(root)?;
+        if reserved.is_some() {
+            // A worker can also die after writing the stop decision but
+            // before creating the run file. We hold the start lock and no
+            // running worker or started journal for this id exists.
+            match fs::remove_file(stopping::decision_path(root, &id)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(at(&folder, error)),
+            }
+        }
         stopping::initialize(root, &id, can_stop)?;
         let path = records::file(root, &id);
         let file = create_private(&path).map_err(|error| at(&path, error))?;
@@ -205,6 +252,7 @@ impl UpdateRun {
             .ok();
         Ok(Some(Begin::Started(Self(Arc::new(Shared {
             id,
+            unattended: reserved.is_some(),
             path,
             root: root.to_owned(),
             previous_partly,
@@ -230,6 +278,10 @@ impl UpdateRun {
 
     pub fn id(&self) -> &str {
         &self.0.id
+    }
+
+    pub(super) fn unattended(&self) -> bool {
+        self.0.unattended
     }
 
     /// A retry can finish work that doesn't create another backup. In that case
@@ -313,16 +365,35 @@ impl UpdateRun {
 
     /// The first line. `version` is the one that CortexKit gets.
     pub fn start(&self, plan_digest: Option<&str>, version: Option<&str>) {
+        let _ = self.write_start(plan_digest, version, None);
+    }
+
+    /// Write the first line before a service-started worker may plan or mutate anything.
+    #[doc(hidden)]
+    pub fn start_unattended(&self, plan_digest: &str, by: &str, issued_at_ms: &str) -> bool {
+        self.write_start(Some(plan_digest), None, Some((by, issued_at_ms)))
+    }
+
+    fn write_start(
+        &self,
+        plan_digest: Option<&str>,
+        version: Option<&str>,
+        remote: Option<(&str, &str)>,
+    ) -> bool {
         let mut state = self.state();
         if std::mem::replace(&mut state.started, true) {
-            return;
+            return false;
         }
         let log_path = state.log.as_ref().map(|log| log.path().to_owned());
-        let fields = json!({
+        let mut fields = json!({
             "mode": "upgrade", "dry_run": false, "run_id": self.id(), "at_ms": now_ms(),
             "plan_digest": plan_digest, "version": version, "log_path": log_path,
         });
-        state.write("start", fields);
+        if let Some((by, issued_at_ms)) = remote {
+            fields["by"] = json!(by);
+            fields["issued_at_ms"] = json!(issued_at_ms);
+        }
+        let written = state.write("start", fields);
         // A power loss while programs are exchanged must not erase this record,
         // or the run before it would count as the newest. A run writes this line
         // first, so this is done before anything changes.
@@ -331,6 +402,7 @@ impl UpdateRun {
             .sync_all()
             .map_err(|error| at(&self.0.path, error))
             .and_then(|()| sync_parent(&self.0.path));
+        let synced = kept.is_ok();
         match kept {
             #[cfg(test)]
             Ok(()) => state.synced = state.written,
@@ -342,6 +414,7 @@ impl UpdateRun {
                 }
             }
         }
+        written && synced
     }
 
     pub fn plan(&self, preview: &UpgradePreview) {
@@ -521,6 +594,9 @@ impl UpdateRun {
         if !outcome.not_running.is_empty() {
             upgrade["not_running"] = json!(outcome.not_running);
         }
+        if let Some(worse) = &outcome.worse {
+            upgrade["worse"] = json!(worse);
+        }
         if self.state().protected {
             upgrade["settings_protection"] = json!({"state": "on"});
         }
@@ -587,6 +663,17 @@ impl UpdateRun {
                 let cause = causes::new(words::NOT_APPROVED);
                 let prompt = self.state().prompt_causes.clone();
                 let causes = Causes::pass_on(cause, prompt.as_ref(), "subc");
+                if self.unattended() {
+                    self.error(
+                        "not_approved",
+                        "The computer asked for approval and didn't receive it. Nothing was changed.",
+                        true,
+                        detail,
+                        &causes,
+                    );
+                    self.end(&Outcome::new(2, UpdateRunResult::NothingChanged));
+                    return;
+                }
                 self.write(
                     "nothing_changed",
                     causes.add_to_object(Some(json!({"reason": "not_approved"}))),
@@ -601,13 +688,12 @@ impl UpdateRun {
                 }
                 let causes = Causes::pass_on(cause, state.prompt_causes.as_ref(), "subc");
                 drop(state);
-                self.error(
-                    "cannot_verify",
-                    "This computer couldn't ask you to verify it's you, so nothing was changed.",
-                    true,
-                    detail,
-                    &causes,
-                );
+                let sentence = if self.unattended() {
+                    "The computer couldn't ask for approval, so nothing was changed."
+                } else {
+                    "This computer couldn't ask you to verify it's you, so nothing was changed."
+                };
+                self.error("cannot_verify", sentence, true, detail, &causes);
                 self.end(&Outcome::new(2, UpdateRunResult::Failed));
             }
             _ if detail.is_some_and(|cause| cause.starts_with("refusal: another installer")) => {
@@ -898,25 +984,6 @@ fn lock_decisions(folder: &Path, deadline: Instant) -> Result<File, String> {
             Err(TryLockError::Error(error)) => return Err(at(&path, error)),
         }
     }
-}
-
-/// An id that is greater than every earlier one, also when the clock was set
-/// back since.
-fn next_id(newest: Option<&str>, now: DateTime<Utc>) -> Result<String, String> {
-    let newest = newest
-        .and_then(|id| id.split('-').next())
-        .and_then(|stamp| NaiveDateTime::parse_from_str(stamp, STAMP).ok());
-    let mut time = now.naive_utc();
-    if let Some(newest) = newest {
-        time = time.max(newest + TimeDelta::seconds(1));
-    }
-    let mut suffix = [0; 2];
-    getrandom::fill(&mut suffix).map_err(|error| error.to_string())?;
-    Ok(format!(
-        "{}-{:04x}",
-        time.format(STAMP),
-        u16::from_be_bytes(suffix)
-    ))
 }
 
 fn create_private(path: &Path) -> io::Result<File> {

@@ -181,14 +181,19 @@ impl CredentialResolver for ClaustrumCredentialResolver {
             .map_err(|_| CredentialResolutionError)?;
         consumer.close().await;
 
-        let parsed: Value =
-            serde_json::from_slice(&reply).map_err(|_| CredentialResolutionError)?;
-        parsed
-            .get("payload")
-            .and_then(Value::as_str)
-            .map(ToString::to_string)
-            .ok_or(CredentialResolutionError)
+        secret_text(&reply)
     }
+}
+
+/// The vault keeps secrets as opaque bytes and sends them as an array of byte
+/// numbers. An environment variable needs text, so anything else is refused.
+fn secret_text(reply: &[u8]) -> Result<String, CredentialResolutionError> {
+    #[derive(serde::Deserialize)]
+    struct Secret {
+        payload: Vec<u8>,
+    }
+    let secret: Secret = serde_json::from_slice(reply).map_err(|_| CredentialResolutionError)?;
+    String::from_utf8(secret.payload).map_err(|_| CredentialResolutionError)
 }
 
 /// The resolver deliberately reveals neither the handle nor the secret value.

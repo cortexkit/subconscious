@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.52.54
+
+- Connected Devices can send, start and withdraw signed update approvals over its module connection.
+
+## 0.52.53
+
+- `computer_read()` reads a portable snapshot of this computer's parts, versions, health, resources and update status. `computer_watch()` follows complete snapshots, starting with the current one. Both are available for the owner's app connection and Connected Devices' module connection.
+- Connected Devices can ask for one waiting update's release notes with `ModuleHandle::computer_notes(part)`.
+
 ## 0.52.52
 
 - An unanswered request that crosses a route's `GOODBYE` can still receive the daemon's proof that it was not sent. Managed calls can reopen the route and resend once instead of reporting an unknown outcome.

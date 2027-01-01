@@ -199,6 +199,9 @@ mod tests {
             // `SUPERVISOR_READS_VECTOR_OUTPUT` and `UPDATE_GOLDEN` regenerate the
             // supervisor-reads samples; test-only.
             ("control/supervisor_reads_vectors.rs", 2),
+            // The environment of an update that runs beside the service, and whether
+            // the service runs in a systemd unit. Never overrides of a setting.
+            ("control/update_consent/launch.rs", 4),
             ("daemon_config.rs", 4),
             // `UPDATE_SERVICE_CAUSES` rewrites the samples of the service's causes; test-only.
             ("causes.rs", 1),

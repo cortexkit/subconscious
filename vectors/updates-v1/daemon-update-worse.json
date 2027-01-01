@@ -1,0 +1,90 @@
+{
+  "app_placement": null,
+  "apply": {
+    "can_stop": false,
+    "error": null,
+    "finished_at_ms": 1000,
+    "plan_digest": "ab",
+    "reason": null,
+    "result": "updated",
+    "run_id": "20261226T183000Z-0001",
+    "started_at_ms": 900,
+    "state": "succeeded",
+    "worse": [
+      "broca"
+    ]
+  },
+  "refreshing": false,
+  "report": {
+    "app": {
+      "extra_app": [
+        "a",
+        2
+      ],
+      "installed": "1.0.0",
+      "restart_needed": true,
+      "staged": {
+        "extra_staged": 1,
+        "sha256": "future digest",
+        "verified_at_ms": 9,
+        "version": "2.0.0"
+      }
+    },
+    "apply": {
+      "can_stop": false,
+      "error": null,
+      "finished_at_ms": 1000,
+      "plan_digest": "ab",
+      "reason": null,
+      "result": "updated",
+      "run_id": "20261226T183000Z-0001",
+      "started_at_ms": 900,
+      "state": "succeeded",
+      "worse": [
+        "broca"
+      ]
+    },
+    "checked_at_ms": 11,
+    "extra_report": {
+      "future": true
+    },
+    "held": [
+      {
+        "code": "future_hold_kind",
+        "extra_held": true,
+        "id": "example",
+        "name": "Example"
+      }
+    ],
+    "index": {
+      "extra_index": true,
+      "reason": null,
+      "signed_at_ms": 10,
+      "state": "ok"
+    },
+    "plan_digest": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "schema": "ck.upgrade.check/v1",
+    "unmanaged": [
+      {
+        "extra_unmanaged": true,
+        "id": "external",
+        "name": "External",
+        "version": null
+      }
+    ],
+    "updates": [
+      {
+        "extra_row": [
+          42
+        ],
+        "finish": "future_restart_kind",
+        "from": "1.0.0",
+        "id": "example",
+        "name": "Example",
+        "notes_url": null,
+        "to": "2.0.0"
+      }
+    ]
+  },
+  "undo": null
+}

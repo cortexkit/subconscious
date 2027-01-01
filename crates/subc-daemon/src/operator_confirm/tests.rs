@@ -172,6 +172,42 @@ async fn prompt_words_are_display_only_and_never_refuse_a_module_request() {
         );
     }
 }
+
+#[test]
+fn the_audit_names_no_mail_address() {
+    for (summary, logged) in [
+        (
+            "Let Fonso Quill read mail from billing@example.com?",
+            "Let Fonso Quill read mail from [mail address]?",
+        ),
+        (
+            "Read “jürgen+rechnung@müller.example”, a.b@example.org.",
+            "Read “[mail address]”, [mail address].",
+        ),
+        (
+            "Ask @quill to meet at 5 @ home",
+            "Ask @quill to meet at 5 @ home",
+        ),
+        ("Reset the cache", "Reset the cache"),
+    ] {
+        assert_eq!(super::without_addresses(summary), logged);
+    }
+    let (logs, _guard) = crate::router::test_log::log_capture(tracing::Level::INFO);
+    audit_with_presence(
+        "fixture",
+        "Let Fonso Quill read mail from billing@example.com?",
+        "direct",
+        &Outcome::from_provider(ProviderResult::Approved),
+        Duration::ZERO,
+        Duration::ZERO,
+        true,
+        None,
+        PresenceAudit::default(),
+    );
+    let logs = crate::router::test_log::captured_logs(&logs);
+    assert!(logs.contains("read mail from [mail address]?"), "{logs}");
+    assert!(!logs.contains("example.com"), "{logs}");
+}
 #[cfg(target_os = "linux")]
 #[path = "program_tests.rs"]
 mod program_tests;

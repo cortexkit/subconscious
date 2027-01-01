@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.25.81
+
+- `ck restore` says when your account has a cloud backup before asking for the recovery words. It names parts that take time to answer, lists what you still need to do, and checks whether parts are ready after taking a restore back.
+- `ck upgrade --undo` explains when the last update changed only Alfonso, before asking about an earlier update.
+- CortexKit can install an approved update started from another computer, with a backup and without a terminal.
+- `ck restore` shows a part's own reason when it refuses, and distinguishes removing the lost computer from changing this computer. The restore preview counts a Fonso only once, even if several parts hold it.
+- The restore preview and start show the same ways to remove a computer that's still in the account. A named backup keeps its name after the computer leaves, and the preview shows a part's own reason if it can't say what would be lost.
+- A local MCP server that takes a key from the Credential Vault now starts. The key was read as text, but the vault sends it as bytes. (#321)
+- On Windows Server, `ck upgrade` in a Remote Desktop session comes to its end. Such a session has a temporary folder of its own, and the program that lets the message bus use its keys didn't find the running service from there.
+
+## 0.25.80
+
+- A new computer can join a main computer that it reaches only through a relay. `ck` gave up after ten seconds while the other computer was still reading what comes along.
+- `ck doctor --fix` shows the part’s own repair updates and result when it sends them. A repair that keeps moving forward has up to two hours instead of ten minutes, so a large database can be rebuilt.
+- Setup no longer warns at its end that the shared Fonsos and projects registry isn't on while it is still being turned on.
+- On computers without Alfonso, `ck config status`, `ck doctor` and `ck upgrade` say what you can do in the terminal.
+- `ck module status` shows the module's version when known and says when another release is waiting for its restart.
+- `ck setup join` lets you make this your first computer if you signed in to an account with no other computers. A computer that is already in your account no longer offers to show a code, unless it was added with a code and still needs you to continue.
+- Setup says when the other computer still needs to finish its setup. `ck hub status` distinguishes a computer with no message hub from one waiting for a hub move.
+- `ck upgrade` names the step it is waiting for and says how long it has taken. It checks access to the message bus keys together instead of setting each permission again.
+- After `ck upgrade` changed something, its record lists the parts that ran well before the update and don't at its end, when it can compare their health.
+- The service lets Alfonso show the parts, health, memory and update status of each connected computer, without sharing local process or installation details.
+
 ## 0.25.79
 
 - An update no longer waits three minutes and ends as unfinished while the computer that runs the message hub is switched off. It named the wrong fault, too: the message bus server had started.

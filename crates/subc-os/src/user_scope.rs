@@ -131,8 +131,12 @@ pub fn is_in_scope(pid: u32, unit: &str) -> io::Result<bool> {
 /// whether it is there: a session without a service manager has no scopes, and
 /// then the process stays where it is.
 pub fn enter(unit: &str, limit: Duration) -> io::Result<bool> {
+    place(unit, std::process::id(), limit)
+}
+
+/// Put a retained child in a new scope and wait for evidence of its placement.
+pub fn place(unit: &str, pid: u32, limit: Duration) -> io::Result<bool> {
     let deadline = Instant::now() + limit;
-    let pid = std::process::id();
     let Some(mut command) = session_scope_command(unit, pid) else {
         return Ok(false);
     };

@@ -543,6 +543,11 @@ async fn missing_refused_and_disconnected_bus_do_not_stop_the_daemon() {
             .then_some(())
     })
     .await;
+    // The daemon says it just before it closes its end.
+    wait_for("daemon to close its end of the pipe", || {
+        (rustix::io::read(&pipe, &mut [0u8]) != Err(Errno::AGAIN)).then_some(())
+    })
+    .await;
     assert_eq!(rustix::io::read(&pipe, &mut [0u8]), Ok(0));
     daemon.ready().await;
 

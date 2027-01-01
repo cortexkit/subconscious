@@ -194,6 +194,72 @@ impl Drop for Fixture {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn supervisor_versions_report_the_binary_release_and_refresh_the_installed_version() {
+    use sha2::{Digest, Sha256};
+
+    let mut fixture = Fixture::new();
+    let program = fixture.root.join("history");
+    fs::copy("/bin/sleep", &program).unwrap();
+    fs::write(
+        fixture.root.join("config/cortexkit/subc.jsonc"),
+        json!({"version":1,"modules":{"history":{"program":program,"enabled":false}}}).to_string(),
+    )
+    .unwrap();
+    let hash = format!("{:x}", Sha256::digest(fs::read(&program).unwrap()));
+    let receipt = fixture.root.join("data/cortexkit/installer-manifest.json");
+    let place_receipt = |version| {
+        let next = receipt.with_extension("next");
+        fs::write(&next, json!({"mutations":[{
+            "kind":"binary-placement","path":program,"component":"history","version":version,"sha256":hash,
+        }]}).to_string()).unwrap();
+        fs::rename(next, &receipt).unwrap();
+    };
+    place_receipt("1.0.0");
+    fixture.boot();
+    let client = subc_client_rs::SubcConsumer::connect(&fixture.connection(), Default::default())
+        .await
+        .unwrap();
+    for version in ["1.0.0", "2.0.0"] {
+        if version == "2.0.0" {
+            place_receipt(version);
+        }
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let reply = client.supervisor_list().await.unwrap();
+                let daemon = reply
+                    .daemon
+                    .expect("daemon identifies its release before resource sampling");
+                assert_eq!(daemon.release.as_deref(), Some(env!("CARGO_PKG_VERSION")));
+                assert_eq!(daemon.version, subc_daemon::VERSION);
+                let row = reply
+                    .modules
+                    .iter()
+                    .find(|row| row.module_id == "history")
+                    .unwrap();
+                if row.version.as_deref() == Some(version) {
+                    assert!(row.installed_version.is_none());
+                    assert!(row.comes_with.is_none());
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("daemon did not refresh the installer receipt");
+        let status = fixture.try_ck(&["module", "status", "history"]).unwrap();
+        assert!(
+            status
+                .lines()
+                .any(|line| line.trim() == format!("version: {version}")),
+            "{status}"
+        );
+        let list = fixture.try_ck(&["module", "list"]).unwrap();
+        assert!(!list.contains(version), "{list}");
+    }
+}
+
 #[test]
 fn daemon_restart_recovers_terminal_when_the_ring_is_empty() {
     let mut fixture = Fixture::new();

@@ -195,6 +195,12 @@ impl Rig {
         outcome.app = app;
         outcome.needs_approval = self.recorder.left_out.clone();
         outcome.not_running = self.recorder.not_running.clone();
+        if matches!(
+            outcome.result,
+            UpdateRunResult::Updated | UpdateRunResult::Partly
+        ) {
+            outcome.worse = Some(Vec::new());
+        }
         outcome
     }
 
@@ -477,6 +483,14 @@ fn streams() -> BTreeMap<&'static str, String> {
     rig.recorder.not_running = vec![down];
     rig.succeed("waiting", false, true);
     samples.insert("updated-one-not-running", rig.stream());
+
+    let mut rig = Rig::approved();
+    rig.all_parts();
+    let result = rig.recorder.succeeded(None, None);
+    let mut outcome = rig.outcome(result, None, true);
+    outcome.worse = Some(vec!["broca".into()]);
+    rig.run.end(&outcome);
+    samples.insert("updated-one-worse", rig.stream());
 
     let mut rig = Rig::new();
     let only = UpgradePreview {

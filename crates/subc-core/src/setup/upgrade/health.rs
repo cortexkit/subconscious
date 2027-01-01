@@ -31,6 +31,8 @@ use super::{
     SystemUpgradeBackend,
 };
 
+mod worse;
+
 const VAULT: &str = match Component::Claustrum.module_id() {
     Some(id) => id,
     None => unreachable!(),
@@ -70,6 +72,7 @@ pub(super) struct HealthBefore {
     down: BTreeSet<String>,
     /// The modules that served calls.
     ran: BTreeSet<String>,
+    well: Option<BTreeSet<String>>,
     /// The modules that ran and weren't ready, and why.
     not_ready: BTreeMap<String, NotReady>,
     still_down: BTreeMap<String, StillDown>,
@@ -79,6 +82,7 @@ pub(super) struct HealthBefore {
     /// The modules that were well before and whose new program runs and reports
     /// something, see [`new_report`].
     reports: BTreeSet<String>,
+    damaged_before: BTreeSet<String>,
     probed_damage: BTreeMap<String, bool>,
     damage_reported: BTreeSet<String>,
     pub(super) settle: Duration,
@@ -93,10 +97,12 @@ impl Default for HealthBefore {
             held: None,
             down: BTreeSet::new(),
             ran: BTreeSet::new(),
+            well: None,
             not_ready: BTreeMap::new(),
             alone: BTreeSet::new(),
             still_down: BTreeMap::new(),
             reports: BTreeSet::new(),
+            damaged_before: BTreeSet::new(),
             probed_damage: BTreeMap::new(),
             damage_reported: BTreeSet::new(),
             settle: SETTLED,
@@ -107,6 +113,40 @@ impl Default for HealthBefore {
 }
 
 impl HealthBefore {
+    fn fitness(
+        &self,
+        module: Option<&str>,
+        health: ModuleHealth,
+        why: Option<&NotReady>,
+    ) -> Fitness {
+        let reported = module.is_some_and(|id| self.reports.contains(id));
+        let degraded = self
+            .degraded
+            .as_ref()
+            .zip(module)
+            .is_some_and(|(parts, id)| parts.contains(id));
+        let same_readiness = module.and_then(|id| self.not_ready.get(id)) == why;
+        match health {
+            ModuleHealth::Healthy
+                if why.is_some_and(NotReady::still_starting)
+                    && !reported
+                    && (degraded || !same_readiness) =>
+            {
+                Fitness::NotReady
+            }
+            ModuleHealth::Healthy => Fitness::Fit,
+            ModuleHealth::Degraded
+                if reported
+                    || module.is_some_and(|id| self.was_down(id))
+                    || (degraded
+                        && (why.is_none_or(|why| !why.still_starting()) || same_readiness)) =>
+            {
+                Fitness::Fit
+            }
+            _ => Fitness::Unhealthy,
+        }
+    }
+
     pub(super) fn was_down(&self, module: &str) -> bool {
         self.down.contains(module)
     }
@@ -203,15 +243,16 @@ impl SystemUpgradeBackend {
         // module has to become healthy.
         let _quiet = crate::setup::presentation::waiting("the initial health check");
         let started = Instant::now();
-        let (list, answered, not_ready) = loop {
+        let (list, answered, catalog_answered, not_ready) = loop {
             let list = self.module_list();
             let answered = list.is_some();
             let list = list.unwrap_or_default();
-            let not_ready = self.modules_not_ready();
+            let catalog = self.read_catalog();
+            let not_ready = modules_not_ready(catalog.as_deref().unwrap_or_default());
             if started.elapsed() >= self.health_before.settle
                 || !self.one_is_starting(&list, &not_ready)
             {
-                break (list, answered, not_ready);
+                break (list, answered, catalog.is_some(), not_ready);
             }
             std::thread::sleep(LOOK_AGAIN);
         };
@@ -219,6 +260,10 @@ impl SystemUpgradeBackend {
             row["live"] == true
                 && matches!(row["health"].as_str(), Some("ok" | "healthy" | "degraded"))
         });
+        // A part we couldn't read before is never evidence that the update made
+        // it worse. An unavailable snapshot is not the same as a known empty one.
+        self.health_before.well = (list["modules"].is_array() && catalog_answered)
+            .then(|| worse::well_before(&list, &not_ready));
         self.health_before.not_ready = not_ready
             .into_iter()
             .filter(|(module, _)| running.contains(module))
@@ -246,7 +291,7 @@ impl SystemUpgradeBackend {
     }
 
     /// The same for the steps that follow the programs, if none was replaced.
-    pub(super) fn note_health_for_the_bus(&mut self) {
+    pub(in crate::setup) fn note_health_for_the_bus(&mut self) {
         // Fixtures without a service have no health either.
         #[cfg(feature = "test-support")]
         if std::env::var_os("CK_TEST_SETUP_CONTROL_OK").is_some() {
@@ -290,17 +335,13 @@ impl SystemUpgradeBackend {
     /// The entries of the service's catalog. Unlike the module list, it says
     /// which modules are ready.
     fn catalog(&mut self) -> Vec<Value> {
+        self.read_catalog().unwrap_or_default()
+    }
+
+    fn read_catalog(&mut self) -> Option<Vec<Value>> {
         self.run_ck_with_runner(&["--json", "catalog"])
             .ok()
             .and_then(|output| serde_json::from_str(&output).ok())
-            .unwrap_or_default()
-    }
-
-    fn modules_not_ready(&mut self) -> BTreeMap<String, NotReady> {
-        self.catalog()
-            .iter()
-            .filter_map(|entry| Some((entry["module_id"].as_str()?.into(), NotReady::read(entry)?)))
-            .collect()
     }
 
     /// Whether a module that this update may start again is in the middle of a
@@ -390,10 +431,17 @@ impl SystemUpgradeBackend {
 
     fn fitness(&mut self, target: UpgradeTarget) -> Result<Fitness, String> {
         let status = self.module_status(target)?;
-        if self.failing_with_old_damage(target, status.as_ref())? {
-            if let Some((module, report)) = target
-                .module_id()
-                .zip(self.damage_report(target, status.as_ref()))
+        self.fitness_with_status(target, status.as_ref())
+    }
+
+    fn fitness_with_status(
+        &mut self,
+        target: UpgradeTarget,
+        status: Option<&Value>,
+    ) -> Result<Fitness, String> {
+        if self.failing_with_old_damage(target, status)? {
+            if let Some((module, report)) =
+                target.module_id().zip(self.damage_report(target, status))
             {
                 let line = module_report_line(module, &report, true);
                 if self.lines.output == super::UpgradeOutput::Kept {
@@ -404,35 +452,15 @@ impl SystemUpgradeBackend {
             }
             return Ok(Fitness::Fit);
         }
-        let why = not_ready(status.as_ref());
-        let reported = target
-            .module_id()
-            .is_some_and(|id| self.health_before.reports.contains(id));
-        Ok(match module_health(status.as_ref()) {
-            ModuleHealth::Healthy => match &why {
-                Some(why)
-                    if why.still_starting()
-                        && !reported
-                        && (self.degraded_before(target)
-                            || !self.not_ready_before(target, why)) =>
-                {
-                    Fitness::NotReady
-                }
-                _ => {
-                    self.note_alone(target, why.as_ref());
-                    Fitness::Fit
-                }
-            },
-            ModuleHealth::Degraded
-                if reported
-                    || self.down_before(target)
-                    || (self.degraded_before(target)
-                        && self.as_ready_as_before(target, why.as_ref())) =>
-            {
-                Fitness::Fit
-            }
-            _ => Fitness::Unhealthy,
-        })
+        let why = not_ready(status);
+        let health = module_health(status);
+        let result = self
+            .health_before
+            .fitness(target.module_id(), health, why.as_ref());
+        if result == Fitness::Fit && health == ModuleHealth::Healthy {
+            self.note_alone(target, why.as_ref());
+        }
+        Ok(result)
     }
 
     /// The last look at a module after its update. A module can stop being ready
@@ -519,6 +547,11 @@ impl SystemUpgradeBackend {
         if !self.new_program_runs(target) {
             return Ok(false);
         }
+        // The last health check runs after the update's backup was closed.
+        // Keep the accepted evidence so both checks give the same verdict.
+        if self.health_before.damaged_before.contains(module) {
+            return Ok(true);
+        }
         let mut damaged_before = false;
         let mut damaged_after = false;
         record(|recording| {
@@ -527,6 +560,7 @@ impl SystemUpgradeBackend {
             Ok(())
         })?;
         if damaged_before {
+            self.health_before.damaged_before.insert(module.into());
             return Ok(true);
         }
         let says_damaged = status["health"]["causes"].as_array().is_some_and(|causes| {
@@ -535,6 +569,7 @@ impl SystemUpgradeBackend {
                 .any(|cause| cause["code"] == "database_damaged")
         });
         if damaged_after {
+            self.health_before.probed_damage.insert(module.into(), true);
             return Ok(says_damaged);
         }
         if let Some(damaged) = self.health_before.probed_damage.get(module) {
@@ -943,14 +978,28 @@ fn not_ready(status: Option<&Value>) -> Option<NotReady> {
 }
 
 fn module_health(status: Option<&Value>) -> ModuleHealth {
-    let Some(status) = status.filter(|status| status["module"]["live"] == true) else {
+    let Some(status) = status else {
         return ModuleHealth::Unready;
     };
-    match status["health"]["status"].as_str() {
+    health_status(&status["module"], status["health"]["status"].as_str())
+}
+
+fn health_status(row: &Value, health: Option<&str>) -> ModuleHealth {
+    if row["live"] != true {
+        return ModuleHealth::Unready;
+    }
+    match health {
         Some("ok" | "healthy") => ModuleHealth::Healthy,
         Some("degraded") => ModuleHealth::Degraded,
         _ => ModuleHealth::Unready,
     }
+}
+
+fn modules_not_ready(catalog: &[Value]) -> BTreeMap<String, NotReady> {
+    catalog
+        .iter()
+        .filter_map(|entry| Some((entry["module_id"].as_str()?.into(), NotReady::read(entry)?)))
+        .collect()
 }
 
 fn modules(list: &Value, wanted: impl Fn(&Value) -> bool) -> BTreeSet<String> {

@@ -1,0 +1,19 @@
+{
+  "both": {
+    "code": "needs_recovery_key",
+    "detail": {"backup": {"sinceMs": 1798286400000, "startedBy": "Study Computer"}},
+    "message": "Enter your recovery words to see your backups."
+  },
+  "since_only": {
+    "code": "needs_recovery_key",
+    "detail": {"backup": {"sinceMs": 1798286400000}},
+    "message": "Enter your recovery words to see your backups."
+  },
+  "no_backup": {
+    "code": "no_backup",
+    "detail": {"causes": [{"code": "no_backup", "group": "settings"}]},
+    "message": "There is no backup set up for this account."
+  },
+  "empty": {"code": "needs_recovery_key", "detail": {"backup": {}}},
+  "without_detail": {"code": "needs_recovery_key"}
+}

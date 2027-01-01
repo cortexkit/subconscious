@@ -96,7 +96,13 @@
             "try_again",
             "dismiss"
           ],
-          "causes": [],
+          "causes": [
+            {
+              "code": "spending_history_here",
+              "group": "limit",
+              "module": "astrocyte"
+            }
+          ],
           "changed": false,
           "confirmed_at_ms": 1798290000000,
           "ended_at_ms": 1798290001000,
@@ -120,13 +126,15 @@
                 }
               ],
               "module": "astrocyte",
+              "sentence": "This computer already has spending history.",
               "state": "left_out"
             }
           ],
           "run": "rr_9da95001c17845e88500869270afb3aa",
+          "sentence": "This computer already has spending history.",
           "started_at_ms": 1798289999000,
           "state": "stopped",
-          "summary": "The restore stopped before it finished."
+          "summary": "The restore stopped. Nothing changed."
         }
       }
     },
@@ -173,7 +181,7 @@
           "run": "rr_9da95001c17845e88500869270afb3aa",
           "started_at_ms": 1798289999000,
           "state": "stopped",
-          "summary": "The restore stopped after removing the old computer."
+          "summary": "The restore stopped. Nothing on this computer changed. ‹Fern Study› has left your account."
         }
       }
     },

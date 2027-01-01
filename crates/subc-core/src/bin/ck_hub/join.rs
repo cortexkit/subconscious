@@ -19,7 +19,7 @@ use super::{
     Value, Write, DEFAULT_WAIT, HUB_LEAVE, POLL_INTERVAL, REGISTRY, TIMEOUT_EXIT_CODE,
 };
 
-const REPORT: &str = "hub.join_report";
+pub(super) const REPORT: &str = "hub.join_report";
 pub(super) const APPLY: &str = "hub.join_apply";
 pub(super) const CANCEL: &str = "hub.join_cancel";
 const STATUS: &str = "hub.join_status";

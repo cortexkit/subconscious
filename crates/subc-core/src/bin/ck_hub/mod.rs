@@ -186,6 +186,23 @@ trait ModuleCalls {
     ) -> Option<Value>;
 }
 
+/// How long `ck` waits for an answer. A report is read from the main computer, and
+/// Entorhinal gives that 25 seconds: through a relay, a group with some history takes
+/// more than ten.
+fn patience(method: &str) -> Duration {
+    match method {
+        HUB_SET
+        | HUB_MOVE
+        | HUB_LEAVE
+        | join::APPLY
+        | join::CANCEL
+        | split::APPLY
+        | split::OVERRIDE => CONTROL_RESPONSE_TIMEOUT + response_budget::operator(),
+        join::REPORT | split::REPORT => Duration::from_secs(30),
+        _ => CONTROL_RESPONSE_TIMEOUT,
+    }
+}
+
 impl ModuleCalls for CkClient {
     async fn call(
         &mut self,
@@ -194,20 +211,7 @@ impl ModuleCalls for CkClient {
         params: Value,
     ) -> Result<Value, CallFailure> {
         let route = open_hub_route(self, module).await?;
-        let timeout = if matches!(
-            method,
-            HUB_SET
-                | HUB_MOVE
-                | HUB_LEAVE
-                | join::APPLY
-                | join::CANCEL
-                | split::APPLY
-                | split::OVERRIDE
-        ) {
-            CONTROL_RESPONSE_TIMEOUT + response_budget::operator()
-        } else {
-            CONTROL_RESPONSE_TIMEOUT
-        };
+        let timeout = patience(method);
         let reply = self
             .route_request_value_with_error(
                 route,

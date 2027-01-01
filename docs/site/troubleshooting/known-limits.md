@@ -214,4 +214,8 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **A recovery file made on Windows before Credential Vault 0.7.0.** If you typed its password in a terminal, some characters may be missing from it, and then the file doesn't open. An update doesn't repair the file. Make a new one while your vault still opens: `ck auth recovery-key create --to <file>`.
 
+**Search by meaning without a graphics card.** The Local AI Engine reads your old chats once, in the background, before it can find them by meaning. Without a graphics card, that can take several hours for a large history. Searching itself is fast. Turning speech into text on the computer itself and the better order of results still need a graphics card.
+
+**Voice messages in a chat with many names, on AMD and other graphics cards without NVIDIA's software.** Each message can take about a second longer. The next version of the Local AI Engine repairs it.
+
 **Transcribing on a slow graphics chip.** On a slow graphics chip, for example the one inside an older AMD laptop processor, the Local AI Engine may not be able to transcribe recordings on the computer itself. Every try then ends with an error. Search isn't affected.

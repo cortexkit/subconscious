@@ -4,6 +4,7 @@
 
 - With a service on another release list, an update from Alfonso takes that list, too (Linux and Windows).
 - A call that reaches a part just while it restarts is sent again. It ended with "may have run", although the part never saw it.
+- The questions for adding a computer with a code are in your language. They were in English on every computer.
 
 ## 0.25.76
 

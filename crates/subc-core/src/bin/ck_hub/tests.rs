@@ -1658,7 +1658,7 @@ async fn an_already_selected_hub_prints_the_snapshot_without_a_switch() {
 
 #[test]
 fn a_report_from_a_far_main_computer_gets_longer_than_entorhinal_takes_for_it() {
-    for report in [join::REPORT, split::REPORT] {
+    for report in [super::join::REPORT, super::split::REPORT] {
         assert!(patience(report) > Duration::from_secs(25), "{report}");
     }
     assert_eq!(patience("hub.join_status"), CONTROL_RESPONSE_TIMEOUT);

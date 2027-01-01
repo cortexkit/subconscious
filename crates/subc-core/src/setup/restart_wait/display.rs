@@ -182,6 +182,7 @@ impl DrainDisplay {
         }
         self.last_line = Some((now, drain.clone(), line.clone()));
         if self.mode == DrainDisplayMode::Terminal {
+            super::elapsed::heard_inline();
             self.showing = self.write_terminal(&line, false).is_ok() && !cli_output::is_closed();
             if !self.showing {
                 self.terminal_input = None;
@@ -246,6 +247,7 @@ impl DrainDisplay {
     pub fn end(&mut self) {
         self.terminal_input = None;
         if std::mem::take(&mut self.showing) {
+            super::elapsed::heard();
             let _ = self.write_terminal("", false);
         }
     }

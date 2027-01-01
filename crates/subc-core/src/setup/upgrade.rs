@@ -1597,6 +1597,7 @@ impl Lines {
     fn completed(&mut self, line: String) {
         match self.output {
             UpgradeOutput::Terminal => {
+                super::restart_wait::elapsed::heard();
                 println!("{line}");
                 #[cfg(test)]
                 self.printed.push(line);
@@ -2695,13 +2696,20 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         }
         let auth = self.target(target)?.destination.clone();
         self.lines
-            .completed(super::message_plane::GRANT_STEP.into());
-        super::message_plane::wait_for_vault(
-            &self.executable,
-            self.subc.as_deref(),
-            &mut *self.runner,
-            super::upgrade_executor::RESTART_COMPLETION_TIMEOUT,
-        )?;
+            .completed(if self.lines.output == UpgradeOutput::Terminal {
+                super::message_plane::CHECKING_KEYS.into()
+            } else {
+                super::message_plane::GRANT_STEP.into()
+            });
+        {
+            let _waiting = super::restart_wait::elapsed::step("the Credential Vault to start");
+            super::message_plane::wait_for_vault(
+                &self.executable,
+                self.subc.as_deref(),
+                &mut *self.runner,
+                super::upgrade_executor::RESTART_COMPLETION_TIMEOUT,
+            )?;
+        }
         // Somebody whose desktop logs in by itself has a closed keyring, and the vault
         // can't read its key then. Everything else can still be updated.
         let mut vault = super::apply::vault::Auth {
@@ -2718,8 +2726,9 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
             self.lines.completed(detail.clone());
             return Ok((false, detail));
         }
-        let (changed, detail) = super::message_plane::grant_keys(&auth, &mut *self.runner)?;
+        let (changed, detail) = super::message_plane::upgrade_keys(&auth, &mut *self.runner)?;
         self.lines.completed(detail.clone());
+        let _waiting = super::restart_wait::elapsed::step("access to shared chat keys");
         let installed = self
             .targets
             .values()
@@ -3110,7 +3119,8 @@ impl UpgradeExecutionBackend for SystemUpgradeBackend {
         let module = target
             .module_id()
             .ok_or_else(|| format!("{target} is not a supervised module"))?;
-        let _quiet = super::presentation::waiting(target.component.person_name());
+        let _quiet =
+            super::presentation::waiting(&format!("{} to restart", target.component.person_name()));
         let mut wait = RestartWait::new(completion_timeout, started);
         let mut display = DrainDisplay::new(match self.lines.output {
             UpgradeOutput::Terminal => DrainDisplayMode::Terminal,

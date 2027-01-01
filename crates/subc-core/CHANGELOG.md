@@ -6,6 +6,7 @@
 - `ck module status` shows the module's version when known and says when another release is waiting for its restart.
 - `ck setup join` lets you make this your first computer if you signed in to an account with no other computers. A computer that is already in your account no longer offers to show a code, unless it was added with a code and still needs you to continue.
 - Setup says when the other computer still needs to finish its setup. `ck hub status` distinguishes a computer with no message hub from one waiting for a hub move.
+- `ck upgrade` names the step it is waiting for and says how long it has taken. It checks access to the message bus keys together instead of setting each permission again.
 
 ## 0.25.79
 

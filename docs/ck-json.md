@@ -31,6 +31,26 @@ or cannot be obtained. `upgrade --undo` and `doctor --fix` (when it attempts an 
 same if the service's setting `confirm_update_undo` is on. While it is off, they show what
 the undo does, and ask for a plain yes if stdin and stderr are terminals. The doctor streams and issue preview have their own contracts below.
 
+## For apps: a call or a command
+
+An app connects to the service itself and uses calls. It starts `ck` only for
+work that goes on while the service restarts. A page of an app never asks the
+person to type a command for something that CortexKit can do.
+
+| What the person wants | Use |
+| --- | --- |
+| Restart, stop or start one part | `supervisor.restart` and `supervisor.set_enabled` on channel 0. They ask only when `confirm_module_control` is on; [one yes](control-plane.md#module-control-approval) then covers the connection for 30 minutes |
+| See, approve or take back a settings change | `config.status`, `config.plan`, `config.apply`, `config.revert` |
+| Devices that may approve | `approver.list`, `approver.decide`, `approver.start_anew` |
+| A computer that looks like a copy | `machine.status`, then `ck machine replaces-old`, `use-again` or `keep-both`, which have no JSON form yet |
+| Update, or finish an update | `ck upgrade --stream` |
+| Install, add or remove parts | `ck setup --stream` |
+| Check and repair | `ck doctor --json --stream` |
+| Join or move the message hub | `ck hub join --stream` |
+
+Calls of a single part, such as its own settings or accounts, are in that
+part's documentation.
+
 ## JSON conventions and exceptions
 
 For the schemas below, an existing object gains a top-level string `schema`;

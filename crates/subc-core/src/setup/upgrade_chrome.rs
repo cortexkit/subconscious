@@ -10,7 +10,7 @@ use serde::{Serialize, Serializer};
 use super::{
     apply::{
         extension,
-        module_steps::{register_chrome_host, ChromeRegistration},
+        module_steps::{register_chrome_host, ChromeRegistration, CHROME_NEVER_OPENED},
     },
     components::{self, NATIVE_HOST},
     install_lock::InstallHold,
@@ -25,14 +25,14 @@ use super::{
 };
 
 pub(super) const PROGRAM: &str = "ck-cerebellum";
+/// Stands in the plan of an update, which does it at its end.
 const PENDING: &str =
     "The next update also gives the extension for your own Chrome its new version.";
-const CHECK_PENDING: &str =
-    "Run `ck upgrade` to give the extension for your own Chrome its new version.";
-const UPDATE_MESSAGE: &str = "The extension for your own Chrome needs its new version.";
-const REMEDY: &str = "run `ck setup cerebellum`";
-const EDITED: &str = "The extension for your own Chrome couldn't be checked or was changed by hand";
-const UNDO_MISMATCH: &str = "The extension for your own Chrome doesn't match the earlier version; after the next update, run `ck setup cerebellum` if it still doesn't match.";
+const NOT_YET: &str = "The extension for your own Chrome isn't up to date yet.";
+const NO_HOST: &str = "A program for using your own Chrome is missing on this computer.";
+const NOT_CONNECTED: &str = "CortexKit couldn't connect with your own Chrome yet.";
+const UNDO_MISMATCH: &str =
+    "The extension for your own Chrome kept its newer version. The next update puts that right.";
 pub const RELOAD: &str = "If you use Browser and Computer Use in your own Chrome, restart Chrome, or click the extension's reload button in chrome://extensions, to use its new version.";
 
 pub(super) const TARGET: UpgradeTarget = UpgradeTarget {
@@ -48,10 +48,8 @@ pub struct StillToDo {
     name: &'static str,
     #[serde(serialize_with = "wire_sentence")]
     pub sentence: String,
-    #[serde(flatten, skip_serializing_if = "Option::is_none")]
-    fix: Option<Fix>,
-    #[serde(serialize_with = "wire_sentence")]
-    message: String,
+    #[serde(flatten)]
+    fix: Fix,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -66,33 +64,31 @@ fn wire_sentence<S: Serializer>(text: &str, serializer: S) -> Result<S::Ok, S::E
 }
 
 impl StillToDo {
-    pub(super) fn chrome(sentence: impl Into<String>) -> Self {
-        let sentence = sentence.into();
-        let (fix, message) = if sentence == PENDING || sentence == CHECK_PENDING {
-            (Some(Fix::Upgrade), UPDATE_MESSAGE.to_owned())
-        } else if let Some(message) = sentence
-            .strip_suffix(&format!("; {REMEDY}."))
-            .or_else(|| sentence.strip_suffix(&format!(", then {REMEDY}.")))
-        {
-            (
-                Some(Fix::Setup { part: "cerebellum" }),
-                format!("{message}."),
-            )
-        } else if sentence.contains(REMEDY) {
-            (
-                Some(Fix::Setup { part: "cerebellum" }),
-                "The extension for your own Chrome needs attention.".into(),
-            )
+    /// `noted` is what an earlier try has written into the installation's record. Older
+    /// versions wrote sentences there that sent the person to a command.
+    pub(super) fn chrome(noted: impl Into<String>) -> Self {
+        let noted = noted.into();
+        let known =
+            [PENDING, NO_HOST, NOT_CONNECTED, CHROME_NEVER_OPENED].contains(&noted.as_str());
+        let fix = if noted == NO_HOST {
+            Fix::Setup { part: "cerebellum" }
         } else {
-            (None, sentence.clone())
+            Fix::Upgrade
         };
         Self {
             code: "chrome_extension",
             module_id: "cerebellum",
             name: "Browser and Computer Use",
-            sentence,
+            sentence: if known { noted } else { NOT_YET.into() },
             fix,
-            message,
+        }
+    }
+
+    /// The sentence has no command, because apps show it. A terminal names one.
+    pub fn in_terminal(&self) -> String {
+        match self.fix {
+            Fix::Upgrade => format!("{} CortexKit tries again by itself.", self.sentence),
+            Fix::Setup { part } => format!("{} Run `ck setup {part}`.", self.sentence),
         }
     }
 }
@@ -142,16 +138,10 @@ fn try_finish() -> Result<Finish, String> {
     let Some(digest) = extension::program_digest(&inventory, &program) else {
         return Ok(Finish::NothingToDo);
     };
-    let paths = extension::Paths::new(&root);
-    if extension::refresh_pending(&paths, &inventory).is_some_and(|note| note != PENDING)
-        || extension::check_ownership(&paths, &inventory).is_err()
-    {
-        return Ok(Finish::NothingToDo);
-    }
     let source = IndexReleaseSource::for_review(&UpdateCache::from_environment(), &root);
     let index = source.cloned_index().map_err(|error| error.to_string())?;
     let Some(refresh) = Refresh::installed(&inventory, &index.index, &program)
-        .filter(|refresh| refresh.note.sentence == PENDING)
+        .filter(|refresh| matches!(refresh.note.fix, Fix::Upgrade))
     else {
         return Ok(Finish::NothingToDo);
     };
@@ -211,10 +201,12 @@ fn release_assets(
 }
 
 impl Refresh {
+    /// What a check says. It doesn't wait for the next update, because the service does
+    /// it on its own.
     pub fn check_note(&self) -> Option<StillToDo> {
         self.installed_program.then(|| {
             if self.note.sentence == PENDING {
-                StillToDo::chrome(CHECK_PENDING)
+                StillToDo::chrome(NOT_YET)
             } else {
                 self.note.clone()
             }
@@ -297,15 +289,14 @@ impl Refresh {
         let root = inventory.manifest().parent()?;
         let paths = extension::Paths::new(root);
         let needs_zip = extension::plan(&paths, inventory, &zip.sha256);
-        let note = extension::refresh_pending(&paths, inventory)
-            .filter(|note| note != PENDING)
-            .unwrap_or_else(|| {
-                if needs_zip.is_err() {
-                    edited()
-                } else {
-                    PENDING.into()
-                }
-            });
+        let note = match extension::refresh_pending(&paths, inventory) {
+            Some(note)
+                if [NO_HOST, NOT_CONNECTED, CHROME_NEVER_OPENED].contains(&note.as_str()) =>
+            {
+                note
+            }
+            _ => PENDING.into(),
+        };
         Some(Self {
             root: root.into(),
             program: destination.into(),
@@ -361,8 +352,8 @@ impl Refresh {
         let result = (|| {
             let needs_zip =
                 extension::plan(&paths, inventory, &self.zip.sha256).map_err(|error| {
-                    tracing::debug!(%error, "could not check ownership of the Chrome extension");
-                    edited()
+                    tracing::debug!(%error, "could not look at the Chrome extension");
+                    unavailable()
                 })?;
             // Record the retry before touching the directory. The tree and the
             // Chrome registration can be interrupted independently.
@@ -388,7 +379,7 @@ impl Refresh {
                     .expect("installed program has a folder");
                 let host = components::desired_binary_path(bin, NATIVE_HOST);
                 if extension::program_digest(inventory, &host) != Some(expected) {
-                    return Err(format!("The native host for your own Chrome isn't installed for this version; {REMEDY}."));
+                    return Err(NO_HOST.into());
                 }
                 register(bin, platform, runner)?;
             }
@@ -405,11 +396,7 @@ impl Refresh {
 }
 
 fn unavailable() -> String {
-    format!("The extension for your own Chrome couldn't be installed; {REMEDY}.")
-}
-
-fn edited() -> String {
-    format!("{EDITED}; {REMEDY}.")
+    NOT_YET.into()
 }
 
 fn register(
@@ -419,20 +406,16 @@ fn register(
 ) -> Result<(), String> {
     match register_chrome_host(platform, bin, runner) {
         Ok(ChromeRegistration::Done | ChromeRegistration::Skipped) => Ok(()),
-        Ok(ChromeRegistration::NeedsAttention(sentence)) if sentence.contains(REMEDY) => {
+        Ok(ChromeRegistration::NeedsAttention(sentence)) if sentence == CHROME_NEVER_OPENED => {
             Err(sentence)
         }
         Ok(ChromeRegistration::NeedsAttention(sentence)) => {
             tracing::debug!(%sentence, "could not register the Chrome native host");
-            Err(format!(
-                "The native host couldn't register with your own Chrome; {REMEDY}."
-            ))
+            Err(NOT_CONNECTED.into())
         }
         Err(error) => {
             tracing::debug!(%error, "could not register the Chrome native host");
-            Err(format!(
-                "The native host couldn't register with your own Chrome; {REMEDY}."
-            ))
+            Err(NOT_CONNECTED.into())
         }
     }
 }

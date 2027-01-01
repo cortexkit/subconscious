@@ -224,26 +224,58 @@ async fn chrome_extension_failure_is_still_a_successful_program_update() {
         release(EXTENSION, "1.1.0", b"not an extension manifest".to_vec()),
     ]);
     let text = upgrade(&rig);
-    assert!(text.contains("run `ck setup cerebellum`"), "{text}");
+    assert!(
+        text.contains("The extension for your own Chrome isn't up to date yet."),
+        "{text}"
+    );
+    assert!(!text.contains("ck setup"), "{text}");
     assert!(!text.contains(RELOAD), "{text}");
     assert_eq!(release_of(&rig.bin(PROGRAM)), "1.1.0");
     assert_eq!(installed_extension(&rig)["version"], "1.0.0");
     let check = rig.json(&["upgrade", "--check", "--report"]);
     assert_eq!(check["updates"], json!([]));
-    assert_eq!(check["still_to_do"][0]["code"], "chrome_extension");
-    assert!(check["still_to_do"][0]["sentence"]
-        .as_str()
-        .unwrap()
-        .contains("ck setup cerebellum"));
-    assert_eq!(check["still_to_do"][0]["fix"], "setup");
-    assert_eq!(check["still_to_do"][0]["part"], "cerebellum");
-    let unchanged = finish(&rig);
-    assert_eq!(unchanged["result"], "nothing_to_do");
+    assert_eq!(
+        check["still_to_do"],
+        json!([{
+            "code": "chrome_extension", "fix": "upgrade",
+            "module_id": "cerebellum", "name": "Browser and Computer Use",
+            "sentence": "The extension for your own Chrome isn't up to date yet.",
+        }])
+    );
+    // The next version can be a good one, so the service tries again.
+    let again = rig.quiet(&["upgrade", "--finish"]);
+    assert_eq!(again.status.code(), Some(1), "{again:?}");
     assert_eq!(installed_extension(&rig)["version"], "1.0.0");
     assert_eq!(
         rig.json(&["upgrade", "--check", "--report"])["still_to_do"],
         check["still_to_do"]
     );
+}
+
+/// An installation whose extension is from before Setup kept receipts for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dev-desktop-approval; see the top of this file"]
+async fn chrome_extension_from_before_the_receipts_is_replaced_and_kept() {
+    let rig = rig_with_chrome();
+    let live = rig.data().join("cerebellum-extension");
+    fs::create_dir(&live).unwrap();
+    fs::write(live.join("manifest.json"), r#"{"version":"0.9.0"}"#).unwrap();
+    rig.publish(vec![release_extension("1.0.0")]);
+    assert_eq!(finish(&rig)["result"], "finished");
+    assert_eq!(installed_extension(&rig)["version"], "1.0.0");
+    let kept = fs::read_dir(rig.data())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.to_string_lossy()
+                .contains("cerebellum-extension.kept-")
+        })
+        .expect("the earlier folder is kept");
+    assert!(fs::read_to_string(kept.join("manifest.json"))
+        .unwrap()
+        .contains("0.9.0"));
+    let check = rig.json(&["upgrade", "--check", "--report"]);
+    assert!(check.get("still_to_do").is_none(), "{check}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -315,8 +347,8 @@ async fn chrome_extension_daemon_finishes_old_update_and_undo_restores_the_old_t
     let pending = rig.json(&["upgrade", "--check", "--report"]);
     assert_eq!(pending["still_to_do"][0]["fix"], "upgrade", "{pending}");
     assert_eq!(
-        pending["still_to_do"][0]["message"],
-        "The extension for your own Chrome needs its new version."
+        pending["still_to_do"][0]["sentence"],
+        "The extension for your own Chrome isn't up to date yet."
     );
 
     // The restarted service inherits the release list for the new program.

@@ -390,7 +390,7 @@ fn streams() -> BTreeMap<&'static str, String> {
     assert_eq!(result, UpdateRunResult::Updated);
     let mut outcome = rig.outcome(result, Some(app), true);
     outcome.still_to_do.push(crate::setup::upgrade_chrome::StillToDo::chrome(
-        "A Fonso can't use your own Chrome yet: open Google Chrome once, then run `ck setup cerebellum`.",
+        "A Fonso can't use your own Chrome yet: open Google Chrome once. CortexKit does the rest by itself after that.",
     ));
     rig.run.end(&outcome);
     samples.insert("updated-chrome-extension-pending", rig.stream());

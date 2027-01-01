@@ -430,7 +430,7 @@ restore a matching extension, it says so without failing the undo.
 Both JSON check forms, the update stream's `plan`, and `end.upgrade` can name
 optional work in a nonempty `still_to_do` list. A row has `code`, `module_id`,
 `name`, and a complete `sentence` for the person, even if the reader does not
-recognize the code. An app with a button can use `message` without the command.
+recognize the code. The sentence never names a command.
 In a check, `fix: "upgrade"` marks work CortexKit can finish; `fix: "setup"`
 and `part: "cerebellum"` mean Setup can help. An entry never changes the exit
 code or means the update failed. These entries are not part of the approval
@@ -1160,8 +1160,9 @@ to know the command. The service never acts on a row marked for Setup.
 
 `--finish` uses the signed list and only the Chrome extension archive that
 matches the installed Cerebellum program. It takes the install lock without
-waiting, leaves unowned or edited files alone, and neither replaces nor
-restarts programs. It does not record an update run. Before replacing an
+waiting, and neither replaces nor restarts programs. A folder of the extension
+that has no receipt, or differs from it, is moved aside to
+`cerebellum-extension.kept-<time>-<n>` beside it and never deleted. It does not record an update run. Before replacing an
 owned extension, it keeps the earlier tree in the open undo window if that
 window would put back its program and did not already save the tree. It
 leaves the live tree alone if saving the earlier tree runs out of space.

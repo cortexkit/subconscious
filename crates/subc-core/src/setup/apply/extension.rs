@@ -241,8 +241,48 @@ fn observe_with_repair(
     Ok(State { live, old, new })
 }
 
+/// What lies in the extension's places without a receipt that fits: a folder from before
+/// Setup kept receipts, or one that was changed since. Nobody can tell whose it is, so it
+/// is moved aside and kept, never deleted.
+fn strangers<'a>(paths: &'a Paths, row: &Row) -> Result<Vec<&'a Path>, String> {
+    // In the middle of a swap, the receipts of both sides decide.
+    if row.pending_zip.is_some() {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for path in [&paths.live, &paths.new, &paths.old] {
+        if metadata(path)?.is_none() {
+            continue;
+        }
+        // A folder that can't be read through, for example one with links, isn't ours.
+        let ours = path == &paths.live
+            && row.tree.is_some()
+            && tree_digest(path).is_ok_and(|digest| digest == row.tree);
+        if !ours {
+            found.push(path.as_path());
+        }
+    }
+    Ok(found)
+}
+
+fn keep_aside(strangers: &[&Path]) -> Result<(), String> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs());
+    for (index, path) in strangers.iter().enumerate() {
+        let kept = path.with_file_name(format!("{KIND}.kept-{now}-{index}"));
+        rename(path, &kept)?;
+        install_journal::sync_parent(&kept)?;
+        tracing::info!(kept = %kept.display(), "kept a Chrome extension folder that CortexKit has no receipt for");
+    }
+    Ok(())
+}
+
 pub(super) fn plan_repair(paths: &Paths, inventory: &Inventory, zip: &str) -> Result<bool, String> {
     let row = Row::read(paths, inventory)?;
+    if row.zip.as_deref() != Some(zip) && !strangers(paths, &row)?.is_empty() {
+        return Ok(true);
+    }
     let state = observe_with_repair(paths, &row, Some(zip))?;
     Ok(row.pending_zip.is_some()
         || state.live.is_none()
@@ -256,6 +296,9 @@ pub(in crate::setup) fn plan(
     zip: &str,
 ) -> Result<bool, String> {
     let row = Row::read(paths, inventory)?;
+    if !strangers(paths, &row)?.is_empty() {
+        return Ok(true);
+    }
     let state = observe(paths, &row)?;
     Ok(row.pending_zip.is_some() || state.live.is_none() || row.zip.as_deref() != Some(zip))
 }
@@ -301,14 +344,6 @@ pub(in crate::setup) fn record_refresh(
         row.refresh = sentence.map(str::to_owned);
         row.save(paths, inventory)?;
     }
-    Ok(())
-}
-
-pub(in crate::setup) fn check_ownership(
-    paths: &Paths,
-    inventory: &Inventory,
-) -> Result<(), String> {
-    observe(paths, &Row::read(paths, inventory)?)?;
     Ok(())
 }
 
@@ -430,11 +465,25 @@ fn ensure_with_mode(
     download: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<bool, String> {
     let before = Row::read(paths, inventory)?;
-    if !repair || before.pending_zip.is_some() {
+    // A repair puts a damaged folder right in its place if its receipt names this archive.
+    let strangers = if repair && before.zip.as_deref() == Some(zip) {
+        Vec::new()
+    } else {
+        strangers(paths, &before)?
+    };
+    if strangers.is_empty() && (!repair || before.pending_zip.is_some()) {
         recover(paths, inventory)?;
     }
     let previous = Row::read(paths, inventory)?;
-    let state = observe_with_repair(paths, &previous, repair.then_some(zip))?;
+    let state = if strangers.is_empty() {
+        observe_with_repair(paths, &previous, repair.then_some(zip))?
+    } else {
+        State {
+            live: None,
+            old: false,
+            new: false,
+        }
+    };
     if state.live.is_some() && state.live == previous.tree && previous.zip.as_deref() == Some(zip) {
         return Ok(before != previous);
     }
@@ -464,6 +513,7 @@ fn ensure_with_mode(
     // The open file is sufficient for extraction. A process crash during the
     // swap must not leave a second staging directory beside the extension.
     fs::remove_dir_all(&workspace.0).map_err(|error| refusal(&workspace.0, error))?;
+    keep_aside(&strangers)?;
     place(paths, inventory, zip, previous, state, repair, |staging| {
         extract(archive_file, staging)
     })

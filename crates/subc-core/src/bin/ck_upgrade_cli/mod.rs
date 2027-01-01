@@ -685,7 +685,7 @@ async fn look(
     }
     show_notes_or_refusal(&plan, &observed, verbose, out)?;
     if let Some(note) = chrome.and_then(|chrome| chrome.check_note()) {
-        out.line(&note.sentence);
+        out.line(note.in_terminal());
         summary.still_to_do.push(note);
     }
     let mut updates = plan
@@ -1518,7 +1518,7 @@ async fn apply_command(
                 }
             }
             if let Some(note) = &refreshed.note {
-                out.line(&note.sentence);
+                out.line(note.in_terminal());
                 summary.still_to_do.push(note.clone());
             }
             let undo_refused = undo_refusal().is_some();

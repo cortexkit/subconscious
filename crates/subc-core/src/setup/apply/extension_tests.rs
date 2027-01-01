@@ -134,7 +134,8 @@ fn extension_repair_restores_a_changed_nested_file_only_from_the_installed_zip()
     assert!(install(&paths, &mut inventory, &bytes).unwrap());
     let file = paths.live.join("levels/nested/script.js");
     fs::write(&file, "changed").unwrap();
-    assert!(plan_repair(&paths, &inventory, &sha(&archive_for(2))).is_err());
+    // Another version leaves the changed folder whole and keeps it aside.
+    assert!(plan_repair(&paths, &inventory, &sha(&archive_for(2))).unwrap());
     assert!(plan_repair(&paths, &inventory, &sha(&bytes)).unwrap());
     assert!(
         ensure_with_mode(&paths, &mut inventory, &sha(&bytes), true, |destination| {
@@ -266,8 +267,22 @@ fn extension_updates_owned_tree_and_reextracts_a_missing_tree() {
     assert_version(&paths, 2);
 }
 
+fn kept(root: &Path) -> Vec<PathBuf> {
+    let mut kept: Vec<_> = fs::read_dir(root)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            name.starts_with(&format!("{KIND}.kept-"))
+        })
+        .collect();
+    kept.sort();
+    kept
+}
+
+/// A folder from before Setup kept receipts must not stop every later update.
 #[test]
-fn extension_refuses_unowned_live_tree_and_unexpected_staging_siblings() {
+fn extension_keeps_a_folder_without_a_receipt_aside_and_installs() {
     for index in 0..3 {
         let root = ScratchDir::new("ck-extension-unowned");
         let paths = Paths::new(root.path());
@@ -276,22 +291,28 @@ fn extension_refuses_unowned_live_tree_and_unexpected_staging_siblings() {
         fs::write(path.join("operator.txt"), "keep").unwrap();
         let mut inventory = inventory(root.path());
         let zip = archive_for(1);
-        for error in [
-            plan(&paths, &inventory, &sha(&zip)).unwrap_err(),
-            install(&paths, &mut inventory, &zip).unwrap_err(),
-        ] {
-            assert!(error.contains(&path.display().to_string()), "{error}");
-        }
+        assert!(plan(&paths, &inventory, &sha(&zip)).unwrap());
+
+        // Without the archive, nothing moves.
+        assert!(ensure_prefetched(&paths, &mut inventory, &sha(&zip)).is_err());
+        assert!(path.join("operator.txt").is_file());
+        assert!(kept(root.path()).is_empty());
+
+        assert!(install(&paths, &mut inventory, &zip).unwrap());
+        assert_version(&paths, 1);
+        assert!(!paths.new.exists() && !paths.old.exists());
+        let kept = kept(root.path());
+        assert_eq!(kept.len(), 1);
         assert_eq!(
-            fs::read_to_string(path.join("operator.txt")).unwrap(),
+            fs::read_to_string(kept[0].join("operator.txt")).unwrap(),
             "keep"
         );
-        assert!(!inventory.owns_path(KIND, &paths.live));
+        assert!(!plan(&paths, &inventory, &sha(&zip)).unwrap());
     }
 }
 
 #[test]
-fn extension_refuses_modified_owned_tree_without_deleting_it() {
+fn extension_keeps_a_changed_folder_aside_and_installs() {
     for variant in 0..2 {
         let root = ScratchDir::new("ck-extension-modified");
         let mut inventory = inventory(root.path());
@@ -305,13 +326,14 @@ fn extension_refuses_modified_owned_tree_without_deleting_it() {
             fs::create_dir(&paths.live).unwrap();
             fs::write(paths.live.join("operator.txt"), "keep").unwrap();
         }
-        let before = fs::read(inventory.manifest()).unwrap();
-        assert!(plan(&paths, &inventory, &sha(&zip))
-            .unwrap_err()
-            .contains(&paths.live.display().to_string()));
-        assert!(install(&paths, &mut inventory, &zip).is_err());
-        assert_eq!(fs::read(inventory.manifest()).unwrap(), before);
-        assert!(paths.live.is_dir());
+        let changed = tree_digest(&paths.live).unwrap();
+        let next = archive_for(2);
+        assert!(plan(&paths, &inventory, &sha(&next)).unwrap());
+        assert!(install(&paths, &mut inventory, &next).unwrap());
+        assert_version(&paths, 2);
+        let kept = kept(root.path());
+        assert_eq!(kept.len(), 1);
+        assert_eq!(tree_digest(&kept[0]).unwrap(), changed);
     }
 }
 
@@ -323,13 +345,12 @@ fn extension_never_follows_nested_symlink_in_owned_tree() {
     let paths = Paths::new(root.path());
     let zip = archive_for(1);
     assert!(install(&paths, &mut inventory, &zip).unwrap());
-    let path = paths.live.join("levels/nested/link");
-    std::os::unix::fs::symlink(root.path(), &path).unwrap();
-    assert!(plan(&paths, &inventory, &sha(&zip))
-        .unwrap_err()
-        .contains("levels/nested/link"));
-    assert!(install(&paths, &mut inventory, &zip).is_err());
-    assert_eq!(fs::read_link(path).unwrap(), root.path());
+    let link = Path::new("levels/nested/link");
+    std::os::unix::fs::symlink(root.path(), paths.live.join(link)).unwrap();
+    assert!(install(&paths, &mut inventory, &zip).unwrap());
+    assert_version(&paths, 1);
+    let kept = kept(root.path());
+    assert_eq!(fs::read_link(kept[0].join(link)).unwrap(), root.path());
 }
 
 #[cfg(feature = "test-support")]

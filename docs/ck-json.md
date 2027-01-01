@@ -2296,7 +2296,7 @@ prints one object to stdout once the command has been accepted:
                    sentence:string}],
  not_running?:[{module_id:string, name:string, sentence:string}],
  still_to_do?:[{code:string, module_id:string, name:string, sentence:string,
-                fix?:"upgrade"|"setup", part?:string, message?:string}],
+                fix?:"upgrade"|"setup", part?:string}],
  error?:{code:string, sentence:string, plan_digest?:string|null,
          installed?:number, of?:number, run_id?:string}}
 ```
@@ -2341,12 +2341,12 @@ treating an empty list as meaning there are no updates.
 succeed. It is absent when there is none. An entry does not mean that the update
 failed and never changes its exit code. The `code` and `fix` values may include
 values not listed here.
-`fix: "upgrade"` in a check means CortexKit can do the work itself. With
-`fix: "setup"`, `part` names the Setup part that can help (`"cerebellum"` for
-the Chrome extension). Without a recognized `fix`, only the person can act.
-An app that offers an action can display the optional `message`, which leaves
-out the command. Otherwise display the complete `sentence`, including its
-command, even for an unrecognized `code`.
+`fix: "upgrade"` means that CortexKit does the work itself: the service tries it
+after a check, and again about an hour after a failure. An app needs no button for
+it. With `fix: "setup"`, `part` names the Setup part that can help (`"cerebellum"`
+for the Chrome extension). Without a recognized `fix`, only the person can act.
+Show the complete `sentence`, also for an unrecognized `code`. Since `ck` 0.25.79 it
+never names a command; the terminal adds one itself.
 
 A check's `chrome_extension` entry only concerns the program already
 installed; it doesn't announce a new version on its own. An update that will
@@ -2435,7 +2435,7 @@ of an installation that has none.
            changelog_in?:"core"}],
  held:[{id:string, name:string, code:string}],
  still_to_do?:[{code:string, module_id:string, name:string, sentence:string,
-                fix?:"upgrade"|"setup", part?:string, message?:string}],
+                fix?:"upgrade"|"setup", part?:string}],
  app:{installed:string|null, staged:{version:string, sha256:string,
                                      verified_at_ms:number}|null,
       restart_needed:boolean}|null,

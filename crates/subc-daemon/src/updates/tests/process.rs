@@ -262,8 +262,7 @@ fn chrome_finish_report(fix: &str) -> Value {
     let mut report = future_report(false);
     report["still_to_do"] = json!([{
         "code": "chrome_extension", "name": "Browser and Computer Use", "module_id": "cerebellum",
-        "fix": fix, "message": "The extension for your own Chrome needs attention.",
-        "sentence": "The extension for your own Chrome needs attention; run `ck setup cerebellum`.",
+        "fix": fix, "sentence": "The extension for your own Chrome isn't up to date yet.",
         "future_field": true,
     }]);
     report
@@ -337,7 +336,7 @@ async fn chrome_finish_never_runs_for_setup_or_unknown_fixes() {
     let mut report = chrome_finish_report("setup");
     report["still_to_do"][0]["part"] = json!("cerebellum");
     let notes = report["still_to_do"].as_array_mut().unwrap();
-    notes.push(json!({"fix": "future_fix", "message": "Future work"}));
+    notes.push(json!({"fix": "future_fix", "sentence": "Future work."}));
     notes.push(json!({"code": "manual", "sentence": "Do it yourself."}));
     fixture.source(&report);
     fixture.ck(r#"

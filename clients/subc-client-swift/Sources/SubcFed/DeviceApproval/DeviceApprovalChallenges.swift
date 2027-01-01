@@ -46,13 +46,19 @@ public struct DeviceApprovalActor: Equatable, Sendable {
     public let keyID: DeviceApprovalValue
     public var roster: DeviceApprovalRoster { .rendezvous }
 
-    init(_ fields: [String: String], approver: Bool = false) throws {
+    /// `byDeviceKey` is for a phone that has no action key at the account: its `keyID` is `-`.
+    init(_ fields: [String: String], approver: Bool = false, byDeviceKey: Bool = false) throws {
         let prefix = approver ? "approver" : "actor"
         try approvalRequire(fields[prefix + "_roster"] == "rendezvous", prefix + "_roster")
         deviceID = try DeviceApprovalGrammar.deviceID(fields[prefix + "_device_id"]!, roster: .rendezvous, field: prefix + "_device_id")
         let generationField = approver ? "approver_generation" : "actor_approval_generation"
         approvalGeneration = try DeviceApprovalGrammar.decimal(fields[generationField]!, field: generationField, positive: true)
-        keyID = try DeviceApprovalGrammar.ulid(fields["actor_key_id"]!, field: "actor_key_id")
+        if byDeviceKey {
+            try approvalRequire(fields["actor_key_id"] == "-", "actor_key_id")
+            keyID = DeviceApprovalValue("-")
+        } else {
+            keyID = try DeviceApprovalGrammar.ulid(fields["actor_key_id"]!, field: "actor_key_id")
+        }
     }
 }
 
@@ -163,8 +169,12 @@ public struct RemovalChallenge: Sendable {
     public var challengeID: DeviceApprovalValue { context["challenge_id"] }
     public var nonce: DeviceApprovalValue { context["nonce"] }
     public var expiresAtMS: DeviceApprovalValue { context["expires_at_ms"] }
+    /// The phone has no action key at the account yet and removes itself. Its device key signs that, as a computer's does, and nothing else.
+    let isByDeviceKey: Bool
 
-    public init(json: Data) throws {
+    public init(json: Data) throws { try self.init(json: json, byDeviceKey: false) }
+
+    init(json: Data, byDeviceKey: Bool) throws {
         let (object, context) = try ApprovalChallengeContext.decode(json, family: "D", extra: ["action", "transcript"], target: true)
         guard let action = try Action(rawValue: object.string("action")) else {
             throw DeviceApprovalError(code: .invalidField, field: "action")
@@ -172,8 +182,16 @@ public struct RemovalChallenge: Sendable {
         self.action = action
         self.context = context
         target = try DeviceApprovalTarget(object)
-        transcript = try context.checked(family: "D", tag: action == .authorize ? "ck-phone-device-removal-authorize-v1" : "ck-phone-device-removal-cancel-v1", object: object)
-        actor = try DeviceApprovalActor(context.fields)
+        isByDeviceKey = byDeviceKey
+        let tag: String
+        if byDeviceKey {
+            try approvalRequire(action == .authorize, "action")
+            tag = "ck-device-removal-authorize-v1"
+        } else {
+            tag = action == .authorize ? "ck-phone-device-removal-authorize-v1" : "ck-phone-device-removal-cancel-v1"
+        }
+        transcript = try context.checked(family: "D", tag: tag, object: object)
+        actor = try DeviceApprovalActor(context.fields, byDeviceKey: byDeviceKey)
     }
 }
 

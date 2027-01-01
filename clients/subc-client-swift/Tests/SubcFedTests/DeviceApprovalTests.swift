@@ -38,6 +38,49 @@ final class DeviceApprovalTests: XCTestCase {
         }
     }
 
+    // The account service's own vector for a device that removes itself with its device key.
+    func testAPhoneWithoutAnActionKeyRemovesItselfWithItsDeviceKey() async throws {
+        let published = try XCTUnwrap(cases(rendezvous(), "cases").first { $0["name"] as? String == "self-revoke" })
+        let keys = try XCTUnwrap(cases(rendezvous(), "cases").first { $0["family"] as? String == "F" && $0["name"] as? String == "shared-harness-key" })
+        let halves = try XCTUnwrap(keys["fields"] as? [String: String])
+        var reply = try XCTUnwrap(published["fields"] as? [String: Any])
+        reply["audience"] = nil
+        reply["action"] = "authorize"
+        reply["ed25519_pubkey_hex"] = halves["ed25519_hex"]
+        reply["x25519_pubkey_hex"] = halves["x25519_hex"]
+        reply["transcript"] = try text(published, "transcript")
+        XCTAssertEqual(try RemovalChallenge(json: json(reply), byDeviceKey: true).transcript.string, try text(published, "transcript"))
+        // Only the request for it reads such an answer. Everywhere else a phone's key has an id.
+        assertRefusal(.transcriptMismatch, "transcript") { _ = try RemovalChallenge(json: self.json(reply)) }
+
+        // The service makes a new removal for it, whose version is 1.
+        reply["removal_version"] = "1"
+        let line = try text(published, "transcript").replacingOccurrences(of: "|2|revoke|", with: "|1|revoke|")
+        reply["transcript"] = line
+        let account = try text(reply, "account"), device = try text(reply, "target_device_id")
+        let request = try DeviceApprovalRequests.selfRevokeChallenge(account: account, deviceID: device, actorKeyID: nil)
+        XCTAssertEqual((try JSONSerialization.jsonObject(with: request.body) as? [String: String])?["actor_key_id"], "-")
+        guard case let .removal(challenge) = try request.decodeReply(json(reply), statusCode: 200) else { return XCTFail("no removal") }
+        let signed = try await DeviceApprovalRequests.sign(.selfRevoke(challenge), actionSign: { _ in
+            XCTFail("the action key signed")
+            return ""
+        }, companionSign: { transcript in
+            XCTAssertEqual(transcript.string, line)
+            return String(repeating: "ab", count: 64)
+        })
+        XCTAssertEqual((try JSONSerialization.jsonObject(with: signed.body) as? [String: String])?["signature"], String(repeating: "ab", count: 64))
+        // Neither as the removal of another device nor with the action key.
+        do {
+            _ = try await DeviceApprovalRequests.sign(.removal(challenge), actionSign: { _ in "" }, companionSign: { _ in "" })
+            XCTFail("signed as another removal")
+        } catch { XCTAssertEqual(error as? DeviceApprovalError, DeviceApprovalError(code: .invalidField, field: "actor_key_id")) }
+        assertRefusal(.invalidField, "actor_key_id") { _ = try DeviceApprovalActionSigner.sign(challenge, keyData: Data(), reason: "Test") }
+
+        // A phone that has a key gets no answer for one without.
+        let withKey = try DeviceApprovalRequests.selfRevokeChallenge(account: account, deviceID: device, actorKeyID: "01ARZ3NDEKTSV4RRFFQ69G5FAX")
+        XCTAssertThrowsError(try withKey.decodeReply(self.json(reply), statusCode: 200))
+    }
+
     func testPublishedFingerprintsAndIntegerCodes() throws {
         let upstream = try cases(rendezvous(), "cases").filter { $0["family"] as? String == "F" }
         XCTAssertEqual(upstream.count, 3)

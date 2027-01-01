@@ -36,4 +36,10 @@ public struct DeviceCapabilitiesUpdate: Sendable {
         let token = FedAccountDeletionNotice.capability
         return try Self(current: current, adding: enabled ? [token] : [], removing: enabled ? [] : [token])
     }
+
+    /// Configure the rendezvous notice handler before advertising support.
+    public static func computerAdded(enabled: Bool, current: [String]) throws -> Self {
+        let token = FedComputerAddedNotice.capability
+        return try Self(current: current, adding: enabled ? [token] : [], removing: enabled ? [] : [token])
+    }
 }

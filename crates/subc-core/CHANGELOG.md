@@ -4,6 +4,7 @@
 
 - A new computer can join a main computer that it reaches only through a relay. `ck` gave up after ten seconds while the other computer was still reading what comes along.
 - `ck doctor --fix` shows the part’s own repair updates and result when it sends them. A repair that keeps moving forward has up to two hours instead of ten minutes, so a large database can be rebuilt.
+- Setup no longer warns at its end that the shared Fonsos and projects registry isn't on while it is still being turned on.
 - On computers without Alfonso, `ck config status`, `ck doctor` and `ck upgrade` say what you can do in the terminal.
 - `ck module status` shows the module's version when known and says when another release is waiting for its restart.
 - `ck setup join` lets you make this your first computer if you signed in to an account with no other computers. A computer that is already in your account no longer offers to show a code, unless it was added with a code and still needs you to continue.

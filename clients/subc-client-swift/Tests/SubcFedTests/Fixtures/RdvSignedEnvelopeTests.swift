@@ -102,25 +102,20 @@ final class RdvSignedEnvelopeTests: XCTestCase {
         }
     }
 
-    func testEnvelopeDecodeRejectsUnknownField() throws {
-        // deny-unknown-fields: an envelope with an extra top-level field rejects.
+    func testEnvelopeIgnoresAFieldItDoesNotKnow() throws {
+        // A field that the service adds outside the signed payload must not keep
+        // older apps from connecting. The signature covers the payload as before.
         let payload = RdvJSONObject(["a": .string("1")])
         let canonical = try RdvCanonicalJSON.canonicalize(.object(payload))
         let sig = try RdvWireFixtures.signingKey().privateKey.signature(for: Data(SHA256.hash(data: canonical)))
-        let envelopeObject = RdvJSONObject([
+        let envelope = try RdvSignedEnvelope.decode(RdvJSONObject([
             "type": .string("signed"),
             "key_id": .string(try RdvWireFixtures.signingKey().keyId),
             "payload": .object(payload),
             "sig_hex": .string(sig.lowercaseHex),
-            "smuggled": .string("x"),
-        ])
-        XCTAssertThrowsError(try RdvSignedEnvelope.decode(envelopeObject)) { error in
-            guard case RdvJSONError.unknownField(let field) = error else {
-                XCTFail("expected unknownField, got \(error)")
-                return
-            }
-            XCTAssertEqual(field, "smuggled")
-        }
+            "added_later": .string("x"),
+        ]))
+        XCTAssertNoThrow(try RdvSignedEnvelopeVerifier(pin: try signingPin()).verify(envelope))
     }
 
     // MARK: - device-record.jsonl (A4 fed-cloud signed assertions)

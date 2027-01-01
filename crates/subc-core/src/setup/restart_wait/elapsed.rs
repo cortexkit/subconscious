@@ -84,6 +84,11 @@ pub struct TerminalWait {
 impl TerminalWait {
     /// `asking` says whether the terminal asks for the account's password right now.
     pub fn start(asking: fn() -> bool) -> Option<Self> {
+        // Tests that compare the whole output can't depend on how fast a computer is.
+        #[cfg(feature = "test-support")]
+        if std::env::var_os("CK_TEST_NO_WAIT_LINES").is_some() {
+            return None;
+        }
         let shared = Shared::default();
         let seen = shared.clone();
         let writer = thread::Builder::new()

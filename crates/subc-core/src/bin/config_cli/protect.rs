@@ -91,10 +91,7 @@ async fn switch(client: &mut CkClient, on: bool, nobody: Option<&str>) -> Result
         let digest = serde_json::from_value(view["digest"].clone())
             .map_err(|error| CkError::Message(format!("invalid plan: {error}")))?;
         let timeout = CONTROL_RESPONSE_TIMEOUT.saturating_add(OPERATOR_RESPONSE_BUDGET);
-        match client
-            .rpc_value_with_timeout(Request::Apply { digest }, timeout)
-            .await
-        {
+        match response_budget::person(client, Request::Apply { digest }, timeout).await {
             Ok(reply) if waits_for_approval(None, &reply) => {
                 return Err(CkError::rejected(only_a_person(on)))
             }

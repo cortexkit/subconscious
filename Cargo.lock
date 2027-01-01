@@ -727,7 +727,7 @@ dependencies = [
 
 [[package]]
 name = "ck-nats-server"
-version = "0.1.39"
+version = "0.1.40"
 dependencies = [
  "async-trait",
  "cortexkit-cli-output",

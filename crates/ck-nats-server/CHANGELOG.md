@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.40
+
+- Health stays `ok` while only the link to another computer's message hub is missing. The detail and the
+  metrics still name it. It was `degraded`, so `ck upgrade` waited three minutes for it and then said that
+  the message bus server had not started.
+
 ## 0.1.39
 
 - No change in behaviour: its dependencies are newer.

@@ -43,13 +43,15 @@ pub(super) const TARGET: UpgradeTarget = UpgradeTarget {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct StillToDo {
+    // In the order of the alphabet, so that the recorded samples are the same with and
+    // without serde_json's `preserve_order`, which another crate in the build can switch on.
     code: &'static str,
+    #[serde(flatten)]
+    fix: Fix,
     module_id: &'static str,
     name: &'static str,
     #[serde(serialize_with = "wire_sentence")]
     pub sentence: String,
-    #[serde(flatten)]
-    fix: Fix,
 }
 
 #[derive(Clone, Debug, Serialize)]

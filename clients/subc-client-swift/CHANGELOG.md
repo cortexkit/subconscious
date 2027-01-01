@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The client reads every removal that the account service sends (`tombstone`, with its optional `supersession_generation` and `self`), and a removal no longer takes away a device that has joined again since. It refused the first one as unknown, and when something readable followed it, it opened sessions again and again without a pause. A session that ends soon after it began is now followed by a growing pause, up to a minute.
 - A request that crosses the route's `GOODBYE` can now end with the daemon's own code proving it never reached the module. Before, the outcome was unknown; with that proof the caller can open another route and repeat the request.
 - A phone can add a new computer to the account with one scan. `DeviceAdds` has the account service's calls for it: taking the computer's request up by its four digits, carrying the messages of `cortexkit-add-computer`, approving with the phone's approval key, and taking an approval back. The library puts the text to sign together itself and refuses one that says anything else than the person was shown.
 - A device can hear when a computer was added to its account, and when that was taken back: set `Configuration.computerAddedNotice` of the rendezvous client, then advertise `DeviceCapabilitiesUpdate.computerAdded(enabled:current:)`. `DeviceApprovalPush` reads the alert for it.

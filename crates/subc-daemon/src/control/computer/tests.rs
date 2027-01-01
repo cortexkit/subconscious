@@ -50,7 +50,7 @@ fn snapshot(
     asks: bool,
     parts: Vec<subc_control::computer::ComputerPart>,
 ) -> Value {
-    encode_snapshot(snapshot_facts(status, asks, parts)).unwrap()
+    encode_snapshot(snapshot_facts(status, asks, parts), None).unwrap()
 }
 
 fn snapshot_facts(
@@ -234,7 +234,7 @@ fn computer_read_vectors() {
     opening.cortexkit.cpu_last_hour = Some(CpuLastHour::new(8_200, 3_600_000));
     opening.parts[0].resources = reading(73_400_320, 79_000, 13_500);
     opening.parts[0].cpu_last_hour = Some(CpuLastHour::new(53_000, 3_600_000));
-    let opening = encode_snapshot(opening).unwrap();
+    let opening = encode_snapshot(opening, None).unwrap();
     let changed = snapshot(&ready, false, vec![degraded, stopped]);
     let updating = snapshot(&running, false, vec![healthy()]);
     assert_eq!(opening["update_from_here"]["code"], "nothing_to_update");
@@ -270,10 +270,9 @@ fn computer_read_vectors() {
     accepted.update_from_here.accepted = Some(subc_control::computer::AcceptedUpdate {
         plan_digest: ready.report.as_ref().unwrap().plan_digest.clone().unwrap(),
         good_until_ms: 1798823400000,
-        issued_at_ms: issued_at_ms.into(),
         by: by.clone(),
     });
-    let accepted = encode_snapshot(accepted).unwrap();
+    let accepted = encode_snapshot(accepted, Some(issued_at_ms)).unwrap();
     let remote = |mut status: UpdatesStatus| {
         let apply = status.apply.as_mut().unwrap();
         apply["by"] = json!(by);

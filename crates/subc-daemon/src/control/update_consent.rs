@@ -257,7 +257,8 @@ impl ControlHandler {
             .map_err(|_| refusal(UNAVAILABLE))
     }
 
-    pub(super) fn kept_update(&self, status: &UpdatesStatus) -> Option<AcceptedUpdate> {
+    /// The approval that waits here, and the time that was signed, as its text.
+    pub(super) fn kept_update(&self, status: &UpdatesStatus) -> Option<(AcceptedUpdate, String)> {
         let kept = Kept::read(&self.consent_path().ok()?).ok()??;
         if kept.stale
             || kept.withdrawn
@@ -267,12 +268,12 @@ impl ControlHandler {
         {
             return None;
         }
-        Some(AcceptedUpdate {
+        let update = AcceptedUpdate {
             plan_digest: kept.plan_digest,
             by: kept.by,
             good_until_ms: kept.good_until_ms,
-            issued_at_ms: kept.issued_at_ms,
-        })
+        };
+        Some((update, kept.issued_at_ms))
     }
 
     pub(super) async fn handle_update_consent(

@@ -531,7 +531,13 @@ impl<'a, F: Front> Flow<'a, F> {
                 _ => self.try_again(pages::NOT_FINISHED, None),
             };
             if !again {
-                return None;
+                // A refusal can come after the yes was saved. Then this computer stays
+                // in the account, and only its connection is missing.
+                return self
+                    .added
+                    .as_ref()
+                    .filter(|added| added.accepted)
+                    .map(|added| LastPage::GoOn(added.clone()));
             }
         }
     }

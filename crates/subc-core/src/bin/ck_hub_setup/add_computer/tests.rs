@@ -559,6 +559,23 @@ fn an_accepted_account_stays_accepted_without_the_last_line() {
     );
 }
 
+/// `ck account` saves the yes first and can find out afterwards that this computer
+/// can't join as it is. Giving up then doesn't take the yes back.
+#[test]
+fn a_refusal_after_the_yes_can_be_tried_again_and_keeps_the_account() {
+    let refused = vec![
+        json!({"event": "accepted"}),
+        json!({"event": "refused", "code": "join_refused", "message": "This computer can't connect yet."}),
+    ];
+    let stand_in = StandIn::new(&[sample("scan_same_network"), refused.clone(), refused]);
+    let (end, _) = go(&stand_in, &[YES, Some("Try again"), None]);
+    assert_eq!(stand_in.calls(), [NEW, ACCEPT, ACCEPT]);
+    assert_eq!(
+        end,
+        Outcome::Added(added(&[("mac-studio", false), ("server", false)]))
+    );
+}
+
 #[test]
 fn earlier_work_question_leaves_room_for_the_prompt_and_says_what_stays_apart() {
     let question = "This computer was in another account. Confirm that it's you to bring its chats, saved keys and permissions along.";

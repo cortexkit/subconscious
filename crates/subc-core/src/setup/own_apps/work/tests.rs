@@ -255,11 +255,13 @@ fn an_app_with_a_window_and_its_service_is_one_entry() {
             .map(|row| Waiting::Open(App::OpenCode, row))
             .collect()
     };
-    let stop = CommandLine(vec![
-        "/synthetic/opencode".into(),
-        "service".into(),
-        "stop".into(),
-    ]);
+    // A command is shown only with an absolute path, and `/synthetic` isn't one on Windows.
+    let program = if cfg!(windows) {
+        r"C:\synthetic\opencode.exe"
+    } else {
+        "/synthetic/opencode"
+    };
+    let stop = CommandLine(vec![program.into(), "service".into(), "stop".into()]);
     let command = format!(
         "To end OpenCode, run this in a terminal: {}",
         stop.display()

@@ -14,6 +14,7 @@ use tracing::{debug, warn};
 pub(super) const CHECK_DEADLINE: Duration = Duration::from_secs(120);
 /// The next run goes on with what one that was stopped has left.
 const CLEAN_UP_DEADLINE: Duration = Duration::from_secs(120);
+const FINISH_DEADLINE: Duration = Duration::from_secs(60);
 const HUB_JOIN_DEADLINE: Duration = Duration::from_secs(8 * 60);
 // ck can emit 1 MiB of Markdown notes in addition to the upgrade report itself.
 pub(super) const STDOUT_CAP: u64 = 2 * 1024 * 1024;
@@ -108,6 +109,29 @@ pub(super) async fn run_clean_up(
         failed => debug!(?failed, "the old programs of updates weren't cleaned up"),
     }
     Some(())
+}
+
+/// A separate command lets older installations keep checking for updates.
+pub(super) async fn run_finish(
+    ck: Option<&Path>,
+    stopped: &mut oneshot::Receiver<()>,
+) -> Option<bool> {
+    let args = ["upgrade", "--finish"].map(OsString::from);
+    match run_ck(ck, &args, FINISH_DEADLINE, stopped).await? {
+        Ok((bytes, status)) => {
+            let answer = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
+            let text = |field| answer.as_ref().and_then(|value| value.get(field)?.as_str());
+            if status.success() {
+                if let Some(warning) = text("warning") {
+                    debug!(%warning, "finished the pending update work without the previous Chrome extension");
+                }
+                return Some(true);
+            }
+            debug!(?status, error = ?text("error"), "could not finish the pending update work");
+        }
+        Err(error) => debug!(?error, "could not finish the pending update work"),
+    }
+    Some(false)
 }
 
 pub(super) async fn run_hub_join(

@@ -59,6 +59,22 @@ pub(super) struct Asset {
     pub(super) required: bool,
 }
 
+impl Asset {
+    pub(super) fn chrome(zip: &IndexAsset, part: usize, required: bool) -> Self {
+        let target = super::upgrade_chrome::TARGET;
+        Self {
+            target,
+            part,
+            name: format!("{}-{}.zip", target.label(), host_alpha_target().label()),
+            url: zip.url.clone(),
+            source_url: zip.source_url.clone(),
+            sha256: zip.sha256.clone(),
+            bytes: zip.bytes,
+            required,
+        }
+    }
+}
+
 /// What was downloaded and no step has taken yet.
 enum Ready {
     /// A verified archive.
@@ -274,6 +290,15 @@ pub(super) fn prepare(assets: &[Asset]) -> Prefetched {
         held.add(&asset.sha256, Ready::Unpacked(Err(error)));
     }
     held
+}
+
+pub(super) fn prefetch_chrome(zip: &IndexAsset) -> Result<Prefetched, UpgradeAssetError> {
+    let assets = [Asset::chrome(zip, 0, true)];
+    let (held, failed) = download(&assets, false, false, &|| false, &mut |_, _| {});
+    match failed {
+        Some((_, error)) => Err(error),
+        None => Ok(held),
+    }
 }
 
 /// Auxiliary files and the app stay as archives for the steps that place them.

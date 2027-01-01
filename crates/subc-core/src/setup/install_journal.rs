@@ -1748,11 +1748,13 @@ pub(crate) fn sync_parent(path: &Path) -> Result<(), String> {
 }
 
 fn sync_parent_bootstrap(path: &Path) -> Result<(), BootstrapError> {
+    sync_parent_io(path).map_err(|error| journal_io_error(path, &error))
+}
+
+pub(in crate::setup) fn sync_parent_io(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     if let Some(parent) = path.parent() {
-        File::open(parent)
-            .and_then(|directory| directory.sync_all())
-            .map_err(|error| journal_io_error(path, &error))?;
+        File::open(parent)?.sync_all()?;
     }
     #[cfg(not(unix))]
     let _ = path;

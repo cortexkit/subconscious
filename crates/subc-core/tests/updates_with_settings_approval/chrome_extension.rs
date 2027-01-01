@@ -37,7 +37,16 @@ fn rig_with_chrome() -> Rig {
         );
     });
     rig.keep_list(rig.publish(vec![release_extension("1.0.0")]));
+    // Let each test choose when the daemon can first see an extension. Its
+    // children inherit the release server address from when it started.
+    rig.publish(vec![]);
     rig
+}
+
+async fn start_chrome(rig: &Rig) {
+    rig.start().await;
+    rig.wait_serving("cerebellum", "1.0.0").await;
+    rig.publish(vec![release_extension("1.0.0")]);
 }
 
 fn installed_extension(rig: &Rig) -> Value {
@@ -102,11 +111,11 @@ fn end_at_checkpoint(child: std::process::Child, marker: &Path) -> Output {
 #[ignore = "needs dev-desktop-approval; see the top of this file"]
 async fn chrome_extension_only_repair_reports_change_and_no_setup_reminder() {
     let rig = rig_with_chrome();
-    rig.start().await;
-    rig.wait_serving("cerebellum", "1.0.0").await;
+    start_chrome(&rig).await;
     let check = rig.json(&["upgrade", "--check"]);
     assert_eq!(check["updates"], json!([]));
     assert_eq!(check["still_to_do"][0]["code"], "chrome_extension");
+    assert_eq!(check["still_to_do"][0]["fix"], "upgrade");
     let text = upgrade(&rig);
     assert!(text.contains("Done."), "{text}");
     assert_reload_only(&text);
@@ -139,8 +148,7 @@ async fn chrome_extension_only_repair_reports_change_and_no_setup_reminder() {
 #[ignore = "needs dev-desktop-approval; see the top of this file"]
 async fn chrome_extension_waits_for_commit_and_follows_program_through_undo() {
     let rig = rig_with_chrome();
-    rig.start().await;
-    rig.wait_serving("cerebellum", "1.0.0").await;
+    start_chrome(&rig).await;
     upgrade(&rig);
 
     rig.publish(vec![
@@ -180,8 +188,7 @@ async fn chrome_extension_waits_for_commit_and_follows_program_through_undo() {
 #[ignore = "needs dev-desktop-approval; see the top of this file"]
 async fn chrome_extension_undo_still_excludes_setup_during_the_swap() {
     let rig = rig_with_chrome();
-    rig.start().await;
-    rig.wait_serving("cerebellum", "1.0.0").await;
+    start_chrome(&rig).await;
     upgrade(&rig);
     rig.publish(vec![
         update(PROGRAM, "1.1.0", "none"),
@@ -210,8 +217,7 @@ async fn chrome_extension_undo_still_excludes_setup_during_the_swap() {
 #[ignore = "needs dev-desktop-approval; see the top of this file"]
 async fn chrome_extension_failure_is_still_a_successful_program_update() {
     let rig = rig_with_chrome();
-    rig.start().await;
-    rig.wait_serving("cerebellum", "1.0.0").await;
+    start_chrome(&rig).await;
     upgrade(&rig);
     rig.publish(vec![
         update(PROGRAM, "1.1.0", "none"),
@@ -229,14 +235,22 @@ async fn chrome_extension_failure_is_still_a_successful_program_update() {
         .as_str()
         .unwrap()
         .contains("ck setup cerebellum"));
+    assert_eq!(check["still_to_do"][0]["fix"], "setup");
+    assert_eq!(check["still_to_do"][0]["part"], "cerebellum");
+    let unchanged = finish(&rig);
+    assert_eq!(unchanged["result"], "nothing_to_do");
+    assert_eq!(installed_extension(&rig)["version"], "1.0.0");
+    assert_eq!(
+        rig.json(&["upgrade", "--check", "--report"])["still_to_do"],
+        check["still_to_do"]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dev-desktop-approval; see the top of this file"]
 async fn chrome_extension_stays_with_a_program_that_was_refused() {
     let rig = rig_with_chrome();
-    rig.start().await;
-    rig.wait_serving("cerebellum", "1.0.0").await;
+    start_chrome(&rig).await;
     upgrade(&rig);
     rig.stamp().await;
     rig.publish(vec![
@@ -247,4 +261,93 @@ async fn chrome_extension_stays_with_a_program_that_was_refused() {
     assert!(!text.contains(RELOAD), "{text}");
     assert_eq!(release_of(&rig.bin(PROGRAM)), "1.0.0");
     assert_eq!(installed_extension(&rig)["version"], "1.0.0");
+}
+
+fn finish(rig: &Rig) -> Value {
+    let output = rig.quiet(&["upgrade", "--finish"]);
+    assert!(output.status.success(), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| panic!("{error}: {output:?}"))
+}
+
+#[test]
+#[ignore = "needs the update rig binaries; see the top of this file"]
+fn chrome_extension_finish_does_not_wait_for_install_lock() {
+    let rig = rig_with_chrome();
+    let help = rig.quiet(&["upgrade", "--help"]);
+    assert!(help.status.success(), "{help:?}");
+    assert!(!String::from_utf8_lossy(&help.stdout).contains("--finish"));
+    rig.publish(vec![release_extension("1.0.0")]);
+    let lock = fs::File::create(rig.data().join("installer.lock")).unwrap();
+    lock.lock().unwrap();
+    assert_eq!(finish(&rig)["result"], "busy");
+    assert!(!rig.data().join("cerebellum-extension").exists());
+    drop(lock);
+    assert_eq!(finish(&rig)["result"], "finished");
+    assert_eq!(installed_extension(&rig)["version"], "1.0.0");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dev-desktop-approval; see the top of this file"]
+async fn chrome_extension_daemon_finishes_old_update_and_undo_restores_the_old_tree() {
+    let rig = rig_with_chrome();
+    start_chrome(&rig).await;
+    upgrade(&rig);
+    let old_tree = installed_extension(&rig);
+    rig.publish(vec![
+        update(PROGRAM, "1.1.0", "none"),
+        release_extension("1.1.0"),
+    ]);
+    let before = rig.json(&["upgrade", "--check", "--report"]);
+    assert!(before.get("still_to_do").is_none(), "{before}");
+    let output = rig
+        .command(&["upgrade"])
+        .env("CK_TEST_UPGRADE_WITHOUT_CHROME", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(release_of(&rig.bin(PROGRAM)), "1.1.0");
+    assert_eq!(installed_extension(&rig), old_tree);
+    let update = subc_daemon::update_runs::newest(&rig.data())
+        .unwrap()
+        .unwrap();
+    let window = rig.data().join("windows").join(update.undo_id.unwrap());
+    assert!(!window.join("chrome-extension").exists());
+    let pending = rig.json(&["upgrade", "--check", "--report"]);
+    assert_eq!(pending["still_to_do"][0]["fix"], "upgrade", "{pending}");
+    assert_eq!(
+        pending["still_to_do"][0]["message"],
+        "The extension for your own Chrome needs its new version."
+    );
+
+    // The restarted service inherits the release list for the new program.
+    assert!(rig.stop_service().status.success());
+    rig.start().await;
+    let client = SubcConsumer::connect(&rig.connection(), ConsumerOptions::default())
+        .await
+        .unwrap();
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        let status = client.updates_status(false).await.unwrap().status;
+        if status.report.as_ref().is_some_and(|report| {
+            report.index.reason.is_none() && !report.extra.contains_key("still_to_do")
+        }) {
+            assert_eq!(installed_extension(&rig)["version"], "1.1.0");
+            assert_eq!(
+                status.apply.as_ref().unwrap()["run_id"],
+                pending["apply"]["run_id"]
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{status:?}\n{}",
+            rig.service_log()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(window.join("chrome-extension/tree/manifest.json").is_file());
+    let (exit, text) = rig.ck(&["upgrade", "--undo"]);
+    assert_eq!(exit, 0, "{text}");
+    assert_eq!(release_of(&rig.bin(PROGRAM)), "1.0.0");
+    assert_eq!(installed_extension(&rig), old_tree);
 }

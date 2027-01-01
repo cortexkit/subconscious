@@ -168,17 +168,21 @@ pub async fn check_upgrade_report(
             report.plan_digest = Some(planned.digest);
             report.held = planned.held;
             if let Some(index) = &index {
-                if let Some(refresh) = super::upgrade_chrome::Refresh::observe(
-                    &plan,
-                    &discovered,
-                    &index.index,
-                    &inventory,
-                    super::components::host_alpha_target(),
-                ) {
-                    report.extra.insert(
-                        "still_to_do".into(),
-                        serde_json::json!([refresh.check_note()]),
-                    );
+                if let Some(note) = discovered
+                    .iter()
+                    .find(|item| item.target.binary == super::upgrade_chrome::PROGRAM)
+                    .and_then(|item| {
+                        super::upgrade_chrome::Refresh::installed(
+                            &inventory,
+                            &index.index,
+                            &item.destination,
+                        )
+                    })
+                    .and_then(|refresh| refresh.check_note())
+                {
+                    report
+                        .extra
+                        .insert("still_to_do".into(), serde_json::json!([note]));
                 }
                 super::upgrade_changelog::annotate_report(index, &mut report.updates).await;
             }

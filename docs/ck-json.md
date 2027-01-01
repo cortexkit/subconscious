@@ -2295,7 +2295,8 @@ prints one object to stdout once the command has been accepted:
  needs_approval?:[{module_id:string, name:string, code:string,
                    sentence:string}],
  not_running?:[{module_id:string, name:string, sentence:string}],
- still_to_do?:[{code:string, module_id:string, name:string, sentence:string}],
+ still_to_do?:[{code:string, module_id:string, name:string, sentence:string,
+                fix?:"upgrade"|"setup", part?:string, message?:string}],
  error?:{code:string, sentence:string, plan_digest?:string|null,
          installed?:number, of?:number, run_id?:string}}
 ```
@@ -2337,13 +2338,20 @@ an empty `from` indicates a target that is not installed yet. `module_id` is
 treating an empty list as meaning there are no updates.
 
 `still_to_do` names additional work that is not required for the update to
-succeed. It is absent when there is none. Its `code` is an open set: show the
-complete `sentence` even for codes you don't recognize. An entry does not
-mean that the update failed and never changes the exit code. For example,
-`chrome_extension` means the extension or its native host still needs
-attention. In a check, `ck upgrade` can do that work, and `updates` is empty
-if no program or app version is waiting. The entry does not announce a new
-version on its own. After an attempt, the sentence says what to do next.
+succeed. It is absent when there is none. An entry does not mean that the update
+failed and never changes its exit code. The `code` and `fix` values may include
+values not listed here.
+`fix: "upgrade"` in a check means CortexKit can do the work itself. With
+`fix: "setup"`, `part` names the Setup part that can help (`"cerebellum"` for
+the Chrome extension). Without a recognized `fix`, only the person can act.
+An app that offers an action can display the optional `message`, which leaves
+out the command. Otherwise display the complete `sentence`, including its
+command, even for an unrecognized `code`.
+
+A check's `chrome_extension` entry only concerns the program already
+installed; it doesn't announce a new version on its own. An update that will
+replace the program may name the extension in its plan instead. After an
+attempt, the entry is gone or says what still needs attention.
 `still_to_do` is not part of what the plan digest approves. The plan's
 download size still includes the extension archive when needed.
 
@@ -2426,7 +2434,8 @@ of an installation that has none.
                                  truncated?:true}], earlier_missing?:true},
            changelog_in?:"core"}],
  held:[{id:string, name:string, code:string}],
- still_to_do?:[{code:string, module_id:string, name:string, sentence:string}],
+ still_to_do?:[{code:string, module_id:string, name:string, sentence:string,
+                fix?:"upgrade"|"setup", part?:string, message?:string}],
  app:{installed:string|null, staged:{version:string, sha256:string,
                                      verified_at_ms:number}|null,
       restart_needed:boolean}|null,

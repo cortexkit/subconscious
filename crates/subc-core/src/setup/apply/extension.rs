@@ -304,7 +304,10 @@ pub(in crate::setup) fn record_refresh(
     Ok(())
 }
 
-pub(super) fn check_ownership(paths: &Paths, inventory: &Inventory) -> Result<(), String> {
+pub(in crate::setup) fn check_ownership(
+    paths: &Paths,
+    inventory: &Inventory,
+) -> Result<(), String> {
     observe(paths, &Row::read(paths, inventory)?)?;
     Ok(())
 }
@@ -323,18 +326,23 @@ fn remove(path: &Path) -> Result<(), String> {
 }
 
 fn rename(from: &Path, to: &Path) -> Result<(), String> {
+    rename_io(from, to).map_err(|error| refusal(to, error))
+}
+
+fn rename_io(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use rustix::fs::{renameat_with, RenameFlags, CWD};
-        renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)
-            .map_err(|error| refusal(to, error))
+        renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(Into::into)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        if metadata(to)?.is_some() {
-            return Err(refusal(to, "rename destination already exists"));
+        match fs::symlink_metadata(to) {
+            Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
         }
-        fs::rename(from, to).map_err(|error| refusal(to, error))
+        fs::rename(from, to)
     }
 }
 
@@ -562,35 +570,39 @@ pub(in crate::setup) fn save_for_undo(
     folder: &Path,
     program: &str,
     listed_zip: Option<&str>,
-) -> Result<(), String> {
-    if !matches_program(paths, inventory, program, listed_zip)? {
+) -> io::Result<()> {
+    if read_saved(folder, program)
+        .map_err(io::Error::other)?
+        .is_some()
+        || !matches_program(paths, inventory, program, listed_zip).map_err(io::Error::other)?
+    {
         return Ok(());
     }
-    let row = Row::read(paths, inventory)?;
+    let row = Row::read(paths, inventory).map_err(io::Error::other)?;
     let saved = Saved {
         zip: row.zip.expect("checked ZIP receipt"),
         tree: row.tree.expect("checked tree receipt"),
         program: program.into(),
     };
-    file_modes::create_private_directory(folder)?;
-    let result = (|| {
-        let tree = folder.join("tree");
-        file_modes::create_private_directory(&tree)?;
-        copy_tree(&paths.live, &tree)?;
-        if tree_digest(&tree)?.as_deref() != Some(&saved.tree) {
-            return Err(refusal(&tree, "the tree changed while it was saved"));
-        }
-        let receipt = folder.join("receipt.json");
-        let file = fs::File::create_new(&receipt).map_err(|error| refusal(&receipt, error))?;
-        serde_json::to_writer(&file, &saved).map_err(|error| refusal(&receipt, error))?;
-        file.sync_all().map_err(|error| refusal(&receipt, error))?;
-        install_journal::sync_parent(&receipt)?;
-        install_journal::sync_parent(folder)
-    })();
-    if result.is_err() {
-        let _ = remove(folder);
+    // Publish the tree and receipt together, so an interrupted copy doesn't
+    // look like a saved extension or keep a later finish from saving it.
+    let parent = folder.parent().expect("undo folder has a parent");
+    let staged = Download::private(parent)?;
+    let tree = staged.0.join("tree");
+    fs::create_dir(&tree)?;
+    copy_tree(&paths.live, &tree)?;
+    if tree_digest(&tree).map_err(io::Error::other)?.as_deref() != Some(&saved.tree) {
+        return Err(io::Error::other(
+            "the extension tree changed while it was saved",
+        ));
     }
-    result
+    let receipt = staged.0.join("receipt.json");
+    let file = fs::File::create_new(&receipt)?;
+    serde_json::to_writer(&file, &saved).map_err(io::Error::from)?;
+    file.sync_all()?;
+    install_journal::sync_parent_io(&receipt)?;
+    rename_io(&staged.0, folder)?;
+    install_journal::sync_parent_io(folder)
 }
 
 pub(in crate::setup) fn restore_for_undo(
@@ -599,10 +611,34 @@ pub(in crate::setup) fn restore_for_undo(
     folder: &Path,
     program: &str,
 ) -> Result<bool, String> {
+    let Some(saved) = read_saved(folder, program)? else {
+        return Ok(false);
+    };
+    let tree = folder.join("tree");
+    recover(paths, inventory)?;
+    let row = Row::read(paths, inventory)?;
+    let state = observe(paths, &row)?;
+    if state.live.as_deref() != Some(&saved.tree) || row.zip.as_deref() != Some(&saved.zip) {
+        place(paths, inventory, &saved.zip, row, state, false, |staging| {
+            copy_tree(&tree, staging).map_err(|error| refusal(staging, error))?;
+            if tree_digest(staging)?.as_deref() != Some(&saved.tree) {
+                return Err(refusal(
+                    staging,
+                    "the saved tree changed while it was restored",
+                ));
+            }
+            Ok(())
+        })?;
+    }
+    bind_program(paths, inventory, program)?;
+    Ok(true)
+}
+
+fn read_saved(folder: &Path, program: &str) -> Result<Option<Saved>, String> {
     if !metadata(folder)?
         .is_some_and(|info| info.is_dir() && !install_journal::is_reparse_point(&info))
     {
-        return Ok(false);
+        return Ok(None);
     }
     let receipt = folder.join("receipt.json");
     let file =
@@ -618,46 +654,32 @@ pub(in crate::setup) fn restore_for_undo(
             "the saved extension does not match the undo receipt",
         ));
     }
-    recover(paths, inventory)?;
-    let row = Row::read(paths, inventory)?;
-    let state = observe(paths, &row)?;
-    if state.live.as_deref() != Some(&saved.tree) || row.zip.as_deref() != Some(&saved.zip) {
-        place(paths, inventory, &saved.zip, row, state, false, |staging| {
-            copy_tree(&tree, staging)?;
-            if tree_digest(staging)?.as_deref() != Some(&saved.tree) {
-                return Err(refusal(
-                    staging,
-                    "the saved tree changed while it was restored",
-                ));
-            }
-            Ok(())
-        })?;
-    }
-    bind_program(paths, inventory, program)?;
-    Ok(true)
+    Ok(Some(saved))
 }
 
-fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
-    for entry in fs::read_dir(from).map_err(|error| refusal(from, error))? {
-        let entry = entry.map_err(|error| refusal(from, error))?;
+fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
         let source = entry.path();
         let dest = to.join(entry.file_name());
-        let info = entry.metadata().map_err(|error| refusal(&source, error))?;
+        let info = entry.metadata()?;
         if install_journal::is_reparse_point(&info) || info.file_type().is_symlink() {
-            return Err(refusal(&source, "links are not allowed"));
+            return Err(io::Error::other(refusal(&source, "links are not allowed")));
         }
         if info.is_dir() {
-            fs::create_dir(&dest).map_err(|error| refusal(&dest, error))?;
+            fs::create_dir(&dest)?;
             copy_tree(&source, &dest)?;
         } else {
             let mut input =
-                subc_os::open_regular_nofollow(&source).map_err(|error| refusal(&source, error))?;
-            let mut output = fs::File::create_new(&dest).map_err(|error| refusal(&dest, error))?;
-            io::copy(&mut input, &mut output)
-                .and_then(|_| output.sync_all())
-                .map_err(|error| refusal(&dest, error))?;
+                subc_os::open_regular_nofollow(&source).map_err(|error| match error {
+                    subc_os::OpenRegularError::Io(error) => error,
+                    error => io::Error::other(error),
+                })?;
+            let mut output = fs::File::create_new(&dest)?;
+            io::copy(&mut input, &mut output)?;
+            output.sync_all()?;
         }
-        install_journal::sync_parent(&dest)?;
+        install_journal::sync_parent_io(&dest)?;
     }
     Ok(())
 }
@@ -666,12 +688,22 @@ struct Download(PathBuf);
 
 impl Download {
     fn new(parent: &Path) -> Result<Self, String> {
+        Self::private(parent).map_err(|error| refusal(parent, error))
+    }
+
+    fn private(parent: &Path) -> io::Result<Self> {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_err(|error| refusal(parent, error))?
+            .map_err(io::Error::other)?
             .as_nanos();
         let path = parent.join(format!(".ck-extension-{}-{nonce}", std::process::id()));
-        file_modes::create_private_directory(&path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(&path)?;
+        }
+        #[cfg(windows)]
+        subc_os::windows_acl::create_private_dir(&path)?;
         Ok(Self(path))
     }
 }

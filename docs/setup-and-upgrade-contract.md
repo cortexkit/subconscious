@@ -430,11 +430,13 @@ restore a matching extension, it says so without failing the undo.
 Both JSON check forms, the update stream's `plan`, and `end.upgrade` can name
 optional work in a nonempty `still_to_do` list. A row has `code`, `module_id`,
 `name`, and a complete `sentence` for the person, even if the reader does not
-recognize the code. An entry never changes the exit code or means the update
-failed. These entries are not part of the approval digest, though the download
-size includes the extension archive when needed. `chrome_extension` can be the only entry even when `updates` is empty:
-running `ck upgrade` can repair the extension without offering a new program
-version.
+recognize the code. An app with a button can use `message` without the command.
+In a check, `fix: "upgrade"` marks work CortexKit can finish; `fix: "setup"`
+and `part: "cerebellum"` mean Setup can help. An entry never changes the exit
+code or means the update failed. These entries are not part of the approval
+digest, though the download size includes the extension archive when needed.
+The check can name a Chrome extension beside a current program, but not one
+that waits for a new program from the update itself.
 
 Plexus requires `ck-plexus`, `ck-plexus-admin`,
 and `ck-plexus-catalog` archives. The Windows release is incomplete while those
@@ -1109,8 +1111,8 @@ refresh; `ck setup` is the explicit reconciliation path in that case.
 
 Only a user-invoked `ck` process may use or refresh the 24-hour update metadata
 cache. A check that is dated in the future, because the clock was set back since,
-counts as expired. The daemon runs its own check every ten minutes and installs
-nothing.
+counts as expired. The daemon runs its own check every ten minutes. The check
+installs nothing.
 
 Bare `ck` starts cache refresh asynchronously and has a hard 800 ms refresh
 budget. On cache expiry, timeout, offline release infrastructure, or rate
@@ -1145,6 +1147,28 @@ just verified if all of these hold:
 If the list can't be kept, the report doesn't change and the debug log says why.
 The pointer is placed in one step, without the install journal: a check that is
 cut off leaves no list or a complete one, and nothing to recover.
+
+### Finishing pending work after a check
+
+When a check reports `still_to_do` with `fix: "upgrade"`, the service runs
+`ck upgrade --finish` and checks again. It skips this work while an update
+runs and on the check directly after an update, so Undo has the first chance
+to take the install lock. If the work is still pending then, the service
+schedules a check after a minute instead of ten. It waits at least an hour
+after a failed attempt before trying again, including when `ck` is too old
+to know the command. The service never acts on a row marked for Setup.
+
+`--finish` uses the signed list and only the Chrome extension archive that
+matches the installed Cerebellum program. It takes the install lock without
+waiting, leaves unowned or edited files alone, and neither replaces nor
+restarts programs. It does not record an update run. Before replacing an
+owned extension, it keeps the earlier tree in the open undo window if that
+window would put back its program and did not already save the tree. It
+leaves the live tree alone if saving the earlier tree runs out of space.
+
+The command writes one JSON line with `result: "nothing_to_do"`, `"busy"`,
+`"finished"` with `changed` (whether the extension tree changed) and an
+optional `warning`, or `"failed"` with `error`. Only `"failed"` exits nonzero (1).
 
 ### Old programs that the service deletes
 

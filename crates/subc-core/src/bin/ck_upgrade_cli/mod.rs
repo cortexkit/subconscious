@@ -150,7 +150,10 @@ pub(super) fn parse(tail: &[OsString]) -> Result<Command, CkError> {
         _ => {}
     }
     if let Some((flag, args)) = tail.split_first() {
-        if flag == "--clean-up" || flag.as_encoded_bytes().starts_with(b"--record-") {
+        if flag == "--clean-up"
+            || flag == "--finish"
+            || flag.as_encoded_bytes().starts_with(b"--record-")
+        {
             return record::parse(flag, args).map(Command::UpgradeRecord);
         }
     }
@@ -681,8 +684,7 @@ async fn look(
         };
     }
     show_notes_or_refusal(&plan, &observed, verbose, out)?;
-    if let Some(chrome) = chrome {
-        let note = chrome.check_note();
+    if let Some(note) = chrome.and_then(|chrome| chrome.check_note()) {
         out.line(&note.sentence);
         summary.still_to_do.push(note);
     }

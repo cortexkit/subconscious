@@ -23,7 +23,7 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 
 **A key in a program's environment, on a Mac.** A Fonso's command can read the environment variables and the command line of your other running programs, also from inside the sandbox. macOS offers no way to forbid that. CortexKit's own programs keep no secret there. So don't start a program with a key in a variable, such as `API_KEY=… npm start`, while a Fonso works that shouldn't have the key, and give a key for a local MCP server as a [saved key](../how-it-works/vault.md) where the server allows it.
 
-**Windows without PowerShell 7 and without Git Bash.** Your Fonsos' commands run without limits there, with all of your rights, and Setup says that there is nothing to set up. Install PowerShell 7 with `winget install --id Microsoft.PowerShell --source winget`, then run `ck module restart aft`. `ck doctor` says whether it worked. From the Agent Foundational Toolkit 0.87.0 on, Setup offers it itself.
+**Windows without PowerShell 7 and without Git Bash.** Your Fonsos' commands run without limits there, with all of your rights, until you install PowerShell 7. Setup offers it, and `ck setup aft` does, too. Or install it yourself with `winget install --id Microsoft.PowerShell --source winget`, then run `ck module restart aft`. `ck doctor` says whether it worked.
 
 **Linux without bubblewrap.** A Fonso's command can't use PostgreSQL, Docker or an SSH agent through their usual socket files then. A database on `localhost` works. Setup offers to install bubblewrap; see [Limits for commands](../getting-started/install-linux.md#limits-for-commands).
 
@@ -34,8 +34,6 @@ Two words are used throughout: a **Fonso** is an agent that you hire in Alfonso,
 **A command says "No such file or directory", although the file is there.** Fonsos' commands can't open closed places such as `~/.ssh`, and some programs then say this. `ssh` also doesn't know the short server names from your `~/.ssh/config` there. The Fonso can ask you to run such a command outside its sandbox.
 
 **A Fonso changes your settings, and you have no paired phone or second computer.** The change waits for your yes. With core 0.25.57 or later, Alfonso shows it. On a server without Alfonso nothing tells you: look with `ck config status`. `ck config plan` shows the change, and `ck config apply <digest>` approves it.
-
-**After an update, Alfonso has no button to approve a changed settings file.** When Settings protection is on and a file changed outside Alfonso, its page says that it can't show all of the change. Approve it once in a terminal: `ck config plan` shows the change and the command for your yes. From then on, Alfonso can do it again, until the next update. CortexKit 0.25.76 repairs it.
 
 **Approving larger changes of settings on a server.** Without Alfonso and without a paired phone, the terminal can approve up to ten changed settings of one module at a time. `ck safety set` changes a whole safety level with one question. The terminal can't approve changed lists, or a change of which programs run. For those, run `ck config protect off`, make the change, and turn protection on again. With a module of your own, only Alfonso can turn it on again, so on a server without Alfonso it stays off.
 
@@ -58,7 +56,7 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **"Don't allow" on a spending card doesn't end the message yet.** The chat pauses, and the message is sent by itself as soon as there is room under the limit again, for example after midnight or when you raise it. If you don't want that, stop the message in the chat.
 
-**A limit for one Fonso or one project doesn't stop everything.** Some work that a Fonso causes doesn't name the Fonso when CortexKit checks your limits: the summaries of its chats, and parts of Athena's reviews. That paid work can go ahead after the limit is reached. In our test, the summary still counted toward the Fonso's spending. The overall limit stopped a new summary while the Spending Tracker was running, but not when it was stopped. So if you set limits, set an overall one, too, and keep the Spending Tracker running.
+**A limit for one Fonso or one project doesn't stop everything.** Some work that a Fonso causes doesn't name the Fonso when CortexKit checks your limits: the summaries of its chats. That paid work can go ahead after the limit is reached. In our test, the summary still counted toward the Fonso's spending. The overall limit stopped a new summary while the Spending Tracker was running, but not when it was stopped. So if you set limits, set an overall one, too, and keep the Spending Tracker running.
 
 **When your own spending limit stops the history summary, in Model Runner.** If the model for summaries costs money and your limit is reached, a chat in Model Runner says "Summarizing history" for up to 20 minutes and then pauses, again and again. It doesn't try another model, and doesn't name the limit as the reason. Raising the limit helps. No message is lost.
 
@@ -162,6 +160,10 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 
 **An approval that a Claude Code chat waits for.** It ends after about 28 hours, and the chat goes on without it. In the other programs it waits.
 
+**Finding words in documents.** Fonsos read PDF, Word, Excel, PowerPoint, EPUB and email. In a project with Git, a search through a folder leaves documents out, and it doesn't always say so. If a Fonso finds nothing, tell it which kind to search, for example "search the PDFs in this folder". Claude Code, Codex and Cursor can read documents through the Agent Foundational Toolkit, but can't find words in them yet. Both come with its version 0.88.0.
+
+**The first answer after you change how a Fonso replies, in OpenCode.** When you switch between answering while it works and answering at the end, the first answer after it can be missing from the chat, or an extra one appears. Ask once more; from the second message on it's right.
+
 ## Automations, plugins and GitHub
 
 **Reminders while your computer is off.** A reminder that falls due while your computer is off comes when you start it again, for at least a week after its time. If the computer stays off for longer, the reminder can be lost without a message.
@@ -211,7 +213,5 @@ If the Fonso lived on that computer before and was moved away, it can't start th
 **Installing a harness from Alfonso on Linux.** If installing OpenCode, Claude Code or Pi says "operator confirmation refused", run `ck setup operator-prompt` in a terminal once, and press **Try again**.
 
 **A recovery file made on Windows before Credential Vault 0.7.0.** If you typed its password in a terminal, some characters may be missing from it, and then the file doesn't open. An update doesn't repair the file. Make a new one while your vault still opens: `ck auth recovery-key create --to <file>`.
-
-**The first voice message after a pause.** On Windows and Linux with a graphics card, it can take half a minute when the Local AI Engine wasn't used for ten minutes. The next ones are quick. The next version of the Local AI Engine repairs it.
 
 **Transcribing on a slow graphics chip.** On a slow graphics chip, for example the one inside an older AMD laptop processor, the Local AI Engine may not be able to transcribe recordings on the computer itself. Every try then ends with an error. Search isn't affected.

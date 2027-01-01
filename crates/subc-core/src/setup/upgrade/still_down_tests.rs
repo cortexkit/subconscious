@@ -461,6 +461,7 @@ impl CommandRunner for VaultCommands {
         let stdout = match names.as_slice() {
             ["list", "--json"] => r#"{"v":1,"credentials":[]}"#,
             ["mint-signing-key", "--id", "signing:msgsig"] => "",
+            ["grants"] => "no grants\n",
             ["grant", ..] => {
                 self.grants.lock().unwrap().push(args.to_vec());
                 "granted"

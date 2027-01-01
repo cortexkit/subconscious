@@ -101,7 +101,7 @@ impl State {
 impl Watches {
     fn subscribe<F>(&self, read: impl Fn() -> F + Send + 'static) -> Option<Watch>
     where
-        F: Future<Output = Option<Value>> + Send,
+        F: Future<Output = Option<Value>> + Send + 'static,
     {
         let mut state = self.0.lock().unwrap_or_else(|p| p.into_inner());
         if state.subscribers.len() >= MAX_WATCHES {
@@ -144,10 +144,10 @@ impl Watches {
         let sample = Arc::new(sample);
         let now = time::Instant::now();
         let mut state = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        if !state
+        if state
             .producer
             .as_ref()
-            .is_some_and(|(owner, _)| *owner == id)
+            .is_none_or(|(owner, _)| *owner != id)
         {
             return;
         }

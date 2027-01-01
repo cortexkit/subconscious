@@ -46,6 +46,7 @@ pub(super) const SUBC_CONTROL_OPS: &[&str] = &[
     ops::UPDATES_WATCH,
     ops::COMPUTER_READ,
     ops::COMPUTER_WATCH,
+    ops::COMPUTER_NOTES,
     ops::ROUTE_OPEN,
     ops::ROUTE_POLL,
     ops::ROUTE_CLOSING,

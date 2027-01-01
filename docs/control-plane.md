@@ -160,6 +160,7 @@ so over a second, client connection. Test:
 | `updates.watch` | Read a complete update snapshot and follow changes on channel 0. | Unprivileged; see [Update checks](#update-checks). |
 | `computer.read` | Read this computer's portable parts, health, resources and update snapshot. | Owner's app or the launched Connected Devices module; see [Computer snapshots](#computer-snapshots). |
 | `computer.watch` | Follow complete portable snapshots on channel 0. | Same admission as `computer.read`. |
+| `computer.notes` | Read release notes for one pending update row. | Same admission as `computer.read`. |
 | `trust.keys_get` | Read the signed list of CortexKit signing keys. With `"refresh":true` the daemon asks the internet for a newer list first. | Any client may read the stored list; only the desktop app may refresh it. Listed and known only on a daemon that keeps a list. See [Signing key list](#signing-key-list). |
 | `route.open` | Open a route to a target (section 2.1). | Reply: `route_channel`, `route_epoch`, optional `target`. A spawn-bound `target` of kind `spawn` carries `effective_declarations_digest` alongside the unchanged `approved_declarations_digest`. |
 | `route.poll` | Read a bound route's last status (`kind: "status"`) or whether its module process is live (`kind: "liveness"`). | Answered from the daemon's own state; the module is never asked. |
@@ -418,7 +419,8 @@ that cannot report health has `not_reported`, not a failed health check.
 
 `updates` projects the cached check and current run. It keeps the plan digest,
 all its rows (a new part has `from: null`), app state, apply progress and app
-placement. It excludes release notes, unknown report extensions and local
+placement. It keeps `changelog_in` row references, but excludes `changelog`
+(including its nested `earlier_missing`), unknown report extensions and local
 diagnostics. Local process numbers, paths, launch lines, exit codes, logs and
 operator details are not part of this snapshot. Unknown members and new
 state, health, phase and refusal strings are allowed.
@@ -441,6 +443,16 @@ part. If even that cannot fit, a read returns `computer_snapshot_too_large`
 and a watch waits for the next snapshot that fits.
 
 See [computer snapshot vectors](../vectors/computer-read-v1/README.md).
+
+Send `{"op":"computer.notes","part":"example"}` for the cached notes of an
+update row by its id. The response carries `op: "computer.notes"`, `part`,
+`from` (which can be null), `to`, and the same optional `changelog` and
+`changelog_in` fields as `updates.status`. SDKs omit `op` from the returned
+object. Follow `changelog_in` to the row that carries shared notes. The JSON
+answer fits in 256 KiB: the oldest entries (including their translations) are
+omitted first, and then `changelog.earlier_missing` is true. If there is no
+such update row, the daemon returns `no_update`: “There's nothing to update
+for this part.” Asking doesn't run another update check.
 
 ### A copied computer
 

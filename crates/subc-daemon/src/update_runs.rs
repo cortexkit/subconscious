@@ -246,17 +246,17 @@ pub(crate) fn newest_status_value(root: &Path) -> Result<Option<Value>, String> 
 impl Seen {
     fn into_status(self) -> UpdateRun {
         let mut run = self.run;
-        if run.state == UpdateRunState::Running {
-            if let (Some(phase), Some(of)) = (self.phase, self.planned) {
-                run.set_progress(UpdateProgress {
-                    phase,
-                    part: self.active_part,
-                    done: self.done.len(),
-                    of,
-                    done_bytes: self.done_bytes,
-                    total_bytes: self.total_bytes,
-                });
-            }
+        if let (UpdateRunState::Running, Some(phase), Some(of)) =
+            (&run.state, self.phase, self.planned)
+        {
+            run.set_progress(UpdateProgress {
+                phase,
+                part: self.active_part,
+                done: self.done.len(),
+                of,
+                done_bytes: self.done_bytes,
+                total_bytes: self.total_bytes,
+            });
         }
         run
     }

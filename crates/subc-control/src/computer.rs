@@ -7,6 +7,7 @@ use crate::{ChildResourceUsage, CpuLastHour, StoppedReason, SupervisorDrain};
 
 pub const SCHEMA: &str = "ck.computer/v1";
 pub const MAX_BYTES: usize = 128 * 1024;
+pub const MAX_NOTES_BYTES: usize = 256 * 1024;
 pub const WATCH_LAGGED: &str = "computer_watch_lagged";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -99,6 +100,26 @@ pub struct ComputerReadReply {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ComputerWatchEvent {
     Status { status: ComputerSnapshot },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename = "computer.notes")]
+pub struct ComputerNotesRequest {
+    pub part: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename = "computer.notes")]
+pub struct ComputerNotesReply {
+    pub part: String,
+    pub from: Option<String>,
+    pub to: String,
+    /// The update row's changelog, including its optional `earlier_missing`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changelog: Option<Value>,
+    /// The row that carries the shared changelog, when this row has a reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changelog_in: Option<String>,
 }
 
 #[cfg(test)]

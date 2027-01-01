@@ -180,6 +180,21 @@ async fn module_computer_read_and_watch_keep_the_bare_snapshot() {
 }
 
 #[tokio::test]
+async fn module_computer_notes_preserves_the_cached_row_members() {
+    let (handle, mut rx) = test_module_handle(&[]);
+    let caller = handle.clone();
+    let call = tokio::spawn(async move { caller.computer_notes("example").await });
+    let (request, body) = sent(&mut rx).await;
+    assert_eq!(request.header.channel, 0);
+    assert_eq!(body, json!({"op":"computer.notes", "part":"example"}));
+    let mut notes = json!({"part":"example", "from":null, "to":"2.0.0", "changelog_in":"core"});
+    let mut reply = notes.clone();
+    reply["op"] = "computer.notes".into();
+    answer(&handle, FrameType::Response, request.header.corr, reply);
+    assert_eq!(call.await.unwrap(), Ok(notes.take()));
+}
+
+#[tokio::test]
 async fn what_the_modules_have_seen_reaches_the_service() {
     use subc_control::restore::{RestoreSeenBackup, RestoreSeenComputer};
 

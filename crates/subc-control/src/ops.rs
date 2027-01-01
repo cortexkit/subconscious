@@ -61,6 +61,7 @@ pub const UPDATES_STATUS: &str = "updates.status";
 pub const UPDATES_WATCH: &str = "updates.watch";
 pub const COMPUTER_READ: &str = "computer.read";
 pub const COMPUTER_WATCH: &str = "computer.watch";
+pub const COMPUTER_NOTES: &str = "computer.notes";
 pub use crate::restore::{
     RESTORE_ACTIVE, RESTORE_BACKUP_READY, RESTORE_BEGIN, RESTORE_DISMISS, RESTORE_DONE,
     RESTORE_DRIVE, RESTORE_FORMATS, RESTORE_NEXT, RESTORE_PREPARED, RESTORE_PROGRESS,

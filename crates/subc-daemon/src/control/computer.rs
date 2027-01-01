@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 use subc_control::computer::{ComputerSnapshot, CortexKit, SCHEMA};
 
 mod limit;
+mod notes;
 mod project;
 #[cfg(test)]
 mod tests;
@@ -39,17 +40,19 @@ impl ControlHandler {
         if op == ops::COMPUTER_WATCH {
             return self.watch_computer(ctx, frame);
         }
-        let Some(mut snapshot) = self.computer_snapshot(frame.header.corr).await? else {
+        if op == ops::COMPUTER_NOTES {
+            return self.computer_notes(frame);
+        }
+        let Some(snapshot) = self.computer_snapshot(frame.header.corr).await? else {
             return Ok(vec![control_error_frame(
                 &frame,
                 TOO_LARGE,
                 "This computer's snapshot doesn't fit.",
             )?]);
         };
-        snapshot["op"] = ops::COMPUTER_READ.into();
         Ok(vec![control_response_body_frame(
             &frame,
-            &snapshot,
+            &read_body(snapshot),
             ops::COMPUTER_READ,
         )?])
     }
@@ -172,4 +175,9 @@ fn encode_snapshot(snapshot: ComputerSnapshot) -> Option<Value> {
 
 fn event(snapshot: &Value) -> Value {
     json!({"kind": "status", "status": snapshot})
+}
+
+fn read_body(mut snapshot: Value) -> Value {
+    snapshot["op"] = ops::COMPUTER_READ.into();
+    snapshot
 }

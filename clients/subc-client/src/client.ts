@@ -37,7 +37,7 @@ import { launchNonceOrUndefinedAsync } from "./launch-nonce.js";
 import { bindConsumer, boundIdentityOverride, hasClaimBinding } from "./registration-channel.js";
 import { RequestGate, type RequestSlot } from "./request-gate.js";
 import { readRestoreStatusEvent, type RestoreReply, type RestoreRequest, type RestoreStatus } from "./restore.js";
-import { isComputerSnapshot, type ComputerSnapshot } from "./computer.js";
+import { isComputerSnapshot, type ComputerNotes, type ComputerSnapshot } from "./computer.js";
 import type { ManifestProvenance, OperationGroup, Principal } from "./provider.js";
 import {
   belongsToConnection,
@@ -1121,6 +1121,15 @@ export class SubcClient {
     const { op: _op, ...snapshot } = reply;
     if (!isComputerSnapshot(snapshot)) throw new SubcError("malformed computer.read reply");
     return snapshot;
+  }
+
+  /** Read cached release notes for one pending update row. */
+  async computerNotes(part: string): Promise<ComputerNotes> {
+    const reply = this.parseJson(await this.controlRpc(this.encode({ op: "computer.notes", part }))) as Record<string, unknown> | null;
+    if (reply?.op !== "computer.notes" || reply.part !== part || typeof reply.to !== "string" ||
+        (reply.from !== null && typeof reply.from !== "string")) throw new SubcError("malformed computer.notes reply");
+    const { op: _op, ...notes } = reply;
+    return notes as ComputerNotes;
   }
 
   /** Watch whole computer snapshots. Reopen after lag or a reconnect. */

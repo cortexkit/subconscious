@@ -133,9 +133,15 @@ pub(super) fn update_from_here(status: &UpdatesStatus, asks_there: bool) -> Upda
 /// portable fields can be forwarded to the person's other computers.
 pub(super) fn updates(status: &UpdatesStatus) -> Value {
     let mut report = status.report.as_ref().map(|report| {
-        let rows: Vec<_> = report.updates.iter().map(|row| json!({
-            "id": row.id, "name": row.name, "from": row.from, "to": row.to, "finish": row.finish,
-        })).collect();
+        let rows: Vec<_> = report.updates.iter().map(|row| {
+            let mut public = json!({
+                "id": row.id, "name": row.name, "from": row.from, "to": row.to, "finish": row.finish,
+            });
+            if let Some(changelog_in) = row.changelog_in().filter(|reference| !has_path(reference)) {
+                public["changelog_in"] = changelog_in.into();
+            }
+            public
+        }).collect();
         let held: Vec<_> = report.held.iter().map(|row| json!({
             "id": row.id, "name": row.name, "code": row.code,
         })).collect();

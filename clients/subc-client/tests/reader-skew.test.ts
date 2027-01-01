@@ -366,6 +366,18 @@ describe("reader skew", () => {
     expect(await ended).toMatchObject({ code: "computer_watch_lagged" });
   });
 
+  test("computer notes preserves its update row and passes through no_update", async () => {
+    const h = harness();
+    const samples = JSON.parse(readFileSync(new URL("../../../vectors/computer-read-v1/notes.json", import.meta.url), "utf8"));
+    h.setHandler((frame) => h.reply(frame, samples.cut_reply));
+    const { op: _op, ...expected } = samples.cut_reply;
+    expect(await h.client.computerNotes(samples.request.part)).toEqual(expected);
+    expect(h.requests[0]!.header.channel).toBe(0);
+    expect(JSON.parse(new TextDecoder().decode(h.requests[0]!.body))).toEqual(samples.request);
+    h.setHandler((frame) => h.reply(frame, samples.refusal, FrameType.Error));
+    expect(await rejectionOf(h.client.computerNotes("missing"))).toMatchObject({ code: "no_update" });
+  });
+
   test("approver list and decide use channel zero and preserve the wire lists", async () => {
     const h = harness();
     const fixture = (name: string) => JSON.parse(readFileSync(new URL(`../../../vectors/approver-list-v1/${name}.json`, import.meta.url), "utf8"));

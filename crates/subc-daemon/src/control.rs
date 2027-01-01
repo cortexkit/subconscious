@@ -1514,7 +1514,10 @@ impl ControlHandler {
                     return Box::pin(self.handle_restore(ctx, frame, &probe.op)).await;
                 }
                 if let Some(probe) = op.as_ref().filter(|probe| {
-                    matches!(probe.op.as_str(), ops::COMPUTER_READ | ops::COMPUTER_WATCH)
+                    matches!(
+                        probe.op.as_str(),
+                        ops::COMPUTER_READ | ops::COMPUTER_WATCH | ops::COMPUTER_NOTES
+                    )
                 }) {
                     return Box::pin(self.handle_computer(ctx, frame, &probe.op)).await;
                 }

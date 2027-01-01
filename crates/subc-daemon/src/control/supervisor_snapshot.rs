@@ -4,7 +4,7 @@ use crate::{
     module_versions::Versions,
     supervise::{ModuleHealthStatus, ModuleSpec, ModuleStatus, SupervisedModule},
 };
-use subc_control::ObservedHealth;
+use subc_control::{ObservedHealth, SupervisorHealthStatus};
 
 impl ControlHandler {
     pub(super) fn supervisor_health_facts(

@@ -1,9 +1,12 @@
 use super::*;
 use crate::{router::OutboundFrame, FrameSink};
 use std::path::Path;
-use subc_control::{ModuleProtocol, StoppedReason, UpdateProgress, UpdateRun, UpdatesStatus};
+use subc_control::{
+    ChildMemoryKind, ChildResourceReading, ChildResourceUsage, CpuLastHour, ModuleProtocol,
+    StoppedReason, SupervisorHealthStatus, UpdateProgress, UpdateRun, UpdatesStatus,
+};
 
-fn report(rows: Vec<Value>) -> subc_control::UpgradeCheckReport {
+pub(super) fn report(rows: Vec<Value>) -> subc_control::UpgradeCheckReport {
     serde_json::from_value(json!({
         "schema":"ck.upgrade.check/v1", "checked_at_ms":1798816490000_u64,
         "index":{"state":"ok","signed_at_ms":1798815000000_u64,"reason":null},
@@ -13,7 +16,7 @@ fn report(rows: Vec<Value>) -> subc_control::UpgradeCheckReport {
     .unwrap()
 }
 
-fn row() -> Value {
+pub(super) fn row() -> Value {
     json!({"id":"example", "name":"Example", "from":null, "to":"2.0.0",
         "finish":"module_restart", "notes_url":"https://example.invalid/release",
         "changelog":{"entries":[],"earlier_missing":true}, "changelog_in":"core"})
@@ -47,7 +50,15 @@ fn snapshot(
     asks: bool,
     parts: Vec<subc_control::computer::ComputerPart>,
 ) -> Value {
-    encode_snapshot(ComputerSnapshot {
+    encode_snapshot(snapshot_facts(status, asks, parts)).unwrap()
+}
+
+fn snapshot_facts(
+    status: &UpdatesStatus,
+    asks: bool,
+    parts: Vec<subc_control::computer::ComputerPart>,
+) -> ComputerSnapshot {
+    ComputerSnapshot {
         schema: SCHEMA.into(),
         read_at_ms: 1798816500000,
         cortexkit: CortexKit {
@@ -60,8 +71,7 @@ fn snapshot(
         parts,
         update_from_here: project::update_from_here(status, asks),
         updates: project::updates(status),
-    })
-    .unwrap()
+    }
 }
 
 #[test]
@@ -126,7 +136,7 @@ fn computer_read_uses_only_portable_facts() {
         "998877",
         "654321",
         "Private",
-        "changelog",
+        "\"changelog\":",
         "earlier_missing",
         "notes_url",
     ] {
@@ -144,7 +154,8 @@ fn computer_read_uses_only_portable_facts() {
     assert_eq!(
         body["updates"]["report"]["updates"],
         json!([{
-            "id":"example", "name":"Example", "from":null, "to":"2.0.0", "finish":"module_restart"
+            "id":"example", "name":"Example", "from":null, "to":"2.0.0", "finish":"module_restart",
+            "changelog_in":"core"
         }])
     );
 }
@@ -161,14 +172,29 @@ fn computer_read_vectors() {
     degraded
         .causes
         .push(json!({"code":"index_building","group":"wait","module":"example"}));
-    let never_reports = fixture_part("bus", "running", SupervisorHealthStatus::Unknown, None);
+    let mut never_reports = fixture_part("bus", "running", SupervisorHealthStatus::Unknown, None);
+    never_reports.comes_with = Some("core".into());
+    never_reports.version = Some("0.25.80".into());
     let stopped = fixture_part("sample", "stopped", SupervisorHealthStatus::Unknown, None);
     assert_eq!(never_reports.health, "not_reported");
     assert!(never_reports.checked_at_ms.is_none());
     assert_eq!(stopped.health, "unknown");
 
     let current = UpdatesStatus::new(Some(report(vec![])), false);
-    let ready = UpdatesStatus::new(Some(report(vec![row()])), false);
+    let mut example = row();
+    example["from"] = "1.0.0".into();
+    let mut core = row();
+    core["id"] = "core".into();
+    core["name"] = "CortexKit".into();
+    core["from"] = "0.25.80".into();
+    core["to"] = "0.25.81".into();
+    core["finish"] = "service_restart".into();
+    core.as_object_mut().unwrap().remove("changelog_in");
+    let mut widget = row();
+    widget["id"] = "widget".into();
+    widget["name"] = "Widget".into();
+    widget.as_object_mut().unwrap().remove("changelog_in");
+    let ready = UpdatesStatus::new(Some(report(vec![example, core, widget])), false);
     let mut running = ready.clone();
     let mut run = UpdateRun::running("20270101T170000Z-0000");
     run.set_progress(UpdateProgress {
@@ -189,7 +215,26 @@ fn computer_read_vectors() {
         .as_object_mut()
         .unwrap()
         .remove("progress");
-    let opening = snapshot(&current, false, vec![healthy(), never_reports]);
+    let reading = |memory, user, system| {
+        Some(ChildResourceUsage::Measured(ChildResourceReading::new(
+            memory,
+            ChildMemoryKind::ResidentSet,
+            user,
+            system,
+        )))
+    };
+    let mut waiting_restart = fixture_part("helper", "running", SupervisorHealthStatus::Ok, None);
+    waiting_restart.installed_version = Some("1.1.0".into());
+    let mut opening = snapshot_facts(
+        &current,
+        false,
+        vec![healthy(), never_reports, waiting_restart],
+    );
+    opening.cortexkit.resources = reading(28_311_552, 11_400, 3_900);
+    opening.cortexkit.cpu_last_hour = Some(CpuLastHour::new(8_200, 3_600_000));
+    opening.parts[0].resources = reading(73_400_320, 79_000, 13_500);
+    opening.parts[0].cpu_last_hour = Some(CpuLastHour::new(53_000, 3_600_000));
+    let opening = encode_snapshot(opening).unwrap();
     let changed = snapshot(&ready, false, vec![degraded, stopped]);
     let updating = snapshot(&running, false, vec![healthy()]);
     assert_eq!(opening["update_from_here"]["code"], "nothing_to_update");
@@ -223,8 +268,7 @@ fn computer_read_vectors() {
         (subc_control::computer::MAX_BYTES - 1..=subc_control::computer::MAX_BYTES)
             .contains(&cut_wire_bytes)
     );
-    let mut read_frame = opening.clone();
-    read_frame["op"] = ops::COMPUTER_READ.into();
+    let read_frame = read_body(opening.clone());
     let frames = json!([event(&opening), event(&changed), event(&updating)]);
     let scenarios = json!({"healthy":opening, "degraded_stopped_and_update_waiting":changed, "update_running":updating,
         "asks_there":locked, "unfinished":unfinished, "not_checked_yet":not_checked,
@@ -234,7 +278,7 @@ fn computer_read_vectors() {
     compare("size-limit.json", &cut);
 }
 
-fn compare(name: &str, value: &Value) {
+pub(super) fn compare(name: &str, value: &Value) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/computer-read-v1");
     let path = dir.join(name);
     let mut bytes = subc_config::canonical_json(value).unwrap();
@@ -329,14 +373,19 @@ async fn computer_read_and_watch_require_the_launched_connected_devices_registra
                 .unwrap()
                 .record(context.connection_id, Some(&nonce));
         }
-        for op in [ops::COMPUTER_READ, ops::COMPUTER_WATCH] {
+        for op in [ops::COMPUTER_READ, ops::COMPUTER_WATCH, ops::COMPUTER_NOTES] {
+            let body = if op == ops::COMPUTER_NOTES {
+                json!({"op":op, "part":"example"})
+            } else {
+                json!({"op":op})
+            };
             let frame = Frame::build(
                 FrameType::Request,
                 control_flags(),
                 0,
                 0,
                 9,
-                serde_json::to_vec(&json!({"op":op})).unwrap(),
+                serde_json::to_vec(&body).unwrap(),
             )
             .unwrap();
             let reply = handler.handle_control_frame(&context, frame).await.unwrap();
@@ -345,6 +394,10 @@ async fn computer_read_and_watch_require_the_launched_connected_devices_registra
                 let error: subc_protocol::ErrorBody =
                     serde_json::from_slice(&reply[0].body).unwrap();
                 assert_eq!(error.code, "restore_sender_not_allowed");
+            } else if op == ops::COMPUTER_NOTES {
+                let error: subc_protocol::ErrorBody =
+                    serde_json::from_slice(&reply[0].body).unwrap();
+                assert_eq!(error.code, "no_update");
             } else if op == ops::COMPUTER_READ {
                 assert_eq!(reply[0].header.ty, FrameType::Response);
             } else {

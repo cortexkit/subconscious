@@ -1,5 +1,5 @@
 use serde_json::{json, Value};
-use subc_control::ops::{COMPUTER_READ, COMPUTER_WATCH};
+use subc_control::ops::{COMPUTER_NOTES, COMPUTER_READ, COMPUTER_WATCH};
 use subc_protocol::FrameType;
 
 use crate::{
@@ -16,6 +16,16 @@ impl ModuleHandle {
             .await?;
         without_op(&mut snapshot);
         Ok(snapshot)
+    }
+
+    /// Read the cached release notes for one pending update row. `no_update`
+    /// means the requested part is no longer in the plan.
+    pub async fn computer_notes(&self, part: &str) -> Result<Value, ScopeCallError> {
+        let mut notes = self
+            .control_value_call(&json!({"op": COMPUTER_NOTES, "part": part}), COMPUTER_NOTES)
+            .await?;
+        without_op(&mut notes);
+        Ok(notes)
     }
 
     /// Follow complete [`Self::computer_read`] snapshots, starting with the

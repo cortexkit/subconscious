@@ -3,6 +3,7 @@
 ## 0.52.53
 
 - `computer_read()` reads a portable snapshot of this computer's parts, versions, health, resources and update status. `computer_watch()` follows complete snapshots, starting with the current one. Both are available for the owner's app connection and Connected Devices' module connection.
+- Connected Devices can ask for one waiting update's release notes with `ModuleHandle::computer_notes(part)`.
 
 ## 0.52.52
 

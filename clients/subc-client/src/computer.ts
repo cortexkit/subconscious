@@ -27,6 +27,19 @@ export interface ComputerSnapshot extends Record<string, unknown> {
   };
 }
 
+/** Notes for one part in the current update plan. */
+export interface ComputerNotes extends Record<string, unknown> {
+  part: string;
+  from: string | null;
+  to: string;
+  changelog?: {
+    entries: Array<{ version: string; published_at: string; notes: string; [key: string]: unknown }>;
+    earlier_missing?: boolean;
+    [key: string]: unknown;
+  };
+  changelog_in?: string;
+}
+
 export function isComputerSnapshot(value: unknown): value is ComputerSnapshot {
   if (!value || typeof value !== "object") return false;
   const body = value as Record<string, unknown>;

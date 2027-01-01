@@ -16,4 +16,4 @@
 {"can_stop":false,"phase":"sharing","schema":"ck.setup.event/v1","seq":16,"text":"Setting up sharing between your computers.","type":"phase"}
 {"can_stop":false,"component":"alfonso-desktop","schema":"ck.setup.event/v1","seq":17,"state":"done","text":"updated","type":"part"}
 {"can_stop":false,"log_path":"/example/state/cortexkit/setup/setup.log","schema":"ck.setup.event/v1","seq":18,"settings_path":"/example/config/cortexkit/subc.jsonc","type":"summary"}
-{"at_ms":1797955200000,"can_stop":false,"exit_code":0,"schema":"ck.setup.event/v1","seq":19,"type":"end","upgrade":{"app":{"state":"placed","version":"0.2.0"},"result":"updated","undo":null}}
+{"at_ms":1797955200000,"can_stop":false,"exit_code":0,"schema":"ck.setup.event/v1","seq":19,"type":"end","upgrade":{"app":{"state":"placed","version":"0.2.0"},"result":"updated","undo":null,"worse":[]}}

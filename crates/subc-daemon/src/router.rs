@@ -39,6 +39,7 @@ use crate::{
 pub struct OutboundFrame {
     pub frame: Frame,
     pub enqueued_at: std::time::Instant,
+    pub(crate) suppress_write_diagnostic: bool,
     pub(crate) flushed: Option<tokio::sync::oneshot::Sender<()>>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) staged_approval: Option<crate::control::staged_upgrade::delivery::QueuedApproval>,
@@ -61,6 +62,7 @@ impl OutboundFrame {
         Self {
             frame,
             enqueued_at: charge.enqueued_at,
+            suppress_write_diagnostic: false,
             flushed: None,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             staged_approval: None,
@@ -593,13 +595,22 @@ impl FrameSink {
     }
 
     pub async fn send(&self, frame: Frame) -> Result<(), RouterError> {
-        self.send_with_fence(frame, None, || {}).await
+        self.send_with_fence(frame, None, false, || {}).await
+    }
+
+    /// Writing a service log line must not add another line to that log.
+    pub(crate) async fn send_without_write_diagnostic(
+        &self,
+        frame: Frame,
+    ) -> Result<(), RouterError> {
+        self.send_with_fence(frame, None, true, || {}).await
     }
 
     async fn send_with_fence(
         &self,
         frame: Frame,
         refusal: Option<RouterError>,
+        suppress_write_diagnostic: bool,
         on_queue: impl FnOnce(),
     ) -> Result<(), RouterError> {
         let mask = EGRESS_TERMINAL
@@ -629,10 +640,9 @@ impl FrameSink {
             Err(0) => return Err(closed()),
             Err(state) => return result(state),
         };
-        result(
-            self.send_outbound(OutboundFrame::charged(frame, charge), mask, on_queue)
-                .await?,
-        )
+        let mut outbound = OutboundFrame::charged(frame, charge);
+        outbound.suppress_write_diagnostic = suppress_write_diagnostic;
+        result(self.send_outbound(outbound, mask, on_queue).await?)
     }
 
     pub(crate) async fn send_upgrade_fenced(
@@ -640,7 +650,8 @@ impl FrameSink {
         frame: Frame,
         refusal: RouterError,
     ) -> Result<(), RouterError> {
-        self.send_with_fence(frame, Some(refusal), || {}).await
+        self.send_with_fence(frame, Some(refusal), false, || {})
+            .await
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2249,6 +2260,7 @@ impl ForwardBackend {
                 epoch: route.client_epoch,
                 corr,
             }),
+            false,
             || {
                 if cancel {
                     route.record_forwarded_cancel(corr, counters);

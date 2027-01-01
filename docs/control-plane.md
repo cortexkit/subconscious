@@ -185,6 +185,16 @@ so over a second, client connection. Test:
 | `supervisor.release_reserved` | Forget the retained reserved id of a retired module, so another process may register it. | Privileged. While stamped, membership comes from the approved generation, not a proposed file re-add. |
 | `activity.record`, `activity.query`, `activity.subscribe` | The activity ledger. | Accepted from client and module connections; who may call each is in [`activity-ledger.md`](activity-ledger.md). |
 
+Use `"module_id": "subc"` in `supervisor.logs` or `supervisor.logs_subscribe`
+for the CortexKit service's own log. These calls merge `logs/subc.<date>.log`,
+the older `logs/subc.log`, and redirected stderr in `subc.log` beside the `logs/`
+directory, including numbered rolls. The same access rules and filters apply
+as for a module. `subc` is reserved: it cannot be configured or registered as a
+module. A service log subscription ends when the connection closes (including
+when an update replaces the service), not with `module_removed`. A cursor from
+before the service was replaced returns `log_cursor_stale`, even if the files
+stayed in place.
+
 A stamped `supervisor.rescan` preview can return two retryable refusals:
 `rescan_program_observation_timeout` means the program observation ran out of
 time, including any wait for another preview; `rescan_proposal_changed` means

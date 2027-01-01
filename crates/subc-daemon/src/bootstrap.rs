@@ -1885,8 +1885,9 @@ async fn serve_bound_daemon(
         }
     }
     if let Some(run_dir) = activity_run_dir {
-        control =
-            control.with_activity_ledger_config(&run_dir, daemon_incarnation, activity_config);
+        control = control
+            .with_service_log(&run_dir, daemon_incarnation.clone())
+            .with_activity_ledger_config(&run_dir, daemon_incarnation, activity_config);
     }
     let daemon_ready_runtime = config_runtime.clone();
     if let Some(runtime) = config_runtime {

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.84.12
+
+- The desktop app can read and follow the CortexKit service's own log, including redirected stderr, with `supervisor.logs` and `supervisor.logs_subscribe`.
+
 ## 0.84.11
 
 - A `$schema` line in a module's settings file no longer keeps Settings protection from going on without a question. It tells an editor where to look up the settings, and older installers wrote it.

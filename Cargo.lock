@@ -4355,7 +4355,7 @@ dependencies = [
 
 [[package]]
 name = "subc-daemon"
-version = "0.84.11"
+version = "0.84.12"
 dependencies = [
  "async-io",
  "async-trait",

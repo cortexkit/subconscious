@@ -581,11 +581,21 @@ async fn supervisor_reads_v1_vectors() {
     assert_eq!(dropped["dropped"], 1);
 
     log_samples(&rig, &mut client, &mut samples, &module).await;
+    service_log_samples(&root, &mut client, &mut samples).await;
     module.stop().await.unwrap();
     for other in others {
         other.stop().await.unwrap();
     }
     samples.check();
+}
+
+async fn service_log_samples(root: &Path, client: &mut TcpStream, samples: &mut Samples) {
+    let logs = root.join("logs");
+    fs::create_dir(&logs).unwrap();
+    fs::write(logs.join("subc.2026-11-02.log"), "2026-11-02T00:00:00Z INFO subc service is ready\n").unwrap();
+    fs::write(root.join("subc.log"), "service manager redirected stderr\n").unwrap();
+    sample(samples, client, "service_logs", request(ops::SUPERVISOR_LOGS, "subc", 21), FrameType::Response).await;
+    sample(samples, client, "service_logs_subscribe_snapshot", request(ops::SUPERVISOR_LOGS_SUBSCRIBE, "subc", 22), FrameType::StreamData).await;
 }
 
 async fn activity_sample(rig: &Rig, samples: &mut Samples) {

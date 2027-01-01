@@ -12,6 +12,8 @@ appended to the real ledger before subscribing; the cached health summary
 comes from the test provider's periodic probe reply. The
 log reader reads fixture log files, including a cut line, pages with the
 opaque cursor returned by the daemon and follows an append and a module removal.
+The service's own page and subscription snapshot show its dated log and
+redirected stderr together.
 
 The list and process samples seed the committed samples (native counter
 kinds, CPU history and agent-command identities); the list's separate root
